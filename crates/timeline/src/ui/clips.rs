@@ -18,15 +18,15 @@ use craft_behavior::{
 };
 use craft_theme::{Mode, Opacity, Rgba, Variant};
 use craft_ui::contract::{
-    Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
-    Role, Styled as _, WordSetCx as _,
+    Access, Common, Component, ContentPainter, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
-use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents, TransitionSpans};
@@ -703,6 +703,9 @@ pub(super) enum LaneStep {
     Set(ClipEdit),
     /// The drag's edit now, beginning the gesture if none runs.
     Propose(ClipEdit),
+    /// The drag's first live edit, with the resting edit the gesture began from: a lane on its own begins (and cancels
+    /// or undoes) from `rest`, not from the pointer-derived `edit`; a track row proposes `edit`.
+    Start { rest: ClipEdit, edit: ClipEdit },
     /// The drag was released, optionally with a final edit from the release position.
     Commit(Option<ClipEdit>),
     /// The press ended without a release.
@@ -1018,6 +1021,11 @@ impl Handle {
     }
 }
 
+/// The gain handle's displayed position.
+fn gain_position(gain: f32) -> f32 {
+    if gain.is_nan() { 0.0 } else { gain.clamp(0.0, 1.0) }
+}
+
 /// A drag of a clip's handle under way, kept in the lane's press slot of its own from the drag's start to its release
 /// or cancel: a handle drag edits no [`ClipEdit`], so it is no [`Grab`] of the clip gesture.
 #[derive(Clone, Debug)]
@@ -1158,6 +1166,9 @@ pub struct ClipLane<'a> {
     /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
     #[prop]
     sweep_handles: bool,
+    // TrackRow can report an initial preview separately from the gesture baseline.
+    // A standalone lane has just one event at drag start, so it keeps its resting edit.
+    pub(super) live_moves: bool,
     /// Choose clips whose ordinary Draw or Selection edge drags change speed instead of trimming.
     /// The lane keeps its body tool, gain and fade handles and value lines. The choice is latched
     /// on press, and the final position on release is included in the stretch.
@@ -1324,6 +1335,7 @@ impl<'a> ClipLane<'a> {
             backdrop_cursor: None,
             no_modifier_trims: false,
             sweep_handles: false,
+            live_moves: false,
             stretch_edges: None,
             snap: None,
             locked: false,
@@ -1446,6 +1458,7 @@ impl<'a> ClipLane<'a> {
             stretch_edges: self.stretch_edges,
             tool: self.tool,
             snap: self.snap,
+            live_moves: self.live_moves,
             tolerance: look.snap_reach,
             name_band: look.name_band,
             least_picture: look.zones.edge,
@@ -1548,6 +1561,19 @@ impl<'a> ClipLane<'a> {
             }
         }
         let trims = self.tool.trims(&look.zones);
+        // A live preview can move the body out of this lane altogether. Keep its original
+        // pointer capture, without a second visible or accessible copy at the source.
+        if self.live_moves
+            && !self.locked
+            && cx.gesture_running()
+            && let Some(Pressed { grab: Grab::Body(id), .. }) = cx.press_slot::<Pressed>()
+            && geometry.info(id).and_then(|clip| geometry.body(clip)).is_none()
+        {
+            cx.part(CLIP.at(id.0), lane)
+                .sense(Sense::DRAG)
+                .priority(BACKDROP_PRIORITY)
+                .pointer_only("the active body drag belongs to the original lane until release");
+        }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
@@ -1645,8 +1671,8 @@ impl<'a> ClipLane<'a> {
 
     /// One AccessKit button per visible clip, and the nodes of the value lines whose parts [`parts`](Self::parts)
     /// declares.
-    // PLAN: editors-w5 passes the row's `cx.words::<TimelineWords>()` at its call in `ui/stack.rs`.
-    pub(super) fn lane_access(&self, access: &mut Access, lane: Rect, visible: Rect, axis: &TimeAxis, look: &ClipLook, words: &TimelineWords) {
+    pub(super) fn lane_access<C: Component>(&self, access: &mut Access, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
+        let (visible, read_only, words) = (cx.visible, cx.resolved.read_only, &cx.words::<TimelineWords>());
         let geometry = self.geometry(axis, lane, look);
         for clip in self.clips.iter().filter(|clip| geometry.body(clip).is_some()) {
             let node = access.node(CLIP.at(clip.id.0), craft_ui::contract::Role::BUTTON);
@@ -1695,7 +1721,7 @@ impl<'a> ClipLane<'a> {
         }
         if !self.locked && self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {
-                ValueLine::new(owner, info, band).tool(self.line_tool).access(access, axis, &look.lines);
+                ValueLine::new(owner, info, band).tool(self.line_tool).read_only(read_only || !self.editing).access(access, axis, &look.lines);
             }
         }
         // The menu arrows and the handles have the nodes of the parts `lane_parts` declares, keyed after their clip's.
@@ -1724,11 +1750,17 @@ impl<'a> ClipLane<'a> {
                     node.name = Name::Text(format!("{} {}", clip.name, handle.name(words)));
                     // The gain over its 0 to 1 positions, a fade over the clip's length in seconds.
                     let most = clip.range.duration.seconds().max(0.0);
-                    node.numeric = Some(match handle.edge() {
-                        None => Numeric::new(f64::from(if handles.gain.is_nan() { 0.0 } else { handles.gain.clamp(0.0, 1.0) }), 0.0..=1.0),
+                    let numeric = match handle.edge() {
+                        None => Numeric::new(f64::from(gain_position(handles.gain)), 0.0..=1.0),
                         Some(ClipEdge::In) => Numeric::new(handles.fade_in.seconds().clamp(0.0, most), 0.0..=most),
                         Some(ClipEdge::Out) => Numeric::new(handles.fade_out.seconds().clamp(0.0, most), 0.0..=most),
-                    });
+                    };
+                    // A gain edited by its travel has no value to set: its position does not hold the host's range.
+                    let travels = matches!(handle.rest(handles, false), ClipHandleEdit::GainDrag { .. });
+                    if read_only {
+                        node.flags |= Flags::READ_ONLY;
+                    }
+                    node.numeric = Some(numeric.settable(!travels));
                 }
             }
         }
@@ -1823,11 +1855,22 @@ impl<'a> ClipLane<'a> {
         events
     }
 
-    /// The drags of the clips' gain and fade handles, each one gesture of [`ClipHandleEdit`]s.
+    /// The drags of the clips' gain and fade handles, each one gesture of [`ClipHandleEdit`]s, and the assistive
+    /// technology `SetValue` requests on them, each one `Set`. A request during a drag is dropped.
     fn run_handles<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
+        // A drag of another handle that ends or begins in this pass reports its own event, which a request must not replace.
+        let held = cx.press_slot::<HandleDrag>().is_some();
         for clip in self.clips.iter().filter(|clip| clip.handles.is_some()) {
             for handle in Handle::ALL {
-                let Some(press) = cx.part_if_declared(handle.key().at(clip.id.0)).map(|result| result.press) else { continue };
+                let part = handle.key().at(clip.id.0);
+                let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
+                if let Some(value) = cx.intents().take_set_value_at(part)
+                    && !held
+                    && events.handle.is_none()
+                    && let Some(edit) = geometry.handle_set(clip, handle, value)
+                {
+                    events.handle = Some((clip.id, edit));
+                }
                 let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
                 if self.sweep_handles {
                     events.handle_press = Some(start.origin);
@@ -2086,7 +2129,17 @@ impl<'a> ClipLane<'a> {
                 {
                     events.select = Some(SelectionChange::Set(vec![clip]));
                 }
-                events.step = Some(LaneStep::Propose(rest));
+                // A diagonal drag can cross a track and a snap line on its first motion.
+                // Report both coordinates from that motion in the same preview.
+                if self.live_moves
+                    && events.pointer_y.is_some()
+                    && let Some((edit, snapped)) = geometry.edit(&pressed, x, mods)
+                {
+                    events.step = Some(LaneStep::Start { rest, edit });
+                    events.snapped_at = snapped;
+                } else {
+                    events.step = Some(LaneStep::Propose(rest));
+                }
             }
             PressPhase::Drag { .. } => {
                 if let Some((edit, snapped)) = geometry.edit(&pressed, x, mods) {
@@ -2097,7 +2150,7 @@ impl<'a> ClipLane<'a> {
             PressPhase::Release { click: false, .. } => {
                 // The last motion can share a frame with button-up. A stretch back to the press
                 // restores the original speed even if clamping left the displayed edge in place.
-                let last = if matches!(rest, ClipEdit::Trim { kind: TrimKind::Stretch, .. }) {
+                let last = if (self.live_moves && events.pointer_y.is_some()) || matches!(rest, ClipEdit::Trim { kind: TrimKind::Stretch, .. }) {
                     geometry.edit(&pressed, x, mods).map(|(edit, _)| edit)
                 } else {
                     None
@@ -2528,6 +2581,7 @@ impl<'a> ClipLane<'a> {
             if dash > 0.0 {
                 draw.faded(Opacity::SECONDARY, |draw| {
                     let mut y = body.top();
+                    #[expect(clippy::while_float, reason = "one turn for each dash of a clip's height")]
                     while y < body.bottom() {
                         let end = (y + dash).min(body.bottom());
                         draw.stroke(&PaintShape::Path(vec![pos2(centre.x, y), pos2(centre.x, end)]), StrokeWidth::Hairline, look.through_mark);
@@ -2562,7 +2616,8 @@ impl<'a> ClipLane<'a> {
     }
 
     /// The lane on its own turns the step of its clip gesture into an edit event under its own gesture id: the drag
-    /// begins from the edit its start proposes, each changed proposal updates it, the release commits the last one and
+    /// begins from the edit its start proposes (a live move: the resting edit, its pointer-derived edit following in
+    /// the next pass), each changed proposal updates it, the release commits the last one and
     /// a cancelled press cancels it. A read-only or disabled lane edits nothing.
     fn own_edit(step: LaneStep, cx: &mut Cx<'_, Self>) -> Option<EditEvent<ClipEdit>> {
         if cx.resolved.read_only || !cx.resolved.enabled {
@@ -2582,8 +2637,16 @@ impl<'a> ClipLane<'a> {
                 *cx.press_slot::<OwnGesture>() = Some(OwnGesture { id: Some(id), before: Some(edit.clone()), now: Some(edit) });
                 Some(event)
             }
-            (LaneStep::Propose(edit), Some((_, _, now))) if now == edit => None,
-            (LaneStep::Propose(edit), Some((id, _, _))) => {
+            // A live move begins from the resting edit, so a cancel or an undo restores it; the pointer-derived edit
+            // is proposed by the next pass of the drag, which differs from the held one.
+            (LaneStep::Start { rest, .. }, None) => {
+                let id = next_gesture_id(&cx.response.ctx);
+                let event = EditEvent::begin(id, Mixed::Same(rest.clone()), label, None);
+                *cx.press_slot::<OwnGesture>() = Some(OwnGesture { id: Some(id), before: Some(rest.clone()), now: Some(rest) });
+                Some(event)
+            }
+            (LaneStep::Propose(edit) | LaneStep::Start { edit, .. }, Some((_, _, now))) if now == edit => None,
+            (LaneStep::Propose(edit) | LaneStep::Start { edit, .. }, Some((id, _, _))) => {
                 if let Some(gesture) = cx.press_slot::<OwnGesture>().as_mut() {
                     gesture.now = Some(edit.clone());
                 }
@@ -2716,7 +2779,7 @@ impl Component for ClipLane<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(axis) = time_axis(&cx.env) {
-            self.lane_access(access, axis.time_rect(cx.rect), cx.visible, &axis, &cx.style.clip, &cx.words::<TimelineWords>());
+            self.lane_access(access, axis.time_rect(cx.rect), &axis, &cx.style.clip, cx);
         }
     }
 
@@ -2791,6 +2854,7 @@ pub(super) fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &
     }
     let height = body.height();
     let mut x = body.left() - height;
+    #[expect(clippy::while_float, reason = "one turn for each stripe across a lane, a quarter of a control's height apart")]
     while x < body.right() {
         let (from, to) = (x.max(body.left()), (x + height).min(body.right()));
         if from < to {
@@ -2822,6 +2886,7 @@ struct Lane<'a> {
     stretch_edges: Option<&'a dyn Fn(ClipId) -> bool>,
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
+    live_moves: bool,
     tolerance: f32,
     /// The height of the band a clip's name takes at its top.
     name_band: f32,
@@ -2890,7 +2955,7 @@ impl Lane<'_> {
         }
         let left = self.lane.left();
         let square = |x: f32, y: f32| Rect::from_min_size(pos2(x.clamp(area.left(), area.right() - side), y), vec2(side, side));
-        let gain = if handles.gain.is_nan() { 0.0 } else { handles.gain.clamp(0.0, 1.0) };
+        let gain = gain_position(handles.gain);
         let fade_in = self.axis.x_of(clip.range.start + handles.fade_in, left);
         let fade_out = self.axis.x_of(clip.range.end() - handles.fade_out, left);
         Some([
@@ -2946,6 +3011,39 @@ impl Lane<'_> {
         };
         let length = wanted.clamp(Tick::ZERO, clip.range.duration.max(Tick::ZERO));
         (ClipHandleEdit::FadeLength { edge, length }, hit.filter(|_| length == wanted))
+    }
+
+    /// The edit that sets `clip`'s `handle` to `value`, the number its node shows: a gain's position, or a fade's length
+    /// in seconds with its far end on a frame. `None` where that changes nothing, and for a gain edited by its travel.
+    fn handle_set(&self, clip: &ClipInfo<'_>, handle: Handle, value: f64) -> Option<EditEvent<ClipHandleEdit>> {
+        let rest = handle.rest(clip.handles?, false);
+        let now = match rest {
+            ClipHandleEdit::Gain(gain) => {
+                let wanted = value.clamp(0.0, 1.0) as f32;
+                if wanted == gain_position(gain) {
+                    return None;
+                }
+                ClipHandleEdit::Gain(wanted)
+            }
+            ClipHandleEdit::FadeLength { edge, length } => {
+                let most = clip.range.duration.max(Tick::ZERO);
+                let wanted = Tick::from_seconds_f64(value).clamp(Tick::ZERO, most);
+                // The length its node shows, which can end off the frame grid.
+                let shown = length.clamp(Tick::ZERO, most);
+                if value == shown.seconds() || wanted == shown {
+                    return None;
+                }
+                let length = match edge {
+                    // No fade and one over the whole clip, whose ends can be off the frame grid.
+                    _ if wanted == Tick::ZERO || wanted == most => wanted,
+                    ClipEdge::In => self.rate_snap(clip.range.start + wanted) - clip.range.start,
+                    ClipEdge::Out => clip.range.end() - self.rate_snap(clip.range.end() - wanted),
+                };
+                ClipHandleEdit::FadeLength { edge, length: length.clamp(Tick::ZERO, most) }
+            }
+            _ => return None,
+        };
+        (now != rest).then(|| EditEvent::set(Mixed::Same(rest), now, Arc::from(clip.name), None))
     }
 
     // A cut name belongs to the clip part. Keep the menu clear even when the ellipsis
@@ -3249,7 +3347,9 @@ impl Lane<'_> {
                     let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
-                    let raw = self.rate_snap(moved);
+                    // Rounding the movement to a frame before applying a coarser grid can
+                    // put a pointer that crossed the midpoint back in the previous cell.
+                    let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
                     // The moved clips' own edges are no targets: they move with the drag.
                     let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
                     let (offset, hit) = if start != first + raw {

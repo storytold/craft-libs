@@ -181,6 +181,9 @@ pub struct Overrides {
     pub values: AppValues,
     /// The child `Ui`'s id salt, as `ui.push_id` gives it: the ids of what it shows derive from it.
     pub id_salt: Option<egui::Id>,
+    /// The child `Ui`'s scope id itself, whatever holds it: what it shows keeps its ids, and the focus, when the caller
+    /// moves it from one body to another (a `Row` to a `Stack`). Wins over `id_salt`. One scope of an id shows at a time.
+    pub scope_id: Option<egui::Id>,
 }
 
 /// How a scope changes the built-in text: the only override path for words.
@@ -244,7 +247,11 @@ impl Overrides {
 pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnOnce(&mut Ui) -> R) -> R {
     let mut overrides = Overrides::default();
     set(&mut overrides);
-    let id_salt = overrides.id_salt.take();
+    let id = match (overrides.scope_id.take(), overrides.id_salt.take()) {
+        (Some(scope), _) => child::ScopeId::Own(scope),
+        (None, Some(salt)) => child::ScopeId::Salted(salt),
+        (None, None) => child::ScopeId::Unsalted,
+    };
     let outer = Env::of(ui);
     let ctx = ui.ctx().clone();
     // A bar scope's focused text fields take the wheel over what of the scope shows: the clip at its start.
@@ -264,7 +271,7 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
     }
     let direction = (inner.direction != outer.direction).then(|| inner.direction.is_rtl());
     let disabled = !inner.enabled;
-    child::scope(ui, id_salt, disabled, direction, |child| {
+    child::scope(ui, id, disabled, direction, |child| {
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })

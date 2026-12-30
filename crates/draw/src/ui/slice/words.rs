@@ -16,6 +16,9 @@ craft_ui::words! {
         new_slice: "sliceTool.newSlice" = "New Slice";
         move_slice: "sliceTool.moveSlice" = "Move Slice";
         resize_slice: "sliceTool.resizeSlice" = "Resize Slice";
+        /// The labels of the readout of a slice being drawn: its width and height.
+        readout_width: "sliceTool.readoutWidth" = "W:";
+        readout_height: "sliceTool.readoutHeight" = "H:";
         /// The tool's name for assistive technology.
         tool: "sliceTool.tool" = "Slice";
         handle_top_left: "sliceTool.handleTopLeft" = "Top left handle";
@@ -35,6 +38,8 @@ craft_ui::words! {
         hide_auto: "slice.hideAuto" = "Hide Auto Slices";
         /// The name of the bar's command strips.
         commands: "slice.commands" = "Slice commands";
+        /// The name of the bar's stacking order strip.
+        stacking: "slice.stacking" = "Slice stacking order";
         options_title: "slice.optionsTitle" = "Slice Options";
         kind: "slice.kind" = "Slice Type";
         image: "slice.image" = "Image";

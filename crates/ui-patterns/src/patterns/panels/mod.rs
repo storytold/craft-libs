@@ -1,5 +1,5 @@
 //! Panel and overlay patterns: `Panel`, `Inspector`, `HistoryPanel`, `EventsPanel`, `ModifierKeysPanel`, `CommandPalette` (a centred
-//! box, or in place under a search box through `PaletteFace::InPlace`) and `Tour`.
+//! box, in place under a search box through `PaletteFace::InPlace`, or docked in a panel through `PaletteFace::Docked`) and `Tour`.
 
 mod words;
 
@@ -23,6 +23,6 @@ pub use modifier_keys::ModifierKeysPanel;
 pub(crate) mod palette;
 pub(crate) mod tour;
 
-pub use palette::{CommandPalette, PaletteFace, PaletteOutput, PaletteState, RESULTS};
+pub use palette::{CommandPalette, PaletteFace, PaletteOutput, PaletteState, PaletteView, RESULTS, SeeAll};
 pub use tour::{Tour, TourEvent, TourOutput, TourStep};
 pub use words::PanelWords;

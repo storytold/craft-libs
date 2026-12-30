@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crate::blend::BlendMode;
-use crate::compression::{Compression, PlaneLayout, decode_planes, encode_planes, rle_widening_len};
+use crate::compression::{Compression, MAX_DECODED_BYTES, PlaneLayout, decode_planes_within, encode_planes, rle_widening_len};
 use crate::error::{PsdError, Result};
 use crate::header::{MAX_DIMENSION, Version};
 use crate::io::{Reader, Sink, WriteExt, append_with, decode_legacy_name, read_pascal, write_pascal};
@@ -448,20 +448,19 @@ impl ChannelData {
     /// Decodes into planar big-endian samples. An uncompressed channel left in the source reads
     /// only the bytes of its plane, however many bytes the channel says it holds.
     pub fn decode(&self, width: usize, height: usize, depth: u16, version: Version) -> Result<Vec<u8>> {
+        self.decode_within(width, height, depth, version, MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::decode`] with the caller's limit on the decoded bytes in place of
+    /// [`MAX_DECODED_BYTES`].
+    pub fn decode_within(&self, width: usize, height: usize, depth: u16, version: Version, max_bytes: u64) -> Result<Vec<u8>> {
         let layout = PlaneLayout { planes: 1, width, height, depth, version };
+        let total = layout.decoded_len_within(max_bytes)?;
         match (self.compression, &self.stored) {
-            (Some(Compression::Raw), Some(s)) => {
-                let total = layout.decoded_len()?;
-                if s.len < total as u64 {
-                    // The error `decode_planes` gives for a channel shorter than its plane.
-                    let have = s.len as usize;
-                    return Err(PsdError::UnexpectedEof { offset: have, needed: total - have });
-                }
-                s.read_part(0, total as u64)
-            }
-            (Some(c), _) => decode_planes(c, &self.encoded()?, &layout),
+            (Some(Compression::Raw), Some(s)) => s.read_prefix(total),
+            (Some(c), _) => decode_planes_within(c, &self.encoded()?, &layout, max_bytes),
             (None, _) => {
-                if layout.decoded_len()? == 0 {
+                if total == 0 {
                     Ok(Vec::new())
                 } else {
                     Err(PsdError::invalid("channel has no data"))
@@ -618,9 +617,15 @@ impl LayerRecord {
 
     /// Decodes a channel's samples (planar, big-endian).
     pub fn decode_channel(&self, id: i16, depth: u16, version: Version) -> Result<Vec<u8>> {
+        self.decode_channel_within(id, depth, version, MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::decode_channel`] with the caller's limit on the decoded bytes in place of
+    /// [`MAX_DECODED_BYTES`].
+    pub fn decode_channel_within(&self, id: i16, depth: u16, version: Version, max_bytes: u64) -> Result<Vec<u8>> {
         let ch = self.channel(id).ok_or_else(|| PsdError::invalid(format!("layer has no channel {id}")))?;
         let (w, h) = self.channel_rect(id).size()?;
-        ch.decode(w, h, depth, version)
+        ch.decode_within(w, h, depth, version, max_bytes)
     }
 
     pub(crate) fn read(r: &mut Reader<'_>, version: Version) -> Result<(Self, Vec<u64>)> {
