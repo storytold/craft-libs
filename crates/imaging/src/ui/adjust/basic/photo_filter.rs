@@ -235,7 +235,6 @@ impl std::ops::Deref for PhotoFilterOutput {
 /// - Density 0..100 %, default 25 on a reset; Preserve Luminosity a `Set`.
 /// - In a dialog the checkbox reads "Preserve luminosity", as the reference application's Photo Filter dialog writes
 ///   it; the Properties panel keeps "Preserve Luminosity".
-
 /// - In the Properties panel the captions read "Filter:", "Color:" and "Density:", the preset select reaches the
 ///   row's end, Density writes its "%" after the field, and the swatch is named "Photo Filter Color". The dialog keeps
 ///   "Filter", "Color", "Density", a content-wide select and "Filter Color". A preset pick's edit is labelled "Filter"
