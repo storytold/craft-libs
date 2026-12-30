@@ -814,14 +814,42 @@ mod tests {
                 assert_eq!(shown.u32(t::PREVIEW_COLOR_SPACE), Some(2));
             }
         }
-        // not a baseline JPEG, sampled as TIFF can't say, or cut short
+        // not a baseline JPEG, sampled as TIFF can't say, RGB, or cut short
         let mut progressive = small.clone();
         progressive[3] = 0xc2;
         let cut = large[..large.len() - 2].to_vec();
-        for bad in [Vec::new(), progressive, jpeg((6, 4), &[0x11; 4]), jpeg((6, 4), &[0x12, 0x11, 0x11]), jpeg((6, 4), &[0x11, 0, 0]), cut] {
+        let mut named_rgb = large.clone();
+        for (at, id) in [12, 15, 18].into_iter().zip(*b"RGB") {
+            named_rgb[at] = id;
+        }
+        let adobe = |transform: u8| {
+            let segment = [&[0xff, 0xee, 0, 14][..], b"Adobe", &[0, 100, 0, 0, 0, 0, transform]].concat();
+            [&large[..2], &segment, &large[2..]].concat()
+        };
+        let ycc = DngWriteOptions { previews: vec![preview(adobe(1))], ..Default::default() };
+        assert!(write_dng(&raw, &ycc).is_ok());
+        let sampled = [&[0x11; 4][..], &[0x12, 0x11, 0x11], &[0x11, 0, 0], &[0]].map(|s| jpeg((6, 4), s));
+        for bad in [Vec::new(), progressive, cut, named_rgb, adobe(0)].into_iter().chain(sampled) {
             let opts = DngWriteOptions { previews: vec![preview(bad.clone())], ..Default::default() };
             assert!(matches!(write_dng(&raw, &opts), Err(RawError::Unsupported(_))), "{bad:?}");
         }
+    }
+
+    /// The raw image of a small lossy DNG is a single JPEG, which can hold more bytes than the preview.
+    #[test]
+    fn a_lossy_raw_image_is_not_taken_for_the_preview() {
+        let mut raw = tiny_raw();
+        (raw.width, raw.height, raw.cpp, raw.bits) = (2, 1, 3, 8);
+        raw.data = RawData::U16(vec![1, 2, 3, 250, 251, 252]);
+        raw.active_area = Rect::new(0, 0, 2, 1);
+        raw.crop = raw.active_area;
+        let (tile, shown) = (jpeg((600, 400), &[0x21, 0x11, 0x11]), jpeg((6, 4), &[0x11]));
+        assert!(tile.len() > shown.len());
+        let preview =
+            DngPreview { jpeg: shown.clone(), color_space: PreviewColorSpace::Srgb, application: None, date_time: None, settings_digest: None };
+        let opts = DngWriteOptions { previews: vec![preview], ..Default::default() };
+        let bytes = write_lossy_dng(&DngImage::from(&raw), &opts, 16, 90, &[0; 256], &|_, _, _| Ok(tile.clone())).unwrap();
+        assert_eq!(crate::embedded_jpeg_preview(&bytes), Some(shown));
     }
 
     #[test]

@@ -233,8 +233,8 @@ pub(crate) fn baseline_jpeg(b: &[u8]) -> Option<BaselineJpeg> {
     // (per component: its number, its sampling factors as two nibbles, its table)
     let factors = |c: usize| at(11 + 3 * c).map(|v| (u16::from(v >> 4), u16::from(v & 15)));
     let subsampling = match components {
-        1 => [1, 1],
-        3 => {
+        1 if factors(0).is_some_and(|(h, v)| h > 0 && v > 0) => [1, 1],
+        3 if !stores_rgb(b, i) => {
             let ((lh, lv), (ch, cv)) = (factors(0)?, factors(1)?);
             if factors(2)? != (ch, cv) || lh.checked_rem(ch)? != 0 || lv.checked_rem(cv)? != 0 {
                 return None;
@@ -251,6 +251,26 @@ pub(crate) fn baseline_jpeg(b: &[u8]) -> Option<BaselineJpeg> {
         components,
         subsampling,
     })
+}
+
+/// Whether the three components of the JPEG with its frame header at `frame` are RGB, by the rule of craft-jpeg:
+/// an Adobe segment says so, or their numbers spell it.
+fn stores_rgb(b: &[u8], frame: usize) -> bool {
+    let mut i = 2usize;
+    while let (true, Some(&[0xff, marker, hi, lo])) = (i < frame, b.get(i..).and_then(|s| s.first_chunk())) {
+        if marker == 0xff {
+            i += 1;
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes([hi, lo]));
+        if marker == 0xee
+            && let Some([b'A', b'd', b'o', b'b', b'e', .., 0]) = b.get(i + 4..i + 2 + len).and_then(|s| s.first_chunk::<12>())
+        {
+            return true;
+        }
+        i += 2 + len;
+    }
+    [10, 13, 16].map(|k| b.get(frame + k).copied()) == [Some(b'R'), Some(b'G'), Some(b'B')]
 }
 
 fn is_jxl(b: &[u8]) -> bool {
@@ -330,7 +350,11 @@ fn candidates<'a>(data: &'a [u8], ifd: &Ifd, base: u64, out: &mut Vec<&'a [u8]>,
             out.push(s);
         }
     }
+    // (a lossy DNG's raw image is a JPEG too, of samples nothing has rendered)
+    let raw_tile =
+        ifd.u16(t::COMPRESSION) == Some(34892) && matches!(ifd.u16(t::PHOTOMETRIC), Some(t::photometric::CFA | t::photometric::LINEAR_RAW));
     if matches!(ifd.u16(t::COMPRESSION), Some(6) | Some(7) | Some(34892))
+        && !raw_tile
         && let Ok(info) = ifd.image()
         && let Some(chunk) = info.single_chunk(data.len() as u64)
         && let Some(s) = chunk_bytes(data, &chunk)
