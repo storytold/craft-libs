@@ -73,7 +73,7 @@ fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
     };
     // The whole word first, as Hunspell does: a hyphenated entry or user word.
     if w.contains('-') {
-        return known(d, w) || w.split('-').all(|p| p.chars().count() <= 1 || known(d, p) || crate::spelling::skipped_part(p, opts));
+        return known(d, w) || w.split('-').all(|p| p.chars().count() <= 1 || known(d, p) || crate::spelling::skipped_part(d, w, p, opts));
     }
     known(d, w)
 }

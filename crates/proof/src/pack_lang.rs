@@ -399,11 +399,11 @@ fn check_word(d: &AffixDict, original: &str, word: &str, language: &str, opts: &
     if dutch && !original.starts_with('\'') && known_elision() {
         return false;
     }
-    let part = |p: &str| p.chars().count() <= 1 || known(p) || crate::spelling::skipped_part(p, opts);
+    let part = |p: &str| p.chars().count() <= 1 || known(p) || crate::spelling::skipped_part(d, word, p, opts);
     if language == "ca"
         && let Some((head, tail)) = word.split_once(['\'', '’'])
         && CATALAN_ELISIONS.contains(&head.to_lowercase().as_str())
-        && crate::spelling::skipped_part(tail, opts)
+        && crate::spelling::skipped_part(d, word, tail, opts)
     {
         return true;
     }
@@ -547,12 +547,12 @@ mod tests {
     #[test]
     fn an_abbreviation_joined_to_a_word_is_skipped_like_one_alone() {
         let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD Z\n", "3\nModell\nAnti\nLLM-Anti/Z\n", &[]).unwrap();
-        for lang in ["de", "sv", "ca"] {
+        for lang in ["de", "sv", "ca", "nl"] {
             assert!(check_word(&d, "LLM-Modell", "LLM-Modell", lang) && check_word(&d, "Anti-LLM", "Anti-LLM", lang), "{lang}");
             assert!(!check_word(&d, "LLM-Modelll", "LLM-Modelll", lang), "{lang}");
             assert_eq!(check_word(&d, "l’IEC", "l’IEC", lang), lang == "ca", "{lang}");
+            assert!(!check_word(&d, "LLM-Anti", "LLM-Anti", lang), "a forbidden word stays wrong: {lang}");
         }
-        assert!(!check_word(&d, "LLM-Anti", "LLM-Anti", "ca"), "a forbidden word stays wrong");
         let capitals = crate::Options { ignore_uppercase: false, ..Default::default() };
         assert!(!super::check_word(&d, "LLM-Modell", "LLM-Modell", "de", &capitals));
     }

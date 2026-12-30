@@ -57,7 +57,7 @@ fn scowl_embedded() -> bool {
 /// every dictionary language; what stands beside the abbreviation is still checked.
 #[test]
 fn an_abbreviation_joined_to_a_word_is_skipped_like_one_alone() {
-    let d = affix::AffixDict::from_hunspell("SET UTF-8\n", "2\nkarta\nanti\n", &[]).unwrap();
+    let d = affix::AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD Z\n", "4\nkarta\nanti\nXYZ-karta/Z\nl'XYZ/Z\n", &[]).unwrap();
     type Check = fn(&affix::AffixDict, &str) -> bool;
     let languages: [(&str, Check); 7] = [
         ("cs", cs::is_correct_with),
@@ -75,6 +75,7 @@ fn an_abbreviation_joined_to_a_word_is_skipped_like_one_alone() {
         let elides = matches!(lang, "it" | "fr");
         assert_eq!((right("l'INSEE"), right("d’INSEE-karta")), (elides, elides), "{lang}");
         assert!(!right("kart'INSEE") && !right("l'insee"), "{lang}");
+        assert!(!right("XYZ-karta") && !right("l'XYZ"), "a forbidden word stays wrong: {lang}");
     }
     let capitals = Options { ignore_uppercase: false, ..Options::default() };
     assert!(!fr::check(&d, "l'INSEE", &capitals) && !fr::check(&d, "LLM-karta", &capitals));

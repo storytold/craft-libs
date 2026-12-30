@@ -104,7 +104,8 @@ fn check(d: &AffixDict, word: &str, lang: ProofLang, opts: &crate::Options) -> b
         return true;
     };
     if w.contains('-') {
-        return known(d, w, lang) || w.split('-').all(|p| p.chars().count() <= 1 || known(d, p, lang) || crate::spelling::skipped_part(p, opts));
+        return known(d, w, lang)
+            || w.split('-').all(|p| p.chars().count() <= 1 || known(d, p, lang) || crate::spelling::skipped_part(d, w, p, opts));
     }
     known(d, w, lang)
 }

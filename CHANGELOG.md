@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-proof: abbreviations joined to a word aren't marked
 
-- When words in capitals are ignored (the default), so is an abbreviation of up to six letters in a hyphenated word (`LLM-Modell`, `ÖPNV-Ticket`) or after an elision in French, Italian and Catalan (`l'INSEE`, `d'IBM`, `l'IEC`). Indonesian and Russian already did this for hyphens; now every language with a dictionary does.
+- When words in capitals are ignored (the default), so is an abbreviation of up to six letters in a hyphenated word (`LLM-Modell`, `ÖPNV-Ticket`) or after an elision in French, Italian and Catalan (`l'INSEE`, `d'IBM`, `l'IEC`). Indonesian and Russian already did this for hyphens; now the other languages with a Hunspell dictionary do, except English. A joined word the dictionary forbids stays wrong.
 
 ### craft-pathops: a point inside a thin curved wall
 

@@ -48,9 +48,10 @@ pub(crate) fn in_capitals(w: &str) -> bool {
 }
 
 /// Is `part`, joined to another word by a hyphen (`LLM-Modell`) or after an elision (`l'INSEE`),
-/// an abbreviation `opts` skip, as they do one that stands alone?
-pub(crate) fn skipped_part(part: &str, opts: &Options) -> bool {
-    opts.ignore_uppercase && capitals_part(part, ABBREVIATION_LETTERS)
+/// an abbreviation `opts` skip, as they do one that stands alone? Not when `d` forbids `whole`, the
+/// word it is part of.
+pub(crate) fn skipped_part(d: &AffixDict, whole: &str, part: &str, opts: &Options) -> bool {
+    opts.ignore_uppercase && capitals_part(part, ABBREVIATION_LETTERS) && !d.explicitly_forbidden(whole)
 }
 
 /// Is `part` of a hyphenated word an abbreviation Ignore words in UPPERCASE skips: at most `max`

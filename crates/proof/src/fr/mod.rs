@@ -49,24 +49,28 @@ pub(crate) fn check(d: &AffixDict, word: &str, opts: &Options) -> bool {
     if known(d, &w) {
         return true;
     }
-    if elided(&w, opts) {
+    if elided(d, original, &w, opts) {
         return true;
     }
     let part = |p: &str| {
         let straight = p.replace('’', "'");
-        p.chars().count() <= 1 || known(d, p) || known(d, &straight) || elided(&straight, opts) || crate::spelling::skipped_part(p, opts)
+        p.chars().count() <= 1
+            || known(d, p)
+            || known(d, &straight)
+            || elided(d, original, &straight, opts)
+            || crate::spelling::skipped_part(d, original, p, opts)
     };
     original.contains('-') && original.split('-').all(|p| !p.is_empty() && part(p))
 }
 
 /// Is `w` an elision of what the dictionary can't know: a word of the user dictionary, or an
-/// abbreviation the options skip (`l'INSEE`)?
-fn elided(w: &str, opts: &Options) -> bool {
+/// abbreviation the options skip (`l'INSEE`)? `w` is `whole` or a hyphenated part of it.
+fn elided(d: &AffixDict, whole: &str, w: &str, opts: &Options) -> bool {
     w.split_once('\'').is_some_and(|(head, tail)| {
         ELISIONS.contains(&head.to_lowercase().as_str())
             && !tail.is_empty()
             && !tail.contains('\'')
-            && (crate::in_user_dictionary(&tail.to_lowercase()) || crate::spelling::skipped_part(tail, opts))
+            && (crate::in_user_dictionary(&tail.to_lowercase()) || crate::spelling::skipped_part(d, whole, tail, opts))
     })
 }
 
