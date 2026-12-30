@@ -963,8 +963,8 @@ fn reciprocal(v: Option<f64>) -> Option<craft_tiff::Value> {
 /// Serialise the interchange subset of `meta` as a TIFF-structured Exif block (little-endian, no
 /// `Exif\0\0` prefix): IFD0 (make, model, software, artist, copyright, description, orientation,
 /// date), the Exif IFD (capture settings, lens) and, when present, the GPS IFD.
-/// [`read_exif`] gives the same capture settings back. The serial numbers of the camera and the lens are not
-/// written, since they identify a person's equipment.
+/// [`read_exif`] gives the same capture settings back, fractions to six decimals. The serial numbers of the
+/// camera and the lens are not written, since they identify a person's equipment.
 pub fn write_exif(meta: &Metadata) -> Vec<u8> {
     use craft_tiff::writer::{rational, srational};
     use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value};
@@ -1084,11 +1084,18 @@ mod write_tests {
     #[test]
     fn unknown_lens_apertures_and_impossible_lengths_are_not_made_up() {
         let m = Metadata { lens_spec: Some([24.0, 70.0, 0.0, f64::NAN]), focal_length_35mm: Some(1e9), ..Default::default() };
-        let written = Tiff::parse(&write_exif(&m)).unwrap();
+        let bytes = write_exif(&m);
+        let written = Tiff::parse(&bytes).unwrap();
         let exif = written.exif().unwrap();
         let lens = exif.get(t::LENS_SPECIFICATION).map(|e| e.value.clone());
         assert_eq!(lens, Some(craft_tiff::Value::Rational(vec![(24, 1), (70, 1), (0, 0), (0, 0)])));
         assert!(exif.get(t::FOCAL_LENGTH_35MM).is_none());
+        // and reading keeps the range, with no f-number where none is known
+        let back = read_exif(&bytes);
+        let [short, long, wide, narrow] = back.lens_spec.unwrap();
+        assert_eq!((short, long), (24.0, 70.0));
+        assert!([wide, narrow].iter().all(|v| v.is_nan() || *v <= 0.0), "{wide} {narrow}");
+        assert_eq!(back.focal_length_35mm, None);
     }
 
     /// A deserialized offset can be any i16, `i16::MIN` included: writing must not overflow.
