@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: channel, area and color model names show in the app's words
+
+- The channel names ("Red", "Saturation"), the color area names ("Saturation and brightness") and the color model names of
+  `ColorPicker`, `ColorPanel` and `ColorHud` are words now, as the rest of their text is, so an app's `Words` translates
+  them. Before, they were English in every language. The names of an app's own `ColorModel` go through the same words.
+- craft-ui-contract: a control whose `SideLabel` is hidden takes its accessible name from the label in the app's words.
+  Before, a `Word` label gave it the English text.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a

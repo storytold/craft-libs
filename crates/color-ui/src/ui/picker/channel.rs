@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::{PaintShape, StrokeWidth};
-use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Word};
 use craft_ui::runtime::memory::sub;
 use craft_ui::runtime::pointer;
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx};
@@ -145,11 +145,11 @@ impl ChannelUnit {
 }
 
 /// Channel `channel` of `model`'s accessible name: the channel's name, or its qualified name ("OKLCH hue") when
-/// another of the `visible` models has a channel of that name.
+/// another of the `visible` models has a channel of that name. It shows in the words of its scope.
 pub(crate) fn channel_name(model: &dyn ColorModel, channel: usize, visible: &[&dyn ColorModel]) -> Label {
     let ch = model.channels()[channel];
     let clash = visible.iter().any(|m| m.id() != model.id() && m.channels().iter().any(|other| other.name == ch.name));
-    Label::from(if clash { ch.qualified } else { ch.name })
+    Label::from(Word::plain(if clash { ch.qualified } else { ch.name }))
 }
 
 /// The style of a track ramp: the line round its edge.

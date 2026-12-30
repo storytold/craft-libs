@@ -9,7 +9,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, MeasureCx, PaintUi, Props as _, Role, Sizing, WordSetCx as _,
 };
 use craft_ui::primitives::ContentPainterCx;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, Word};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::{ComponentStyle, MarkerLook, StyleColor, StyleCx};
 use craft_ui::value_drag::{PointMark, PointPicker};
@@ -290,7 +290,7 @@ impl Component for ColorArea<'_> {
         let channels = self.channels();
         let names = match &self.names {
             Some(names) => names.clone().map(|name| cx.env.resolve(&name).as_str().to_owned()),
-            None => channels.map(|channel| model.channels()[channel].name.to_owned()),
+            None => channels.map(|channel| cx.env.resolve(&Label::from(Word::plain(model.channels()[channel].name))).as_str().to_owned()),
         };
         let text = |at: usize| spoken(&names[at], model, channels[at], values.values[channels[at]]);
         access.value(format!("{}, {}", text(0), text(1)));

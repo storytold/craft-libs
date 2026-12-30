@@ -24,6 +24,8 @@ pub(crate) mod test_rig;
 pub(crate) mod value;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) mod web_hex_tests;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod words_tests;
 
 use std::sync::Arc;
 

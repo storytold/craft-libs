@@ -16,7 +16,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::{ClipItem, Commands as _};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, Word};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::style::TypeRole;
 use craft_ui::text::{HexField, TextField};
@@ -137,8 +137,9 @@ impl<'a> Body<'a> {
                 Self::working_line(ui, pass, &words);
             }
             if self.models.len() > 1 {
-                let entries: Vec<Entry<&'static str>> = self.models.iter().map(|m| Entry::new(m.id(), Label::from(m.name()))).collect();
-                let label = words.color_model.fill(&[("model", model.name())]);
+                let entries: Vec<Entry<&'static str>> = self.models.iter().map(|m| Entry::new(m.id(), Label::from(Word::plain(m.name())))).collect();
+                let name = Env::of(ui).words.get(Word::plain(model.name()));
+                let label = words.color_model.fill(&[("model", &name)]);
                 let out = Select::new(label, Bind::given(model.id()), &entries).show(ui);
                 if let Some(picked) = out.value() {
                     got.model_pick = Some(*picked);
@@ -202,7 +203,7 @@ impl<'a> Body<'a> {
         let values = pass.shown.area_values(model, &pass.rules);
         let levels = pass.rules.web.then_some(WEB_LEVELS);
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
-            let mut area = ColorArea::new(Label::from(mode.name()), mode, Bind::given(values))
+            let mut area = ColorArea::new(Label::from(Word::plain(mode.name())), mode, Bind::given(values))
                 .keep_primary_drag_on_escape(self.layout == ColorPickerLayout::Full)
                 .names([channel_name(model, across, visible), channel_name(model, down, visible)])
                 .shape(shape)

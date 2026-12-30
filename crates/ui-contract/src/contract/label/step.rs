@@ -68,9 +68,9 @@ pub(crate) struct LabelIn<'a> {
 /// line (resolved) as the control's description. The mark takes no Tab stop, so this is how the keyboard reaches what it
 /// explains.
 fn field_label(env: &Env, input: &LabelIn<'_>, id: Id, rect: Rect) -> FieldLabel {
-    let mut label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status).tooltip(input.tooltip.cloned());
-    label.is_link = input.side.press == super::props::LabelPress::Link;
     let resolved = |text| env.view().resolve(text).as_str().to_owned();
+    let mut label = FieldLabel::new(id, rect, resolved(input.text)).role(input.side.role).status(input.status).tooltip(input.tooltip.cloned());
+    label.is_link = input.side.press == super::props::LabelPress::Link;
     let info = input.side.info.as_ref().map(|info| crate::contract::tooltip::resolve_spec(&env.view(), info.spec(), input.enabled));
     let described: Vec<String> = input.side.detail.as_ref().map(resolved).into_iter().chain(info).chain(input.help.map(resolved)).collect();
     if described.is_empty() { label } else { label.detail(described.join(". ")) }

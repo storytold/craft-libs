@@ -15,7 +15,7 @@ use craft_ui::contract::{
     PaintUi, PartsCx, Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
 };
 use craft_ui::popover::Popover;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, Word};
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::overlay::CloseReason;
@@ -565,8 +565,8 @@ impl Component for HudPick<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let model = MODE.model();
         let values = self.values(cx.value().copied().unwrap_or(BLACK));
-        ui.face(AREA, ColorArea::new(Label::from(MODE.name()), MODE, Bind::given(values)));
-        let hue = Label::from(model.channels()[MODE.strip()].name.to_owned());
+        ui.face(AREA, ColorArea::new(Label::from(Word::plain(MODE.name())), MODE, Bind::given(values)));
+        let hue = Label::from(Word::plain(model.channels()[MODE.strip()].name));
         match self.geometry(cx.style).hue {
             HueShape::Strip { .. } => ui.face(HUE, ColorStrip::new(hue, MODE, Bind::given(values))),
             HueShape::Ring { band, .. } => ui.face(HUE, HueRing::new(hue, Bind::given(values), band)),
