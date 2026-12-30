@@ -231,7 +231,7 @@ impl BlurPins {
     }
 
     /// Adds a pin at `at` (inside the bounds; not for Tilt-Shift, not past [`MAX_PINS`]) with the
-    /// selected pin's amount and shape, and selects it. Returns whether it was added.
+    /// default angle and circle for Spin, otherwise the selected pin's amount and shape. Selects it on success.
     pub fn add(&mut self, at: Point) -> bool {
         // pc: crates/ui-egui/src/dialogs/blur_pins.rs:571-583 (`Grab::New`).
         let b = self.bounds;
@@ -240,10 +240,11 @@ impl BlurPins {
             return false;
         }
         let from = self.selected.and_then(|index| self.pins.get(index)).copied();
-        let amount = from.map_or(DEFAULT_AMOUNT, |pin| pin.amount).clamp(0.0, self.kind.max());
+        let amount =
+            if self.kind == BlurKind::Spin { DEFAULT_AMOUNT } else { from.map_or(DEFAULT_AMOUNT, |pin| pin.amount).clamp(0.0, self.kind.max()) };
         let iris = match self.kind {
             BlurKind::Iris => Some(from.and_then(|pin| pin.iris).unwrap_or_else(IrisShape::iris)),
-            BlurKind::Spin => Some(from.and_then(|pin| pin.iris).unwrap_or_else(IrisShape::spin)),
+            BlurKind::Spin => Some(IrisShape::spin()),
             BlurKind::Field | BlurKind::TiltShift => None,
         };
         let (x, y) = self.from_document(at);
