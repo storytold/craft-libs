@@ -70,6 +70,17 @@ pub fn strip_think_blocks(raw: &str) -> String {
     raw.trim().to_string()
 }
 
+/// Finalize a decoded Qwen3 completion: strips a leading `<think>...</think>` block and returns a
+/// typed [`AiError::Inference`] error if non-empty output contained only reasoning (or an
+/// unterminated `<think>` block) with no final answer.
+fn finalize_qwen3_output(decoded: &str) -> Result<String, AiError> {
+    let cleaned = strip_think_blocks(decoded);
+    if !decoded.trim().is_empty() && cleaned.is_empty() {
+        return Err(AiError::Inference("model produced only a reasoning block without a final answer".into()));
+    }
+    Ok(cleaned)
+}
+
 /// A downloaded GGUF loaded and ready. Construction is the expensive
 /// part; `complete` is then just a forward loop.
 pub struct LocalGguf {
@@ -146,10 +157,9 @@ impl LocalGguf {
         let mut sampler = LogitsProcessor::new(SEED, temp, None);
 
         let mut pos = 0usize;
-        let max_tokens = opts.max_tokens.min(4096);
-        let mut generated: Vec<u32> = Vec::with_capacity(max_tokens as usize);
+        let mut generated: Vec<u32> = Vec::with_capacity(opts.max_tokens.min(4096) as usize);
         let mut hit_eos = false;
-        for step in 0..max_tokens {
+        for step in 0..opts.max_tokens {
             if step % 4 == 0 && !cancel() {
                 return Err(AiError::Cancelled);
             }
@@ -168,10 +178,10 @@ impl LocalGguf {
             generated.push(next);
         }
         if !hit_eos {
-            return Err(AiError::Inference(format!("generation hit max_tokens ({max_tokens}) without EOS")));
+            return Err(AiError::Inference(format!("generation hit max_tokens ({}) without EOS", opts.max_tokens)));
         }
         let decoded = self.tokenizer.decode(&generated, true).map_err(|e| AiError::Inference(format!("decode failed: {e}")))?;
-        if self.entry.arch == Arch::Qwen3 { Ok(strip_think_blocks(&decoded)) } else { Ok(decoded) }
+        if self.entry.arch == Arch::Qwen3 { finalize_qwen3_output(&decoded) } else { Ok(decoded) }
     }
 }
 
@@ -200,16 +210,23 @@ impl Provider for LocalGguf {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_think_blocks;
+    use super::{finalize_qwen3_output, strip_think_blocks};
+    use crate::error::AiError;
 
     #[test]
     fn strip_think_blocks_removes_reasoning_tags() {
         assert_eq!(strip_think_blocks("<think>step 1\nstep 2</think>\n{\"ok\":true}"), "{\"ok\":true}");
         assert_eq!(strip_think_blocks("  <think>hidden</think> final"), "final");
         assert_eq!(strip_think_blocks("plain text"), "plain text");
-        assert_eq!(strip_think_blocks("<think>unclosed"), "");
         // Literal `<think>` tags inside JSON or body text must be preserved untouched.
         assert_eq!(strip_think_blocks("{\"tag\":\"<think>literal</think>\"}"), "{\"tag\":\"<think>literal</think>\"}");
         assert_eq!(strip_think_blocks("before <think>unclosed"), "before <think>unclosed");
+    }
+
+    #[test]
+    fn finalize_qwen3_output_rejects_reasoning_only_completions() {
+        assert_eq!(finalize_qwen3_output("<think>thoughts</think>\n{\"ok\":true}").unwrap(), "{\"ok\":true}");
+        assert!(matches!(finalize_qwen3_output("<think>unclosed"), Err(AiError::Inference(_))));
+        assert!(matches!(finalize_qwen3_output("<think>only reasoning</think>   "), Err(AiError::Inference(_))));
     }
 }

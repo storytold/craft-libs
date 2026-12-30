@@ -383,51 +383,9 @@ static AUXILIARY_CATALOGUE: &[ModelInfo] = &[
             ),
         ],
     },
-    ModelInfo {
-        id: QWEN3_ALIGNER_ID,
-        name: "Qwen3-ForcedAligner 0.6B (11 languages)",
-        multilingual: true,
-        description: "0.6 B parameters. Single-pass neural forced aligner for cut-exact word boundaries across 11 languages.",
-        license: "Apache-2.0 (Alibaba Qwen)",
-        license_url: APACHE_2_URL,
-        spdx_license: "Apache-2.0",
-        author: "Qwen",
-        source: "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B",
-        repo: "Qwen/Qwen3-ForcedAligner-0.6B",
-        revision: "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
-        role: ModelRole::Aligner,
-        resources: ModelResources { params_m: 600, ram_mb: 2400, vram_mb: 1600, mel_bins: 128, speed_hint: "~1x RT CPU, >40x GPU" },
-        files: &[
-            hf_repo!(
-                "Qwen/Qwen3-ForcedAligner-0.6B",
-                "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
-                "config.json",
-                "d616c65d46c4b90bdc651b0a0963ea932732241140f337f9bb6b0335a9c8ef09",
-                5982
-            ),
-            hf_repo!(
-                "Qwen/Qwen3-ForcedAligner-0.6B",
-                "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
-                "vocab.json",
-                "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
-                2776833
-            ),
-            hf_repo!(
-                "Qwen/Qwen3-ForcedAligner-0.6B",
-                "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
-                "merges.txt",
-                "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
-                1671853
-            ),
-            hf_repo!(
-                "Qwen/Qwen3-ForcedAligner-0.6B",
-                "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
-                "model.safetensors",
-                "47831d0e82f96b20e9034dba01a075ee06436654719f6a68289e49f1b65ce0e7",
-                1835544544
-            ),
-        ],
-    },
+    // NOTE: `qwen3-forced-aligner-0-6b` is intentionally omitted from the downloadable catalogue
+    // until its neural inference path is implemented; callers use `AcousticOnsetAligner` (5 ms
+    // zero-download) in the meantime.
     ModelInfo {
         id: ECAPA_DIARIZER_ID,
         name: "ECAPA-TDNN VoxCeleb (speaker embeddings)",
@@ -532,7 +490,7 @@ mod tests {
         assert!(find("whisper-large-v3-turbo").is_some());
         assert!(find("distil-whisper-large-v3-5").is_some());
         assert!(find_any(SILERO_VAD_ID).is_some());
-        assert!(find_any(QWEN3_ALIGNER_ID).is_some());
+        assert!(find_any(QWEN3_ALIGNER_ID).is_none(), "unavailable aligner must not be advertised as downloadable");
         assert!(find_any(ECAPA_DIARIZER_ID).is_some());
         for m in all_models() {
             assert!(m.size() > 1_000_000, "{}", m.id);

@@ -74,40 +74,48 @@ fn fnv1a_hash(bytes: &[u8]) -> u64 {
     h ^ (h >> 31)
 }
 
-/// Deterministic zero-download embedder combining normalized words, bigrams, and character
-/// trigrams via signed feature hashing into a 512-dimensional unit sphere.
+/// Deterministic zero-download embedder combining Unicode-lowercased words, word bigrams, and
+/// Unicode character trigrams via signed feature hashing into a configurable unit sphere (512-d
+/// by default).
 pub struct HashingEmbedder {
     dim: usize,
+    id: String,
 }
 
 impl Default for HashingEmbedder {
     fn default() -> Self {
-        Self { dim: 512 }
+        Self::new(512)
     }
 }
 
 impl HashingEmbedder {
     pub fn new(dim: usize) -> Self {
-        Self { dim: dim.clamp(32, 1024) }
+        let dim = dim.clamp(32, 1024);
+        Self { dim, id: format!("hashing-ngram-{dim}") }
     }
 
     fn embed_one(&self, text: &str) -> Vec<f32> {
         let mut vec = vec![0.0f32; self.dim];
         let clean = truncate_utf8(text, MAX_TEXT_BYTES);
-        let words: Vec<String> = clean.split(|c: char| !c.is_alphanumeric()).map(|w| w.to_ascii_lowercase()).filter(|w| w.len() >= 2).collect();
+        let words: Vec<String> = clean.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).filter(|w| w.chars().count() >= 2).collect();
         let add_feat = |v: &mut [f32], feat: &[u8], weight: f32| {
             let h = fnv1a_hash(feat);
             let idx = (h as usize) % v.len();
             let sign = if (h >> 63) == 0 { 1.0 } else { -1.0 };
             v[idx] += sign * weight;
         };
+        let mut tri_buf = String::with_capacity(12);
         for w in &words {
             add_feat(&mut vec, w.as_bytes(), 2.0);
-            // Character 3-grams give morphological/prefix similarity ("launching" ~ "launch").
-            let bytes = w.as_bytes();
-            if bytes.len() >= 3 {
-                for tri in bytes.windows(3) {
-                    add_feat(&mut vec, tri, 0.7);
+            // Unicode character 3-grams give morphological/prefix similarity ("launching" ~ "launch").
+            let chars: Vec<char> = w.chars().collect();
+            if chars.len() >= 3 {
+                for tri in chars.windows(3) {
+                    tri_buf.clear();
+                    for &c in tri {
+                        tri_buf.push(c);
+                    }
+                    add_feat(&mut vec, tri_buf.as_bytes(), 0.7);
                 }
             }
         }
@@ -122,7 +130,7 @@ impl HashingEmbedder {
 
 impl Embedder for HashingEmbedder {
     fn id(&self) -> &str {
-        "hashing-ngram-256"
+        &self.id
     }
 
     fn dim(&self) -> usize {
@@ -248,6 +256,21 @@ mod tests {
         let sim_related = cosine_similarity(&vecs[0], &vecs[1]);
         let sim_unrelated = cosine_similarity(&vecs[0], &vecs[2]);
         assert!(sim_related > 0.20 && sim_related > sim_unrelated + 0.10, "related={sim_related} unrelated={sim_unrelated}");
+    }
+
+    #[test]
+    fn hashing_embedder_distinguishes_dimensions_and_handles_unicode() {
+        let d512 = HashingEmbedder::default();
+        let d256 = HashingEmbedder::new(256);
+        assert_eq!(d512.id(), "hashing-ngram-512");
+        assert_eq!(d256.id(), "hashing-ngram-256");
+        assert_ne!(d512.id(), d256.id());
+
+        let mut emb = HashingEmbedder::default();
+        let vecs = emb.embed(&["Café Résumé Über", "café résumés über", "quantum physics"]).unwrap();
+        let sim_unicode = cosine_similarity(&vecs[0], &vecs[1]);
+        let sim_unrelated = cosine_similarity(&vecs[0], &vecs[2]);
+        assert!(sim_unicode > sim_unrelated + 0.30, "unicode={sim_unicode} unrelated={sim_unrelated}");
     }
 
     #[test]

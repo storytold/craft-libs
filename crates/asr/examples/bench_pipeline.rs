@@ -97,6 +97,10 @@ fn read_pcm16_wav_mono(path: &std::path::Path) -> Result<Vec<f32>, String> {
     let data = data_slice.ok_or_else(|| "WAV missing data chunk".to_string())?;
     let ch = usize::from(channels);
     let frames = data.len() / (2 * ch);
+    let out_samples = (frames as u64).saturating_mul(u64::from(SAMPLE_RATE)).div_ceil(u64::from(sample_rate));
+    if out_samples > craft_asr::MAX_SAMPLES as u64 {
+        return Err(format!("WAV duration exceeds supported limit ({} s max at {SAMPLE_RATE} Hz)", craft_asr::MAX_AUDIO_SECONDS));
+    }
     let mut mono = Vec::with_capacity(frames);
     for f in 0..frames {
         let mut sum = 0.0f32;

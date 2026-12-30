@@ -567,15 +567,10 @@ fn refine_word_bounds(audio: &[f32], vad_probs: Option<&[f32]>, t: &mut Transcri
     }
     crate::transcribe::vad::tighten_words(audio, &mut t.words);
     if opts.use_forced_aligner && !t.words.is_empty() {
-        use super::forced_align::{AcousticOnsetAligner, ForcedAligner, Qwen3ForcedAligner};
-        if let Some(dir) = opts.models_dir.as_deref()
-            && let Ok(aligner) = Qwen3ForcedAligner::load(dir, opts.device)
-            && aligner.supports_language(&t.language)
-        {
-            aligner.align(audio, &t.language, &mut t.words, progress)?;
-        } else {
-            AcousticOnsetAligner::default().align(audio, &t.language, &mut t.words, progress)?;
-        }
+        use super::forced_align::{AcousticOnsetAligner, ForcedAligner};
+        // Neural Qwen3 alignment is not yet implemented; call the 5 ms acoustic onset aligner
+        // directly without touching the filesystem.
+        AcousticOnsetAligner::default().align(audio, &t.language, &mut t.words, progress)?;
     }
     Ok(())
 }

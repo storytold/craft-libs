@@ -67,19 +67,12 @@ pub struct OpenAiCompat {
     pub token: Option<String>,
     /// Model id sent in every request.
     pub model: String,
-    /// Skip environment HTTP proxies (always `true` for strictly loopback providers so prompts
-    /// never traverse external proxies even when `HTTP_PROXY` / `ALL_PROXY` is set).
-    bypass_proxy: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl OpenAiCompat {
     pub fn new(endpoint: impl Into<String>, token: Option<String>, model: impl Into<String>) -> Self {
-        Self { endpoint: endpoint.into(), token, model: model.into(), bypass_proxy: false }
-    }
-
-    fn new_loopback(endpoint: impl Into<String>, model: impl Into<String>) -> Self {
-        Self { endpoint: endpoint.into(), token: None, model: model.into(), bypass_proxy: true }
+        Self { endpoint: endpoint.into(), token, model: model.into() }
     }
 
     fn url(&self, path: &str) -> String {
@@ -91,12 +84,17 @@ impl OpenAiCompat {
     /// request goes through an agent with finite deadlines. The response
     /// budgets are generous: a non-streamed chat completion only sends
     /// headers once generation is done, which can take minutes.
-    fn agent(&self) -> ureq::Agent {
+    ///
+    /// When `loopback_only` is true (used by [`LocalhostOpenAiCompat`]), environment HTTP proxies
+    /// and HTTP redirects are both disabled unconditionally in every build so local requests can
+    /// neither traverse an external proxy nor be redirected to a non-loopback host.
+    fn agent(loopback_only: bool) -> ureq::Agent {
         let mut builder = ureq::Agent::config_builder();
-        // Loopback providers always bypass environment proxies in every build so local prompts can
-        // never leak to an HTTP proxy; tests also talk to a loopback server.
-        if self.bypass_proxy || cfg!(test) {
+        if loopback_only || cfg!(test) {
             builder = builder.proxy(None);
+        }
+        if loopback_only {
+            builder = builder.max_redirects(0);
         }
         builder
             .timeout_connect(Some(std::time::Duration::from_secs(15)))
@@ -141,7 +139,7 @@ impl Provider for OpenAiCompat {
     }
 
     fn complete(&mut self, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
-        self.complete_messages(serde_json::json!([{"role": "user", "content": prompt}]), opts)
+        self.complete_messages(serde_json::json!([{"role": "user", "content": prompt}]), opts, false)
     }
 
     fn complete_with_system(&mut self, system: &str, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
@@ -153,16 +151,27 @@ impl Provider for OpenAiCompat {
                 {"role": "user", "content": prompt},
             ])
         };
-        self.complete_messages(messages, opts)
+        self.complete_messages(messages, opts, false)
     }
 
     fn test(&mut self) -> Result<ProviderInfo, AiError> {
+        self.test_with_policy(false)
+    }
+
+    fn is_local(&self) -> bool {
+        is_loopback_url(&self.endpoint)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpenAiCompat {
+    fn test_with_policy(&self, loopback_only: bool) -> Result<ProviderInfo, AiError> {
         if self.endpoint.trim().is_empty() {
             return Err(AiError::NotConfigured);
         }
         self.log_is_safe()?;
         // GET /v1/models — a handshake only, no user text leaves the app.
-        let mut req = self.agent().get(self.url("models"));
+        let mut req = Self::agent(loopback_only).get(self.url("models"));
         if let Some(t) = &self.token
             && !t.is_empty()
         {
@@ -182,14 +191,7 @@ impl Provider for OpenAiCompat {
         Ok(ProviderInfo { label: format!("reachable: {}", self.endpoint), models })
     }
 
-    fn is_local(&self) -> bool {
-        is_loopback_url(&self.endpoint)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl OpenAiCompat {
-    fn complete_messages(&mut self, messages: serde_json::Value, opts: &GenOpts) -> Result<String, AiError> {
+    fn complete_messages(&self, messages: serde_json::Value, opts: &GenOpts, loopback_only: bool) -> Result<String, AiError> {
         if self.endpoint.trim().is_empty() {
             return Err(AiError::NotConfigured);
         }
@@ -200,15 +202,16 @@ impl OpenAiCompat {
             "temperature": opts.temperature,
             "max_tokens": opts.max_tokens,
         });
-        let mut resp =
-            self.auth(self.agent().post(self.url("chat/completions"))).header("Content-Type", "application/json").send_json(body).map_err(
-                |e| match e {
-                    ureq::Error::StatusCode(401 | 403) => AiError::Rejected("authentication failed — check the API token".into()),
-                    ureq::Error::StatusCode(404) => AiError::Rejected("model or endpoint not found — check both fields".into()),
-                    ureq::Error::StatusCode(c) => AiError::Rejected(format!("HTTP {c}")),
-                    other => AiError::Http(other.to_string()),
-                },
-            )?;
+        let mut resp = self
+            .auth(Self::agent(loopback_only).post(self.url("chat/completions")))
+            .header("Content-Type", "application/json")
+            .send_json(body)
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(401 | 403) => AiError::Rejected("authentication failed — check the API token".into()),
+                ureq::Error::StatusCode(404) => AiError::Rejected("model or endpoint not found — check both fields".into()),
+                ureq::Error::StatusCode(c) => AiError::Rejected(format!("HTTP {c}")),
+                other => AiError::Http(other.to_string()),
+            })?;
         let v: serde_json::Value = resp.body_mut().read_json().map_err(|e| AiError::BadResponse(e.to_string()))?;
         match v.pointer("/choices/0/finish_reason").and_then(serde_json::Value::as_str) {
             Some("stop") | Some("tool_calls") | None => {}
@@ -252,7 +255,7 @@ impl LocalhostOpenAiCompat {
         if !is_loopback_url(&endpoint) {
             return Err(AiError::Rejected("only loopback endpoints (127.0.0.1, ::1, or localhost) are permitted".into()));
         }
-        Ok(Self { inner: OpenAiCompat::new_loopback(endpoint, model) })
+        Ok(Self { inner: OpenAiCompat::new(endpoint, None, model) })
     }
 }
 
@@ -266,21 +269,29 @@ impl Provider for LocalhostOpenAiCompat {
         if !is_loopback_url(&self.inner.endpoint) {
             return Err(AiError::Rejected("endpoint is not loopback".into()));
         }
-        self.inner.complete(prompt, opts)
+        self.inner.complete_messages(serde_json::json!([{"role": "user", "content": prompt}]), opts, true)
     }
 
     fn complete_with_system(&mut self, system: &str, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
         if !is_loopback_url(&self.inner.endpoint) {
             return Err(AiError::Rejected("endpoint is not loopback".into()));
         }
-        self.inner.complete_with_system(system, prompt, opts)
+        let messages = if system.trim().is_empty() {
+            serde_json::json!([{"role": "user", "content": prompt}])
+        } else {
+            serde_json::json!([
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ])
+        };
+        self.inner.complete_messages(messages, opts, true)
     }
 
     fn test(&mut self) -> Result<ProviderInfo, AiError> {
         if !is_loopback_url(&self.inner.endpoint) {
             return Err(AiError::Rejected("endpoint is not loopback".into()));
         }
-        self.inner.test()
+        self.inner.test_with_policy(true)
     }
 
     fn is_local(&self) -> bool {
@@ -371,11 +382,33 @@ mod tests {
 
     #[test]
     fn localhost_provider_rejects_external_hosts() {
+        // Verify public struct-literal construction of `OpenAiCompat` stays source-compatible.
+        let direct = OpenAiCompat { endpoint: "http://127.0.0.1:11434/v1".into(), token: None, model: "m".into() };
+        assert!(direct.is_local());
+
         assert!(LocalhostOpenAiCompat::new("http://127.0.0.1:11434/v1", "qwen3:4b").is_ok());
         assert!(LocalhostOpenAiCompat::new("http://localhost:8080/v1", "qwen3:4b").is_ok());
         assert!(LocalhostOpenAiCompat::new("http://[::1]:11434/v1", "qwen3:4b").is_ok());
         assert!(matches!(LocalhostOpenAiCompat::new("https://api.openai.com/v1", "gpt-4"), Err(AiError::Rejected(_))));
         assert!(matches!(LocalhostOpenAiCompat::new("http://localhost.evil.test/v1", "m"), Err(AiError::Rejected(_))));
         assert!(matches!(LocalhostOpenAiCompat::new("file:///etc/passwd", "m"), Err(AiError::Rejected(_))));
+    }
+
+    #[test]
+    fn localhost_provider_refuses_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        #[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap_or(0) > 0 {}
+            let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: https://example.invalid/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        let mut provider = LocalhostOpenAiCompat::new(format!("http://{addr}/v1"), "m").unwrap();
+        let res = provider.test();
+        assert!(res.is_err(), "loopback provider must not follow redirects: {res:?}");
+        server.join().unwrap();
     }
 }

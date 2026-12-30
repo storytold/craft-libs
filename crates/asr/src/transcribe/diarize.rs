@@ -619,6 +619,27 @@ pub fn match_speakers_across_clips(transcripts: &mut [&mut Transcript], similari
         user_named: bool,
     }
     let mut clusters: Vec<VoiceCluster> = Vec::new();
+    // Reserve names retained by speakers skipped for lacking embeddings so newly generated
+    // generic labels ("Speaker N") never collide with an untouched speaker's display name.
+    let mut reserved_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for t in transcripts.iter() {
+        for sp in &t.speakers {
+            let has_emb = sp.embedding.as_deref().is_some_and(|e| !e.is_empty() && e.iter().all(|x| x.is_finite()));
+            if !has_emb && !sp.name.trim().is_empty() {
+                reserved_names.insert(sp.name.clone());
+            }
+        }
+    }
+    let mut next_generic_num = 1usize;
+    let mut alloc_generic = |reserved: &mut std::collections::HashSet<String>| -> String {
+        loop {
+            let candidate = format!("Speaker {next_generic_num}");
+            next_generic_num += 1;
+            if reserved.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
+    };
     // Map each (clip_idx, speaker_idx) with an embedding to its cluster index.
     let mut assignments: Vec<(usize, usize, usize)> = Vec::new();
 
@@ -646,6 +667,7 @@ pub fn match_speakers_across_clips(transcripts: &mut [&mut Transcript], similari
                     if user_named && !c.user_named {
                         c.name = sp.name.clone();
                         c.user_named = true;
+                        reserved_names.insert(sp.name.clone());
                     }
                     k
                 }
@@ -653,7 +675,12 @@ pub fn match_speakers_across_clips(transcripts: &mut [&mut Transcript], similari
                     let mut c = emb.to_vec();
                     let _ = super::diarize_neural::l2_normalize(&mut c);
                     let k = clusters.len();
-                    let name = if user_named { sp.name.clone() } else { format!("Speaker {}", k + 1) };
+                    let name = if user_named {
+                        reserved_names.insert(sp.name.clone());
+                        sp.name.clone()
+                    } else {
+                        alloc_generic(&mut reserved_names)
+                    };
                     clusters.push(VoiceCluster { centroid: c, count: 1, name, user_named });
                     k
                 }
@@ -1317,5 +1344,22 @@ mod tests {
         assert_eq!(clip1.speakers[0].name, "Alice");
         assert_eq!(clip1.speakers[1].name, "Bob");
         assert_eq!(clip2.speakers[0].name, "Alice", "generic label still inherits closest matching user name");
+    }
+
+    #[test]
+    fn cross_clip_speaker_matching_reserves_unembedded_speaker_names() {
+        let mut clip = Transcript {
+            speakers: vec![
+                Speaker { name: "Speaker 1".into(), embedding: Some(vec![1.0, 0.0, 0.0]) },
+                Speaker { name: "Speaker 2".into(), embedding: None },
+                Speaker { name: "Speaker 3".into(), embedding: Some(vec![0.0, 0.0, 1.0]) },
+            ],
+            ..Default::default()
+        };
+        let report = match_speakers_across_clips(&mut [&mut clip], 0.68);
+        assert_eq!(report.unified_speakers, 2);
+        assert_eq!(clip.speakers[0].name, "Speaker 1");
+        assert_eq!(clip.speakers[1].name, "Speaker 2");
+        assert_eq!(clip.speakers[2].name, "Speaker 3", "must not collide with retained Speaker 2");
     }
 }

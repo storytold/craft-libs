@@ -267,23 +267,11 @@ pub struct Qwen3ForcedAligner {
 
 #[cfg(feature = "candle")]
 impl Qwen3ForcedAligner {
-    /// Load and SHA-256-verify `qwen3-forced-aligner-0-6b` from `<models_dir>/qwen3-forced-aligner-0-6b/`.
-    ///
-    /// Neural Qwen3-ForcedAligner inference is not yet implemented; once asset verification
-    /// succeeds, this returns [`SpeechError::Unavailable`] so callers cleanly use
-    /// [`AcousticOnsetAligner`] instead of presenting timestamp quantization as neural alignment.
-    pub fn load(models_dir: &std::path::Path, requested: crate::ComputeDevice) -> Result<Self, SpeechError> {
-        let info = super::models::find_any(super::models::QWEN3_ALIGNER_ID)
-            .ok_or_else(|| SpeechError::UnknownModel(super::models::QWEN3_ALIGNER_ID.into()))?;
-        let dir = super::models::model_dir(models_dir, info);
-        let mut assets = crate::candle_backend::verified_assets(&dir, &info.manifest())
-            .map_err(|_| SpeechError::NotInstalled(super::models::QWEN3_ALIGNER_ID.into()))?;
-        let cfg_bytes = crate::candle_backend::asset(&mut assets, "config.json").map_err(|e| SpeechError::Model(e.to_string()))?;
-        let _cfg: serde_json::Value = serde_json::from_slice(&cfg_bytes).map_err(|e| SpeechError::Model(format!("aligner config.json: {e}")))?;
-        let _ = requested;
-        Err(SpeechError::Unavailable(
-            "qwen3-forced-aligner-0-6b neural inference is not yet implemented; falling back to 5 ms acoustic onset alignment".into(),
-        ))
+    /// Neural Qwen3-ForcedAligner inference is not yet implemented, so this exposes
+    /// [`SpeechError::Unavailable`] upfront without requiring callers to download or verify
+    /// weights first; callers should use [`AcousticOnsetAligner`] in the meantime.
+    pub fn load(_models_dir: &std::path::Path, _requested: crate::ComputeDevice) -> Result<Self, SpeechError> {
+        Err(SpeechError::Unavailable("qwen3-forced-aligner-0-6b neural inference is not yet implemented; use 5 ms acoustic onset alignment".into()))
     }
 
     pub fn timestamp_segment_ms(&self) -> usize {
@@ -403,8 +391,8 @@ mod tests {
 
     #[cfg(feature = "candle")]
     #[test]
-    fn missing_qwen3_aligner_reports_not_installed() {
+    fn qwen3_aligner_reports_unavailable_upfront() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(matches!(Qwen3ForcedAligner::load(dir.path(), crate::ComputeDevice::Cpu), Err(SpeechError::NotInstalled(_))));
+        assert!(matches!(Qwen3ForcedAligner::load(dir.path(), crate::ComputeDevice::Cpu), Err(SpeechError::Unavailable(_))));
     }
 }
