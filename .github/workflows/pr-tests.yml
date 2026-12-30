@@ -48,6 +48,7 @@ jobs:
   # A build of single crates needs libwayland-dev, here and in the `test` job: the build of the whole workspace has
   # winit's `dlopen`, which opens libwayland-client when it runs, and without that feature wayland-sys links it.
   lint:
+    # property-seed: allow(the one test this job runs compares manifests and has no property test)
     permissions:
       contents: read
       pull-requests: read
