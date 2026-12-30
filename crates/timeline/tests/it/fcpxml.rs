@@ -1385,3 +1385,55 @@ fn a_time_map_too_slow_to_tell_from_zero_is_a_freeze() {
         assert!(clip.speed > 0.0, "{value}: speed {}", clip.speed);
     }
 }
+
+/// The `audio` in a clip says how its sound plays: whether it does, how loud, and from which source.
+#[trial]
+fn the_sound_of_a_clip_keeps_its_own_settings() {
+    // The clip's picture and sound, whether each is on, the sound's level, and how many warnings there are.
+    let read = |adjust: &str, sound: &str| {
+        let xml = format!(
+            r#"<fcpxml version="1.10"><resources>
+          <format id="r1" frameDuration="1/25s" width="1920" height="1080"/>
+          <asset id="r2" name="Take" src="file:///Media/take.mov" start="60s" duration="90s" format="r1" hasVideo="1" hasAudio="1"/>
+          <asset id="r3" name="Song" src="file:///Media/song.wav" duration="90s" hasAudio="1"/>
+        </resources><library><event><project name="P"><sequence format="r1"><spine>
+          <clip name="c" offset="0s" start="5s" duration="10s">{adjust}{sound}</clip>
+        </spine></sequence></project></event></library></fcpxml>"#
+        );
+        let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+        let sequence = imported.project.sequence(only_seq(&imported)).unwrap();
+        let first = |kind| sequence.tracks(kind).iter().flat_map(|track| &track.items).next().cloned();
+        (first(TrackKind::Video), first(TrackKind::Audio), report.entries.len())
+    };
+    let in_video = |audio: &str, inner: &str| {
+        format!(
+            r#"<video offset="0s" start="60s" ref="r2" duration="90s"><audio lane="-1" offset="60s" start="60s" ref="r2" duration="90s" {audio}>{inner}</audio></video>"#
+        )
+    };
+    let level = |item: &craft_timeline::interchange::TrackItem| item.effect("volume").unwrap().param("level").unwrap().clone();
+
+    let (video, audio, _) = read("", &in_video(r#"enabled="0""#, ""));
+    assert!(video.unwrap().enabled && !audio.unwrap().enabled, "only the sound is off");
+
+    let quiet = r#"<adjust-volume amount="-6dB"/>"#;
+    let (_, audio, _) = read("", &in_video("", quiet));
+    assert_eq!(level(&audio.unwrap()).value, ParamValue::Float(-6.0));
+    let (_, audio, _) = read(r#"<adjust-volume amount="-3dB"/>"#, &in_video("", quiet));
+    assert_eq!(level(&audio.unwrap()).value, ParamValue::Float(-9.0), "the clip's level is on top of its sound's");
+    // Keyframes are at the sound's own time: its 67th second is the clip's seventh.
+    let fade = r#"<adjust-volume amount="0dB"><param name="amount"><keyframeAnimation><keyframe time="67s" value="0dB"/><keyframe time="69s" value="-20dB"/></keyframeAnimation></param></adjust-volume>"#;
+    let (_, audio, _) = read("", &in_video("", fade));
+    let times: Vec<_> = level(&audio.unwrap()).keyframes.iter().map(|k| k.time).collect();
+    assert_eq!(times, [Tick(7 * TICKS_PER_SECOND), Tick(9 * TICKS_PER_SECOND)]);
+
+    // Only the first source of an asset can be played, wherever the sound is; the rest is reported.
+    let (video, audio, warned) = read("", &in_video(r#"srcID="2""#, ""));
+    assert!(video.is_some() && audio.is_none() && warned == 1, "{audio:?} {warned}");
+    let in_gap = |content: &str| format!(r#"<gap offset="0s" duration="90s">{content}</gap>"#);
+    let (_, audio, warned) = read("", &in_gap(r#"<audio lane="-1" offset="0s" start="60s" ref="r2" srcID="2" duration="90s"/>"#));
+    assert!(audio.is_none() && warned == 1, "{audio:?} {warned}");
+    // Sound of another asset beside a picture in a gap is reported too.
+    let pair = r#"<video lane="1" offset="0s" start="60s" ref="r2" duration="90s"/><audio lane="-1" offset="0s" ref="r3" duration="90s"/>"#;
+    let (video, audio, warned) = read("", &in_gap(pair));
+    assert!(video.is_some() && audio.is_none() && warned == 1, "{audio:?} {warned}");
+}

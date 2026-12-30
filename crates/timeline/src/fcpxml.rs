@@ -923,10 +923,15 @@ impl<'a> Imp<'a, '_, '_> {
         let name = el.attribute("name").unwrap_or("Clip").to_string();
         // Media and source in.
         let mut incomplete_audio = false;
+        // The element a clip's sound is from, when that is not the clip itself.
+        let mut sound = None;
         let media: Option<(ItemId, Tick, bool, bool)> = match tag {
             "asset-clip" => el.attribute("ref").and_then(|r| self.asset(r, None)).map(|a| (a.item, a.start, a.has_video, a.has_audio)),
             "video" | "audio" => self.source_element(el, &name),
-            "clip" => self.clip_media(el, &name),
+            "clip" => self.clip_media(el, &name).map(|(media, from)| {
+                sound = from;
+                media
+            }),
             "ref-clip" => el.attribute("ref").and_then(|r| {
                 let item = self.media(r)?;
                 let tc = self.b.p.sequence(item).map(|s| s.settings.frame_rate.tick_of(s.start_timecode)).unwrap_or(Tick::ZERO);
@@ -973,7 +978,28 @@ impl<'a> Imp<'a, '_, '_> {
                 if let Some(l) = el.attribute("label").and_then(Label::from_name) {
                     ti.label = l;
                 }
+                let sound = sound.filter(|_| kind == TrackKind::Audio);
+                if let Some((audio, at)) = sound {
+                    ti.enabled &= flag(audio, "enabled").unwrap_or(true);
+                    self.adjustments(&mut ti, audio, LocalTiming { local_start: local_start + at, src_in, speed }, ctx, kind, deferred);
+                }
+                let own_level = sound.and_then(|(audio, _)| child(audio, "adjust-volume")).and_then(|_| param(&ti, "volume", "level").cloned());
                 self.adjustments(&mut ti, el, LocalTiming { local_start, src_in, speed }, ctx, kind, deferred);
+                // The clip's volume is on top of that of the sound in it.
+                if let Some(own) = own_level
+                    && child(el, "adjust-volume").is_some()
+                    && let Some(level) = param(&ti, "volume", "level").cloned()
+                {
+                    match sum_db(own, level) {
+                        Some(both) => set_param(self.b.catalog, &mut ti, "volume", "level", both),
+                        None => self.report.warn_limited(
+                            self.report_limit,
+                            format!(
+                                "FCPXML <clip> \"{name}\" has keyframes for its volume and for that of the sound in it; only the clip's were kept"
+                            ),
+                        ),
+                    }
+                }
                 if !primary || kind == TrackKind::Audio {
                     ti.markers = self.markers(el, local_start, src_in, speed, ctx.seq_rate);
                 }
@@ -1064,9 +1090,7 @@ impl<'a> Imp<'a, '_, '_> {
         // Our media model does not select additional sources within an asset.
         let kind = el.name();
         let picture = kind == "video";
-        let asset = el
-            .attribute("srcID")
-            .is_none_or(|id| id == "1")
+        let asset = is_first_source(el)
             .then(|| el.attribute("ref").and_then(|r| self.asset(r, None)))
             .flatten()
             .filter(|a| if picture { a.has_video } else { a.has_audio });
@@ -1076,18 +1100,27 @@ impl<'a> Imp<'a, '_, '_> {
         asset.map(|a| (a.item, a.start, picture, !picture))
     }
 
-    /// The media of a `clip`, as `element_inner` takes it.
-    fn clip_media(&mut self, el: Node<'a>, name: &str) -> Option<ClipMedia> {
+    /// The media of a `clip`, as `element_inner` takes it, and the `audio` its sound is from with the time that shows
+    /// there at the clip's local time zero.
+    fn clip_media(&mut self, el: Node<'a>, name: &str) -> Option<(ClipMedia, Option<(Node<'a>, Tick)>)> {
         let content = clip_content(el).and_then(|(c, shift)| Some((c, shift, self.asset(c.attribute("ref")?, None)?)));
         let Some((c, shift, asset)) = content else {
             self.report.warn_limited(self.report_limit, format!("FCPXML <clip> \"{name}\" has no supported media; clip was skipped"));
             return None;
         };
-        let sound = c.name() != "video" || elements(el).chain(elements(c)).any(|x| is_sound_of(x, c));
-        if elements(c).any(|x| x.has_tag_name("audio") && !is_sound_of(x, c)) {
+        let inside: Vec<_> = children(el, "gap").flat_map(|gap| audio_in(gap, time_at_zero(gap))).chain(audio_in(c, shift)).collect();
+        if inside.iter().any(|&(x, _)| !is_sound_of(x, c)) {
             self.report.warn_limited(self.report_limit, format!("FCPXML <clip> \"{name}\" has sound of another asset, which was skipped"));
         }
-        Some((asset.item, asset.start - shift, asset.has_video && c.name() != "audio", asset.has_audio && sound))
+        let own = audio_in(el, Tick::ZERO).chain(inside).filter(|&(x, _)| is_sound_of(x, c));
+        let (own, other_sources): (Vec<_>, Vec<_>) = own.partition(|&(x, _)| is_first_source(x));
+        if !other_sources.is_empty() {
+            self.report
+                .warn_limited(self.report_limit, format!("FCPXML <clip> \"{name}\" has sound from another source of its asset, which was skipped"));
+        }
+        let sound = own.iter().find(|(x, _)| flag(*x, "enabled").unwrap_or(true)).or(own.first()).copied().filter(|_| c.name() != "asset-clip");
+        let plays_sound = c.name() == "asset-clip" || sound.is_some();
+        Some(((asset.item, asset.start - shift, asset.has_video && c.name() != "audio", asset.has_audio && plays_sound), sound))
     }
 
     fn markers(&mut self, el: Node, local_start: Tick, src_in: Tick, speed: f64, rate: FrameRate) -> Vec<Marker> {
@@ -1219,11 +1252,39 @@ type ClipMedia = (ItemId, Tick, bool, bool);
 /// zero. Final Cut Pro writes sound detached from its picture as an `audio` in a lane of a gap that fills the clip.
 fn clip_content(el: Node) -> Option<(Node, Tick)> {
     let media = |c: &Node| matches!(c.name(), "video" | "audio" | "asset-clip") && c.attribute("ref").is_some();
-    let shift = |c: Node| attr_time(c, "start").unwrap_or(Tick::ZERO) - attr_time(c, "offset").unwrap_or(Tick::ZERO);
-    let gap = || children(el, "gap").find_map(|gap| elements(gap).find(media).map(|c| (c, shift(gap) + shift(c))));
+    let gap = || children(el, "gap").find_map(|gap| elements(gap).find(media).map(|c| (c, time_at_zero(gap) + time_at_zero(c))));
     // An element with a lane is a connected clip, unless the clip has nothing else.
     let filling = elements(el).filter(media).find(|c| c.attribute("lane").is_none());
-    filling.map(|c| (c, shift(c))).or_else(gap).or_else(|| elements(el).find(media).map(|c| (c, shift(c))))
+    filling.map(|c| (c, time_at_zero(c))).or_else(gap).or_else(|| elements(el).find(media).map(|c| (c, time_at_zero(c))))
+}
+
+/// The time that shows in an element at its parent's local time zero.
+fn time_at_zero(el: Node) -> Tick {
+    attr_time(el, "start").unwrap_or(Tick::ZERO) - attr_time(el, "offset").unwrap_or(Tick::ZERO)
+}
+
+/// The `audio` elements in `el`, each with the time that shows there when `at` shows in `el`'s place.
+fn audio_in<'a>(el: Node<'a>, at: Tick) -> impl Iterator<Item = (Node<'a>, Tick)> {
+    children(el, "audio").map(move |audio| (audio, at + time_at_zero(audio)))
+}
+
+/// Whether a `video` or `audio` plays the first source of its asset, the only one the media model has.
+fn is_first_source(el: Node) -> bool {
+    el.attribute("srcID").is_none_or(|id| id == "1")
+}
+
+/// Two levels in decibels one after the other, or `None` when both have keyframes.
+fn sum_db(a: Param, b: Param) -> Option<Param> {
+    let (mut sum, by) = match (a.is_animated(), b.is_animated()) {
+        (true, true) => return None,
+        (true, false) => (a, b),
+        _ => (b, a),
+    };
+    let by = by.value.as_f64()?;
+    for value in std::iter::once(&mut sum.value).chain(sum.keyframes.iter_mut().map(|k| &mut k.value)) {
+        *value = ParamValue::Float(value.as_f64()? + by);
+    }
+    Some(sum)
 }
 
 /// Whether `audio` is the sound of what `content` plays: an `audio` element of the same asset.
