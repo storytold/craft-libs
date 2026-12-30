@@ -192,16 +192,18 @@ impl RawSortBy {
 
     /// Whether `item` has the value this sort compares.
     fn has_value(self, item: &RawFilmItem) -> bool {
+        // A file can hold 0/0: it compares with nothing, and a sort over it has no order.
+        let number = |value: Option<f64>| value.is_some_and(|value| !value.is_nan());
         match self {
             RawSortBy::Added | RawSortBy::FileName | RawSortBy::FileType | RawSortBy::Rating => true,
             RawSortBy::Label => item.label.is_some(),
             RawSortBy::CaptureDate => item.meta.captured.is_some(),
             RawSortBy::PixelDimensions => item.meta.pixels.is_some(),
             RawSortBy::AspectRatio => item.meta.pixels.is_some_and(|[_, h]| h > 0),
-            RawSortBy::Aperture => item.meta.aperture.is_some(),
-            RawSortBy::FocalLength => item.meta.focal_length.is_some(),
-            RawSortBy::ShutterSpeed => item.meta.shutter.is_some(),
-            RawSortBy::Iso => item.meta.iso.is_some(),
+            RawSortBy::Aperture => number(item.meta.aperture),
+            RawSortBy::FocalLength => number(item.meta.focal_length),
+            RawSortBy::ShutterSpeed => number(item.meta.shutter),
+            RawSortBy::Iso => number(item.meta.iso),
         }
     }
 

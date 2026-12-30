@@ -227,6 +227,29 @@ fn reverse_order_keeps_ties_as_opened_and_photos_without_the_data_last() {
     assert_eq!(browse.order(&items), vec![2, 1, 0], "with no sort, the order opened in is reversed");
 }
 
+/// An aperture, focal length, exposure time or ISO speed of 0/0 is no number: such a photo sorts as one without the value.
+#[trial]
+fn a_photo_whose_value_is_not_a_number_sorts_last_in_either_direction() {
+    let mut items: Vec<RawFilmItem> = (0..200).map(|at| RawFilmItem::new(format!("P{at:03}.NEF"))).collect();
+    for (at, item) in items.iter_mut().enumerate() {
+        let value = if at % 3 == 0 { f64::NAN } else { ((at * 37) % 200) as f64 };
+        (item.meta.aperture, item.meta.focal_length, item.meta.shutter, item.meta.iso) = (Some(value), Some(value), Some(value), Some(value));
+    }
+    for sort in [RawSortBy::Aperture, RawSortBy::FocalLength, RawSortBy::ShutterSpeed, RawSortBy::Iso] {
+        for reverse in [false, true] {
+            let order = RawBrowse { sort, reverse, ..RawBrowse::default() }.order(&items);
+            let values: Vec<f64> = order.iter().filter_map(|&at| items[at].meta.iso).collect();
+            let known = values.iter().take_while(|value| !value.is_nan()).count();
+            assert_eq!(known, 133, "{sort:?}, reverse {reverse}: the photos with a value come first");
+            assert!(
+                values[..known].windows(2).all(|pair| if reverse { pair[0] >= pair[1] } else { pair[0] <= pair[1] }),
+                "{sort:?}, reverse {reverse}"
+            );
+            assert!(order[known..].is_sorted(), "{sort:?}, reverse {reverse}: the rest stay as opened");
+        }
+    }
+}
+
 fn marks_of(host: &Rc<RefCell<DialogHost>>, mark: &str) -> Vec<Value> {
     let photos = fields(host)["photos"].clone();
     (0..3).map(|index| photos[index][mark].clone()).collect()
