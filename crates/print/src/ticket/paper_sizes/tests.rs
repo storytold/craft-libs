@@ -7,7 +7,9 @@ use super::*;
 
 /// A document of `root` type holding `body`, with a vendor namespace `v`.
 fn document(root: &str, body: &str) -> String {
-    format!(r#"<f:{root} xmlns:f="{NS_PSF}" xmlns:k="{NS_PSK}" xmlns:v="urn:vendor" version="1">{body}</f:{root}>"#)
+    format!(
+        r#"<f:{root} xmlns:f="{NS_PSF}" xmlns:k="{NS_PSK}" xmlns:v="urn:vendor" xmlns:xsi="{NS_XSI}" xmlns:xsd="{NS_XSD}" version="1">{body}</f:{root}>"#
+    )
 }
 
 /// Capabilities whose papers are `options`.
@@ -17,7 +19,7 @@ fn capabilities(options: &str) -> String {
 
 /// A scored property holding `value`.
 fn value(name: &str, value: &str) -> String {
-    format!(r#"<f:ScoredProperty name="k:{name}"><f:Value>{value}</f:Value></f:ScoredProperty>"#)
+    format!(r#"<f:ScoredProperty name="k:{name}"><f:Value xsi:type="xsd:integer">{value}</f:Value></f:ScoredProperty>"#)
 }
 
 /// A scored property that refers to the parameter `PageMediaSize{name}`, as drivers name them.
@@ -26,7 +28,9 @@ fn reference(name: &str) -> String {
 }
 
 fn option(name: &str, label: &str, sides: &str) -> String {
-    format!(r#"<f:Option name="{name}"><f:Property name="k:DisplayName"><f:Value>{label}</f:Value></f:Property>{sides}</f:Option>"#)
+    format!(
+        r#"<f:Option name="{name}"><f:Property name="k:DisplayName"><f:Value xsi:type="xsd:string">{label}</f:Value></f:Property>{sides}</f:Option>"#
+    )
 }
 
 /// A paper of a fixed size.
@@ -183,12 +187,14 @@ fn a_standard_paper_with_one_side_is_listed_at_its_standard_size() {
     );
 }
 
+/// Fails when completing a one-sided paper changes the size of a paper with both sides.
 #[trial]
 fn a_paper_with_both_sides_keeps_its_size_when_another_is_completed() {
     let options = sheet("k:ISOA4", "A4", "210100", "297000") + &sheet("k:NorthAmericaLetter", "Letter", "215900", "0");
     assert_eq!(listed_from(&options, None), [("ISOA4".into(), 210_100, 297_000, false), ("NorthAmericaLetter".into(), 215_900, 279_400, false)]);
 }
 
+/// Fails when a roll whose height comes from the ticket prevents completion of a standard paper.
 #[trial]
 fn a_roll_with_a_ticket_height_does_not_hide_a_standard_paper_with_one_side() {
     let roll = option("k:Roll", "A4", &(value("MediaSizeWidth", "210000") + &reference("MediaSizeHeight")));
@@ -222,6 +228,22 @@ fn a_paper_with_one_side_that_is_not_the_standard_one_is_left_out() {
     }
     let unprefixed = a4.replace(r#"name="k:ISOA4""#, &format!(r#"xmlns="{NS_PSK}" name="ISOA4""#));
     assert!(listed_from(&unprefixed, None).is_empty(), "a name a job reads in no namespace");
+}
+
+/// Fails when a paper is completed using a width a job cannot read, or a full paper is dropped
+/// because its sides are typed as strings.
+#[trial]
+fn a_paper_with_one_side_is_completed_only_when_a_job_can_read_its_width() {
+    let width = value("MediaSizeWidth", "210000");
+    let a4 = [(String::from("ISOA4"), 210_000, 297_000, false)];
+    let listed = |width: &str| listed_from(&option("k:ISOA4", "A4", width), None);
+    assert_eq!(listed(&width), a4);
+    assert!(listed(&width.replace("xsd:integer", "xsd:string")).is_empty(), "a width typed as a string");
+    assert!(listed(&width.replace(r#" xsi:type="xsd:integer""#, "")).is_empty(), "a width with no type");
+    let unprefixed = width.replace(r#"name="k:MediaSizeWidth""#, &format!(r#"xmlns="{NS_PSK}" name="MediaSizeWidth""#));
+    assert!(listed(&unprefixed).is_empty(), "a width with an unprefixed property name");
+    let full = sheet("k:ISOA4", "A4", "210000", "297000").replace("xsd:integer", "xsd:string");
+    assert_eq!(listed_from(&full, None), a4);
 }
 
 /// Fails when an option that has both fixed sides is no longer read by its first width and height.

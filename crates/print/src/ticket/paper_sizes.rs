@@ -1,5 +1,5 @@
 //! Every paper size in a driver's PrintCapabilities, read from the XML alone.
-use super::{NS_PSF, NS_PSK, Paper, completed_sizes, expanded, integer, named};
+use super::{NS_PSF, NS_PSK, NS_XSD, NS_XSI, Paper, completed_sizes, expanded, integer, named};
 use crate::WindowsPaperSize;
 use crate::windows_paper::PAPER_TOLERANCE;
 use roxmltree::Node;
@@ -78,13 +78,14 @@ pub(crate) fn paper_sizes(capabilities: &str, default_ticket: impl FnOnce() -> O
 
 /// `option` as a job reads it, and its Print Schema keyword, for [`completed_sizes`]. A side that is
 /// missing or can't be read is zero, and an option with one that can't be read gives no keyword.
+/// A job reads sides from `xsd:integer` values and the display name from an `xsd:string` value.
 /// Both sides are zero when a ticket sets either of them: the size such an option has by default
 /// does not keep a standard paper out of the list, since the option itself is listed at the ticket's
-/// size. A name without a prefix is no keyword to a job, which reads such a name in no namespace.
+/// size. A job reads option and property names without a prefix in no namespace.
 fn one_sided<'a>(option: Node<'a, '_>) -> (Paper<'a>, Option<&'a str>) {
     let scored = |keywords: &[&str]| property(option, "ScoredProperty", keywords);
     let parameter = |property: Node<'_, '_>| property.children().any(|n| n.has_tag_name((NS_PSF, "ParameterRef")));
-    let number = |property: Node<'_, '_>| value(property).and_then(|value| value.trim().parse::<i32>().ok());
+    let number = |property: Node<'_, '_>| typed_value(property, "integer").and_then(|value| value.trim().parse::<i32>().ok());
     let (width, height) = (scored(&WIDTH[..1]), scored(&HEIGHT[..1]));
     let set_by_ticket = [width, height].into_iter().flatten().any(parameter);
     let side = |property: Option<Node<'_, '_>>| match property.and_then(number) {
@@ -97,10 +98,21 @@ fn one_sided<'a>(option: Node<'a, '_>) -> (Paper<'a>, Option<&'a str>) {
         .and_then(|name| name.split_once(':'))
         .filter(|(prefix, _)| option.lookup_namespace_uri(Some(*prefix)) == Some(NS_PSK))
         .map(|(_, keyword)| keyword);
-    let name = property(option, "Property", &["DisplayName"]).and_then(value);
+    let name = property(option, "Property", &["DisplayName"]).and_then(|property| typed_value(property, "string"));
     let paper = Paper { width: side(width), height: side(height), name, keyword: keyword.is_some() };
     let readable = [width, height].into_iter().flatten().all(|property| number(property).is_some()) && scored(&[WIDTH[1], HEIGHT[1]]).is_none();
     (paper, keyword.filter(|_| readable))
+}
+
+/// The text of a prefixed property's `Value` with the given XML Schema type.
+fn typed_value<'a>(property: Node<'a, '_>, kind: &str) -> Option<&'a str> {
+    property.attribute("name")?.split_once(':')?;
+    let value = property.children().find(|n| n.has_tag_name((NS_PSF, "Value")))?;
+    let (prefix, local) = value.attribute((NS_XSI, "type"))?.split_once(':')?;
+    if local != kind || value.lookup_namespace_uri(Some(prefix)) != Some(NS_XSD) {
+        return None;
+    }
+    value.text()
 }
 
 /// The child of `option` with this tag that one of `keywords` names.
