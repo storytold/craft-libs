@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a cut along a straight edge stays exactly on that edge
+
+- Where a straight edge cuts a path, the new anchors lie exactly on that edge. Before, they could be up to 0.0003 pt
+  beside it, so the cut leaned a little, and shapes placed edge to edge along such cuts did not unite. This applies to
+  the Pathfinder operations, booleans, outlined strokes, offsets, and the regions of Divide, Live Paint and Shape
+  Builder. Upright and level edges keep their x or y to the bit.
+- `SubPath::segment_point` (new in craft-geom) gives the point at a parameter of a segment, exactly on an upright or
+  level line. `SubPath::insert_anchor`, and `insert_at` and `slice` of `pathtools`, place their anchors with it.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
