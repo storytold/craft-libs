@@ -344,3 +344,60 @@ fn hidden_proofing_errors_round_trip() {
     let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
     assert!(back.settings.hide_grammar_errors && !back.settings.hide_spelling_errors);
 }
+
+#[test]
+fn settings_merge_does_not_carry_a_document_type_declaration() {
+    for declaration in
+        [r#"<!DOCTYPE w:settings [<!ENTITY unused "original">]>"#, r#"<!DOCTYPE w:settings SYSTEM "https://invalid.example/settings.dtd">"#]
+    {
+        let original = SETTINGS.replacen("<w:settings", &format!("{declaration}<w:settings"), 1);
+        let doc = craft_docx::read(&with_settings(&original)).unwrap();
+        let s = text(&save(&doc), "word/settings.xml");
+        assert!(!s.contains("<!DOCTYPE"), "{s}");
+        // Falling back to the generated settings still writes what the model owns.
+        assert!(s.contains(r#"<w:defaultTabStop w:val="708"/>"#), "{s}");
+        let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(back.settings, doc.settings);
+    }
+}
+
+#[test]
+fn settings_merge_drops_unowned_relationships_by_namespace() {
+    for child in [
+        format!(r#"<w:saveThroughXslt xmlns:q="{REL}" q:id="missing"/>"#),
+        format!(r#"<w:unknown><w:source xmlns:q="{REL}" q:embed="missing"/></w:unknown>"#),
+        r#"<w:saveThroughXslt xmlns:q="http://purl.oclc.org/ooxml/officeDocument/relationships" q:id="missing"/>"#.into(),
+        r#"<w:saveThroughXslt r:id = "missing"/>"#.into(),
+        r#"<w:unknown><w:a xmlns:r="urn:original" r:id="ordinary"/><w:b r:id="missing"/></w:unknown>"#.into(),
+        r#"<w:saveThroughXslt xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationship&#115;" r:id="missing"/>"#.into(),
+        r#"<w:saveThroughXslt xmlns:q="http://purl.oclc.org/ooxml/officeDocument/relation&#x73;hips" q:id="missing"/>"#.into(),
+    ] {
+        let original = SETTINGS.replace("</w:settings>", &format!("{child}</w:settings>"));
+        let doc = craft_docx::read(&with_settings(&original)).unwrap();
+        let s = text(&save(&doc), "word/settings.xml");
+        assert!(!s.contains("missing"), "{child}: {s}");
+        assert!(s.contains(r#"w:name="ClauseSet" w:val="B""#), "unrelated settings: {s}");
+        assert_eq!(text(&save(&craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap()), "word/settings.xml"), s);
+    }
+}
+
+#[test]
+fn settings_merge_keeps_relationship_like_text_and_unrelated_attributes() {
+    for child in [
+        r#"<w:docVars><w:docVar w:name="Original" w:val="r:id=literal"/></w:docVars>"#,
+        r#"<w:unknown xmlns:r="urn:original" r:id="ordinary"/>"#,
+        r#"<w:unknown id="ordinary"><!-- r:id=comment --><?original r:id=instruction?></w:unknown>"#,
+        r#"<w:unknown w:id="ordinary"/>"#,
+        r#"<w:unknown xmlns:q="urn:original&amp;literal"><w:a q:id="ordinary"/></w:unknown>"#,
+    ] {
+        let original = SETTINGS.replace("</w:settings>", &format!("{child}</w:settings>"));
+        let doc = craft_docx::read(&with_settings(&original)).unwrap();
+        let s = text(&save(&doc), "word/settings.xml");
+        assert!(s.contains(child), "{child}: {s}");
+    }
+    let original = SETTINGS.replacen("<w:settings", "<!-- A harmless DOCTYPE mention --><?original preserve?><w:settings", 1);
+    let doc = craft_docx::read(&with_settings(&original)).unwrap();
+    let s = text(&save(&doc), "word/settings.xml");
+    assert!(s.contains("<!-- A harmless DOCTYPE mention --><?original preserve?>"), "{s}");
+    assert!(s.contains("ClauseSet"), "{s}");
+}
