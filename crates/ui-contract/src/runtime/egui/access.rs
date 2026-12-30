@@ -170,6 +170,10 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput, discar
     if let Some(wrong) = fault {
         if super::sizing::output_discardable(ctx, output) {
             memory::with::<Settled, _>(ctx, |settled| settled.fault = settled.ending.last().map(|viewport| (*viewport, wrong)));
+            if PANIC_ON_TREE_FAULT {
+                // An idle app has no next pass to report it.
+                ctx.request_repaint();
+            }
         } else {
             report_fault(&wrong);
         }
