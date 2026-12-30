@@ -21,6 +21,8 @@ struct SizePick {
     began: Option<Size>,
     /// The row it previews: a preset, or Custom (`None`).
     previewed: Option<Option<usize>>,
+    /// The size the app gave the target for that preview, which it may have rounded.
+    stored: Option<Size>,
     /// The size of the last pass.
     last_shown: Option<Size>,
     /// How many picks the app's own changes of the size ended.
@@ -83,21 +85,22 @@ impl SizePick {
     /// can't tell: Custom stays Custom from one size without a preset to another.
     fn follow_app(&mut self, presets: &[ArtboardPreset], shown: Size) {
         let changed = self.last_shown.replace(shown).is_some_and(|last| !same_size(last, shown));
-        if changed && self.began.is_some() && !self.previews(presets, shown) {
+        if self.stored.is_none() && self.previewed_size(presets).is_some_and(|size| sizes_within(size, shown, ROUNDED)) {
+            self.stored = Some(shown);
+        } else if changed && self.began.is_some() {
             self.interrupted = self.interrupted.wrapping_add(1);
         }
     }
 
-    /// Whether `size` is the previewed row's, as the app may have rounded it: a preset's own, or for Custom the size
-    /// the pick began with.
-    fn previews(&self, presets: &[ArtboardPreset], size: Size) -> bool {
-        self.previewed.and_then(|row| preset_size(presets, row).or(self.began)).is_some_and(|previewed| sizes_within(previewed, size, ROUNDED))
+    /// The size of the previewed row: a preset's own, or for Custom the size the pick began with.
+    fn previewed_size(&self, presets: &[ArtboardPreset]) -> Option<Size> {
+        self.previewed.and_then(|row| preset_size(presets, row).or(self.began))
     }
 
-    /// The row Size shows: the previewed one while the target has its size, so that an app that resizes on the preview
-    /// does not end the pick, else the first preset of the size, else Custom.
+    /// The row Size shows: the previewed one while the target has the size stored for it, so that an app that resizes
+    /// on the preview does not end the pick, else the first preset of the size, else Custom.
     fn row(&self, presets: &[ArtboardPreset], shown: Size) -> Option<usize> {
-        let previewed = self.previewed.filter(|_| self.previews(presets, shown));
+        let previewed = self.previewed.filter(|_| self.stored.is_some_and(|stored| same_size(stored, shown)));
         previewed.unwrap_or_else(|| presets.iter().position(|preset| same_size(preset.size, shown)))
     }
 
@@ -122,7 +125,7 @@ impl SizePick {
                 EditEvent::begin(id, Mixed::Same(current), label, doc_key)
             }
             EditEvent::Update { id, value, .. } => {
-                self.previewed = Some(value);
+                (self.previewed, self.stored) = (Some(value), None);
                 EditEvent::update(id, preset_size(presets, value).or(self.began).unwrap_or(current))
             }
             EditEvent::Commit { id, after, .. } => {
@@ -144,7 +147,7 @@ impl SizePick {
 
     /// Ends the pick and returns the size it began with.
     fn end(&mut self) -> Option<Size> {
-        self.previewed = None;
+        (self.previewed, self.stored) = (None, None);
         self.began.take()
     }
 }

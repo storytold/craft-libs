@@ -284,12 +284,14 @@ fn a_preview_the_app_rounds_keeps_the_pick() {
         assert_eq!(app.borrow().size, A4_STORED, "{widget:?}");
         assert!(matches!(last, EditEvent::Commit { before: Mixed::Same(ODD), after: A4_STORED, .. }), "{widget:?}: {last:?}");
 
-        let (mut fixture, app) = previewing();
-        let set = Size::new(594.0, 842.0);
-        app.borrow_mut().size = set;
-        fixture.settle();
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(app.borrow().size, set, "{widget:?}: {:?}", app.borrow().events);
+        // Also a size the app could have rounded A4 to.
+        for set in [Size::new(594.0, 842.0), Size::new(596.0, 842.0), Size::new(595.5, 842.0), A4] {
+            let (mut fixture, app) = previewing();
+            app.borrow_mut().size = set;
+            fixture.settle();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(app.borrow().size, set, "{widget:?}: {:?}", app.borrow().events);
+        }
     }
 }
 
