@@ -193,3 +193,71 @@ fn a_formula_read_and_written_again_stays_where_it_was() {
         assert_eq!(placed(&back), placed(&d), "{props}");
     }
 }
+
+/// A paragraph style `id` based on `based`, stating `align`.
+fn style(id: &str, based: &str, align: Option<Align>) -> craft_wordmodel::styles::Style {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut s = Style { id: id.into(), name: id.into(), kind: StyleKind::Paragraph, based_on: Some(based.into()), ..Default::default() };
+    s.para.align = align;
+    s
+}
+
+/// The justifications read back from `d` with equations justified left, centre and right, each
+/// alone in a paragraph made by `para`.
+fn sides_back(mut d: Document, para: impl Fn(MathJc) -> std::sync::Arc<craft_wordmodel::Block>) -> Vec<MathJc> {
+    d.body = vec![para(MathJc::Left), para(MathJc::Center), para(MathJc::Right)];
+    placed(&import(&export(&d).unwrap()).unwrap()).into_iter().map(|(jc, _)| jc).collect()
+}
+
+/// A custom style whose id only looks like a heading's is written as itself, with what it says.
+#[test]
+fn a_display_equation_in_a_style_named_like_a_heading_keeps_its_justification() {
+    let mut d = Document::new();
+    std::sync::Arc::make_mut(&mut d.styles).styles.push(style("Heading01", "Normal", Some(Align::Right)));
+    assert_eq!(sides_back(d, |jc| styled_eq("Heading01", jc)), [MathJc::Left, MathJc::Center, MathJc::Right]);
+}
+
+/// As the parent of another style, though, such a style is named in the file as the heading's
+/// own, so what it says itself is not what the paragraph gets.
+#[test]
+fn a_display_equation_in_a_style_based_on_one_named_like_a_heading_keeps_its_justification() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.styles.push(style("Heading01", "Normal", Some(Align::Right)));
+    styles.styles.push(style("Sums", "Heading01", None));
+    assert_eq!(sides_back(d, |jc| styled_eq("Sums", jc)), [MathJc::Left, MathJc::Center, MathJc::Right]);
+}
+
+/// A style that is not written (the footnote text's) ends the chain in the file: what a custom
+/// style beyond it says does not reach the paragraph.
+#[test]
+fn a_display_equation_in_a_style_cut_off_from_an_aligned_one_keeps_its_justification() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.styles.push(style("CentredBase", "Normal", Some(Align::Center)));
+    match styles.get_mut("FootnoteText") {
+        Some(note) => note.based_on = Some("CentredBase".into()),
+        None => styles.styles.push(style("FootnoteText", "CentredBase", None)),
+    }
+    styles.styles.push(style("Sums", "FootnoteText", None));
+    assert_eq!(sides_back(d, |jc| styled_eq("Sums", jc)), [MathJc::Left, MathJc::Center, MathJc::Right]);
+}
+
+/// A heading by its outline level in a document without that heading's style is written in a
+/// style that says no alignment, whatever Normal says.
+#[test]
+fn a_display_equation_in_a_heading_without_its_style_keeps_its_justification() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.get_mut("Normal").unwrap().para.align = Some(Align::Center);
+    styles.styles.retain(|s| s.id != "Heading1");
+    let by_level = |jc| {
+        let mut b = styled_eq("Normal", jc);
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut b) {
+            p.props.style = None;
+            p.props.outline_level = Some(0);
+        }
+        b
+    };
+    assert_eq!(sides_back(d, by_level), [MathJc::Left, MathJc::Center, MathJc::Right]);
+}

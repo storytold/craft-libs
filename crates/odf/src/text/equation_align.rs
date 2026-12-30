@@ -79,11 +79,18 @@ fn written(doc: &Document, p: &Paragraph) -> Align {
         };
     }
     // (As far up as `StyleSheet::chain` follows a style's parents.)
+    let mut own = true;
     for _ in 0..32 {
         let Some(s) = id.and_then(|id| doc.styles.get(id)) else { break };
-        if !model::is_custom_style(doc, &s.id) {
-            return written_in_full(&s.id).map_or(Align::Left, |kind| whole(&kind));
+        // A parent is named as `odf_parent` names it: by its kind's style when its id reads as
+        // one (`Heading01` as Heading 1), also when it is a custom style of the document.
+        if let Some(kind) = written_in_full(&s.id).filter(|_| !own) {
+            return whole(&kind);
         }
+        if !model::is_custom_style(doc, &s.id) {
+            return Align::Left;
+        }
+        own = false;
         if let Some(stated) = s.para.align {
             return stated;
         }
