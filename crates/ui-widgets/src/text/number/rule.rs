@@ -664,15 +664,20 @@ impl<V: NumberValue> Codec for Ruled<V> {
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
         // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
-        let plain = match text.trim_start().strip_prefix('+') {
+        let trimmed = text.trim_start();
+        let plain = match trimmed.strip_prefix('+') {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        // A custom reader may accept relative operators or a ratio. Keep those drafts pending.
-        let live = if self.live_expressions {
-            !plain.trim_start().starts_with(['+', '*', '/', '×', '÷']) && !plain.contains(':')
-        } else {
+        let live = if !self.live_expressions {
             is_plain(plain)
+        } else if trimmed.starts_with('+') {
+            // The custom reader sees the original sign and may add the expression to the starting value.
+            // Keep plain signed values like +4px, but also recognize the reader's other product operators.
+            let number = plain.trim_end().trim_end_matches(char::is_alphabetic);
+            is_plain(plain) && !number.contains(['×', '÷', 'x', 'X'])
+        } else {
+            !trimmed.starts_with(['*', '/', '×', '÷']) && !trimmed.contains(':')
         };
         // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`). A
         // strict field's wrong decimal mark is an invalid entry: it waits for the commit, which reports it.

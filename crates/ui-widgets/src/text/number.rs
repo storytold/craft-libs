@@ -502,7 +502,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     commit_typed: bool,
     /// Preview valid absolute expressions such as `128/2` while typing with a
-    /// [`NumberCodec::parse_with`] reader. Relative input still waits for commit.
+    /// [`NumberCodec::parse_with`] reader. Expressions starting with `+`, `*`, `/`, `×` or `÷` wait
+    /// for commit. A plain signed number keeps the field's existing preview behavior.
     /// The field's usual rules for deferred edits, ranges and cancellation still apply.
     #[prop(flag)]
     live_expressions: bool,

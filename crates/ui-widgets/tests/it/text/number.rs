@@ -730,7 +730,7 @@ fn live_expressions_respect_the_reader_and_commit_policy() {
             "{text} previews before Enter"
         );
     }
-    for (text, expected) in [("+4", 14.0), ("*2", 20.0), ("/2", 5.0)] {
+    for (text, expected) in [("+4", 14.0), ("*2", 20.0), ("/2", 5.0), ("×2", 20.0), ("÷2", 5.0)] {
         assert_eq!(
             typed_with_states(None, text, |field| field.codec(codec.clone()).live_expressions()),
             (Some(START), Some(expected)),
@@ -743,6 +743,29 @@ fn live_expressions_respect_the_reader_and_commit_policy() {
         (Some(50.0), Some(50.0)),
         "the preview uses the field's bounds"
     );
+}
+
+/// A sign printed by the field says nothing about how its custom parser treats a leading plus.
+#[trial]
+fn live_expressions_keep_relative_sums_pending_on_signed_fields() {
+    use craft_behavior::{NumberCodec, Reader};
+    let codec = NumberCodec::default().parse_with(|text| Reader::new().unit("px", 1.0).read(text, Some(START)).ok());
+    for written in [false, true] {
+        let typed = |text: &str, live: bool| {
+            typed_with_states(None, text, |field| {
+                let field = field.codec(codec.clone());
+                let field = if written { field.explicit_plus() } else { field.leading_plus_absolute(true) };
+                if live { field.live_expressions() } else { field }
+            })
+        };
+        for text in ["+4", "+4px"] {
+            assert_eq!(typed(text, true), typed(text, false), "{text} keeps its existing preview");
+        }
+        for (text, expected) in [("+(2+3)", 15.0), ("  +2*3", 16.0), ("+2×3", 16.0), ("+8÷2", 14.0), ("+2x3", 16.0)] {
+            assert_eq!(typed(text, true), (Some(START), Some(expected)), "{text} waits for Enter");
+        }
+        assert_eq!(typed("128/2", true), (Some(64.0), Some(64.0)));
+    }
 }
 
 #[trial]
