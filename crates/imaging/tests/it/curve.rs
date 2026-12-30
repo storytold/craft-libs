@@ -676,6 +676,34 @@ fn the_input_sliders_at_the_ends_stay_inside_the_graph() {
     }
 }
 
+/// The input sliders add their row under the plot and leave the plot square, with and without the tone bars, also where
+/// the theme's sliders are wider than the room round the plot and take some of its width.
+#[trial]
+fn the_input_sliders_leave_the_plot_square() {
+    use craft_theme::AppSizes;
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+
+    let wide_sliders: &[u8] = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    for (bars, sizes) in [(true, None), (false, None), (true, Some(wide_sliders)), (false, Some(wide_sliders))] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = Curve::smooth(IDENTITY.to_vec());
+            let _ = CurveEditor::new("Curve", Bind::bound(&mut value)).bars(bars).fields(false).input_sliders().show(ui);
+        });
+        if let Some(sizes) = sizes {
+            let mut root = RootEnv::default();
+            root.sizes = Arc::new(AppSizes::parse(sizes).expect("the sizes parse"));
+            fixture.root(root);
+        }
+        fixture.room(room());
+        fixture.settle();
+        let black = fixture.by_label("Point 1 of 2").expect("the black end point").center();
+        let white = fixture.by_label("Point 2 of 2").expect("the white end point").center();
+        let (wide, tall) = (white.x - black.x, black.y - white.y);
+        assert!((wide - tall).abs() < 0.5, "bars {bars}, wide sliders {}: the plot is {wide} wide and {tall} tall", sizes.is_some());
+    }
+}
+
 /// Pencil mode has no end points to move: no sliders.
 #[trial]
 fn pencil_mode_shows_no_input_sliders() {

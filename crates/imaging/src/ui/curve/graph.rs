@@ -792,13 +792,16 @@ impl Component for CurveGraph<'_> {
             let height = if height.is_finite() { height.max(style.narrowest) } else { style.narrowest };
             return Vec2::new(cx.picture_width(least, f32::INFINITY), height + insets.top + insets.bottom);
         }
-        let row = insets.bottom - self.insets(style, false).bottom;
+        // What the sliders add under the plot, and what they take of its width: a square plot is that much lower too.
+        let plain = self.insets(style, false);
+        let row = insets.bottom - plain.bottom;
+        let side = insets.left + insets.right - plain.left - plain.right;
         if self.fill_width {
             // A tone curve maps levels to levels, so it stays square up to its cap; a free or hue curve is a strip.
             let strip = self.domain != CurveDomain::Tone;
-            cx.picture_size(least, f32::INFINITY, |width| (if strip { style.strip } else { width.min(style.grown) }) + row)
+            cx.picture_size(least, f32::INFINITY, |width| (if strip { style.strip } else { (width - side).min(style.grown) }) + row)
         } else {
-            cx.picture_size(least, style.most, |width| width + row)
+            cx.picture_size(least, style.most, |width| width - side + row)
         }
     }
 
