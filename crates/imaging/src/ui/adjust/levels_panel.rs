@@ -239,10 +239,11 @@ impl<'a> LevelsPanel<'a> {
 
             let mut picked = channel;
             let mut auto = false;
-            // Each entry shows the key that picks it, as the keymap has it now (Photoshop's Alt+2 to Alt+5).
-            let keys: Vec<String> = key_commands
+            // Each entry shows the key that picks it, as the keymap has it now (Photoshop's Alt+2 to Alt+5); a screen
+            // reader hears its spoken names, not macOS's modifier glyphs.
+            let keys: Vec<Option<(String, String)>> = key_commands
                 .iter()
-                .map(|command| craft_ui::runtime::commands::chord(ui.ctx(), command).map(|chord| chord.display(os)).unwrap_or_default())
+                .map(|command| craft_ui::runtime::commands::chord(ui.ctx(), command).map(|chord| (chord.display(os), chord.spoken(os))))
                 .collect();
             Row::new().show(ui, |ui, _| {
                 // No channels (an action whose target is unresolved): no Channel select.
@@ -252,7 +253,7 @@ impl<'a> LevelsPanel<'a> {
                     let select = Select::new(words.channel.clone(), Bind::given(channel), &entries)
                         .sizing(Sizing::Content)
                         .decorate(move |at, row| match keys.get(*at) {
-                            Some(key) if !key.is_empty() => row.trailing(key.clone()),
+                            Some(Some((shown, spoken))) => row.trailing_named(shown.clone(), spoken.clone()),
                             _ => row,
                         })
                         .show(ui);

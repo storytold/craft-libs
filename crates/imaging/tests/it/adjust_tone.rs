@@ -180,6 +180,7 @@ fn the_levels_fields_hold_their_values_whole() {
 /// shows the host's commands' keys, and one with neither shows none.
 #[trial]
 fn the_channel_select_shows_the_key_of_each_entry() {
+    use craft_host::target::Os;
     use craft_imaging::ui::adjust::{AdjustContext, LevelsPanel};
     use craft_ui::contract::Role;
     use craft_ui::runtime::commands::CommandRef;
@@ -194,7 +195,8 @@ fn the_channel_select_shows_the_key_of_each_entry() {
         (AdjustContext::properties(false), Some(host), false, HOST_KEYS.map(Some)),
         (AdjustContext::properties(false), None, false, [None; 4]),
     ];
-    for (context, keys, levels, expected) in cases {
+    let cases = cases.into_iter().flat_map(|case| [(case, Os::Linux, "Alt+", "Alt+"), (case, Os::Mac, "⌥", "Option+")]);
+    for ((context, keys, levels, expected), os, painted, spoken) in cases {
         let mut fixture = Fixture::new(move |ui| {
             if levels {
                 let mut value = vec![Levels::identity(0.0..=255.0); 4];
@@ -212,7 +214,7 @@ fn the_channel_select_shows_the_key_of_each_entry() {
                 panel.show(ui);
             }
         });
-        fixture.os(craft_host::target::Os::Linux);
+        fixture.os(os);
         fixture.settle();
         let select = fixture.by_label("Channel").expect("the Channel select");
         fixture.click(&select);
@@ -225,7 +227,14 @@ fn the_channel_select_shows_the_key_of_each_entry() {
             let in_row: Vec<_> = fixture.texts().iter().filter(|text| row.rect.contains(text.rect.center())).collect();
             let clip = in_row.iter().find(|text| text.text == label).expect("the row's label is painted").clip;
             let shown: Vec<_> = in_row.iter().filter(|text| text.clip == clip && text.text != label).map(|text| text.text.as_str()).collect();
-            assert_eq!(shown.as_slice(), key.as_slice(), "the key beside {label} ({context:?}, host keys {}, levels {levels})", keys.is_some());
+            let (heard, key) = (key.map(|key| key.replace("Alt+", spoken)), key.map(|key| key.replace("Alt+", painted)));
+            assert_eq!(fixture.tree().description_of(row.node), heard.as_deref(), "a screen reader hears the key of {label} on {os:?}");
+            assert_eq!(
+                shown.as_slice(),
+                key.as_deref().as_slice(),
+                "the key beside {label} ({context:?}, host keys {}, levels {levels})",
+                keys.is_some()
+            );
         }
     }
 }
