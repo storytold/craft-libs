@@ -492,6 +492,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
   (`\uN`, `\'hh`, single-byte and East Asian multibyte pages), escaping and dates, and a reader and writer
   for a small neutral model (paragraphs, character formatting, outline levels, tables).
+- [`craft-runner`](crates/runner/README.md): the apps' side of an optional runner, a program on the same
+  computer that does jobs for the apps, such as finding an object in a picture. It finds the runner or
+  starts it, sends the picture, and gives back a job that the app looks at when it draws. The
+  message types build for `wasm32`; the client is native only. The `testing` feature has a stand-in runner.
 
 - [`craft-review`](crates/review/README.md): review: the comments panel, comment pins, thread
   popover and composer, Acrobat's annotation tool, the signature pad, version history and the

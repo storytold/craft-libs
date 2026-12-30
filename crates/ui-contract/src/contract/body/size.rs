@@ -192,9 +192,10 @@ impl<'b> BodyHooks<'b> {
             && layout::in_grid_sized_column(ctx, place)
     }
 
-    /// Lays the container out across the grid column within its room, or as its flow places it for `None`.
+    /// Lays the container out across its grid column, or as its flow places it for `None`. `width` is the part of the
+    /// column in the grid's room; the room the container measures in is only what the other columns leave.
     pub(super) fn lay_across_cell(&mut self, width: Option<f32>) {
-        self.cell = width.map(|width| width.min(self.room.x));
+        self.cell = width;
         if let Some(width) = self.cell {
             (self.held, self.across) = (true, true);
             self.room.x = width;

@@ -540,9 +540,9 @@ impl Component for BarItems {
             let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
                 let label = cx.env.resolve(&item_label(&present[index]));
-                Some(match &resolved.chord {
-                    Some(chord) => Label::from(crate::contract::tooltip::with_chord(label.as_str(), chord, os)),
-                    None => label,
+                Some(match &*resolved.chords {
+                    [] => label,
+                    chords => Label::from(crate::contract::tooltip::with_chords(label.as_str(), chords, os)),
                 })
             } else {
                 None

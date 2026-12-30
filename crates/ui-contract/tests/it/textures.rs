@@ -13,7 +13,7 @@ use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 use std::time::Duration;
 
 /// The frames the failed revision is asked for after its failure is stored.
@@ -699,6 +699,47 @@ fn a_revision_guard_can_ask_the_thumbnails_again_when_it_is_dropped() {
         assert_eq!(thumbnails.cache().statistics(&ctx).entries, 3, "{way}: the pictures the guards asked for arrive");
         assert_eq!(again.iter().map(|source| source.runs.load(Ordering::Relaxed)).sum::<usize>(), 0, "{way}: no job is made twice");
     }
+}
+
+/// A ledger that asks the thumbnails it counts for a picture when they hold nothing any more.
+#[derive(Default)]
+struct AsksWhenEmpty {
+    asks: OnceLock<(Context, Thumbnails<u32>)>,
+}
+
+impl TextureLedger for AsksWhenEmpty {
+    fn held(&self, bytes: usize) {
+        if let Some((ctx, thumbnails)) = self.asks.get().filter(|_| bytes == 0) {
+            let (source, _) = LeasedThumb::new(1, RenderMode::Later);
+            thumbnails.state(ctx, &source, &7, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+        }
+    }
+
+    fn evict_requested(&self) -> bool {
+        false
+    }
+}
+
+/// A picture that the ledger asks for while the thumbnails are removed arrives as one that a guard asks for does.
+#[trial]
+fn a_ledger_can_ask_the_thumbnails_again_when_they_are_removed() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (jobs, ledger) = (Arc::new(ManualJobs::new()), Arc::new(AsksWhenEmpty::default()));
+    let options = ThumbnailOptions::new().lanes(1).jobs(jobs.clone()).ledger(ledger.clone());
+    let thumbnails = Thumbnails::<u32>::in_context(&ctx, "asking-ledger", options);
+    let (shown, _) = LeasedThumb::new(1, RenderMode::Ready);
+    assert!(matches!(thumb_frame(&mut frames, &thumbnails, &shown, 1), TextureState::Ready(_)));
+    assert!(ledger.asks.set((ctx.clone(), thumbnails.clone())).is_ok());
+
+    Thumbnails::<u32>::remove(&ctx, "asking-ledger");
+    jobs.run_all();
+    let (again, _) = LeasedThumb::new(1, RenderMode::Later);
+    // The first of these frames takes the finished picture.
+    thumb_frame(&mut frames, &thumbnails, &again, 7);
+    let state = thumb_frame(&mut frames, &thumbnails, &again, 7);
+    assert!(matches!(state, TextureState::Ready(_)), "the picture the ledger asked for arrives: {state:?}");
+    assert_eq!(again.runs.load(Ordering::Relaxed), 0, "its job is not made twice");
 }
 
 /// A revision guard whose destructor makes the thumbnails of a removed salt again and stores a picture there.

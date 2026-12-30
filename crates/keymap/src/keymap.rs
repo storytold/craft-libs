@@ -279,9 +279,9 @@ pub struct Keymap {
     current: Vec<Vec<Bound>>,
     /// Effective trigger → (command, position in its `current` list), kept in step with `current`.
     by_trigger: HashMap<Trigger, BTreeSet<(usize, usize)>>,
-    /// Each command's [`shown_chord`](Keymap::shown_chord), kept in step with `current`. A change to one command's
+    /// Each command's [`shown_chords`](Keymap::shown_chords), kept in step with `current`. A change to one command's
     /// bindings can shadow or free another's chord, so every change rebuilds the whole table.
-    shown: Vec<Option<Chord>>,
+    shown: Vec<Arc<[Chord]>>,
     /// How many times `shown` was built ([`Keymap::shown_builds`]).
     shown_builds: u64,
     /// The overrides entry each command reads, when it has one.
@@ -571,7 +571,8 @@ impl Keymap {
         Some((winners, best))
     }
 
-    /// The chord a menu row, a tooltip or a button shows for `command`: its first single-press binding, one in its
+    /// The chord a menu row or a button shows for `command`, where a tooltip lists all of
+    /// [`shown_chords`](Self::shown_chords): its first single-press binding, one in its
     /// home scope first, that runs it. A binding runs the command when the lookup of its chord, where the binding
     /// applies (an application binding with no panel focused, a panel binding with its panel focused, a context
     /// binding with its context active), gives the command or a cycle that holds it. `None` when every binding is
@@ -580,26 +581,31 @@ impl Keymap {
     /// A command the app runs itself ([`Dispatch::App`]) shows its first single-press binding wherever it is, home
     /// scope first: nothing here matches its chords, so nothing here can shadow them.
     pub fn shown_chord(&self, command: &CommandRef) -> Option<Chord> {
-        self.find(command).and_then(|i| self.shown[i])
+        self.find(command).and_then(|i| self.shown[i].first().copied())
     }
 
-    /// How many times the keymap worked out the chords it shows ([`shown_chord`](Self::shown_chord)): once when it is
-    /// built and once per change to its bindings, never per call.
+    /// Every chord a tooltip lists for `command`: its single-press bindings that run it, by the rule of
+    /// [`shown_chord`](Self::shown_chord), which is the first of them. A chord bound in two scopes is there once. Empty
+    /// when every binding is shadowed or the command has none.
+    pub fn shown_chords(&self, command: &CommandRef) -> Arc<[Chord]> {
+        self.find(command).map(|i| Arc::clone(&self.shown[i])).unwrap_or_default()
+    }
+
+    /// How many times the keymap worked out the chords it shows ([`shown_chords`](Self::shown_chords)): once when it
+    /// is built and once per change to its bindings, never per call.
     #[doc(hidden)]
     pub fn shown_builds(&self) -> u64 {
         self.shown_builds
     }
 
-    /// [`shown_chord`](Self::shown_chord) of the command at catalog position `i`, from the bindings.
-    fn shown_of(&self, i: usize) -> Option<Chord> {
+    /// [`shown_chords`](Self::shown_chords) of the command at catalog position `i`, from the bindings.
+    fn shown_of(&self, i: usize) -> Arc<[Chord]> {
         let home = &self.catalog[i].scope;
         let single = || self.current[i].iter().filter_map(|(trigger, scope)| trigger.single_chord().map(|chord| (chord, scope)));
         // The app runs a command marked `Dispatch::App` on its own, so the keymap cannot tell whether a chord it also
-        // binds takes the key first: it shows the command's first binding rather than dropping it as shadowed.
-        if self.catalog[i].dispatch == Dispatch::App {
-            return single().filter(|(_, scope)| *scope == home).chain(single().filter(|(_, scope)| *scope != home)).map(|(chord, _)| chord).next();
-        }
-        let runs = |(chord, scope): &(Chord, &Scope)| {
+        // binds takes the key first: it shows the command's bindings rather than dropping them as shadowed.
+        let by_app = self.catalog[i].dispatch == Dispatch::App;
+        let runs = |chord: Chord, scope: &Scope| {
             let name = [scope.as_str()];
             let active = match self.scopes.kind(scope) {
                 ScopeKind::Application => Active::NONE,
@@ -612,7 +618,15 @@ impl Keymap {
                 Some((Winners::Cycle(cycle), _)) => cycle.contains(&i),
             }
         };
-        single().filter(|(_, scope)| *scope == home).chain(single().filter(|(_, scope)| *scope != home)).find(runs).map(|(chord, _)| chord)
+        let mut shown: Vec<Chord> = Vec::new();
+        for (chord, scope) in single().filter(|(_, scope)| *scope == home).chain(single().filter(|(_, scope)| *scope != home)) {
+            let listed = shown.iter().any(|other| other.effective(self.platform) == chord.effective(self.platform));
+            if !listed && (by_app || runs(chord, scope)) {
+                shown.push(chord);
+            }
+        }
+        // The default shares one empty list, where a conversion allocates one for every command without a chord.
+        if shown.is_empty() { Arc::default() } else { shown.into() }
     }
 
     /// Rebuilds the table of shown chords from the current bindings.
