@@ -5689,6 +5689,20 @@ default, and without them everything is drawn as before.
 - `TextOptions` has four more public fields. An app that builds one field by field adds `..TextOptions::new()`.
 - The rule `style/text-role` of craft-design-lint flags a `TextLook` read for its role alone. It checks this workspace.
 
+### craft-ui: an app decides on a control's input and edits, and writes a number its own way
+
+- `before_input` on every control asks the app about each key, action, click and typed text before the control reads it.
+  The app leaves it to the control, takes it (`input_for_app` reports it), passes it to the dialog around, or gives the
+  control another input in its place. Pasted text and input-method text are not asked about.
+- `before_edit` on every control asks about each edit before it is applied: the app accepts it, gives another value or
+  refuses it. `EditAsk` holds the old and new value, the cause and, for a number field's step, its size. The text a user
+  is typing stays when a hook changes its value. The control's own check (`Bind::check`) runs after the hook.
+- `ValueText` is an app's way to read and write a number, such as "1p6": `value_text` on `NumberField`, `SliderField`,
+  `UnitSelect`, `LinkedFields`, `ZoomField` and `ConstraintFields`. Sums, ranges and steps stay the field's.
+- `NumberField::text_options` changes the options of the field's text part that have no setter on the field.
+- A `Change` sets each of these for an area; what a control sets itself is nearer and wins. A control without a hook works
+  as before.
+
 ### craft-ui: five layouts that kept another size than they drew
 
 - An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
