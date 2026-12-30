@@ -1908,11 +1908,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a container without `ftyp`, such as jxl-oxide. Do not save this stream as a JPEG XL file. The new
   `container` feature provides this API without building a decoder.
 
-### craft-raster-codecs, craft-file-import: HDR photos import with normal brightness
+### craft-raster-codecs, craft-file-import, craft-image-codecs: HDR photos import with normal brightness
 
 - `common::decode_rgba` and `craft-file-import` gave the raw light of an HLG or PQ photo (a camera's `.hif`, an HDR PNG)
   as 8-bit samples: dark midtones, colours of the wrong primaries and clipped highlights. They now give sRGB, with the
   highlights above diffuse white rolled off by the BT.2408 curve. Other pictures keep their samples.
+- An HLG or PQ JPEG XL file decoded by `craft-image-codecs` has its `cicp` beside its ICC profile. It had the profile only.
 
 ### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
 

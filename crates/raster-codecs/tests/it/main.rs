@@ -7,6 +7,7 @@ static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_me
 
 mod dds;
 mod dds_write;
+mod hdr_jxl;
 mod pcx;
 mod pnm;
 mod roundtrip;

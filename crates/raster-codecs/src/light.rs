@@ -94,8 +94,7 @@ impl<'a> Light<'a> {
         const STEPS: usize = 1024;
         let mut counts = [0usize; STEPS + 1];
         let mut seen = 0;
-        let pixels = (0..self.image.pixel_count()).step_by(self.image.pixel_count().div_ceil(PEAK_PIXELS).max(1));
-        for pixel in pixels.filter(|pixel| self.alpha(*pixel) > 0.0) {
+        for pixel in spread(self.image.pixel_count(), PEAK_PIXELS).filter(|pixel| self.alpha(*pixel) > 0.0) {
             let step = (brightest(self.srgb(pixel)) / PEAK * STEPS as f32).ceil() as usize;
             counts[step.min(STEPS)] += 1;
             seen += 1;
@@ -107,6 +106,19 @@ impl<'a> Light<'a> {
         });
         step.unwrap_or(0) as f32 / STEPS as f32 * PEAK
     }
+}
+
+/// One place in each of at most `most` equal runs of `count` pixels. The place differs from run to run, so that no column
+/// of the picture is always missed.
+fn spread(count: usize, most: usize) -> impl Iterator<Item = usize> {
+    let run = count.div_ceil(most).max(1);
+    (0..count).step_by(run).map(move |start| start + scattered(start) % run.min(count - start))
+}
+
+/// A number that looks random, the same one for the same `seed`.
+fn scattered(seed: usize) -> usize {
+    let mixed = (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((mixed ^ (mixed >> 32)).wrapping_mul(0xd6e8_feb8_6659_fd93) >> 32) as usize
 }
 
 /// The curve that brings highlights down to diffuse white.
@@ -244,6 +256,35 @@ mod tests {
         let (sun, brighter_sun) = (white_with(200, PEAK, 1.0), white_with(200, 50.0, 1.0));
         assert!((215..250).contains(&sun), "{sun}");
         assert_eq!(sun, brighter_sun);
+    }
+
+    /// The highlights of a picture of diffuse white, large enough that only every second pixel is read, with light of
+    /// twice that in `columns`.
+    fn peak_with_bright(columns: [usize; 3]) -> f32 {
+        const WIDTH: usize = 2048;
+        let row: Vec<u16> = (0..WIDTH).map(|x| if columns.contains(&x) { 42_872 } else { 38_056 }).collect();
+        let mut image = Image::from_u16(WIDTH as u32, 1024, ChannelLayout::Gray, &row.repeat(1024)).unwrap();
+        image.cicp = Some(Cicp { primaries: 9, transfer: PQ, matrix: 0, full_range: true });
+        assert_eq!(image.pixel_count(), 2 * PEAK_PIXELS);
+        Light::of(&image).unwrap().peak()
+    }
+
+    #[test]
+    fn narrow_highlights_count_wherever_they_are() {
+        for columns in [[0, 2, 4], [1, 3, 5], [1001, 1003, 1005], [2043, 2045, 2047]] {
+            let peak = peak_with_bright(columns);
+            assert!((peak - 2.0).abs() < 0.02, "columns {columns:?}: {peak}");
+        }
+    }
+
+    #[test]
+    fn the_places_read_are_one_per_run_and_inside_the_picture() {
+        for (count, most) in [(0usize, 4), (1, 4), (4, 4), (5, 4), (9, 4), (1000, 7), (1024, 1000)] {
+            let run = count.div_ceil(most).max(1);
+            let places: Vec<usize> = spread(count, most).collect();
+            assert_eq!(places.len(), count.div_ceil(run), "{count} pixels");
+            assert!(places.iter().enumerate().all(|(at, place)| place / run == at && *place < count), "{count} pixels: {places:?}");
+        }
     }
 
     #[test]

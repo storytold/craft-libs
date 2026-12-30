@@ -20,6 +20,10 @@ craft-dds = { workspace = true }
 thiserror = { workspace = true }
 image = { version = "0.25", default-features = false }
 
+[dev-dependencies]
+# The HDR JPEG XL test decodes such files.
+craft-image-codecs = { workspace = true, features = ["jxl"] }
+
 # `peak_memory` measures decodes on Linux only.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 craft-testkit = { workspace = true }
