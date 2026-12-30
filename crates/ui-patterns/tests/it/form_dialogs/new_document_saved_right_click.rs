@@ -3,12 +3,26 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::form_dialogs::{DocumentOptions, NewDocumentDialog};
 use craft_ui::patterns::presets::{GroupPath, PresetLibrary};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::Vec2;
+use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[trial]
 fn secondary_click_keeps_the_selected_preset_and_its_details() {
+    after_secondary_click(None);
+}
+
+#[trial]
+fn enter_creates_from_the_selected_preset_after_a_secondary_click() {
+    after_secondary_click(Some(Key::Enter));
+}
+
+#[trial]
+fn delete_removes_the_selected_preset_after_a_secondary_click() {
+    after_secondary_click(Some(Key::Delete));
+}
+
+fn after_secondary_click(key: Option<Key>) {
     let mut library = PresetLibrary::new();
     let mut first = DocumentOptions::default();
     first.size = PixelSize::new(300, 200);
@@ -17,10 +31,16 @@ fn secondary_click_keeps_the_selected_preset_and_its_details() {
     library.add(&GroupPath::root(), "First", first.clone()).unwrap();
     library.add(&GroupPath::root(), "Other", other.clone()).unwrap();
     let options = Rc::new(RefCell::new(first.clone()));
+    let created = Rc::new(RefCell::new(None));
+    let made = created.clone();
     let shown = options.clone();
     let mut tab = "saved".to_owned();
     let mut fixture = Fixture::new(move |ui| {
-        let _ = NewDocumentDialog::over(Bind::bound(&mut *shown.borrow_mut())).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+        let dialog =
+            NewDocumentDialog::over(Bind::bound(&mut *shown.borrow_mut())).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+        if let Some(result) = dialog.result {
+            *made.borrow_mut() = Some(result.options.size);
+        }
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     let selected = |fixture: &Fixture, title: &str| {
@@ -29,6 +49,9 @@ fn secondary_click_keeps_the_selected_preset_and_its_details() {
             .into_iter()
             .any(|key| tree.name_of(key).is_some_and(|name| name.starts_with(title)) && tree.selected_of(key) == Some(true))
     };
+    let first_at = fixture.texts().iter().find(|line| line.text == "First").expect("first preset").rect.center();
+    fixture.click_at(first_at).idle(10);
+    fixture.advance(1.0).settle();
     assert!(selected(&fixture, "First"));
     let at = fixture.texts().iter().find(|line| line.text == "Other").expect("other preset").rect.center();
     fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
@@ -37,6 +60,16 @@ fn secondary_click_keeps_the_selected_preset_and_its_details() {
     assert!(selected(&fixture, "First"));
     assert!(!selected(&fixture, "Other"));
     assert!(fixture.tree().with_role(Role::MENU).is_empty());
+    if let Some(key) = key {
+        fixture.key(key, Modifiers::NONE).idle(10);
+        if key == Key::Enter {
+            assert_eq!(*created.borrow(), Some(first.size));
+        } else {
+            assert!(!fixture.texts().iter().any(|line| line.text == "First"));
+            assert!(fixture.texts().iter().any(|line| line.text == "Other"));
+        }
+        return;
+    }
     // Keep the primary click outside the double-click interval of the secondary press.
     fixture.advance(1.0).settle();
     fixture.click_at(at).idle(10);

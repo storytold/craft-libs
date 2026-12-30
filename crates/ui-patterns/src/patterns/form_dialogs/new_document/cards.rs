@@ -176,6 +176,7 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         let pressed: Cell<Option<usize>> = Cell::new(None);
         let shown = List::<usize>::new(words.saved_list.clone())
             .primary_picks(true)
+            .keyboard_lead(Bind::given(selected))
             .select(SelectMode::Single)
             .deletable(true)
             .empty(words.no_saved.clone())
