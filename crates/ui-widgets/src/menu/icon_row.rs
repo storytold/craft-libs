@@ -1,15 +1,16 @@
 //! `MenuIconRow`: one stop in a menu that holds a row of icons.
 
-use super::item::{RowInput, close_on_pick};
+use super::item::{MenuGutters, MenuItem, RowInput, close_on_pick};
 use super::level::MenuLevel;
 use crate::contract::{
-    Access, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, SetPosition, Styled as _,
+    Access, Common, Component, Cx, MeasureCx, Meta as _, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, SetPosition,
+    Styled as _,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::focus::FocusTarget;
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, held};
 use craft_behavior::{Arrows, Flow, Insets, Metrics, NavShape, PartKey, PartRef, Roving, Sense};
 use egui::{Context, Id, Rect, Response, Vec2};
 
@@ -54,6 +55,9 @@ pub struct MenuIconRowStyle {
     /// The glyphs: their side, at most their `cell`'s, and their colour per state.
     #[style(icon)]
     pub glyph: IconLook,
+    /// The glyphs' side by the tokens.
+    #[style(closed = "it is what `glyph` starts from, which tells a glyph an adjustment enlarged")]
+    own_glyph: f32,
     /// The side of an icon's square cell: the control height.
     pub cell: f32,
     /// Between neighbouring cells.
@@ -108,16 +112,21 @@ impl Component for MenuIconRow<'_> {
     fn style(cx: &StyleCx<'_>, _: MenuIconRowStyleKey) -> MenuIconRowStyle {
         let tokens = cx.tokens;
         let control = cx.control();
-        // The cells start `space.pad.regular` in from the popup's own padding, as a menu row's content does, and are
-        // as tall as a row.
+        // The cells start where a menu row's content does, and are as tall as a row. A row's end slots
+        // (`MenuGutters::Both`) are its inset; the cells have none, and stand `space.pad.regular` in.
         let mut metrics = control.metrics();
-        metrics.padding = Insets::new(tokens.space.pad.regular, tokens.space.pad.regular, 0.0, 0.0);
+        let row = cx.adjusted_style(MenuItem::style(cx, MenuItem::new(Label::default()).style_key())).metrics.padding;
+        metrics.padding = match cx.env::<MenuGutters>() {
+            MenuGutters::Both => Insets::new(tokens.space.pad.regular, tokens.space.pad.regular, 0.0, 0.0),
+            _ => Insets::new(row.start, row.end, 0.0, 0.0),
+        };
         // The cells show the face of an icon button: its hover plate, glyph side and ink.
         let face = crate::buttons::face::icon_face(cx);
         MenuIconRowStyle {
             surface: face.surface,
             metrics,
             focus: cx.focus_look(),
+            own_glyph: face.glyph.side,
             glyph: face.glyph,
             cell: control.height,
             gap: tokens.space.gap.item,
@@ -206,12 +215,12 @@ impl Component for MenuIconRow<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let side = cx.style.glyph.side;
         let draw = ui.draw();
         for (at, icon) in self.icons.iter().enumerate() {
             let part = Self::part(at);
             let Some(cell) = cx.part_if_declared(part).map(|result| result.rect) else { continue };
             let ink = cx.resolve_part(part, &cx.style.glyph.color);
+            let side = held(cx.style.glyph.side, cx.style.own_glyph, cell.size().min_elem());
             let spec = if icon.icon.color.is_some() { icon.icon.clone() } else { icon.icon.clone().color(ink) };
             draw.icon(Rect::from_center_size(cell.center(), Vec2::splat(side)), &spec);
         }

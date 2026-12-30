@@ -1,13 +1,13 @@
 //! `Menu` (11.4, 15.4): the container of menu rows, on a menu layer, inline, or as a submenu.
 
-use super::item::{MenuItem, MenuItemOutput, RowInput, close_on_pick, label_start, leave_level, register_row, row_metrics};
+use super::item::{MenuItem, MenuItemOutput, RowInput, close_on_pick, label_start, leave_level, register_row};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
 use crate::contract::overlay::{Anchor, Dismiss, OpenerEscape, Outside, Place, Popup};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, Hosted, HostedKey, Hosting,
-    InBar, InMenu, LeastWidth, MeasureCx, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
+    InBar, InMenu, LeastWidth, MeasureCx, Meta as _, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _,
+    Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
 };
 use crate::display::Divider;
 use crate::list::RowStyleCx as _;
@@ -17,7 +17,7 @@ use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::frame;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{Arrows, Flow, Metrics, MotionMode, NavMove, NavShape, Proposal, Roving, Sense, Value};
 use craft_keymap::{Chord, Key, mnemonic};
@@ -785,10 +785,12 @@ impl Component for MenuFieldRow<'_> {
     type Output = MenuFieldRowOutput;
 
     fn style(cx: &StyleCx<'_>, _: MenuFieldRowStyleKey) -> MenuFieldRowStyle {
+        // The label stands on the labels of the menu's other rows, in their type.
+        let row = cx.adjusted_style(MenuItem::style(cx, MenuItem::new(Label::default()).style_key()));
         MenuFieldRowStyle {
             surface: cx.command_row_look(),
-            metrics: row_metrics(cx, false),
-            text: TextLook::new(TypeRole::Body, cx.command_row_ink(cx.tokens.color.text.normal)),
+            metrics: row.metrics,
+            text: TextLook::new(row.text.role, cx.command_row_ink(cx.tokens.color.text.normal)),
         }
     }
 
