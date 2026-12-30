@@ -467,6 +467,8 @@ pub struct RawDevelopWorkspace {
     /// How before and after show.
     compare: RawBeforeAfter,
     before_pane: compare::BeforePane,
+    /// The last pass showed two pictures: the canvas of the preview is another one beside the before picture than alone.
+    paned: bool,
     tool: RawTool,
     zoom_tool: Option<ZoomTool>,
     canvas: Option<Id>,
@@ -539,6 +541,7 @@ impl RawDevelopWorkspace {
             held_before: false,
             compare: RawBeforeAfter::default(),
             before_pane: compare::BeforePane::default(),
+            paned: false,
             tool: RawTool::default(),
             zoom_tool: None,
             canvas: None,
@@ -974,7 +977,8 @@ impl RawDevelopWorkspace {
     }
 
     /// Ends the gesture on the canvases, the active tool's or a momentary one's, through the host that runs it, and puts
-    /// the view back where a drag of the before picture found it.
+    /// the view back where a drag of either picture found it. A canvas left to report that view itself would do so in the
+    /// next pass that shows it, over any zoom made meanwhile, and another view or room for it may show another canvas.
     fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) {
         if let Some(back) = self.before_pane.cancel(ctx, reason) {
             self.view = self.view.took(back);
@@ -990,17 +994,24 @@ impl RawDevelopWorkspace {
                 Some(FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason))
             }
         };
+        if let Some(back) = FullWindowCanvas::take_cancelled_view(ctx, canvas) {
+            self.view = self.view.took(back);
+        }
     }
 
-    /// Where the grid, `on`, hides the pictures, a drag on one ends: the view it began with would come back when the
-    /// pictures show again, over any zoom made meanwhile.
+    /// Where the grid, `on`, hides the pictures, a drag on one ends.
     fn hide_pictures(&mut self, ctx: &Context, on: bool) {
-        if !on || self.canvas.is_none() {
-            return;
+        if on && self.canvas.is_some() {
+            self.end_gesture(ctx, CancelReason::Removed);
+            self.canvas = None;
         }
-        self.end_gesture(ctx, CancelReason::Removed);
-        if let Some(back) = self.canvas.take().and_then(|canvas| FullWindowCanvas::take_cancelled_view(ctx, canvas)) {
-            self.view = self.view.took(back);
+    }
+
+    /// Where the room now holds two pictures (`paned`) and held one in the last pass, or the other way round, a drag on
+    /// one ends: its canvas shows no more.
+    fn settle_panes(&mut self, ctx: &Context, paned: bool) {
+        if std::mem::replace(&mut self.paned, paned) != paned {
+            self.end_gesture(ctx, CancelReason::Removed);
         }
     }
 
@@ -1114,6 +1125,8 @@ struct Batch {
     save_options: Option<SaveImagesOptions>,
     /// The before and after view to show, which ends a drag on the preview.
     compare: Option<RawBeforeAfter>,
+    /// The view the batch asked for: it stands, wherever a drag the batch ended began.
+    view: Option<FullWindowView>,
 }
 
 /// What a batch of automation fields can change, kept so a refused batch puts it back.
@@ -1536,6 +1549,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     }
                                 });
                             }
+                            let panes = compare.panes(ui).filter(|_| !grid_on);
+                            // A run that measures the workspace has another room.
+                            if !grid_on && !craft_ui::runtime::measure::active(ui.ctx()) {
+                                w.view = view;
+                                w.settle_panes(&ctx, panes.is_some());
+                                view = w.view;
+                            }
                             let samplers = &w.samplers;
                             let clipping_label = words.clipping.clone();
                             let samplers_label = words.samplers.clone();
@@ -1564,7 +1584,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             // Two pictures: the before one first, so the view settles on the preview's own part.
                             let mut after_pane = None;
                             let (mut painted, mut before_canvas, mut clicked) = (None, None, None::<FullWindowView>);
-                            if !grid_on && let Some([before, after]) = compare.panes(ui) {
+                            if let Some([before, after]) = panes {
                                 let look = (navigation, checkerboard, tool == RawTool::Zoom);
                                 let was = view;
                                 let pane = w.before_pane.show(ui, (compare, before), (source.before(), &mut view), look, words);
@@ -1888,7 +1908,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
                 Ok(())
             }
-            "view" => self.set_view(&value),
+            "view" => {
+                self.set_view(&value)?;
+                if let Some(batch) = self.batch.as_mut() {
+                    batch.view = Some(self.view);
+                }
+                Ok(())
+            }
             _ if SAVE_FIELDS.contains(&field) => self.set_save_field(ctx, field, value),
             _ if SETTINGS_FIELDS.iter().any(|(name, _)| *name == field) => {
                 let command = SETTINGS_FIELDS.iter().find(|(name, _)| *name == field).map(|(_, command)| *command);
@@ -2008,12 +2034,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         let batch = self.batch.take().unwrap_or_default();
         if let Some(compare) = batch.compare {
-            let view = self.view;
             self.set_compare(ctx, compare);
-            // A view the batch set stands, wherever the drag it ended began.
-            if view != checkpoint.view {
-                self.view = view;
-            }
+        }
+        if let Some(view) = batch.view {
+            self.view = view;
         }
         self.save_scope(ctx);
         if let Some(options) = batch.save_options {

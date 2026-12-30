@@ -82,6 +82,11 @@ impl Source {
         self.before.reads.load(Ordering::Relaxed)
     }
 
+    /// How often the picture after the settings was read.
+    pub(crate) fn after_reads(&self) -> usize {
+        self.after.reads.load(Ordering::Relaxed)
+    }
+
     /// A source whose scope shows a flat histogram, so the plot and its tone zones show.
     fn with_histogram() -> Arc<Self> {
         Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: true })

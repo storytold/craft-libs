@@ -345,3 +345,93 @@ fn a_window_too_narrow_for_two_pictures_shows_the_one_after_the_settings() {
         }
     }
 }
+
+#[trial]
+fn the_picture_shown_alone_where_two_have_no_room_is_the_one_after_the_settings() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    fixture.room(Vec2::new(900.0, 480.0));
+    let source = Source::new();
+    let mut workspace = RawDevelopWorkspace::new(open(RawTarget::OpenRaw));
+    workspace.set_json_field(fixture.ctx(), &*source, "beforeAfter", json!("leftRight")).expect("a view");
+    host.borrow_mut().open(HostedWorkspace::new(workspace, source.clone()));
+    fixture.idle(10);
+    let panes = canvases(&fixture);
+    assert_eq!(panes.len(), 1, "no room for two");
+    assert!(painted(&fixture.frame_shapes(), &panes)[0].min_elem() > 0.0, "a picture is painted");
+    assert!(source.after_reads() > 0, "the one after the settings");
+    assert_eq!(source.before_reads(), 0, "and nothing of the one before them");
+}
+
+/// A preview zoomed in far enough to move, and a drag of its first picture held.
+fn hold_a_drag(host: &Host, fixture: &mut Fixture) -> Point {
+    focus_canvas(fixture);
+    for _ in 0..4 {
+        fixture.key(Key::Equals, Modifiers::COMMAND).idle(2);
+    }
+    let start = center(host, fixture);
+    let pane = canvases(fixture)[0];
+    fixture.drag_hold_at(pane.center(), Vec2::new(-40.0, -20.0)).idle(2);
+    assert!((center(host, fixture) - start).hypot() > 1.0, "the drag moves the picture");
+    start
+}
+
+#[trial]
+fn a_drag_that_the_next_view_ends_puts_the_picture_back_at_once_and_not_later() {
+    let (host, mut fixture, source) = shown();
+    let start = hold_a_drag(&host, &mut fixture);
+    let at = canvases(&fixture)[0].center();
+    fixture.key(Key::Q, Modifiers::NONE).idle(4);
+    assert_eq!(field(&host, "beforeAfter"), "leftRight");
+    assert!((center(&host, &fixture) - start).hypot() < 1.0, "the picture is where the drag found it");
+    fixture.frame(vec![pointer::release(at)]).idle(4);
+    set_all(&host, &mut fixture, &source, &[("view", json!(400.0))]).expect("the field");
+    set(&host, &mut fixture, &source, json!("single")).expect("a view");
+    assert_eq!(field(&host, "view"), 400.0, "the zoom made beside the before picture stays");
+}
+
+#[trial]
+fn a_drag_that_a_resize_takes_a_picture_from_does_not_come_back_later() {
+    let (wide, narrow) = (Vec2::new(1400.0, 480.0), Vec2::new(900.0, 480.0));
+    for (from, to) in [(wide, narrow), (narrow, wide)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        let source = Source::new();
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), source.clone()));
+        fixture.room(from).idle(10);
+        set(&host, &mut fixture, &source, json!("leftRight")).expect("a view");
+        let count = canvases(&fixture).len();
+        let start = hold_a_drag(&host, &mut fixture);
+        let at = canvases(&fixture)[0].center();
+        fixture.room(to).idle(4);
+        assert_ne!(canvases(&fixture).len(), count, "from {from:?} to {to:?}: the resize shows one picture more or less");
+        assert!((center(&host, &fixture) - start).hypot() < 1.0, "from {from:?} to {to:?}: the picture is where the drag found it");
+        fixture.frame(vec![pointer::release(at)]).idle(4);
+        set_all(&host, &mut fixture, &source, &[("view", json!(400.0))]).expect("the field");
+        fixture.key(Key::Z, Modifiers::NONE).idle(4);
+        assert_eq!(field(&host, "view"), 400.0, "from {from:?} to {to:?}: a later zoom stays when another tool is picked");
+        fixture.room(from).idle(4);
+        assert_eq!(field(&host, "view"), 400.0, "from {from:?} to {to:?}: and when the pictures are back");
+    }
+}
+
+#[trial]
+fn a_zoom_asked_for_with_another_view_stands_when_a_scrub_had_reached_it() {
+    let (host, mut fixture, source) = shown();
+    set(&host, &mut fixture, &source, json!("leftRight")).expect("a view");
+    focus_canvas(&mut fixture);
+    fixture.key(Key::Z, Modifiers::NONE).idle(2);
+    let was = field(&host, "view");
+    let pane = canvases(&fixture)[0];
+    let from = pane.center();
+    fixture.drag_hold_at(from, Vec2::new(200.0, 0.0)).idle(2);
+    // On to the highest zoom, which the next one asked for is too.
+    for step in 1..40 {
+        fixture.frame(vec![pointer::moved(from + Vec2::new(200.0 + 100.0 * step as f32, 0.0))]);
+    }
+    fixture.idle(2);
+    let reached = field(&host, "view");
+    assert_ne!(reached, was, "the scrub zooms");
+    set_all(&host, &mut fixture, &source, &[("beforeAfter", json!("single")), ("view", reached.clone())]).expect("the fields");
+    assert_eq!(field(&host, "view"), reached);
+}
