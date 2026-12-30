@@ -6,9 +6,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-image-codecs: `embedded_icc` refuses a PNG profile that inflates past 255 × 65,519 bytes before it decodes
 
-- A few kilobytes of zlib in a PNG's `iCCP` chunk inflated to the decode's allocation limit (8 GiB) while the decoder
-  was built. `embedded_icc` now inflates the profile into a sink first and gives `CodecError::LimitExceeded` past
-  255 × 65,519 bytes, the most a JPEG can hold. Profiles of real size are returned as before.
+- A PNG's `iCCP` chunk inflated up to the decode's allocation limit (8 GiB) while the decoder was built.
+  `embedded_icc` now inflates the profile into a sink first and gives `CodecError::LimitExceeded` past
+  255 × 65,519 bytes (about 15.9 MiB, the most a JPEG's APP2 segments can hold). Profiles of real size are returned as
+  before.
 
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
