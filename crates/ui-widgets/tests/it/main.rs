@@ -8,6 +8,7 @@ pub(crate) mod adjust;
 pub(crate) mod adjust_collection_padding;
 pub(crate) mod adjust_collections;
 pub(crate) mod adjust_controls;
+pub(crate) mod adjust_cues;
 pub(crate) mod adjust_places;
 pub(crate) mod adjust_sides;
 pub(crate) mod app_icon;
@@ -64,6 +65,7 @@ pub(crate) mod text;
 pub(crate) mod text_tab_look;
 pub(crate) mod tile_grid;
 pub(crate) mod toggle_enabled;
+pub(crate) mod unadjusted;
 pub(crate) mod value_drag;
 pub(crate) mod values;
 

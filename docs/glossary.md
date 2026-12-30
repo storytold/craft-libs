@@ -8,6 +8,7 @@ One row per name in the author table (Overview) and per `pub` item a component a
 | `Accessible` | The `Cx` trait for `announce` and `field_label` | `craft_ui::contract` | 1.5, 12 |
 | `AccessRequest` | An AccessKit action that arrives as `Intent::Access` | craft-behavior | 9.2 |
 | Active part | The part of a focused component that has focus, held by the runtime focus service | `craft_ui::runtime::focus` | 1.7 |
+| `Adjust` | An app's change to a component's style, run after the shared style function: app-wide, in a scope or on one instance | `craft_ui::style` | 4.6 |
 | `Animate` | The motion trait on every context | `craft_ui::runtime::motion` | 13.1 |
 | App layer | Layer 8, in app repos only | each app repo | Overview |
 | App-modal | The rule for `Rank::Modal` layers | `craft_ui::runtime` (layer stack) | 15.5 |
@@ -163,7 +164,7 @@ One row per name in the author table (Overview) and per `pub` item a component a
 | Leaf | A component with neither body nor items | — | 1.1 |
 | Lifetime | How long a memory slot lives | `craft_ui::runtime::memory` | 7.2 |
 | Lock rule | No app-supplied code runs while a runtime or context lock is held | `craft_ui::runtime` | 7.2 |
-| `Looks` | The app's style replacements (`Looks::style`), passed to `install` and frozen | `craft_ui::contract` | 4.4 |
+| `Looks` | The app-wide style changes (`Looks::adjust`, `Looks::style`), passed to `install` and frozen | `craft_ui::contract` | 4.4, 4.6 |
 | `MAX_EXTENT` | The largest side a component may allocate, 32,768 points | `craft_ui::contract` | 1.3 |
 | `MeasureCx` | What `measure` gets | `craft_ui::contract` | 6.2 |
 | Memory stage | The pipeline-owned set of a component's memory slots, moved in at step 3 and back after `finish` | `craft_ui::runtime::memory` | 7.2 |
@@ -283,10 +284,11 @@ One row per name in the author table (Overview) and per `pub` item a component a
 | Text parts | `layout`, text outcomes and the editor stream and state, methods of `MeasureCx` and `PartsCx` | `craft_ui::contract` | 1.5, 18 |
 | `TextRun`, `TextLayout` | The one description of UI text, and its laid-out form | `craft_ui::primitives` | 5.2 |
 | `TextureCache` | The one texture path | `craft_ui::primitives::textures` | 5.5 |
-| `ThemeScope` | Another theme definition, mode, contrast or density for a container, everything it shows and the layers opened from it | `craft_ui::runtime::env` | 2.3 |
+| `ThemeScope` | Another theme definition, mode, contrast, density or `TokenAdjust` for a container, everything it shows and the layers opened from it | `craft_ui::runtime::env` | 2.3 |
 | `TitleRow`, `FooterBar` | The layer-5 components library containers show in their header and footer regions | `craft_ui` title-row and bar families | 16.4 |
 | `Tokens` | craft-theme's resolved semantic token set | craft-theme | 4.4, 4.5 |
 | Token group | A crate-prefixed group of semantic colour and shape tokens for a crate's own concepts | craft-theme (trait), `craft_ui::style` (cache) | 4.5 |
+| `TokenAdjust` | An app's change to the resolved tokens of a scope | `craft_ui::style` | 4.6 |
 | `TokenGroup` | The trait a token group implements | craft-theme | 4.5 |
 | `Tone` | The tone axis of a variant | craft-theme | 4.4 |
 | `Tooltip`, `TooltipSpec` | The one tooltip type, for components (`Common.tooltip`) and parts (`PartBuilder::tooltip`), and its boxed data | `craft_ui::contract` | 3.4 |

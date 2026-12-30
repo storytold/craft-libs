@@ -471,13 +471,80 @@ An app has one layout in every theme and size. A theme never changes the layout.
 
 ### 4.6 Customization ladder
 
-Use the first step that works.
+The defaults keep the apps consistent. An app that needs something else changes it in its own code, starting from the default. Use the smallest step that does the job.
 
-1. **Density.** Compact or Comfortable.
-2. **Size overrides.** The app ships a `sizes.json` that overrides base sizes (for example `size.control.md`). A base override carries to every size derived from it. Overrides stay within the validator's limits.
-3. **Builder options.** Options cover structural differences. A new need gets a new option, not a new component.
-4. **Per-app colour overrides.** A theme file can carry a section per app. Values are theme roles or literal colours, so themes, dark mode and high contrast keep working.
-5. **One-off app components.** A last resort, built from shared pieces. Allowed and not policed.
+1. **Density, sizes and theme colours.** Compact or Comfortable; a `sizes.json` that overrides base sizes (for example `size.control.md`), which carries to every size derived from it and stays within the validator's limits; the app's section in a theme file, whose values are theme roles or literal colours, so themes, dark mode and high contrast keep working.
+2. **An option the component already has.**
+3. **Change values of a component.** An `Adjust` starts from the shared style and changes what you name: colours, padding, sizes, corners, text role. Apply it to the whole app, to one area or to one instance.
+4. **Change tokens for an area.** A `TokenAdjust` changes a colour, a text size or a spacing for everything in it.
+5. **Put your own content in**, through the component's slot.
+6. **Build your own component** from shared pieces, on the component contract, so keyboard, screen reader and translation support come with it.
+
+```rust
+/// Check boxes with a smaller mark and no edge: neither the line of a flat theme nor the bevel of a bevelled one. High
+/// contrast keeps the edge.
+static TICK: Adjust<CheckboxStyle> = Adjust::new("myapp.tick", |style, cx| {
+    style.side = cx.tokens.size.icon.sm;
+    if cx.contrast() == Contrast::Standard {
+        style.well.kind = None;
+        style.well.border = None;
+    }
+});
+
+looks.adjust(&TICK);                                                // the whole app: `InstallSpec::looks`
+with_env(ui, |scope| _ = scope.adjust(&TICK), |ui| form(ui));       // one area, the parts of composites included
+Checkbox::new(bind).adjust(&TICK).show(ui);                         // one check box
+
+/// Status text a step quieter.
+static QUIET: TokenAdjust = TokenAdjust::new("myapp.quiet", |tokens, _| tokens.color.text.normal = tokens.color.text.muted);
+
+with_env(ui, |scope| _ = scope.adjust_tokens(&QUIET), |ui| status(ui));
+```
+
+A look the user can switch reads an app value. `#[env(style)]` puts the value into the key of the cached styles, so they follow it in the same frame:
+
+```rust
+/// How large the marks of the check boxes are: a setting of the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+enum Marks {
+    #[default]
+    Standard,
+    Small,
+}
+
+static MARKS: Adjust<CheckboxStyle> = Adjust::new("myapp.marks", |style, cx| {
+    if cx.env::<Marks>() == Marks::Small {
+        style.side = cx.tokens.size.icon.sm;
+    }
+});
+
+root.values.set(settings.marks);                                    // each frame, in the app's `RootEnv`
+```
+
+Popups, menus and tooltips opened in an area take its changes. A dialog shown through a `DialogHost` takes those around `DialogHost::run`, not those around the button that opened it.
+
+A field you can set gives its look whole when you set it alone; where only a part of it works, its doc comment says so. A field that something else computes from the tokens as well is private, and the code says what reads the same value. Those are often the sizes of rows and tiles: a list, a tile grid, a table and a track stack place their items from the tokens before they show them. Change such a size with the collection's own option or a `TokenAdjust`.
+
+What an adjustment does not name keeps following the theme, the density and later changes to the shared look. Values taken from the tokens follow the theme, dark mode and high contrast. A fixed value stays the same in every theme. An adjustment runs after the contrast pass, so high contrast doesn't bring back what it takes away: one that removes an edge or a fill, or makes a line thinner, asks `cx.contrast()` first. A `TokenAdjust` asks its `TokenCx` for the mode, the contrast and the density; a value taken from another token, as in `QUIET`, needs no question, because high contrast has already raised it.
+
+An `Adjust` can restyle the keyboard focus, but not take it away: where nothing visible is left of it, the control has the shared focus ring. This is judged when the control is painted, for the states it is in. A line is visible when it is at least 0.25 points wide and not clear. A surface shows the focus when its lines look different with it, or when its fill is clearly another colour on the surface the control sits on: a field that takes the fill of its panel with the focus doesn't show it. So the focus can move between the ring and the lines and the fill of the component's own surface. A text field whose edge no longer shows it has the ring on its edge; one that has a box only with the focus has it where that box is hard to tell from the surface below. Where the surface shows the focus, a component with parts, such as a reference point, still has the ring round its active part. A focus shown only elsewhere, such as in the ink of a label, in the mark of a check box or in the app's own drawing around the component, gets the shared ring beside it.
+
+A focus mark a component draws itself gets its old colour back: the fill of a comment pin, a wire of a node graph, the focus line of a crop handle and of the rotate dial, a margin edge, a gradient's midpoint, the cursor of a piano roll, the edge of a column, the handle lines of a warp grid, the caret of the text editor. This is decided when the style is built. A mark comes back where the adjustment made it clear. The pin and the wire, whose colour changes with the state, also get their focus colour back where they look the same with the focus as without. An app that gives them that colour at rest sees the focus in the shared resting colour. The flags an app puts before the focus, such as `Flags::SELECTED`, keep their colour. The focus colour lies over the app's hover, pressed and `on` colours, as the colour of any flag does. A mark in the colour of what is beside it is not judged: a gradient whose `marker.selected` is its `marker.ring` doesn't show the focus on an end without a colour stop, nor on the handle of its aspect ratio.
+
+All of this holds for a style that derives `ComponentStyle`, not for one with an `impl` written by hand.
+
+A `TokenAdjust` gets `stroke.focus` back when it is thinner than 0.25 points, and `line.focus` when it is clear. Its other changes are not checked: one that gives `line.focus` the colour of `line.control_edge` does take the focus of a field away. The edge of an invalid or recording field is not kept: an `Adjust` that gives a field's border one colour for every state removes it, so set the colour for `Flags::INVALID` and `Flags::RECORDING` too.
+
+Style fields are open but not stable. craft-libs can rename, retype or remove one without a deprecation: an old field kept beside the new one would still compile and change nothing. An app that sets it fails to compile at its next repin, and the changelog names each such field and what replaces it. The style types, `Adjust`, `TokenAdjust` and `Looks` follow the normal rule for breaking changes.
+
+None of these needs a craft-libs change. Open one when:
+
+- several apps need it, or [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-shared-infrastructure-admission.md) lets it start with one;
+- it is a bug in the shared component;
+- steps 3 to 6 can't reach what you need. Then ask for the general hook or piece that is missing (a style field, a slot, a public part), not for an option that covers your case.
+
+A component one app needs starts in that app. When a second app needs it, it moves to craft-libs in its own PR, and the first app switches to the shared one. An app that expects this keeps such components in one folder or crate laid out like craft-libs, so the move is a copy.
 
 ### 4.7 Themes
 
