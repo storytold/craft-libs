@@ -591,6 +591,14 @@ mod tests {
         let between = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Item(2, 54.0), Num(1, 18.0)];
         assert_eq!(members(&between), [None, None]);
         assert_eq!(members(&[Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0)]), [Some(1)]);
+        // The same of a deeper list that goes on. At its text the paragraph is in it.
+        let between = |left| members(&[Num(1, 72.0), Num(0, 72.0), Num(2, 108.0), Item(1, 18.0), Item(2, left), Num(1, 18.0)]);
+        assert_eq!((between(54.0), between(108.0)), (vec![None, None], vec![Some(1), Some(2)]));
+        // A title is no header: the lists before it end, also when a list of its level follows.
+        assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Title(1), Num(1, 0.0), Item(0, 36.0)]), [Some(0)]);
+        // Paragraphs that change between two indents each look for their list, with the lists before them and past those.
+        let rows = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Item(1, 18.0), Item(1, 36.0), Item(1, 36.0), Num(1, 72.0)];
+        assert_eq!(members(&rows), [None; 4]);
         // After a table nothing is left of the deeper list.
         let after = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Table, Item(1, 18.0), Item(2, 54.0), Num(1, 18.0)];
         assert_eq!(members(&after), [Some(1), Some(2)]);
