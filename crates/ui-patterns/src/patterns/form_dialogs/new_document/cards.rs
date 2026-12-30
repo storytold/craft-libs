@@ -175,6 +175,7 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         // Each row's Delete button removes its preset, as the Delete key removes the selected ones.
         let pressed: Cell<Option<usize>> = Cell::new(None);
         let shown = List::<usize>::new(words.saved_list.clone())
+            .primary_picks(true)
             .select(SelectMode::Single)
             .deletable(true)
             .empty(words.no_saved.clone())
