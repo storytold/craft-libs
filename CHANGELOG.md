@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: holding ⌘V on the Mac pastes once
+
+- The auto-repeats of a held ⌘V that the native menu takes no longer paste again, except where text is typed: in a text
+  field or a document editor, or while the app's `Gate::text_editing` is on. Elsewhere they reach the app as repeats of
+  the key, as those of any other menu shortcut do. Apps change nothing.
+- New `craft_ui::runtime::windows::WindowHost::text_has_keys`: whether a text field or a document editor has the keys.
+
 ### The focus of closed documents and windows leaves memory
 
 - Repinned egui at `1934b1694837761c72bc078cf4ea737ff24d76aa`, matching `craft::egui_fork::REV`. The winit pin does not

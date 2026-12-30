@@ -543,6 +543,12 @@ impl WindowHost {
         crate::runtime::focus::typing_in_field(&self.ctx, self.key_window())
     }
 
+    /// Whether text is typed in [`key_window`](Self::key_window), as its last pass ended: [`typing`](Self::typing), or
+    /// a document editor has the keys.
+    pub fn text_has_keys(&self) -> bool {
+        crate::runtime::focus::typing(&self.ctx, self.key_window())
+    }
+
     /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
     /// a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys
     /// ([`typing`](Self::typing)). From such a tool window the press goes to the main window, as it does while the
