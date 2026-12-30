@@ -11,6 +11,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   paragraph left an empty band over the field and its first lines out of view.
 - craft-ui-contract: `MeasureCx::kept_width` gives a component's measure the width its content keeps in a wider room.
 
+### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
+
+- `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
+  5 seconds and then expects success. Such a test fails on a busy runner although it compares no time itself. Give it a
+  clock that the test controls, or a limit that no runner reaches.
+
 ### craft-design-lint: `test-lint` finds more tests that pass on one system or never run
 
 - `test/system-helper` reports a helper that only the tests of some systems use, which is dead code in the test build of
