@@ -35,6 +35,7 @@ use craft_ui::text::TextField;
 use egui::{Id, Response, Ui};
 
 use self::rows::{Action, Lines, Pressed, StyleKey, StyleLine, StyleList, StyleRow};
+pub use self::rows::{FontStyleListStyle, FontStyleRowStyle};
 use crate::axes::{AxisSliders, AxisValues, FontAxis, OpticalSize, read_axes, shown_axes};
 use crate::index::{Family, FontFile, Index, script_name, source_label};
 use crate::installed::same_family_name;

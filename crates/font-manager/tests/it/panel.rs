@@ -17,16 +17,21 @@ use craft_font_manager::index::Index;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_font_manager::store::SuiteStore;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _, RemoveRequest};
-use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontSources, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab};
+use craft_font_manager::{
+    CATALOGS, Catalog, FontEnv, FontSources, FontStyleRowStyle, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab,
+};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
 use craft_i18n::I18n;
+use craft_ui::buttons::ButtonStyle;
 use craft_ui::contract::Role;
+use craft_ui::runtime::env::{Overrides, with_env};
 use craft_ui::runtime::windows::WindowHost;
+use craft_ui::style::{Adjust, TypeRole};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Room, Target, trial};
-use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportId};
 
 use super::reports::{Reports, WatchedStore};
 
@@ -249,18 +254,30 @@ fn catalog(root: &Path) -> Arc<Catalog> {
 
 /// `panel` over `store`, shown to a window of `host`.
 fn show(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>) -> Rig {
-    show_reporting(panel, store, host, Arc::default())
+    show_with(panel, store, host, Arc::default(), |_| {})
+}
+
+/// [`show`] in a scope with `change`.
+fn show_in(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, change: fn(&mut Overrides)) -> Rig {
+    show_with(panel, store, host, Arc::default(), change)
 }
 
 /// [`show`] with the repaints of other threads reported to `reports`.
 fn show_reporting(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, reports: Arc<Reports>) -> Rig {
+    show_with(panel, store, host, reports, |_| {})
+}
+
+/// [`show`] in a scope with `change` and with the repaints of other threads reported to `reports`.
+fn show_with(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, reports: Arc<Reports>, change: fn(&mut Overrides)) -> Rig {
     let panel = Rc::new(RefCell::new(panel));
     let shown = Rc::clone(&panel);
     let applied = Rc::new(RefCell::new(Vec::new()));
     let reported = Rc::clone(&applied);
     let mut fx = Fixture::new(move |ui| {
-        let out = FontsPanelView::new(&mut shown.borrow_mut()).show(ui);
-        reported.borrow_mut().extend(out.apply.map(|face| (face.family, face.style)));
+        with_env(ui, change, |ui| {
+            let out = FontsPanelView::new(&mut shown.borrow_mut()).show(ui);
+            reported.borrow_mut().extend(out.apply.map(|face| (face.family, face.style)));
+        });
     });
     let (repaints, test) = (Arc::clone(&reports), std::thread::current().id());
     fx.ctx().set_repaint_observer(move |_| {
@@ -3569,4 +3586,52 @@ fn a_narrow_card_puts_its_buttons_under_the_name() {
     rig.fx.settle();
     let button = rig.named(Role::BUTTON, "Install").rect;
     assert!(offset(&rig) > beside + button.height() / 2.0, "the button is on a line of its own");
+}
+
+/// The Install button, the row and the name of Hack's one style in the details sheet, in a scope with `change` and a window
+/// of the size `window`, or the fixture's own.
+fn style_row(name: &str, window: Option<Vec2>, change: fn(&mut Overrides)) -> [Rect; 3] {
+    let root = root(name);
+    let store = root.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let store = Arc::new(FakeStore::new(store, HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())])));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index())));
+    let mut rig = show_in(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), change);
+    rig.open("Hack");
+    if let Some(size) = window {
+        rig.fx.window(size);
+        rig.fx.settle();
+    }
+    let of_style = |target: &Target| rig.fx.tree().description_of(target.node).is_some_and(|text| text.starts_with("Install "));
+    let button = rig.fx.by_role(Role::BUTTON).into_iter().find(of_style).expect("the style's Install button").rect;
+    let rows = rig.fx.by_role(Role::LIST_ITEM).into_iter().map(|row| row.rect);
+    let row = rows.filter(|row| row.contains(button.center())).min_by(|a, b| a.area().total_cmp(&b.area())).expect("the style's row");
+    let texts = rig.fx.texts();
+    let name = texts.iter().find(|painted| painted.text == "Regular" && row.contains(painted.rect.center())).expect("the style's name").rect;
+    [button, row, name]
+}
+
+static HIGH_BUTTONS: Adjust<ButtonStyle> = Adjust::new("test.high-buttons", |style, _| style.metrics.min_size.y *= 1.5);
+
+/// A style's row in the details sheet is as high as the button an app made higher, which lies in the row whole.
+#[trial]
+fn a_styles_row_holds_a_higher_button() {
+    let [own, ..] = style_row("own-buttons", None, |_| {});
+    let [high, row, _] = style_row("high-buttons", None, |scope| _ = scope.adjust(&HIGH_BUTTONS));
+    let (least, room) = (own.height() * 1.4, row.expand(0.5));
+    assert!(high.height() > least && room.contains_rect(high), "{high:?} in {row:?}, {own:?} without the change");
+}
+
+static LARGE_NAME: Adjust<FontStyleRowStyle> = Adjust::new("test.large-name", |style, _| style.name.role = TypeRole::Display);
+
+/// The name of a style in a larger type keeps its whole width and a line as high as the type: the button that fits beside it
+/// in its own type stands under it.
+#[trial]
+fn a_larger_name_of_a_style_moves_the_button_under_it() {
+    let narrow = Some(Vec2::new(220.0, 700.0));
+    let [beside, _, name] = style_row("own-name", narrow, |_| {});
+    assert!(beside.y_range().contains(name.center().y), "the button fits beside the name: {beside:?}, {name:?}");
+    let [under, row, large] = style_row("large-name", narrow, |scope| _ = scope.adjust(&LARGE_NAME));
+    assert!(large.width() > 2.0 * name.width(), "the name is whole: {large:?} against {name:?}");
+    assert!(under.top() >= large.bottom() - 0.5 && large.top() >= row.top() - 0.5, "{under:?} under {large:?} in {row:?}");
 }

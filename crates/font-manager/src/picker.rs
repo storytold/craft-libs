@@ -22,7 +22,7 @@ use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
 use craft_font_catalog::Catalog;
 use craft_host::Section;
 use craft_theme::Srgba;
-use craft_ui::buttons::{ControlPlace, IconButton};
+use craft_ui::buttons::{ControlPlace, IconButton, IconButtonStyle};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, SaveKey, Styled as _, WordSetCx as _, step_stop,
@@ -36,7 +36,7 @@ use craft_ui::runtime::env::{EnvView, Label, Word};
 use craft_ui::runtime::memory::StageAccess;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
-use craft_ui::text::{Adornment, FieldStyle, place, reserve};
+use craft_ui::text::{Adornment, FieldStyle, adorned_height, place, reserve};
 use egui::{Rect, Response, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -1655,21 +1655,26 @@ pub struct FontPickerStyle {
     /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
     /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
     /// list row holding one, at least the caption line that a sample's "Unavailable" note takes.
-    pub(crate) samples: [Sample; 6],
+    #[style(closed = "the list's rows and their thumbnails take these sizes from the same `size.thumb` tokens; a `TokenAdjust` changes both")]
+    samples: [Sample; 6],
     /// The width of the list's name column: the widest family names in common use, in a row's text, with the
     /// disclosure, the check and the format badge around it.
     pub name_column: f32,
     /// The least the name column narrows to in a small window: `size.length.short` in place of the name.
     pub least_name_column: f32,
     /// The width of the list's star column: a toggle cell, a control and the inline gap.
-    pub(crate) star_column: f32,
+    #[style(closed = "the list gives a toggle column this width from the same tokens; a `TokenAdjust` changes both")]
+    star_column: f32,
     /// The line the filter area keeps for what only an active filter shows, the toolbar's summary or the chip of Show
-    /// Similar Fonts: a control's height, which holds a line of text in every face and size.
-    pub(crate) kept_line: f32,
+    /// Similar Fonts with its button: a control's height, which holds a line of text in every face and size.
+    #[style(closed = "it is the height of a control and of the button in the line; an `Adjust` of `IconButtonStyle` changes both")]
+    kept_line: f32,
     /// The gap between the menu's stacked rows: `space.gap.row`.
-    pub(crate) row_gap: f32,
+    #[style(closed = "the menu's stack spaces its rows by the same token; a `TokenAdjust` changes both")]
+    row_gap: f32,
     /// Padding surrounding a remembered dropdown's content.
-    pub(crate) popup_pad: f32,
+    #[style(closed = "the popup pads its content by the same token; a `TokenAdjust` changes both")]
+    popup_pad: f32,
     /// The categorical colors (`data.series.*`) a [`FamilySet::series`] swatch shows.
     pub series: [Srgba; 8],
 }
@@ -1684,6 +1689,13 @@ pub(crate) struct Sample {
 }
 
 impl FontPickerStyle {
+    /// The field look that places the adornments in this style's own padding and gap.
+    fn adorned(&self) -> FieldStyle {
+        let mut field = self.field.clone();
+        field.metrics = self.metrics;
+        field
+    }
+
     /// The sample at the preview size `preview`.
     pub(crate) fn sample(&self, preview: FontPreviewSize) -> Sample {
         let at = match preview {
@@ -1719,6 +1731,8 @@ impl Component for FontPicker<'_> {
         } else {
             field
         };
+        // As on the other fields, an app's changes run on the field at its final width.
+        let field = cx.adjusted_style(field);
         // The solid warning ink, pushed to the non-text minimum on the field: light themes' solids are paler than 3:1.
         let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
         let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
@@ -1752,7 +1766,7 @@ impl Component for FontPicker<'_> {
         let least_name_column = around + cx.tokens.size.length.short;
         let star_column = control.height + control.gap;
         FontPickerStyle {
-            surface: cx.field(),
+            surface: field.surface.clone(),
             metrics: field.metrics(),
             field,
             warning,
@@ -1760,7 +1774,7 @@ impl Component for FontPicker<'_> {
             name_column,
             least_name_column,
             star_column,
-            kept_line: control.height,
+            kept_line: control.height.max(IconButtonStyle::grown_side(cx)),
             row_gap: cx.tokens.space.gap.row,
             popup_pad: cx.tokens.space.pad.control,
             series: cx.tokens.color.data.series.map(Srgba::from),
@@ -1794,18 +1808,19 @@ impl Component for FontPicker<'_> {
         };
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();
-        let reserved = reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get()));
+        let (field, trailing) = (cx.style.adorned(), Self::trailing(name, has_note, cx.env.get()));
+        let reserved = reserve(&field, &[], &trailing);
         let text_width = if self.width_chars.is_some() {
             // The held width includes the adornments and padding that the layout adds.
             // Keep at least one glyph of text, even if the request is very narrow.
-            let width = cx.style.field.metrics().ideal_width;
-            let padding = cx.style.field.metrics().padding;
+            let width = cx.style.metrics.ideal_width;
+            let padding = cx.style.metrics.padding;
             let glyph = cx.field_text(&TextRun::new("0")).x;
             widest.x.min((width - padding.start - padding.end - reserved).max(glyph))
         } else {
             widest.x
         };
-        Vec2::new(text_width + reserved, widest.y)
+        Vec2::new(text_width + reserved, widest.y.max(adorned_height(&field, &[], &trailing)))
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1813,7 +1828,7 @@ impl Component for FontPicker<'_> {
         let family = cx.value().cloned().unwrap_or_default();
         let note = self.missing_note(&family, &cx.words::<MissingFontsWords>());
         let trailing = Self::trailing(name, note.is_some(), cx.env.get());
-        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.flow.is_rtl());
+        let placed = place(cx.content_rect, &cx.style.adorned(), &[], &trailing, cx.flow.is_rtl());
         if let (Some(note), Some(at)) = (note, placed.trailing.first()) {
             cx.part(WARNING, *at).tooltip(note);
         }
@@ -2045,7 +2060,7 @@ impl Component for FontPicker<'_> {
         let family = cx.value().cloned().unwrap_or_default();
         let missing = self.missing_face(&family).is_some();
         let trailing = Self::trailing(name.clone(), missing, cx.env.get());
-        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.flow.is_rtl());
+        let placed = place(cx.content_rect, &cx.style.adorned(), &[], &trailing, cx.flow.is_rtl());
         if let (true, Some(at)) = (missing, placed.trailing.first()) {
             let color = cx.resolve(&cx.style.warning);
             ui.draw().icon(*at, &IconSpec::svg(IconId::new(WARNING_ICON)).color(color));

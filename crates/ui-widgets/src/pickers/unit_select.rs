@@ -207,9 +207,9 @@ impl Component for UnitSelect<'_> {
     /// is adopted as the component's own.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let group = cx.label();
-        let (number_rect, select_rect) = arrange(cx.rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
-        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
-        let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        let (number_rect, select_rect) = arrange(cx.content_rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
+        let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         let kind = match self.unit.reborrow().get() {
             Some(Mixed::Same(kind)) => Some(kind),
             _ => None,

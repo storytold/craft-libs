@@ -33,8 +33,9 @@ pub use craft_font_catalog;
 pub use craft_font_catalog::{Catalog, FaceInfo, FontEnv, Source};
 #[cfg(feature = "ui")]
 pub use panel::{
-    CATALOGS, FontSources, FontSourcesOutput, FontsBrowseWords, FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView,
-    FontsPanelWords, Options, Preset, ShowFilter, SourceCount, Tab, install_interface_fonts,
+    CATALOGS, FamilyCardStyle, FamilyCardsStyle, FontSampleStyle, FontSources, FontSourcesOutput, FontStyleListStyle, FontStyleRowStyle,
+    FontsBrowseWords, FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView, FontsPanelWords, Options, Preset, ShowFilter,
+    SourceCount, Tab, install_interface_fonts,
 };
 
 /// The registered stories and trials of this crate.

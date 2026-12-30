@@ -493,8 +493,13 @@ pub struct CalendarStyle {
     pub gap: f32,
     /// The height of the title strip, and the side of its previous and next buttons: `size.control.md`.
     pub strip: f32,
-    /// The width of the page: seven cells and six gaps.
-    width: f32,
+}
+
+impl CalendarStyle {
+    /// The width of seven cells and the gaps between them.
+    fn week(&self) -> f32 {
+        7.0 * self.cell + 6.0 * self.gap
+    }
 }
 
 /// What a calendar reports this pass.
@@ -547,7 +552,7 @@ pub struct Calendar {
     hovered: Option<PickedDate>,
     moved: Option<CalendarView>,
     /// The heights of the title, weekday and cell text, measured for centring.
-    lines: [f32; 3],
+    lines: [f32; 4],
 }
 
 impl Calendar {
@@ -564,7 +569,7 @@ impl Calendar {
             picked: None,
             hovered: None,
             moved: None,
-            lines: [0.0; 3],
+            lines: [0.0; 4],
         }
         .label(label)
     }
@@ -622,7 +627,7 @@ impl Calendar {
 
     fn measure_lines(&mut self, cx: &MeasureCx<'_, Self>) {
         let line = |role: TypeRole| cx.layout(&TextRun::new("0").role(role)).size().y;
-        self.lines = [line(cx.style.title.role), line(cx.style.weekday.role), line(cx.style.text.role)];
+        self.lines = [line(cx.style.title.role), line(cx.style.weekday.role), line(cx.style.text.role), line(cx.style.unavailable.role)];
     }
 }
 
@@ -724,7 +729,6 @@ impl Component for Calendar {
             cell,
             gap,
             strip: cx.tokens.size.control.md,
-            width: 7.0 * cell + 6.0 * gap,
         }
     }
 
@@ -733,7 +737,7 @@ impl Component for Calendar {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.measure_lines(cx);
         let style = cx.style;
-        let width = style.width.max(self.title_width(cx) + 2.0 * style.strip);
+        let width = style.week().max(self.title_width(cx) + 2.0 * style.strip);
         Vec2::new(width, style.strip + style.gap + style.cell + style.gap + ROWS as f32 * (style.cell + style.gap))
     }
 
@@ -741,12 +745,12 @@ impl Component for Calendar {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         self.measure_lines(cx);
         let dates = self.dates(&cx.env);
         let numbers = Numbers(cx.env.format());
         let page = Page::of(&self.view, &dates, &numbers, false);
-        let geometry = Geometry::of(rect, cx.style, cx.flow.is_rtl(), &self.view, page.columns);
+        let geometry = Geometry::of(cx.content_rect, cx.style, cx.flow.is_rtl(), &self.view, page.columns);
         for (at, cell) in page.cells.iter().enumerate() {
             let Some(cell) = cell else { continue };
             let sense = if self.permitted(cell) { Sense::CLICK | Sense::FOCUS } else { Sense::FOCUS };
@@ -843,7 +847,7 @@ impl Component for Calendar {
         let numbers = Numbers(cx.env.format());
         let page = Page::of(&self.view, &dates, &numbers, false);
         let style = cx.style;
-        let geometry = Geometry::of(cx.rect, style, cx.flow.is_rtl(), &self.view, page.columns);
+        let geometry = Geometry::of(cx.content_rect, style, cx.flow.is_rtl(), &self.view, page.columns);
         let draw = ui.draw();
         let centred = |rect: Rect, text: &str, look: &TextLook, line: f32| {
             let at = Rect::from_center_size(rect.center(), vec2(rect.width(), line));
@@ -869,7 +873,8 @@ impl Component for Calendar {
             if Self::holds_today(today, cell) {
                 draw.stroke(&shape, StrokeWidth::Thin, style.today);
             }
-            centred(rect, &cell.text, if permitted { &style.text } else { &style.unavailable }, self.lines[2]);
+            let (look, line) = if permitted { (&style.text, self.lines[2]) } else { (&style.unavailable, self.lines[3]) };
+            centred(rect, &cell.text, look, line);
         }
     }
 

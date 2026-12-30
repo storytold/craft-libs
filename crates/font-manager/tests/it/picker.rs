@@ -21,9 +21,11 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
+use craft_ui::text::FieldStyle;
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
@@ -3598,4 +3600,52 @@ fn a_memoized_picker_announces_an_unavailable_preview_once_per_opening() {
         assert!(present(&fx, "Unavailable"), "the list shows again under {motion:?}");
         assert_eq!(announced(&fx), 1, "the list opened again announces it again, once, under {motion:?}");
     }
+}
+
+/// Every text field 60 points high.
+static HIGH_FIELDS: Adjust<FieldStyle> = Adjust::new("test.high-fields", |style, _| style.metrics.min_size.y = 60.0);
+
+/// An app's change to its text fields reaches the picker's field.
+#[trial]
+fn the_picker_follows_an_apps_look_of_the_fields() {
+    let heights = Rc::new(Cell::new((0.0, 0.0)));
+    let (seen, catalog) = (Rc::clone(&heights), catalog_of(&[INTER_REGULAR]));
+    let mut fx = Fixture::new(move |ui| {
+        let height = |ui: &mut egui::Ui, label: &'static str| {
+            let mut family = "Inter".to_owned();
+            FontPicker::new(label, Bind::bound(&mut family), &catalog).show(ui).edit.response.rect.height()
+        };
+        let shared = height(ui, "Shared");
+        let high = with_env(
+            ui,
+            |scope| {
+                scope.adjust(&HIGH_FIELDS);
+            },
+            |ui| height(ui, "High"),
+        );
+        seen.set((shared, high));
+    });
+    fx.settle();
+    let (shared, high) = heights.get();
+    assert!(shared < 59.0 && (high - 60.0).abs() < 0.5, "{high} against {shared}");
+}
+
+static LARGE_BUTTONS: Adjust<FieldStyle> = Adjust::new("test.large-buttons", |style, _| style.button *= 2.0);
+
+/// The picker's field holds its chevron at twice its side.
+#[trial]
+fn the_picker_holds_a_button_an_app_doubled() {
+    let shown = Rc::new(Cell::new((egui::Id::NULL, egui::Rect::NOTHING)));
+    let (seen, catalog) = (Rc::clone(&shown), catalog_of(&[INTER_REGULAR]));
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = "Inter".to_owned();
+        let picker = FontPicker::new("Font", Bind::bound(&mut family), &catalog);
+        let response = with_env(ui, |scope| _ = scope.adjust(&LARGE_BUTTONS), |ui| picker.show(ui)).edit.response;
+        seen.set((response.id, response.rect));
+    });
+    fx.settle();
+    let (id, field) = shown.get();
+    let chevron = fx.part_rect(id, PartKey::new("chevron")).expect("the chevron is shown");
+    let room = field.expand(0.5);
+    assert!(room.contains_rect(chevron), "{chevron:?} leaves {field:?}");
 }
