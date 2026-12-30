@@ -826,7 +826,7 @@ impl ItemSource<TrackId> for Tracks<'_> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum GroupAction {
-    /// The fold disclosure was pressed (a click, or Enter or Space on it).
+    /// The fold disclosure was pressed (a click, or Enter on it).
     Fold,
     /// The name was clicked (or Enter, the Menu key or Shift+F10 on it): the host opens the group's menu from this rect.
     Menu(Rect),
@@ -1544,7 +1544,8 @@ impl<'r> TrackRow<'r> {
 impl Component for TrackRow<'_> {
     const ROLE: Role = Role::ROW;
     /// Delete and Backspace reach the row: the focus of a value line's key is in the row, and Delete removes it.
-    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_deletes();
+    /// Space stays with timeline playback instead of activating the row.
+    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_activate(ActivateKeys::Enter).with_deletes();
     const OVERLAYS: bool = false;
     type Style = TrackRowStyle;
     type Output = TrackOut;

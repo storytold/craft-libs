@@ -491,8 +491,8 @@ pub enum ClipMenu {
     #[default]
     None,
     /// Each clip whose name band is shown, and is wide enough for the arrow beside its name, has the framework's
-    /// dropdown arrow at the band's end edge. Its click, Enter or Space asks for the clip's menu as a secondary click
-    /// does, reported in [`ClipLaneEvents::context`] with the arrow's rect and no pointer.
+    /// dropdown arrow at the band's end edge. Its click or Enter (and Space in a standalone lane) asks for the clip's
+    /// menu as a secondary click does, reported in [`ClipLaneEvents::context`] with the arrow's rect and no pointer.
     NameBand,
 }
 
