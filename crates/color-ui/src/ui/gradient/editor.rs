@@ -389,6 +389,9 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     output = Some(StopColor::new(i, now.color[i].tag, request).at(rect));
                 }
             }
+            if stops_group && selected.is_none() {
+                cx.memory::<GroupSelection>().0 = now_selected;
+            }
             if now_selected != held {
                 match selected.as_mut() {
                     Some(bind) => {
@@ -397,9 +400,6 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     }
                     None => cx.memory::<Selection>().0 = now_selected,
                 }
-            }
-            if stops_group && selected.is_none() {
-                cx.memory::<GroupSelection>().0 = now_selected;
             }
             (edit, bar.dropped, screen_pick, now_selected, space, model)
         });
