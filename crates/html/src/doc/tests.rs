@@ -2990,3 +2990,15 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// A border width written with a plus sign is that width: `+0pt` draws no line, as `0pt` draws
+/// none, where the sign made the width CSS's default one.
+#[test]
+fn a_signed_border_width_is_read() {
+    let para = |w: &str| para_borders(&format!("<p style='border: {w} solid red'>a</p>"));
+    let span = |w: &str| char_border(&format!("<p><span style='border: {w} solid red'>a</span></p>"));
+    assert!(para("1pt")[0].is_some() && span("1pt").is_some());
+    assert_eq!((para("+0pt"), span("+0pt")), (para("0pt"), span("0pt")));
+    assert_eq!((para("+1pt"), span("+1pt")), (para("1pt"), span("1pt")));
+    assert_ne!(para("+1pt"), para("+3pt"));
+}

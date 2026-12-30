@@ -598,7 +598,9 @@ fn cell_borders(css: &str, fmt: &Fmt) -> Option<Borders> {
                 "windowtext" => (color, clear) = (None, false),
                 "currentcolor" => (color, clear) = (fmt.color, false),
                 _ => {
-                    match css_len_pt_with_base(tok, fmt.size.unwrap_or(12.0)).filter(|_| tok.starts_with(|c: char| c.is_ascii_digit() || c == '.')) {
+                    match css_len_pt_with_base(tok, fmt.size.unwrap_or(12.0))
+                        .filter(|_| tok.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+')))
+                    {
                         Some(w) => width = w.clamp(0.0, 12.0),
                         None if is_zero_alpha_color(tok) => clear = true,
                         None => {
