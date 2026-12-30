@@ -17,11 +17,15 @@ pub fn cell_order(pos: &[[f64; 2]], rest: &[[f64; 2]], row: usize) -> Vec<usize>
         (Some(p), Some(r)) => Some((p[0] - r[0]).hypot(p[1] - r[1])).filter(|m| m.is_finite()).unwrap_or(f64::NEG_INFINITY),
         _ => f64::NEG_INFINITY,
     };
-    // Twice the signed area of a cell's quad: its sign is the cell's orientation (NaN when a corner isn't finite,
-    // which counts as not turned over).
+    // The cross product of the diagonals gives twice the signed area. A nonfinite corner gives NaN,
+    // so the cell counts as unturned.
     let area = |pts: &[[f64; 2]], a: usize| {
         let q = [a, a + 1, a + row + 1, a + row].map(|k| pts.get(k).copied().unwrap_or([f64::NAN; 2]));
-        (0..4).map(|i| q[i][0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * q[i][1]).sum::<f64>()
+        if !q.as_flattened().iter().all(|v| v.is_finite()) {
+            return f64::NAN;
+        }
+        let [a, b, c, d] = q;
+        (c[0] - a[0]) * (d[1] - b[1]) - (c[1] - a[1]) * (d[0] - b[0])
     };
     let mut cells: Vec<(bool, f64, usize)> = Vec::with_capacity(rows.saturating_sub(1) * (row - 1));
     for j in 0..rows.saturating_sub(1) {

@@ -1110,6 +1110,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
+        lazy::keep_area(&cx.core.ctx, id);
         self.settle_reveal(cx);
         let view = self.rows_rect(cx).height();
         // The binding of rows aligned to their end takes the distance from the end; one the pass never placed stays.
@@ -2090,10 +2091,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // The rows measure in the direction they are shown in.
         let kept = Self::kept_env(env, measuring.resolved);
         let rows_in = (ui, kept.as_ref().unwrap_or(env));
-        let room = match measuring.at {
+        let mut room = match measuring.at {
             ShowAt::Rect(rect) => rect.size(),
             ShowAt::Flow => crate::layout::flow_room(ui, env),
         };
+        let grid_sized = crate::layout::in_grid_sized_column(ui.ctx(), env);
+        let fills_flow = matches!(measuring.at, ShowAt::Flow) && !self.content_sized(comp) && comp.props(Internal::new()).sizing.fills_width();
+        let fills_cell = fills_flow && !env.content_column && grid_sized;
+        // An unbounded body gives a filling collection no width in a content cell.
+        let gives_width = env.gives_width() && (!fills_cell || room.x.is_finite());
+        let in_cell = fills_cell && !gives_width;
+        let settled = in_cell.then(|| crate::layout::settled_cell_width(ui, env)).flatten();
+        if in_cell && let Some(width) = settled.or_else(|| crate::layout::held_cell_width(ui, env, id).map(|(_, column)| column)) {
+            room.x = room.x.min(width);
+        }
         // The layout reads the component's own motion memory (`StyleCx::exiting`): an item leaving its source keeps
         // its room until its exit ends.
         let scx = &scx.measured_by(ui).owned_by(id, env.motion);
@@ -2103,19 +2114,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Where the enclosing body does not give the width, the collection takes its width from its content, whether
         // it fills or fills the width, as a container does. Held in a content-sized column it measures so, and shows
         // across the width the column settles on.
-        let held = env.content_column || crate::layout::in_grid_content_column(ui.ctx(), env);
-        self.from_content = (!env.gives_width() && (crate::runtime::measure::active(ui.ctx()) || !held), env.content.1);
+        let held = env.content_column || crate::layout::in_grid_content_column(ui.ctx(), env) || (fills_flow && grid_sized);
+        self.from_content = (!gives_width && (crate::runtime::measure::active(ui.ctx()) || !held), env.content.1);
         self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);
-        let bounded = room.x.is_finite();
         let item = comp.measures_items().then(|| self.largest(ui.ctx(), id)).flatten();
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
-        let mut asked = from_content.then(|| self.width_from_content(comp, rows_in, id, room, item, scx));
+        let mut asked = match (from_content, settled) {
+            (true, Some(_)) => Some(room.x),
+            (true, None) => Some(self.width_from_content(comp, rows_in, id, room, item, scx)),
+            (false, _) => None,
+        };
         // A collection that fills a content-sized column shows across the width the column settles on. The column's
         // first sweep learns the width the collection asks for, and the second lays the rows out across the column:
         // tiles take fewer lines there than at the width they ask for.
+        let pad = 2.0 * Self::props_pad(comp, scx.tokens);
+        let across = |asked: f32, width: f32| asked.max(Self::inner_room(comp, scx.tokens, Vec2::new(width, 0.0)).x).min(room.x);
         if let Some(asked) = asked.as_mut()
             && matches!(measuring.at, ShowAt::Flow)
             && env.content_column
@@ -2123,31 +2139,29 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             match env.column {
                 Some(ColumnSweep::Count(column)) => {
-                    let width = *asked + 2.0 * Self::props_pad(comp, scx.tokens);
-                    crate::layout::report_held(ui.ctx(), column, id, crate::layout::HeldKind::Fill, width);
+                    crate::layout::report_held(ui.ctx(), column, id, crate::layout::HeldKind::Fill, *asked + pad);
                 }
-                Some(ColumnSweep::Column(_, width)) => {
-                    let across = Self::inner_room(comp, scx.tokens, Vec2::new(width, 0.0)).x;
-                    *asked = asked.max(across).min(room.x);
-                }
+                Some(ColumnSweep::Column(_, width)) => *asked = across(*asked, width),
                 None => {}
             }
         }
-        let width = match (bounded, self.content_sized(comp)) {
+        let bounded_room = room.x.is_finite().then_some(room.x);
+        let row_room = asked.filter(|_| bounded_room.is_some() || in_cell).or(bounded_room);
+        let width = match (row_room, self.content_sized(comp)) {
             // Unwrapped rows are as wide as the widest row (`record_largest` measures it for them), so a long row runs
             // past the room and the collection scrolls sideways to it.
-            (true, false) if comp.items().unwrapped_rows => {
+            (Some(width), false) if comp.items().unwrapped_rows => {
                 let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
-                asked.unwrap_or(room.x).max(widest)
+                width.max(widest)
             }
-            (true, false) => asked.unwrap_or(room.x),
+            (Some(width), false) => width,
             // No rows: a collection that takes its width from its content, or is measured for a body sized from its
             // content, takes its header's and empty text's width, so an empty list leaves a dialog its rows' width;
             // otherwise the empty state takes the room, or its message's width where the room is unbounded.
             (_, _) if self.source.is_empty() => {
                 if self.from_content.0 || self.content_sized(comp) {
                     self.width_from_content(comp, rows_in, id, room, item, scx)
-                } else if bounded {
+                } else if room.x.is_finite() {
                     room.x
                 } else {
                     Self::measure_empty(rows_in, scx, |ui, scx| comp.empty_width(ui, scx))
@@ -2172,7 +2186,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mut layout = comp.item_layout_in_room(previous, &*self.source, Vec2::new(width, room.y), item, scx);
         // An auto-width layout sets its items side by side: where its width comes from its rows, it takes their run at
         // their ideal widths, not the widest one (a tab strip in a bar's unbounded row).
-        let run = (layout.auto_widths() && (asked.is_some() || !bounded) && !self.source.is_empty())
+        let run = (layout.auto_widths() && (asked.is_some() || row_room.is_none()) && !self.source.is_empty())
             .then(|| self.run_in(ui, id, room).min(room.x))
             .filter(|run| *run > width);
         let (width, asked) = match run {
@@ -2182,6 +2196,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             None => (width, asked),
         };
+        if in_cell && asked.is_some() {
+            crate::layout::report_held_cell(ui.ctx(), env, id, width + pad);
+        } else if fills_flow && crate::runtime::measure::active(ui.ctx()) {
+            // A container around it that fills a grid column lays it out across that column.
+            crate::layout::report_view_held_cell(ui.ctx(), env, egui::Rangef::NOTHING);
+        }
         if self.header.has_columns() {
             layout.set_column_lead(self.header.lead());
             layout.set_columns(&self.header.columns(width));

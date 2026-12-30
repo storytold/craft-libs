@@ -5,10 +5,12 @@
 //! first and then the unions with each other, so the crossings inside one part are gone before the
 //! next sweep.
 
+use craft_geom::signed_area;
 use kurbo::{BezPath, PathEl, Rect, Shape as _};
 use linesweeper::topology::Contours;
 
-use crate::boolean::{snap_horizontals, sweep_path, winding_range};
+use crate::PathOpsError;
+use crate::boolean::{contours_of, snap_horizontals, sweep_path, winding_range};
 use crate::budget::pairs_within;
 
 /// The overlapping pairs of segments, past four for each segment, that are always swept at once.
@@ -30,20 +32,21 @@ pub(crate) fn unite_in_halves(bp: &BezPath, eps: f64, pairs: usize) -> Option<Co
     if pairs <= PAIRS_AT_ONCE.saturating_add(bp.segments().count().saturating_mul(4)) {
         return None;
     }
-    unite_within(bp, eps, pairs / 2)
+    unite_within(bp, eps, pairs / 2).ok()
 }
 
-/// The contours of `bp` under the non-zero rule, united a few at a time with tolerance `eps`. `None`
-/// when they can't be united that way:
+/// The contours of `bp` under the non-zero rule, united a few at a time with tolerance `eps`.
+/// [`PathOpsError::Degenerate`] when the sweep panics or a contour pass fails, and
+/// [`PathOpsError::TooComplex`] when they can't be united that way:
 ///
 /// - there are few contours;
 /// - the winding of one part has another sign than that of another: the parts then cancel where they
 ///   overlap, so their union is not the area;
-/// - the sweeps are given more than `most` overlapping pairs of segments in all, or one of them fails.
-pub(crate) fn unite_within(bp: &BezPath, eps: f64, most: usize) -> Option<Contours> {
-    let parts = parts(bp)?;
+/// - the sweeps are given more than `most` overlapping pairs of segments in all.
+pub(crate) fn unite_within(bp: &BezPath, eps: f64, most: usize) -> Result<Contours, PathOpsError> {
+    let parts = parts(bp).ok_or(PathOpsError::TooComplex)?;
     if parts.len() < FEWEST_PARTS {
-        return None;
+        return Err(PathOpsError::TooComplex);
     }
     let mut left = most;
     let (mut lo, mut hi) = (0, 0);
@@ -52,7 +55,7 @@ pub(crate) fn unite_within(bp: &BezPath, eps: f64, most: usize) -> Option<Contou
         let (contours, range) = sweep(part, eps, &mut left)?;
         (lo, hi) = (lo.min(range.0), hi.max(range.1));
         if lo < 0 && hi > 0 {
-            return None;
+            return Err(PathOpsError::TooComplex);
         }
         resolved.extend(Part::new(outlines(&contours)));
     }
@@ -64,7 +67,7 @@ pub(crate) fn unite_within(bp: &BezPath, eps: f64, most: usize) -> Option<Contou
         all.extend(outline.path.iter());
     }
     let (contours, (lo, hi)) = sweep(all, eps, &mut left)?;
-    (lo >= 0 || hi <= 0).then_some(contours)
+    (lo >= 0 || hi <= 0).then_some(contours).ok_or(PathOpsError::TooComplex)
 }
 
 /// One contour of an area, with its bounds.
@@ -106,9 +109,9 @@ fn halves(mut parts: Vec<Part>) -> (Vec<Part>, Vec<Part>) {
 
 /// The union of `parts`. The contours of one half that lie outside the bounds of the other are not
 /// swept again.
-fn united(mut parts: Vec<Part>, eps: f64, left: &mut usize) -> Option<Part> {
+fn united(mut parts: Vec<Part>, eps: f64, left: &mut usize) -> Result<Part, PathOpsError> {
     if parts.len() < 2 {
-        return parts.pop();
+        return parts.pop().ok_or(PathOpsError::TooComplex);
     }
     let (a, b) = halves(parts);
     let (a, b) = (united(a, eps, left)?, united(b, eps, left)?);
@@ -126,10 +129,10 @@ fn united(mut parts: Vec<Part>, eps: f64, left: &mut usize) -> Option<Part> {
     }
     let (contours, (lo, hi)) = sweep(meet, eps, left)?;
     if lo < 0 && hi > 0 {
-        return None;
+        return Err(PathOpsError::TooComplex);
     }
     apart.extend(outlines(&contours));
-    Part::new(apart)
+    Part::new(apart).ok_or(PathOpsError::TooComplex)
 }
 
 /// The contours of `bp` in the parts that are swept on their own: each contour that turns the way the
@@ -147,7 +150,7 @@ fn parts(bp: &BezPath) -> Option<Vec<BezPath>> {
     let mut way = 0.0;
     let mut parts: Vec<(BezPath, Rect)> = vec![];
     for contour in contours {
-        let (area, bounds) = (contour.area(), contour.bounding_box());
+        let (area, bounds) = (signed_area(&contour), contour.bounding_box());
         if way == 0.0 && area != 0.0 {
             way = area.signum();
         }
@@ -165,11 +168,12 @@ fn parts(bp: &BezPath) -> Option<Vec<BezPath>> {
 }
 
 /// The non-zero contours of `bp`, and the lowest and highest winding in it. The overlapping pairs of
-/// segments are taken from `left`, and `None` is returned when there are more.
-fn sweep(mut bp: BezPath, eps: f64, left: &mut usize) -> Option<(Contours, (i32, i32))> {
+/// segments are taken from `left`. A panic in the sweep or a failed contour pass gives
+/// [`PathOpsError::Degenerate`].
+fn sweep(mut bp: BezPath, eps: f64, left: &mut usize) -> Result<(Contours, (i32, i32)), PathOpsError> {
     snap_horizontals(&mut [&mut bp], eps);
-    *left -= pairs_within([&bp], *left)?;
-    sweep_path(&bp, eps, |top| Some((top.try_contours(|w| *w != 0).ok()?, winding_range(top, |w| *w)))).ok()?
+    *left -= pairs_within([&bp], *left).ok_or(PathOpsError::TooComplex)?;
+    sweep_path(&bp, eps, |top| Ok((contours_of(top, |w| *w != 0)?, winding_range(top, |w| *w))))?
 }
 
 #[cfg(test)]
@@ -178,8 +182,7 @@ mod tests {
     use kurbo::{Affine, Circle};
 
     use super::*;
-    use crate::PathOpsError;
-    use crate::boolean::{MOST_SWEPT, eps_for, normalize_bez, normalize_bez_budgeted, normalize_bez_in_parts};
+    use crate::boolean::{MOST_SWEPT, eps_for, normalize_bez, normalize_bez_budgeted, normalize_bez_in_parts, with_failing_passes};
     use crate::budget::MAX_SEGMENT_PAIRS;
 
     const COPIES: usize = 32;
@@ -217,7 +220,7 @@ mod tests {
     }
 
     fn area(c: &Contours) -> f64 {
-        c.contours().map(|c| c.path.area()).sum::<f64>().abs()
+        c.contours().map(|c| signed_area(&c.path)).sum::<f64>().abs()
     }
 
     /// `bp` swept at once.
@@ -281,6 +284,15 @@ mod tests {
         assert!((area_of - area(&at_once(&bp))).abs() < 1e-3, "{area_of}");
         assert_eq!(contours, 4);
         assert!(most < bp.segments().count() / 2);
+    }
+
+    #[test]
+    fn a_small_hole_far_from_the_origin_stays_with_its_contour() {
+        for at in [0.0, 1e9] {
+            let mut bp = Rect::new(at, at, at + 10.0, at + 10.0).to_path(0.1);
+            bp.extend(Rect::new(at + 2.0, at + 2.0, at + 7.0, at + 7.0).to_path(0.1).reverse_subpaths().iter());
+            assert_eq!(parts(&bp).map(|p| p.len()), Some(1), "at {at}");
+        }
     }
 
     /// The contours that nothing overlaps stay as they are beside the copies, and are not swept
@@ -356,6 +368,22 @@ mod tests {
         assert_eq!(united.contours().count(), 1);
     }
 
+    /// A contour pass that fails in a part leaves a path within the limit to one sweep of all of it. A
+    /// path past the limit has only its parts.
+    #[test]
+    fn a_contour_pass_that_fails_in_a_part_is_degenerate_past_the_limit() {
+        let bp = copies(&circle(5.0));
+        let normalize = || normalize_bez_budgeted(&bp, FillRule::NonZero, MAX_SEGMENT_PAIRS).map(|c| area(&c));
+        let swept = with_failing_passes(0..1, normalize).unwrap();
+        assert!((swept - area(&at_once(&bp))).abs() < 1e-3, "{swept}");
+        assert_eq!(with_failing_passes(0..usize::MAX, normalize), Err(PathOpsError::Degenerate));
+
+        let square = craft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0));
+        let path = craft_geom::PathData::new(vec![square.subpaths[0].clone(); 1536]);
+        assert_eq!(crate::try_normalize(&path, FillRule::NonZero), Err(PathOpsError::TooComplex));
+        assert_eq!(with_failing_passes(0..1, || crate::try_normalize_in_parts(&path, FillRule::NonZero)), Err(PathOpsError::Degenerate));
+    }
+
     /// Past the limit, a path is refused when the union of its parts is not its area, or when the
     /// sweeps of the parts pass the limit too.
     #[test]
@@ -385,7 +413,7 @@ mod tests {
             bp.extend(disc(f64::from(i % 10) * 10.0 - 45.0, f64::from(i / 10) * 10.0 - 45.0, 1.0).iter());
         }
         let cap = 40_000;
-        assert!(unite_within(&bp, eps_for([&bp]).unwrap(), cap).is_some());
+        assert!(unite_within(&bp, eps_for([&bp]).unwrap(), cap).is_ok());
         assert_eq!(normalize_bez_in_parts(&bp, FillRule::NonZero, cap).err(), Some(PathOpsError::TooComplex));
     }
 }

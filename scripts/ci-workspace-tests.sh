@@ -39,9 +39,10 @@ all_features=(--workspace --all-features --locked --profile ci "${config[@]}")
 targets=(--lib --bins --tests)
 examples=(-p craft-aep -p craft-video --example stubicc --example h264_h264enc_bench)
 # The crates whose tests check behavior with a feature off, which an all-features build cannot reach.
-# craft-raster3d's default build is serial. craft-text is not here: its tests all need features, and
-# its craft-ui dev-dependency would build the whole UI stack a second time with default features.
-default_features=(-p craft-image-codecs -p craft-raster3d --locked --profile ci "${config[@]}")
+# craft-raster3d's default build is serial, and craft-zip's leaves Zstandard out. craft-text is not
+# here: its tests all need features, and its craft-ui dev-dependency would build the whole UI stack a
+# second time with default features.
+default_features=(-p craft-image-codecs -p craft-raster3d -p craft-zip --locked --profile ci "${config[@]}")
 # craft-image-codecs with every default codec except TIFF, for the tests of a build that leaves TIFF
 # out. scripts/test-workspace-tests.py checks this list against the crate's `default` feature.
 no_tiff=(-p craft-image-codecs --no-default-features --features dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,webp,xpm

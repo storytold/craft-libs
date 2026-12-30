@@ -72,9 +72,8 @@ pub(crate) struct Popups {
     /// What each owner registered and showed, by the owner: a component reads and resets only its own record.
     owners: IdMap<Owned>,
     pending: Vec<(Id, OpenOp)>,
-    /// The opener that opened each layer with openers, by the layer's first opener: its id and trigger (two
-    /// openers on one response differ by trigger) and how it fired.
-    pub(super) opened_by: IdMap<(Id, Trigger, Opening)>,
+    /// Each layer's first opener and the opener that fired.
+    pub(super) opened_by: IdMap<(Id, (Id, Trigger, Opening))>,
     /// The popups a pointer press or click on a toggling part opened, until a toggle opens or closes them otherwise or
     /// their layer hides: an `Initial::FirstUnlessPointed` layer then leaves the focus where it was.
     pointed: IdSet,
@@ -172,7 +171,30 @@ pub(crate) fn begin_owner(ctx: &Context, owner: Id) {
     });
 }
 
+/// Has the records of owners and layers dropped once their shown life ends; called where one is added.
+pub(super) fn drop_with_owners(ctx: &Context) {
+    crate::runtime::memory::register_ended_hook(ctx, std::any::TypeId::of::<Popups>(), forget_owners);
+}
+
+/// Drops the records of `owners`, whose shown life ended (`memory::evict`, `memory::end_shown`).
+fn forget_owners(ctx: &Context, owners: &IdSet) {
+    with_popups(ctx, |popups| {
+        for owner in owners {
+            popups.owners.remove(owner);
+            popups.opened_by.remove(owner);
+            popups.pointed.remove(owner);
+        }
+    });
+}
+
+/// How many popup owner, layer opener and pointer opening records `ctx` holds.
+#[cfg(feature = "testing")]
+pub(crate) fn owner_records(ctx: &Context) -> usize {
+    with_popups(ctx, |popups| popups.owners.len() + popups.opened_by.len() + popups.pointed.len())
+}
+
 fn register(ctx: &Context, owner: Id, popup: Id) {
+    drop_with_owners(ctx);
     with_popups(ctx, |popups| {
         let owned = popups.owners.entry(owner).or_default();
         popups.visits.add(owned.registered.len());
@@ -194,6 +216,7 @@ fn registered_by(ctx: &Context, owner: Id) -> Vec<Id> {
 /// Notes how a toggle of `popup` in this pass went: `pointed` when a pointer press or click on the toggling part opened
 /// it; a toggle that closes it, or opens it by key or accessibility action, notes false.
 pub(super) fn note_pointed(ctx: &Context, popup: Id, pointed: bool) {
+    drop_with_owners(ctx);
     with_popups(ctx, |popups| {
         if pointed {
             popups.pointed.insert(popup);
@@ -208,9 +231,12 @@ pub(super) fn pointed(ctx: &Context, popup: Id) -> bool {
     with_popups(ctx, |popups| popups.pointed.contains(&popup))
 }
 
-/// The layer `popup` hid: its next opening decides afresh how it was made.
-pub(super) fn forget_pointed(ctx: &Context, popup: Id) {
-    with_popups(ctx, |popups| popups.pointed.remove(&popup));
+/// Clears how the hidden layer opened.
+pub(super) fn forget_opening(ctx: &Context, layer: Id) {
+    with_popups(ctx, |popups| {
+        popups.pointed.remove(&layer);
+        popups.opened_by.remove(&layer);
+    });
 }
 
 pub(super) fn queue(ctx: &Context, popup: Id, op: OpenOp) {

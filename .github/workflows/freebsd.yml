@@ -18,6 +18,7 @@ on:
       - 'crates/memory/**'
       - 'crates/native-crash/**'
       - 'crates/platform/**'
+      - 'crates/scanner/**'
       - 'crates/tablet/**'
       - 'crates/testkit/**'
       - 'crates/theme-store/**'
@@ -65,8 +66,8 @@ jobs:
         python scripts/ci-deny-warnings.py cargo clippy --all-targets --all-features --locked --target x86_64-unknown-freebsd \
           -p craft-atomic -p craft-cloud-local -p craft-control -p craft-dwg -p craft-font-catalog \
           -p craft-font-store -p craft-gpu -p craft-ipc -p craft-machine -p craft-media -p craft-memory \
-          -p craft-native-crash -p craft-platform -p craft-tablet -p craft-testkit -p craft-theme-store \
-          -p craft-update -p craft-wayland -p craft-window -- -D warnings
+          -p craft-native-crash -p craft-platform -p craft-scanner -p craft-tablet -p craft-testkit \
+          -p craft-theme-store -p craft-update -p craft-wayland -p craft-window -- -D warnings
         python scripts/ci-deny-warnings.py cargo clippy -p craft-dwg --all-targets --all-features --locked --target aarch64-unknown-freebsd -- -D warnings
       # Block Harden-Runner egress to the shared list (craft-common-actions#611)
       egress-policy: block

@@ -49,17 +49,17 @@ jobs:
       deps-profile: ${{ steps.audit.outputs.deps-profile }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       # The merge commit and its first parent.
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
           fetch-depth: 2
       - id: select
-        uses: storytold/craft-common-actions/actions/select-platforms@499a258815b97a710bbb4c87179d9779c01a7345
+        uses: storytold/craft-common-actions/actions/select-platforms@main
         with:
           os: '["ubuntu-latest","windows-latest","macos-latest"]'
           select-os: '["windows-latest","macos-latest"]'
@@ -74,7 +74,7 @@ jobs:
       # settings that reach a dependency: `[profile.dev]` and `[profile.dev.package."*"]`. Every
       # other override names a workspace crate (scripts/test-workspace-tests.py), so changing one
       # keeps those entries.
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'pull_request'
         with:
           persist-credentials: false
@@ -178,8 +178,9 @@ jobs:
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
       # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), when a job
       # tests a crate of .config/cargo-ci.toml without the gate's profile files, when a job runs
-      # tests without the fixed seed of the property tests, and when a job runs cargo without the
-      # settings that drop a stalled git download.
+      # tests without the fixed seed of the property tests, when a job runs cargo without the
+      # settings that drop a stalled git download, and when pr-tests.yml has other values or lint
+      # commands than this file.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
@@ -190,6 +191,7 @@ jobs:
           python3 scripts/test-property-seeds.py
           python3 scripts/test-git-downloads.py
           python3 scripts/test-fetch-test-data.py
+          python3 scripts/test-pr-tests.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -319,7 +321,7 @@ jobs:
       actions: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Delete all but the newest rolling entry of each job and runner
