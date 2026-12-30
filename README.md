@@ -170,14 +170,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   binary DXF as (group code, value) tags, split into sections and entities, with pre-2007 code
   pages and version detection, and written back; and `model`, the drawing above the tags (header
   variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers;
-  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft. Bounded
+  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft;
+  and `parts`, a large file read from any source that can seek, in batches of blocks and entities. Bounded
   on hostile input. Mapping the model onto a document stays in each app.
 - [`craft-deckcraft-format`](crates/deckcraft-format/README.md): the DeckCraft `.deckcraft` package:
   identity and sniffing, the `presentation.json` envelope with the presentation as a type
   parameter, NaN-safe JSON and the reader for older files with `null` numbers, member names and
   compression, and bounded, budgeted member reads. The presentation model and its mapping stay in DeckCraft.
 - [`craft-dwg`](crates/dwg/README.md): bounded byte-level DWG↔DXF conversion with diagnostics,
-  capped output and an optional child-process worker; the `acadrust` dependency remains isolated
+  capped output and an optional child-process worker, and the DXF of a large DWG written out as it
+  is made; the `acadrust` dependency remains isolated
   behind bytes and is unavailable on wasm32 and FreeBSD/aarch64.
 - [`craft-ecproj-format`](crates/ecproj-format/README.md): the envelope of EffectCraft `.ecproj`
   project files: `savedBy`, the schema version and its check, and the file object with the
@@ -372,6 +374,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   with a bounded reader and a writer that keep what they do not know, and the encodings of its
   values (keyframes, ease tangents, bezier paths, gradients, data URIs). From EffectCraft; mapping
   onto an app's document stays in the app.
+- [`craft-memory`](crates/memory/README.md): the physical memory a program can still take and the memory it holds, on Linux, macOS and Windows.
 - [`craft-menu`](crates/menu/README.md): an app's menus as a macOS menu bar: the Mac layout
   (app menu, Window, Help, system-key clashes), a platform backend trait, and key equivalents
   fed back to egui as the input egui-winit would have made. Commands and their enabled state
@@ -394,6 +397,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
+- [`craft-native-crash`](crates/native-crash/src/lib.rs): crashes that are not Rust panics (fatal signals, unhandled
+  Windows exceptions), written to the crash log that `craft_platform::logs::crash` writes panics to.
 - [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
   box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
   shapes, which rotations and what to do with one that does not fit stay in the apps. From
@@ -417,6 +422,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
   the `net` feature; when to contact the service and where to install a material stay in the app.
+- [`craft-http-log`](crates/http-log/README.md): the log targets under which the HTTP client writes
+  request bytes and whole addresses, whether the app's log records them, and the level a logger gives
+  them. Crates that send a token ask it before each request.
 - [`craft-publish`](crates/publish/README.md): publishing media to video platforms: YouTube uploads
   that resume after a dropped connection or a restart, YouTube's metadata limits, and Google sign-in
   for installed apps (OAuth with PKCE and a loopback redirect). The HTTPS client is behind the `net`
@@ -448,6 +456,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-plotter`](crates/plotter/README.md): cutter and pen-plotter command languages: HP-GL,
   DMPL and GP-GL (plain and the Silhouette dialect, three generations, registration marks) from a
   job in millimetres, plus the Silhouette device queries and reply parsers. No I/O.
+- [`craft-plugin-ui`](crates/plugin-ui/README.md): the panels of plug-ins, which the app draws from the list of items
+  a plug-in returns as JSON, with the checks and the values of their fields, and the question before a plug-in is
+  installed (`ui` feature).
 - [`craft-ppt-binary`](crates/ppt-binary/README.md): the PowerPoint 97-2003 binary format (`.ppt`, `.pot`, `.pps`;
   [MS-PPT], [MS-ODRAW]) read into `craft-pptx`, on `craft-cfb`. Import only. DeckCraft's reader.
 - [`craft-pptx`](crates/pptx/README.md): PresentationML, the model of a `.pptx` presentation:
@@ -486,6 +497,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   popover and composer, Acrobat's annotation tool, the signature pad, version history and the
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
+- [`craft-scanner`](crates/scanner/README.md): document acquisition from local eSCL addresses, installed
+  Windows scanners and Linux SANE drivers. On Windows, supply the eSCL address directly.
+  Choosing a device and building the PDF stay in each app. From PdfCraft.
 - [`craft-artcraft-ui`](crates/artcraft-ui/README.md): the ArtCraft account screens: the sign-in dialog with its code,
   "Is this you?", the account page and row with the credits and their notices, and signing out. Also a panel with the
   person's own pictures and folders, and the Generate Image panel with its dialogs. They take plain data and report the
@@ -531,7 +545,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
   dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
-  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  test, which can close it and listen on it again. Its `peak_memory` module (Linux only) measures how far a
+  call raises the peak of the memory a process has allocated. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
@@ -620,7 +635,9 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure, window-handle, display colour-profile and file security Win32 calls that need `unsafe`, behind a safe API.
+- [`craft-owner-only`](crates/owner-only/README.md): files and folders that only their user can use, through access lists
+  on Windows and macOS. `craft-platform` exposes it as `owner_only`.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 

@@ -186,7 +186,7 @@ impl Component for ColorStrip<'_> {
                 cx.set(next);
             }
         }
-        if let Some(value) = cx.intents().take_set_value().filter(|value| value.is_finite() && !running) {
+        if let Some(value) = cx.intents().take_set_value().filter(|_| !running) {
             cx.set(self.with(&current(&*cx), value));
         }
     }

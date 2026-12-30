@@ -136,9 +136,17 @@ impl OrbitCamera {
 
     /// Become `candidate`, unless its eye rounds to its target or its view is not finite.
     fn replace_if_finite(&mut self, candidate: OrbitCamera) {
-        if candidate.eye() != candidate.target && candidate.view_proj(1.0).is_finite() {
+        if candidate.has_view_axes() && candidate.view_proj(1.0).is_finite() {
             *self = candidate;
         }
+    }
+
+    /// Whether the direction from the eye to the target and the direction to the right of it can
+    /// be normalized. [`OrbitCamera::view`] normalizes both, which panics for a vector without a
+    /// direction when an app turns on glam's assertions.
+    fn has_view_axes(&self) -> bool {
+        let forward = (self.target - self.eye()).try_normalize().filter(|forward| forward.is_normalized());
+        forward.is_some_and(|forward| forward.cross(self.up()).try_normalize().is_some())
     }
 
     /// The world-to-view matrix looking from the eye at the target. The up direction is world +Y
@@ -211,6 +219,9 @@ impl OrbitCamera {
     /// clip volume (x and y in -1..1, depth in 0..1), both through [`OrbitCamera::view_proj`], the
     /// matrix a renderer uses, and through [`OrbitCamera::project`].
     fn frames_box(&self, lo: Vec3, hi: Vec3, aspect: f32) -> bool {
+        if !self.has_view_axes() {
+            return false;
+        }
         let view_proj = self.view_proj(aspect);
         if !view_proj.is_finite() {
             return false;
@@ -638,6 +649,20 @@ mod tests {
     }
 
     #[test]
+    fn zoom_leaves_the_camera_unchanged_when_the_view_direction_overflows() {
+        for free in [false, true] {
+            let mut camera = OrbitCamera::default();
+            camera.set_free(free);
+            camera.frame(Vec3::splat(-1e18), Vec3::splat(1e18));
+            let framed = camera;
+            assert!(framed.distance > 1e18, "{}", framed.distance);
+            // The eye is finite there, but the square of its distance to the target is not.
+            camera.zoom(-2.0);
+            assert_eq!(camera, framed);
+        }
+    }
+
+    #[test]
     fn a_free_camera_pans_along_its_own_axes_and_ignores_turns_that_are_not_finite() {
         // Rolled by a quarter turn, the screen's up direction is the world's -X axis.
         let mut c = OrbitCamera { free: true, orient: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), ..OrbitCamera::default() };
@@ -803,7 +828,7 @@ mod tests {
     fn orthographic_rays_of_a_large_scene_are_finite() {
         // The view-projection of this scene has a determinant that underflows f32.
         let mut c = OrbitCamera { ortho: true, ..OrbitCamera::default() };
-        c.frame(Vec3::splat(-1e15), Vec3::splat(1e15));
+        c.frame_with_aspect(Vec3::splat(-1e15), Vec3::splat(1e15), 1.0).unwrap();
         let r = c.ray(Vec2::ZERO, 1.0);
         assert!(r.origin.is_finite() && r.dir.is_finite(), "{r:?}");
         assert!((r.dir - c.forward()).length() < 1e-4, "{r:?}");
@@ -819,7 +844,7 @@ mod tests {
     fn off_center_rays_of_a_large_scene_leave_the_center() {
         // The near and far points are finite, while the square of their distance overflows f32.
         let mut c = OrbitCamera { pitch: 0.0, ..OrbitCamera::default() };
-        c.frame(Vec3::splat(-1e18), Vec3::splat(1e18));
+        c.frame_with_aspect(Vec3::splat(-1e18), Vec3::splat(1e18), 1.0).unwrap();
         let r = c.ray(Vec2::new(0.5, 0.0), 1.0);
         assert!(r.origin.is_finite() && r.dir.is_finite(), "{r:?}");
         assert!((r.dir.length() - 1.0).abs() < 1e-5, "{r:?}");

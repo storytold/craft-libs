@@ -510,8 +510,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
         for released in &read.releases {
-            // A release the input hook added carries no modifiers of its own: it ends the press with the held ones.
-            memory.release_mods.keep(released.button, if released.synthesized { mods } else { released.mods });
+            memory.release_mods.keep(released.button, released.mods);
         }
         (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved, memory.release_mods.clone())
     });
@@ -1288,6 +1287,16 @@ pub(crate) fn is_body_of(ctx: &Context, layer: Layer, root: Id, parent: Layer) -
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_bodies.get(&layer) == Some(&(root, parent)))
 }
 
+/// Whether `layer` showed a transformed body on `parent` in the last pass, directly or in other transformed bodies.
+pub(crate) fn in_body_on(ctx: &Context, layer: Layer, parent: Layer) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        std::iter::successors(Some(layer), |at| record.last_bodies.get(at).map(|(_, on)| *on))
+            .skip(1)
+            .take(areas::MAX_SUBLAYER_DEPTH)
+            .any(|on| on == parent)
+    })
+}
+
 /// Records the egui widgets that stand for the root at `root` (`click` when they sense a click): the root's own at
 /// step 8, and the `over` widgets of its members after their bodies.
 pub(crate) fn record_widgets(ctx: &Context, layer: Layer, root: Id, widgets: &[Id], click: bool) {
@@ -1422,6 +1431,18 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
             }
         }
         parts
+    })
+}
+
+/// The last bounds and clip of the shape of `part` of `member`, an arena root or a member of it (`None` for its own
+/// shape), in its layer.
+pub(crate) fn last_member_bounds(ctx: &Context, root: Id, member: Id, part: Option<PartRef>) -> Option<(Layer, Rect, Rect)> {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.last.iter().find_map(|(&layer, roots)| {
+            let entry = roots.get(&root)?;
+            let (shape, placed) = entry.shapes.iter().zip(&entry.placed).find(|(shape, _)| shape.owner == member && shape.part == part)?;
+            Some((layer, shape.shape.bounds(), placed.clip))
+        })
     })
 }
 

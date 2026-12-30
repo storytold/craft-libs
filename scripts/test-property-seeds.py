@@ -32,10 +32,13 @@ JOB = re.compile(r"  [\w-]+:\s*(#.*)?$")
 JOB_KEY = re.compile(r"    (?:[\w-]+:(?:\s|$)|- )")
 SHARED = re.compile(r"^    uses:\s*[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
 # The shared workflows that take the variables of their job from `env`, that run tests without it, and that run none.
-GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules"}
-ANCHOR = re.compile(r"^(?P<indent> *)(?:- +)?[\w-]+:\s+&(?P<name>[\w-]+)")
-ALIAS = re.compile(r":\s+\*([\w-]+)\s*$")
-SETS = re.compile(rf"\s*{NAME}(?P<sign>:|=)\s*(?P<value>.*?)\s*$")
+GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules", "pr-lint"}
+# `key: &name value` or `- &name`, and the alias `key: *name` or `- *name`.
+NODE = r"^(?P<lead> *(?:- +)*)(?:(?P<key>(?P<quote>[\"']?)[\w-]+(?P=quote)\s*:\s+)|(?<=- ))"
+ANCHOR = re.compile(NODE + r"&(?P<name>[\w-]+)(?:\s+(?P<value>.*))?$")
+ALIAS = re.compile(NODE + r"\*(?P<name>[\w-]+)\s*(?:#.*)?$")
+# The name can stand in quotes as a YAML key, but not in `NAME=value`.
+SETS = re.compile(rf"\s*(?P<quote>[\"']?){NAME}(?P=quote)(?P<sign>:|(?<![\"'])=)\s*(?P<value>.*?)\s*$")
 SCRIPT = re.compile(r"scripts/[\w./-]+\.sh")
 # The arguments with which a script that runs tests only prints what it would run. Without one this script runs nothing,
 # as where a checkout lists its path.
@@ -100,9 +103,18 @@ def commands_run_tests(commands, scripts, seen=frozenset()):
                                    for words in PROFILES.simple_commands(line)), scripts, seen | {name}) for name in sorted(called))
 
 
-def indented(lines, start):
-    """The lines from `start` that belong to its key: those indented further, and blank lines and comments between them."""
-    column = len(lines[start]) - len(lines[start].lstrip())
+def key_at(lines, key):
+    """The index of the first line with `key`, its indentation and name, which can stand in quotes there, or None."""
+    name = key.lstrip().removesuffix(":")
+    start = re.compile(rf"{key[:-len(name) - 1]}([\"']?){re.escape(name)}\1:")
+    return next((index for index, line in enumerate(lines) if start.match(line)), None)
+
+
+def indented(lines, start, column=None):
+    """The lines from `start` that belong to its key: those indented further, and blank lines and comments between them.
+    `column` is where the key stands when a list dash comes before it."""
+    if column is None:
+        column = len(lines[start]) - len(lines[start].lstrip())
     end = start + 1
     while end < len(lines) and (not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > column):
         end += 1
@@ -137,23 +149,62 @@ def unreadable(lines):
     return [(at + 1, "scripts/test-property-seeds.py finds no job")] if deepest == 2 else []
 
 
-def with_aliases(job, anchors):
-    """The job's lines, each `key: *name` followed by the lines of the value that the anchor names."""
-    out = []
-    for line in job:
-        alias = ALIAS.search(line)
-        out += anchors.get(alias[1], [line]) if alias and not line.lstrip().startswith("#") else [line]
-    return out
+def node_column(node):
+    """The column of the key or, without one, of the list dash that a match of ANCHOR or ALIAS starts with."""
+    return len(node["lead"]) if node["key"] else node["lead"].rindex("-")
+
+
+def anchors_of(lines):
+    """The value of each anchor by its name: its column, the text on its own line and the lines below."""
+    anchors, literal = {}, literal_lines(lines)
+    for index, line in enumerate(lines):
+        if index not in literal and (match := ANCHOR.match(line)):
+            column, value = node_column(match), match["value"] or ""
+            # A comment can stand as far to the left as the key or the dash, and so can the list of a key.
+            starts = " |#|- " if match["key"] and not value.partition("#")[0] else " |#"
+            inside = re.compile(rf" {{{column}}}(?:{starts})|\s*$")
+            anchors[match["name"]] = column, value, list(itertools.takewhile(inside.match, lines[index + 1:]))
+    return anchors
+
+
+def literal_lines(lines):
+    """The indexes of the lines in the block scalars, such as the script of `run: |`. Their text is no YAML."""
+    found, end = set(), 0
+    for index, line in enumerate(lines):
+        if index >= end and (match := PROFILES.KEY.match(line)) and PROFILES.BLOCK.match(match["value"]):
+            end = index + len(indented(lines, index, len(match["lead"])))
+            found.update(range(index + 1, end))
+    return found
+
+
+def expanded(lines, anchors):
+    """(index in `lines`, line) of each line, with the value of its anchor, which anchors_of gives, in place of an alias."""
+    literal = literal_lines(lines)
+    for index, line in enumerate(lines):
+        alias = None if index in literal else ALIAS.match(line)
+        if alias is None or alias["name"] not in anchors:
+            yield index, line
+            continue
+        column, value, below = anchors[alias["name"]]
+        shift = node_column(alias) - column
+        node = [line[:alias.start("name") - 1] + value] + [" " * shift + part if shift > 0 else part[-shift:] for part in below]
+        others = {name: anchor for name, anchor in anchors.items() if name != alias["name"]}
+        yield from ((index, part) for _, part in expanded(node, others))
+
+
+def with_aliases(lines, anchors):
+    """The lines that expanded gives."""
+    return [line for _, line in expanded(lines, anchors)]
 
 
 def seeds(lines, key, sign):
     """The values that the variable gets under the first `env` that has `key` as its indentation and name, by their place
     in `lines`."""
-    start = next((index for index, line in enumerate(lines) if line.startswith(key)), None)
+    start = key_at(lines, key)
     if start is None:
         return {}
     # `env: NAME=value` holds the variable on its own line.
-    block = [re.sub(r"^\s*env:\s+(?=\w+=)", "", lines[start])] + indented(lines, start)[1:]
+    block = [re.sub(r"^\s*([\"']?)env\1:\s+(?=\w+=)", "", lines[start])] + indented(lines, start)[1:]
     matches = {start + at: SETS.match(line) for at, line in enumerate(block)}
     # A YAML value can have a comment after it; the gate takes the whole rest of the line.
     return {at: (re.sub(r"\s+#.*", "", match["value"]) if sign == ":" else match["value"]).strip("\"'")
@@ -189,7 +240,7 @@ def findings(text, seed, scripts):
     """(line number, problem) of each job and marker in one workflow. `scripts` holds the shell scripts by their path."""
     lines = text.splitlines()
     fixed = runs_for_changes(lines)
-    anchors = {match["name"]: indented(lines, index) for index, line in enumerate(lines) if (match := ANCHOR.match(line))}
+    anchors = anchors_of(lines)
     found = unreadable(lines)
     of_workflow = seeds(lines, "env:", ":")
     # The line numbers where the variable may stand.
@@ -343,6 +394,45 @@ class PropertySeeds(unittest.TestCase):
         first = gate + block + "      command: &command cargo test\n"
         self.assertEqual(self.lines(self.workflow(first + second)), [11])
         self.assertEqual(self.lines(self.workflow(first + second + "      env: *env\n")), [])
+        self.assertEqual(self.lines(self.workflow(first + second + "      \"env\": *env # shared\n")), [])
+
+    def test_an_alias_stands_for_the_value_of_its_anchor(self):
+        lines = ("a:\n  - name: &title Test\n    run: cargo test\n  - run: &block |\n      cargo build\n    shell: bash\n"
+                 "  - &step\n    run: *block\nlist: &list\n- one\n- two\nlast: 1\n").splitlines()
+        anchors = anchors_of(lines)
+        for alias, expected in (("name: *title", ["name: Test"]), ("  \"run\": *block # again", ["  \"run\": |", "    cargo build"]),
+                                ("- run: *block", ["- run: |", "    cargo build"]), ("- *step", ["- ", "  run: |", "    cargo build"]),
+                                ("    - *step", ["    - ", "      run: |", "        cargo build"]), ("x: *list", ["x: ", "- one", "- two"]),
+                                ("x: *other", ["x: *other"]), ("# x: *title", ["# x: *title"])):
+            with self.subTest(alias):
+                self.assertEqual(with_aliases([alias], anchors), expected)
+        # The text of a script is no YAML.
+        script = ["run: |", "    cat <<'END'", "    run: *block", "    key: &other value", "    END"]
+        self.assertEqual(with_aliases(script, anchors), script)
+        self.assertEqual(anchors_of(script), {})
+        for key in ("- &step run: |", "run : |", "\"run\" : |"):
+            with self.subTest(key):
+                self.assertEqual(with_aliases([key] + script[1:], anchors), [key] + script[1:])
+                self.assertNotIn("other", anchors_of([key] + script[1:]))
+
+    def test_a_key_can_have_a_space_before_its_colon(self):
+        anchors = anchors_of(["command : &command cargo test"])
+        self.assertEqual(with_aliases(["command : *command", "\"run\" : *command"], anchors), ["command : cargo test", "\"run\" : cargo test"])
+
+    def test_a_second_job_can_take_the_steps_of_the_first(self):
+        for gap in ("", "\n", "      # The tests.\n", "    # The tests.\n"):
+            first = f"    env:\n      {NAME}: \"7\"\n    steps: &steps\n{gap}    - run: cargo test\n"
+            with self.subTest(gap):
+                text = self.workflow(first)
+                self.assertEqual(self.lines(text + "  other:\n    steps: *steps\n"), [text.count("\n") + 1])
+        step = f"    env:\n      {NAME}: \"7\"\n    steps:\n      - &tests\n        name: Test\n      # The command.\n        run: cargo test\n"
+        text = self.workflow(step)
+        self.assertEqual(self.lines(text + "  other:\n    steps:\n      - *tests\n"), [text.count("\n") + 1])
+
+    def test_the_seed_can_have_a_quoted_key(self):
+        job = "    steps:\n      - run: cargo test\n"
+        self.assertEqual(self.lines(self.workflow(job, env=f"\"env\":\n  '{NAME}': \"7\"\n")), [])
+        self.assertEqual(self.lines(self.workflow(job, env=f"\"env\":\n  \"{NAME}\": \"8\"\n")), [6])
 
     def test_a_shared_workflow_is_listed(self):
         uses = "    uses: storytold/craft-common-actions/.github/workflows/{}.yml@main\n"

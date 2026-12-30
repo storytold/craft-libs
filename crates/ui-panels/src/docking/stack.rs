@@ -9,7 +9,7 @@ use crate::contract::{
 use crate::runtime::focus::KeyUse;
 use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::divider::{self as push, Segment};
-use craft_behavior::{Axis, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, CancelReason, Metrics, PartKey, Sense};
 use egui::{Rect, Response};
 
 const DIVIDER: PartKey = PartKey::new("divider");
@@ -114,6 +114,12 @@ pub struct StackSectionsOutput {
     /// The sections whose body height the user changed this pass, each as its index among the sections with the new
     /// height.
     pub resized: Vec<(usize, f32)>,
+    /// The pointer drags one of the dividers, also in a pass without a move; not set in the pass of its release or for
+    /// a key's move.
+    pub dragging: bool,
+    /// The drag of one of the dividers ended in this pass without a release, by Escape for one, and why: the host gives
+    /// the sections back the heights the drag began with. `None` when the host ended the press, which keeps the heights.
+    pub canceled: Option<CancelReason>,
 }
 
 impl Outcome for StackSectionsOutput {
@@ -137,6 +143,10 @@ pub struct StackSections {
     props: ContainerProps,
     sections: Vec<StackSection>,
     resized: Vec<(usize, f32)>,
+    /// What [`StackSectionsOutput::dragging`] reports.
+    dragging: bool,
+    /// What [`StackSectionsOutput::canceled`] reports.
+    canceled: Option<CancelReason>,
 }
 
 /// Where the dividers of a stack sit.
@@ -154,7 +164,7 @@ impl StackSections {
     /// An accordion of `sections`, in order.
     pub fn new(sections: Vec<StackSection>) -> Self {
         let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::None);
-        StackSections { common: Common::new(), props, sections, resized: Vec::new() }
+        StackSections { common: Common::new(), props, sections, resized: Vec::new(), dragging: false, canceled: None }
     }
 
     /// The dividers of the sections laid out in `rect`.
@@ -209,6 +219,8 @@ impl Component for StackSections {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let sizes = cx.style.sizes;
         let Plan { open, row, dividers } = self.plan(cx.rect, &sizes);
+        self.dragging = dividers.iter().any(|(key, ..)| divider::dragged(cx, DIVIDER, *key));
+        self.canceled = dividers.iter().find_map(|(key, ..)| divider::canceled(cx, DIVIDER, *key));
         for (key, index, divider) in &dividers {
             if let Some(coord) = divider::pointer_coord(cx, DIVIDER, *key, divider) {
                 self.move_divider(&open, &row, *index, coord - divider.at, sizes.strip);
@@ -237,7 +249,7 @@ impl Component for StackSections {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> StackSectionsOutput {
-        StackSectionsOutput { response: cx.response.clone(), resized: self.resized }
+        StackSectionsOutput { response: cx.response.clone(), resized: self.resized, dragging: self.dragging, canceled: self.canceled }
     }
 }
 
