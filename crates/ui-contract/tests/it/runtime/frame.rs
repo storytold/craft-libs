@@ -724,3 +724,73 @@ fn a_frame_before_install_keeps_its_tree() {
     assert!(frames.platform_tree().has(id), "the platform gets the button's node");
     assert!(frames.tree().has(id), "the frames' tree has the button's node");
 }
+
+/// An egui `Ui` with no root env installed above it (an app that shows craft components in its own egui UI) reads the
+/// default root, built once per pass however often `Env::of` asks; a disabled `Ui` still reads disabled and its
+/// enabled parent enabled, and a new scale reaches the next pass.
+#[trial]
+fn an_egui_ui_with_no_root_env_builds_the_default_root_once_per_pass() {
+    use craft_ui::runtime::env::{Env, Scale};
+    use craft_ui::testing::fallback_root_builds;
+    let ctx = egui::Context::default();
+    let mut seen = Vec::new();
+    for zoom in [1.0, 1.0, 2.0] {
+        ctx.set_zoom_factor(zoom);
+        let before = fallback_root_builds();
+        let mut facts = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for _ in 0..20 {
+                assert!(Env::of(ui).enabled);
+            }
+            let disabled = ui.add_enabled_ui(false, |ui| Env::of(ui).enabled).inner;
+            facts = Some((Env::of(ui).view().scale(), Env::of(ui).enabled, disabled));
+        });
+        output.textures_delta.clear();
+        seen.push((fallback_root_builds() - before, facts.expect("the pass ran")));
+    }
+    assert!(seen.iter().all(|(builds, _)| *builds == 1), "one default root per pass: {seen:?}");
+    assert!(seen.iter().all(|(_, (_, enabled, disabled))| *enabled && !*disabled), "enabled and disabled Uis read their own state: {seen:?}");
+    assert_eq!((seen[2].1).0, Scale::new(2.0), "a new scale reaches the next pass: {seen:?}");
+}
+
+/// The next pass has the number a query between passes sees. That query must not furnish the next pass's metrics.
+#[trial]
+fn a_default_root_read_between_passes_does_not_hide_a_new_font_stack() {
+    use craft_ui::runtime::env::Env;
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = Env::of(ui);
+    });
+    output.textures_delta.clear();
+    let before = Env::of_root(&ctx);
+    craft_ui::fonts::load(&ctx, craft_ui::fonts::deflated_default_definitions());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let after = Env::of(ui);
+        assert!(after.line_ratio > before.line_ratio, "the next pass measures the installed fonts");
+        assert_ne!(after.key, before.key, "the new line metrics change the environment key");
+        assert_eq!(Env::of_root(ui.ctx()).key, after.key);
+    });
+    output.textures_delta.clear();
+}
+
+/// egui counts the passes of a child viewport that closed and opened again from zero, so its first pass has the number
+/// of the one it showed before. Without the runtime, it still measures the fonts loaded while it was closed.
+#[trial]
+fn a_reopened_child_viewport_measures_a_font_stack_loaded_while_it_was_closed() {
+    use craft_ui::runtime::env::Env;
+    let child = egui::ViewportId::from_hash_of("child");
+    let mut frames = Frames::uninstalled();
+    let show = |frames: &mut Frames| {
+        let mut seen = None;
+        frames.frame_in_viewport(child, Vec::new(), |ui| seen = Some((ui.ctx().cumulative_pass_nr(), Env::of(ui))));
+        seen.expect("the child's pass ran")
+    };
+    let (first_pass, before) = show(&mut frames);
+    frames.close_viewport(child);
+    frames.idle(1, |_| {});
+    craft_ui::fonts::load(&frames.ctx, craft_ui::fonts::deflated_default_definitions());
+    let (reopened_pass, after) = show(&mut frames);
+    assert_eq!(reopened_pass, first_pass, "egui counts the reopened child's passes from the start");
+    assert!(after.line_ratio > before.line_ratio, "the reopened child measures the installed fonts");
+    assert_ne!(after.key, before.key, "the new line metrics change the environment key");
+}
