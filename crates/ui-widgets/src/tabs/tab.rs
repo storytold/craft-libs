@@ -1025,7 +1025,7 @@ impl Component for Tab<'_> {
             let mut glyph = IconSpec::from(IconId::new("close"));
             glyph.color = Some(if cx.part_if_declared(CLOSE).is_some_and(|result| result.hovered) { hover } else { rest });
             ui.draw().icon(Rect::from_center_size(at.center(), Vec2::splat(side)), &glyph);
-        } else if placed.close.is_some() {
+        } else if placed.close.is_some() && cx.part_if_declared(CLOSE).is_some() {
             let words = cx.words::<TabWords>();
             let name = match &self.close_label {
                 Some(name) => name.as_str().to_owned(),
@@ -1033,7 +1033,7 @@ impl Component for Tab<'_> {
             };
             ui.face(CLOSE, IconButton::new(IconId::new("close")).label(name));
         }
-        if let Some(fraction) = self.progress {
+        if let Some(fraction) = self.progress.filter(|_| cx.part_if_declared(PROGRESS).is_some()) {
             ui.face(PROGRESS, Progress::new(fraction).label(cx.resolved.label.to_owned()));
         }
     }

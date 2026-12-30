@@ -21,6 +21,7 @@ mod shape;
 mod size;
 mod states;
 mod style;
+mod sweep;
 mod text;
 mod variants;
 
@@ -166,6 +167,7 @@ const GROUPS: &[Group] = &[
     Group { name: "variants", modules: &[variants::CASES] },
     Group { name: "containers", modules: &[SHAPES] },
     Group { name: "style", modules: &[style::CASES] },
+    Group { name: "sweeps", modules: &[sweep::CASES] },
 ];
 
 /// Every case of every group.
@@ -186,7 +188,7 @@ fn run_group(probe: Probe, group: &'static Group, check_exemptions: bool, home: 
     // The cases that read the type as a whole look at one story of each kind at the gate; the others keep every story.
     let stories = match group.name {
         "reads" | "containers" => nodes::sampled_stories(stories, false),
-        "activation" | "variants" => nodes::sampled_stories(stories, true),
+        "activation" | "variants" | "sweeps" => nodes::sampled_stories(stories, true),
         _ => stories,
     };
     let subject = Subject::new(&probe, stories, home);
