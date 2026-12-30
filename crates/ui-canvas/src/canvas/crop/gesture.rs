@@ -219,7 +219,8 @@ impl Rules {
                 (by, lines, if self.image { -1.0 } else { 1.0 })
             }
             Kind::Resize(part) => {
-                let Some(point) = candidate.part_point(part) else { return (to, Vec::new()) };
+                let dragged = dragged_part(&drag.at_press, part, to - drag.from, &candidate, self.hold(mods), mods.alt);
+                let Some(point) = candidate.part_point(dragged) else { return (to, Vec::new()) };
                 let (snapped, lines) = snap.point(point, mods, GestureSnap::default());
                 let travel = if self.image && self.auto_center && !mods.alt { 0.5 } else { 1.0 };
                 let corner = matches!(part, BoxPart::Corner(_));
@@ -264,6 +265,38 @@ fn inside_quad(frame: &CropBox, quad: &[Point; 4]) -> bool {
     }
     let sign = winding.signum();
     frame.corners().iter().all(|p| (0..4).all(|i| side(quad[i], quad[(i + 1) % 4], *p) * sign >= -QUAD_TOLERANCE))
+}
+
+/// The part of `next` the pointer holds: `part`, the corner or edge pressed on frame `press`, or its mirror on each of
+/// the frame's axes on which the drag `by` took it past the side that stays (with `alt`, past the centre). `next` keeps
+/// no trace of the crossing, because its sides are in order again.
+fn dragged_part(press: &CropBox, part: BoxPart, by: Vec2, next: &CropBox, hold: AspectHold, alt: bool) -> BoxPart {
+    let opposite = match part {
+        BoxPart::Corner(i) => BoxPart::Corner((i + 2) % 4),
+        BoxPart::Edge(i) => BoxPart::Edge((i + 2) % 4),
+        _ => return part,
+    };
+    let (Some(held), Some(stays)) = (press.part_point(part), press.part_point(opposite)) else { return part };
+    let was = held - press.center();
+    // Where the held part lies from the point that stays. The whole frame lies on that side of it, but with `alt` it
+    // lies on both sides, and only the pointer tells.
+    let is = match (alt, part) {
+        (false, _) => next.center() - stays,
+        // The corner follows the pointer along the diagonal only.
+        (true, BoxPart::Corner(_)) if hold == AspectHold::Diagonal => was * (was + by).dot(was),
+        (true, _) => was + by,
+    };
+    let crossed = |edge: u8| press.part_direction(BoxPart::Edge(edge)).is_some_and(|along| was.dot(along) * is.dot(along) < 0.0);
+    match part {
+        BoxPart::Corner(i) => match (crossed(1), crossed(2)) {
+            (false, false) => part,
+            (true, false) => BoxPart::Corner(i % 4 ^ 1),
+            (false, true) => BoxPart::Corner(3 - i % 4),
+            (true, true) => opposite,
+        },
+        BoxPart::Edge(i) if crossed(i % 4) => opposite,
+        _ => part,
+    }
 }
 
 /// The move that slides corner `point` along direction `along` (its diagonal) onto the nearest of `lines` it crosses

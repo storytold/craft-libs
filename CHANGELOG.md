@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: a crop handle dragged past the opposite side snaps where it is
+
+- Once a crop edge or corner was dragged past the opposite side, snapping read the side that stays put instead of the
+  one under the pointer: a guide near the fixed side moved the frame, and a guide at the dragged side did nothing.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
