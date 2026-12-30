@@ -88,6 +88,7 @@ impl PaintUi<'_> {
     /// click only while the component is enabled and writable.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
+        let run = &*run.as_written();
         if !self.selections.contains(&part) {
             self.draw().text(rect, run);
             return;

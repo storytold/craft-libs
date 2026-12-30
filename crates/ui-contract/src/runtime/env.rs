@@ -1135,7 +1135,7 @@ impl Env {
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
             .with_line(line_ratio)
-            .with_words(words.generation());
+            .with_words(words.generation(), host.as_deref());
         Env {
             scoped: Arc::new(Scoped {
                 inherited: Arc::new(Inherited {
@@ -1356,7 +1356,7 @@ impl Env {
         scoped.scope_key = std::sync::OnceLock::new();
         scoped.key = EnvKey::new(scoped.tokens.key(), scoped.direction, scoped.scale, scoped.os, scoped.active, scoped.values.style_hash())
             .with_line(scoped.line_ratio)
-            .with_words(scoped.words.generation());
+            .with_words(scoped.words.generation(), scoped.host.as_deref());
         Env { scoped: Arc::new(scoped) }
     }
 
