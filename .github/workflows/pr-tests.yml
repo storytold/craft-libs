@@ -100,7 +100,7 @@ jobs:
       branch: ${{ steps.pull.outputs.branch }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -144,7 +144,7 @@ jobs:
       statuses: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -179,10 +179,10 @@ jobs:
       text: ${{ steps.select.outputs.text }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The copy of the commit this workflow runs from, before the pull request's files replace it.
@@ -219,10 +219,10 @@ jobs:
       text: ${{ steps.result.outputs.text }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Merge the head with the selected base
@@ -245,7 +245,7 @@ jobs:
       # The setup of the gate's Linux leg, with the entry that leg saves on main. Keep the values in step with the
       # `native` job of workspace.yml (scripts/test-pr-tests.py checks them).
       - name: Setup
-        uses: storytold/craft-common-actions/actions/gate-setup@main # actions.lock has the commit
+        uses: storytold/craft-common-actions/actions/gate-setup@main
         with:
           craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
           linux-env: WGPU_BACKEND=vulkan
@@ -296,7 +296,7 @@ jobs:
       statuses: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
