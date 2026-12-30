@@ -47,12 +47,15 @@ pub struct GraphScale {
     low: Option<String>,
     /// The names of the curves, in dimension order.
     legend: Vec<String>,
+    /// The height of the graph beside it, where the host sets one (`GraphEditor::plot_height`).
+    #[prop(into, quantity = "points")]
+    plot_height: Option<f32>,
 }
 
 impl GraphScale {
     /// The scale of a graph named `name` (shown: "Value", "Velocity") in `mode`, whose range runs to `high`.
     pub fn new(name: impl Into<Label>, mode: GraphMode, high: impl Into<String>) -> Self {
-        GraphScale { common: Common::new(), mode, high: high.into(), low: None, legend: Vec::new() }.label(name)
+        GraphScale { common: Common::new(), mode, high: high.into(), low: None, legend: Vec::new(), plot_height: None }.label(name)
     }
 
     /// The names of the graph's curves in dimension order ("X", "Y"), shown under its name in their curves' inks.
@@ -110,7 +113,7 @@ impl Component for GraphScale {
         ]
         .into_iter()
         .fold(0.0, f32::max);
-        Vec2::new(width, style.control * super::inline_plot(self.mode).controls())
+        Vec2::new(width, self.plot_height.unwrap_or(style.control * super::inline_plot(self.mode).controls()))
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

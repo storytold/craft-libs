@@ -1,7 +1,8 @@
 //! Stories of the graph editor: Position X and Y curves with four keys, one selected with its handles, in the value
 //! graph; a range that differs across a selection; and one the check refuses.
 
-use super::{GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale};
+use super::resize::GRIP;
+use super::{GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphResize, GraphScale};
 use crate::time::{Tick, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::keyframes::{KeyframeId, KeyframeInterpolation};
@@ -9,8 +10,8 @@ use crate::ui::view::TimelineView;
 use craft_behavior::{Mixed, Selection};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::runtime::env::Message;
-use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
-use egui::{Color32, Ui};
+use craft_ui::testing::{Drive, Fixture, Grip, StoryData, StoryOutput, story};
+use egui::{Color32, Ui, Vec2};
 
 /// Seconds between a curve's samples.
 const SAMPLE_STEP: f64 = 0.05;
@@ -185,4 +186,10 @@ fn graph_scale_value(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(GraphScale, covers = [], drive = Drive::Never)]
 fn graph_scale_speed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     GraphScale::new("Velocity", GraphMode::Speed, "209.4/s").show(ui).into()
+}
+
+#[story(GraphResize<'static>, covers = [Default], drive = Drive::Drag(Grip::part(GRIP.at(0)).toward(Vec2::Y)))]
+fn graph_resize(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (height, height_at) = data.value_at("height", 120.0);
+    GraphResize::new("Graph Height", height_at.bind(height)).show(ui).into()
 }
