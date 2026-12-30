@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metadata: `write_exif` keeps the flash, metering, exposure program, white balance and lens range
+
+- `write_exif` also writes Flash, FocalLengthIn35mmFilm, ExposureProgram, MeteringMode, WhiteBalance and
+  LensSpecification when the `Metadata` has them. It left them out. For a Nikon DSLR, which names its lens only in the
+  maker note, the written file had no lens.
+- The serial numbers of the camera and the lens are still not written.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a

@@ -787,7 +787,7 @@ pub(crate) mod tests {
 
     /// An Exif block from a Nikon body whose maker note records the lens (tag 0x0084) and no LensModel or
     /// LensSpecification, as the D700, D750, D80 and D5300 write it.
-    fn nikon_exif(make: &str, lens: Option<[(u32, u32); 4]>, spec: Option<[(u32, u32); 4]>) -> Vec<u8> {
+    pub(super) fn nikon_exif(make: &str, lens: Option<[(u32, u32); 4]>, spec: Option<[(u32, u32); 4]>) -> Vec<u8> {
         let mut note = IfdBuilder::new();
         note.set(0x0001, Value::Undefined(b"0210".to_vec()));
         if let Some(l) = lens {
@@ -963,6 +963,8 @@ fn reciprocal(v: Option<f64>) -> Option<craft_tiff::Value> {
 /// Serialise the interchange subset of `meta` as a TIFF-structured Exif block (little-endian, no
 /// `Exif\0\0` prefix): IFD0 (make, model, software, artist, copyright, description, orientation,
 /// date), the Exif IFD (capture settings, lens) and, when present, the GPS IFD.
+/// [`read_exif`] gives the same capture settings back, fractions to six decimals. The serial numbers of the
+/// camera and the lens are not written, since they identify a person's equipment.
 pub fn write_exif(meta: &Metadata) -> Vec<u8> {
     use craft_tiff::writer::{rational, srational};
     use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value};
@@ -999,6 +1001,13 @@ pub fn write_exif(meta: &Metadata) -> Vec<u8> {
         (t::LENS_MAKE, ascii(&meta.lens_make)),
         (t::LENS_MODEL, ascii(&meta.lens_model)),
         (t::EXPOSURE_BIAS, meta.exposure_bias.map(|v| Value::SRational(vec![srational(v)]))),
+        (t::EXPOSURE_PROGRAM, meta.exposure_program.map(|v| Value::Short(vec![v]))),
+        (t::METERING_MODE, meta.metering_mode.map(|v| Value::Short(vec![v]))),
+        (t::FLASH, meta.flash.map(|f| Value::Short(vec![f.raw]))),
+        (t::WHITE_BALANCE, meta.white_balance.map(|v| Value::Short(vec![v]))),
+        (t::FOCAL_LENGTH_35MM, meta.focal_length_35mm.map(f64::round).filter(|v| (1.0..=65_535.0).contains(v)).map(|v| Value::Short(vec![v as u16]))),
+        // Exif writes an unknown f-number as 0/0
+        (t::LENS_SPECIFICATION, meta.lens_spec.map(|s| Value::Rational(s.map(|v| if v > 0.0 { rational(v) } else { (0, 0) }).to_vec()))),
     ] {
         if let Some(v) = v {
             ex.set(tag, v);
@@ -1052,6 +1061,41 @@ mod write_tests {
             let m = Metadata { capture_time: DateTime::parse_iso(iso), ..Default::default() };
             assert_eq!(read_exif(&write_exif(&m)).capture_time, m.capture_time, "{iso}");
         }
+    }
+
+    /// A Nikon DSLR names its lens only in the maker note, which is not written: the lens has to stay in the file.
+    #[test]
+    fn a_nikon_dslrs_capture_facts_and_lens_survive_a_rewrite() {
+        let read = Metadata {
+            flash: Some(crate::Flash { fired: true, raw: 0x19 }),
+            focal_length_35mm: Some(75.0),
+            exposure_program: Some(3),
+            metering_mode: Some(5),
+            white_balance: Some(1),
+            serial_number: Some("12345".into()),
+            ..read_exif(&super::tests::nikon_exif("NIKON CORPORATION", Some([(18, 1), (135, 1), (35, 10), (56, 10)]), None))
+        };
+        assert!(read.lens_spec.is_some() && read.lens_model.is_none());
+        let back = read_exif(&write_exif(&read));
+        assert_eq!(back, Metadata { serial_number: None, ..read });
+    }
+
+    /// Exif writes an unknown f-number as 0/0, and a length it can't hold is left out.
+    #[test]
+    fn unknown_lens_apertures_and_impossible_lengths_are_not_made_up() {
+        let m = Metadata { lens_spec: Some([24.0, 70.0, 0.0, f64::NAN]), focal_length_35mm: Some(1e9), ..Default::default() };
+        let bytes = write_exif(&m);
+        let written = Tiff::parse(&bytes).unwrap();
+        let exif = written.exif().unwrap();
+        let lens = exif.get(t::LENS_SPECIFICATION).map(|e| e.value.clone());
+        assert_eq!(lens, Some(craft_tiff::Value::Rational(vec![(24, 1), (70, 1), (0, 0), (0, 0)])));
+        assert!(exif.get(t::FOCAL_LENGTH_35MM).is_none());
+        // and reading keeps the range, with no f-number where none is known
+        let back = read_exif(&bytes);
+        let [short, long, wide, narrow] = back.lens_spec.unwrap();
+        assert_eq!((short, long), (24.0, 70.0));
+        assert!([wide, narrow].iter().all(|v| v.is_nan() || *v <= 0.0), "{wide} {narrow}");
+        assert_eq!(back.focal_length_35mm, None);
     }
 
     /// A deserialized offset can be any i16, `i16::MIN` included: writing must not overflow.
