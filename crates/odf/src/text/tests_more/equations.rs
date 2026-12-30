@@ -178,3 +178,28 @@ fn our_own_display_equation_beside_text_stays_display() {
     let back = import(&export(&d).unwrap()).unwrap();
     assert_eq!(equations(&back), [("a/b".to_string(), true), ("x^2".to_string(), false)]);
 }
+
+/// Hidden text (`text:display="none"`) shows no words: a formula beside it alone is still alone
+/// on its line, and beside text that shows it is part of the sentence.
+#[test]
+fn a_formula_beside_hidden_text_is_still_a_display_equation() {
+    use crate::text::tests::{NS_T, zip_of};
+    let math = block_formula("<mfrac><mn>1</mn><mn>2</mn></mfrac>");
+    let paras: String = [r#"<text:span text:style-name="T1">unseen</text:span>"#, "<text:span>seen</text:span>"]
+        .iter()
+        .zip(1..)
+        .map(|(span, n)| format!("<text:p>{span}{}</text:p>", formula_frame(n)))
+        .collect();
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties text:display="none"/></style:style></office:automatic-styles><office:body><office:text>{paras}</office:text></office:body></office:document-content>"#
+    );
+    let back = import(&zip_of(&[
+        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("content.xml", content.as_bytes()),
+        ("Object 1/content.xml", math.as_bytes()),
+        ("Object 2/content.xml", math.as_bytes()),
+    ]))
+    .unwrap();
+    let display: Vec<bool> = equations(&back).into_iter().map(|(_, display)| display).collect();
+    assert_eq!(display, [true, false]);
+}

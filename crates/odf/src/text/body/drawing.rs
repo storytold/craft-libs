@@ -69,10 +69,11 @@ pub(in crate::text) fn read_formula(xml: &[u8]) -> Option<((String, bool), bool)
     Some((craft_math::mathml::read(&math)?, ours))
 }
 
-/// Whether an inline shows words: text, or what a field, a ruby or a control shows.
+/// Whether an inline shows words: text that is not hidden, or what a field, a ruby or a control
+/// shows.
 fn shows_words(i: &Inline) -> bool {
     match i {
-        Inline::Text(t, _) => !t.trim().is_empty(),
+        Inline::Text(t, f) => !t.trim().is_empty() && f.extra.as_ref().and_then(|x| x.hidden) != Some(true),
         Inline::Field { result, .. } => !result.trim().is_empty(),
         Inline::Ruby { base, ruby, .. } => !base.trim().is_empty() || !ruby.trim().is_empty(),
         Inline::Control { text, .. } => !text.trim().is_empty(),
