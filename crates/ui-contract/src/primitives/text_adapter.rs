@@ -578,15 +578,18 @@ pub(crate) struct ImeRoom<'a> {
     /// `TextOptions::limit`.
     pub limit: Option<usize>,
     pub filter: &'a dyn Fn(char) -> bool,
+    pub filter_draft: &'a dyn Fn(&str) -> String,
 }
 
 impl ImeRoom<'_> {
     /// The start of `insert` that fits once it replaces `selection` (character indices), so the text around it stays
-    /// whole. The resolver drops the characters the codec rejects, so they take no room under the character limit.
+    /// whole. The resolver drops the characters the codec rejects, so they take no room under the character limit, here
+    /// or in the text around, which may hold some from an earlier commit of the pass.
     fn fit<'t>(&self, text: &str, selection: std::ops::Range<usize>, insert: &'t str) -> &'t str {
-        let around = text.chars().count().saturating_sub(selection.len());
+        let (start, stop) = (byte_of(text, selection.start), byte_of(text, selection.end));
         let insert = utf16_insert(text, selection, insert, self.max_utf16_units);
         let Some(limit) = self.limit else { return insert };
+        let around = (self.filter_draft)(&[&text[..start], &text[stop..]].concat()).chars().count();
         let past = insert.char_indices().filter(|&(_, c)| (self.filter)(c)).nth(limit.saturating_sub(around));
         past.map_or(insert, |(at, _)| &insert[..at])
     }
@@ -717,7 +720,12 @@ pub(crate) fn apply_ime(
 fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, line_break: &mut Option<LineBreak>) -> bool {
     let ctx = input.ctx;
     let mut changed = false;
-    let room = ImeRoom { max_utf16_units: input.options.max_utf16_units, limit: input.options.limit, filter: input.filter };
+    let room = ImeRoom {
+        max_utf16_units: input.options.max_utf16_units,
+        limit: input.options.limit,
+        filter: input.filter,
+        filter_draft: input.filter_draft,
+    };
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
     if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
         let at = state.preedit.take().map_or_else(|| text.chars().count(), |p| p.at);

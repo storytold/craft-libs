@@ -2703,13 +2703,14 @@ fn a_clipboard_paste_at_the_character_limit_preserves_unselected_text() {
 }
 
 /// A commit at the character limit takes only the room the text around it leaves, on its own, over a preedit, and
-/// before a request in the same pass. The character the codec rejects takes no room.
+/// before a request in the same pass. The character the codec rejects takes no room, also in a commit of its own.
 #[trial]
 fn an_ime_commit_at_the_character_limit_preserves_unselected_text() {
     let ime = |event| Event::Ime(event);
     let preedit = || ime(egui::ImeEvent::Preedit { text: "!XY".into(), active_range_chars: None });
-    let commit = || ime(egui::ImeEvent::Commit("!XY".into()));
-    for (initial, expected) in [("Before7", "Before7"), ("Before", "BXefore")] {
+    let commit = |text: &str| ime(egui::ImeEvent::Commit(text.into()));
+    let cases = [("Before7", "Before7", vec!["!XY"]), ("Before", "BXefore", vec!["!XY"]), ("Before", "BXefore", vec!["!", "XY"])];
+    for (initial, expected, commits) in cases {
         for (composed, request_follows) in [(false, false), (true, false), (false, true), (true, true)] {
             let options = TextOptions { limit: Some(7), ..TextOptions::default() };
             let (mut fixture, value, id, _) = inspected_field(options, false, true);
@@ -2720,12 +2721,12 @@ fn an_ime_commit_at_the_character_limit_preserves_unselected_text() {
             if composed {
                 fixture.frame(vec![preedit()]).settle();
             }
-            let mut events = vec![commit()];
+            let mut events: Vec<_> = commits.iter().map(|text| commit(text)).collect();
             if request_follows {
                 events.extend(select(&fixture, id, 0, 0));
             }
             fixture.frame(events).settle();
-            assert_eq!(&*value.borrow(), expected, "into {initial:?}, composed {composed}, request follows {request_follows}");
+            assert_eq!(&*value.borrow(), expected, "{commits:?} into {initial:?}, composed {composed}, request follows {request_follows}");
         }
     }
 }
