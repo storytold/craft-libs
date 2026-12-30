@@ -578,6 +578,9 @@ mod tests {
         // One without a list of its own is body text, also between another header and its list.
         let between = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 36.0), Item(2, 54.0), Num(0, 36.0)];
         assert_eq!(members(&between), [None, None]);
+        // So is one with a paragraph further out before its list.
+        let between = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 72.0), Item(2, 18.0), Item(1, 72.0), Num(2, 18.0), Num(0, 36.0)];
+        assert_eq!(members(&between), [None, None, Some(1)]);
         // At the text of the ended list it stays where it is, wherever the text of the next one is.
         let between = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 72.0), Item(2, 108.0), Num(2, 144.0), Num(0, 36.0)];
         assert_eq!(members(&between), [Some(0), Some(2)]);

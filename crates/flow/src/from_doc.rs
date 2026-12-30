@@ -1320,6 +1320,7 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
     let mut nested = [false; 9];
     // By level, the first paragraph further out than a list that ended, while no new one of the level came.
     let mut left_at = [None::<usize>; 9];
+    let first_out = |left_at: &[Option<usize>; 9], from: usize| left_at.iter().skip(from).copied().flatten().min();
     let last_out = |header: &[(usize, f32)], text: f32| header.iter().rfind(|(_, left)| *left < text - 0.5).map(|(k, _)| *k);
     let mut moved_out = None;
     let none = |end: usize| NextList { end, text: None, moved_out: None };
@@ -1346,6 +1347,10 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
             if is_out && let Some(left_at) = left_at.get_mut(usize::from(l)) {
                 left_at.get_or_insert(k);
             }
+            // One further out ends the search of a deeper one for its list, so that one is body text.
+            if let Some(out) = first_out(&left_at, usize::from(l) + 1) {
+                return none(out);
+            }
             continue;
         };
         let id = info.map(|li| list_identity(doc, li.list));
@@ -1360,7 +1365,7 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
             *own_list = None;
         }
         // No new list came for it, so it is body text.
-        if let Some(out) = left_at.iter().skip(own).copied().flatten().min() {
+        if let Some(out) = first_out(&left_at, own) {
             return none(out);
         }
         for (m, (header, nested)) in headers.iter_mut().zip(&mut nested).enumerate() {
