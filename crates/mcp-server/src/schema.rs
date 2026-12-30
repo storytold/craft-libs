@@ -106,6 +106,62 @@ pub fn check_arguments(defs: &[Value], name: &str, args: &Value) -> Result<(), S
     Ok(())
 }
 
+/// Check `args` against the whole input schema of tool `name` ([`crate::Server::with_whole_schema`]):
+/// what JSON Schema says of `type`, `enum`, `anyOf`, `minimum`, `maximum`, `minItems`, `maxItems`,
+/// `items`, `properties`, `required` and `additionalProperties: false`, at every depth. A `null`
+/// argument counts as not given. Other keywords are not checked.
+pub(crate) fn check_whole_schema(defs: &[Value], name: &str, args: &Value) -> Result<(), String> {
+    let def = defs.iter().find(|d| d["name"] == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
+    let schema = &def["inputSchema"];
+    let Some(a) = args.as_object() else { return Err(format!("{name}: arguments must be an object")) };
+    for r in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if a.get(r).is_none_or(Value::is_null) {
+            return Err(format!("{name}: missing required argument `{r}`"));
+        }
+    }
+    for (k, v) in a {
+        match schema["properties"].get(k) {
+            Some(_) if v.is_null() => {}
+            Some(p) if fits(v, p) => {}
+            Some(p) => return Err(format!("{name}: argument `{k}` must match {p}")),
+            None if schema["additionalProperties"] == false => {
+                let k: String = k.chars().take(64).collect();
+                return Err(format!("{name}: unknown argument `{k}`"));
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether `v` fits `schema`. The recursion follows the app's schema, so a deep `v` can't extend it.
+fn fits(v: &Value, schema: &Value) -> bool {
+    // An integer may be written with a zero fraction (`2.0`).
+    let is = |t: &str| type_matches(t, v) || (t == "integer" && v.as_f64().is_some_and(|f| f.fract() == 0.0));
+    let typed = match &schema["type"] {
+        Value::String(t) => is(t),
+        Value::Array(ts) => ts.iter().filter_map(Value::as_str).any(is),
+        _ => true,
+    };
+    let number = |key: &str, ok: fn(f64, f64) -> bool| v.as_f64().zip(schema[key].as_f64()).is_none_or(|(n, limit)| ok(n, limit));
+    let count = |key: &str, ok: fn(u64, u64) -> bool| v.as_array().zip(schema[key].as_u64()).is_none_or(|(a, limit)| ok(a.len() as u64, limit));
+    let fields = || {
+        let Some(o) = v.as_object() else { return true };
+        let known = |k: &String| schema["properties"].get(k);
+        schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).all(|r| o.contains_key(r))
+            && o.iter().all(|(k, v)| known(k).map_or(schema["additionalProperties"] != false, |p| fits(v, p)))
+    };
+    typed
+        && schema["enum"].as_array().is_none_or(|allowed| allowed.contains(v))
+        && schema["anyOf"].as_array().is_none_or(|alts| alts.iter().any(|alt| fits(v, alt)))
+        && number("minimum", |n, least| n >= least)
+        && number("maximum", |n, most| n <= most)
+        && count("minItems", |n, least| n >= least)
+        && count("maxItems", |n, most| n <= most)
+        && (schema["items"].is_null() || v.as_array().is_none_or(|a| a.iter().all(|i| fits(i, &schema["items"]))))
+        && fields()
+}
+
 /// Check `args` against prompt `name` as `defs` list it (MCP `Prompt`): unknown prompt, missing
 /// required arguments, unknown arguments, values that are not strings.
 pub(crate) fn check_prompt_arguments(defs: &[Value], name: &str, args: &Value) -> Result<(), String> {

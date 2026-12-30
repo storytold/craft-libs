@@ -648,3 +648,67 @@ fn every_option_on_survives_hostile_input() {
     assert_eq!(replies[1]["error"]["code"], -32700);
     assert_eq!(replies.last().map(|r| &r["result"]), Some(&json!({})));
 }
+
+/// Tools whose arguments have limits and nested values; `look` is known but not listed.
+struct Limits;
+
+impl Tools for Limits {
+    fn instructions(&self) -> String {
+        String::new()
+    }
+    fn list(&mut self) -> Vec<Value> {
+        let point = json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2});
+        let schema = json!({"type": "object", "properties": {
+            "window": {"type": "array", "items": point, "minItems": 2, "maxItems": 2},
+            "offset": {"type": "integer", "minimum": 0, "maximum": 100},
+            "layer": {"anyOf": [{"type": "string"}, {"type": "integer", "minimum": 1}]},
+            "style": {"type": "object", "properties": {"width": {"type": "number", "minimum": 0}}, "required": ["width"], "additionalProperties": false},
+        }});
+        vec![tool("query", "Query", "Find objects.", schema, Effect::ReadOnly)]
+    }
+    fn unlisted(&mut self) -> Vec<Value> {
+        vec![tool("look", "Look", "Needs a window.", object(json!({}), &[]), Effect::ReadOnly)]
+    }
+    fn call(&mut self, name: &str, _: &Value) -> Value {
+        text_result(name, name == "look")
+    }
+}
+
+#[test]
+fn whole_schema_checks_limits_and_nested_values() {
+    let mut whole = Server::new(info(), Limits).with_whole_schema();
+    let mut refused = |args: &Value| whole.handle(call_msg(1, "query", args.clone())).unwrap()["error"]["code"] == -32602;
+    for args in [
+        json!({"window": [-5, -5, 5, 5]}),
+        json!({"window": [[-5, -5]]}),
+        json!({"window": [[0, 0], [1, "1"]]}),
+        json!({"window": [[0, 0], [1, 1, 1]]}),
+        json!({"offset": -1}),
+        json!({"offset": 101}),
+        json!({"offset": 1.5}),
+        json!({"layer": 0}),
+        json!({"layer": true}),
+        json!({"style": {}}),
+        json!({"style": {"width": -1}}),
+        json!({"style": {"width": 1, "colour": 2}}),
+    ] {
+        assert!(refused(&args), "{args}");
+    }
+    // Written with a zero fraction, not given, or not named by a schema that allows more.
+    for args in [
+        json!({"window": [[0, 0.5], [1, 1]], "offset": 2.0, "layer": "0", "style": {"width": 1}}),
+        json!({"layer": 1, "offset": null}),
+        json!({"more": 1}),
+    ] {
+        assert!(!refused(&args), "{args}");
+    }
+}
+
+#[test]
+fn a_known_tool_that_is_not_listed_answers_for_itself() {
+    let mut s = Server::new(info(), Limits);
+    let listed = s.handle(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+    assert!(!listed.to_string().contains("look"));
+    assert_eq!(s.handle(call_msg(2, "look", json!({}))).unwrap()["result"]["isError"], true);
+    assert_eq!(s.handle(call_msg(3, "nope", json!({}))).unwrap()["error"]["code"], -32602);
+}
