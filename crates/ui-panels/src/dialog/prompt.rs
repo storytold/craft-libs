@@ -4,7 +4,7 @@ use super::frame::DialogOutput;
 use super::modal::Dialog;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use crate::display::{Icon, Shade, Text};
+use crate::display::{Icon, IconExtent, Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::IconSpec;
@@ -14,7 +14,6 @@ use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
 use craft_behavior::{IconId, Mixed};
 use craft_keymap::{Chord, mnemonic};
-use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::sync::Arc;
@@ -242,9 +241,10 @@ pub struct Prompt<'a> {
     /// The colour of the message icon. Defaults to the accent tone.
     #[prop]
     icon_tone: Tone,
-    /// The control size whose icon side the message icon takes. Defaults to the scope's control size.
+    /// The message icon's side: the icon side of the scope's control size by default, or `IconExtent::Message` for a
+    /// large warning beside the message.
     #[prop]
-    icon_size: Option<ControlSize>,
+    icon_size: IconExtent,
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
@@ -294,7 +294,7 @@ impl<'a> Prompt<'a> {
             extras: Extras::default(),
             icon: None,
             icon_tone: Tone::Accent,
-            icon_size: None,
+            icon_size: IconExtent::Control,
             open: None,
             escape: None,
             close_on_escape: true,
@@ -476,11 +476,7 @@ impl<'a> Prompt<'a> {
                     match &icon {
                         Some(icon) => {
                             Row::new().show(ui, |ui, _| {
-                                let icon = Icon::new(IconSpec::svg(icon.clone())).tone(icon_tone);
-                                match icon_size {
-                                    Some(step) => icon.size(step).show(ui),
-                                    None => icon.show(ui),
-                                };
+                                Icon::new(IconSpec::svg(icon.clone())).tone(icon_tone).extent(icon_size).show(ui);
                                 Text::new(message.clone()).show(ui);
                             });
                         }

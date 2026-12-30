@@ -12,7 +12,7 @@ use craft_ui::dialog::{
     HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice,
     RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{IconExtent, Text};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
@@ -484,7 +484,7 @@ fn a_hosted_alert_answers_ok_however_it_closes_and_opens_again() {
 /// The alert reserves the requested room for a warning icon beside its accessible message.
 #[trial]
 fn an_alert_can_show_a_large_warning_icon_beside_its_message() {
-    let offset = |size: craft_theme::ControlSize| {
+    let offset = |size: IconExtent| {
         let mut fixture = Fixture::new(move |ui| {
             let _ =
                 Alert::new("Invalid entry", "Use a number.").icon(craft_behavior::IconId::new("info")).icon_tone(Tone::Warn).icon_size(size).show(ui);
@@ -494,7 +494,7 @@ fn an_alert_can_show_a_large_warning_icon_beside_its_message() {
         assert!(fixture.by_label("Use a number.").is_some());
         at("Use a number.") - at("Invalid entry")
     };
-    assert!(offset(craft_theme::ControlSize::Md) > offset(craft_theme::ControlSize::Sm), "a larger step gives the icon more room");
+    assert!(offset(IconExtent::Message) > offset(IconExtent::Control), "the large step gives the icon more room than the default");
 }
 
 /// With plain dismissal keys, Enter on a focused control that takes it acts on that control and does not accept the

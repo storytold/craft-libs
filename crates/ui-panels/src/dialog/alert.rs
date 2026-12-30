@@ -4,12 +4,12 @@ use super::host::{DialogResult, StackDialog};
 use super::prompt::{Prompt, Reply, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
 use crate::contract::{Bind, NoValue, Outcome};
+use crate::display::IconExtent;
 use crate::runtime::env::{Env, Label, WordTemplate};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::DialogRole;
 use craft_behavior::IconId;
-use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
 use serde_json::{Value, json};
@@ -49,9 +49,10 @@ pub struct Alert<'a> {
     /// The colour of the message icon. Defaults to the accent tone.
     #[prop]
     icon_tone: Tone,
-    /// The control size whose icon side the message icon takes. Defaults to the scope's control size.
+    /// The message icon's side: the icon side of the scope's control size by default, or `IconExtent::Message` for a
+    /// large warning beside the message.
     #[prop]
-    icon_size: Option<ControlSize>,
+    icon_size: IconExtent,
     /// Enter and Escape dismiss the alert only when fresh and unmodified; a held key or a modified one leaves it
     /// open. A click on OK and Space on the focused OK button answer as usual. Off by default.
     #[prop]
@@ -78,7 +79,7 @@ impl<'a> Alert<'a> {
             ok_label: None,
             icon: None,
             icon_tone: Tone::Accent,
-            icon_size: None,
+            icon_size: IconExtent::Control,
             plain_dismissal_keys: false,
             tone: None,
             details: None,
@@ -206,7 +207,7 @@ struct AlertContent {
     ok_label: Option<Label>,
     icon: Option<IconId>,
     icon_tone: Tone,
-    icon_size: Option<ControlSize>,
+    icon_size: IconExtent,
     plain_dismissal_keys: bool,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
@@ -228,10 +229,7 @@ impl AlertContent {
                     .map(|button| button.plain_dismissal_keys(self.plain_dismissal_keys)),
             );
         if let Some(icon) = &self.icon {
-            prompt = prompt.icon(icon.clone()).icon_tone(self.icon_tone);
-            if let Some(step) = self.icon_size {
-                prompt = prompt.icon_size(step);
-            }
+            prompt = prompt.icon(icon.clone()).icon_tone(self.icon_tone).icon_size(self.icon_size);
         }
         if let Some((tone, text)) = &self.tone {
             prompt = prompt.tone(*tone, text.clone());

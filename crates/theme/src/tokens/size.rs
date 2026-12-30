@@ -429,6 +429,8 @@ pub struct DialogSizes {
     pub message_button: f32,
     /// The least width of a button in a column beside the body.
     pub side_button: f32,
+    /// The side of the large icon beside a message prompt's sentences (a message box's warning).
+    pub message_icon: f32,
 }
 
 /// The sizes of a floating dock window, in logical pixels.
