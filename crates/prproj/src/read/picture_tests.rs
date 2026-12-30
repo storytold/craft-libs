@@ -176,7 +176,8 @@ fn after_effects_motion(indexes: [&str; 3], scale_keys: &str) -> String {
 /// craft-libs#10629
 #[test]
 fn a_project_written_by_after_effects_keeps_its_motion() {
-    let still = "<IsTimeVarying>false</IsTimeVarying>";
+    // The flag decides where there is one, whatever keyframes are left behind it.
+    let still = "<IsTimeVarying>false</IsTimeVarying><Keyframes>0,50.,0,0;</Keyframes>";
     let (tree, report) = read_test(after_effects_motion(["0", "1", "4"], still).as_bytes()).unwrap();
     let clip = &tree.sequences[0].tracks[0].items[0];
     let still: Vec<_> = clip.motion.iter().map(|(key, v)| (key.as_str(), v.parse::<f64>().unwrap())).collect();
