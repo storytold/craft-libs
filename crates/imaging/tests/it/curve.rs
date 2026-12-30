@@ -861,6 +861,43 @@ fn alt_after_the_wheel_reports_no_earlier_turn() {
     assert_eq!(rig.clipping.get(), None, "Alt down again without a turn");
 }
 
+/// A press ends the report of a wheel turn just before it: a press that takes or removes an interior point reports
+/// nothing, and once a press of the other end is released the turn's end does not come back.
+#[trial]
+fn a_press_ends_the_report_of_an_earlier_wheel_turn() {
+    let mut rig = rig_in(&LIFTED, Setup { show_clipping: true, ..sliders_in(room()) });
+    let (black, white) = (rig.slider(BLACK_SLIDER), rig.slider(WHITE_SLIDER));
+    // A press on the plot takes the focus the sliders need for the wheel, so each turn takes it back.
+    let turn_white = |rig: &mut Rig| {
+        focus_sliders(rig, white);
+        rig.fixture.frame(vec![moved(white - vec2(6.0, 0.0))]);
+        rig.fixture.frame(vec![turn(vec2(0.0, -10.0), egui::Modifiers::NONE)]);
+        assert_eq!(rig.clipping.get(), Some(CurveEnd::White), "the turn");
+    };
+    turn_white(&mut rig);
+    rig.press_at(LIFTED[1]);
+    assert_eq!(rig.clipping.get(), None, "the press of the interior point");
+    rig.release_at(LIFTED[1]);
+    assert_eq!(rig.clipping.get(), None, "the interior point released");
+    turn_white(&mut rig);
+    rig.right_click_at(LIFTED[1]);
+    assert_eq!(rig.points().len(), 2, "the right click removes the interior point");
+    assert_eq!(rig.clipping.get(), None, "the press that removed the interior point");
+    turn_white(&mut rig);
+    rig.fixture.frame(vec![moved(black)]);
+    rig.fixture.frame(vec![press(black)]);
+    assert_eq!(rig.clipping.get(), Some(CurveEnd::Black), "the press of the black slider");
+    rig.fixture.frame(vec![release(black)]);
+    rig.fixture.idle(1);
+    assert_eq!(rig.clipping.get(), None, "the black slider released");
+    turn_white(&mut rig);
+    let beside = pos2(rig.at([60.0, 0.0]).x, black.y);
+    rig.fixture.frame(vec![moved(beside)]).frame(vec![press(beside)]).frame(vec![release(beside)]);
+    rig.fixture.idle(1);
+    assert_eq!(rig.points()[0][0], 60.0, "a tap beside the black slider moves it there");
+    assert_eq!(rig.clipping.get(), None, "the tap beside the black slider");
+}
+
 /// With Show Clipping on, the wheel over an input slider reports the end it moves without Alt, until a moment after
 /// its last turn.
 #[trial]

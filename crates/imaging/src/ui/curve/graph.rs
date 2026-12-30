@@ -671,6 +671,12 @@ impl<'a> CurveGraph<'a> {
     }
 }
 
+/// Where the graph `id` keeps the last wheel turn of an input slider on `channel` for the clipping display: its time
+/// and the slider's index.
+fn wheel_clip_key(id: egui::Id, channel: usize) -> egui::Id {
+    id.with(("wheel-clip", channel))
+}
+
 /// The press this pass: the plot's, else the one on a point part. A press on a point's area outside the plot is
 /// delivered to the point, and both go through the same code, which picks the nearest point within the radius.
 fn press_of(cx: &Cx<'_, CurveGraph<'_>>, points: usize) -> PressState {
@@ -859,6 +865,8 @@ impl Component for CurveGraph<'_> {
         }
         match press.phase {
             PressPhase::Down { start, .. } => {
+                let kept_turn = wheel_clip_key(cx.id, self.channel);
+                cx.ctx.data_mut(|d| d.remove::<(f64, usize)>(kept_turn));
                 let origin = start.origin;
                 let secondary = start.button != PointerButton::Primary;
                 let command = press.mods.cmd || press.mods.ctrl;
@@ -1114,14 +1122,17 @@ impl CurveGraph<'_> {
         }
         // The wheel moves an end too. With Alt held (or Show Clipping on) its end reports while the wheel turns and
         // for WHEEL_CLIP_HOLD after the last turn; letting Alt go ends it at once. The turn is kept only while one of
-        // them is on, so Alt pressed after a plain turn, or pressed again after a release, reports no earlier turn.
-        let wheel_key = cx.id.with(("wheel-clip", self.channel));
+        // them is on, so Alt pressed after a plain turn, or pressed again after a release, reports no earlier turn, and
+        // only until the next press on the plot or a slider, or another edit of the sliders, such as a tap beside one.
+        let wheel_key = wheel_clip_key(cx.id, self.channel);
         let now = cx.now();
         let clipping = self.show_clipping || cx.ctx.input(|i| i.modifiers.alt);
-        if !clipping {
+        if !clipping || shown.held.is_some() {
             cx.ctx.data_mut(|d| d.remove::<(f64, usize)>(wheel_key));
         } else if let Some(wheeled) = shown.wheeled {
             cx.ctx.data_mut(|d| d.insert_temp(wheel_key, (now, wheeled.thumb)));
+        } else if !shown.edit.events.is_empty() {
+            cx.ctx.data_mut(|d| d.remove::<(f64, usize)>(wheel_key));
         }
         if self.clip.is_none()
             && clipping
