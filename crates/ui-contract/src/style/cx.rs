@@ -326,6 +326,8 @@ impl<'a> StyleCx<'a> {
     /// `Adjust` that branches on `cx.variant` sees the variant of the component this context is for, not the other one's.
     /// A style function never passes its own component's style through it, or the adjustments run twice.
     pub fn adjusted_style<S: super::ComponentStyle>(&self, mut style: S) -> S {
+        #[cfg(feature = "suite")]
+        crate::testing::suite::adjusted::fields::saw(&style);
         super::adjust::run(&super::replacements::Frozen::adjustments(self.ctx), &mut style, self);
         self.values.get::<super::Adjustments>().run(&mut style, self);
         style
@@ -335,6 +337,11 @@ impl<'a> StyleCx<'a> {
     /// builds another component's style only to compare it with the adjusted one asks this first and builds nothing where
     /// the answer is no: a style built outside the pipeline is not cached, so it would cost that work in every frame.
     pub fn adjusts<S: super::ComponentStyle>(&self) -> bool {
+        // The suite learns from `adjusted_style` which styles reach a story, before it adjusts any.
+        #[cfg(feature = "suite")]
+        if crate::testing::suite::adjusted::fields::watching() {
+            return true;
+        }
         self.adjust.is_some_and(super::Adjustments::has::<S>)
             || self.values.get::<super::Adjustments>().has::<S>()
             || super::adjust::has::<S>(&super::replacements::Frozen::adjustments(self.ctx))
