@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-machine: `tcp://HOST:PORT` names a network cutter
+
+- `TransportSpec::parse` takes `tcp://HOST:PORT` as well as `tcp:HOST:PORT`. Before, the slashes stayed in the
+  address and opening it failed.
+- An address with an empty host, a port that is not a number from 1 to 65535, or another scheme in it is refused when
+  it is parsed.
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

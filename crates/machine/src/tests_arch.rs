@@ -123,7 +123,9 @@ fn transport_specs_parse() {
     assert_eq!(TransportSpec::parse("/dev/ttyACM0@115200").unwrap(), TransportSpec::Serial { path: "/dev/ttyACM0".into(), baud: 115200 });
     assert_eq!(TransportSpec::parse("serial:COM3").unwrap(), TransportSpec::Serial { path: "COM3".into(), baud: 9600 });
     assert_eq!(TransportSpec::parse("tcp:10.0.0.5:9100").unwrap(), TransportSpec::Tcp("10.0.0.5:9100".into()));
+    assert_eq!(TransportSpec::parse("tcp://10.0.0.5:9100/").unwrap(), TransportSpec::Tcp("10.0.0.5:9100".into()));
     assert!(TransportSpec::parse("tcp:nohost").is_err());
+    assert!(TransportSpec::parse("tcp://http://10.0.0.5:9100").is_err());
     assert!(TransportSpec::parse("file:").is_err());
     assert!(TransportSpec::parse("serial:/dev/x@fast").is_err());
 }
