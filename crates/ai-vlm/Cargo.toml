@@ -22,6 +22,11 @@ ureq = { version = "3", features = ["json"], optional = true }
 # `O_NOFOLLOW` for opening an existing install lock file without following a substituted symlink.
 libc = "0.2"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+# One open directory handle (`openat`/`renameat`) for the model install: every create, verify,
+# rename and sidecar write resolves against it rather than an ambient path.
+cap-std = "4"
+
 [features]
 default = ["http"]
 # The OpenAI-compatible HTTP transport (and the local llama.cpp server adapter).

@@ -51,13 +51,16 @@ assert!(answer.contains("Pens"));
   safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
   pinned to the accepted manifest, and a download loop that refuses without consent, holds one
   install lock per model folder, writes an exclusively created temporary file, bounds the body,
-  verifies size and digest, then renames. Temporary files live in the installer's own hidden
-  `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` namespace; the next install attempts (best
-  effort — listing or removal errors are ignored) to reclaim any file in that namespace,
-  whatever manifest entry it belonged to, and leaves every other name alone. The lock file
-  honours the creating process's umask; on targets with no atomic no-follow open an existing
-  lock file is refused (`Unsupported`), so later installs there cannot reuse it and the folder
-  reads as incomplete. No weights are committed.
+  verifies size and digest, then renames. The model folder is opened once as a no-follow
+  directory handle and the lock, every create, verification, rename and sidecar write resolve
+  through that handle, with each final name opened without following a link, so replacing the
+  folder with a symlink mid-install does not redirect a write. Temporary files live in the
+  installer's own hidden `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` namespace; the next
+  install attempts (best effort — listing or removal errors are ignored) to reclaim any file in
+  that namespace, whatever manifest entry it belonged to, and leaves every other name alone. The
+  lock file honours the creating process's umask; targets that are neither Unix nor Windows have
+  no no-follow directory handle, so an install there is refused (`Unsupported`) and an existing
+  lock file is not followed, leaving the folder reading as incomplete. No weights are committed.
 - `TABLE_PROMPT` asks for one JSON object (`headerDetected`, rectangular `rows`); `MATH_PROMPT`
   asks for one LaTeX expression. Both instruct "no prose, no markdown".
 

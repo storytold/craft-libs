@@ -2138,6 +2138,7 @@ dependencies = [
 name = "craft-ai-vlm"
 version = "0.1.0"
 dependencies = [
+ "cap-std",
  "libc",
  "serde",
  "serde_json",

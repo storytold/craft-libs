@@ -356,6 +356,14 @@ pub fn verify_path(path: &Path, file: &ModelFile) -> Result<(), VerifyError> {
             VerifyError::Io { name: name.clone(), problem: error.to_string() }
         }
     })?;
+    verify_handle(handle, file)
+}
+
+/// Check one already-open file against `file`: length first, then SHA-256. The caller owns
+/// how the handle was opened (relative to an open directory, without following links), so a
+/// file swapped after its directory entry was inspected is still the one checked here.
+pub(crate) fn verify_handle(handle: std::fs::File, file: &ModelFile) -> Result<(), VerifyError> {
+    let name = file.name.clone();
     let meta = handle.metadata().map_err(|error| VerifyError::Io { name: name.clone(), problem: error.to_string() })?;
     if !meta.is_file() {
         return Err(VerifyError::NotAFile { name });
