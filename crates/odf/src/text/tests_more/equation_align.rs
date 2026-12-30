@@ -121,6 +121,30 @@ fn a_display_equation_in_a_heading_under_an_aligned_normal_keeps_its_justificati
     assert_eq!(jc, [MathJc::Left, MathJc::Center, MathJc::Right, MathJc::Left]);
 }
 
+/// A paragraph in a style the file has no style of its own for (a note's text here) that is a
+/// heading by its own outline level is written in that heading's style, so what places its
+/// equation is the heading style's alignment, Normal's included, not its own style's.
+#[test]
+fn a_display_equation_in_a_heading_by_level_in_a_note_text_style_keeps_its_justification() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.get_mut("Normal").unwrap().para.align = Some(Align::Right);
+    assert!(styles.get("FootnoteText").is_some_and(|s| s.para.align.is_none()));
+    d.body = [MathJc::Left, MathJc::Center, MathJc::Right]
+        .into_iter()
+        .map(|jc| {
+            let mut b = styled_eq("FootnoteText", jc);
+            if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut b) {
+                p.props.outline_level = Some(0);
+            }
+            b
+        })
+        .collect();
+    let back = import(&export(&d).unwrap()).unwrap();
+    let jc: Vec<MathJc> = placed(&back).into_iter().map(|(jc, _)| jc).collect();
+    assert_eq!(jc, [MathJc::Left, MathJc::Center, MathJc::Right]);
+}
+
 #[test]
 fn an_equation_in_a_sentence_leaves_its_paragraph_alone() {
     let mut d = Document::new();

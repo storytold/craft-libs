@@ -8,7 +8,6 @@
 use super::{Document, model};
 use craft_wordmodel::math::MathJc;
 use craft_wordmodel::para::{InlineObject, OBJ};
-use craft_wordmodel::styles::StyleKind;
 use craft_wordmodel::walk::{each_para, each_para_mut};
 use craft_wordmodel::{Align, Block, Blocks, Paragraph};
 use std::sync::Arc;
@@ -57,32 +56,38 @@ fn written_in_full(id: &str) -> Option<String> {
     }
 }
 
-/// The alignment the file will say `p` has: its own, else that of the nearest style it derives
-/// from that reaches the file with one. A custom style is written with what it states itself, a
-/// kind's style with all it resolves to, and Normal's own alignment not at all (the default
-/// paragraph style states none), so with nothing else the paragraph reads back at the start edge.
+/// The alignment the file will say `p` has: its own, else that of the style it is written in
+/// (`para_style_at` in the writer). A paragraph of a custom style is written in that style, which
+/// is written with what it states itself over its parent: another custom style, a kind's style,
+/// or Standard, which states none. Any other paragraph is written in its kind's style (a heading's
+/// by its outline level too), which is written with all it resolves to, Normal's alignment
+/// included, or in Standard. With nothing said the paragraph reads back at the start edge.
 fn written(doc: &Document, p: &Paragraph) -> Align {
     if let Some(own) = p.props.align {
         return own;
     }
-    let chain = doc.styles.chain(p.props.style.as_deref().unwrap_or("Normal"));
-    for s in chain.into_iter().rev().filter(|s| s.kind == StyleKind::Paragraph) {
-        if let Some(whole) = written_in_full(&s.id) {
-            return doc.styles.para_style_props(&whole).0.align.unwrap_or(Align::Left);
+    // A kind's style as the file has it; without the document's style it states no alignment.
+    let whole = |id: &str| doc.styles.get(id).and_then(|_| doc.styles.para_style_props(id).0.align).unwrap_or(Align::Left);
+    let mut id = p.props.style.as_deref().filter(|id| model::is_custom_style(doc, id));
+    if id.is_none() {
+        return match model::para_kind(doc, p).0 {
+            model::Kind::Heading(level) => whole(&format!("Heading{level}")),
+            model::Kind::Title => whole("Title"),
+            model::Kind::Quote => whole("Quote"),
+            model::Kind::Code => whole(model::CODE_STYLE),
+            model::Kind::Normal | model::Kind::Rule => Align::Left,
+        };
+    }
+    // (As far up as `StyleSheet::chain` follows a style's parents.)
+    for _ in 0..32 {
+        let Some(s) = id.and_then(|id| doc.styles.get(id)) else { break };
+        if !model::is_custom_style(doc, &s.id) {
+            return written_in_full(&s.id).map_or(Align::Left, |kind| whole(&kind));
         }
-        if s.id == "Normal" {
-            break;
-        }
-        if let Some(stated) = s.para.align.filter(|_| model::is_custom_style(doc, &s.id)) {
+        if let Some(stated) = s.para.align {
             return stated;
         }
-    }
-    // A paragraph of Normal that is a heading by its outline level alone is written in that
-    // heading's style.
-    if p.props.style.as_deref().is_none_or(|id| id == "Normal")
-        && let model::Kind::Heading(level) = model::para_kind(doc, p).0
-    {
-        return doc.styles.para_style_props(&format!("Heading{level}")).0.align.unwrap_or(Align::Left);
+        id = s.based_on.as_deref();
     }
     Align::Left
 }
