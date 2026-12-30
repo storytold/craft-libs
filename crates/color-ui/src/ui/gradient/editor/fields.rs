@@ -63,6 +63,8 @@ pub(super) struct Report {
     pub events: Vec<EditEvent<GradientStops>>,
     /// The selection the fields moved.
     pub select: Option<Option<StopRef>>,
+    /// The Delete button removed a stop.
+    pub deleted: bool,
     /// The colour stop whose colour the host is asked to edit, and the rect of what asked.
     pub color_requested: Option<(usize, Rect)>,
     pub screen_pick: Option<ScreenPickGesture>,
@@ -80,6 +82,8 @@ pub(super) struct Row<'r, 'a> {
     pub enabled: bool,
     pub fields: bool,
     pub stop_fields: StopFields,
+    /// The fields read as a photo editor's Stops group (`GradientEditor::stops_group`).
+    pub stops_group: bool,
     pub color_popover: bool,
     pub picker: &'r Option<PickerSetup<'a>>,
     pub sampled: Option<Srgba>,
@@ -149,18 +153,22 @@ fn set_event(before: &GradientStops, after: GradientStops, name: &str) -> EditEv
     EditEvent::set(Mixed::Same(before.clone()), after, Arc::from(name), None)
 }
 
-/// A number field in percent named `name`, which its label scrubs.
+/// A number field in percent labelled `name`, which its label scrubs, and named `access` when given (else `name`); a
+/// `value` of `None` shows the field empty.
+#[allow(clippy::too_many_arguments)]
 fn number(
     ui: &mut Ui,
     id: Option<Id>,
     name: &str,
-    value: f64,
+    access: Option<&str>,
+    value: Option<f64>,
     range: RangeInclusive<f64>,
     decimals: usize,
     enabled: bool,
 ) -> craft_ui::contract::EditResponse<Option<f64>> {
     let shown = Field::new(label(name)).show(ui, |ui, _| {
-        let field = NumberField::new(label(name), Bind::given(Some(value)))
+        let field = NumberField::new(label(access.unwrap_or(name)), Bind::given(value))
+            .keeps_name(access.is_some())
             .unit_kind(UnitKind::Percent)
             .range(range.clone())
             .step(1.0)
@@ -193,6 +201,13 @@ impl Row<'_, '_> {
             StopRef::Midpoint(row, i) => i + 1 < now.len(row),
             m => m.index() < now.len(m.row()),
         });
+        if self.groups(selected) {
+            FieldGroup::new(label(self.words.stop_fields.as_str())).show(ui, |ui, _| self.group_rows(ui, cx, now, selected, &mut report));
+            if !self.color_popover || !matches!(selected, Some(StopRef::Color(_))) {
+                cx.memory::<PopoverOpen>().0 = false;
+            }
+            return report;
+        }
         let Some(marker) = selected else {
             cx.memory::<PopoverOpen>().0 = false;
             return report;
@@ -211,6 +226,63 @@ impl Row<'_, '_> {
             cx.memory::<PopoverOpen>().0 = false;
         }
         report
+    }
+
+    /// Whether the fields show as the Stops group's fixed rows with `selected`: under `stops_group` with the Opacity
+    /// form, unless a midpoint is selected (its Midpoint field shows as without the group).
+    fn groups(&self, selected: Option<StopRef>) -> bool {
+        self.fields && self.stops_group && self.stop_fields == StopFields::Opacity && !matches!(selected, Some(StopRef::Midpoint(..)))
+    }
+
+    /// The Stops group's rows: the opacity stop's (under `Split`) above the colour stop's, the selected stop's live and
+    /// the other greyed and empty.
+    fn group_rows(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, selected: Option<StopRef>, report: &mut Report) {
+        let rows = self.rules.rows;
+        if rows == StopRows::Split {
+            match selected {
+                Some(StopRef::Opacity(i)) => self.rows(ui, cx, now, StopRef::Opacity(i), report),
+                _ => self.blank_row(ui, StopRow::Opacity),
+            }
+        }
+        match selected {
+            Some(StopRef::Color(i)) => self.rows(ui, cx, now, StopRef::Color(i), report),
+            _ => self.blank_row(ui, StopRow::Color),
+        }
+    }
+
+    /// A greyed row of the Stops group with no stop: an empty well (colour row), empty Opacity and Location fields and a
+    /// disabled Delete button, where the row of a selected stop has them.
+    fn blank_row(&self, ui: &mut Ui, row: StopRow) {
+        let rows = self.rules.rows;
+        if row == StopRow::Color {
+            let color = label(self.words.color.as_str());
+            Field::new(color.clone()).show(ui, |ui, _| Swatch::optional(color.clone(), Mixed::Same(None)).enabled(false).show(ui));
+        }
+        if row == StopRow::Opacity || rows == StopRows::Combined {
+            let (range, decimals) = self.range(Number::Opacity);
+            let _ = number(ui, None, self.words.opacity.as_str(), None, None, range, decimals, false);
+        }
+        let (range, decimals) = self.range(Number::Location);
+        let _ = number(ui, None, self.words.location.as_str(), Some(self.location_name(row)), None, range, decimals, false);
+        let _ = IconButton::new(IconId::new("trash")).label(label(self.delete_name(row))).enabled(false).show(ui);
+    }
+
+    /// The accessible name of `row`'s Location field: "Location", or under `stops_group` the row's own.
+    fn location_name(&self, row: StopRow) -> &str {
+        match (self.stops_group, row) {
+            (false, _) => self.words.location.as_str(),
+            (true, StopRow::Color) => self.words.color_location.as_str(),
+            (true, _) => self.words.opacity_location.as_str(),
+        }
+    }
+
+    /// The accessible name of `row`'s Delete button: "Delete stop", or under `stops_group` the row's own.
+    fn delete_name(&self, row: StopRow) -> &str {
+        match (self.stops_group, row) {
+            (false, _) => self.words.delete.as_str(),
+            (true, StopRow::Color) => self.words.delete_color.as_str(),
+            (true, _) => self.words.delete_opacity.as_str(),
+        }
     }
 
     fn rows(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, marker: StopRef, report: &mut Report) {
@@ -316,7 +388,8 @@ impl Row<'_, '_> {
         };
         let (range, decimals) = self.range(field);
         let id = (field != Number::Location && !(row == StopRow::Color && field == Number::Opacity)).then(|| cx.key(FIRST_FIELD));
-        let shown = number(ui, id, name, field_value(field, now, row, i), range, decimals, self.enabled);
+        let access = (self.stops_group && field == Number::Location && self.stop_fields == StopFields::Opacity).then(|| self.location_name(row));
+        let shown = number(ui, id, name, access, Some(field_value(field, now, row, i)), range, decimals, self.enabled);
         let rules = self.rules.clone();
         for event in shown.events {
             if field != Number::Location {
@@ -349,11 +422,12 @@ impl Row<'_, '_> {
     fn delete(&mut self, ui: &mut Ui, now: &GradientStops, row: StopRow, i: usize, report: &mut Report) {
         let enabled = self.enabled && now.len(row) > self.rules.min;
         let pressed = match self.stop_fields {
-            StopFields::Opacity => clicked(&IconButton::new(IconId::new("trash")).label(label(self.words.delete.as_str())).enabled(enabled).show(ui)),
+            StopFields::Opacity => clicked(&IconButton::new(IconId::new("trash")).label(label(self.delete_name(row))).enabled(enabled).show(ui)),
             StopFields::Transparency => clicked(&Button::new(label(self.words.remove_stop.as_str())).enabled(enabled).show(ui)),
         };
         if pressed && let Some((out, j)) = stops::remove(now, row, i, self.rules) {
-            report.select = Some(Some(StopRef::stop(row, j)));
+            report.deleted = true;
+            report.select = Some((!self.stops_group).then(|| StopRef::stop(row, j)));
             report.events.push(set_event(now, out, self.words.delete.as_str()));
         }
     }
