@@ -86,14 +86,19 @@ pub(super) fn read_changes(xml: &[u8]) -> (String, String, u32) {
     (by.trim().to_string(), date, cycles.trim().parse::<u32>().unwrap_or(0))
 }
 
+/// Read metadata, joining text events within each keyword directly into the result.
 pub(super) fn read_meta(xml: &[u8]) -> Meta {
     let mut m = Meta::default();
     let mut cur: Option<String> = None;
-    let mut keywords: Vec<String> = Vec::new();
+    let mut keywords = String::new();
+    let mut keyword_has_text = false;
     let mut creator = String::new();
     let mut mod_date = String::new();
     events(xml, |ev| match ev {
-        Ev::Start(q, _) => cur = Some(q),
+        Ev::Start(q, _) => {
+            keyword_has_text = false;
+            cur = Some(q);
+        }
         Ev::End(_) => cur = None,
         Ev::Text(t) => match cur.as_deref() {
             Some("dc:title") => m.title.push_str(&t),
@@ -101,7 +106,14 @@ pub(super) fn read_meta(xml: &[u8]) -> Meta {
             Some("dc:description") => m.description.push_str(&t),
             Some("meta:initial-creator") => m.author.push_str(&t),
             Some("dc:creator") => creator.push_str(&t),
-            Some("meta:keyword") => keywords.push(t),
+            Some("meta:keyword") if !t.is_empty() => {
+                // Entities, CDATA and comments can split one keyword into several text events.
+                if !keyword_has_text && !keywords.is_empty() {
+                    keywords.push_str(", ");
+                }
+                keywords.push_str(&t);
+                keyword_has_text = true;
+            }
             Some("meta:creation-date") => m.created.push_str(&t),
             Some("dc:date") => mod_date.push_str(&t),
             _ => {}
@@ -113,7 +125,7 @@ pub(super) fn read_meta(xml: &[u8]) -> Meta {
     if m.created.is_empty() {
         m.created = mod_date;
     }
-    m.keywords = keywords.join(", ");
+    m.keywords = keywords;
     let created = m.created.trim();
     if !created.is_empty() {
         let has_tz =
