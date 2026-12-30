@@ -657,7 +657,7 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
 
 /// The most work, in pieces tested, that [`tidy_segments`] spends re-testing one run it merges. Merging `n` collinear
 /// pieces tests `n²/2` of them, so a run on a straight line ends at about 4,000 pieces, and one on a curve, which
-/// costs [`MERGE_CURVE_COST`] a piece, at about 500. Real art merges runs of a few dozen pieces.
+/// costs [`MERGE_CURVE_COST`] a piece, at about 1,000. Real art merges runs of a few dozen pieces.
 const MAX_MERGE_WORK: usize = 1 << 23;
 
 /// Pieces tested a curved piece counts for: it is sampled and fitted, not just compared with a line.

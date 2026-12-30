@@ -2482,7 +2482,7 @@ fn join_pair(a: &mut SubPath, mut b: SubPath, d: f64, a_end: bool, b_end: bool, 
 }
 
 /// The work [`join`] may spend on searching and turning paths round, in endpoint pairs and anchors: a hundred open
-/// paths of a hundred anchors are joined by far less, the search by about 5 million.
+/// paths of a hundred anchors are joined by far less, the search by under a million.
 const MAX_JOIN_WORK: usize = 1 << 26;
 
 /// Most cells [`split_into_grid`] makes: VectorCraft's engine allows 500 rows by 500 columns.
