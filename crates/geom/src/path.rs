@@ -875,6 +875,14 @@ fn side(from: Point, to: Point) -> Side {
     [difference(to.x, from.x), difference(to.y, from.y)]
 }
 
+/// The powers of two that the x and the y of `sides` are divided by where their products are too large or too small for
+/// an `f64` and can still add up to a number that is not. `None` for usual sizes, which need none.
+fn extreme_scale(sides: &[Side; 3]) -> Option<[i32; 2]> {
+    let [x, y] = [0, 1].map(|axis| sides.iter().map(|side| side[axis].0.abs()).fold(0.0, f64::max));
+    let is_usual = x == 0.0 || y == 0.0 || !x.is_finite() || !y.is_finite() || (1e-200..=1e200).contains(&(x * y));
+    (!is_usual).then(|| [x, y].map(|largest| (largest.log2() as i32).clamp(-1022, 1022)))
+}
+
 impl AreaSum {
     fn start(&mut self, at: Option<Point>) {
         self.start = at.unwrap_or_default();
@@ -897,16 +905,21 @@ impl AreaSum {
     /// other points, that is 3/20 of a×b + a×c + 2 b×c.
     fn cubic(&mut self, curve: CubicBez) {
         self.line(curve.p0, curve.p3);
-        let [a, b, c] = [curve.p1, curve.p2, curve.p3].map(|p| side(curve.p0, p));
+        let mut sides = [curve.p1, curve.p2, curve.p3].map(|p| side(curve.p0, p));
+        let scale = extreme_scale(&sides);
+        for (axis, power) in scale.into_iter().flatten().enumerate() {
+            let by = 2_f64.powi(-power);
+            for side in &mut sides {
+                side[axis] = (side[axis].0 * by, side[axis].1 * by);
+            }
+        }
+        let [a, b, c] = sides;
         let mut between = ExactSum::default();
         between.add_cross(a, b, 0.25);
         between.add_cross(a, c, 0.25);
         between.add_cross(b, c, 0.5);
-        if !between.total().is_finite() {
-            // The products with a coordinate of `b` can cancel, so the coordinate is taken times their difference.
-            let [[a, b, c], [au, bu, cu]] = [0, 1].map(|axis| [a[axis].0, b[axis].0, c[axis].0]);
-            let sum = b * (cu * 0.5 - au * 0.25) - bu * (c * 0.5 - a * 0.25) + (a * cu - au * c) * 0.25;
-            between = ExactSum { sum, ..ExactSum::default() };
+        if let Some([x, y]) = scale {
+            between.scale_up(x + y);
         }
         self.area.add_part(&between, 0.75, 1.25);
     }
@@ -930,6 +943,14 @@ impl ExactSum {
         self.add(part);
         let left = of.sum.mul_add(times, -product) + (of.lost + of.least) * times;
         self.lost += ((-part).mul_add(over, product) + left) / over;
+    }
+
+    /// Multiplies the sum with two to the power of `power`, in two steps since one can be out of range.
+    fn scale_up(&mut self, power: i32) {
+        let half = power / 2;
+        for part in [&mut self.sum, &mut self.lost, &mut self.least] {
+            *part = *part * 2_f64.powi(half) * 2_f64.powi(power - half);
+        }
     }
 
     /// Adds `area` to the sum, and what rounding leaves out of that beside it.
@@ -1629,12 +1650,19 @@ mod tests {
         path.quad_to((f64::NAN, 0.0), (1.0, 1.0));
         assert!(signed_area(&path).is_nan());
 
-        // The products of the far handle cancel, though each is too large for a number.
-        let mut path = BezPath::new();
-        path.move_to((0.0, 0.0));
-        path.curve_to((1.0, 20.0), (1e308, 0.0), (0.0, 10.0));
-        path.close_path();
-        assert_eq!(signed_area(&path), 1.5);
+        // The products of these curves are too large or too small for a number, and their sums are not.
+        let of_curve = |p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)| {
+            let mut path = BezPath::new();
+            path.move_to((0.0, 0.0));
+            path.curve_to(p1, p2, p3);
+            path.close_path();
+            signed_area(&path)
+        };
+        assert_eq!(of_curve((1.0, 20.0), (1e308, 0.0), (0.0, 10.0)), 1.5);
+        let area = of_curve((0.0, 1e155), (0.0, -4.9e154), (1e155, 0.0));
+        assert!((area / -3e307 - 1.0).abs() < 1e-9, "{area}");
+        let least = f64::from_bits(1);
+        assert_eq!(of_curve((least, 0.0), (0.0, 2.0), (0.0, 2.0)), least);
     }
 
     #[test]
