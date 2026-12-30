@@ -1,12 +1,12 @@
 //! What [`crate::encode`] writes, read back by this crate's decoder.
 
-use crate::encode::{Colour, Depth, EncodeOptions, Pixels, TILE, encode};
+use crate::encode::{Colour, Depth, EncodeOptions, GainImage, GainMap, GainMapMeta, Pixels, TILE, encode};
 use crate::{Options, decode, decode_thumbnail, probe, read_metadata};
 
 const SRGB: Colour<'static> = Colour::Cicp { primaries: 1, transfer: 13 };
 
 fn options(quality: u8, depth: Depth) -> EncodeOptions<'static> {
-    EncodeOptions { quality, depth, colour: SRGB, exif: None, xmp: None, thumbnail: 0 }
+    EncodeOptions { quality, depth, colour: SRGB, exif: None, xmp: None, thumbnail: 0, gain_map: None }
 }
 
 /// Smooth colour that differs across the picture, so a misplaced or repeated tile shows.
@@ -163,4 +163,63 @@ fn a_thumbnail_is_the_picture_scaled_down() {
     let options = EncodeOptions { thumbnail: 64, ..options(80, Depth::Eight) };
     let file = encode(64, 40, Pixels::Rgb16(&picture(64, 40)), &options).unwrap();
     assert!(decode_thumbnail(&file, 1, &Default::default()).unwrap().is_none());
+}
+
+/// A gain map leaves the picture and its metadata as they were, and its codes and ISO 21496-1 parameters are in the
+/// file as the tone map item says.
+#[test]
+fn a_gain_map_is_written_beside_the_picture() {
+    let (w, h) = (TILE + 88, 300);
+    let source = picture(w, h);
+    let exif = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
+    for channels in [1, 3] {
+        let (gw, gh) = (w as usize / 2 + 1, h as usize / 2 + 1);
+        let data: Vec<u8> = (0..gw * gh * channels).map(|i| (i / channels % gw * 200 / gw + i % channels * 20) as u8).collect();
+        let image = GainImage { width: gw, height: gh, channels, data };
+        let meta = GainMapMeta { multichannel: channels == 3, alternate_headroom: 2.0, max: [2.0; 3], ..Default::default() };
+        let options = EncodeOptions { exif: Some(exif), gain_map: Some(GainMap::new(&image, &meta)), ..options(95, Depth::Eight) };
+        let file = encode(w, h, Pixels::Rgb16(&source), &options).unwrap();
+        assert!(worst(w, h, &source, &file) < 0.06);
+        assert_eq!(read_metadata(&file).unwrap().0.as_deref(), Some(&exif[..]));
+        #[cfg(feature = "metadata")]
+        assert_eq!(crate::items::read(&file).unwrap().0.as_deref(), Some(&exif[..]));
+
+        let ctx = heic_rs::context::Context::open(&file).unwrap();
+        let primary = ctx.meta.primary;
+        let tone_map = ctx.meta.refs.iter().find(|r| r.to.len() == 2 && r.to[0] == primary).unwrap();
+        let metadata = ctx.item_data(tone_map.from).unwrap();
+        assert_eq!(metadata[0], 0);
+        assert_eq!(GainMapMeta::from_iso(&metadata[1..]), Some(meta));
+        // the gain map item, read as a picture of its own
+        let gain = tone_map.to[1];
+        let at = item_as_primary(&file, gain);
+        let d = decode(&at, &Options::default()).unwrap();
+        assert_eq!((d.width as usize, d.height as usize), (gw, gh));
+        let off =
+            d.data.as_chunks::<3>().0.iter().flat_map(|p| &p[..channels]).zip(&image.data).map(|(a, &b)| (a / 257).abs_diff(u16::from(b))).max();
+        assert!(off.unwrap() < 8, "{channels} channels: off by {off:?}");
+    }
+}
+
+/// `file` with `id` named as its primary item.
+fn item_as_primary(file: &[u8], id: u32) -> Vec<u8> {
+    let at = file.windows(4).position(|w| w == b"pitm").unwrap() + 8;
+    let mut out = file.to_vec();
+    out[at..at + 2].copy_from_slice(&(id as u16).to_be_bytes());
+    out
+}
+
+/// A gain map that does not fit its metadata or its size is an error.
+#[test]
+fn a_gain_map_that_cannot_be_written_is_an_error() {
+    let image = GainImage { width: 4, height: 4, channels: 1, data: vec![0; 15] };
+    let meta = GainMapMeta::default();
+    let write = |image: &GainImage, meta: &GainMapMeta| {
+        let options = EncodeOptions { gain_map: Some(GainMap::new(image, meta)), ..options(80, Depth::Eight) };
+        encode(8, 8, Pixels::Rgb8(&[0; 8 * 8 * 3]), &options)
+    };
+    assert!(write(&image, &meta).is_err());
+    let image = GainImage { data: vec![0; 16], ..image };
+    assert!(write(&image, &meta).is_ok());
+    assert!(write(&image, &GainMapMeta { multichannel: true, ..meta }).is_err());
 }

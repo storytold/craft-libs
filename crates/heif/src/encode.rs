@@ -1,10 +1,11 @@
 //! Writing HEIC stills (feature `encode`): 8- or 10-bit 4:2:0 HEVC, with an ICC profile or a `nclx` colour
-//! description, Exif, XMP and a thumbnail.
+//! description, Exif, XMP, a thumbnail and an HDR gain map.
 //!
 //! The picture is cut into [`TILE`] x [`TILE`] tiles, each an HEVC intra picture of its own, joined by a `grid` item
 //! (ISO/IEC 23008-12 6.6.2.3), as phones store photos: the tiles encode in parallel, and a reader can decode a part.
 //! A picture no larger than a tile is a single image item.
 
+pub use craft_gainmap::{GainImage, GainMapMeta};
 use craft_video::hevc::{Encoder, EncoderConfig, Frame, Profile, RateControl};
 
 /// Side of a tile, in pixels.
@@ -57,6 +58,25 @@ pub enum Colour<'a> {
     Cicp { primaries: u8, transfer: u8 },
 }
 
+/// An HDR gain map (ISO 21496-1) of the picture, as [`craft_gainmap::compute`] measures it: a reader that knows gain
+/// maps shows the HDR rendition, any other the picture as it is.
+///
+/// It is written as a tone map item (`tmap`, ISO/IEC 23008-12) made from the picture and the gain map.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct GainMap<'a> {
+    /// The map's 8-bit codes, one channel or three, of any size.
+    pub image: &'a GainImage,
+    /// How to read the codes. The gain applies in the picture's own primaries.
+    pub meta: &'a GainMapMeta,
+}
+
+impl<'a> GainMap<'a> {
+    pub fn new(image: &'a GainImage, meta: &'a GainMapMeta) -> Self {
+        GainMap { image, meta }
+    }
+}
+
 /// How [`encode`] writes a picture.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -72,12 +92,14 @@ pub struct EncodeOptions<'a> {
     /// The long edge of a thumbnail item to write, at most [`TILE`]: a picture no larger than that gets none, and so
     /// does 0. Phones write one of about 320.
     pub thumbnail: u32,
+    /// An HDR gain map.
+    pub gain_map: Option<GainMap<'a>>,
 }
 
 impl<'a> EncodeOptions<'a> {
-    /// 8-bit, without metadata or a thumbnail.
+    /// 8-bit, without metadata, a thumbnail or a gain map.
     pub fn new(quality: u8, colour: Colour<'a>) -> Self {
-        EncodeOptions { quality, depth: Depth::Eight, colour, exif: None, xmp: None, thumbnail: 0 }
+        EncodeOptions { quality, depth: Depth::Eight, colour, exif: None, xmp: None, thumbnail: 0, gain_map: None }
     }
 }
 
@@ -126,16 +148,36 @@ const MATRIX: u8 = 6;
 const KR: f32 = 0.299;
 const KB: f32 = 0.114;
 
+/// The tiles of a picture, if a `grid` can hold them.
+fn tile_count((width, height): (u32, u32)) -> Result<u64, EncodeError> {
+    if width.div_ceil(TILE) > MAX_TILES || height.div_ceil(TILE) > MAX_TILES {
+        return Err(invalid(format!("{width} x {height}: a HEIC holds at most {} pixels a side", MAX_TILES * TILE)));
+    }
+    Ok(u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE)))
+}
+
 /// Encode `width` x `height` RGB `pixels` as a HEIC file.
 pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptions<'_>) -> Result<Vec<u8>, EncodeError> {
     if width == 0 || height == 0 {
         return Err(invalid("the picture is empty"));
     }
-    if width.div_ceil(TILE) > MAX_TILES || height.div_ceil(TILE) > MAX_TILES {
-        return Err(invalid(format!("{width} x {height}: a HEIC holds at most {} pixels a side", MAX_TILES * TILE)));
+    let mut tiles = tile_count((width, height))?;
+    if let Some(GainMap { image, meta }) = options.gain_map {
+        let size = (u32::try_from(image.width).unwrap_or(u32::MAX), u32::try_from(image.height).unwrap_or(u32::MAX));
+        if size.0 == 0 || size.1 == 0 || !matches!(image.channels, 1 | 3) {
+            return Err(invalid("the gain map must have pixels, of one channel or three"));
+        }
+        tiles += tile_count(size)?;
+        let samples = image.width.checked_mul(image.height).and_then(|n| n.checked_mul(image.channels));
+        if samples.is_none_or(|n| image.data.len() < n) {
+            return Err(invalid("the gain map's samples are too few for its size"));
+        }
+        if !meta.is_valid() || meta.multichannel != (image.channels == 3) {
+            return Err(invalid("the gain map's metadata does not fit it"));
+        }
     }
-    // every item has a 16-bit id: the tiles, the grid, the thumbnail, Exif and XMP
-    if u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE)) > u64::from(u16::MAX) - 4 {
+    // every item has a 16-bit id: the tiles, their grids, the thumbnail, the tone map, Exif and XMP
+    if tiles > u64::from(u16::MAX) - 6 {
         return Err(invalid(format!("{width} x {height}: more tiles than a HEIC can hold")));
     }
     let samples = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(3));
@@ -157,7 +199,19 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
             code(&source, size, &config(Depth::Eight, options.colour, options.quality))
         })
         .transpose()?;
-    write(picture, thumbnail, options)
+    let gain_map = options
+        .gain_map
+        .map(|GainMap { image, meta }| {
+            let source = |i: usize| {
+                let code = |c: usize| image.data.get(i * image.channels + c).map_or(0.0, |&v| f32::from(v) / 255.0);
+                if image.channels == 3 { [code(0), code(1), code(2)] } else { [code(0); 3] }
+            };
+            // the codes are not colours: no primaries or transfer describes them
+            let config = config(Depth::Eight, Colour::Cicp { primaries: UNSPECIFIED, transfer: UNSPECIFIED }, options.quality);
+            Ok((code(&source, (image.width as u32, image.height as u32), &config)?, meta))
+        })
+        .transpose()?;
+    write(picture, thumbnail, gain_map, options)
 }
 
 /// The thumbnail's size: `edge` on the long side, the shape kept. None when the picture is that small already.
@@ -239,10 +293,15 @@ fn config(depth: Depth, colour: Colour<'_>, quality: u8) -> EncoderConfig {
     c
 }
 
-/// The primaries and transfer of a `nclx`; 2 is unspecified, the ICC profile says.
+/// The H.273 code point of primaries or a transfer that are not said.
+const UNSPECIFIED: u8 = 2;
+/// The H.273 transfer of SMPTE ST 2084 (PQ), an HDR one.
+const PQ: u8 = 16;
+
+/// The primaries and transfer of a `nclx`; an ICC profile says them instead.
 fn code_points(colour: Colour<'_>) -> (u8, u8) {
     match colour {
-        Colour::Icc(_) => (2, 2),
+        Colour::Icc(_) => (UNSPECIFIED, UNSPECIFIED),
         Colour::Cicp { primaries, transfer } => (primaries, transfer),
     }
 }
@@ -392,7 +451,13 @@ impl Meta {
 }
 
 /// The file: `ftyp`, `meta` and the coded data.
-fn write(picture: Coded, thumbnail: Option<Coded>, options: &EncodeOptions<'_>) -> Result<Vec<u8>, EncodeError> {
+fn write(
+    picture: Coded,
+    thumbnail: Option<Coded>,
+    gain_map: Option<(Coded, &GainMapMeta)>,
+    options: &EncodeOptions<'_>,
+) -> Result<Vec<u8>, EncodeError> {
+    let size = picture.layout.size;
     let mut meta = Meta::default();
     let colour = meta.colour(options.colour);
     let primary = meta.picture(picture, &colour, false);
@@ -400,29 +465,51 @@ fn write(picture: Coded, thumbnail: Option<Coded>, options: &EncodeOptions<'_>) 
         let id = meta.picture(thumbnail, &colour, false);
         meta.references.push((b"thmb", id, vec![primary]));
     }
+    // the images Exif and XMP describe
+    let mut described = vec![primary];
+    let mut alternatives = None;
+    if let Some((gain_map, gain_meta)) = gain_map {
+        let gain_colour = meta.colour(Colour::Cicp { primaries: UNSPECIFIED, transfer: UNSPECIFIED });
+        let gain = meta.picture(gain_map, &gain_colour, true);
+        // The tone map's properties describe the HDR rendition: the picture's size and primaries, more than 8 bits, and
+        // an HDR transfer. An ICC profile names the primaries, so it is the rendition's too.
+        let hdr = match options.colour {
+            Colour::Icc(icc) => Colour::Icc(icc),
+            Colour::Cicp { primaries, .. } => Colour::Cicp { primaries, transfer: PQ },
+        };
+        let mut props = vec![(meta.ispe(size), false), (meta.pixi(10), false)];
+        props.extend(meta.colour(hdr));
+        // a ToneMapImage: its version, then ISO 21496-1's metadata as JPEG carries it after the namespace
+        let data = [&[0u8][..], gain_meta.to_iso().get(craft_gainmap::ISO_URN.len()..).unwrap_or_default()].concat();
+        let tone_map = meta.item(b"tmap", data, props, false);
+        meta.references.push((b"dimg", tone_map, vec![primary, gain]));
+        described.push(tone_map);
+        alternatives = Some([tone_map, primary]);
+    }
     if let Some(exif) = options.exif {
         // (the offset of the TIFF header in what follows)
         let id = meta.item(b"Exif", [&[0u8; 4], exif].concat(), Vec::new(), true);
-        meta.references.push((b"cdsc", id, vec![primary]));
+        meta.references.push((b"cdsc", id, described.clone()));
     }
     if let Some(xmp) = options.xmp {
         let id = meta.item(b"mime", xmp.to_vec(), Vec::new(), true);
         if let Some(item) = meta.items.last_mut() {
             item.mime = Some("application/rdf+xml");
         }
-        meta.references.push((b"cdsc", id, vec![primary]));
+        meta.references.push((b"cdsc", id, described.clone()));
     }
-    file(&meta, primary, options.depth)
+    file(&meta, primary, alternatives, options.depth)
 }
 
-fn file(meta: &Meta, primary: u16, depth: Depth) -> Result<Vec<u8>, EncodeError> {
+fn file(meta: &Meta, primary: u16, alternatives: Option<[u16; 2]>, depth: Depth) -> Result<Vec<u8>, EncodeError> {
     let Meta { items, props, references } = meta;
     // `heic` promises the Main profile, `heix` allows Main 10
     let brand: &[u8] = match depth {
         Depth::Eight => b"heic",
         Depth::Ten => b"heix",
     };
-    let ftyp = boxed(b"ftyp", &[brand, b"\0\0\0\0mif1", brand, b"miaf"].concat());
+    let tone_map: &[u8] = if alternatives.is_some() { b"tmap" } else { b"" };
+    let ftyp = boxed(b"ftyp", &[brand, b"\0\0\0\0mif1", brand, b"miaf", tone_map].concat());
     let hdlr = full_box(b"hdlr", 0, 0, b"\0\0\0\0pict\0\0\0\0\0\0\0\0\0\0\0\0\0");
     let pitm = full_box(b"pitm", 0, 0, &primary.to_be_bytes());
     let count = items.len() as u16;
@@ -452,6 +539,11 @@ fn file(meta: &Meta, primary: u16, depth: Depth) -> Result<Vec<u8>, EncodeError>
         ipma.extend(item.props.iter().map(|&(p, essential)| p | if essential { 0x80 } else { 0 }));
     }
     let iprp = boxed(b"iprp", &[boxed(b"ipco", &props.concat()), full_box(b"ipma", 0, 0, &ipma)].concat());
+    // `altr`: show the first of these that you can
+    let grpl = alternatives.map_or_else(Vec::new, |[first, second]| {
+        let group = be32(&[u32::from(count) + 1, 2, u32::from(first), u32::from(second)]);
+        boxed(b"grpl", &full_box(b"altr", 0, 0, &group))
+    });
     let total = items.iter().try_fold(0u32, |sum, item| sum.checked_add(u32::try_from(item.data.len()).ok()?));
     // (every offset and length is 32-bit; the boxes before the data are far below what is left)
     if total.is_none_or(|total| total > u32::MAX - (1 << 30)) {
@@ -469,7 +561,7 @@ fn file(meta: &Meta, primary: u16, depth: Depth) -> Result<Vec<u8>, EncodeError>
         }
         full_box(b"iloc", 0, 0, &locations)
     };
-    let meta_box = |start: u32| full_box(b"meta", 0, 0, &[&hdlr[..], &pitm, &iloc(start), &iinf, &iref, &iprp].concat());
+    let meta_box = |start: u32| full_box(b"meta", 0, 0, &[&hdlr[..], &pitm, &iloc(start), &iinf, &iref, &iprp, &grpl].concat());
     let start = ftyp.len() + meta_box(0).len() + 8;
     let mut out = [ftyp, meta_box(start as u32)].concat();
     out.extend((total.unwrap_or(0) + 8).to_be_bytes());

@@ -46,7 +46,10 @@ let heic = encode(width, height, Pixels::Rgb16(&rgb), &options)?;
 ```
 
 `craft-video`'s HEVC encoder codes the picture as 512 × 512 tiles in parallel, 8- or 10-bit 4:2:0, full range with the
-BT.601 matrix. An odd size is written a pixel larger with a `clap` crop. `options.thumbnail = 320` adds a thumbnail item. No alpha or gain map yet.
+BT.601 matrix. An odd size is written a pixel larger with a `clap` crop. `options.thumbnail = 320` adds a thumbnail item. An HDR gain map (ISO 21496-1), as
+`craft_gainmap::compute` measures it, goes in `options.gain_map = Some(GainMap::new(&map, &meta))`: the picture stays
+the primary image, and a tone map item (`tmap`) joins it with the map for readers that know gain maps. This crate's
+decoder shows the picture alone. No alpha yet.
 
 Features: `encode` adds the writer. `decode` (default) is the decoder above. `metadata` adds `craft_heif::items`, which reads
 the `Exif` and XMP items from the box structure alone (`pitm`, `iinf`, `iref`, `iloc`, `idat`),
@@ -83,4 +86,4 @@ feature's former name, `testdata`, still turns it on until every crate that enab
   `heif` feature, which their release packages enable. Without it, HEIC files are still
   recognised, and opening one gives a clear "HEIC/HEIF support isn't included in this build" error.
 
-The crate depends on no other Craft crate.
+The decoder depends on no other Craft crate; the writer uses `craft-video` and `craft-gainmap`.

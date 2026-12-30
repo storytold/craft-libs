@@ -12,6 +12,8 @@ repository.workspace = true
 # heic-rs was chosen over the other permissive candidates (heif-oxide's HEVC decoder, rust_h265, follows FFmpeg's (LGPL)
 # code structure; gamut-heic has no HEVC decoder of its own).
 heic-rs = { workspace = true, features = ["std"], optional = true }
+# The HDR gain map's metadata, of the `encode` feature.
+craft-gainmap = { workspace = true, optional = true }
 # The HEVC encoder of the `encode` feature.
 craft-video = { workspace = true, optional = true, features = ["hevc-encode"] }
 
@@ -29,7 +31,7 @@ default = ["decode"]
 # The decoder (probe, decode, decode_thumbnail, read_metadata): heic-rs for the container and HEVC.
 decode = ["dep:heic-rs", "dep:rayon"]
 # The writer (`encode`): HEIC stills with craft-video's HEVC encoder. Without `decode` it brings no decoder.
-encode = ["dep:craft-video", "dep:rayon"]
+encode = ["dep:craft-gainmap", "dep:craft-video", "dep:rayon"]
 # `items`: the Exif and XMP items from the box structure alone, without heic-rs. Without `decode`,
 # `read_metadata` is this reader.
 metadata = []
