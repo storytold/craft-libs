@@ -34,8 +34,7 @@ fn a_fresh_window_recovers_only_the_groups_copied() {
 }
 #[trial]
 fn damaged_and_newer_copies_leave_paste_disabled() {
-    let mut settings = RawDevelopSettings::default();
-    settings.exposure = 1.0;
+    let settings = RawDevelopSettings { exposure: 1.0, ..Default::default() };
     let fields = sync::requested_fields("copy", &serde_json::json!(["light"])).unwrap();
     let valid = serde_json::to_value(Clipboard { copy: Some(Copied { settings, fields }) }).unwrap();
     for (key, bad) in
