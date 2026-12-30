@@ -411,13 +411,14 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(step) = self.grid.filter(|step| step.is_finite() && *step > 0.0) {
             let spacing = step * self.position_scale();
+            let room = cx.content_rect;
             // The lines run through the positions' origin, as the cards do: they scroll with the cards and, under
             // right-to-left, count from the right edge as the cards' places do.
-            let origin = self.origin.unwrap_or(if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.min });
+            let origin = self.origin.unwrap_or(if cx.flow.is_rtl() { room.right_top() } else { room.min });
             let aligned = |origin: f32, edge: f32| edge - (edge - origin).rem_euclid(spacing);
-            let from = pos2(aligned(origin.x, cx.rect.left()), aligned(origin.y, cx.rect.top()));
-            let lattice = if from.x.is_finite() && from.y.is_finite() { Rect::from_min_max(from, cx.rect.max) } else { cx.rect };
-            let grid = GridLines::screen(lattice, Vec2::splat(spacing), cx.rect, ui.content_painter(cx).painter.ctx().pixels_per_point());
+            let from = pos2(aligned(origin.x, room.left()), aligned(origin.y, room.top()));
+            let lattice = if from.x.is_finite() && from.y.is_finite() { Rect::from_min_max(from, room.max) } else { room };
+            let grid = GridLines::screen(lattice, Vec2::splat(spacing), room, ui.content_painter(cx).painter.ctx().pixels_per_point());
             ui.content_painter(cx).grid_lines(&grid, &GridInk::new().major(cx.style.grid));
         }
     }

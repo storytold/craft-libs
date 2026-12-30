@@ -524,7 +524,9 @@ impl Component for PageViewRulers<'_> {
 
         // The corner names the unit the rulers count.
         let symbol = draw.layout(&TextRun::new(text.unit_name(&numbers)).role(style.label.role).color(color), f32::INFINITY);
-        if symbol.size().x <= corner.width() {
+        // The corner is made for the caption role, whose line may be as high as the strips are thick.
+        let fits = style.label.role == LABEL_ROLE || symbol.size().y <= style.thickness;
+        if symbol.size().x <= corner.width() && fits {
             draw.galley(corner.center() - symbol.size() / 2.0, &symbol);
         }
 

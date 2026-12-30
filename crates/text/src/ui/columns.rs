@@ -13,7 +13,7 @@ use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, HeldAnswer, 
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{PaintShape, StrokeWidth, steps};
 use craft_ui::runtime::env::{Env, Label, Message, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
@@ -759,7 +759,8 @@ impl StackDialog for TextColumnsDialog {
     }
 }
 
-/// The preview's style: a sunken well holding a raised page with the columns' text lines.
+/// The preview's style: a sunken well holding a raised page with the columns' text lines. The preview and the preset
+/// tiles share it, so an app's change runs on both.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColumnsPreviewStyle {
@@ -864,10 +865,8 @@ fn paint_columns(ui: &mut PaintUi<'_>, inks: [StyleColor; 4], pitch: f32, pane: 
     let plan = preview_plan(rows, text_width, line_between, page);
     let line = |a: Pos2, b: Pos2, color: StyleColor| draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, color);
     for &(left, right) in &plan.columns {
-        let mut y = plan.text.top();
-        while y + pitch / 2.0 <= plan.text.bottom() {
+        for y in steps(plan.text.top(), f32::INFINITY, pitch).take_while(|y| y + pitch / 2.0 <= plan.text.bottom()) {
             line(pos2(left, y), pos2(right, y), text);
-            y += pitch;
         }
     }
     for &x in &plan.separators {

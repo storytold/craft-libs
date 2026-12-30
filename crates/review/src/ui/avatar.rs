@@ -120,14 +120,13 @@ impl Component for Avatar {
 
     fn style(cx: &StyleCx<'_>, _: AvatarStyleKey) -> AvatarStyle {
         let colors = &cx.tokens.color;
-        let control = cx.control();
         AvatarStyle {
-            metrics: Metrics::new().min_size(Vec2::splat(control.height)),
+            metrics: Metrics::new(),
             focus: cx.focus_look(),
             fill: cx.color(colors.accent.fill),
             letters: cx.color(colors.text.on_accent_fill),
             ring: cx.color(colors.accent.indicator),
-            side: control.height,
+            side: cx.control().height,
         }
     }
 

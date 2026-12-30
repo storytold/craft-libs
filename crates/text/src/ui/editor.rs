@@ -471,6 +471,7 @@ pub struct TextEditorStyle {
     /// The fill over selected text: `state.text_selection`, faded under `EditorSelectionFill::ReadThrough`.
     pub selection: StyleColor,
     /// The caret: `overlay.caret`.
+    #[style(focus)]
     pub caret: StyleColor,
     /// The thicker stroke under the caret: `overlay.halo`.
     pub halo: StyleColor,

@@ -25,7 +25,7 @@ use craft_ui::runtime::commands::ClipItem;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::pending::Pending;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceLook, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceLook, TypeRole, within};
 use egui::epaint::text::CharIndex;
 use egui::{Pos2, Rect, Response, Shape, Vec2};
 use std::ops::Range;
@@ -667,7 +667,7 @@ fn lay_out(
 
 /// The indent of `points` document points at `scale`, within the largest indent.
 fn indent(style: &NotesEditorStyle, points: f64, scale: f32) -> f32 {
-    if points.is_finite() { points.clamp(0.0, f64::from(style.max_indent)) as f32 * scale } else { 0.0 }
+    if points.is_finite() { within(points as f32, 0.0, style.max_indent.max(0.0)) * scale } else { 0.0 }
 }
 
 /// The runs of `paragraph` at `size`: one document run per styled run, or one empty run for an empty paragraph so

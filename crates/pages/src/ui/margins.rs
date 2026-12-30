@@ -305,6 +305,7 @@ pub struct MarginHandlesStyle {
     #[style(closed = "the canvas rulers lay out the strips it lies on by the same tokens; a `TokenAdjust` changes both")]
     strip: f32,
     /// The line across the strip at a margin edge while it is hovered, pressed or focused: `accent.indicator`.
+    #[style(focus)]
     pub active: StyleColor,
 }
 
