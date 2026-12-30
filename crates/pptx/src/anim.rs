@@ -309,8 +309,12 @@ pub struct Animation {
     pub paragraph: Option<u32>,
     /// Motion path in slide-relative units (SVG-like `M 0 0 L 0.25 0 E`).
     pub path: Option<String>,
-    /// Triggered by a click on another shape.
+    /// Triggered by an event on another shape (a click by default); [`Self::trigger_event`] names it.
     pub trigger: Option<ShapeId>,
+    /// The event a trigger waits for (`p:cond/@evt` in the file: `onClick`, `onBegin`,
+    /// `onStopAudio`…). `None` is the writer's default, a click; the value is kept as the file
+    /// wrote it, so an event this library never writes itself survives a round-trip.
+    pub trigger_event: Option<String>,
     /// Emphasis amount: spin degrees, grow/shrink scale (1.5 = 150%), transparency…
     pub amount: Option<f64>,
     /// Emphasis colour (fill/line/font colour change).
@@ -343,6 +347,7 @@ impl Default for Animation {
             paragraph: None,
             path: None,
             trigger: None,
+            trigger_event: None,
             amount: None,
             color: None,
             preset_id: None,

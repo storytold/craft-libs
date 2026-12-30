@@ -57,6 +57,8 @@ pub fn transition(imp: &mut Imp, part: &Part, t: &El) -> Option<Transition> {
 struct Found<'a> {
     ctn: &'a El,
     trigger: Option<u32>,
+    /// The event of the trigger condition this effect sits under, as written.
+    event: Option<&'a str>,
     /// Click group the effect sits in: a new one starts at every time node whose start is `indefinite`.
     group: usize,
     /// Sum of the start delays of the time nodes between the click group and the effect, in ms.
@@ -65,19 +67,21 @@ struct Found<'a> {
 
 /// Where `collect` is in the time tree: the click group and the delay accumulated inside it.
 #[derive(Clone, Copy)]
-struct At {
+struct At<'a> {
     trigger: Option<u32>,
+    /// The event the enclosing interactive trigger's condition waits for (`p:cond/@evt`), as written.
+    event: Option<&'a str>,
     group: usize,
     offset: u32,
 }
 
-fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
+fn collect<'a>(e: &'a El, at: At<'a>, groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
     if depth > 64 || out.len() > 10_000 {
         return;
     }
     for c in e.elements() {
         if c.is(Local("cTn")) && c.attr_local("presetClass").is_some() {
-            out.push(Found { ctn: c, trigger: at.trigger, group: at.group, offset: at.offset });
+            out.push(Found { ctn: c, trigger: at.trigger, event: at.event, group: at.group, offset: at.offset });
             continue;
         }
         let mut at = at;
@@ -88,6 +92,8 @@ fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, 
             at.trigger = ctn
                 .path(&[Local("stCondLst"), Local("cond"), Local("tgtEl"), Local("spTgt")])
                 .and_then(|s| s.attr_local("spid").and_then(value::to_u32_lossy));
+            at.event =
+                ctn.path(&[Local("stCondLst"), Local("cond")]).and_then(|cond| cond.attr_local("evt")).map(str::trim).filter(|v| !v.is_empty());
         }
         if c.is(Local("cTn"))
             && let Some(cond) = c.path(&[Local("stCondLst"), Local("cond")])
@@ -245,7 +251,7 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
     let _ = (imp, part);
     let Some(tn) = timing.child(Local("tnLst")) else { return vec![] };
     let mut found = vec![];
-    collect(tn, At { trigger: None, group: 0, offset: 0 }, &mut 0, &mut found, 0);
+    collect(tn, At { trigger: None, event: None, group: 0, offset: 0 }, &mut 0, &mut found, 0);
     // Paragraph builds (`bldP build="p"`) by (spid, grpId).
     let by_para: Vec<(u32, String)> = timing
         .child(Local("bldLst"))
@@ -279,6 +285,7 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
             Some("afterEffect") => AnimStart::AfterPrevious,
             _ => AnimStart::WithPrevious,
         };
+        let trigger = f.trigger.and_then(|t| ctx.lookup(t));
         let mut a = Animation {
             shape,
             class,
@@ -288,7 +295,10 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
             duration_ms: max_dur(c, 0).unwrap_or(0),
             delay_ms: c.path(&[Local("stCondLst"), Local("cond")]).and_then(|d| ms_attr(d, "delay")).unwrap_or(0),
             paragraph,
-            trigger: f.trigger.and_then(|t| ctx.lookup(t)),
+            trigger,
+            // The trigger condition's event, kept as written so values this library never writes
+            // itself survive; without a trigger shape there is no condition to keep.
+            trigger_event: trigger.zip(f.event).map(|(_, e)| e.to_string()),
             preset_id: Some(preset),
             preset_subtype: Some(sub),
             // PowerPoint's "Auto-reverse" is `autoRev` on the behaviour nodes (`p:cBhvr/p:cTn`); Color Pulse
