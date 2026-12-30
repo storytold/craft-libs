@@ -1048,6 +1048,8 @@ Plane geometry the canvas overlays share, in document or screen units: segment c
 
 Direction locking for ⇧ drags: [`Directions`], [`lock_direction`], [`round_to_direction`], [`turn_to_45`], [`polygon_step`] and [`axis_or_diagonal`].
 
+  - `pub fn reopen(&mut self, points: Vec<Point>, mut straight: Vec<usize>) -> Option<DraftEvent>`. Opens `points` again as an outline waiting for the next click, with `straight` as its [`straight`] indices (those past the end are dropped), when no outline is open: a tool's undo of a close. [`DraftKind::Polygonal`] only, the one kind whose outline between clicks has no button state to restore; the modifier latches start released (the keys that began the outline were let go long before).
+  - `pub fn restore(&mut self, point: Point, straight: bool) -> Option<DraftEvent>`. Puts back the vertex [`retract`] took, `point`, as the outline's last, its incoming segment straight when `straight`: a tool's redo of a retracted vertex.
 - `craft_behavior::geometry::lock::AXIS_BAND_DEGREES`: `pub const AXIS_BAND_DEGREES: f64`. How near an axis, in degrees, a ⇧ line or anchor drag must point to snap onto the axis rather than the diagonal ([`axis_or_diagonal`]).
 - `craft_behavior::geometry::lock::Directions`: `pub enum Directions { Four, Eight }`. The directions ⇧ locks a move to.
   - `pub const fn count(self) -> u32`. How many evenly spaced directions: 4 or 8.
