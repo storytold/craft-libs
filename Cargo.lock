@@ -1958,6 +1958,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-mogrt",
  "craft-naming",
  "craft-native-crash",
  "craft-nest",
@@ -2099,6 +2100,9 @@ dependencies = [
 [[package]]
 name = "craft-aep"
 version = "0.1.0"
+dependencies = [
+ "craft-xml",
+]
 
 [[package]]
 name = "craft-affinity"
@@ -4129,6 +4133,18 @@ dependencies = [
  "encoding_rs",
  "jiff",
  "proptest",
+]
+
+[[package]]
+name = "craft-mogrt"
+version = "0.1.0"
+dependencies = [
+ "craft-aep",
+ "craft-zip",
+ "serde",
+ "serde_json",
+ "skrifa 0.47.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
