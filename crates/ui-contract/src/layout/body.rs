@@ -3067,6 +3067,20 @@ pub(crate) fn take_view_in_flow(ui: &mut Ui, env: &Env, rect: Rect, own: f32, ce
     wrap_took(ui, env, rect);
 }
 
+/// Counts a memoized view `height` tall, whose tallest one-line child is `children` tall, on the line of the unwrapped
+/// `Row` body that places it under `env`: the row's line lies at least as low as the view's middle, as for a one-line
+/// child shown without the view (`place_in_cell`). A row that holds only such views has a line of its own, by which the
+/// row around it places it. A view taller than its one-line children holds a taller block and reports no line.
+pub(crate) fn report_view_line(ctx: &egui::Context, env: &Env, height: f32, children: f32) {
+    let one_line = (height - children).abs() <= ONE_LINE_SLACK;
+    let Some(line) = env.row_line.filter(|line| line.places && one_line) else { return };
+    pass_state::with::<RowLines, _>(ctx, |rows| {
+        if let Some(took) = rows.0.get_mut(&line.body) {
+            took.add(Some(height / 2.0), height);
+        }
+    });
+}
+
 /// `rect`, which a child placed under `env` took in flow in `ui`, across the width of the `Grid` cell a memoized view
 /// takes when the child is a direct child of that view's content (`Scoped::view_cell`), from `ui`'s start edge: the
 /// rect the same child takes shown in the cell, while the view's extent stays what the child took. Any other rect stays
