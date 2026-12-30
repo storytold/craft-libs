@@ -16,6 +16,8 @@
 
 mod commands;
 pub(crate) mod controls;
+#[cfg(test)]
+pub(crate) mod copied_settings_stored_tests;
 pub(crate) mod filmstrip;
 mod grid;
 mod mixer;
@@ -50,7 +52,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
 use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
-use craft_ui::runtime::memory::{SaveKey, run_value, saved_value, set_run_value, set_saved_value};
+use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
 use craft_ui::runtime::windows::WindowSpec;
 use craft_ui::runtime::words::CommonWords;
@@ -84,7 +86,7 @@ const BROWSE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.browse");
 /// The saved slot of the settings Apply Previous Settings applies: those of the raw last opened or finished with Done.
 const PREVIOUS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.previous");
 
-/// The run slot of the copied settings, so a copy made while one raw is open pastes onto the next.
+/// The saved slot for the settings copied in this or a previous run.
 const CLIPBOARD_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.clipboard");
 
 /// The saved slot of the options the last Save Images used, Begin Numbering moved on: the next Save Options window
@@ -110,10 +112,49 @@ fn refuse_invalid(field: &str, plan: &Plan) -> Result<(), String> {
 }
 
 /// What Copy Edit Settings copied: the shown raw's settings and the fields of the groups copied.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "StoredCopy", into = "StoredCopy")]
 struct Copied {
     settings: RawDevelopSettings,
     fields: sync::Fields,
+}
+
+/// Store group names rather than borrowing field names from an earlier version of the application.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredCopy {
+    version: u8,
+    groups: Vec<serde_json::Value>,
+    settings: serde_json::Value,
+}
+
+impl From<Copied> for StoredCopy {
+    fn from(copy: Copied) -> Self {
+        Self { version: 1, groups: sync::group_names(&copy.fields), settings: serde_json::to_value(copy.settings).unwrap_or_default() }
+    }
+}
+
+impl TryFrom<StoredCopy> for Copied {
+    type Error = String;
+
+    fn try_from(stored: StoredCopy) -> Result<Self, Self::Error> {
+        if stored.version != 1 {
+            return Err("Unknown copied settings version".into());
+        }
+        let fields = sync::requested_fields("groups", &serde_json::Value::Array(stored.groups))?;
+        // RawDevelopSettings has defaults for missing fields. A truncated group must not paste those defaults.
+        if fields.iter().any(|field| stored.settings.get(*field).is_none()) {
+            return Err("Incomplete copied settings".into());
+        }
+        let settings: RawDevelopSettings = serde_json::from_value(stored.settings).map_err(|err| err.to_string())?;
+        settings.validate()?;
+        Ok(Self { settings, fields })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Clipboard {
+    copy: Option<Copied>,
 }
 
 /// Where the workspace's result goes: the footer's buttons follow it.
@@ -1152,7 +1193,7 @@ impl Checkpoint {
         // The batch wrote no saved scope, so only the state goes back.
         w.scope = self.scope;
         if w.copied != self.copied {
-            set_run_value(ctx, &CLIPBOARD_KEY, self.copied.clone());
+            set_saved_value(ctx, &CLIPBOARD_KEY, Clipboard { copy: self.copied.clone() });
             w.copied = self.copied;
         }
         w.picking = self.picking;
@@ -1963,7 +2004,7 @@ impl RawDevelopWorkspace {
     /// Reads the settings Apply Previous applies and the copied ones from their slots.
     fn read_slots(&mut self, ctx: &Context) {
         self.previous = saved_value::<Option<RawDevelopSettings>>(ctx, &PREVIOUS_KEY);
-        self.copied = run_value::<Option<Copied>>(ctx, &CLIPBOARD_KEY);
+        self.copied = saved_value::<Clipboard>(ctx, &CLIPBOARD_KEY).copy;
     }
 
     /// The raws the settings menu acts on: the selected ones, or the one shown without a filmstrip.
@@ -2073,7 +2114,7 @@ impl RawDevelopWorkspace {
     /// Copies the shown raw's `fields` for Paste Edit Settings, and announces it.
     fn copy(&mut self, ctx: &Context, fields: sync::Fields, words: &RawDevelopWords) {
         let copied = Copied { settings: self.settings.clone(), fields };
-        set_run_value(ctx, &CLIPBOARD_KEY, Some(copied.clone()));
+        set_saved_value(ctx, &CLIPBOARD_KEY, Clipboard { copy: Some(copied.clone()) });
         self.copied = Some(copied);
         match self.batch.as_mut() {
             // In a batch the copy is announced once the batch succeeds.
