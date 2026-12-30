@@ -484,6 +484,17 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     }
 }
 
+/// Craft patch (annotation layers): whether the optional content group or membership dictionary
+/// that an annotation names in its `/OC` hides it (ISO 32000-2 §12.5.2, Table 166).
+pub(crate) fn annotation_hidden_by_oc(annot: &Dict<'_>, context: &mut Context<'_>) -> bool {
+    if !xobject_oc(annot, context) {
+        return false;
+    }
+    let hidden = !context.ocg_state.is_visible();
+    context.ocg_state.end_marked_content();
+    hidden
+}
+
 fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
     let Some(oc_dict) = dict.get::<Dict<'_>>(OC) else {
         return false;

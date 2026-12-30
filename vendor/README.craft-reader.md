@@ -883,6 +883,10 @@ Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the f
 
 A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.
 
+## Annotations on a layer that is off
+
+A craft-libs patch, labeled `Craft patch (annotation layers)` in code comments of `hayro-interpret`. An annotation whose `/OC` names a group that is off, or a membership dictionary that hides it, isn't drawn (ISO 32000-2 §12.5.2, Table 166). The interpreter read the `/OC` of an XObject but not of an annotation. Test: `marked_content_tests::an_annotation_on_a_layer_that_is_off_is_not_drawn`.
+
 ## PNG palettes that end inside a color
 
 A craft-libs patch, labeled `Craft patch (PNG palettes)` in code comments of `vello_common`. `png` 0.18 panics when it expands a palette that ends inside a color. `Pixmap::from_png` returns an error for an indexed PNG with such a palette. The `vello_cpu` paints example calls this function to load an image for a pattern. Test: `pixmap::pdfcraft_tests::a_png_with_a_cut_palette_is_an_error` in `vello_common`.

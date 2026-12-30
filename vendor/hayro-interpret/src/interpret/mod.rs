@@ -14,8 +14,8 @@ use crate::pattern::{Pattern, ShadingPattern};
 use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
-    FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject,
-    outside_view,
+    FormXObject, ImageXObject, XObject, annotation_hidden_by_oc, draw_form_xobject,
+    draw_image_xobject, draw_xobject, outside_view,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -307,6 +307,10 @@ pub fn interpret_page<'a>(
                     .map(|(_, _, shown)| !*shown)
             });
             if overridden.unwrap_or(flags & (2 | 32) != 0) {
+                continue;
+            }
+            // Craft patch (annotation layers): nor is one on a layer that is off drawn.
+            if annotation_hidden_by_oc(&annot, context) {
                 continue;
             }
             // PdfCraft patch (56): Invisible (bit 1) hides an annotation of a type that isn't one
