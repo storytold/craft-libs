@@ -2,6 +2,8 @@
 
 pub mod common;
 pub mod header;
+pub mod window;
 
 pub use common::CommonWords;
 pub use header::HeaderWords;
+pub use window::WindowWords;

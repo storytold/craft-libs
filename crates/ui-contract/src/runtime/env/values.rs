@@ -298,3 +298,27 @@ impl crate::runtime::env::EnvValue for PopupRegion {
         PopupRegion(None)
     }
 }
+
+/// Where a dialog opens as a window of its own: on every desktop ([`Everywhere`](Self::Everywhere), the default) or
+/// only on macOS ([`MacOnly`](Self::MacOnly)). Set it in `RootEnv::values` to give one app source a per-OS mount
+/// policy; a narrower scope can restore the default. It shapes what a dialog's viewport mount asks for: on a desktop
+/// the policy excludes, the dialog keeps the layer the mount falls back to, title row and all. The mount a dialog
+/// takes and an app's own gates on where its dialogs will show both read [`dialog_windows_open`], so the two cannot
+/// disagree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DialogWindows {
+    /// In a window of its own on every desktop where viewports are available.
+    #[default]
+    Everywhere,
+    /// In a window of its own on macOS only; on other desktops the dialog shows on the layer its viewport mount
+    /// falls back to, so one app source gives native own windows on macOS and today's in-layer dialog elsewhere.
+    MacOnly,
+}
+
+/// Whether the dialog window policy ([`DialogWindows`]) lets a dialog-class viewport mount open a window of its own
+/// in `env`'s scope: always under `Everywhere`, on macOS alone under `MacOnly`. A dialog's mount and an app's gate on
+/// where the dialog will show read this same rule, with the env of the scope the dialog shows in.
+pub fn dialog_windows_open(env: &super::Env) -> bool {
+    env.get::<DialogWindows>() != DialogWindows::MacOnly || env.view().os() == craft_host::target::Os::Mac
+}

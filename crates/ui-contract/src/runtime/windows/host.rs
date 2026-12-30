@@ -12,6 +12,7 @@ use crate::runtime::egui::injected::{self, InjectedPointer, Released};
 use crate::runtime::egui::input_filter;
 use crate::runtime::egui::screenshot::{ScreenshotFacts, ScreenshotSlot};
 use crate::runtime::egui::{pass, screenshot, viewports};
+use crate::runtime::env::Env;
 use crate::runtime::frame::PerViewport;
 use crate::runtime::{inputs, replay};
 use craft_behavior::placement::Placement;
@@ -140,6 +141,17 @@ impl WindowHost {
     /// maximized.
     pub fn opens_windows(&self) -> bool {
         super::opens_over(&self.ctx, pass::current_viewport(&self.ctx))
+    }
+
+    /// Whether a dialog-class viewport mount opened in the running pass shows in an OS window of its own:
+    /// [`opens_windows`](Self::opens_windows) and the per-OS dialog window policy
+    /// ([`DialogWindows`](crate::runtime::env::DialogWindows)) allows it. Read it with the env of the scope the
+    /// dialog shows in. An app that gates its own drawing — a dim, a title-bar handle — on where its dialogs will
+    /// show reads this, not `opens_windows`, so the gate cannot disagree with the mount the policy decides from the
+    /// same rule ([`dialog_windows_open`](crate::runtime::env::dialog_windows_open)). Docking floats and other
+    /// non-dialog windows keep reading `opens_windows`, which the policy does not touch.
+    pub fn opens_dialog_windows(&self, env: &Env) -> bool {
+        self.opens_windows() && crate::runtime::env::dialog_windows_open(env)
     }
 
     /// Whether the platform reports where windows are on the desktop and moves them there; false on Wayland.

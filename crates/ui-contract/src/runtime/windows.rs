@@ -104,7 +104,8 @@ const HIDDEN_FOCUS_WAIT: f64 = 1.0;
 /// focus, or a lifted window's focus that waits for the app to be active ([`follow_activity`]).
 const ACTIVE_POLL_SECONDS: f64 = 2.0;
 
-/// A preferred window refused by the host. Its dialog may close before the fallback layer can draw.
+/// A window the host refused to attach. Its container runs on the fallback layer for the rest of the opening; the
+/// dialog may close before the fallback layer can draw.
 struct FailedWindow {
     id: Id,
     owner: Option<(ViewportId, Id)>,
@@ -154,7 +155,7 @@ pub(crate) struct Shared {
     source_pointer: Option<host::DesktopPoint>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
-    /// Preferred windows that failed to open, with the root frame their fallback was last shown in.
+    /// Windows that failed to open, with the root frame their fallback was last shown in.
     failed_windows: Vec<FailedWindow>,
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
@@ -1941,7 +1942,7 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
     overlay::modal_viewport(ctx, pass::current_viewport(ctx))
 }
 
-/// A preferred window could not be attached. Run the next pass on its layer, including measurement.
+/// A window could not be attached. Run the next pass on its layer, including measurement.
 /// A windowless root has no visible layer to offer.
 pub(crate) fn fall_back_to_layer(ctx: &Context, id: Id) -> bool {
     if pass::current_viewport(ctx) == ViewportId::ROOT && windowless_root(ctx) {
@@ -1965,6 +1966,13 @@ pub(crate) fn keep_fallback(ctx: &Context, id: Id) {
     });
 }
 
+/// Whether container `id` shows on its layer because the host refused its own window earlier in this opening: the
+/// record `fall_back_to_layer` pushed and `keep_fallback` keeps while the fallback shows. A layer shown by choice — a
+/// mount policy, a host without OS windows, an opener the window would cover — has no record.
+pub(crate) fn refused_fallback(ctx: &Context, id: Id) -> bool {
+    shared(ctx, |shared| shared.failed_windows.iter().any(|window| window.id == id))
+}
+
 /// A new dialog may reuse the same id before the next frame can retire the closed one's fallback.
 pub(crate) fn clear_fallback(ctx: &Context, id: Id) {
     shared(ctx, |shared| shared.failed_windows.retain(|window| window.id != id));
@@ -1985,7 +1993,9 @@ pub(crate) fn clear_dialog_fallbacks(ctx: &Context, viewport: ViewportId, dialog
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
 pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
-    if spec.is_none() && shared(ctx, |shared| shared.failed_windows.iter().any(|window| window.id == id)) {
+    // A window the host refused earlier in this opening stays on its layer (`refused_fallback`), whatever spec it
+    // opened with: retrying the attach every pass would loop, and the next opening retries it.
+    if refused_fallback(ctx, id) {
         return false;
     }
     if spec.is_some_and(|spec| spec.over_full_screen) {

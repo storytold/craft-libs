@@ -15,6 +15,7 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{self, Driver};
 use crate::runtime::overlay::{self, Backdrop, CloseReason, OpenEntry, Rank};
 use crate::runtime::windows::{self, LiftOpen, PopupOpen, PopupRoom, WindowSpec};
+use crate::runtime::words::WindowWords;
 use craft_behavior::{MotionKind, MotionMode, Playback};
 use craft_host::target::Os;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
@@ -356,6 +357,21 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         Env::restore(ctx, installed);
     });
     overlay::end_layer(ctx);
+    // A container whose own window the host refused runs on this layer for the rest of the opening: a bad-tone edge
+    // around it and, once per appearance, an announcement say the run is degraded, so the clue is not colour alone.
+    // A layer shown by choice — a mount policy, a host without OS windows, an opener the window would cover — has no
+    // refusal record and no clue.
+    if !layer.exiting && windows::refused_fallback(ctx, layer.id) {
+        let stroke = egui::Stroke::new(
+            layer.env.tokens.stroke.medium,
+            crate::style::rgba_color(layer.env.tokens.color.status.bad.solid),
+        );
+        let radius = egui::CornerRadius::from(layer.env.tokens.shape.radius.window);
+        ctx.layer_painter(shown.layer).rect_stroke(shown.rect, radius, stroke, egui::StrokeKind::Inside);
+        if appears {
+            access::announce(ctx, layer.env.words::<WindowWords>().own_window_refused.as_str(), access::Politeness::Polite);
+        }
+    }
     if sized {
         layout_memory::record(ctx, size_id, shown.rect.size());
     }

@@ -27,6 +27,7 @@ pub use alert::{Alert, AlertOutput, HostedAlert};
 pub use blocking::{BlockingOverlay, BlockingOverlayStyle};
 /// The answers and scopes of the unsaved-changes question, beside it so an app needs one import path.
 pub use craft_quit::{CloseAnswer, CloseScope};
+pub use crate::runtime::env::DialogWindows;
 pub use frame::{
     DialogCloseLook, DialogFrame, DialogFrameStyle, DialogHeaderLook, DialogOutput, DialogTitleAlign, FooterCx, FooterHooks, close_button,
     set_close_button,
@@ -36,7 +37,7 @@ pub use held::{HeldAnswer, HeldOk, HoldsOk};
 pub use host::dialog_probe;
 pub use host::{ChildDialog, DialogHost, DialogResult, DrawnColors, FieldRefusal, OpenDialog, Opening, StackDialog, StartupStage};
 pub use job_progress::{JobAnswer, JobProgress, JobProgressOutput};
-pub use modal::{ButtonPlace, Dialog, DialogPlacement, DialogStyle, DialogWindows, TitleSlot};
+pub use modal::{ButtonPlace, Dialog, DialogPlacement, DialogStyle, TitleSlot};
 pub use prompt::{Prompt, PromptLook, PromptOutput};
 pub use prompts::{PromptAnswer, PromptChoice, PromptKind, StandardPrompt, StandardPromptOutput};
 pub use recovery::{RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, RecoveryOutput};

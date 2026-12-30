@@ -89,7 +89,11 @@ impl BodyHooks<'_> {
         }
         let (comp, core) = pass.split();
         let id = core.id;
-        if !self.open && comp.container_props().implicit_viewport.is_some() {
+        // A closed viewport mount drops its refusal record, so the next opening tries its own window again: an
+        // implicit one, as before, and an explicit-spec one, which could not fall back before.
+        if !self.open
+            && (comp.container_props().implicit_viewport.is_some() || matches!(comp.container_props().mount, Mount::Viewport { .. }))
+        {
             crate::runtime::windows::clear_fallback(&core.ctx, id);
         }
         // A popup's layer leaves its open state to the popup's slot, which its close (`note_layer_closed`) writes.

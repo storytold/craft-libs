@@ -55,7 +55,9 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         Mount::FullWindow => full_window(props.focus),
         Mount::Viewport { fallback, spec } => {
             let viewports = windows::mount_window(ctx, at.id, spec.as_ref());
-            if !viewports && open && props.implicit_viewport.is_some() {
+            // A refused window stays on its layer for the rest of the opening: the record lives while the fallback
+            // shows, whatever spec the mount opened with.
+            if !viewports && open {
                 windows::keep_fallback(ctx, at.id);
             }
             // A full-window container without OS windows covers the main window, as `Mount::FullWindow` does.
@@ -76,7 +78,6 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
                     spec: spec.clone(),
                     dismissed: None,
                     unopened: None,
-                    preferred: props.implicit_viewport.is_some(),
                 };
                 Mounted { host: Box::new(viewport), exiting: false }
             } else {
@@ -411,8 +412,6 @@ struct ViewportHost {
     dismissed: Option<CloseReason>,
     /// Set when the window could not be opened in this frame.
     unopened: Option<CloseReason>,
-    /// Only a preferred window can return to its layer after a failed attach.
-    preferred: bool,
 }
 
 impl Host for ViewportHost {
@@ -544,7 +543,9 @@ impl Host for ViewportHost {
         if !windows::take_close_request(&ctx, id) {
             return;
         }
-        if !attached && self.preferred && windows::fall_back_to_layer(&ctx, id) {
+        // A window that could not be attached runs on its fallback layer for the rest of the opening, whatever spec
+        // it opened with; a windowless root has no layer to offer and closes instead.
+        if !attached && windows::fall_back_to_layer(&ctx, id) {
             return;
         }
         self.unopened = Some(CloseReason::Requested);

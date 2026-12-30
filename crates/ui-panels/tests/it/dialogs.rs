@@ -4419,7 +4419,8 @@ fn an_os_framed_window_dialog_is_measured_with_its_title_note() {
 
 /// `DialogWindows::MacOnly` gives one app source its per-OS mount policy: the same viewport mount opens an own
 /// window on macOS and keeps the fallback layer on other desktops. The default ([`DialogWindows::Everywhere`])
-/// changes nothing: on another desktop the same mount still opens its own window.
+/// changes nothing: on another desktop the same mount still opens its own window. An app's own gate on where the
+/// dialog will show ([`WindowHost::opens_dialog_windows`]) reads the same policy, so it agrees with the mount.
 #[trial]
 fn a_viewport_dialog_follows_the_per_os_window_policy() {
     use craft_host::target::{Caps, ShellInfo};
@@ -4439,7 +4440,10 @@ fn a_viewport_dialog_follows_the_per_os_window_policy() {
             root.values.set(policy);
             windows.root_env(root);
         }
+        let gate = Cell::new(false);
         let first = windows.frame(vec![], vec![], |ui| {
+            // The app's own gate, read in the scope the dialog shows in, against the mount the policy decides.
+            gate.set(WindowHost::of(ui.ctx()).opens_dialog_windows(&craft_ui::runtime::env::Env::of(ui)));
             let mut open = true;
             Dialog::new("Options")
                 .viewport_with(WindowSpec::dialog().chrome(WindowChrome::Native))
@@ -4449,7 +4453,9 @@ fn a_viewport_dialog_follows_the_per_os_window_policy() {
                     ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
                 });
         });
-        first.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some("Options"))
+        let own_window = first.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some("Options"));
+        assert_eq!(gate.get(), own_window, "the app's gate agrees with the mount on {os:?}");
+        own_window
     };
     for (os, own_window) in [(Os::Mac, true), (Os::Linux, false), (Os::Windows, false)] {
         assert_eq!(
@@ -4462,6 +4468,146 @@ fn a_viewport_dialog_follows_the_per_os_window_policy() {
         opens_own_window(Os::Linux, None),
         "the default policy leaves another desktop as it was: the mount still opens its own window"
     );
+}
+
+/// The dialog of the refused-mount trials: an explicit-spec viewport mount with a plain body, titled "Options".
+fn refused_mount_dialog(ui: &mut Ui, open: &mut bool) {
+    Dialog::new("Options")
+        .viewport_with(craft_ui::runtime::windows::WindowSpec::dialog().chrome(WindowChrome::Native))
+        .opened(Bind::bound(open))
+        .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+        .show(ui, |ui, _| {
+            ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+        });
+}
+
+/// A windows kit on a shell of `os`, with the main window at the trials' rect.
+fn trial_windows(os: Os) -> craft_ui_test_kit::windows::Windows {
+    let shell = craft_host::target::ShellInfo::default().os(os).caps(craft_host::target::Caps::native(os));
+    let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+        shell,
+        Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+    ));
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    windows
+}
+
+/// A refused explicit-spec mount falls back to its layer for the rest of the opening and tries its own window again
+/// on the next opening, as a spec-less mount does: the refusal does not close the dialog.
+#[trial]
+fn a_refused_explicit_window_mount_falls_back_to_its_layer_and_retries_when_reopened() {
+    let windows = trial_windows(Os::Mac);
+    let mut open = true;
+    // The window opens once, so its viewport is known; then every attach of it is refused.
+    let first = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    let child = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the window opens").0;
+    open = false;
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    }
+    windows.refuse(child);
+    // The refused attach leaves the dialog open on its layer, the window tried once for the whole opening.
+    open = true;
+    let mut out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    for _ in 0..4 {
+        assert!(open, "a refused window did not close the dialog");
+        out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    }
+    let (_, tree) = out.trees.iter().find(|(id, _)| *id == ViewportId::ROOT).expect("the opener has a tree");
+    assert!(tree.with_role(Role::BUTTON).iter().any(|button| tree.name_of(*button) == Some("OK")), "the dialog shows on its layer");
+    assert_eq!(windows.refused_attempts(child), 1, "the window is tried once per opening");
+    // The next opening tries the window again and falls back again.
+    open = false;
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    }
+    open = true;
+    out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    for _ in 0..3 {
+        assert!(open, "a refused window did not close the dialog");
+        out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    }
+    assert_eq!(windows.refused_attempts(child), 2, "the next opening tries the window again");
+    let (_, tree) = out.trees.iter().find(|(id, _)| *id == ViewportId::ROOT).expect("the opener has a tree");
+    assert!(tree.with_role(Role::BUTTON).iter().any(|button| tree.name_of(*button) == Some("OK")), "the dialog shows on its layer again");
+}
+
+/// The plain in-layer dialog of the clue trial: no viewport mount asked.
+fn layer_dialog(ui: &mut Ui, open: &mut bool) {
+    Dialog::new("Options")
+        .opened(Bind::bound(open))
+        .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+        .show(ui, |ui, _| {
+            ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+        });
+}
+
+/// The announcement of a dialog running on its layer because its own window was refused.
+const REFUSAL_CLUE: &str = "its own window could not be opened";
+
+/// Whether the root's last pass painted a stroke in the bad-tone colour `bad` and announced the refusal clue.
+fn clue_of(out: &craft_ui_test_kit::windows::Out, bad: egui::Color32) -> (bool, bool) {
+    let shapes = out.shapes.iter().rfind(|(id, _)| *id == ViewportId::ROOT).map(|(_, shapes)| shapes).expect("the root painted");
+    let tree = out.trees.iter().rfind(|(id, _)| *id == ViewportId::ROOT).map(|(_, tree)| tree).expect("the root reported");
+    let edge = shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color == bad));
+    let said = tree.with_role(Role::STATUS).iter().any(|node| tree.name_of(*node).is_some_and(|name| name.contains(REFUSAL_CLUE)));
+    (edge, said)
+}
+
+/// A dialog running on its layer because its own window was refused shows the degraded clue — a bad-tone edge
+/// around it and an announcement, so the clue is not colour alone — while a dialog on its layer by choice shows
+/// neither: not under the per-OS mount policy, and not as a plain layer.
+#[trial]
+fn a_refused_window_dialog_shows_its_degraded_clue_and_a_dialog_on_its_layer_by_choice_does_not() {
+    use craft_ui::runtime::env::RootEnv;
+
+    // The scope's bad-tone colour, read where the dialog shows; the theme never changes in this trial.
+    let bad = Cell::new(egui::Color32::TRANSPARENT);
+    let mut open = true;
+
+    // A refused explicit-spec mount: the clue shows.
+    let windows = trial_windows(Os::Mac);
+    let first = windows.frame(vec![], vec![], |ui| {
+        bad.set(craft_ui::style::rgba_color(craft_ui::runtime::env::Env::of(ui).tokens.color.status.bad.solid));
+        refused_mount_dialog(ui, &mut open);
+    });
+    let child = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the window opens").0;
+    open = false;
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    }
+    windows.refuse(child);
+    open = true;
+    let mut out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    for _ in 0..4 {
+        out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    }
+    let (edge, said) = clue_of(&out, bad.get());
+    assert!(edge, "the refused dialog wears the bad-tone edge");
+    assert!(said, "the refusal is announced");
+
+    // The per-OS mount policy keeps the dialog on its layer by choice: no refusal record, no clue.
+    let windows = trial_windows(Os::Linux);
+    let mut root = RootEnv::default();
+    root.values.set(DialogWindows::MacOnly);
+    windows.root_env(root);
+    let mut out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    for _ in 0..4 {
+        out = windows.frame(vec![], vec![], |ui| refused_mount_dialog(ui, &mut open));
+    }
+    let (edge, said) = clue_of(&out, bad.get());
+    assert!(!edge, "a dialog on its layer by policy wears no bad-tone edge");
+    assert!(!said, "a dialog on its layer by policy announces no refusal");
+
+    // A plain in-layer dialog: no viewport mount asked, no clue.
+    let windows = trial_windows(Os::Mac);
+    let mut out = windows.frame(vec![], vec![], |ui| layer_dialog(ui, &mut open));
+    for _ in 0..4 {
+        out = windows.frame(vec![], vec![], |ui| layer_dialog(ui, &mut open));
+    }
+    let (edge, said) = clue_of(&out, bad.get());
+    assert!(!edge, "a plain layer dialog wears no bad-tone edge");
+    assert!(!said, "a plain layer dialog announces no refusal");
 }
 
 /// A resizable dialog in a window of its own opens at its content's size, which is the least the window may be
