@@ -43,45 +43,51 @@ impl Outcome for ThemeChipOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ThemeChipStyle {
+    /// The least size, and the padding: the shared one is room inside the outline, and what an app adds to it stands
+    /// around the outline.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The chip's size inside its padding. `Swatch`: a medium control's height across, a small control's height down.
-    /// `Sequencer`: the sum of its parts, the steps across and the strip, the well and the name line down.
-    size: Vec2,
+    pub focus: FocusLook,
+    /// `Swatch`: the chip's size inside its padding, a medium control's height across, a small control's height down. A
+    /// `Sequencer` is as large as its parts.
+    pub size: Vec2,
     /// The outline: the card border, the muted ink under the pointer, the accent when chosen.
-    outline: Stateful<StyleColor>,
+    pub outline: Stateful<StyleColor>,
     /// The corner radius of the outline and of the miniature.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// The room between the outline and the miniature.
-    inset: f32,
+    pub inset: f32,
     /// The height of the chrome strip along the miniature's top.
-    strip: f32,
+    pub strip: f32,
     /// The diameter of the accent dot.
-    dot: f32,
+    pub dot: f32,
     /// `Sequencer`: the height of the well of steps.
-    well: f32,
+    pub well: f32,
     /// `Sequencer`: the corner radius of the well and of its steps, a sunken area's.
-    well_radius: CornerRadius,
+    pub well_radius: CornerRadius,
     /// `Sequencer`: the width of one step.
-    step: f32,
+    pub step: f32,
     /// `Sequencer`: the room between neighbouring steps, under the strip and above the name line.
-    step_gap: f32,
+    pub step_gap: f32,
     /// `Sequencer`: the room between the well's edge and its steps.
-    well_pad: f32,
+    pub well_pad: f32,
     /// `Sequencer`: the type role of the theme's name.
-    name: TypeRole,
-    /// The diameter of the favourite badge: a standard icon's side.
-    badge: f32,
-    /// The badge's fill, the raised surface, and its edge, the card border.
-    badge_fill: StyleColor,
-    badge_edge: StyleColor,
+    pub name: TypeRole,
+    /// The diameter of the favourite badge, and the side of its press area: a standard icon's side. It holds a `star` an
+    /// app enlarged.
+    pub badge: f32,
+    /// The badge's fill: the raised surface.
+    pub badge_fill: StyleColor,
+    /// The badge's edge: the card border.
+    pub badge_edge: StyleColor,
     /// The side of the star in the badge: a small icon's.
-    star: f32,
-    /// The star of a favourite (the accent) and of a theme that is not one (the muted ink).
-    star_on: StyleColor,
-    star_off: StyleColor,
+    pub star: f32,
+    /// The star of a favourite: the accent.
+    pub star_on: StyleColor,
+    /// The star of a theme that is not a favourite: the muted ink.
+    pub star_off: StyleColor,
 }
 
 /// The sampled theme's colours a miniature paints, resolved in the chip's mode: never the interface's own theme, so

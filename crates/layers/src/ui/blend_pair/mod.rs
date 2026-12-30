@@ -44,8 +44,9 @@ pub enum BlendArrangement {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BlendPairStyle {
+    /// Padding, the least size and the gap between the select and the field.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     gap: f32,
 }
 

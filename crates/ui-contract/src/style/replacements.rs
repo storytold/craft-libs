@@ -68,4 +68,5 @@ impl Frozen {
     pub(crate) fn of<K: StyleKey, S: ComponentStyle>(ctx: &egui::Context) -> Option<Replacement<K, S>> {
         Service::<Frozen>::run(ctx, |frozen| frozen.get::<K, S>())
     }
+
 }

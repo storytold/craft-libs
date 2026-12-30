@@ -54,20 +54,24 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PointPickerStyle {
+    /// The padding around the well, and the least size with it: a plot, or where the well narrows ([`PointPickerLeast`],
+    /// [`PointPicker::least`]) how far it does.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The length of the cross at the point.
-    thumb: f32,
-    /// The ring at the point.
-    marker: MarkerLook,
+    pub focus: FocusLook,
+    /// The length of the cross at the point ([`PointMark::Cross`]).
+    pub thumb: f32,
+    /// The ring at the point ([`PointMark::Ring`], [`PointMark::Puck`]).
+    pub marker: MarkerLook,
     /// The fill of the puck: the accent, the colour a value under the hand reads in.
-    puck: StyleColor,
-    /// How far a puck's travel stands in from the plot's edge, so it stays whole at the ends: `space.pad.control`.
-    puck_inset: f32,
+    pub puck: StyleColor,
+    /// How far a puck's travel stands in from the plot's edge, so it stays whole at the ends: `space.pad.control`. It stands in
+    /// further by what `marker` is larger than the tokens make it.
+    pub puck_inset: f32,
     /// The side of the square that grabs the point.
-    hit: f32,
+    pub hit: f32,
     /// The well's least side: a plot's height in control heights (`least`), else the square that grabs the point.
     least: f32,
     /// The well narrows in a row too short for a plot (a `least` side asked for, or [`PointPickerLeast::Grab`]);

@@ -130,6 +130,7 @@ pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
+pub use view::table::{ChordChipStyle, CommandRowStyle, ShortcutTableStyle};
 pub use words::{ShortcutWords, kys_error_text, trigger_text};
 
 use state::Env;

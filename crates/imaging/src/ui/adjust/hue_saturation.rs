@@ -487,12 +487,13 @@ impl<'a> HueSaturationEditor<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EditedMarkStyle {
+    /// The least size. The dot grows with the height of its rect, padding included.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The slot: a swatch wide, `space.gap.tight` tall.
-    slot: Vec2,
+    pub metrics: Metrics,
+    /// The slot: as wide as the swatch above it, `space.gap.tight` tall. The dot is a share of its height.
+    pub slot: Vec2,
     /// The dot.
-    dot: StyleColor,
+    pub dot: StyleColor,
 }
 
 /// The mark under a range swatch: a dot while the range is edited. Its slot is always there, so the row keeps its

@@ -21,11 +21,11 @@ pub struct LineGuideStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The line.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The halo under the line, so it reads on any image.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The radius of the dot at the line's start: the thick stroke, so the disc is twice that across.
-    dot: f32,
+    pub dot: f32,
 }
 
 /// The shortest line, in points on screen, that is drawn: a lag shorter than this shows nothing.

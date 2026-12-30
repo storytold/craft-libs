@@ -110,15 +110,18 @@ pub enum MenuTitleLook {
 /// highlight (`CommandHighlight`) under the pointer and while its menu is open or the keyboard is on it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TitleFaceStyle {
+pub struct TitleFaceStyle {
+    /// The surface: clear at rest, the command highlight on the active title.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The room on each side of the title's text and the title's height, as [`MenuTitleLook`] and [`MenuTitlePad`] set them.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
+    /// The title, in the type of [`MenuTitleRole`]: `text.normal`, and the command highlight's ink on the active title.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     #[style(icon)]
     icon: IconLook,
     face: FaceLook,
@@ -222,10 +225,12 @@ impl Component for TitleFace {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuBarStyle {
+    /// Padding around the titles and the least size. The gap has no effect: the titles' own padding sets them apart.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// A title's text without its marker, and its mnemonic: the letter and its character index in the text, none for a

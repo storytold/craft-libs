@@ -111,11 +111,15 @@ pub enum PathGrab {
 pub struct PathTextMarkersStyle {
     #[style(metrics)]
     metrics: Metrics,
-    handle: HandleLook,
-    line: StyleColor,
-    halo: StyleColor,
-    /// The hit radius of a mark.
-    hit: f32,
+    /// The round end mark with its overflow plus; its side also sizes the start mark's cross, whose colours are `line`
+    /// and `halo`.
+    pub handle: HandleLook,
+    /// The start mark's cross: `overlay.line`.
+    pub line: StyleColor,
+    /// The wider stroke under the start mark's cross: `overlay.halo`.
+    pub halo: StyleColor,
+    /// The hit radius of a mark: change it with `handle`.
+    pub hit: f32,
 }
 
 /// The press the markers are dragging with, kept from the press to its release.

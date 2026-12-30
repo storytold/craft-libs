@@ -21,6 +21,7 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DockRootStyle {
+    /// Unused: the root fills its room.
     #[style(metrics)]
     metrics: Metrics,
     /// The docking sizes: bands, zones, least extents and the float window.

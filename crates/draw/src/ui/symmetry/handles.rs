@@ -29,8 +29,9 @@ const HANDLE: u64 = 1;
 pub struct SymmetryHandlesStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// A press within this radius of the centre or the rotation handle takes it.
-    hit: f32,
+    /// A press within this radius of the centre or the rotation handle takes it: `size.hit.target`. Change it with the
+    /// marks of [`SymmetryOverlay`](super::SymmetryOverlay)'s style.
+    pub hit: f32,
 }
 
 /// The drag a part is held with, kept from the press to the release.

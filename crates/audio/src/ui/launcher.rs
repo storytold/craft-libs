@@ -44,41 +44,51 @@ fn slot_part(position: usize, column: usize, scenes: usize) -> PartRef {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ClipLauncherStyle {
+    /// The least size. The launcher lays its parts out from its whole rect: padding only makes it larger, and `gap` spaces them.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The gap between slots, rows and the header.
-    gap: f32,
-    /// A slot's width: its inset, a number field's room for the name, the ring and the inset at its end.
-    pad_width: f32,
-    /// A slot's height: the name's line and the mode's line between the insets.
-    pad_height: f32,
+    pub gap: f32,
+    /// The least width of a slot, and of its scene key: its inset, `name_width`, the ring and the inset at its end. A slot
+    /// is never narrower than these parts, nor than a scene key whose glyph or gap an app enlarged, with `name_width` for
+    /// its caption.
+    pub pad_width: f32,
+    /// The least height of a slot: the name's line and the mode's line between the insets, which it always holds. A stop
+    /// button or a glyph an app enlarged makes the slots as high, and an enlarged ring as high as it with the insets.
+    pub pad_height: f32,
     /// The header's width before the first column: a field's width.
-    head: f32,
-    /// The scene row's height and the stop button's side: a control's height.
-    control: f32,
-    /// The lamp's side and the scene key's and stop button's glyph.
-    glyph: f32,
+    /// The header's width before the first column: a field's width. What an app adds to the stop button, the lamp and the
+    /// gaps between them widens it, so the track's name keeps its room.
+    pub head: f32,
+    /// The scene row's height and the stop button's side: a control's height. Both hold a `glyph` an app enlarged.
+    pub control: f32,
+    /// The scene key's and stop button's glyph, and the lamp's place: a lamp an app enlarged or padded has as much as it
+    /// measures.
+    pub glyph: f32,
     /// How far a slot's text and ring stand in from its edges.
-    inset: f32,
-    /// The progress ring's radius: half a control's icon.
-    ring: f32,
+    pub inset: f32,
+    /// The progress ring's radius: half a control's icon. The slot's text keeps clear of it.
+    pub ring: f32,
     /// The line of a slot's name and of its mode caption.
     name_line: f32,
     caption_line: f32,
-    radius: CornerRadius,
+    /// The corners of the slots, the scene keys and the stop buttons.
+    pub radius: CornerRadius,
     /// A hole's fill: the sunken surface.
-    hole: StyleColor,
-    /// A scene key's fill and its edge.
-    key_fill: StyleColor,
-    edge: StyleColor,
+    pub hole: StyleColor,
+    /// A scene key's and a stop button's fill: the raised surface.
+    pub key_fill: StyleColor,
+    /// The edge of a slot, a scene key and a stop button: `line.control_edge`.
+    pub edge: StyleColor,
     /// The panel's ink, for the scene keys and the track names.
-    ink: StyleColor,
+    pub ink: StyleColor,
     /// A playing slot's edge and ring.
-    playing: StyleColor,
+    pub playing: StyleColor,
     /// A queued slot's edge.
-    queued: StyleColor,
+    pub queued: StyleColor,
 }
 
 /// A composite of parts: a scene row of launch keys, a header per track (a stop button, a playing lamp, the name) and a

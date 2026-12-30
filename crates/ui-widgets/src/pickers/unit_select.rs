@@ -19,12 +19,13 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UnitSelectStyle {
+    /// The gap between the field and the select, the padding around the two, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The width of the number field; the select has the room after it.
-    number: f32,
+    pub number: f32,
     /// The width of the number field of a content-sized unit select: one number cell.
-    cell: f32,
+    pub cell: f32,
 }
 
 /// The output of a unit select: the number's edit, the unit's edit when a unit was picked, and the number field's

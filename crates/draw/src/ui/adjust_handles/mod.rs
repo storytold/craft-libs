@@ -18,7 +18,9 @@ use egui::{Response, Vec2};
 pub struct AdjustHandlesStyle {
     #[style(metrics)]
     metrics: Metrics,
-    handle: HandleLook,
+    /// The circle at each adjustment point: the shared handle look, filled with `color.data.yellow` in every state. The
+    /// tool takes the presses, at a reach of its own.
+    pub handle: HandleLook,
 }
 
 /// Paint-only circle handles at document points, using the shared handle painter and yellow data colour.

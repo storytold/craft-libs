@@ -37,15 +37,24 @@ impl Default for InspectLayers {
 pub struct InspectOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
-    guide: StyleColor,
-    band: StyleColor,
-    stroke: StyleColor,
-    flagged: StyleColor,
-    halo: StyleColor,
-    marquee: StyleColor,
-    marquee_fill: StyleColor,
-    badge: StyleColor,
-    badge_text: StyleColor,
+    /// The hairline round each component's content, inside its padding: `overlay.guide`.
+    pub guide: StyleColor,
+    /// The tint over each component's padding: a faint `overlay.guide`.
+    pub band: StyleColor,
+    /// The outline of a hit area: `overlay.stroke`.
+    pub stroke: StyleColor,
+    /// The outline of a hit area smaller than `min_target`: `status.bad.solid`.
+    pub flagged: StyleColor,
+    /// The wider line behind a hit area's outline, and the ring round a badge: `overlay.halo`.
+    pub halo: StyleColor,
+    /// The outline of the component the inspector points at: `overlay.marquee`.
+    pub marquee: StyleColor,
+    /// The tint over the component the inspector points at: a faint `overlay.marquee`.
+    pub marquee_fill: StyleColor,
+    /// The fill of the round badge that numbers a focus stop: `status.info.solid`.
+    pub badge: StyleColor,
+    /// The number on a badge: `text.on_status`.
+    pub badge_text: StyleColor,
     /// The width of the ring round a badge: `stroke.thin`.
     badge_ring: f32,
     /// Hit areas under this size across are flagged.

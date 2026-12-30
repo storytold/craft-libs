@@ -463,41 +463,55 @@ impl TransformBoxWords {
 pub struct TransformBoxStyle {
     #[style(metrics)]
     metrics: Metrics,
-    handle: HandleLook,
-    /// The handle of the document looks ([`BoxLook::handle_look`]).
-    document_handle: HandleLook,
-    line: StyleColor,
-    halo: StyleColor,
+    /// The handles of the standard look: its side is the corners', `edge_side` the sides' and `pin_side` a corner pin's.
+    /// Its fill and stroke are the rotate handle's knob's too.
+    pub handle: HandleLook,
+    /// The handles of the document looks ([`BoxLook::handle_look`]): its side is the corners' and the rotate handle's. Its
+    /// rim, and its fill while the box is disabled, are `neutral` until an app gives them a colour here.
+    pub document_handle: HandleLook,
+    /// The standard look's frame, rotate stem and reference point, unless the host gives a colour: `overlay.line`.
+    pub line: StyleColor,
+    /// The wider stroke under the standard look's frame and rotate stem and under the reference point: `overlay.halo`.
+    pub halo: StyleColor,
     /// The frame, the handle rims and the rotate handle of the document look.
-    neutral: StyleColor,
+    pub neutral: StyleColor,
     /// The hit radius of a corner or side handle.
-    handle_reach: f32,
+    /// The hit radius of a corner or side handle, of a line's ends and of the rotate handle and knob: change it with
+    /// their sizes. A host that gives handles a side of their own gets at least that side, and one that gives the
+    /// bands a press takes a handle in gets those.
+    pub handle_reach: f32,
     /// How far a side's band reaches outside the box.
-    side_band: f32,
-    /// The hit radius of the reference point and of the centre.
-    hit: f32,
+    pub side_band: f32,
+    /// The hit radius of the reference point and of the centre: change it with `pivot_radius` and `pivot_arm`.
+    pub hit: f32,
     /// The least size a part's hit shape takes across (`size.hit.target`).
     hit_target: f32,
-    /// How far from a corner the rotate pointer shows outside the box.
-    rotate_reach: f32,
-    band_inner: f32,
-    band_outer: f32,
-    pivot_radius: f32,
-    pivot_arm: f32,
+    /// How far from a corner the rotate pointer shows outside the box, and from its side the knob of
+    /// [`RotateZone::Knob`] stands.
+    pub rotate_reach: f32,
+    /// How far outside the box the rotate band at each corner begins, in points.
+    pub band_inner: f32,
+    /// How far outside the box the rotate band reaches, and its length along both sides from the corner, in points.
+    pub band_outer: f32,
+    /// The radius of the reference point's circle, in points.
+    pub pivot_radius: f32,
+    /// How far each arm of the reference point's cross reaches from its centre, in points.
+    pub pivot_arm: f32,
     /// The side of a side handle; a corner's is the handle look's.
-    edge_side: f32,
+    pub edge_side: f32,
     /// The side of a corner pin, a corner of a box in `TransformMode::Distort`: the standard handle's under every
     /// `BoxHandles`, since a pin is the one thing its box drags.
-    pin_side: f32,
-    /// The rotate handle's stem, from the side to the knob's centre.
-    rotate_stem: f32,
-    /// The radius of the rotate handle's knob.
-    rotate_knob: f32,
+    pub pin_side: f32,
+    /// The stem of [`RotateZone::Handle`], from the side to the knob's centre.
+    pub rotate_stem: f32,
+    /// The radius of the rotate handle's knob in the standard look.
+    pub rotate_knob: f32,
     /// The round widget at a live line's middle: the corner widgets' look.
     widget: CornerStyle,
-    /// The fill and the plus of an [`OverflowMark::Alert`] corner.
-    alert: StyleColor,
-    on_alert: StyleColor,
+    /// The fill of an [`OverflowMark::Alert`] corner: `status.bad.solid`.
+    pub alert: StyleColor,
+    /// The plus on an [`OverflowMark::Alert`] corner: `text.on_status`.
+    pub on_alert: StyleColor,
 }
 
 /// Why the box asks to apply.

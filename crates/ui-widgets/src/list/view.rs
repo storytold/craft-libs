@@ -45,10 +45,12 @@ impl DocumentRows {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off

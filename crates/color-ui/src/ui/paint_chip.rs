@@ -230,35 +230,37 @@ pub enum PaintChipSize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PaintChipStyle {
+    /// The least size. The well, or a compact chip's slot, fills it: padding only makes it larger, and there is no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The well's size.
-    well: egui::Vec2,
-    /// The chip's size before the room of its mark: the well's, or for a compact chip the slot round it. A swatch
-    /// chip's is its least size, which a wider row grows ([`PaintChipStyle::swatch_side`]).
-    slot: egui::Vec2,
+    pub focus: FocusLook,
+    /// The well's size. A swatch chip's is its least, which a wider row grows up to `swatch_most`.
+    pub well: egui::Vec2,
+    /// The slot round a compact chip's well: how much wider than the well it is, and its least height. None for the
+    /// other sizes.
+    pub slot: egui::Vec2,
     /// The gap between swatch chips in a row: `space.gap.tight`.
     swatch_gap: f32,
     /// The largest side a swatch chip takes in a wide row: a rail button at the rail's density.
-    swatch_most: f32,
+    pub swatch_most: f32,
     /// The chip's corners.
-    radius: egui::CornerRadius,
-    /// The ring on the chip's outline.
-    edge: StyleColor,
-    /// The fill of a picture chip with no texture yet: the field's.
-    none_fill: StyleColor,
+    pub radius: egui::CornerRadius,
+    /// The outline of a well that is not a ring: `line.control_edge`.
+    pub edge: StyleColor,
+    /// The fill of No Color, and of a pattern or a picture with no texture yet: `surface.sunken`.
+    pub none_fill: StyleColor,
     /// The No Color diagonal.
-    none_mark: StyleColor,
+    pub none_mark: StyleColor,
     /// The swatch look the ring is painted with.
     swatch: SwatchStyle,
     /// The side of the dropdown arrow a chip with [`PopupMark::Menu`] shows after its well.
-    arrow: f32,
+    pub arrow: f32,
     /// The room the arrow takes after the well: the arrow with a tight gap on each side.
     arrow_room: f32,
     /// The arrow's colour.
-    arrow_color: StyleColor,
+    pub arrow_color: StyleColor,
 }
 
 impl PaintChipStyle {

@@ -100,17 +100,17 @@ pub struct MarqueeStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The band's line and the halo of an outline being drawn.
-    light: StyleColor,
+    pub light: StyleColor,
     /// The band's dashes, the line of an outline being drawn and the halo under a contrast line.
-    dark: StyleColor,
+    pub dark: StyleColor,
     /// The band's line width.
-    band_width: f32,
+    pub band_width: f32,
     /// The band's dash length and gap.
-    band_dash: f32,
+    pub band_dash: f32,
     /// The width of the halo under an outline being drawn.
-    drawing_halo: f32,
-    /// The ants' dash length, which sets how far a march covers.
-    ants_dash: f32,
+    pub drawing_halo: f32,
+    /// The ants' dash length, drawn in whole line widths, at least one; a march covers a dash and its gap.
+    pub ants_dash: f32,
 }
 
 /// An outline over the document, shown at the canvas's rect with `show_at` and mapped through the canvas's view.

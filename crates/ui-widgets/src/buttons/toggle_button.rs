@@ -23,18 +23,21 @@ const ESCAPE: &[Chord] = &[Chord::plain(Key::Escape)];
 #[style(variants = [Variant::SECONDARY, Variant::GHOST])]
 #[non_exhaustive]
 pub struct ToggleButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The label.
     #[style(text)]
-    text: TextLook,
-    /// The leading and trailing icons.
+    pub text: TextLook,
+    /// The leading and trailing icons. The large leading icon of a stacked button takes only its ink from here.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     face: FaceLook,
 }
 

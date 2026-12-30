@@ -1166,14 +1166,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 /// The style of a header label: the sort mark's size and its gap after the text, the label's ink (the sorted
 /// column's reads stronger) and the column edge's line.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct HeaderTextStyle {
+#[non_exhaustive]
+pub struct HeaderTextStyle {
+    /// Padding and the least size: none. The header row sets each cell's rect, and the label's inset is the list's.
     #[style(metrics)]
-    metrics: Metrics,
-    mark: f32,
-    gap: f32,
-    ink: StyleColor,
-    sorted: StyleColor,
-    edge: ResizeLineLook,
+    pub metrics: Metrics,
+    /// The side of the sort arrow, of a column's icon and of its remove cross: `size.icon.sm`, at most the header's height.
+    pub mark: f32,
+    /// Between the label and the sort arrow: `space.gap.stack`.
+    pub gap: f32,
+    /// The label of a column the list is not sorted by: `text.muted`.
+    pub ink: StyleColor,
+    /// The label of the column the list is sorted by: `text.normal`.
+    pub sorted: StyleColor,
+    /// The line at a resizable column's end edge, under the pointer, while dragged and while the keyboard resizes the column.
+    pub edge: ResizeLineLook,
 }
 
 /// The resize grip at a column's end edge, as the header cell paints it.

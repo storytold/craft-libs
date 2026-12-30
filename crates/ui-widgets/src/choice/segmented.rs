@@ -32,19 +32,22 @@ const FOLD: PartKey = PartKey::new("fold");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SegmentedStyle {
+    /// The padding around the strip, and the least size: `min_size.y` is the height of one line of segments, the control
+    /// height. A line is higher where a [`SegmentStyle`] makes a segment on it higher.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// Between wrapped lines, and between neighbouring segments of a strip with any word.
-    gap: f32,
+    pub gap: f32,
     /// Between neighbouring segments of a strip whose segments are all icon-only, as between the icon buttons of a row.
-    icon_gap: f32,
+    pub icon_gap: f32,
     height: f32,
     /// The side of the folded strip's icon, as a segment's icon is.
     glyph: f32,
     /// The dot on the folded strip's icon button while a value is picked.
-    marker: MarkerStyle,
+    pub marker: MarkerStyle,
 }
 
 /// A row of segments over one value. A `Mixed` binding picks none.
@@ -463,22 +466,27 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
 /// row of buttons ([`SegmentedLook::Buttons`]) the button face at rest and the toggle button's on look while picked.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct SegmentStyle {
+pub struct SegmentStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring of a segment on its own. In a strip the ring is [`SegmentedStyle::focus`], so this has no effect.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The word: `text.muted`, and the ink that reads on the selection fill while the segment is picked.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
+    /// The icon of an icon-only segment, in the word's ink.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     face: FaceLook,
     /// The side of a marked segment's modified dot.
-    mark: f32,
+    pub mark: f32,
     /// Between a marked segment's face and its dot.
-    mark_gap: f32,
+    pub mark_gap: f32,
 }
 
 /// What a segment of a `Segmented` shows: a label, or an icon with the label as its tooltip and name.

@@ -127,23 +127,27 @@ pub fn patch_at(hue: f32, radial: f32) -> (f32, f32) {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorDiscStyle {
+    /// The least size. The disc fills its rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The distance from the area's edge to the disc.
-    inset: f32,
-    /// The markers; the selected one, the set's base colour, is large.
-    marker: MarkerLook,
-    /// A press within this of a marker grabs it.
-    grab: f32,
+    pub focus: FocusLook,
+    /// The distance from the area's edge to the disc: the room a marker at the disc's edge has.
+    pub inset: f32,
+    /// The markers; the selected one, the set's base colour, is large. Change `inset` with a larger ring, or a marker at the
+    /// disc's edge passes the area's.
+    pub marker: MarkerLook,
+    /// A press within this of a marker's centre grabs it: change it with `marker` for a larger ring.
+    pub grab: f32,
     /// The disc's edge.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// The line from the centre to a marker.
-    spoke: StyleColor,
-    /// The least side of the picture, and the most it takes of the width it is given.
-    least: f32,
-    most: f32,
+    pub spoke: StyleColor,
+    /// The width the picture asks for where it is offered none. A narrower room shrinks it, down to `size.plot.height`.
+    pub least: f32,
+    /// The largest height the picture asks for: `size.plot.width`.
+    pub most: f32,
 }
 
 /// What [`ColorDisc`] returns.

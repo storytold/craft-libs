@@ -74,11 +74,16 @@ const NEEDLE_REACH: f32 = 0.64;
 pub struct RotateViewStyle {
     #[style(metrics)]
     metrics: Metrics,
-    side: f32,
-    face: StyleColor,
-    rim: StyleColor,
-    needle: StyleColor,
-    focus: StyleColor,
+    /// The side of the drawn mark, in points.
+    pub side: f32,
+    /// The fill of the compass's disc: `overlay.handle_fill`.
+    pub face: StyleColor,
+    /// The disc's outline: `overlay.handle_stroke`.
+    pub rim: StyleColor,
+    /// The needle from the centre that points at the view's rotation: `overlay.line`.
+    pub needle: StyleColor,
+    /// The focus ring.
+    pub focus: StyleColor,
 }
 
 /// What the compass did this pass.

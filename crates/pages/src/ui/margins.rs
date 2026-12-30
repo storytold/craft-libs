@@ -298,10 +298,11 @@ pub struct MarginHandlesStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// How far from an edge the pointer still grabs it.
-    grab: f32,
+    pub grab: f32,
     /// The ruler strips' thickness: the edges lie on the strips along the top and left of the canvas.
     strip: f32,
-    active: StyleColor,
+    /// The line across the strip at a margin edge while it is hovered, pressed or focused: `accent.indicator`.
+    pub active: StyleColor,
 }
 
 /// The press that began a drag: the edges, and the pointer's start.

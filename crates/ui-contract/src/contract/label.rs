@@ -11,6 +11,7 @@ mod props;
 mod step;
 
 pub(crate) use column::{CaptionWidth, caption_column, caption_width};
+pub use leaf::LabelStyle;
 #[doc(hidden)]
 pub use leaf::colon_of;
 pub(crate) use place::{control_after, control_ahead, label_gap};

@@ -200,30 +200,36 @@ enum Mark {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuItemStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
-    // The command highlight can be as quiet as a pointer hover. Keep key focus distinct.
+    pub surface: SurfaceLook,
+    /// The focus ring. The command highlight can be as quiet as a pointer hover, so the key focus has a look of its own.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// Padding, the least size, and the gap after a mark or an icon and before the end slot. The field rows and the icon rows
+    /// of a menu take their side padding from here. A row stands as much higher than the least height as its icon's side
+    /// exceeds the control's icon.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The label and the marks.
     #[style(text)]
-    text: TextLook,
-    /// The row's icon, the check and radio marks and the submenu arrow.
+    pub text: TextLook,
+    /// The row's icon, the check and radio marks and the submenu arrow, and their side.
     #[style(icon)]
-    icon: IconLook,
-    /// The detail line under the label, in `text.muted`.
+    pub icon: IconLook,
+    /// The detail, in `text.muted`: a line under the label in this type, or after the label in the label's type
+    /// ([`MenuDetailPlace::After`]).
     #[style(text)]
-    detail: TextLook,
-    /// The least space between the label and the shortcut, and between the label and a sample: `space.gap.section`.
-    shortcut_gap: f32,
+    pub detail: TextLook,
+    /// The least space between the label and the shortcut, a sample or a detail after it: `space.gap.section`.
+    pub shortcut_gap: f32,
     /// The gap between a submenu and its parent menu: `space.gap.tight`.
-    submenu_gap: f32,
-    /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
-    shortcut_in_label_type: bool,
+    pub submenu_gap: f32,
+    /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`] and
+    /// [`MenuShortcutType::Slanted`].
+    pub shortcut_in_label_type: bool,
     /// The shortcut is slanted: [`MenuShortcutType::Slanted`].
-    shortcut_slanted: bool,
+    pub shortcut_slanted: bool,
 }
 
 /// What a row reports.

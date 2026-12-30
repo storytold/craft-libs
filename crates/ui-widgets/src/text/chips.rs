@@ -101,14 +101,17 @@ impl Codec for ChipCodec {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ChipFieldStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size, and the gap between chips and between lines.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The least width of the draft, so a full line of chips still leaves room to type.
-    draft_min: f32,
+    pub draft_min: f32,
 }
 
 /// Names the chips only some of the selection carries, by their text.

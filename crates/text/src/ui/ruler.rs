@@ -347,59 +347,62 @@ pub(super) struct Report {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TextRulerStyle {
+    /// The least size. The ruler draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// The strip round the centred face's bar.
-    strip: StyleColor,
+    pub strip: StyleColor,
     /// The column.
-    fill: StyleColor,
-    /// The margins beside the column.
-    margin: StyleColor,
+    pub fill: StyleColor,
+    /// The margins beside the column, the column gaps and the fill of the table column markers.
+    pub margin: StyleColor,
     /// The ticks.
     tick: StyleColor,
     /// The markers' fill.
-    marker_fill: StyleColor,
+    pub marker_fill: StyleColor,
     /// A stop dragged off the strip.
-    marker_off: StyleColor,
-    /// The markers' lines; the picked stop takes the accent.
-    marker: Stateful<StyleColor>,
-    /// The tick numbers.
+    pub marker_off: StyleColor,
+    /// The markers' lines and the mark in the tab selector; the picked stop takes the accent.
+    pub marker: Stateful<StyleColor>,
+    /// The tick numbers, and the column widths while a table column is dragged.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The tab selector's box: the column's colour, the state layer over it under the pointer and pressed.
-    selector: Stateful<StyleColor>,
+    pub selector: Stateful<StyleColor>,
     /// The side of the tab selector's box.
-    selector_side: f32,
+    /// The side of the tab selector's box, held inside the corner it stands in.
+    pub selector_side: f32,
     /// The rounding of the tab selector's box.
-    selector_radius: CornerRadius,
+    pub selector_radius: CornerRadius,
     /// The strip's depth.
     thickness: f32,
-    /// The gap between a tick and its number.
-    pad: f32,
+    /// The gap between a tick and its number, and the least the tab selector's box keeps from its corner's edges.
+    pub pad: f32,
     /// The width of an indent marker.
-    marker_width: f32,
-    /// The width of a table column marker.
-    column_width: f32,
+    pub marker_width: f32,
+    /// The width of a table column marker, and of the area that takes a column gap's edge.
+    pub column_width: f32,
     /// The height of an indent triangle and of the left indent's box.
     marker_height: f32,
-    /// The height of a stop's stem.
-    stem: f32,
+    /// The height of a stop's stem, at most what the strip has room for: its depth is the canvas rulers'.
+    pub stem: f32,
     /// The length of a stop's foot.
-    foot: f32,
+    pub foot: f32,
     /// The radius of a decimal stop's dot.
-    dot: f32,
+    pub dot: f32,
     /// The gap between the grip lines of a table column marker.
-    grip_gap: f32,
-    /// How far a grip line reaches above and below the marker's middle.
-    grip_reach: f32,
+    pub grip_gap: f32,
+    /// How far a grip line reaches above and below the marker's middle, at most to the strip's edges.
+    pub grip_reach: f32,
     /// The least side of a marker's press area, centred on the marker.
-    grab: f32,
-    /// The least length of the ruler, which spans the width it is given.
-    length: f32,
+    pub grab: f32,
+    /// The length the ruler takes in a flow that offers none; elsewhere it spans the width it is given.
+    pub length: f32,
 }
 
 /// The ruler for one paragraph, shown in the strip the app lays out (a canvas ruler, or the Tabs panel's own

@@ -14,19 +14,19 @@ pub struct CornerStyle {
     #[style(metrics)]
     pub(super) metrics: Metrics,
     /// The widget's diameter.
-    pub(super) widget: f32,
+    pub widget: f32,
     /// The inner dot's diameter.
-    pub(super) dot: f32,
-    /// The pointer's reach.
-    pub(super) reach: f32,
+    pub dot: f32,
+    /// How far from a widget's centre a press takes it: change it with `widget`.
+    pub reach: f32,
     /// The least distance inside a corner: [`CornerWidgets::INSET`](super::CornerWidgets::INSET).
     pub(super) inset: f32,
     /// The shortest side, on the screen, whose corners show widgets.
-    pub(super) min_side: f32,
+    pub min_side: f32,
     /// The fill: `overlay.handle_fill`.
-    pub(super) fill: StyleColor,
+    pub fill: StyleColor,
     /// The outline and the dot: `overlay.line`.
-    pub(super) color: StyleColor,
+    pub color: StyleColor,
 }
 
 impl CornerStyle {

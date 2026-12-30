@@ -201,20 +201,22 @@ impl<K> Outcome for TileGridOutput<K> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TileGridStyle {
+    /// Padding around the headers and the tiles and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// A header pinned over its group's tiles.
-    pinned: StyleColor,
+    pub focus: FocusLook,
+    /// The fill of a header pinned over its group's tiles, and of the disc under an insert gap's plus.
+    pub pinned: StyleColor,
     /// The look of a group header: a heading row, which places the disclosure the grid declares.
     header: ListRowStyle,
     /// The line down the middle of an insert gap under the pointer.
-    insert: StyleColor,
+    pub insert: StyleColor,
     /// The plus of an insert gap at rest, before the pointer reaches it: muted, so the gaps do not compete with the tiles.
-    insert_idle: StyleColor,
+    pub insert_idle: StyleColor,
     /// The width of an insert gap, centred on the edge of the tile it precedes.
-    insert_width: f32,
+    pub insert_width: f32,
 }
 
 /// The card thumbnail's side at zoom 1, from the style in the env of `ui`: what a grid with no thumbnail size and no

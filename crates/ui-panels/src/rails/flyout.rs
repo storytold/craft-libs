@@ -57,7 +57,7 @@ pub struct FlyoutButtonStyle {
     metrics: Metrics,
     /// The ring the button shows while it has keyboard focus: a face paints none.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of the corner square a press opens the flyout from: the painted triangle's side with its inset on
     /// either side.
     mark: f32,
@@ -723,14 +723,18 @@ enum FlyoutRow {
 /// The style of a tear-off bar: a large handle's width, its grip in the faint ink.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TearOffBarStyle {
+pub struct TearOffBarStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    width: f32,
-    /// The grip's lines: their length, the gap between them and their ink.
-    grip: f32,
-    gap: f32,
-    ink: StyleColor,
+    pub metrics: Metrics,
+    /// The bar's width: `size.handle.md`.
+    pub width: f32,
+    /// The length of the grip's three lines.
+    pub grip: f32,
+    /// Between two of the grip's lines: `stroke.thick`. Change `width` with it, so the bar holds the three lines.
+    pub gap: f32,
+    /// The grip's lines: `text.faint`.
+    pub ink: StyleColor,
 }
 
 /// What a tear-off bar reports.

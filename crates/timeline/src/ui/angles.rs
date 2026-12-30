@@ -72,23 +72,34 @@ pub struct AngleSecondary {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AngleGridStyle {
+    /// The least size. The grid paints over its whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    caption: StyleColor,
-    chip: StyleColor,
-    hover: StyleColor,
-    warn: StyleColor,
-    bad: StyleColor,
-    inset: f32,
-    chip_padding: f32,
-    chip_margin: f32,
+    pub focus: FocusLook,
+    /// Each angle's name: `text.normal`.
+    pub caption: StyleColor,
+    /// The fill behind each angle's name and behind the Record control: `surface.sunken`.
+    pub chip: StyleColor,
+    /// The outline of the hovered angle: `overlay.line`.
+    pub hover: StyleColor,
+    /// The outline of the active angle: `status.warn.solid`.
+    pub warn: StyleColor,
+    /// The outline of the active angle while recording: `status.bad.solid`.
+    pub bad: StyleColor,
+    /// How far the hovered and active outlines stand inside an angle's cell, in points.
+    pub inset: f32,
+    /// Between a name chip's edge and its text, on every side.
+    pub chip_padding: f32,
+    /// Between a name chip and the room the active outline takes.
+    pub chip_margin: f32,
     /// How far the Record chip stands in from the view's top start corner: the regular pad, as a monitor's overlay
     /// controls stand in from its picture area.
     record_inset: f32,
     chip_horizontal_padding: f32,
-    radius: CornerRadius,
+    /// The corners of the name chips and of the plate behind the Record control.
+    pub radius: CornerRadius,
 }
 
 /// What [`AngleGrid`] returns.

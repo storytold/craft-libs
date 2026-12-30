@@ -20,10 +20,12 @@ const TEXT: PartKey = PartKey::new("text");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectableStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// Read-only text the user focuses with a press to select and copy, which Tab passes over. Its node is a label named

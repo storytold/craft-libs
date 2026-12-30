@@ -14,8 +14,10 @@ use super::{CellAt, GridModel, edges};
 pub struct GridRowStyle {
     #[style(metrics)]
     metrics: Metrics,
-    background: StyleColor,
-    tint: Stateful<StyleColor>,
+    /// The fill of every cell, under its tint: `surface.background`.
+    pub background: StyleColor,
+    /// The tint over a selected cell, clear on the active cell: `state.text_selection`.
+    pub tint: Stateful<StyleColor>,
 }
 
 /// The tint of a cell by its flags: the selection's tint on a selected cell, clear on the lead cell. A row's cells and

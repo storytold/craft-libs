@@ -86,8 +86,9 @@ pub fn link_toggle<'a>(label: impl Into<Label>, linked: Bind<'a, bool>) -> Toggl
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinkedFieldsStyle {
+    /// The gap between the fields, their captions and the link, the padding around them, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What linked fields remember between passes: the values a gesture began with, so every value it reports is built

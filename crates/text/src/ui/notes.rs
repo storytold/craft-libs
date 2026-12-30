@@ -141,22 +141,25 @@ impl Outcome for NotesEditorOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NotesEditorStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The padding round the text and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The text colour.
-    ink: StyleColor,
-    /// The placeholder's colour: the muted text role.
-    muted: StyleColor,
+    pub ink: StyleColor,
+    /// The placeholder's colour: the muted text role. The placeholder is in the body role whatever `body_size` says.
+    pub muted: StyleColor,
     /// The selection fill.
-    selection: StyleColor,
+    pub selection: StyleColor,
     /// The size of the body text, points.
-    body_size: f32,
-    /// The body role's line height, points.
-    line_height: f32,
+    pub body_size: f32,
+    /// The body role's line height, points: the editor is at least a few of these high. The text's own lines follow
+    /// `body_size`.
+    pub line_height: f32,
     /// The largest indent, points.
-    max_indent: f32,
+    pub max_indent: f32,
 }
 
 /// The position of the caret and the selection anchor in chars of [`NotesText::plain`].

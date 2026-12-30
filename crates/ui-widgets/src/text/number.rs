@@ -301,25 +301,28 @@ const READOUT: TypeRole = TypeRole::Label;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NumberStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least height and the gap between the adornments and the number.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The unit shown after the number.
+    pub metrics: Metrics,
+    /// The unit shown after the number, inside the box.
     #[style(text)]
-    unit: TextLook,
+    pub unit: TextLook,
     /// The field look the adornments are placed by; `surface` and `metrics` are its own.
     field: FieldStyle,
     /// The colour of the inside label's glyph, a scrub handle.
-    handle: Stateful<StyleColor>,
+    pub handle: Stateful<StyleColor>,
     /// The ink of the split face's two runs.
     face_ink: Stateful<StyleColor>,
     /// The ink of the readout face's run.
     readout_ink: Stateful<StyleColor>,
-    /// The fill of the readout face's well.
-    well: Stateful<StyleColor>,
-    /// The width of one number cell at the control's size (`size.length.number`), padding included.
-    cell: f32,
+    /// The fill of a readout's well, where the field's surface has none of its own: `surface.sunken`.
+    pub well: Stateful<StyleColor>,
+    /// The width of one number cell at the control's size (`size.length.number`), the padding of the tokens included: more
+    /// padding makes the cell wider.
+    pub cell: f32,
     /// The popup slider track length between the centres of the end thumbs.
     popup_slider_travel: f32,
 }

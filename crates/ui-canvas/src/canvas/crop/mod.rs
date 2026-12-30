@@ -61,27 +61,27 @@ pub struct CropStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The frame line, corner brackets and edge bars: the white of the handles on the document.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The Straighten line while it is drawn.
-    straighten: StyleColor,
+    pub straighten: StyleColor,
     /// Under the line, the brackets and the Straighten line.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The composition guide lines: an opaque light grey that reads on grey, black and white alike.
-    guide: StyleColor,
+    pub guide: StyleColor,
     /// The theme's canvas colour: the shield matches it on a canvas whose pasteboard takes the theme's colour.
     canvas: StyleColor,
     /// The line of a frame the binding refuses.
-    invalid: StyleColor,
+    pub invalid: StyleColor,
     /// The focus line round a picked part.
-    focus: StyleColor,
+    pub focus: StyleColor,
     /// Reach of the corners and edges, in screen points.
-    reach: f32,
-    /// A corner bracket's arm, in screen points.
-    arm: f32,
+    pub reach: f32,
+    /// A corner bracket's arm and the most an edge bar takes, in screen points.
+    pub arm: f32,
     /// How far the focus line sits outside the frame.
-    focus_gap: f32,
+    pub focus_gap: f32,
     /// The side of the Grid guide's and the turn grid's square cells: 48 points.
-    grid_step: f32,
+    pub grid_step: f32,
 }
 
 /// The Grid guide's most lines per axis.

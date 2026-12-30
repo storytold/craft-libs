@@ -109,11 +109,13 @@ type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + S
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
+    /// The least size. The frame stands at the edge of the rect: a padding only makes the square larger.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The side of the framed square.
-    side: f32,
-    gap: f32,
+    pub metrics: Metrics,
+    /// The least side of the framed square: a side button with the frame and the gap round it. A wider gap makes it larger.
+    pub side: f32,
+    /// The gap between the frame and the picture.
+    pub gap: f32,
 }
 
 /// The preview swatch: the host's painting of the draft's style, in a square. It shows a picture and takes no input.
@@ -725,3 +727,4 @@ impl StackDialog for HostedLayerStyle {
         self.facts.clone()
     }
 }
+

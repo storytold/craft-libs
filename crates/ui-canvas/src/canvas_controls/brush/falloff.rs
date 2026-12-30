@@ -117,7 +117,8 @@ impl TipFalloff {
 pub struct FalloffPreviewStyle {
     #[style(metrics)]
     metrics: Metrics,
-    tint: StyleColor,
+    /// The preview's colour at its centre, unless the app gives one: `status.bad.solid`, faded.
+    pub tint: StyleColor,
 }
 
 /// A tip's falloff centred at a document point, with the circle of the brush's size round it: the preview a brush

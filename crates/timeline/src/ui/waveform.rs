@@ -280,35 +280,40 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WaveformStripStyle {
+    /// The least size. The wave covers the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The In/Out shade and a band region's tint.
-    shade: StyleColor,
-    /// The selection edges and the translucent wash between them.
-    selection_ink: StyleColor,
-    wave: StyleColor,
-    head: StyleColor,
+    pub focus: FocusLook,
+    /// The shade from the In point to the Out point, and a band region's tint: `state.selected`.
+    pub shade: StyleColor,
+    /// The selection's edges and the translucent wash between them: `accent.indicator`.
+    pub selection_ink: StyleColor,
+    /// The waveform: `data.green`, or `accent.indicator` under [`WaveInk::Accent`].
+    pub wave: StyleColor,
+    /// The playhead's line: `data.playhead`, or `line.focus` under [`TimelineLook::Video`].
+    pub head: StyleColor,
     /// The centre line.
-    centre: StyleColor,
+    pub centre: StyleColor,
     /// The room the centre line leaves on each side of a pending or silent strip's label.
-    label_gap: f32,
-    text: TextLook,
-    /// The cursor line, a region's caption and its crossed diagonals.
-    ink: StyleColor,
-    /// The mark lines.
-    mark: StyleColor,
+    pub label_gap: f32,
+    /// The label of a pending or silent strip, and the type role of a region's caption and a grip's mark.
+    pub text: TextLook,
+    /// The cursor line, a region's caption and its crossed diagonals: `text.normal`.
+    pub ink: StyleColor,
+    /// The mark lines: `line.mark`.
+    pub mark: StyleColor,
     /// A grip; hovered or pressed in the accent.
-    grip: Stateful<StyleColor>,
-    /// An accent grip.
-    grip_accent: Stateful<StyleColor>,
-    /// The width a grip's press area is declared at, centred on its line.
-    grip_width: f32,
+    pub grip: Stateful<StyleColor>,
+    /// An accent grip ([`WaveGrip::accent`]).
+    pub grip_accent: Stateful<StyleColor>,
+    /// The width of a grip's press area, centred on its line: `size.hit.grab`.
+    pub grip_width: f32,
     /// The side of a grip's cap.
-    cap: f32,
+    pub cap: f32,
     /// Between a grip's line and its mark.
-    pad: f32,
+    pub pad: f32,
     /// The hosted envelope line.
     lines: ValueLineLook,
 }

@@ -179,14 +179,16 @@ impl ReadingState {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ReadingViewStyle {
+    /// The least size. The view draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The gap between columns.
-    gap: f32,
+    pub gap: f32,
     /// The least width of a side margin's page-turn part.
-    reach: f32,
+    pub reach: f32,
 }
 
 /// What the view did this pass.

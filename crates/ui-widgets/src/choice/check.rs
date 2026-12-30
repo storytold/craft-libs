@@ -13,15 +13,18 @@ use egui::{Rect, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CheckboxStyle {
+    /// The least size, and the padding around the box.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The box.
-    well: SurfaceLook,
+    pub well: SurfaceLook,
     /// The check mark and the dash.
-    mark: Stateful<StyleColor>,
-    side: f32,
+    pub mark: Stateful<StyleColor>,
+    /// The side of the box, which the check mark and the dash follow.
+    pub side: f32,
 }
 
 /// The side of a quiet check box, against the icon side.

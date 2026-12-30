@@ -40,9 +40,10 @@ craft_ui::words! {
 pub struct WarpBendStyle {
     #[style(metrics)]
     metrics: Metrics,
-    handle: HandleLook,
-    /// How far from the handle a press takes it.
-    reach: f32,
+    /// The bend handle's square: its side, fill and outline.
+    pub handle: HandleLook,
+    /// How far from the handle a press takes it: change it with `handle`.
+    pub reach: f32,
 }
 
 /// The host's way to turn a drag into a bend: [`WarpBend::rule`].

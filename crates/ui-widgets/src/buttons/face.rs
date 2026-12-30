@@ -102,6 +102,7 @@ pub(crate) struct FaceSpec<'a> {
     /// How the icon and label are laid out.
     pub arrangement: Arrangement,
     pub label: &'a str,
+    /// The type role of the label; `None` for the label role.
     pub role: Option<TypeRole>,
     pub lead: Option<&'a IconSpec<'a>>,
     /// A picture in the leading icon's place, as high as the leading icon and this many times as wide. The face

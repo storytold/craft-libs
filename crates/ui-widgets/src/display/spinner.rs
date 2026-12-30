@@ -28,13 +28,15 @@ const POINTS: usize = 24;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SpinnerStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The arc: the icon side of the control and the host's ink.
+    pub metrics: Metrics,
+    /// The arc: the icon side of the control and the host's ink. In a place of a fixed size, as the icon's of a button that
+    /// loads, the arc is at most as large as the place.
     #[style(icon)]
-    arc: IconLook,
+    pub arc: IconLook,
     /// How far the arc sits inside the square.
-    inset: f32,
+    pub inset: f32,
 }
 
 /// The side of a spinner, as the icon sizes and the control height name it. A spinner without one follows the

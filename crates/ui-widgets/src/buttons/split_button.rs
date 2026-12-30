@@ -38,29 +38,34 @@ pub enum SplitMenuEnablement {
 #[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), super::FILLED])]
 #[non_exhaustive]
 pub struct SplitButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts. The arrow part stands in the padding at the end; more of it than the
+    /// tokens give goes after the chevron.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The label.
     #[style(text)]
-    text: TextLook,
-    /// The leading icon.
+    pub text: TextLook,
+    /// The leading icon, whose side is also the chevron's and the arrow part's width. The large icon of a stacked button
+    /// takes only its ink from here.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     face: FaceLook,
-    /// What each part adds over the surface: clear at rest, the variant's hover and pressed fills.
-    part_fill: Stateful<StyleColor>,
+    /// What each part adds over the surface, in the surface's corners: clear at rest, the variant's hover and pressed fills.
+    pub part_fill: Stateful<StyleColor>,
     /// The chevron: the variant's secondary-glyph ink, muted on a neutral button without fill.
-    chevron: Stateful<StyleColor>,
+    pub chevron: Stateful<StyleColor>,
     /// The line between the parts, in the variant's edge colour.
-    divider: Stateful<StyleColor>,
+    pub divider: Stateful<StyleColor>,
     /// The divider rule's width.
-    divider_width: RuleWidth,
+    pub divider_width: RuleWidth,
     /// The divider's gap from the top and bottom edges.
-    divider_inset: f32,
+    pub divider_inset: f32,
     radius: CornerRadius,
 }
 

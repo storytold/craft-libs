@@ -212,46 +212,54 @@ pub enum DialFill {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AngleDialStyle {
-    /// The face, painted by the dial inside the room the scale's ring leaves.
-    surface: SurfaceLook,
+    /// The face: fill, border and corners, painted by the dial inside the room `scale_ring` and `disc_inset` leave.
+    pub surface: SurfaceLook,
+    /// The least size, the dial's with the ring its scale has by the tokens: change `surface.radius` with it, or its corners stay as round
+    /// as before. The dial fills its rect, so padding has no effect of its own.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The needle.
-    needle: Stateful<StyleColor>,
+    pub needle: Stateful<StyleColor>,
     /// The needle's line width.
-    needle_width: StrokeWidth,
-    /// The sweep's arc, when the look draws it.
-    arc: Option<Stateful<StyleColor>>,
-    /// The lit stretch of the sweep's arc (`DialFill`), drawn where the look draws the arc.
-    lit: Option<Stateful<StyleColor>>,
-    /// The scale's dots.
-    scale_mark: Stateful<StyleColor>,
-    /// The radius of a scale dot.
-    scale_dot: f32,
+    pub needle_width: StrokeWidth,
+    /// The arc of a dial with a `sweep`; `None` draws none.
+    pub arc: Option<Stateful<StyleColor>>,
+    /// The lit stretch of the sweep's arc ([`DialFill`]); `None` draws none.
+    pub lit: Option<Stateful<StyleColor>>,
+    /// The scale's dots: `line.mark`.
+    pub scale_mark: Stateful<StyleColor>,
+    /// The radius of a scale dot: `stroke.thin`. A larger one widens the ring it lies in.
+    pub scale_dot: f32,
     /// The width of the ring the scale takes outside the face (0 without a scale): a gap and a dot's width.
-    scale_ring: f32,
-    /// The dot at the centre.
-    hub_fill: Stateful<StyleColor>,
-    /// A knob's raised face sits just above the darker lower lip, inside the sweep.
-    raised_face: Option<Stateful<StyleColor>>,
-    /// Space the sweep takes outside a knob's disc.
-    disc_inset: f32,
-    /// Distance from the outer edge to the sweep's centre line.
-    track_inset: f32,
-    track_width: StrokeWidth,
-    lit_width: StrokeWidth,
+    /// The least width of the ring the scale takes outside the face: `scale_gap` and a dot's width, which it always holds (0
+    /// without a scale). The face keeps its side inside a wider one.
+    pub scale_ring: f32,
+    /// The dot at the centre, where `hub` gives it a size.
+    pub hub_fill: Stateful<StyleColor>,
+    /// The raised face of a [`DialLook::Knob`], which sits just above the darker lower lip that `surface` shows, inside
+    /// the sweep; `None` draws none.
+    pub raised_face: Option<Stateful<StyleColor>>,
+    /// The room the sweep takes outside a knob's disc, at most a quarter of its radius.
+    pub disc_inset: f32,
+    /// From the face's edge to the sweep's centre line.
+    pub track_inset: f32,
+    /// The line width of `arc`.
+    pub track_width: StrokeWidth,
+    /// The line width of `lit`.
+    pub lit_width: StrokeWidth,
     /// From the disc's edge to the needle's tip.
-    needle_inset: f32,
-    /// Where along its radius the needle begins.
-    needle_start: f32,
-    /// The radius of the dot at the centre.
-    hub: f32,
+    pub needle_inset: f32,
+    /// Where the needle begins, as a share of the way from the centre to its tip.
+    pub needle_start: f32,
+    /// The radius of the dot at the centre; 0 draws none.
+    pub hub: f32,
     /// The radius round the centre within which the pointer changes nothing.
-    dead_zone: f32,
-    /// The points a relative drag takes over the whole range (`DialTravel`).
-    travel: f32,
+    pub dead_zone: f32,
+    /// How far a drag travels, in points, to run through the whole range under [`DialDrag::Relative`] ([`DialTravel`]).
+    pub travel: f32,
 }
 
 /// An angle in degrees: a dial whose needle points where the pointer is.

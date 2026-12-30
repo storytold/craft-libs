@@ -567,11 +567,13 @@ impl Outcome for HeadOutput {
 /// The desk head shows its focus ring over the strip's own selection surface.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct StripHeadStyle {
+pub struct StripHeadStyle {
+    /// Padding around the head's content and the least size: none.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring. It is drawn over the strip's own selection surface.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The desk head of a [`ChannelStrip`]: one select target over the host's head region and the strip's name, neither of
@@ -658,11 +660,13 @@ fn strip_name(ui: &mut Ui, name: &Label, turn: NameTurn, audible: bool, key: Opt
 /// The style of the desk head's name: the longest an upward name stands before it elides.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct StripNameStyle {
+pub struct StripNameStyle {
+    /// Padding around the name and the least size: none.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     most: f32,
-    muted: StyleColor,
+    /// The name of a strip that is not audible: `text.muted`.
+    pub muted: StyleColor,
 }
 
 /// The strip's name in the desk head, one line elided at its end with the head's shared tooltip: across the strip,
@@ -985,23 +989,26 @@ const ROUTE_FLOOR: f32 = 0.45;
 /// and run along their rails, the arrowhead's half-width and the source's dot. Offsets are from the band's top.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct RouteCablesStyle {
+pub struct RouteCablesStyle {
+    /// The least size. The band is drawn across the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
-    send: StyleColor,
-    sidechain: StyleColor,
-    /// The band's height: the source's dot, both rails and the room under the lower one.
-    band: f32,
-    /// Where a cable leaves its source, at the centre of the source's dot, which stays inside the band.
-    source: f32,
+    pub metrics: Metrics,
+    /// The rail of a send, and every source's dot: `status.good.solid`.
+    pub send: StyleColor,
+    /// The rail of a sidechain: `accent.indicator`.
+    pub sidechain: StyleColor,
+    /// The band's least height: the source's dot, both rails and the room under the lower one. A lower rail makes it higher.
+    pub band: f32,
+    /// Where a cable leaves its source, at the centre of the source's dot: no nearer the band's top than the dot's radius.
+    pub source: f32,
     /// The upper rail, the sidechains'.
-    sidechain_rail: f32,
+    pub sidechain_rail: f32,
     /// The lower rail, the sends'.
-    send_rail: f32,
+    pub send_rail: f32,
     /// Half the width of an arrowhead's base.
-    arrow: f32,
+    pub arrow: f32,
     /// The radius of the source's dot.
-    dot: f32,
+    pub dot: f32,
 }
 
 /// The routes of a [`StripRow`], drawn in a band under its strips: each cable leaves its source's foot, drops to its

@@ -54,8 +54,9 @@ impl<T: Value + 'static> Clone for GroupMemory<T> {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GroupStyle {
+    /// The padding around the members, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// A group of radio buttons over one value: one Tab stop, arrows move focus, Space or a click selects; Enter reaches the dialog's default button.
@@ -145,15 +146,18 @@ impl<T: Value + 'static> Container for RadioGroup<'_, T> {}
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RadioStyle {
+    /// The least size, and the padding around the circle.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    icon: f32,
-    /// The circle.
-    well: SurfaceLook,
+    pub focus: FocusLook,
+    /// The diameter of the circle, which the dot follows.
+    pub icon: f32,
+    /// The circle. Full corners are round, whatever the diameter.
+    pub well: SurfaceLook,
     /// The mark inside a selected radio.
-    dot: Stateful<StyleColor>,
+    pub dot: Stateful<StyleColor>,
 }
 
 /// A member of a `RadioGroup`: selected when the group's pick is its value.

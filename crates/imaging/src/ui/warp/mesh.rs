@@ -14,7 +14,8 @@ use egui::{Response, Vec2};
 pub struct MeshLinesStyle {
     #[style(metrics)]
     metrics: Metrics,
-    line: StyleColor,
+    /// The mesh's lines: `overlay.line`.
+    pub line: StyleColor,
 }
 
 /// The lines of a deformed mesh over a canvas, each edge once: Puppet Warp's pin mesh and Liquify's

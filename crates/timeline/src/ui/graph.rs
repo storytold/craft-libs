@@ -5,7 +5,7 @@ pub(crate) mod scale;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-pub use scale::GraphScale;
+pub use scale::{GraphScale, GraphScaleStyle};
 
 use craft_behavior::kurbo;
 use craft_behavior::{
@@ -474,45 +474,59 @@ enum Hold {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GraphEditorStyle {
+    /// The least size. The plot and the bottom bar cover the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    well: StyleColor,
-    /// A key; the on state is a selected key's.
-    key: Stateful<StyleColor>,
-    handle: StyleColor,
-    playhead: StyleColor,
-    marquee_fill: StyleColor,
-    marquee_edge: StyleColor,
-    bar_fill: StyleColor,
+    pub focus: FocusLook,
+    /// The plot's background: `surface.sunken`.
+    pub well: StyleColor,
+    /// A key at rest, and the on state's rest for a selected key. The pointer over a key does not change it.
+    pub key: Stateful<StyleColor>,
+    /// A selected key's tangent handles, their lines and dots: `data.yellow`.
+    pub handle: StyleColor,
+    /// The playhead's line: `data.playhead`, or `line.focus` under `GraphInks::Video`.
+    pub playhead: StyleColor,
+    /// The fill of the selection box dragged over keys: `accent.soft`.
+    pub marquee_fill: StyleColor,
+    /// The edge of that box: `accent.border`.
+    pub marquee_edge: StyleColor,
+    /// The background of the bottom bar: `surface.panel`.
+    pub bar_fill: StyleColor,
     /// The inks of the dimensions in order (`GraphInks`).
-    dimensions: [StyleColor; 4],
+    pub dimensions: [StyleColor; 4],
     /// The ink of a speed curve (`GraphInks`).
-    speed: StyleColor,
-    label: TextLook,
+    pub speed: StyleColor,
+    /// The value labels of the full editor's grid lines.
+    pub label: TextLook,
     /// A dragged key's value readout, in the scrubbable value's ink.
-    readout: TextLook,
+    pub readout: TextLook,
     /// Whether the editor draws a drag's keys where it puts them (`GraphKeyDrag::Preview`).
-    preview: bool,
+    pub preview: bool,
     /// The height of the bottom bar and the side of its buttons.
-    button: f32,
+    pub button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
-    plot: f32,
+    pub plot: f32,
     /// The control height, which an inline plot's height counts in ([`inline_plot`]).
     control: f32,
-    /// The side of a key's square, and the diameter of a handle's dot.
-    key_side: f32,
+    /// The side of a key's square, and the diameter of a handle's dot. The value range stands as much further inside the
+    /// plot as an app enlarged them, so the keys at its ends stay in the plot.
+    pub key_side: f32,
     /// A key's and a handle's pointer reach.
-    hit: f32,
-    /// Between the buttons of a group, and between groups.
-    gap: f32,
-    section_gap: f32,
+    /// The side of a key's and a handle's hit area: change it with `key_side`.
+    pub hit: f32,
+    /// Between the bottom bar's buttons of one group, and how far the rules between the groups stand in from the bar's
+    /// top and bottom.
+    pub gap: f32,
+    /// Between the bottom bar's groups of buttons: `space.gap.section`.
+    pub section_gap: f32,
     /// Between the plot's edge and a value label.
-    pad: f32,
+    pub pad: f32,
     /// The reference graph's dashes.
-    dash: f32,
-    dash_gap: f32,
+    pub dash: f32,
+    /// The gap between the reference graph's dashes: `stroke.dash_gap`.
+    pub dash_gap: f32,
 }
 
 /// The inks of a graph's dimensions in order, by the app's [`GraphInks`]: its curves' and its scale's legend's.

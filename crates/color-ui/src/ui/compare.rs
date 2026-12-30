@@ -20,19 +20,20 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CompareSwatchStyle {
+    /// The least size. `gap` spaces the parts, and padding only makes the block's rect larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The focus ring of the current half.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The block's width: `size.thumb.sample.md`.
-    width: f32,
+    pub width: f32,
     /// Each half's height: `size.thumb.sample.sm`, so the block is taller than wide.
-    half: f32,
+    pub half: f32,
     /// The one edge round the block.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// Between a caption and the block, the block and the warnings column, and two warnings.
-    gap: f32,
+    pub gap: f32,
     /// The warnings column's width, and the side of a warning's icon and of its chip: `size.icon.sm`.
     warning: f32,
 }

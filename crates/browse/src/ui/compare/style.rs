@@ -12,11 +12,11 @@ pub struct CompareTileStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The veil over a rejected picture (`surface.scrim`).
-    pub(super) veil: StyleColor,
+    pub veil: StyleColor,
     /// The active ring (`accent.indicator`).
-    pub(super) ring: StyleColor,
+    pub ring: StyleColor,
     /// The ring's halo (`overlay.halo`).
-    pub(super) halo: StyleColor,
+    pub halo: StyleColor,
 }
 
 impl CompareTile<'_> {

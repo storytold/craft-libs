@@ -16,25 +16,29 @@ use egui::{Pos2, Rect, Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectFaceStyle {
+    /// Padding, the least size and the gap between the thumbnail or the icon, the text and the chevron. The `ideal_width`
+    /// of a fitted box is 0, and it is as wide as its text, at most a field's length: set, it is the box's width.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The picked option's text.
+    pub metrics: Metrics,
+    /// The picked option's text. In a picker's box its ink starts as the box's (`SelectStyle::text`).
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The text shown when nothing is picked.
     #[style(text)]
-    placeholder: TextLook,
-    /// The chevron.
+    pub placeholder: TextLook,
+    /// The chevron, or the mark in its place, and the icon before the text. Beside a mark the icon is as large as the mark
+    /// (`mark`). The side is that of the icon and of the chevron's place: the chevron in it keeps the size every dropdown
+    /// arrow has.
     #[style(icon)]
-    chevron: IconLook,
+    pub chevron: IconLook,
     /// The height of the thumbnail: `size.thumb.sm`, a chip's `size.icon.sm`, or the face's `thumb_size`; its width
     /// follows the aspect.
-    thumb: f32,
+    pub thumb: f32,
     /// The line under the thumbnail.
     #[style(text)]
-    caption: TextLook,
+    pub caption: TextLook,
     /// The gap between the thumbnail and its caption: `gap.tight`.
-    caption_gap: f32,
+    pub caption_gap: f32,
     /// The field look the chevron is placed by.
     field: FieldStyle,
     /// The field look a mark is placed by: its glyph at `size.icon.md`, the size of the icons beside it in an app's

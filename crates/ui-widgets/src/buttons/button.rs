@@ -40,21 +40,24 @@ const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
 #[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), Variant::look(Emphasis::Ghost, Tone::Accent), super::FILLED])]
 #[non_exhaustive]
 pub struct ButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The label.
     #[style(text)]
-    text: TextLook,
-    /// The leading and trailing icons.
+    pub text: TextLook,
+    /// The leading and trailing icons. The large leading icon of a stacked button takes only its ink from here.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     face: FaceLook,
     /// The state overlay a tinted face carries over its fill.
-    overlay: Stateful<StyleColor>,
+    pub overlay: Stateful<StyleColor>,
 }
 
 impl ButtonStyle {

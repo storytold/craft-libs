@@ -32,22 +32,24 @@ const DIGITS: [Chord; 6] = [
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RatingStyle {
+    /// The least size, and the padding around the stars.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The failure tint behind the stars of an invalid rating: the status pair `bad.soft` and `bad.text` read on each
     /// other where `bad.text` alone need not read on the surface the rating sits on.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// A star the rating covers, in the host's ink when the rating is a face.
     #[style(icon)]
-    lit: IconLook,
+    pub lit: IconLook,
     /// A star past the rating.
     #[style(icon)]
-    unlit: IconLook,
-    /// The square one star takes.
-    cell: f32,
+    pub unlit: IconLook,
+    /// The square one star takes. A star made larger than it widens it.
+    pub cell: f32,
 }
 
 /// A rating over a `u8` from 0 (unrated) to `max`. A `Mixed` binding shows no star lit.

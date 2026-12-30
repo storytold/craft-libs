@@ -123,20 +123,23 @@ pub struct GuideStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// A guide that has no colour of its own.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The selected guide.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// The line that follows the pointer while a guide is dragged.
-    drag: StyleColor,
+    pub drag: StyleColor,
     /// The outline that keeps the drag line visible over artwork and the pasteboard.
-    drag_outline: StyleColor,
-    focus: FocusLook,
-    /// The width of a guide line.
-    width: f32,
-    /// The width of the key guide's line.
-    key_width: f32,
-    dash: f32,
-    gap: f32,
+    pub drag_outline: StyleColor,
+    /// The focus ring.
+    pub focus: FocusLook,
+    /// The width of a guide line. The line that follows a drag is one pixel wide.
+    pub width: f32,
+    /// The width of the key guide's line. A dashed one is `width` wide.
+    pub key_width: f32,
+    /// The length of a dash of a slanted guide drawn dashed: `stroke.dash`.
+    pub dash: f32,
+    /// The gap between a slanted guide's dashes or dots.
+    pub gap: f32,
 }
 
 /// What the guides report beyond the edit: selection, clicks and the secondary click.

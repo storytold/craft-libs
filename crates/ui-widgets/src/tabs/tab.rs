@@ -172,47 +172,63 @@ fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32
 
 /// The sizes a tab takes from its kind and the tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sizes {
+#[non_exhaustive]
+pub struct Sizes {
     gap: f32,
     icon: f32,
-    close_box: f32,
+    /// The width of the close button: `size.icon.md`. Under [`TabCloseLook::Glyph`] the button is a square, which stands out
+    /// of a tab lower than it.
+    pub close_box: f32,
     /// Room after a text tab's contents.
-    tail: f32,
+    pub tail: f32,
+    /// The height of the label's line, from the role of `TabStyle::label` (`laid_out`).
     label_line: f32,
+    /// The height of the detail's line, from the role of `TabStyle::detail` (`laid_out`).
     detail_line: f32,
-    underline_gap: f32,
+    /// From the label's line down to the shown tab's underline: `space.gap.tight`.
+    pub underline_gap: f32,
     /// How far the shown label's underline runs on past the label's end, into the tail.
-    underline_run: f32,
+    pub underline_run: f32,
     /// The height of the selected tab's indicator bar.
-    indicator: f32,
-    text_only: bool,
+    pub indicator: f32,
+    /// Whether the tab's kind shows its label alone, without a tab shape: the label then stands at the tab's top, not in its
+    /// middle, unless `middle` is set.
+    pub text_only: bool,
     /// Whether the shown tab underlines its own label: a text tab, a panel tab in [`PanelTabLook::Underline`] and a
     /// document tab in [`DocumentTabLook::Underline`](super::DocumentTabLook::Underline).
-    underlined: bool,
+    pub underlined: bool,
     /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar.
-    middle: bool,
+    pub middle: bool,
     /// The label centred across the tab's width and, where the shown tab is underlined, the underline across the whole
     /// tab: an even or fill text tab ([`TabWidth::Even`](super::TabWidth::Even), [`TabWidth::Fill`](super::TabWidth::Fill)),
     /// and an icon tab that has no icon to show.
     centred: bool,
 }
 
-/// The face an icon tab ([`TabKind::Icon`]) shows its icon on, in the middle of its pitch: the tool button's square,
-/// the hover tint, and the selection edge around the shown tab's face.
+/// The face an icon tab ([`TabKind::Icon`]) shows its icon on, in the middle of its pitch.
 #[derive(Clone, Debug, PartialEq)]
-struct Face {
-    side: f32,
-    fill: Stateful<StyleColor>,
-    edge: StyleColor,
-    radius: egui::CornerRadius,
+#[non_exhaustive]
+pub struct Face {
+    /// The face's side, a tool button's square. A smaller one leaves the tab as high as the style's `metrics` keep it.
+    pub side: f32,
+    /// The fill: clear at rest, `state.hover` under the pointer.
+    pub fill: Stateful<StyleColor>,
+    /// The edge around the shown tab's face: `accent.indicator`.
+    pub edge: StyleColor,
+    /// The corners: `shape.radius.sm`.
+    pub radius: egui::CornerRadius,
 }
 
 /// A tab's close glyph: its side and its ink at rest and under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct CloseGlyph {
-    side: f32,
-    rest: StyleColor,
-    hover: StyleColor,
+#[non_exhaustive]
+pub struct CloseGlyph {
+    /// The glyph's side, in a button `Sizes::close_box` wide: `size.icon.sm`.
+    pub side: f32,
+    /// The glyph at rest: `text.muted`.
+    pub rest: StyleColor,
+    /// The glyph under the pointer: `text.normal`.
+    pub hover: StyleColor,
 }
 
 /// The look of a tab.
@@ -221,43 +237,51 @@ struct CloseGlyph {
 pub struct TabStyle {
     /// The fill of the selected tab and of a tab under the pointer; a text tab has none.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between the icon, the label, the detail, the marker dot and the close button. A
+    /// dock keeps the height of its own header for its panel tabs, and the shell's document tab bar its own height: set
+    /// [`DocumentTabHeight`](super::DocumentTabHeight).
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The label: the text colour on the selected tab, muted on the others, also under the pointer. A ribbon tab's
-    /// label is in the accent text colour when shown or contextual, and measures at the shown tab's semibold type.
+    /// label is in the accent text colour when shown or contextual. Every tab measures in this role, so showing a tab does
+    /// not move its neighbours. A ribbon tab, and a text tab without its own role whose [`TextTabLook`](super::TextTabLook)
+    /// shows the label semibold, draw it in the body role while they are not shown, whatever the role here; a narrower role
+    /// here cuts it.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The label's type on a tab that is not shown: the ribbon's regular weight, the label's own type elsewhere.
     idle_role: TypeRole,
     /// The detail, which stays readable while the label is cut.
     #[style(text)]
-    detail: TextLook,
+    pub detail: TextLook,
     /// The icon before the label, in the label's ink.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
-    underline: StyleColor,
+    pub underline: StyleColor,
     /// The bar along the selected tab's top edge: the accent in high contrast and on a document tab in
     /// [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold), none otherwise and on text tabs.
-    indicator: Option<StyleColor>,
+    pub indicator: Option<StyleColor>,
     /// A divider at the tab's trailing edge.
-    divider: bool,
+    pub divider: bool,
     /// The pill a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`] shows under its label in place
     /// of the surface.
-    pill: Option<Pill>,
+    pub pill: Option<Pill>,
     /// The face of an icon tab, in place of the surface: a tab's pitch is wider than its face.
-    face: Option<Face>,
-    close_side: CloseSide,
+    pub face: Option<Face>,
+    /// The side the close button is on: before the title on macOS, after it elsewhere.
+    pub close_side: CloseSide,
     /// The close glyph under [`TabCloseLook::Glyph`]; none for the icon button.
-    close_glyph: Option<CloseGlyph>,
-    sizes: Sizes,
+    pub close_glyph: Option<CloseGlyph>,
+    /// The sizes of the tab's parts, the room between them, and where the label and its underline stand.
+    pub sizes: Sizes,
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
     /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
     /// in most looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
-    clips: bool,
+    pub clips: bool,
     /// A tab shrunk to its least letters keeps room for an ellipsis after them ([`PanelTabLook::least_ellipsis`]).
     least_ellipsis: bool,
     /// How many of the title's first letters the tab shows at its least ([`PanelTabLook::least_letters`]).
@@ -265,22 +289,26 @@ pub struct TabStyle {
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
     /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large unless the app's
     /// [`TabTitleWidth`](super::TabTitleWidth) is `Regular`.
-    strong: bool,
+    pub strong: bool,
     /// The marker dot's diameter.
-    marker: f32,
+    pub marker: f32,
     /// The marker dot of a marked tab.
-    marker_color: StyleColor,
+    pub marker_color: StyleColor,
     /// The ring around the marker dot.
-    marker_edge: StyleColor,
+    pub marker_edge: StyleColor,
 }
 
 /// The pill of a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`]: its fill in each state, its
 /// corners and its height, in the middle of the tab's height.
 #[derive(Clone, Debug, PartialEq)]
-struct Pill {
-    fill: Stateful<StyleColor>,
-    radius: egui::CornerRadius,
-    height: f32,
+#[non_exhaustive]
+pub struct Pill {
+    /// The fill: clear at rest, `surface.control` on the shown tab and under the pointer.
+    pub fill: Stateful<StyleColor>,
+    /// The corners: `shape.radius.control`.
+    pub radius: egui::CornerRadius,
+    /// The height, at most the tab's: `size.control.sm`.
+    pub height: f32,
 }
 
 /// The least of `label` a shrunk tab shows: its first `least` letters, and the ellipsis after them where the label is

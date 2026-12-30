@@ -77,9 +77,9 @@ pub struct CellSelectionStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The tint of every selected range.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The outline of every selected range.
-    outline: StyleColor,
+    pub outline: StyleColor,
 }
 
 /// The overlay over selected cells, painted after the table.

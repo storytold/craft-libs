@@ -978,19 +978,19 @@ impl Collection for RowsCollection {
 pub struct RowItemStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The row's name.
+    /// The row's name. Its ink only: a name is set in the label role and a heading in its own.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// A group's icon (a mask's shape), in the accent ink as the shape is drawn over the picture.
-    icon: StyleColor,
-    /// The side of a group's icon, centred in its button-sized place.
-    icon_side: f32,
+    pub icon: StyleColor,
+    /// The side of a group's icon, centred in its button-sized place: a larger one reaches into the gaps beside it.
+    pub icon_side: f32,
     /// A selected row's fill.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// The rule above a row that starts a section.
-    accent: StyleColor,
+    pub accent: StyleColor,
     /// The accent rule's thickness.
-    rule: f32,
+    pub rule: f32,
 }
 
 /// One row: the name, the selection fill and the rules in its cells. Its controls and lane are shown over it by

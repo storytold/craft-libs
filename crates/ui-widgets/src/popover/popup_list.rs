@@ -15,8 +15,9 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PopupListStyle {
+    /// The padding around the rows, beside the surface's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// How a popup list relates its rows to its opener.

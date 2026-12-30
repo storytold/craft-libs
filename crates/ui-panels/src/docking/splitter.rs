@@ -12,10 +12,11 @@ use egui::{Response, Vec2};
 pub struct SplitterStyle {
     #[style(metrics)]
     metrics: Metrics,
-    line: Stateful<StyleColor>,
+    /// The line between two panes: `line.border` at rest (none with [`SplitterRest::Clear`]), the accent under the pointer.
+    pub line: Stateful<StyleColor>,
     /// The line of a column's inner edge: none at rest, as the column's frame already draws that edge, and the accent
     /// under the pointer.
-    edge_line: Stateful<StyleColor>,
+    pub edge_line: Stateful<StyleColor>,
     /// The line's width: thin at rest, thick under the pointer.
     width: Stateful<f32>,
 }

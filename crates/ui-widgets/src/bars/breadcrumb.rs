@@ -51,24 +51,26 @@ pub enum BreadcrumbLook {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BreadcrumbBarStyle {
+    /// The padding around the path, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The chevron between crumbs.
+    pub focus: FocusLook,
+    /// The chevron between crumbs; a slash takes its ink.
     #[style(icon)]
-    separator: IconLook,
+    pub separator: IconLook,
     /// On each side of a separator and of the ellipsis: a separator with its gaps is the room between neighbouring
     /// crumbs.
-    gap: f32,
+    pub gap: f32,
     /// The width of the ellipsis part beyond its glyph.
-    ellipsis_pad: f32,
+    pub ellipsis_pad: f32,
     /// The most room an ancestor crumb asks for; a longer name elides.
-    crumb_cap: f32,
+    pub crumb_cap: f32,
     /// The type role of the current crumb.
     current: TypeRole,
     /// Whether the crumbs are joined by a slash in the separator's colour instead of the chevron.
-    slash: bool,
+    pub slash: bool,
 }
 
 /// What a breadcrumb bar reports.

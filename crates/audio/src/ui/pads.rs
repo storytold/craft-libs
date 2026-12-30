@@ -29,10 +29,12 @@ const COLUMNS: usize = 4;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PadGridStyle {
+    /// Padding around the pads and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring. The grid rings its lead pad with it.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The pointer press shared by a MIDI pad bank and a keyboard for one pass. Create a fresh value for the bank and
@@ -518,15 +520,15 @@ pub struct PadStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The pad's face under its state.
-    face: StyleColor,
+    pub face: StyleColor,
     /// The state over the face: hover and press, the selection fill, and the accent face of a held pad.
-    fill: Stateful<StyleColor>,
+    pub fill: Stateful<StyleColor>,
     /// The text, on whichever fill the pad shows.
-    ink: Stateful<StyleColor>,
+    pub ink: Stateful<StyleColor>,
     /// The quiet boundary between pads, optionally accented while selected.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// The text of a [`dim`](Pad::dim) pad that is not lit.
-    dim_ink: StyleColor,
+    pub dim_ink: StyleColor,
     /// A pad's height, which is also its least width.
     height: f32,
     /// The height of a line of the pad's text.

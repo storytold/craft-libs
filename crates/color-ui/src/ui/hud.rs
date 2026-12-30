@@ -206,12 +206,15 @@ impl Outcome for ColorHudOutput {
 
 /// The style of the HUD's picking content: its sizes.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct HudPickStyle {
+#[non_exhaustive]
+pub struct HudPickStyle {
+    /// The least size. The square and the strip keep their sizes at the start of a larger one, and `gap` spaces them.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     plot: f32,
     strip_width: f32,
-    gap: f32,
+    /// The gap between the square and the hue strip: `space.gap.inline`.
+    pub gap: f32,
     strip_inset: f32,
 }
 

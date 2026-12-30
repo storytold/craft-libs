@@ -61,11 +61,12 @@ const HANDLE: PartKey = PartKey::new("handle");
 pub struct ArtboardOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
-    handle: HandleLook,
+    /// The active board's eight square resize handles.
+    pub handle: HandleLook,
     /// Between a board's top edge and its name label, as the `Pasteboard` sets it.
     name_gap: f32,
     /// The outline of the boards a move lines up, unless the app gives its smart guide colour.
-    smart: StyleColor,
+    pub smart: StyleColor,
 }
 
 /// What the control reports.

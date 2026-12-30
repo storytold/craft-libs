@@ -53,13 +53,16 @@ impl Outcome for RecorderOutput {
 #[non_exhaustive]
 pub struct FieldStyle {
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// Around the text.
     pad: f32,
 }

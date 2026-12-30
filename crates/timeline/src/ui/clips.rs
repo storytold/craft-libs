@@ -525,24 +525,26 @@ impl<'a> ClipContent<'a> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ClipLook {
-    /// The outline of a selected clip, and of a transition's box.
-    pub(super) outline: StyleColor,
+    /// The outline of a selected clip, and the outline and the name of a transition's box.
+    pub outline: StyleColor,
     /// The line at a clip's start.
-    separator: StyleColor,
-    /// The surface and label opacity under a music clip's notes, waveform or automation curve.
-    preview: (StyleColor, f32),
-    /// The stripes of a locked track.
-    hatch: StyleColor,
+    pub separator: StyleColor,
+    /// Under a music clip's notes, waveform or automation curve: the surface, and the opacity of the clip's colour over it.
+    pub preview: (StyleColor, f32),
+    /// The stripes of a locked track and of a transition's box.
+    pub hatch: StyleColor,
     /// The shade over a video editor's locked caption lane, at `Opacity::SPAN`: its captions stay readable under it.
-    locked_shade: StyleColor,
-    /// The clip's name; the disabled state is a disabled clip's.
-    name: Stateful<StyleColor>,
+    pub locked_shade: StyleColor,
+    /// The clip's name; the disabled state is a disabled clip's. Until an app changes it, the name and the menu arrow of a
+    /// [`TimelineLook::Music`] clip are the black or white that stands out on the clip's fill; so with `neutral_name`.
+    pub name: Stateful<StyleColor>,
     /// The body of a clip in a [`ClipFill::Neutral`] lane.
-    pub(super) neutral: StyleColor,
+    pub neutral: StyleColor,
     /// The name of a clip in a [`ClipFill::Neutral`] lane; the disabled state is a disabled clip's.
-    neutral_name: Stateful<StyleColor>,
-    /// The body of an unlabelled clip in a [`ClipFill::Caption`] lane, and of a selected one.
-    caption: (StyleColor, StyleColor),
+    pub neutral_name: Stateful<StyleColor>,
+    /// The body of an unlabelled clip in a [`ClipFill::Caption`] lane, and of a selected one. The first is
+    /// also the badge of a caption track with no label under `HeaderLayout::LabelTarget`.
+    pub caption: (StyleColor, StyleColor),
     /// The hit sizes of the edges.
     pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
@@ -562,19 +564,19 @@ pub struct ClipLook {
     /// The side of the menu arrow in a clip's name band: a small icon's.
     menu_arrow: f32,
     /// The bracket of a ripple edit point.
-    ripple: StyleColor,
+    pub ripple: StyleColor,
     /// The bracket of a roll or trim edit point.
-    trim: StyleColor,
+    pub trim: StyleColor,
     /// The fill of the selected gap.
-    gap: StyleColor,
+    pub gap: StyleColor,
     /// The wash over the In/Out range, painted at `Opacity::WASH`.
-    wash: StyleColor,
+    pub wash: StyleColor,
     /// The bow-tie of a through edit, and its dashed line down the cut at `Opacity::SECONDARY`.
-    through_mark: StyleColor,
+    pub through_mark: StyleColor,
     /// The outline of the bow-tie, so it reads over a light clip.
-    through_outline: StyleColor,
+    pub through_outline: StyleColor,
     /// The Razor's line across the track where a press would cut.
-    cut: StyleColor,
+    pub cut: StyleColor,
     /// The dashes of the through-edit line and the gaps between them.
     dash: (f32, f32),
     /// The value lines the lane hosts.
@@ -2657,10 +2659,13 @@ struct OwnGesture {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ClipLaneStyle {
+    /// The least size. The lane covers its whole rect: padding only makes it taller, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
-    clip: ClipLook,
-    height: f32,
+    pub metrics: Metrics,
+    /// The colours of the lane's clips.
+    pub clip: ClipLook,
+    /// The lane's height in points: a control's height.
+    pub height: f32,
 }
 
 /// Where the pointer is over a clip lane shown on its own ([`ClipLaneOutput::hover`]), for a readout of the time and

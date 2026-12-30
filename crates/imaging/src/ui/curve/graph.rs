@@ -147,19 +147,24 @@ impl Map {
 /// The look of a plot: the frame, the histogram inks, the diagonal and the curves per channel; the quarter grid is
 /// divider rules. The graph, the preview and the contour thumbnails have one.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PlotLook {
-    frame: PlotFrame,
-    inks: HistogramInks,
-    baseline: StyleColor,
-    /// The curve in each channel's colour, in `ChannelColor::ALL` order.
-    curves: [StyleColor; ChannelColor::ALL.len()],
+    /// The plot's well and, on a framed plot, its edge.
+    pub frame: PlotFrame,
+    /// The colours of the histogram behind the curves, which draws in their `backdrop` alone.
+    pub inks: HistogramInks,
+    /// The diagonal or the middle guide of a framed plot, and the guides through a dragged point: `line.control_edge`.
+    pub baseline: StyleColor,
+    /// The curve in each channel's colour, in `ChannelColor::ALL` order. While another channel is edited, it draws
+    /// faded towards the plot.
+    pub curves: [StyleColor; ChannelColor::ALL.len()],
     /// The curves of the other channels: each colour faded towards the plot.
     others: [StyleColor; ChannelColor::ALL.len()],
     /// A grading panel's master curve ([`CurvePlot::Bare`], the `data.luma` channel): the luminance ink
     /// (`data.luma`) its scopes draw luma in, and faded as another channel's.
     luma: [StyleColor; 2],
     /// How far in from the border the value area starts.
-    pad: f32,
+    pub pad: f32,
 }
 
 /// Share of the plot colour the other channels' curves take on.
@@ -286,37 +291,47 @@ pub(super) fn paint_line(draw: &Draw<'_>, outputs: &[f32], map: Map, color: Styl
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CurveGraphStyle {
+    /// The least size. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    look: PlotLook,
-    /// The least and the greatest side of the graph, tone bars included; between them it takes the room it is given.
-    least: f32,
-    most: f32,
+    pub focus: FocusLook,
+    /// The plot: its frame, the histogram behind it, the diagonal and the curves in their channels' colours.
+    pub look: PlotLook,
+    /// The least side of the graph, tone bars included; between it and `most` the graph takes the room it is given.
+    pub least: f32,
+    /// The greatest side of a graph that does not fill its width, tone bars included.
+    pub most: f32,
     /// The greatest height of a tone graph that fills its width.
-    grown: f32,
+    pub grown: f32,
     /// The height of a free or hue graph that fills its width: a strip.
-    strip: f32,
+    pub strip: f32,
     /// The side the graph narrows to, at the least, where it is offered less room than `least` (a narrow panel's
     /// column): the standard plot height.
     narrowest: f32,
-    /// Thickness of the tone bars and the gap between them and the plot.
-    bar: f32,
-    bar_gap: f32,
+    /// Thickness of the tone bars.
+    pub bar: f32,
+    /// The gap between the tone bars and the plot: `space.gap.inline`.
+    pub bar_gap: f32,
     /// Radius around a point that takes a press: `GRAB_TARGETS` hit targets. The graph's rect reaches this far past
     /// the value area on every side.
-    hit: f32,
-    /// How far outside the plot a dragged interior point is removed.
-    drag_off: f32,
+    pub hit: f32,
+    /// How far outside the plot a dragged interior point is removed: never nearer than `hit`.
+    pub drag_off: f32,
     /// The side of a point's handle.
-    handle: f32,
-    point_fill: StyleColor,
-    point_edge: StyleColor,
-    chosen_fill: StyleColor,
-    halo: StyleColor,
+    pub handle: f32,
+    /// The fill of a framed plot's point that is not selected: `surface.sunken`. A bare plot's points are in their
+    /// curve's colour.
+    pub point_fill: StyleColor,
+    /// The outline of a framed plot's point that is not selected: `text.normal`.
+    pub point_edge: StyleColor,
+    /// The fill of a framed plot's selected point: `text.normal`.
+    pub chosen_fill: StyleColor,
+    /// The line round the selected point: `overlay.halo`.
+    pub halo: StyleColor,
     /// The light end of the tone bars per channel, in `ChannelColor::ALL` order. Image data, so a data colour.
-    bar_ends: [DataColor; ChannelColor::ALL.len()],
+    pub bar_ends: [DataColor; ChannelColor::ALL.len()],
 }
 
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {

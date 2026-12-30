@@ -42,12 +42,13 @@ const INITIAL_ROLE: TypeRole = TypeRole::BodyStrong;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AppIconStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The icon's side.
-    side: f32,
+    pub metrics: Metrics,
+    /// The icon's side. The placeholder's corners and letter follow it.
+    pub side: f32,
     /// The placeholder's tile: `accent.fill`.
-    tile: StyleColor,
+    pub tile: StyleColor,
     /// The placeholder's letter: `text.on_accent_fill`.
     ink: StyleColor,
     /// The scale of [`INITIAL_ROLE`] that sets the placeholder's letter at [`INITIAL_SHARE`] of the side.

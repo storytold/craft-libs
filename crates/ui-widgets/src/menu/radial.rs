@@ -378,22 +378,24 @@ impl RadialRing {
 pub struct RadialMenuStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The focus ring, round the highlighted item or the disc. An adjustment of the scope reaches it, and one of the
+    /// instance does not.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The ring's disc.
-    disc: Stateful<StyleColor>,
+    pub disc: Stateful<StyleColor>,
     /// The disc's edge and a disabled item's outline.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// An item at rest.
-    item: Stateful<StyleColor>,
+    pub item: Stateful<StyleColor>,
     /// The highlighted item.
-    highlight: Stateful<StyleColor>,
+    pub highlight: Stateful<StyleColor>,
     /// An item's letter or icon, and the close cross; a disabled item's in its off state.
-    ink: Stateful<StyleColor>,
+    pub ink: Stateful<StyleColor>,
     /// The highlighted item's letter or icon, the text paired with the accent fill.
-    highlight_ink: Stateful<StyleColor>,
+    pub highlight_ink: Stateful<StyleColor>,
     /// The control height at the ambient size, the unit of the ring's sizes.
-    control: f32,
+    pub control: f32,
 }
 
 /// The ring's look from the theme tokens: a raised disc, sunken items, the accent for the highlight.

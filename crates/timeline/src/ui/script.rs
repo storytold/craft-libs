@@ -753,12 +753,18 @@ impl Outcome for LinedScriptOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinedScriptStyle {
+    /// The least size. The rows are laid out over the script's whole rect: padding only makes it larger, and it has no
+    /// gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    sizes: Sizes,
-    bar: ScrollBarLook,
+    pub focus: FocusLook,
+    /// The sizes of the rows, takes, setups and margin ruler.
+    pub sizes: Sizes,
+    /// The scroll bars along the takes and the rows. `min_thumb` only draws: a drag takes the thumb at the least length
+    /// the tokens give.
+    pub bar: ScrollBarLook,
     radius: CornerRadius,
 }
 

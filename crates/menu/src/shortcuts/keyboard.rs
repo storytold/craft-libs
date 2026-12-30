@@ -337,24 +337,30 @@ impl Outcome for PaneOutput {
 #[non_exhaustive]
 pub(crate) struct PaneStyle {
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The type role of a cap's legend and command name; their ink comes from `inks`, and from `on_ink` on a modifier
+    /// that is on. The lines keep the height of the `Caption` role's.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The height of one line of the caps' text.
     line: f32,
-    /// The step one key unit is: a control's height.
-    step: f32,
+    /// The width of a key one unit wide at the pane's least size: a control's height. A wider pane draws bigger keys.
+    pub step: f32,
     radius: CornerRadius,
     /// Cap fills by class, and the ink that reads on each: free, application, panel or context, both.
-    fills: [StyleColor; 4],
-    inks: [StyleColor; 4],
+    pub fills: [StyleColor; 4],
+    /// The ink of the text and the outline on each of `fills`, in the same order.
+    pub inks: [StyleColor; 4],
     /// The raised plate of every cap, with its edge, so a cap whose fill is the dialog's own still reads as a key.
-    plate: SurfaceStyle,
-    /// A modifier cap that is on.
-    on_fill: StyleColor,
-    on_ink: StyleColor,
+    /// Its fill comes from `fills`, and its corners are also those of the outline on a hovered or picked cap.
+    pub plate: SurfaceStyle,
+    /// The fill of a modifier cap that is on.
+    pub on_fill: StyleColor,
+    /// The ink of the text and the outline on a modifier cap that is on.
+    pub on_ink: StyleColor,
 }
 
 /// The keycaps, one part each, over the layout table.

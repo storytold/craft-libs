@@ -68,20 +68,21 @@ impl AddSide {
 pub struct AddBesideStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// From the object's edge to a button's centre, screen points.
-    offset: f32,
+    pub offset: f32,
     /// A button's radius.
-    radius: f32,
+    pub radius: f32,
     /// The plus and the ring.
-    accent: StyleColor,
+    pub accent: StyleColor,
     /// The disc.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// A hovered or focused disc.
-    hot_fill: StyleColor,
+    pub hot_fill: StyleColor,
     /// The plus on a hovered or focused disc.
-    hot_plus: StyleColor,
+    pub hot_plus: StyleColor,
 }
 
 /// The screen centres of the four buttons around `object` (document units) in [`AddSide::ALL`] order: each on the

@@ -135,12 +135,13 @@ impl DisplayOrder<usize> for Lines<'_> {
 
 impl ItemSource<usize> for Lines<'_> {}
 
-/// The style of the table: the look of its group headers.
+/// The style of the table: the room around its rows. Each command's row has its own [`CommandRowStyle`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct ShortcutTableStyle {
+pub struct ShortcutTableStyle {
+    /// Padding around the rows and the table's least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A group header: a heading row, which places the disclosure the table declares.
     header: ListRowStyle,
 }
@@ -289,24 +290,26 @@ impl Collection for ShortcutTable<'_> {
     }
 }
 
-/// The style of a row.
+/// The style of a command's row in the shortcuts table.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct CommandRowStyle {
+pub struct CommandRowStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The command's name.
+    /// The command's name, and the keys of a fixed row.
     #[style(text)]
-    label: TextLook,
-    /// Path parts, notes and unusable saved texts.
+    pub label: TextLook,
+    /// The colour of a fixed row whose keys a command has taken (`text.muted`); its type role is `label`'s.
     #[style(text)]
-    dim: TextLook,
+    pub dim: TextLook,
     /// The row and control height.
     height: f32,
-    pad: f32,
-    gap: f32,
-    /// The side of the conflict mark.
-    icon: f32,
+    /// Between a cell's edges and the command's name, or a fixed row's keys.
+    pub pad: f32,
+    /// Between the chips and buttons of a cell, and between an icon and the command's name: `space.gap.inline`.
+    pub gap: f32,
+    /// The side of the conflict mark and of the command's icon, at most the row's height.
+    pub icon: f32,
     /// One step of a tree's indent, as a menu row's.
     indent: f32,
 }
@@ -1060,11 +1063,13 @@ pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl 
 /// The style of a shortcut chip: no look of its own (the keys are drawn as keycaps), the focus edge.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct ChordChipStyle {
+pub struct ChordChipStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// One shortcut of a row: its chord as keycaps, the look the framework gives a chord. A click, Enter or Space asks

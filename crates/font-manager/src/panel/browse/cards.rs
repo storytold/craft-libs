@@ -224,20 +224,22 @@ macro_rules! with_end {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FamilyCardStyle {
+    /// The least size, and padding around the whole card, its divider too: none by default. `pad` and `gap` space the
+    /// card's contents.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The family name.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// Styles, categories and source.
     #[style(text)]
-    meta: TextLook,
+    pub meta: TextLook,
     /// Space round the card's contents.
-    pad: f32,
+    pub pad: f32,
     /// Space between the card's parts.
-    gap: f32,
+    pub gap: f32,
     /// The header's least height.
-    line: f32,
+    pub line: f32,
 }
 
 /// Where the card's parts sit, from the parts step to the paint.
@@ -531,8 +533,9 @@ impl Component for FamilyCard {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FamilyCardsStyle {
+    /// The padding around the cards, none by default; the least size and the gap do nothing.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The family cards of one list: one Tab stop, Up and Down move the lead, Enter or a click activates a card.

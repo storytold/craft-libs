@@ -21,6 +21,7 @@ impl Looks {
         self.replacements.push::<C::StyleKey, C::Style>(f);
         self
     }
+
 }
 
 impl From<Looks> for StyleReplacements {

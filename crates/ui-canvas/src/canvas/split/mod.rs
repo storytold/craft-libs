@@ -285,9 +285,9 @@ pub struct SplitStyle {
     /// The docking sizes: the dividers' reach and key steps, and the least extent of a pane along a divider's axis.
     sizes: DockSizes,
     /// The edge of the active pane.
-    active_edge: StyleColor,
+    pub active_edge: StyleColor,
     /// The width of that edge.
-    edge: f32,
+    pub edge: f32,
 }
 
 /// What split views report: the dividers' edits and the pane the user chose.

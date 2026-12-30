@@ -29,48 +29,58 @@ const VEIL_STEPS: u8 = 16;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NodeStyle {
+    /// The padding, from the node's edge to its title, its controls and its footer's text, and the least size of a node
+    /// shown on its own: a graph places its nodes at the app's rects. The ports stand on the node's edge, where its kind
+    /// puts them, whatever the padding. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     role: TypeRole,
     handle: HandleLook,
     /// How far from a port's centre a press or drop still reaches it.
-    reach: f32,
+    pub reach: f32,
     pad: f32,
-    title_height: f32,
-    /// The edge at rest and hovered, thin: the Card's surface border and the Dot's circle.
-    edge: Stateful<StyleColor>,
+    /// The height of the title's row above the controls: the control height.
+    pub title_height: f32,
+    /// The thin edge of a Dot's circle. A Card's is the border of its `surface`.
+    pub edge: Stateful<StyleColor>,
     /// The ring one weight wider than `edge`, the accent when selected: clear otherwise, so it is painted always.
-    ring: Stateful<StyleColor>,
-    /// How far a port's name stands from the port.
-    label_gap: f32,
-    /// The plate's margin around a port's name.
-    label_pad: f32,
+    pub ring: Stateful<StyleColor>,
+    /// How far a port's name stands from the port under [`PortLabels::OnHover`]. The names outside a card take
+    /// `NodeGraphStyle::label_gap`.
+    pub label_gap: f32,
+    /// The plate's margin around such a name.
+    pub label_pad: f32,
     /// A Dot's fill: the raised surface's.
-    dot_fill: StyleColor,
-    /// A failed node's edge and a bypassed node's strike.
-    failed: StyleColor,
+    pub dot_fill: StyleColor,
+    /// A failed node's edge, unless it is dimmed, and a bypassed node's strike.
+    pub failed: StyleColor,
     /// The width of a bypassed node's strike.
-    strike: StrokeWidth,
+    pub strike: StrokeWidth,
     /// The sizes of the title's and the footer's roles, which `NodeTextBounds` keeps on screen.
     text_sizes: (f32, f32),
     /// The look of a dimmed node; `None` for one that is not.
-    dimmed: Option<DimmedLook>,
+    pub dimmed: Option<DimmedLook>,
 }
 
 /// What a dimmed node paints apart from its own look: a veil over its surface, and the inks that read on the veiled
 /// surface, for what is painted over the veil.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct DimmedLook {
+#[non_exhaustive]
+pub struct DimmedLook {
     /// The canvas under the theme's scrim, half opaque, so every colour under it moves halfway toward a dark neutral
     /// and shows desaturated and darkened.
-    veil: StyleColor,
-    title: StyleColor,
-    footer: StyleColor,
+    pub veil: StyleColor,
+    /// The title of a node without a header band: `text.normal`, moved to read on the veiled surface.
+    pub title: StyleColor,
+    /// The footer's caption: `text.muted`, moved to read on the veiled surface.
+    pub footer: StyleColor,
     /// The accent edge of a selected node, which is how the graph shows the node the keys are on.
     ring: StyleColor,
-    failed: StyleColor,
+    /// The edge of a failed node: `status.bad.solid`, moved to show on the veiled surface.
+    pub failed: StyleColor,
 }
 
 impl DimmedLook {

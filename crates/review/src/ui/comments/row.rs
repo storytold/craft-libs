@@ -26,35 +26,50 @@ use crate::ui::avatar::paint_face;
 /// The style of a card or heading row.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct CommentRowStyle {
+pub struct CommentRowStyle {
+    /// The least size. The content keeps `pad` from the edges; padding only makes a card larger, and the gap between its
+    /// parts is `gap`.
     #[style(metrics)]
-    metrics: Metrics,
-    normal: StyleColor,
-    muted: StyleColor,
-    highlight: StyleColor,
-    bar: StyleColor,
+    pub metrics: Metrics,
+    /// The ink of an author's name, a comment's text and a revision's heading.
+    pub normal: StyleColor,
+    /// The ink of headings, ages, a revision's details, an inline card's replies and plain icons: `text.muted`.
+    pub muted: StyleColor,
+    /// The fill of a selected card that is not inline: `surface.raised`.
+    pub highlight: StyleColor,
+    /// The bar at a selected card's start edge, a selected inline card's outline and the kind icon of an annotation
+    /// without a colour: `accent.indicator`.
+    pub bar: StyleColor,
     /// The surface of a balloon card: the raised surface with square corners.
-    card: SurfaceStyle,
-    avatar: StyleColor,
-    avatar_ink: StyleColor,
+    pub card: SurfaceStyle,
+    /// The disc behind the kind icon and behind the initials of a reply's author: `line.border`.
+    pub avatar: StyleColor,
+    /// The initials on a reply's avatar: `text.normal`.
+    pub avatar_ink: StyleColor,
     /// The author's face on an inline card, and its initials.
-    face: StyleColor,
-    face_ink: StyleColor,
+    pub face: StyleColor,
+    /// The initials on an inline card's face: `text.on_accent_fill`.
+    pub face_ink: StyleColor,
     /// The fill of an inline card's surface, the selection fill while selected, and its corners.
-    tile: Stateful<StyleColor>,
-    corners: CornerRadius,
+    pub tile: Stateful<StyleColor>,
+    /// The corners of an inline card: `shape.radius.surface`.
+    pub corners: CornerRadius,
     /// The line that joins a card's avatars.
-    thread_line: StyleColor,
-    /// The kind icon's side.
-    kind_icon: f32,
-    /// The side of a plain icon: the glyph of the icon buttons beside it.
-    glyph: f32,
-    bar_width: f32,
+    pub thread_line: StyleColor,
+    /// The kind icon's side. It stands on a disc a control high, which a larger one leaves.
+    pub kind_icon: f32,
+    /// The side of a plain icon: the glyph of the icon buttons beside it. Its place is a control high, which a larger one
+    /// leaves.
+    pub glyph: f32,
+    /// The width of the bar at a selected card's start edge: `stroke.thick`.
+    pub bar_width: f32,
     /// The width of a card when the room names none.
     column: f32,
     height: f32,
-    pad: f32,
-    gap: f32,
+    /// Between the card's edge and its content: `space.pad.control`.
+    pub pad: f32,
+    /// Between the parts of a card, and under an inline card before the next one: `space.gap.row`.
+    pub gap: f32,
 }
 
 /// What a heading shows.

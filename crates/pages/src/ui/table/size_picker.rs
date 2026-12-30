@@ -54,20 +54,23 @@ impl Outcome for TableSizePickerOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TableSizePickerStyle {
+    /// The padding round the label and the grid, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The line above the grid: the hovered size, or the picker's name while no square is hovered.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The side of a square.
-    cell: f32,
-    /// The gap between squares.
-    gap: f32,
+    pub cell: f32,
+    /// The gap between squares, and between the label and the grid.
+    pub gap: f32,
     /// A square outside the highlighted rectangle: a sunken well.
-    off: SurfaceStyle,
-    /// A square inside it: the well in the selected fill with an accent outline.
-    on: SurfaceStyle,
+    pub off: SurfaceStyle,
+    /// A square inside it: the well in the selected fill with an accent outline. Its corners are its own, not `off`'s.
+    pub on: SurfaceStyle,
 }
 
 /// The picker inside a menu.

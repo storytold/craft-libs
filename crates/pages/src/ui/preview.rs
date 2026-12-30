@@ -180,7 +180,7 @@ pub struct PagePictureStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The failure message.
-    message: StyleColor,
+    pub message: StyleColor,
 }
 
 /// What the preview picture reports.

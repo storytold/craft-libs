@@ -72,8 +72,9 @@ mod marquee;
 mod request;
 
 pub use drag::{SweepApply, SweepStep};
-pub use header::ColumnCommands;
+pub use empty_text::EmptyTextStyle;
 pub(crate) use header::HeaderFacts;
+pub use header::{ColumnCommands, HeaderTextStyle};
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;

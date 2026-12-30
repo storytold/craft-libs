@@ -32,10 +32,11 @@ const GRID: usize = 16;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorAreaStyle {
+    /// The least size. The field fills its rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The fill of a cell the gamut moves (`surface.scrim`).
-    scrim: StyleColor,
+    pub scrim: StyleColor,
     /// The marker look: its halo is the dark edge line and its ring the light one.
     marker: MarkerLook,
 }

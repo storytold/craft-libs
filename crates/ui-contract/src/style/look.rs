@@ -663,6 +663,7 @@ pub trait ComponentStyle: Clone + PartialEq + Send + Sync + 'static {
 
     /// The component's layout metrics.
     fn metrics(&self) -> Metrics;
+
 }
 
 /// The part of a `ComponentStyle` the pipeline reads, as a trait object: the pipeline is compiled once for every

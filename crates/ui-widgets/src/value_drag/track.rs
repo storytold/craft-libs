@@ -71,14 +71,17 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
 
 /// The three grip lines across a ridged fader cap.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CapGrip {
+#[non_exhaustive]
+pub struct CapGrip {
+    /// The lines' ink, made to stand out on the cap: change it with `SliderStyle::cap`.
     pub ink: Stateful<StyleColor>,
-    gap: f32,
+    /// From the middle line to each outer one, at most a quarter of the cap's length: `space.gap.item`.
+    pub gap: f32,
 }
 
 impl CapGrip {
     /// The middle line marks the level. Keep all three ridges inside a compact cap.
-    pub fn paint(&self, draw: &Draw<'_>, along: Along, centre: Pos2, ink: StyleColor) {
+    pub(crate) fn paint(&self, draw: &Draw<'_>, along: Along, centre: Pos2, ink: StyleColor) {
         let at = along.coord(centre);
         let offset = self.gap.min(along.thumb / 4.0);
         let length = (along.across - 2.0 * offset).max(0.0);
@@ -220,8 +223,11 @@ impl<'a> TrackFace<'a> {
 /// The room marks keep: the gap below a tick before its label and between two labels side by side, and how near a
 /// mark a drag snaps to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct MarkSpace {
+#[non_exhaustive]
+pub struct MarkSpace {
+    /// The gap below a tick before its label, and between two labels side by side.
     pub label_gap: f32,
+    /// How near a mark, along the track, a drag snaps to it.
     pub snap: f32,
     /// The least clear room between two labels' glyphs down a vertical track, so no two labels touch.
     pub clear: f32,
@@ -892,7 +898,9 @@ impl Press {
 /// The ring round a thumb that takes the hover look: the thumb a press at the pointer would move, or the one a drag
 /// moves.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ThumbRing {
+#[non_exhaustive]
+pub struct ThumbRing {
+    /// The ring's colour, clear at rest.
     pub color: Stateful<StyleColor>,
     /// The ring's width.
     pub width: f32,

@@ -25,7 +25,8 @@ pub enum LassoTone {
 pub struct LassoLineStyle {
     #[style(metrics)]
     metrics: Metrics,
-    line: StyleColor,
+    /// The lasso's path: `status.bad.solid` while it freezes, `overlay.line` while it thaws.
+    pub line: StyleColor,
 }
 
 /// The Freeze Lasso's path while it is drawn, a canvas control over document points: the bad tone when it freezes,

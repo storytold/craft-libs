@@ -52,10 +52,12 @@ pub enum PictureSize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PictureStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The picture's height.
-    height: f32,
+    pub metrics: Metrics,
+    /// The picture's height. A picture that takes its size from its room or its pixels (`PictureSize::Fill`, `Fit`,
+    /// `FitCentred`, `DevicePixels`) uses it only where the room has no bound, or not at all.
+    pub height: f32,
 }
 
 /// A content painter that paints into the picture's rect.

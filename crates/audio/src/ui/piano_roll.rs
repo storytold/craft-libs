@@ -59,59 +59,63 @@ const CLAIMS: [Chord; 8] = [ALT_LEFT, ALT_RIGHT, ALT_UP, ALT_DOWN, INSERT, PLUS,
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PianoRollStyle {
+    /// The least size. The roll fills its whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The end grab of a note, through craft-timeline's clip edge rule.
-    zones: EdgeZones,
+    pub metrics: Metrics,
+    /// The end grab of a note, through craft-timeline's clip edge rule: `size.hit.grab`, with no roll zone.
+    pub zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, and a press to a stem to edit its note.
-    reach: f32,
-    /// A row's height unless the host gives one.
-    row_height: f32,
-    /// The least row height.
-    row_least: f32,
-    /// The greatest row height.
-    row_most: f32,
+    pub reach: f32,
+    /// A row's height unless the host gives one. Once an app changes a limit, the two hold it.
+    pub row_height: f32,
+    /// The least row height, for the host's and the zoom wheel.
+    pub row_least: f32,
+    /// The greatest row height, for the host's and the zoom wheel; `row_least` stands where the two cross.
+    pub row_most: f32,
     /// The level lane's height.
-    lane: f32,
-    /// The least room of the grid.
-    room: Vec2,
+    pub lane: f32,
+    /// The least room of the grid, beside the keys and between the ruler and the lane.
+    pub room: Vec2,
     /// The minimum spacing of time divisions, as in the timeline.
-    grid_gap: f32,
+    pub grid_gap: f32,
     /// Show the first bar line and distinguish subdivisions from beats on the music canvas.
-    music_grid: bool,
-    /// The least room to print a pitch name and the inset from the note ends.
-    name_room: Vec2,
-    name_inset: f32,
+    pub music_grid: bool,
+    /// The least width and height of a note, inside its insets, that prints the note's pitch name.
+    pub name_room: Vec2,
+    /// How far a pitch name stands in from the ends of its note.
+    pub name_inset: f32,
     /// The radius of a stem's head.
-    stem_radius: f32,
+    pub stem_radius: f32,
     /// The share a muted note, and a note at level 0 under level shading, is faded to.
-    dim: f32,
+    pub dim: f32,
     /// A row of the roll: the plain keys.
-    row: StyleColor,
+    pub row: StyleColor,
     /// A black key or a key outside the scale.
-    shaded: StyleColor,
-    /// The level lane's floor.
-    sunken: StyleColor,
+    pub shaded: StyleColor,
+    /// The level lane's floor: `surface.sunken`.
+    pub sunken: StyleColor,
     /// The line at each octave and the lane's lines.
-    divider: StyleColor,
+    pub divider: StyleColor,
     /// The grid outside the roll's time range.
-    scrim: StyleColor,
-    /// A ghost note's fill, opacity and separation from its neighbours.
-    ghost: StyleColor,
-    ghost_opacity: f32,
-    ghost_gap: f32,
-    /// A note's fill and a stem's ink.
-    note: StyleColor,
-    /// The pitch name on a note.
-    name_ink: StyleColor,
+    pub scrim: StyleColor,
+    /// A ghost note's fill, painted at `ghost_opacity`.
+    pub ghost: StyleColor,
+    /// The opacity of a ghost note.
+    pub ghost_opacity: f32,
+    /// How far a ghost note stops short of its end and its bottom edge, to stand apart from its neighbours: 0 but under [`TimelineLook::Music`].
+    pub ghost_gap: f32,
+    /// A note's fill and a stem's ink, where the host gives the note no colour: `accent.fill`.
+    pub note: StyleColor,
+    /// The pitch name on a note in `note`'s colour: change the two together.
+    pub name_ink: StyleColor,
     /// The edge of a selected note or a held resize, visible against the pitch rows.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// The outline of a note that is not selected.
-    outline: StyleColor,
+    pub outline: StyleColor,
     /// The Select tool's box.
-    marquee: StyleColor,
+    pub marquee: StyleColor,
     /// The cell cursor's ring.
-    cursor: StyleColor,
+    pub cursor: StyleColor,
 }
 
 /// One note of a piano roll.

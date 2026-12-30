@@ -167,7 +167,7 @@ pub struct DockColumnStyle {
     metrics: Metrics,
     /// The ring around the chevron or the divider that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     sizes: DockSizes,
     rail_end_pad: f32,
     /// The card of a column shown as one ([`card`](DockColumn::card)).

@@ -193,15 +193,17 @@ impl Statistic {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectionStatsReadoutStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The statistics' text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The gap between the statistics.
-    gap: f32,
+    pub gap: f32,
 }
 
 /// What the readout did this pass.

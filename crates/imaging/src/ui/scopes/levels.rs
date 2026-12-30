@@ -128,24 +128,34 @@ impl LevelScale {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LevelPlotStyle {
+    /// The least size. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
-    well: StyleColor,
-    ring: StyleColor,
+    pub metrics: Metrics,
+    /// The plot's background: `data.scope`.
+    pub well: StyleColor,
+    /// The scale's lines and numbers: `text.faint`, faded.
+    pub ring: StyleColor,
     /// The lines between a parade's channels.
-    divider: StyleColor,
-    caption: StyleColor,
+    pub divider: StyleColor,
+    /// The name inside the plot: `text.faint`, faded.
+    pub caption: StyleColor,
     /// The size of the name inside the plot.
-    name_font: f32,
-    warn: StyleColor,
-    tints: [StyleColor; 4],
-    /// The histogram's ribbons, for a plot of a histogram.
-    inks: HistogramInks,
-    radius: CornerRadius,
+    pub name_font: f32,
+    /// The line at 203 cd/m² on a scale in nits: `status.warn.text`.
+    pub warn: StyleColor,
+    /// The traces of the red, green and blue channels, and `data.luma` for a fourth channel or a waveform of one.
+    pub tints: [StyleColor; 4],
+    /// The colours and the outline of a plot of a histogram; the plot behind it is the `well`.
+    pub inks: HistogramInks,
+    /// The corners of the plot's background: a control well's.
+    pub radius: CornerRadius,
     font: f32,
-    height: [f32; 2],
-    inset: Vec2,
-    gap: f32,
+    /// The width of a plot that is offered no room, and the plot's height, in points.
+    pub height: [f32; 2],
+    /// The margins between the background's edge and the scale's lines: the sides, which hold the numbers, and top and bottom.
+    pub inset: Vec2,
+    /// The gap between the scale's lines and their numbers, and before the name inside the plot.
+    pub gap: f32,
 }
 
 /// What a [`LevelPlot`] draws inside its graticule.

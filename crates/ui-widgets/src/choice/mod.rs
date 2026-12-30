@@ -13,7 +13,7 @@ pub(crate) mod swatch_table;
 pub use check::{Checkbox, CheckboxStyle};
 pub use radio::{GroupStyle, Radio, RadioGroup, RadioKind, RadioStyle};
 pub use rating::{Rating, RatingStyle};
-pub use segmented::{Segmented, SegmentedLayout, SegmentedLook, SegmentedStyle};
+pub use segmented::{SegmentStyle, Segmented, SegmentedLayout, SegmentedLook, SegmentedStyle};
 pub use switch::{Switch, SwitchLook, SwitchStyle};
 pub use words::ChoiceWords;
 

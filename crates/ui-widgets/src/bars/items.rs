@@ -149,18 +149,20 @@ impl BarItem {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarItemsStyle {
+    /// The gap between items, the padding around the strip, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// Between an item and the rule of a section change.
-    joint: f32,
+    pub focus: FocusLook,
+    /// Between an item and the rule of a section change, on each side of the rule.
+    pub joint: f32,
     /// The clear space of a section change, on both sides of its rule together.
     section_gap: f32,
     /// Between the groups of a vertical strip, which draws no rule: an item gap and `space.gap.stack`.
-    stack_gap: f32,
+    pub stack_gap: f32,
     /// The strip's glyph role, which its item faces show their icons in.
-    glyphs: GlyphRole,
+    pub glyphs: GlyphRole,
 }
 
 /// An item whose command resolved this pass.

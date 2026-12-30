@@ -169,33 +169,42 @@ pub enum VectorscopeGraticule {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct VectorscopeStyle {
+    /// The least size. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The plot's well.
-    well: StyleColor,
-    radius: CornerRadius,
-    ring: StyleColor,
-    spoke: StyleColor,
-    skin_tone: StyleColor,
-    /// The hover target's inner and outer strokes.
-    target_inner: StyleColor,
-    target_outer: StyleColor,
+    pub well: StyleColor,
+    /// The corners of the plot's well: a control well's.
+    pub radius: CornerRadius,
+    /// The rings, and the axes and ticks of [`VectorscopeGraticule::Degrees`]: `text.faint`, faded.
+    pub ring: StyleColor,
+    /// The lines from the centre to the six hues: `text.faint`, faded.
+    pub spoke: StyleColor,
+    /// The skin-tone line: `text.muted`.
+    pub skin_tone: StyleColor,
+    /// The hover target's thinner stroke, over the outer one.
+    pub target_inner: StyleColor,
+    /// The hover target's wider stroke, under the inner one: `data.scope`.
+    pub target_outer: StyleColor,
     /// The arm of the hover target's cross.
-    target_arm: f32,
+    pub target_arm: f32,
     /// The brightness of the hue colours, from `data.red`.
-    level: f32,
-    letter_size: f32,
+    pub level: f32,
+    /// The text size of the hue letters and the targets' captions: the caption role's.
+    pub letter_size: f32,
     /// The hue letters' ink under [`VectorscopeGraticule::Degrees`]; the other graticule writes each in its hue.
-    letter: StyleColor,
+    pub letter: StyleColor,
     graticule: VectorscopeGraticule,
-    target_strong: f32,
-    target_weak: f32,
+    /// The side of a strong target's box, in points.
+    pub target_strong: f32,
+    /// The side of a weak target's box, in points.
+    pub target_weak: f32,
     /// A target's box edge.
-    target_stroke: StrokeWidth,
+    pub target_stroke: StrokeWidth,
     /// From a strong target's centre to its caption's, out along its hue, under [`VectorscopeGraticule::Degrees`].
     caption_reach: f32,
     /// The default height range.
-    height: [f32; 2],
+    pub height: [f32; 2],
 }
 
 /// The vectorscope plot, usable alone or under the [`ScopePanel`](super::ScopePanel).

@@ -188,9 +188,13 @@ fn ring(rect: egui::Rect) -> PaintShape {
 pub struct AnnotationOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
-    handle: HandleLook,
-    line: StyleColor,
-    text_size: f32,
+    /// The handles of the last selected annotation: the shared canvas handle look. The tool takes a press near a
+    /// handle's middle whatever its `side`.
+    pub handle: HandleLook,
+    /// The frame around each selected annotation: `overlay.line`.
+    pub line: StyleColor,
+    /// The size of the text in text boxes and callouts, in document points at any zoom: the body type's size.
+    pub text_size: f32,
     /// The side of a note, attachment or caret icon on screen, whatever the zoom.
     icon_side: f32,
 }

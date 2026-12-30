@@ -36,7 +36,9 @@ pub use config::{DockConfig, DockMenuOrder, DockSides};
 pub use drop::{Arrangement, end_replaced_drags, float_follow_ups};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
-pub use group::{DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
+pub use group::{
+    DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows, TitleTabStyle,
+};
 
 pub use floating::{FloatingGroup, FloatingGroupLook, FloatingGroupOutput, FloatingGroupStyle, WindowColumn};
 pub use panels::{DockPanels, HeaderPlace, HeaderShare, PanelSpecs, SpecSource, open_panel_menu, request_actions};
@@ -275,12 +277,12 @@ pub struct SplitAreaStyle {
     metrics: Metrics,
     /// The ring around the handle that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The docking sizes: the dividers' gap, reach and key steps, and the groups' least extent and strip.
     sizes: DockSizes,
-    /// The side of the fold button, as its disclosure face measures ([`Disclosure::side`]): a pair with a fold lays its
-    /// handle out this thick.
-    fold: f32,
+    /// The side of the fold button: a pair with a fold lays its handle out this thick. The arrow in it has the size of
+    /// its own style ([`DisclosureStyle`](crate::controls::disclosure::DisclosureStyle)), which this follows unless set.
+    pub fold: f32,
 }
 
 /// What a split area reports: the layout's edits.

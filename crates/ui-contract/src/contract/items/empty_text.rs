@@ -14,11 +14,13 @@ use egui::{Id, Rect, Response, Ui, Vec2};
 
 /// The style of the empty-state text.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(super) struct EmptyTextStyle {
+#[non_exhaustive]
+pub struct EmptyTextStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The text's ink: `text.faint`. The collection measures the text in the body type, so another type role has no effect.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// The text a collection with no rows shows (`CollectionProps::empty`).

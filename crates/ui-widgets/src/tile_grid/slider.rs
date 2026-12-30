@@ -104,10 +104,12 @@ const LARGER_ICON: &str = "grid";
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ThumbnailSliderStyle {
+    /// Padding, the least size and the gap between the buttons and the track.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// Where the thumbnail slider's controls lie: the smaller and larger buttons, when it has them, and the track.
