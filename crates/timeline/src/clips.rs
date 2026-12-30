@@ -356,6 +356,39 @@ pub(crate) fn snap_time_where(
     (snap_nearest_cell(targets, t), None)
 }
 
+/// The shift that puts the nearest of `edges` on a point target within `tolerance` points, and that target; of two
+/// equally near edges the first. The targets of the clips `moved` names are skipped, and so is every target a shift
+/// below `least` would reach.
+#[cfg(feature = "ui")]
+pub(crate) fn snap_edges(
+    targets: &SnapTargets,
+    edges: impl IntoIterator<Item = Tick>,
+    view: &TimeView,
+    tolerance: f32,
+    moved: impl Fn(ClipId) -> bool,
+    least: Tick,
+) -> Option<(Tick, Tick)> {
+    if targets.suspended {
+        return None;
+    }
+    // Gathered and sorted once: a move can carry every clip of a long sequence.
+    let mut free: Vec<Tick> = targets.times.iter().filter(|(owner, _)| owner.is_none_or(|owner| !moved(owner))).map(|(_, time)| *time).collect();
+    free.sort_unstable();
+    let mut best: Option<(Tick, Tick)> = None;
+    for edge in edges {
+        let reached = &free[free.partition_point(|time| *time - edge < least)..];
+        let after = reached.partition_point(|time| *time < edge);
+        for &target in reached.get(after).into_iter().chain(after.checked_sub(1).and_then(|before| reached.get(before))) {
+            let shift = target - edge;
+            let near = (view.x_of(target, 0.0) - view.x_of(edge, 0.0)).abs() < tolerance;
+            if near && best.is_none_or(|(nearest, _)| shift.0.unsigned_abs() < nearest.0.unsigned_abs()) {
+                best = Some((shift, target));
+            }
+        }
+    }
+    best
+}
+
 /// The closer edge of the grid cell containing `t`, or `t` when the grid is absent or suspended.
 pub(crate) fn snap_nearest_cell(targets: &SnapTargets, t: Tick) -> Tick {
     let Some(grid) = targets.cells() else { return t };

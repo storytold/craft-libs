@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a move snaps every edge it carries, on every track
+
+- With snapping on, a clip move in the timeline panel also snaps the starts and ends of the other clips it carries, such
+  as a linked clip on another track that starts later or ends sooner. The first start on the dragged track still goes
+  first; where it finds no target, the nearest of the other edges places the clips. Before, only that track's last end
+  was tried.
+- The move stops where the earliest clip it carries, on any track, reaches zero, not only the earliest on the dragged
+  track, and skips a target past that. A first start that is already on a target keeps the clips there, and one on a
+  grid line does unless another edge reaches a target.
+
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
 - New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
