@@ -752,7 +752,6 @@ impl Look {
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
-            .leading_plus_absolute(self.leading_plus_absolute)
             .unit_placement(self.unit_placement)
             .range(typed_range)
             .round_trip_f32(self.round_trip_f32)
@@ -793,6 +792,7 @@ impl Look {
     /// `field` with the parts a length field and a plain one share: the scrub rate and reader, focus selection, the edit
     /// target, sizing and the unit text.
     fn finish_field<'c>(&self, field: NumberField<'c>) -> NumberField<'c> {
+        let field = field.leading_plus_absolute(self.leading_plus_absolute);
         let field = match self.scrub_step {
             Some(rate) => field.scrub_step(rate),
             None => field,
