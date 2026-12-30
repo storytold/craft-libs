@@ -48,14 +48,15 @@ impl<T> Drop for Reply<T> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(feature = "suite")]
+pub(crate) mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::channel;
 
     use craft_host::Wake;
+    use craft_ui::testing::trial;
 
     use super::{NOT_STARTED, Reply, STOPPED};
     use crate::panel::jobs::JobResult;
@@ -73,12 +74,13 @@ mod tests {
         (rx.try_iter().collect(), wakes.load(Ordering::SeqCst))
     }
 
-    #[test]
+    #[trial]
     fn a_job_answers_once_also_when_it_was_dropped_or_panicked() {
         assert_eq!(answers(|reply| reply.run(|| Some(Ok(7)))), (vec![Some(Ok(7))], 1));
         assert_eq!(answers(|reply| reply.run(|| None)), (vec![None], 1), "a refused job is not a failure");
         assert_eq!(answers(drop), (vec![Some(Err(StoreError::new(NOT_STARTED)))], 1));
-        let panics = |reply: Reply<u8>| assert!(catch_unwind(AssertUnwindSafe(|| reply.run(|| panic!("the job panics")))).is_err());
+        let job = || resume_unwind(Box::new("the job panics"));
+        let panics = |reply: Reply<u8>| assert!(catch_unwind(AssertUnwindSafe(|| reply.run(job))).is_err());
         assert_eq!(answers(panics), (vec![Some(Err(StoreError::new(STOPPED)))], 1));
     }
 }

@@ -144,6 +144,13 @@ fn fixture_crc_matches_the_specification() {
     assert_eq!(crc32(b"IEND"), 0xAE42_6082);
 }
 
+#[test]
+fn a_palette_that_ends_inside_a_color_is_an_error() {
+    let file = |palette: &[u8]| png_file(1, 1, 8, 3, 0, &[(b"PLTE", palette)], &[0, 0]);
+    assert_eq!(decode(&file(&[10, 20, 30])).width(), 1);
+    assert!(matches!(decode_png(&file(&[10, 20, 30, 40]), PngLimits::DEFAULT), Err(ImageError::Decode(_))));
+}
+
 // Views.
 
 #[test]

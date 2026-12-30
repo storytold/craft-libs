@@ -1,10 +1,11 @@
 // Copyright 2021 the Resvg Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
+mod loops;
 #[rustfmt::skip] mod names;
 mod parse;
 mod styles;
@@ -26,6 +27,10 @@ pub struct Document<'input> {
     nodes: Vec<NodeData>,
     attrs: Vec<Attribute<'input>>,
     links: HashMap<String, NodeId>,
+    // Craft patch (loops of references)
+    /// The references that close a loop, which are read as missing. The element is the one that
+    /// uses the reference, not the one that sets it, so an inherited reference stays outside the loop.
+    circular_references: HashSet<(NodeId, AId)>,
     // Craft patch (limit of a drawing)
     /// The most elements in `nodes`, with the runs of text before the last of them.
     max_elements: usize,
@@ -155,7 +160,8 @@ impl ShortRange {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+// Craft patch (loops of references): `Eq` and `Hash`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct NodeId(NonZeroU32);
 
 impl NodeId {
@@ -283,6 +289,15 @@ impl<'a, 'input: 'a> SvgNode<'a, 'input> {
 
     /// Returns an attribute value.
     pub fn attribute<T: FromValue<'a, 'input>>(&self, aid: AId) -> Option<T> {
+        // Craft patch (loops of references)
+        if self.has_circular_reference(aid) {
+            return None;
+        }
+
+        self.attribute_impl(aid)
+    }
+
+    fn attribute_impl<T: FromValue<'a, 'input>>(&self, aid: AId) -> Option<T> {
         let value = self
             .attributes()
             .iter()
@@ -319,12 +334,23 @@ impl<'a, 'input: 'a> SvgNode<'a, 'input> {
     ///
     /// Same as `SvgNode::attribute`, but doesn't show a warning.
     pub fn try_attribute<T: FromValue<'a, 'input>>(&self, aid: AId) -> Option<T> {
+        // Craft patch (loops of references)
+        if self.has_circular_reference(aid) {
+            return None;
+        }
+
         let value = self
             .attributes()
             .iter()
             .find(|a| a.name == aid)
             .map(|a| a.value.as_str())?;
         T::parse(*self, aid, value)
+    }
+
+    // Craft patch (loops of references)
+    #[inline]
+    fn has_circular_reference(&self, aid: AId) -> bool {
+        self.doc.circular_references.contains(&(self.id, aid))
     }
 
     #[inline]
@@ -354,18 +380,8 @@ impl<'a, 'input: 'a> SvgNode<'a, 'input> {
         }
     }
 
-    #[inline]
-    fn attribute_id(&self, aid: AId) -> Option<usize> {
-        match self.d.kind {
-            NodeKind::Element { ref attributes, .. } => {
-                let idx = self.attributes().iter().position(|attr| attr.name == aid)?;
-                Some(attributes.start as usize + idx)
-            }
-            _ => None,
-        }
-    }
-
-    /// Finds a [`Node`] that contains the required attribute.
+    /// Returns the value of an attribute this node has or inherits.
+    /// Returns `None` if the reference closes a loop at this node.
     ///
     /// For inheritable attributes walks over ancestors until a node with
     /// the specified attribute is found.
@@ -373,7 +389,13 @@ impl<'a, 'input: 'a> SvgNode<'a, 'input> {
     /// For non-inheritable attributes checks only the current node and the parent one.
     /// As per SVG spec.
     pub fn find_attribute<T: FromValue<'a, 'input>>(&self, aid: AId) -> Option<T> {
-        self.find_attribute_impl(aid)?.attribute(aid)
+        // Craft patch (loops of references): the reference is checked at the element that uses it.
+        // One that closes a loop at the element that sets it is still valid here.
+        if self.has_circular_reference(aid) {
+            return None;
+        }
+
+        self.find_attribute_impl(aid)?.attribute_impl(aid)
     }
 
     fn find_attribute_impl(&self, aid: AId) -> Option<SvgNode<'a, 'input>> {
@@ -495,6 +517,7 @@ impl<'a, 'input: 'a> SvgNode<'a, 'input> {
             curr: self.id(),
             is_first: true,
             is_finished: false,
+            visited: HashSet::new(),
         }
     }
 }
@@ -620,6 +643,9 @@ pub struct HrefIter<'a, 'input: 'a> {
     curr: NodeId,
     is_first: bool,
     is_finished: bool,
+    // Craft patch (loops of references)
+    /// The elements the chain led to. A chain can end in a loop that does not go back to `origin`.
+    visited: HashSet<NodeId>,
 }
 
 impl<'a, 'input: 'a> Iterator for HrefIter<'a, 'input> {
@@ -636,9 +662,10 @@ impl<'a, 'input: 'a> Iterator for HrefIter<'a, 'input> {
         }
 
         if let Some(link) = self.doc.get(self.curr).node_attribute(AId::Href) {
-            if link.id() == self.curr || link.id() == self.origin {
+            // Craft patch (loops of references)
+            if link.id() == self.origin || !self.visited.insert(link.id()) {
                 log::warn!(
-                    "Element '#{}' cannot reference itself via 'xlink:href'.",
+                    "Element '#{}' has a circular 'xlink:href' reference.",
                     self.doc.get(self.origin).element_id()
                 );
                 self.is_finished = true;

@@ -181,6 +181,26 @@ impl<'b> BodyHooks<'b> {
         env.content_column && matches!(props.mount, Mount::Inline) && self.sizing(props).fills_width()
     }
 
+    /// Whether the container fills a `Grid` column whose width comes from the grid's cells
+    /// (`layout::in_grid_sized_column`), where `place` is the env its parent's children are placed under. One with a most
+    /// width keeps its content to it, whatever the column's width.
+    pub(super) fn fills_cell(&self, props: &ContainerProps, (ctx, place): (&Context, &Env), at: ShowAt) -> bool {
+        matches!((at, &props.mount), (ShowAt::Flow, Mount::Inline))
+            && self.sizing(props).fills_width()
+            && props.most_width.is_none()
+            && !place.content_column
+            && layout::in_grid_sized_column(ctx, place)
+    }
+
+    /// Lays the container out across the grid column within its room, or as its flow places it for `None`.
+    pub(super) fn lay_across_cell(&mut self, width: Option<f32>) {
+        self.cell = width.map(|width| width.min(self.room.x));
+        if let Some(width) = self.cell {
+            (self.held, self.across) = (true, true);
+            self.room.x = width;
+        }
+    }
+
     /// The axes the container is given where `env` is its parent's: a rect it is shown at gives both; an inline
     /// container that fills an axis takes the room only where its parent was given that axis.
     ///
@@ -292,6 +312,20 @@ impl<'b> BodyHooks<'b> {
     pub(super) fn inner_rect(&self, props: &ContainerProps, tokens: &crate::style::UiTokens, content: Rect, band: f32) -> Rect {
         let mut inner = content.shrink2(self.pads(props, tokens));
         inner.min.y = inner.min.y.max(content.min.y + band);
+        inner
+    }
+
+    /// A container laid out across a grid column keeps its regions to the width it measured at, from the start edge,
+    /// since its cell can reach past the room the grid has left.
+    pub(super) fn fit_regions_to_room(&self, mut inner: Rect, room: Vec2) -> Rect {
+        let width = room.x.max(0.0);
+        if self.cell.is_some() && width < inner.width() {
+            if self.frame_rtl {
+                inner.min.x = inner.max.x - width;
+            } else {
+                inner.max.x = inner.min.x + width;
+            }
+        }
         inner
     }
 
