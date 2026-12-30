@@ -14,7 +14,7 @@ pub(crate) mod stories;
 mod tool;
 mod words;
 
-pub use bar::{RulerBar, RulerBarOutput};
+pub use bar::{RulerBar, RulerBarOutput, ruler_readouts};
 pub use distances::box_distances;
 pub use model::{MIN_LINE, RulerLine, RulerPart, RulerReading};
 pub use overlay::{RulerOverlay, RulerOverlayStyle};

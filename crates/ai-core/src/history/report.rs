@@ -27,13 +27,17 @@ pub struct Day {
 impl Day {
     /// Days since 1970-01-01 (negative before it); a day that doesn't exist (2025-02-30) reads as 0.
     pub fn to_days(self) -> i64 {
-        use chrono::Datelike;
-        // chrono covers years up to about ±262143, but `Day` holds any `i32` year. The Gregorian
-        // calendar repeats every 400 years, so chrono handles the year within its cycle and
-        // whole cycles are added back.
-        let cycles = i64::from(self.year.div_euclid(400));
-        chrono::NaiveDate::from_ymd_opt(self.year.rem_euclid(400), u32::from(self.month), u32::from(self.day))
-            .map_or(0, |d| i64::from(d.num_days_from_ce()) - UNIX_EPOCH_DAYS_FROM_CE + cycles * DAYS_PER_400_YEARS)
+        // jiff's years end at 9999, but `Day` holds any `i32` year. The Gregorian calendar repeats
+        // every 400 years, so jiff gets the same day in the years 2000 to 2399 and whole cycles
+        // are added back.
+        let cycles = i64::from(self.year.div_euclid(400)) - 5;
+        self.in_years_2000_to_2399().map_or(0, |d| d.duration_since(UNIX_EPOCH).as_hours() / 24 + cycles * DAYS_PER_400_YEARS)
+    }
+
+    /// The day with the same place in its 400-year cycle in the years 2000 to 2399, if it exists.
+    fn in_years_2000_to_2399(self) -> Option<jiff::civil::Date> {
+        let year = i16::try_from(2000 + self.year.rem_euclid(400)).ok()?;
+        jiff::civil::Date::new(year, i8::try_from(self.month).ok()?, i8::try_from(self.day).ok()?).ok()
     }
 
     /// The calendar day at `days` since 1970-01-01; a day whose year doesn't fit `i32` reads as 0000-01-01.
@@ -68,31 +72,34 @@ impl fmt::Display for Month {
     }
 }
 
-/// `NaiveDate::num_days_from_ce` of 1970-01-01, so the count can be rebased onto the Unix epoch.
-const UNIX_EPOCH_DAYS_FROM_CE: i64 = 719_163;
+/// The day that every count of days starts from.
+const UNIX_EPOCH: jiff::civil::Date = jiff::civil::date(1970, 1, 1);
 
 /// Days in one 400-year Gregorian cycle (the calendar repeats after it).
 const DAYS_PER_400_YEARS: i64 = 146_097;
 
-/// Days since 1970-01-01 to a calendar day (proleptic Gregorian). chrono converts the day
-/// within its 400-year cycle and whole cycles are added back as years, so every `i64` count
-/// works; a year that doesn't fit `i32` reads as 0000-01-01.
+/// Days since 1970-01-01 to a calendar day (proleptic Gregorian). jiff converts the day
+/// within the 400-year cycle that starts in 1970 and whole cycles are added back as years, so every
+/// `i64` count works; a year that doesn't fit `i32` reads as 0000-01-01.
 fn civil_from_days(days: i64) -> Day {
-    use chrono::Datelike;
     let (cycles, rest) = (days.div_euclid(DAYS_PER_400_YEARS), days.rem_euclid(DAYS_PER_400_YEARS));
-    let date = i32::try_from(rest + UNIX_EPOCH_DAYS_FROM_CE).ok().and_then(chrono::NaiveDate::from_num_days_from_ce_opt);
+    let date = UNIX_EPOCH.checked_add(jiff::SignedDuration::from_hours(rest * 24)).ok();
     let year = date.and_then(|d| i32::try_from(i64::from(d.year()) + cycles * 400).ok());
     match (date, year) {
-        (Some(d), Some(year)) => Day { year, month: u8::try_from(d.month()).unwrap_or(1), day: u8::try_from(d.day()).unwrap_or(1) },
+        (Some(d), Some(year)) => Day { year, month: d.month().unsigned_abs(), day: d.day().unsigned_abs() },
         _ => Day { year: 0, month: 1, day: 1 },
     }
+}
+
+/// Shift to local milliseconds without exceeding the range used by UTC export.
+fn local_ms(at_ms: u64, offset_minutes: i32) -> i64 {
+    i64::try_from(at_ms).unwrap_or(i64::MAX).saturating_add(i64::from(offset_minutes) * 60_000)
 }
 
 /// The calendar day of a Unix-millisecond time, at a fixed offset from UTC in minutes (east is
 /// positive). Apps that know the local offset pass it; 0 groups by UTC day.
 pub fn day_of(at_ms: u64, offset_minutes: i32) -> Day {
-    let ms = i64::try_from(at_ms).unwrap_or(i64::MAX) + i64::from(offset_minutes) * 60_000;
-    civil_from_days(ms.div_euclid(DAY_MS))
+    civil_from_days(local_ms(at_ms, offset_minutes).div_euclid(DAY_MS))
 }
 
 /// `2026-10-12T14:03:07Z`, always UTC so an exported file means the same thing anywhere.
@@ -105,9 +112,10 @@ pub fn iso_utc(at_ms: u64) -> String {
 
 /// `2025-10-09 08:53` at the given offset, for a list.
 pub fn time_text(at_ms: u64, offset_minutes: i32) -> String {
-    let ms = i64::try_from(at_ms).unwrap_or(i64::MAX) + i64::from(offset_minutes) * 60_000;
+    let ms = local_ms(at_ms, offset_minutes);
+    let day = civil_from_days(ms.div_euclid(DAY_MS));
     let mins = ms.rem_euclid(DAY_MS) / 60_000;
-    format!("{} {:02}:{:02}", day_of(at_ms, offset_minutes), mins / 60, mins % 60)
+    format!("{day} {:02}:{:02}", mins / 60, mins % 60)
 }
 
 /// The Unix-millisecond time at which `now_ms`'s calendar day began, at the given offset.

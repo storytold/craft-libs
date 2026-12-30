@@ -24,8 +24,8 @@ use crate::build::{
     kind_from_ext, param, param_modified, scaled, set_param, settings_for, standard_effects, transition_effect, transition_name,
 };
 use crate::interchange::{
-    BinId, Catalog, ClipId, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind, Param, ParamValue, Project,
-    Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
+    BinId, Catalog, ClipId, EffectInstance, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind, Param,
+    ParamValue, Project, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
 };
 use crate::path::{file_name, path_to_file_url, resolve_path, resolve_url};
 use crate::rates::FrameRate;
@@ -386,6 +386,28 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
     let mut imported = imp.b.finish();
     imported.bound_with_report_limit(report, report_limit);
     Ok(imported)
+}
+
+/// A filter parameter's type comes from the application catalog. Leave the catalog
+/// default in place if the attribute is invalid or its type isn't represented here.
+fn filter_value(default: &ParamValue, raw: &str) -> Option<ParamValue> {
+    let v = raw.trim();
+    match default {
+        ParamValue::Float(_) => v.parse::<f64>().ok().filter(|x| x.is_finite()).map(ParamValue::Float),
+        ParamValue::Choice(_) => v.parse().ok().map(ParamValue::Choice),
+        ParamValue::Bool(_) if v == "1" || v.eq_ignore_ascii_case("true") => Some(ParamValue::Bool(true)),
+        ParamValue::Bool(_) if v == "0" || v.eq_ignore_ascii_case("false") => Some(ParamValue::Bool(false)),
+        ParamValue::Text(_) => Some(ParamValue::Text(raw.to_owned())),
+        ParamValue::Color(_) => {
+            let mut fields = v.split_whitespace();
+            let mut rgba = [0.0; 4];
+            for channel in &mut rgba {
+                *channel = fields.next()?.parse::<f32>().ok().filter(|x| (0.0..=1.0).contains(x))?;
+            }
+            fields.next().is_none().then_some(ParamValue::Color(rgba))
+        }
+        _ => None,
+    }
 }
 
 fn flag(n: Node, name: &str) -> Option<bool> {
@@ -944,7 +966,13 @@ impl<'a> Imp<'a, '_, '_> {
             }
             _ => None,
         };
-        let (speed, reverse, hold, src_base) = time_map(el, local_start);
+        let (speed, reverse, hold, src_base) = time_map(el, local_start).unwrap_or_else(|| {
+            self.report.warn_limited(
+                self.report_limit,
+                format!("FCPXML clip \"{name}\" has a timeMap with no time between its first and last points; imported at normal speed"),
+            );
+            (1.0, false, false, local_start)
+        });
         if let Some((item, origin, has_v, has_a)) = media
             && dur > Tick::ZERO
         {
@@ -1134,10 +1162,10 @@ impl<'a> Imp<'a, '_, '_> {
                             inst.enabled = flag(a, "enabled").unwrap_or(true);
                             for p in children(a, "param") {
                                 let (Some(k), Some(v)) = (p.attribute("key").or(p.attribute("name")), p.attribute("value")) else { continue };
-                                if let (Some(pd), Ok(f)) = (d.params.iter().find(|x| x.id == k || x.label.eq_ignore_ascii_case(k)), v.parse::<f64>())
-                                    && matches!(pd.default, ParamValue::Float(_))
+                                if let Some(pd) = d.param(k).or_else(|| d.params.iter().find(|x| x.label.eq_ignore_ascii_case(k)))
+                                    && let Some(value) = filter_value(&pd.default, v)
                                 {
-                                    inst.params.insert(pd.id.clone(), Param::new(ParamValue::Float(f)));
+                                    inst.params.insert(pd.id.clone(), Param::new(value));
                                 }
                             }
                             ti.effects.push(inst);
@@ -1203,12 +1231,13 @@ fn parse_db(v: &str) -> f64 {
     s.trim().parse().unwrap_or(0.0)
 }
 
-/// (speed, reverse, freeze, source time at the element's local start) from a `timeMap`.
-fn time_map(el: Node, local_start: Tick) -> (f64, bool, bool, Tick) {
-    let Some(tm) = child(el, "timeMap") else { return (1.0, false, false, local_start) };
+/// (speed, reverse, freeze, source time at the element's local start) from a `timeMap`, or `None`
+/// when its first and last points share a time, so it gives no speed.
+fn time_map(el: Node, local_start: Tick) -> Option<(f64, bool, bool, Tick)> {
+    let Some(tm) = child(el, "timeMap") else { return Some((1.0, false, false, local_start)) };
     let pts: Vec<(Tick, Tick)> = children(tm, "timept").filter_map(|p| Some((attr_time(p, "time")?, attr_time(p, "value")?))).collect();
     if pts.len() < 2 {
-        return (1.0, false, false, pts.first().map(|p| p.1).unwrap_or(local_start));
+        return Some((1.0, false, false, pts.first().map(|p| p.1).unwrap_or(local_start)));
     }
     let (t0, v0) = pts[0];
     let (t1, v1) = pts[pts.len() - 1];
@@ -1216,17 +1245,25 @@ fn time_map(el: Node, local_start: Tick) -> (f64, bool, bool, Tick) {
     let dv = (v1 - v0).0 as f64;
     let at_start = |s: f64| v0 + Tick(((local_start - t0).0 as f64 * s).round() as i64);
     if dv == 0.0 {
-        return (1.0, false, true, v0);
+        return Some((1.0, false, true, v0));
     }
     let s = (dv / dt * 1_000_000.0).round() / 1_000_000.0;
+    // No time between the ends gives an infinite speed, which a saved project cannot hold.
+    if !s.is_finite() {
+        return None;
+    }
+    // Too slow to tell from zero at the precision kept: a freeze, like values that do not change.
+    if s == 0.0 {
+        return Some((1.0, false, true, v0));
+    }
     if s < 0.0 {
         // Reverse: source runs from v0 down; our source_in is the lowest source time used.
         let speed = -s;
         let hi = at_start(s);
         let len = (t1 - local_start).max(Tick::ZERO);
-        return (speed, true, false, hi - scaled(len, speed));
+        return Some((speed, true, false, hi - scaled(len, speed)));
     }
-    (s, false, false, at_start(s))
+    Some((s, false, false, at_start(s)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1577,6 +1614,47 @@ impl Exp<'_, '_> {
         crate::build::uncarried_clip(self.p, it, rate).map(|clip| format!("{clip} is not supported in FCPXML"))
     }
 
+    fn filter_xml(&mut self, e: &EffectInstance, kind: TrackKind) -> String {
+        let def = self.opts.catalog.effect(&e.effect);
+        let name = def.as_ref().map_or(e.effect.as_str(), |d| &d.name);
+        let r = self.effect(name, &e.effect);
+        let tag = if kind == TrackKind::Video { "filter-video" } else { "filter-audio" };
+        let mut s = format!("<{tag} ref=\"{r}\" name=\"{}\"", escape_attr(name));
+        if !e.enabled {
+            s.push_str(" enabled=\"0\"");
+        }
+        let mut has_params = false;
+        for (key, p) in &e.params {
+            // Keep existing float exports. Only emit additional types declared by the
+            // catalog: applications also store private compatibility flags in this map.
+            let default = def.as_ref().and_then(|d| d.param(key)).map(|pd| &pd.default);
+            let value = match (&p.value, default) {
+                (ParamValue::Float(v), _) => num(*v),
+                (ParamValue::Choice(i), Some(ParamValue::Choice(_))) => i.to_string(),
+                (ParamValue::Bool(b), Some(ParamValue::Bool(_))) => u8::from(*b).to_string(),
+                (ParamValue::Text(t), Some(ParamValue::Text(_))) => escape_attr(t),
+                (ParamValue::Color([r, g, b, a]), Some(ParamValue::Color(_))) => {
+                    let [r, g, b, a] = [r, g, b, a].map(|c| c.clamp(0.0, 1.0));
+                    format!("{r} {g} {b} {a}")
+                }
+                _ => continue,
+            };
+            if !has_params {
+                s.push_str(">\n");
+                has_params = true;
+            }
+            let key = escape_attr(key);
+            s.push_str(&format!("  <param name=\"{key}\" key=\"{key}\" value=\"{value}\"/>\n"));
+        }
+        if has_params {
+            s.push_str(&format!("</{tag}>"));
+        } else {
+            s.push_str("/>");
+        }
+        self.report.info_limited(self.report_limit, format!("effect \"{name}\" written as an FCPXML filter reference (FilmCraft-specific)"));
+        s
+    }
+
     /// A clip element at `offset` (in its parent's local time).
     fn clip_el(&mut self, it: &TrackItem, audio: Option<&TrackItem>, kind: TrackKind, at: ClipPlacement, seq: &Sequence) -> El {
         let ClipPlacement { offset, lane, primary } = at;
@@ -1665,27 +1743,11 @@ impl Exp<'_, '_> {
                 self.report.warn_limited(self.report_limit, "pan and channel volume are not exported to FCPXML");
             }
         }
-        for e in standard_effects(self.opts.catalog, it) {
-            let n = self.opts.catalog.effect(&e.effect).map(|d| d.name).unwrap_or_else(|| e.effect.clone());
-            let r = self.effect(&n, &e.effect);
-            let tag = if kind == TrackKind::Video { "filter-video" } else { "filter-audio" };
-            let mut s = format!("<{tag} ref=\"{r}\" name=\"{}\"", escape_attr(&n));
-            if !e.enabled {
-                s.push_str(" enabled=\"0\"");
+        // When linked audio shares the video element it has no clip element of its own.
+        for (item, track) in std::iter::once((it, kind)).chain(audio.map(|a| (a, TrackKind::Audio))) {
+            for effect in standard_effects(self.opts.catalog, item) {
+                children.push(self.filter_xml(effect, track));
             }
-            let floats: Vec<_> =
-                e.params.iter().filter_map(|(k, p)| p.value.as_f64().filter(|_| matches!(p.value, ParamValue::Float(_))).map(|v| (k, v))).collect();
-            if floats.is_empty() {
-                s.push_str("/>");
-            } else {
-                s.push_str(">\n");
-                for (k, v) in floats {
-                    s.push_str(&format!("  <param name=\"{k}\" key=\"{k}\" value=\"{}\"/>\n", num(v)));
-                }
-                s.push_str(&format!("</{tag}>"));
-            }
-            self.report.info_limited(self.report_limit, format!("effect \"{n}\" written as an FCPXML filter reference (FilmCraft-specific)"));
-            children.push(s);
         }
         if !primary || kind == TrackKind::Audio {
             for m in &it.markers {

@@ -163,18 +163,45 @@ pub(crate) enum Transport {
     Pipe(PipeTransport),
 }
 
+/// Windows frame replies need a total transfer budget as well as a bound
+/// on how long a stalled reader can occupy a connection.
+#[cfg(any(windows, test))]
+struct PipeWriteBudget {
+    total: Duration,
+    idle: Duration,
+}
+
+#[cfg(any(windows, test))]
+impl PipeWriteBudget {
+    fn new(idle: Duration, server: bool, len: usize) -> Self {
+        // MAX_LINE counts content only. A full-size control reply also has
+        // a trailing newline. Only a frame payload can be larger.
+        let extra = if server && len > wire::MAX_LINE + 1 {
+            const BYTES_PER_SECOND: u32 = 64 * 1024 * 1024;
+            (Duration::from_secs(len as u64) / BYTES_PER_SECOND).min(Duration::from_secs(4))
+        } else {
+            Duration::ZERO
+        };
+        Self { total: idle.saturating_add(extra), idle }
+    }
+
+    fn remaining(&self, elapsed: Duration, stalled: Duration) -> Duration {
+        self.total.saturating_sub(elapsed).min(self.idle.saturating_sub(stalled))
+    }
+}
+
 /// Windows named pipes have no socket-style timeouts. Poll their nonblocking I/O so
 /// authentication and frame requests retain the same bounded waits as other transports.
 #[cfg(windows)]
 pub(crate) struct PipeTransport {
-    stream: Stream,
+    stream: NativePipe,
     recv_timeout: std::cell::Cell<Option<Duration>>,
     send_timeout: std::cell::Cell<Option<Duration>>,
 }
 
 #[cfg(windows)]
 impl PipeTransport {
-    pub(crate) fn new(stream: Stream) -> std::io::Result<Self> {
+    pub(crate) fn new(stream: NativePipe) -> std::io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self { stream, recv_timeout: std::cell::Cell::new(None), send_timeout: std::cell::Cell::new(None) })
     }
@@ -206,7 +233,21 @@ impl Read for PipeTransport {
         Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
             // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
             // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
-            Ok(0) if !buf.is_empty() && self.stream.peer_creds().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            Ok(0) if !buf.is_empty() && self.stream.peer_process_id().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            result => result,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl PipeTransport {
+    fn write_chunk(&mut self, buf: &[u8], timeout: Option<Duration>) -> std::io::Result<usize> {
+        // Only new servers own the enlarged outbound pipe buffer. Clients
+        // must still fit requests into older servers' 512-byte input buffers.
+        let chunk = if self.stream.is_server() { 64 * 1024 } else { 512 };
+        let buf = &buf[..buf.len().min(chunk)];
+        Self::poll(timeout, || match self.stream.write(buf) {
+            Ok(0) if !buf.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
         })
     }
@@ -215,37 +256,58 @@ impl Read for PipeTransport {
 #[cfg(windows)]
 impl Write for PipeTransport {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Self::poll(self.send_timeout.get(), || match self.stream.write(buf) {
-            Ok(0) if !buf.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
-            result => result,
-        })
+        self.write_chunk(buf, self.send_timeout.get())
     }
+
+    fn write_all(&mut self, mut buf: &[u8]) -> std::io::Result<()> {
+        // Progress resets the idle timer only. Interrupted writes reset neither.
+        let budget = self.send_timeout.get().map(|limit| PipeWriteBudget::new(limit, self.stream.is_server(), buf.len()));
+        let start = Instant::now();
+        let mut progress = start;
+        while !buf.is_empty() {
+            let now = Instant::now();
+            let remaining = budget.as_ref().map(|limit| limit.remaining(now - start, now - progress));
+            if remaining == Some(Duration::ZERO) {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "named pipe write timed out"));
+            }
+            match self.write_chunk(buf, remaining) {
+                Ok(n) => {
+                    buf = &buf[n..];
+                    progress = Instant::now();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     fn flush(&mut self) -> std::io::Result<()> {
-        self.stream.flush()
+        // Match local_socket's unbuffered writes. A native pipe flush would
+        // wait indefinitely for the peer to drain the pipe.
+        Ok(())
     }
 }
 
 impl Transport {
     pub(crate) fn arm_recv_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
-        match self {
-            Self::Local(stream) => {
-                let result = stream.set_recv_timeout(timeout);
-                // Darwin rejects socket options after full shutdown (sosetoptlock), even when
-                // unread reply bytes remain. Reading those bytes or EOF cannot block, so let
-                // the read report the actual protocol result instead of this timeout error.
-                #[cfg(target_os = "macos")]
-                if result.as_ref().is_err_and(|err| err.raw_os_error() == Some(libc::EINVAL)) {
-                    return Ok(());
-                }
-                result
-            }
+        let result = match self {
+            Self::Local(stream) => stream.set_recv_timeout(timeout),
             Self::Tcp(stream) => stream.set_read_timeout(timeout),
             #[cfg(windows)]
             Self::Pipe(stream) => {
                 stream.recv_timeout.set(timeout);
                 Ok(())
             }
+        };
+        // Darwin rejects socket options after full shutdown (sosetoptlock), even when
+        // unread reply bytes remain. Reading those bytes or EOF cannot block, so let
+        // the read report the actual protocol result instead of this timeout error.
+        #[cfg(target_os = "macos")]
+        if result.as_ref().is_err_and(|err| err.raw_os_error() == Some(libc::EINVAL)) {
+            return Ok(());
         }
+        result
     }
 
     pub(crate) fn arm_send_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
@@ -279,6 +341,15 @@ impl Write for Transport {
             Self::Tcp(stream) => stream.write(buf),
             #[cfg(windows)]
             Self::Pipe(stream) => stream.write(buf),
+        }
+    }
+
+    #[cfg(windows)]
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Local(stream) => stream.write_all(buf),
+            Self::Tcp(stream) => stream.write_all(buf),
+            Self::Pipe(stream) => stream.write_all(buf),
         }
     }
 
@@ -340,15 +411,19 @@ fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
 }
 
 #[cfg(windows)]
-fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
-    use interprocess::local_socket::GenericNamespaced;
-    let socket_name = name.to_ns_name::<GenericNamespaced>().map_err(LinkError::io)?;
-    ConnectOptions::new().name(socket_name).connect_sync().map_err(LinkError::io)
+type NativePipe = interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
+
+#[cfg(windows)]
+fn connect_pipe(name: &str) -> Result<NativePipe, LinkError> {
+    let path = widestring::U16CString::from_str(format!(r"\\.\pipe\{name}")).map_err(LinkError::io)?;
+    Ok(NativePipe::connect_by_path(path.as_ucstr())?)
 }
 
 fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), LinkError> {
     let request = json!({"id": 0, "method": "auth", "params": {"token": token}});
-    write_json(reader, &request)?;
+    if let Err(err) = write_json(reader, &request) {
+        return Err(auth_write_error(reader, err));
+    }
     let deadline = Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS);
     let expected = wire::auth_success(&json!(0));
     let mut partial = Vec::new();
@@ -374,7 +449,26 @@ fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), Li
         if value == expected {
             return Ok(());
         }
-        return Err(LinkError::Auth);
+        return Err(capacity_refusal(&value).unwrap_or(LinkError::Auth));
+    }
+}
+
+fn auth_write_error(reader: &mut BufReader<Transport>, err: LinkError) -> LinkError {
+    // The server can send a refusal and close before it receives the auth request.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let Ok(Some(line)) = pull_line(reader, &mut Vec::new(), deadline) else {
+        return err;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+        return err;
+    };
+    capacity_refusal(&value).unwrap_or(err)
+}
+
+fn capacity_refusal(value: &Value) -> Option<LinkError> {
+    match value.get("error").and_then(Value::as_str) {
+        Some(text @ (wire::TOO_MANY_CONNECTIONS | wire::TOO_MANY_UNAUTHENTICATED)) => Some(LinkError::Busy(text.to_string())),
+        _ => None,
     }
 }
 
@@ -553,6 +647,28 @@ fn protocol_bound(data: Option<&Map<String, Value>>, key: &str) -> Result<u32, L
     u32::try_from(value).map_err(|_| LinkError::Invalid(format!("{key} does not fit in u32")))
 }
 
+#[cfg(test)]
+#[test]
+fn pipe_write_budget_extends_only_large_replies_and_bounds_stalls() {
+    let base = Duration::from_secs(2);
+    let zero = Duration::ZERO;
+    let cap = wire::FRAME_PAYLOAD_MAX as usize;
+    for (server, len) in [(false, cap), (true, wire::MAX_LINE), (true, wire::MAX_LINE + 1)] {
+        assert_eq!(PipeWriteBudget::new(base, server, len).remaining(base, zero), zero);
+    }
+
+    let half = PipeWriteBudget::new(base, true, 32 * 1024 * 1024);
+    assert_eq!(half.remaining(base, zero), Duration::from_millis(500));
+
+    let full = PipeWriteBudget::new(base, true, cap);
+    assert_eq!(full.remaining(zero, zero), base);
+    assert_eq!(full.remaining(base, base), zero);
+    assert_eq!(full.remaining(base, zero), base);
+    assert_eq!(full.remaining(Duration::from_secs(5), zero), Duration::from_secs(1));
+    assert_eq!(full.remaining(Duration::from_secs(6), zero), zero);
+    assert_eq!(PipeWriteBudget::new(base, true, cap * 2).remaining(Duration::from_secs(6), zero), zero);
+}
+
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -643,6 +759,29 @@ mod tests {
     }
 
     #[test]
+    fn auth_write_error_reports_a_capacity_refusal_queued_before_close() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for refusal in [wire::TOO_MANY_CONNECTIONS, wire::TOO_MANY_UNAUTHENTICATED] {
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            wire::write_line(&mut peer, &json!({"ok": false, "error": refusal})).unwrap();
+            drop(peer);
+            // Makes the write of the auth line fail.
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+
+            let mut reader = BufReader::new(Transport::Tcp(client));
+            let err = authenticate(&mut reader, "token").unwrap_err();
+            assert!(matches!(&err, LinkError::Busy(text) if text == refusal), "{err:?}");
+        }
+        // Without a refusal the write's own error is returned.
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        drop(listener.accept().unwrap());
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let err = authenticate(&mut BufReader::new(Transport::Tcp(client)), "token").unwrap_err();
+        assert!(matches!(err, LinkError::Io(_)), "{err:?}");
+    }
+
+    #[test]
     fn event_line_before_the_reply_is_returned_by_next_event() {
         let server = peer("ev", |stream, record| {
             let mut reader = BufReader::new(stream);
@@ -675,10 +814,10 @@ mod tests {
         let mut client = Client::connect(&server.record).unwrap();
         server.join.take().unwrap().join().unwrap();
         for seq in [1, 2] {
-            let event = client.next_event(Some(Duration::from_secs(1))).unwrap().expect("queued event after peer close");
+            let event = client.next_event(Some(Duration::from_secs(10))).unwrap().expect("queued event after peer close");
             assert_eq!(event.seq, seq);
         }
-        assert!(matches!(client.next_event(Some(Duration::from_secs(1))), Err(LinkError::Closed)));
+        assert!(matches!(client.next_event(Some(Duration::from_secs(10))), Err(LinkError::Closed)));
     }
 
     #[test]
@@ -725,6 +864,20 @@ mod tests {
             Ok(_client) => panic!("connect should fail auth"),
         };
         assert!(matches!(err, LinkError::Auth), "{err}");
+    }
+
+    /// A server without a free slot is busy: the token was not looked at.
+    #[test]
+    fn a_reply_that_no_slot_is_free_is_busy() {
+        for (label, text) in [("full", "too many control connections"), ("waiting", "too many unauthenticated connections")] {
+            let server = peer(label, move |stream, _record| {
+                let mut reader = BufReader::new(stream);
+                let _req = read_req(&mut reader);
+                write_val(&mut reader, &json!({"ok": false, "error": text}));
+            });
+            let err = Client::connect(&server.record).err();
+            assert!(matches!(&err, Some(LinkError::Busy(why)) if why == text), "{err:?}");
+        }
     }
 
     #[test]

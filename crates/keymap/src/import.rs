@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::chord::foreign::{Flavor, ForeignError, ReadNote, read_foreign};
-use crate::chord::{Chord, PressKind, Trigger};
+use crate::chord::{Chord, Trigger};
 use crate::command::CommandRef;
 use crate::keymap::{Binding, CommandDef, CommandKind, Keymap, MAX_BINDINGS, Policy};
 use crate::scope::Scope;
@@ -29,7 +29,7 @@ pub const MAX_IMPORT_TEXT: usize = 1024;
 /// Most path segments read per entry; the label (last segment) is always kept.
 pub const MAX_PATH_SEGMENTS: usize = 32;
 /// Most unmatched entries [`ImportOptions::suggest`] looks for commands for; the rest are counted
-/// in [`ImportReport::truncated`]. Entries without keys get no suggestion and do not count.
+/// in [`ImportReport::suggestions_omitted`]. Entries without keys get no suggestion and do not count.
 pub const MAX_SUGGESTIONS: usize = 200;
 /// The fewest matched commands that must vote for a code before agreement decodes it.
 const MIN_VOTES: usize = 2;
@@ -555,8 +555,12 @@ pub struct ImportReport {
     pub approximated: Vec<Approximated>,
     /// Likely commands for unmatched entries; never applied.
     pub suggestions: Vec<Suggestion>,
-    /// Entries, keys, path segments, bindings and text fields cut at the caps, unmatched entries
-    /// past [`MAX_SUGGESTIONS`] that got no suggestion, and [`ForeignSet::truncated`].
+    /// Unmatched entries still in the review for which the suggestion search was skipped at
+    /// [`MAX_SUGGESTIONS`].
+    #[serde(default)]
+    pub suggestions_omitted: usize,
+    /// Entries, keys, path segments, bindings and text fields cut at the caps, including
+    /// [`ForeignSet::truncated`].
     pub truncated: usize,
     /// Undecided key and modifier codes the plan decoded or was answered, with the first entries that
     /// use each.
@@ -646,7 +650,7 @@ pub fn plan(set: &ForeignSet, keymap: &Keymap, options: &ImportOptions) -> Impor
                     let label = entry.path.last().cloned().unwrap_or_default();
                     to_suggest.push(ToSuggest { item: item.clone(), line: entry.line, label, tool: entry.is_tool });
                 } else {
-                    cut += 1;
+                    report.suggestions_omitted += 1;
                 }
             }
             report.unmatched.push(Unmatched { item, line: entry.line, keys: keys_text(keys.into_iter()), reason });
@@ -900,7 +904,7 @@ impl ImportPlan {
             let shortcut = || pb.binding.text(&home_of(&p.command));
             let skip =
                 |reason| Skipped { command: p.command.clone(), item: pb.item.clone(), line: pb.line, shortcut: shortcut(), kept_by: None, reason };
-            if keymap.is_reserved(&pb.binding.trigger.chord) {
+            if keymap.reserves(&pb.binding.trigger) {
                 report.skipped.push(skip(SkipReason::Reserved));
                 continue;
             }
@@ -998,7 +1002,7 @@ fn key_codes(k: &ForeignKey) -> Vec<(String, bool)> {
 /// The first unscoped single-press default of command `i` as (modifiers text, key text), the forms codes decode to.
 fn default_parts(keymap: &Keymap, i: usize) -> Option<(String, String)> {
     let command = &keymap.catalog().get(i)?.command;
-    let chord = keymap.default_bindings(command).into_iter().find(|b| b.scope.is_none() && b.trigger.press == PressKind::Single)?.trigger.chord;
+    let chord = keymap.default_bindings(command).into_iter().find_map(|b| if b.scope.is_none() { b.trigger.single_chord() } else { None })?;
     let (key, full) = (chord.key.name(), chord.to_string());
     let mods = full.strip_suffix(key).unwrap_or_default().trim_end_matches('+');
     Some((mods.to_string(), key.to_string()))

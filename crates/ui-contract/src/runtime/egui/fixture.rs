@@ -316,17 +316,14 @@ pub(crate) fn run_frame(
         })
         .filter(|(rect, _)| rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y)
         .unzip();
-    let mut painted_before: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let texts = flat
         .iter()
         .filter_map(|(shape, transform, clip, in_chunk)| match shape {
             Shape::Text(text) => {
-                let nth = painted_before.entry(Arc::as_ptr(&text.galley) as usize).or_insert(0);
-                let full = super::painted::full_text_of_painted(ctx, &text.galley, *nth);
-                *nth += 1;
                 if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) {
                     return None;
                 }
+                let full = super::painted::full_text_of_painted(ctx, &text.galley);
                 let baseline = text.galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
                     Some(glyph) => placed.pos.y + glyph.pos.y,
                     None => placed.pos.y + placed.row.size.y,
@@ -377,6 +374,7 @@ pub(crate) fn run_frame(
     }));
     let platform_tree = crate::runtime::egui::access::tree_of(&mut output);
     // A context without the runtime keeps no settled update, and its platform update carries the bounds as laid out.
+    // A frame's output carries no hinted set, so the fallback reports no node hinted.
     let tree = crate::runtime::egui::access::kept_tree(ctx, viewport).or_else(|| platform_tree.clone());
     FrameResult {
         closed,
@@ -495,13 +493,14 @@ pub(crate) fn reordered_fonts() -> egui::FontDefinitions {
 
 /// Runs one frame like `run_frame` and returns the shapes it painted, nested shapes flattened.
 /// Mirrored text returns its visible underlines as separate line segments immediately after the text, whose underline is `Stroke::NONE`.
-pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
+pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, native_pixels_per_point: Option<f32>, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
     let screen = Rect::from_min_size(Pos2::ZERO, screen);
     let children = open_children(ctx, egui::ViewportId::ROOT);
     let mut viewports = egui::ViewportIdMap::default();
-    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo::default());
+    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point, ..egui::ViewportInfo::default() });
     for child in &children {
-        viewports.insert(*child, egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), ..egui::ViewportInfo::default() });
+        let info = egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), native_pixels_per_point, ..egui::ViewportInfo::default() };
+        viewports.insert(*child, info);
     }
     let input = RawInput { screen_rect: Some(screen), time: Some(time), viewports, ..RawInput::default() };
     let mut output = drive(|| run_ui(ctx, input, &children, ui));

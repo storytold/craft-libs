@@ -297,8 +297,9 @@ impl Decoder {
     /// Only 8-bit 4:2:0 streams decode here; others fail as [`Error::Unsupported`]
     /// ([`Decoder::decode_pictures`] decodes 4:2:2 and higher bit depths too). Do not mix the two
     /// entry points on one stream: a picture of another format that an earlier
-    /// `decode_pictures` call left queued (in the reorder buffer or the output queue) is dropped
-    /// here without an error.
+    /// `decode_pictures` call left queued (in the reorder buffer or the output queue) cannot be
+    /// returned here. It is left out and reported as [`Error::Unsupported`] through
+    /// [`Decoder::take_error`], which the next call also returns.
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
         self.any_format = false;
         self.decode_with(data, pts, make_picture)
@@ -318,7 +319,8 @@ impl Decoder {
         self.flush_with(|o| Some(make_decoded_picture(o)))
     }
 
-    /// Decode `data` and convert the pictures ready for output with `out` (`None` leaves one out).
+    /// Decode `data` and convert the pictures ready for output with `out` (`None` leaves one out,
+    /// see [`Decoder::report_left_out`]).
     fn decode_with<P>(&mut self, data: &[u8], pts: i64, out: impl Fn(&Output<Stored>) -> Option<P>) -> Result<Vec<P>> {
         let nals = match self.nal_length_size {
             Some(n) => length_prefixed_nals(data, n)?,
@@ -341,6 +343,7 @@ impl Decoder {
         // Return finished pictures without blocking on frames still being decoded (bounded latency).
         let max_queue = self.max_in_flight * 2;
         let mut pics = Vec::new();
+        let mut left_out = 0;
         while let Some(o) = self.out_queue.front() {
             if !o.frame.is_complete() && self.out_queue.len() <= max_queue {
                 break;
@@ -348,25 +351,39 @@ impl Decoder {
             let Some(o) = self.pop_out() else { break };
             // (also the rows the crop leaves out: the error is recorded before the last row)
             o.frame.wait_complete();
-            pics.extend(out(&o));
+            match out(&o) {
+                Some(p) => pics.push(p),
+                None => left_out += 1,
+            }
         }
+        self.report_left_out(left_out);
         Ok(pics)
     }
 
     /// Output all remaining pictures (end of stream). Pictures that are not 8-bit 4:2:0 (decoded
-    /// by [`Decoder::decode_pictures`]) are left out without an error; use
-    /// [`Decoder::flush_pictures`] for streams that may hold them.
+    /// by [`Decoder::decode_pictures`]) cannot be returned here: they are left out and reported as
+    /// [`Error::Unsupported`] through [`Decoder::take_error`]; use [`Decoder::flush_pictures`]
+    /// for streams that may hold them.
     pub fn flush(&mut self) -> Vec<Picture> {
         self.flush_with(make_picture)
     }
 
-    /// Output all remaining pictures, converted with `out` while later ones still decode.
+    /// Output all remaining pictures, converted with `out` while later ones still decode (`None`
+    /// leaves one out, see [`Decoder::report_left_out`]).
     fn flush_with<P>(&mut self, out: impl Fn(&Output<Stored>) -> Option<P>) -> Vec<P> {
         let _ = self.submit_pending();
         let mut outs = Vec::new();
         self.dpb.flush(&mut outs);
         self.emit(outs);
-        let pics: Vec<P> = std::iter::from_fn(|| self.pop_out()).filter_map(|o| out(&o)).collect();
+        let mut left_out = 0;
+        let pics: Vec<P> = std::iter::from_fn(|| self.pop_out())
+            .filter_map(|o| {
+                let p = out(&o);
+                left_out += usize::from(p.is_none());
+                p
+            })
+            .collect();
+        self.report_left_out(left_out);
         while let Some(f) = self.in_flight.pop_front() {
             f.wait_complete();
         }
@@ -377,6 +394,20 @@ impl Decoder {
     #[cfg(test)]
     pub(crate) fn caught_panics(&self) -> u64 {
         self.shared.panics.load(Ordering::Relaxed)
+    }
+
+    /// Report `n` pictures that [`Decoder::decode`] or [`Decoder::flush`] left out because they
+    /// return 8-bit 4:2:0 pictures only, as an error for [`Decoder::take_error`] (unless an
+    /// earlier one is still there).
+    fn report_left_out(&self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        if let Ok(mut slot) = self.shared.error.lock() {
+            slot.get_or_insert(Error::Unsupported(format!(
+                "{n} queued picture(s) not 8-bit 4:2:0 left out: Decoder::decode and Decoder::flush return 8-bit 4:2:0 pictures only (use Decoder::decode_pictures and Decoder::flush_pictures for this stream)"
+            )));
+        }
     }
 
     /// Statistics accumulated so far (macroblock counts include finished pictures only).
@@ -390,9 +421,11 @@ impl Decoder {
         }
     }
 
-    /// First error reported by a decoding job since the last call (also returned by
-    /// [`Decoder::decode`]), or an internal error if there was one after it. The error of a picture
-    /// is there before the picture comes out, so none is missed after [`Decoder::flush`].
+    /// First error reported since the last call (also returned by [`Decoder::decode`]): by a
+    /// decoding job, or for pictures [`Decoder::decode`] or [`Decoder::flush`] left out because
+    /// they are not 8-bit 4:2:0. If there was an internal error after it, that one is returned
+    /// instead. The error of a picture is there before the picture comes out, so none is missed
+    /// after [`Decoder::flush`].
     pub fn take_error(&mut self) -> Option<Error> {
         self.shared.error.lock().ok().and_then(|mut e| e.take())
     }
@@ -719,6 +752,14 @@ impl Decoder {
         }
         self.queued_bytes = self.queued_bytes.saturating_sub(o.frame.bytes());
         Some(o)
+    }
+
+    /// Recycled picture buffers held: of 8-bit pictures, and of pictures with wider samples.
+    #[cfg(test)]
+    pub(super) fn recycled_buffers(&self) -> (usize, usize) {
+        let narrow = self.shared.pool.lock().map(|p| p.len()).unwrap_or(0);
+        let wide = self.shared.pool_wide.lock().map(|p| p.len()).unwrap_or(0);
+        (narrow, wide)
     }
 }
 
