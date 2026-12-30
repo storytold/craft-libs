@@ -521,7 +521,7 @@ pub struct RawDevelopWorkspace {
     picking: Option<sync::Picking>,
     /// The settings Apply Previous Settings applies, as last read from the saved slot.
     previous: Option<RawDevelopSettings>,
-    /// The copied settings, as last read from the run slot.
+    /// The copied settings, as last read from the saved slot.
     copied: Option<Copied>,
     /// The formats Save Images writes; empty, no Save Images.
     save_formats: Vec<SaveFormat>,
@@ -1980,6 +1980,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         // the selection).
         // The browse state read first, so the checkpoint holds what a browse field would merge into.
         self.open_browse(ctx);
+        self.read_slots(ctx);
         let checkpoint = Checkpoint::of(self);
         self.batch = Some(Batch::default());
         for (field, value) in fields {

@@ -83,6 +83,71 @@ fn an_unselected_legacy_curve_does_not_discard_light_settings() {
     assert!(!restored.fields.contains("pointCurve"));
 }
 
+struct NoPreview;
+
+impl RawDevelopSource for NoPreview {
+    fn after(&self) -> &dyn RasterSource {
+        unreachable!()
+    }
+
+    fn before(&self) -> &dyn RasterSource {
+        unreachable!()
+    }
+
+    fn develop(&self, _: &RawPreviewRequest) -> craft_ui::runtime::pending::Job<crate::ui::wide_angle::PreviewDone, String> {
+        unreachable!()
+    }
+
+    fn auto(&self, _: &RawDevelopSettings) -> RawDevelopSettings {
+        unreachable!()
+    }
+
+    fn scope(&self, _: bool, _: bool, _: Option<[f64; 2]>, _: &mut dyn FnMut(Option<crate::ui::scopes::ScopeFrame<'_>>)) {
+        unreachable!()
+    }
+
+    fn clipping(&self) -> Option<(Arc<crate::scopes::ClippingMask>, craft_ui::primitives::Revision)> {
+        None
+    }
+
+    fn sample(&self, _: [f64; 2], _: bool, _: bool) -> Option<crate::ui::scopes::ScopeReadout> {
+        None
+    }
+
+    fn has_selection(&self) -> bool {
+        false
+    }
+}
+
+#[trial]
+fn a_refused_batch_before_the_first_pass_does_not_erase_the_saved_copy() {
+    let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build());
+    let start = || {
+        let mut fixture = Fixture::new(|_| {});
+        fixture.host(host.clone()).idle(2);
+        fixture
+    };
+    {
+        let first = start();
+        let mut source = open();
+        source.settings.exposure = 1.5;
+        let fields = sync::requested_fields("copy", &serde_json::json!(["light"])).unwrap();
+        source.copy(first.ctx(), fields, &Env::of_root(first.ctx()).words::<RawDevelopWords>());
+    }
+    {
+        let next = start();
+        let mut target = open();
+        let invalid = [("auto".to_owned(), serde_json::json!("invalid"))];
+        assert!(target.set_json_fields(next.ctx(), &NoPreview, &invalid).is_err());
+        assert!(target.settings_enabled(RawDevelopCommands::PasteSettings));
+    }
+    let last = start();
+    let mut restored = open();
+    restored.read_slots(last.ctx());
+    restored.run_settings(last.ctx(), RawDevelopCommands::PasteSettings, &Env::of_root(last.ctx()).words::<RawDevelopWords>());
+    assert_eq!(restored.settings.exposure, 1.5);
+}
+
 #[trial]
 fn a_copied_vignette_requires_a_known_style() {
     let fields = sync::requested_fields("copy", &serde_json::json!(["vignette"])).unwrap();
