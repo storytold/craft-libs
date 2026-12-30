@@ -139,8 +139,9 @@ pub(crate) fn gif_plausible(bytes: &[u8], w: u32, h: u32, bpp: u64) -> Result<()
 /// Most bytes one embedded iCCP profile of an icon may inflate to: 255 APP2 segments of a JPEG,
 /// the largest profile any of our formats carries, and far past any real one.
 const MAX_ICO_ICC_BYTES: u64 = 255 * 65_519;
-/// Most bytes hashed, and independently most bytes inflated, while checking an icon's embedded iCCP profiles.
-/// Entries may point into overlapping chunk chains, so this bounds the check's own work.
+/// Most bytes hashed (or the file's own length, when that is more), and independently most bytes inflated, while
+/// checking an icon's embedded iCCP profiles. Entries may point into overlapping chunk chains, so this bounds the
+/// check's own work.
 const MAX_ICO_ICC_TOTAL: u64 = 64 << 20;
 
 /// Refuses the PNG file that starts at `start` in `b` when its iCCP profile inflates past `cap` bytes, or past
@@ -175,9 +176,11 @@ pub(crate) fn png_profile_fits(
                 let end = data_at + data.len();
                 let Some(next) = end.checked_add(4) else { break };
                 // Distinct nested entries can overlap even if no chunk header is visited twice.
-                // Reserve all hashing work before reading the payload, including rejected CRCs.
+                // Reserve all hashing work before reading the payload, including rejected CRCs. A lone file's walk
+                // never repeats a byte, so a valid PNG of any size stays within its own length; only an icon's
+                // overlapping entries can pass the budget.
                 *hashed = hashed.saturating_add(u64::from(len) + 4);
-                if *hashed > MAX_ICO_ICC_TOTAL {
+                if *hashed > MAX_ICO_ICC_TOTAL.max(b.len() as u64) {
                     return Err(CodecError::LimitExceeded("embedded colour profiles exceed the checking budget".into()));
                 }
                 if be32(end) != Some(crc32fast::hash(&b[at + 4..end])) {
