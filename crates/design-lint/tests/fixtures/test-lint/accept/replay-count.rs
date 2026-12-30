@@ -91,6 +91,28 @@ fn a_changed_panel_runs_once() {
     assert_eq!(RUNS.get(), next);
 }
 
+fn texts(fixture: &Fixture) -> usize {
+    fixture.texts().len()
+}
+
+/// Nothing between the two counts runs a frame, so the audit has no view to run.
+#[trial]
+fn a_look_at_a_settled_panel_runs_nothing() {
+    let mut fixture = mount();
+    fixture.settle();
+    let runs = RUNS.get();
+    let id = fixture.ctx().viewport_id();
+    fixture.room(vec2(400.0, 300.0)).hold(Modifiers::NONE);
+    fixture.idle(0);
+    let mut later = || fixture.settle();
+    let (mut video, mut state) = (Video::new(), fixture.data());
+    video.frame(3);
+    state.release(id);
+    assert!(texts(&fixture) > 0);
+    assert_eq!(RUNS.get(), runs);
+    later();
+}
+
 /// A count taken anew before the assertion.
 #[trial]
 fn two_reads_of_one_count_agree() {

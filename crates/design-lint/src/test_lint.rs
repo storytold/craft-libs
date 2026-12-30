@@ -211,13 +211,17 @@
 //!   itself with that feature. Cargo then turns the feature on in every test build, also with `--no-default-features`, so
 //!   the test never runs. The features that the listed ones turn on count, and so do the default ones unless
 //!   `default-features = false`. The rule reads the `cfg` attributes of the test and of what is around it in its file, not
-//!   those of a module declaration in another file, and no dependency under a `target`. It skips a library's `#[trial]`
-//!   outside `#[cfg(test)]`, which the tests of another crate can run;
+//!   those of a module declaration in another file, and no dependency under a `target`. A dependency with
+//!   `workspace = true` counts with what the root's entry adds. The rule skips a library's `#[trial]` outside
+//!   `#[cfg(test)]`, which the tests of another crate can run;
 //! - `test/replay-count`: `assert_eq!` of how often a memoized view ran with an earlier count held in a local, which says
 //!   that the view replays. The replay audit (`CRAFT_UI_AUDIT_REPLAY=1`), with which CI runs the interface tests again, runs
 //!   each view that would replay. The count is a static, a `thread_local!` or a local that the function or closure given to
-//!   `MemoView::new(..)` adds one to in each run. A test passes when it, the view or a function of the file that it calls
-//!   names `in_audit_run`, or `audit_replays` other than to turn the audit on;
+//!   `MemoView::new(..)` adds one to in each run. Between the two counts a frame has to run: a call of a method of
+//!   `craft_ui::testing::Fixture` or `Frames` that runs one, of `Context::run_ui`, or of a function or a closure of the
+//!   file that does so. The rule does not see a frame that a method of another type or a function of another file runs. A
+//!   test passes when it, the view or a function of the file that it calls names `in_audit_run`, or `audit_replays` other
+//!   than to turn the audit on;
 //! - `test/socket-wait`: in a test that Windows compiles, `shutdown(Shutdown::Both)` or `Shutdown::Read` on a socket that a
 //!   thread reads, when the test then waits for a thread. On Windows, `shutdown` does not end a read that has begun.
 //!   `cancel_io`, `CancelIoEx` or `CancelSynchronousIo` on the same socket after the shutdown ends it. On an open socket
@@ -226,7 +230,8 @@
 //!   Windows and fails on others. The end of the other side ends the read too, so a test passes when it drops something or
 //!   shuts another socket down before the wait, or gives a local to a thread that does not read this socket. The drop of
 //!   a lock's guard or of the test's own handle of the socket, and `Shutdown::Read` on another socket, do not count. A
-//!   shutdown in a test that names `windows` or `unix` passes.
+//!   cancel of a socket that no thread reads ends every read, unless both sockets come from calls that name no other local,
+//!   as in `let socket = connect();`. A shutdown in a test that names `windows` or `unix` passes.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -739,9 +744,13 @@ impl FileScan {
         functions.extend(unrun_functions);
         if src.contains("include_") {
             // A comparison of the file is reported once, as a whole.
-            let compared: Vec<(usize, usize)> = findings.iter().filter(|f| f.rule == COMMITTED_TEXT).map(|f| (f.line, f.end_line)).collect();
-            let included = fixture_text::check(tree, path, test > 0, converts).into_iter();
-            findings.extend(included.filter(|f| !compared.iter().any(|(start, end)| (start..=end).contains(&&f.line))));
+            let mut included = fixture_text::check(tree, path, test > 0, converts);
+            included.retain(|(file, include)| {
+                let named = format!("`{file}`");
+                let compares = |f: &Finding| f.rule == COMMITTED_TEXT && (f.line..=f.end_line).contains(&include.line) && f.message.contains(&named);
+                !findings.iter().any(compares)
+            });
+            findings.extend(included.into_iter().map(|(_, finding)| finding));
         }
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
         let gated = if src.contains("feature") { feature_off::gated(tree) } else { Vec::new() };

@@ -599,6 +599,8 @@ pub(crate) fn parse_finding(e: &syn::Error) -> Finding {
 
 fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<Targets, Error> {
     let mut targets = Targets::default();
+    // The loop reports a manifest that cannot be read.
+    let workspace = read_source(&root.join("Cargo.toml"), "Cargo manifest").ok().and_then(Result::ok).and_then(|source| source.parse().ok());
     for path in manifests {
         let relative = normalize(path.strip_prefix(root).unwrap_or(path));
         let directory = relative.parent().unwrap_or(Path::new(""));
@@ -617,7 +619,7 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
         let package_name = package.and_then(|package| package.get("name")).and_then(toml::Value::as_str);
         if let Some(name) = package_name {
             targets.packages.insert(directory.to_owned(), name.to_owned());
-            targets.test_features.insert(directory.to_owned(), own_features(directory, &manifest));
+            targets.test_features.insert(directory.to_owned(), own_features(directory, &manifest, workspace.as_ref()));
         }
         // A package in an `examples` folder is an example as a whole.
         let example = is_developer_source(&relative);

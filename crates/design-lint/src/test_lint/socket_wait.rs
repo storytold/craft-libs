@@ -13,12 +13,12 @@ use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, ExprCall, ExprMethodCall, Item, ItemFn, Local, Macro, PatIdent, Token};
+use syn::{Arm, Attribute, Block, Expr, ExprCall, ExprMethodCall, Item, ItemFn, Local, Macro, PatIdent, Stmt, Token};
 
 use super::{SOCKET_WAIT, Words, evaluated_macro_args, finding, is_test_fn, peel};
 use crate::report::Finding;
 use crate::systems::{System, Systems};
-use crate::time_bounds::{bound_name, item_attrs};
+use crate::time_bounds::{bound_name, expr_attrs, item_attrs, stmt_attrs};
 
 /// The calls that wait for bytes.
 const READS: [&str; 9] = ["fill_buf", "lines", "peek", "read", "read_exact", "read_line", "read_to_end", "read_to_string", "read_until"];
@@ -73,10 +73,6 @@ fn findings(block: &Block) -> Vec<Finding> {
     if words.has("windows") || words.has("unix") || cancels && !test.cancels {
         return findings;
     }
-    // The end of a scope waits for its threads.
-    if words.has("scope") {
-        test.wait();
-    }
     findings.extend(test.shutdowns.into_iter().map(|span| finding(SOCKET_WAIT, span, UNENDED.to_owned())));
     findings
 }
@@ -100,8 +96,16 @@ struct Test {
     canceled_on_thread: bool,
     /// The locals of the test so far.
     locals: HashSet<String>,
+    /// The locals for a socket that a call without another local of the test made, as in `let socket = connect();`.
+    apart: HashSet<String>,
     /// The locals for threads that read sockets, with those sockets.
     threads: HashMap<String, HashSet<String>>,
+    /// Those of them that the test has waited for.
+    joined: HashSet<String>,
+    /// The locals for threads that read no socket and whose closure names no local of the test.
+    idle: HashSet<String>,
+    /// Whether the last thread started was one of those.
+    idle_spawned: bool,
     /// What each thread reads that the test has started.
     started: Vec<HashSet<String>>,
     /// The locals for the guard of a lock, whose drop closes no connection.
@@ -148,21 +152,38 @@ impl Test {
         let apart = args.iter().all(|arg| matches!(arg, Expr::Closure(_))) && self.locals.is_disjoint(&words.idents);
         args.iter().for_each(|arg| self.visit_expr(arg));
         self.on_thread = outer;
-        if !outer && !apart {
-            self.started.push(self.spawned.clone());
+        if !outer {
+            // Such a closure can still read a static.
+            self.idle_spawned = apart && self.spawned.is_empty();
+            if !apart {
+                self.started.push(self.spawned.clone());
+            }
         }
     }
 
-    /// Notes that a call cancels the reads of the sockets that it names, or of any socket when it names none of them.
+    /// Notes that a call cancels the reads of the sockets that it names. When it names none of them, it can cancel any,
+    /// unless it names another socket that the test made apart from them.
     fn cancel(&mut self, args: &Punctuated<Expr, Token![,]>) {
         self.cancels = true;
-        self.canceled_on_thread |= self.on_thread;
         let words = Words::of(args.to_token_stream());
         let first = |name: &String| self.sockets.get(name).unwrap_or(name).clone();
         let named: HashSet<String> = words.idents.iter().map(first).filter(|socket| self.read.contains(socket)).collect();
+        let another = args.iter().filter_map(|arg| self.socket(arg)).any(|socket| self.apart.contains(&socket));
+        if named.is_empty() && another && !self.read.is_empty() && self.read.is_subset(&self.apart) {
+            return;
+        }
+        self.canceled_on_thread |= self.on_thread;
         let canceled = if named.is_empty() { self.read.clone() } else { named };
         self.pending.retain(|(socket, _)| !canceled.contains(socket));
         self.canceled.extend(canceled);
+    }
+
+    /// Whether a value comes from a call that names no other local of the test and no static, so that it is no part of what
+    /// another local holds.
+    fn made_apart(&self, value: &Expr) -> bool {
+        let words = Words::of(value.to_token_stream());
+        let alone = self.locals.is_disjoint(&words.idents) && words.idents.iter().all(|word| word.chars().any(char::is_lowercase));
+        alone && matches!(peel(value), Expr::Call(_) | Expr::MethodCall(_))
     }
 
     /// Whether the drop of a value can close the other end of a connection. The guard of a lock cannot, and neither can
@@ -175,6 +196,37 @@ impl Test {
     /// Notes that the test waits for a thread.
     fn wait(&mut self) {
         self.shutdowns.extend(self.pending.drain(..).map(|(_, span)| span));
+    }
+
+    /// Notes that the test waits for the end of `thread`.
+    fn join(&mut self, thread: &Expr) {
+        let name = match peel(thread) {
+            Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+            _ => None,
+        };
+        // The end of a thread that has nothing of the test says nothing about its sockets.
+        if name.as_ref().is_some_and(|name| self.idle.contains(name)) {
+            return;
+        }
+        self.wait();
+        // A thread that has ended reads nothing more, and another one can still read the same socket.
+        let Some((name, reads)) = name.and_then(|name| self.threads.get(&name).cloned().map(|reads| (name, reads))) else {
+            self.read.clear();
+            return;
+        };
+        self.joined.insert(name);
+        let others: HashSet<&String> = self.threads.iter().filter(|(name, _)| !self.joined.contains(*name)).flat_map(|(_, reads)| reads).collect();
+        self.read.retain(|socket| !reads.contains(socket) || others.contains(socket));
+    }
+
+    /// Notes the end of a scope, which waits for the threads that started in it. `before`: the sockets with a reader when it
+    /// began.
+    fn leave_scope(&mut self, before: &HashSet<String>) {
+        let (ended, pending): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.pending).into_iter().partition(|(socket, _)| self.read.contains(socket) && !before.contains(socket));
+        self.shutdowns.extend(ended.into_iter().map(|(_, span)| span));
+        self.pending = pending;
+        self.read.retain(|socket| before.contains(socket));
     }
 
     /// Notes the shutdown of a socket.
@@ -201,9 +253,24 @@ impl Test {
     }
 }
 
+/// Whether the `cfg` attributes leave code in on Windows, in a test that Windows compiles.
+fn on_windows(attrs: &[Attribute]) -> bool {
+    Systems::ALL.under_tests(attrs).has(System::Windows)
+}
+
 /// Whether a function cancels a read, by its name.
 fn is_cancel(name: &syn::Ident) -> bool {
     CANCELS.iter().any(|cancel| name == cancel)
+}
+
+/// Whether an expression gives the thread that a call in it starts: `spawn(..)`, `Builder::new().spawn(..).unwrap()`.
+fn is_spawn(expr: &Expr) -> bool {
+    match peel(expr) {
+        Expr::Call(call) => matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(|name| name.ident == "spawn")),
+        Expr::MethodCall(call) if call.method == "expect" || call.method == "unwrap" => is_spawn(&call.receiver),
+        Expr::MethodCall(call) => call.method == "spawn" || call.method == "spawn_scoped",
+        _ => false,
+    }
 }
 
 /// Whether an expression unwraps, once more, what `join` gave: `read.join().unwrap().unwrap()`. Gives the thread.
@@ -217,9 +284,38 @@ fn unwraps_a_thread(call: &ExprMethodCall) -> Option<&Expr> {
 impl<'ast> Visit<'ast> for Test {
     fn visit_item(&mut self, _: &'ast Item) {}
 
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if on_windows(stmt_attrs(stmt)) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        if on_windows(expr_attrs(e)) {
+            visit::visit_expr(self, e);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &'ast Arm) {
+        if on_windows(&arm.attrs) {
+            visit::visit_arm(self, arm);
+        }
+    }
+
+    /// A local of a block hides one outside of it only there.
+    fn visit_block(&mut self, block: &'ast Block) {
+        let outer = (self.apart.clone(), self.idle.clone());
+        visit::visit_block(self, block);
+        (self.apart, self.idle) = outer;
+    }
+
     fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
         if !self.on_thread {
-            self.locals.insert(pat.ident.to_string());
+            let name = pat.ident.to_string();
+            self.apart.remove(&name);
+            self.idle.remove(&name);
+            self.joined.remove(&name);
+            self.locals.insert(name);
         }
         visit::visit_pat_ident(self, pat);
     }
@@ -230,6 +326,13 @@ impl<'ast> Visit<'ast> for Test {
         }
         visit::visit_local(self, local);
         let (Some(name), Some(init)) = (bound_name(&local.pat), &local.init) else { return };
+        if !self.on_thread && is_spawn(&init.expr) {
+            if self.idle_spawned {
+                self.idle.insert(name.clone());
+            }
+        } else if !self.on_thread && self.made_apart(&init.expr) {
+            self.apart.insert(name.clone());
+        }
         if !self.spawned.is_empty() && !self.on_thread {
             self.threads.insert(name, std::mem::take(&mut self.spawned));
         } else if Words::of(init.expr.to_token_stream()).has("lock") {
@@ -252,7 +355,12 @@ impl<'ast> Visit<'ast> for Test {
         if drops && !self.on_thread && call.args.first().is_none_or(|value| self.drop_can_close(value)) {
             self.closed();
         }
+        let scope = matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(|name| name.ident == "scope"));
+        let before = (scope && !self.on_thread).then(|| self.read.clone());
         visit::visit_expr_call(self, call);
+        if let Some(before) = before {
+            self.leave_scope(&before);
+        }
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
@@ -273,12 +381,10 @@ impl<'ast> Visit<'ast> for Test {
         }
         if call.method == "shutdown" {
             self.shut_down(call);
-        } else if ["join", "recv", "recv_timeout"].iter().any(|wait| call.method == wait) {
+        } else if call.method == "join" {
+            self.join(&call.receiver);
+        } else if call.method == "recv" || call.method == "recv_timeout" {
             self.wait();
-            // A thread that has ended reads nothing more.
-            if call.method == "join" {
-                self.read.clear();
-            }
         }
         let of_a_canceled_read = |thread: &Expr| {
             let Expr::Path(path) = peel(thread) else { return false };

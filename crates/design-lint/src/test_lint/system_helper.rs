@@ -88,7 +88,7 @@ struct Helpers {
     /// The modules around the current item, each by a number of its own.
     modules: Vec<usize>,
     next_module: usize,
-    /// The module of each function, constant and static.
+    /// The module of each function, constant and static, tests included.
     places: HashMap<String, usize>,
     /// The names that two modules define, or that a local or a parameter has too.
     ambiguous: HashSet<String>,
@@ -114,16 +114,19 @@ impl<'ast> Visit<'ast> for Helpers {
         self.here = self.here.under_tests(attrs);
         self.allowed |= allows_dead_code(attrs);
         let named = match item {
-            Item::Fn(f) if !is_test_fn(attrs) && f.sig.ident != "main" => Some((&f.vis, &f.sig.ident)),
+            Item::Fn(f) => Some((&f.vis, &f.sig.ident)),
             Item::Const(c) if c.ident != "_" => Some((&c.vis, &c.ident)),
             Item::Static(s) => Some((&s.vis, &s.ident)),
             _ => None,
         };
+        // A test is no helper, and its name can still be that of one in another module.
         let plain = attrs.iter().all(|attr| PLAIN.iter().any(|name| attr.path().is_ident(name)));
         if let Some((Visibility::Inherited, name)) = named
             && self.test
             && !self.allowed
             && plain
+            && !is_test_fn(attrs)
+            && name != "main"
         {
             self.found.push(Helper { name: name.clone(), systems: self.here });
         }
@@ -235,13 +238,15 @@ impl Uses {
     fn words(&mut self, words: &Words) {
         words.idents.iter().for_each(|name| self.name(name));
         let in_strings = words.strings.iter().flat_map(|text| text.split(|c: char| !c.is_alphanumeric() && c != '_'));
-        in_strings.for_each(|name| self.name(name));
+        // The width in `{:0WIDTH$}` comes after the flag for zeros.
+        in_strings.for_each(|name| self.name(name.trim_start_matches(|c: char| c.is_ascii_digit())));
     }
 
-    /// The systems whose test build uses each helper. A use in another helper counts where that one is used.
+    /// The systems whose test build uses each helper. A use in another helper counts where that one is used, so helpers that
+    /// only use one another are used nowhere.
     fn reached(&self) -> HashMap<String, Systems> {
-        let mut reached: HashMap<String, Systems> = self.names.iter().map(|name| (name.clone(), Systems::ALL)).collect();
-        // Each round takes a system from a helper or is the last one.
+        let mut reached: HashMap<String, Systems> = self.names.iter().map(|name| (name.clone(), Systems::NONE)).collect();
+        // Each round gives a system to a helper or is the last one.
         loop {
             let mut next: HashMap<String, Systems> = self.names.iter().map(|name| (name.clone(), self.everything)).collect();
             for (name, systems, inside) in &self.found {
@@ -296,9 +301,13 @@ impl<'ast> Visit<'ast> for Uses {
         visit::visit_path(self, &mac.path);
         let words = Words::of(mac.tokens.clone());
         self.words(&words);
-        // `format!("{LABEL}")`
+        // `format!("{LABEL}")`, and `format!("{:0WIDTH$}", 1)`
         let captures = words.strings.iter().flat_map(|text| text.split('{').skip(1).filter_map(|rest| rest.split(['}', ':']).next()));
-        let captured = captures.filter(|name| self.names.contains(*name) && self.inside.as_deref() != Some(*name));
+        let widths = words.strings.iter().flat_map(|text| text.match_indices('$').map(|(at, _)| &text[..at])).filter_map(|before| {
+            let width = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next()?;
+            Some(width.trim_start_matches(|c: char| c.is_ascii_digit()))
+        });
+        let captured = captures.chain(widths).filter(|name| self.names.contains(*name) && self.inside.as_deref() != Some(*name));
         self.named.extend(captured.map(str::to_owned));
         for arg in evaluated_macro_args(mac) {
             Uses::visit_expr(self, &arg);

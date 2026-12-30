@@ -5,7 +5,10 @@
 //! that run. A test that expects the same count after more frames holds without the audit alone.
 //!
 //! The rule follows a counter in the body of the function or closure that `MemoView::new(..)` gets, when it is a static, a
-//! `thread_local!` or a local of the test. It reports `assert_eq!` of the count with a local that holds an earlier count.
+//! `thread_local!` or a local of the test. It reports `assert_eq!` of the count with a local that holds an earlier count,
+//! when the test surely runs a frame between the two: with a method of the test kit's `Fixture` or `Frames`, with
+//! `Context::run_ui`, or with a function or a closure of the file that does so. A frame that a method of another type or a
+//! function of another file runs is not seen.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,17 +16,54 @@ use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, ExprBinary, ExprCall, ExprClosure, ExprMethodCall, Item, ItemFn, Local, Macro, Pat};
+use syn::{Block, Expr, ExprBinary, ExprCall, ExprClosure, ExprMethodCall, Item, ItemFn, Local, Macro, Pat, PatIdent, PatType, Signature, Type};
 
 use super::{REPLAY_COUNT, Words, evaluated_macro_args, finding, is_test_fn, macro_args, peel};
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
+
+/// The types of `craft_ui::testing` that run frames.
+const KIT: [&str; 2] = ["Fixture", "Frames"];
+/// The methods of [`KIT`] that run at least one frame.
+const FRAMES: &[&str] = &[
+    "access",
+    "chord",
+    "click",
+    "click_at",
+    "drag",
+    "drag_at",
+    "drag_at_pausing",
+    "drag_hold_at",
+    "frame",
+    "frame_clipped_shapes",
+    "frame_closing",
+    "frame_held",
+    "frame_in_viewport",
+    "frame_shapes",
+    "frame_shapes_with",
+    "frame_through",
+    "frame_without_input",
+    "idle",
+    "key",
+    "press",
+    "release",
+    "release_at",
+    "settle",
+    "type_key",
+    "type_text",
+];
+/// The methods of [`KIT`] without an argument that return the same value and may run no frame.
+const SETUP: [&str; 3] = ["probe_purity", "record_paint", "run_injected"];
 
 /// The findings of a file with test code.
 pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     let mut file = Functions::default();
     file.visit_file(tree);
     let counters: HashMap<&str, HashSet<Counter>> = file.found.iter().map(|f| (f.name.as_str(), file.counters_of(f))).collect();
+    if counters.values().all(HashSet::is_empty) {
+        return Vec::new();
+    }
+    let kit = file.kit();
     let mut findings = Vec::new();
     for test in file.found.iter().filter(|function| function.test) {
         let reached = file.reached(test);
@@ -34,7 +74,7 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
         if counters.is_empty() {
             continue;
         }
-        let mut counts = Counts { counters, before: HashMap::new(), calls: 0, findings: Vec::new() };
+        let mut counts = Counts::new(counters, &kit, test.depth);
         counts.visit_block(test.block);
         findings.append(&mut counts.findings);
     }
@@ -44,6 +84,9 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
 struct Function<'a> {
     name: String,
     test: bool,
+    /// How many modules of the file are around it.
+    depth: usize,
+    sig: &'a Signature,
     block: &'a Block,
     words: Words,
 }
@@ -81,6 +124,12 @@ type Counter = (String, Option<String>);
 #[derive(Default)]
 struct Functions<'a> {
     found: Vec<Function<'a>>,
+    /// The structs that the file declares itself.
+    structs: HashSet<String>,
+    /// The modules whose code is in the file.
+    modules: HashSet<String>,
+    /// How many of them are around the current item.
+    depth: usize,
 }
 
 impl<'ast> Visit<'ast> for Functions<'ast> {
@@ -88,14 +137,78 @@ impl<'ast> Visit<'ast> for Functions<'ast> {
         self.found.push(Function {
             name: f.sig.ident.to_string(),
             test: is_test_fn(&f.attrs),
+            depth: self.depth,
+            sig: &f.sig,
             block: &f.block,
             words: Words::of(f.block.to_token_stream()),
         });
         visit::visit_item_fn(self, f);
     }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.structs.insert(item.ident.to_string());
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.content.is_some() {
+            self.modules.insert(module.ident.to_string());
+        }
+        self.depth += 1;
+        visit::visit_item_mod(self, module);
+        self.depth -= 1;
+    }
+}
+
+/// What runs frames in a file.
+struct Kit {
+    /// Those of [`KIT`] that are not a struct of the file.
+    types: Vec<&'static str>,
+    /// The modules whose code is in the file.
+    modules: HashSet<String>,
+    /// The functions of the file that return one of them.
+    makers: HashSet<String>,
+    /// The functions of the file that run a frame.
+    runners: HashSet<String>,
+}
+
+impl Kit {
+    /// Whether a type is one of the test kit, or a reference to one.
+    fn has(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Reference(ty) => self.has(&ty.elem),
+            Type::Path(ty) => ty.path.segments.last().is_some_and(|name| self.types.iter().any(|kit| name.ident == kit)),
+            _ => false,
+        }
+    }
 }
 
 impl<'a> Functions<'a> {
+    /// The names of the functions for which `holds`. Of two functions with one name, both have to.
+    fn names(&self, holds: impl Fn(&Function<'a>) -> bool) -> HashSet<String> {
+        let (is, is_not): (Vec<_>, Vec<_>) = self.found.iter().partition(|function| holds(function));
+        let is_not: HashSet<&str> = is_not.iter().map(|function| function.name.as_str()).collect();
+        is.iter().filter(|function| !is_not.contains(function.name.as_str())).map(|function| function.name.clone()).collect()
+    }
+
+    /// What runs frames in the file.
+    fn kit(&self) -> Kit {
+        let types = KIT.into_iter().filter(|name| !self.structs.contains(*name)).collect();
+        let mut kit = Kit { types, modules: self.modules.clone(), makers: HashSet::new(), runners: HashSet::new() };
+        kit.makers = self.names(|function| matches!(&function.sig.output, syn::ReturnType::Type(_, ty) if kit.has(ty)));
+        loop {
+            let runners = self.names(|function| {
+                let mut counts = Counts::new(HashSet::new(), &kit, function.depth);
+                counts.visit_signature(function.sig);
+                counts.visit_block(function.block);
+                counts.frames > 0
+            });
+            if runners.len() == kit.runners.len() {
+                return kit;
+            }
+            kit.runners = runners;
+        }
+    }
+
     /// The function and those of the file that it names, also through one another.
     fn reached<'s>(&'s self, from: &'s Function<'a>) -> Vec<&'s Function<'a>> {
         let mut names = HashSet::from([from.name.as_str()]);
@@ -159,6 +272,8 @@ impl<'ast> Visit<'ast> for Views {
 #[derive(Default)]
 struct Counters {
     found: HashSet<Counter>,
+    /// The locals of the view, with the locals and statics that each one comes from.
+    from: HashMap<String, HashSet<String>>,
 }
 
 /// The counter that an expression changes: `RUNS`, `*runs`, `panel.1`.
@@ -174,19 +289,66 @@ fn counter(expr: &Expr) -> Option<Counter> {
     }
 }
 
-/// The parts of a cell's new value that are one more than before: the fields of a tuple or a struct, or all of it.
-fn one_more(value: &Expr) -> Vec<Option<String>> {
-    match peel(value) {
-        Expr::Tuple(tuple) => {
-            let more = tuple.elems.iter().enumerate().filter(|(_, elem)| adds_one(elem.to_token_stream()));
-            more.map(|(at, _)| Some(at.to_string())).collect()
+/// The locals and statics that an expression names.
+#[derive(Default)]
+struct Variables(HashSet<String>);
+
+impl Variables {
+    fn of(expr: &Expr) -> HashSet<String> {
+        let mut variables = Self::default();
+        variables.visit_expr(expr);
+        variables.0
+    }
+}
+
+impl<'ast> Visit<'ast> for Variables {
+    fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
+        let Some(name) = e.path.segments.last().map(|name| name.ident.to_string()) else { return };
+        let fixed = !name.contains(char::is_lowercase);
+        // `Some` and `Cell::get` are none.
+        if fixed || e.path.segments.len() == 1 && !name.starts_with(char::is_uppercase) {
+            self.0.insert(name);
         }
-        Expr::Struct(value) => {
-            let more = value.fields.iter().filter(|field| adds_one(field.expr.to_token_stream()));
-            more.map(|field| Some(field.member.to_token_stream().to_string())).collect()
+    }
+}
+
+impl Counters {
+    /// Notes what the locals of a pattern come from.
+    fn bind(&mut self, pat: &Pat, value: &Expr) {
+        if let (Pat::Tuple(names), Expr::Tuple(values)) = (pat, value) {
+            names.elems.iter().zip(&values.elems).for_each(|(name, value)| self.bind(name, value));
+            return;
         }
-        value if adds_one(value.to_token_stream()) => vec![None],
-        _ => Vec::new(),
+        let mut from = Variables::of(value);
+        let further: Vec<String> = from.iter().filter_map(|name| self.from.get(name)).flatten().cloned().collect();
+        from.extend(further);
+        for name in Words::of(pat.to_token_stream()).idents {
+            self.from.insert(name, from.clone());
+        }
+    }
+
+    /// Whether a value is one more than what `cell` held: `RUNS.get() + 1`, or `runs + 1` with `runs` from that cell.
+    fn adds_one(&self, value: &Expr, cell: &str) -> bool {
+        let Expr::Binary(sum) = peel(value) else { return false };
+        let one = matches!(sum.op, syn::BinOp::Add(_)) && is_one(&sum.right.to_token_stream().to_string());
+        let is_cell = |name: &String| name == cell || self.from.get(cell).is_some_and(|from| from.contains(name));
+        one && Variables::of(&sum.left).iter().any(|name| is_cell(name) || self.from.get(name).is_some_and(|from| from.iter().any(is_cell)))
+    }
+
+    /// The parts of the new value of `cell` that are one more than before: the fields of a tuple or a struct, or all of it.
+    fn one_more(&self, value: &Expr, cell: &str) -> Vec<Option<String>> {
+        match peel(value) {
+            Expr::Tuple(tuple) => {
+                let more = tuple.elems.iter().enumerate().filter(|(_, elem)| self.adds_one(elem, cell));
+                more.map(|(at, _)| Some(at.to_string())).collect()
+            }
+            Expr::Struct(value) => {
+                let more = value.fields.iter().filter(|field| self.adds_one(&field.expr, cell));
+                more.map(|field| Some(field.member.to_token_stream().to_string())).collect()
+            }
+            value if self.adds_one(value, cell) => vec![None],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -195,21 +357,15 @@ fn is_one(literal: &str) -> bool {
     !literal.contains('.') && literal.split(|c: char| !c.is_ascii_digit()).next() == Some("1")
 }
 
-/// Whether tokens have `+ 1`, also in a tuple.
-fn adds_one(tokens: TokenStream) -> bool {
-    let mut plus = false;
-    tokens.into_iter().any(|token| {
-        let after_plus = std::mem::replace(&mut plus, matches!(&token, TokenTree::Punct(mark) if mark.as_char() == '+'));
-        match token {
-            TokenTree::Literal(literal) => after_plus && is_one(&literal.to_string()),
-            TokenTree::Group(group) => adds_one(group.stream()),
-            _ => false,
-        }
-    })
-}
-
 impl<'ast> Visit<'ast> for Counters {
     fn visit_item(&mut self, _: &'ast Item) {}
+
+    fn visit_local(&mut self, local: &'ast Local) {
+        visit::visit_local(self, local);
+        if let Some(init) = &local.init {
+            self.bind(&local.pat, &init.expr);
+        }
+    }
 
     // A run in a branch, a loop or a closure is not one for each run of the view.
     fn visit_expr_if(&mut self, _: &'ast syn::ExprIf) {}
@@ -228,12 +384,13 @@ impl<'ast> Visit<'ast> for Counters {
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         let Some(first) = call.args.first() else { return visit::visit_expr_method_call(self, call) };
         let counts: Vec<Option<String>> = match call.method.to_string().as_str() {
-            "set" => one_more(first),
+            "set" => counter(&call.receiver).map(|(cell, _)| self.one_more(first, &cell)).unwrap_or_default(),
             "fetch_add" if is_one(&first.to_token_stream().to_string()) => vec![None],
             // `RUNS.with(|runs| runs.set(runs.get() + 1))`
             "with" | "with_borrow_mut" => {
-                let mut inner = Self::default();
+                let mut inner = Self { found: HashSet::new(), from: self.from.clone() };
                 if let Expr::Closure(closure) = first {
+                    closure.inputs.iter().for_each(|cell| inner.bind(cell, &call.receiver));
                     inner.visit_expr(&closure.body);
                 }
                 inner.found.into_iter().map(|(_, field)| field).collect()
@@ -269,17 +426,85 @@ fn read_field(expr: &Expr) -> Option<Option<String>> {
     }
 }
 
+/// What a local holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// A `Fixture` or `Frames`.
+    Kit,
+    /// A closure that runs a frame.
+    Runner,
+    Other,
+}
+
 /// Follows a test's counts from a `let` to an assertion.
-struct Counts {
+struct Counts<'a> {
     counters: HashSet<Counter>,
-    /// The locals that hold an earlier count, with what each one read and the calls before it.
+    kit: &'a Kit,
+    /// How many modules of the file are around the function.
+    depth: usize,
+    locals: HashMap<String, Held>,
+    /// The locals that hold an earlier count, with what each one read and the frames before it.
     before: HashMap<String, (Counter, usize)>,
-    /// The calls so far, each of which can show a frame. A read of a counter is none.
-    calls: usize,
+    /// The calls so far that ran a frame.
+    frames: usize,
+    /// Whether the body of the last closure runs a frame.
+    closure_runs: bool,
     findings: Vec<Finding>,
 }
 
-impl Counts {
+impl<'a> Counts<'a> {
+    /// For the body of a function inside `depth` modules of the file.
+    fn new(counters: HashSet<Counter>, kit: &'a Kit, depth: usize) -> Self {
+        Self { counters, kit, depth, locals: HashMap::new(), before: HashMap::new(), frames: 0, closure_runs: false, findings: Vec::new() }
+    }
+
+    /// Whether a path names one of `functions` of the file: by its name, unless a local has that name too, or through the
+    /// modules in the file. A `super` in the outermost module is in another file.
+    fn names_one_of(&self, path: &syn::Path, functions: &HashSet<String>) -> bool {
+        let mut names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+        let Some(name) = names.pop().filter(|name| functions.contains(name)) else { return false };
+        if names.is_empty() {
+            return !self.locals.contains_key(&name);
+        }
+        let above = names.iter().filter(|module| *module == "super").count();
+        above <= self.depth && names.iter().all(|module| module == "self" || module == "super" || self.kit.modules.contains(module))
+    }
+
+    /// What an expression gives a local.
+    fn held(&self, value: &Expr) -> Held {
+        match peel(value) {
+            Expr::Path(path) => path.path.get_ident().and_then(|name| self.locals.get(&name.to_string())).copied().unwrap_or(Held::Other),
+            Expr::Closure(_) if self.closure_runs => Held::Runner,
+            Expr::Call(call) => {
+                let Expr::Path(path) = &*call.func else { return Held::Other };
+                let of_kit = path.path.segments.iter().nth_back(1).is_some_and(|ty| self.kit.types.iter().any(|kit| ty.ident == kit));
+                if of_kit || self.names_one_of(&path.path, &self.kit.makers) { Held::Kit } else { Held::Other }
+            }
+            value @ Expr::MethodCall(_) if self.is_kit(value) => Held::Kit,
+            _ => Held::Other,
+        }
+    }
+
+    /// Whether an expression is a `Fixture` or `Frames`, also through the methods that set it up: `fixture.room(size)`. A
+    /// method without an argument, such as `fixture.data()`, gives something else unless it is one of [`FRAMES`] or [`SETUP`].
+    fn is_kit(&self, expr: &Expr) -> bool {
+        match peel(expr) {
+            Expr::MethodCall(call) => {
+                self.is_kit(&call.receiver) && (!call.args.is_empty() || FRAMES.iter().chain(&SETUP).any(|same| call.method == same))
+            }
+            expr => self.held(expr) == Held::Kit,
+        }
+    }
+
+    /// Whether a method call runs a frame.
+    fn runs(&self, call: &ExprMethodCall) -> bool {
+        if call.method == "run_ui" {
+            return call.args.len() == 2;
+        }
+        let none = call.method == "idle" && call.args.first().is_some_and(|frames| frames.to_token_stream().to_string() == "0");
+        !none && FRAMES.iter().any(|frame| call.method == frame) && self.is_kit(&call.receiver)
+    }
+
     /// What an expression reads when that is a counter, or a whole value with a counter in it.
     fn read(&self, expr: &Expr) -> Option<Counter> {
         let read = read_field(expr)?;
@@ -290,35 +515,114 @@ impl Counts {
 
     fn bind(&mut self, pat: &Pat, value: &Expr) {
         if let (Pat::Tuple(names), Expr::Tuple(values)) = (pat, value) {
+            // Which of the closures in a tuple runs a frame is not known.
+            self.closure_runs = false;
             names.elems.iter().zip(&values.elems).for_each(|(name, value)| self.bind(name, value));
         } else if let Some(name) = bound_name(pat) {
-            match self.read(value) {
-                Some(counter) => _ = self.before.insert(name, (counter, self.calls)),
-                None => _ = self.before.remove(&name),
+            self.give(name.clone(), value);
+            if matches!(pat, Pat::Type(pat) if self.kit.has(&pat.ty)) {
+                self.locals.insert(name, Held::Kit);
             }
+        } else {
+            Counts::visit_pat(self, pat);
+        }
+    }
+
+    /// Notes that a local has a new value.
+    fn give(&mut self, name: String, value: &Expr) {
+        match self.read(value) {
+            Some(counter) => _ = self.before.insert(name.clone(), (counter, self.frames)),
+            None => _ = self.before.remove(&name),
+        }
+        self.locals.insert(name, self.held(value));
+    }
+
+    /// Notes that a local can have another value now, which this rule does not follow.
+    fn change(&mut self, local: &Expr) {
+        if let Expr::Path(path) = peel(local)
+            && let Some(name) = path.path.get_ident()
+        {
+            self.before.remove(&name.to_string());
         }
     }
 }
 
-impl<'ast> Visit<'ast> for Counts {
+impl<'ast> Visit<'ast> for Counts<'_> {
     fn visit_item(&mut self, _: &'ast Item) {}
 
+    fn visit_block(&mut self, block: &'ast Block) {
+        let outer = self.locals.clone();
+        visit::visit_block(self, block);
+        self.locals = outer;
+    }
+
+    /// The frames of a closure run where the test calls it, if it does.
+    fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
+        let (outer, frames) = (self.locals.clone(), self.frames);
+        visit::visit_expr_closure(self, closure);
+        self.closure_runs = self.frames > frames;
+        self.locals = outer;
+        self.frames = frames;
+    }
+
+    fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
+        self.locals.insert(pat.ident.to_string(), Held::Other);
+        visit::visit_pat_ident(self, pat);
+    }
+
+    fn visit_pat_type(&mut self, pat: &'ast PatType) {
+        visit::visit_pat_type(self, pat);
+        if let Some(name) = bound_name(&pat.pat).filter(|_| self.kit.has(&pat.ty)) {
+            self.locals.insert(name, Held::Kit);
+        }
+    }
+
     fn visit_local(&mut self, local: &'ast Local) {
-        visit::visit_local(self, local);
-        if let Some(init) = &local.init {
-            self.bind(&local.pat, &init.expr);
+        let Some(init) = &local.init else { return self.visit_pat(&local.pat) };
+        self.visit_expr(&init.expr);
+        if let Some((_, otherwise)) = &init.diverge {
+            self.visit_expr(otherwise);
+        }
+        self.bind(&local.pat, &init.expr);
+    }
+
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        visit::visit_expr_assign(self, assign);
+        match &*assign.left {
+            Expr::Path(path) if path.path.get_ident().is_some() => self.give(path.path.to_token_stream().to_string(), &assign.right),
+            // `(before, width) = ..`
+            Expr::Tuple(tuple) => tuple.elems.iter().for_each(|local| self.change(local)),
+            local => self.change(local),
+        }
+    }
+
+    fn visit_expr_binary(&mut self, e: &'ast ExprBinary) {
+        visit::visit_expr_binary(self, e);
+        // `before += 1`
+        let compares = matches!(e.op, syn::BinOp::Eq(_) | syn::BinOp::Le(_) | syn::BinOp::Ge(_) | syn::BinOp::Ne(_));
+        if !compares && e.op.to_token_stream().to_string().ends_with('=') {
+            self.change(&e.left);
+        }
+    }
+
+    fn visit_expr_reference(&mut self, e: &'ast syn::ExprReference) {
+        visit::visit_expr_reference(self, e);
+        if e.mutability.is_some() {
+            self.change(&e.expr);
         }
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        self.calls += 1;
         visit::visit_expr_call(self, call);
+        let Expr::Path(path) = &*call.func else { return };
+        let closure = path.path.get_ident().and_then(|name| self.locals.get(&name.to_string())) == Some(&Held::Runner);
+        self.frames += usize::from(closure || self.names_one_of(&path.path, &self.kit.runners));
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         if read_field(&Expr::MethodCall(call.clone())).is_none() {
-            self.calls += 1;
             visit::visit_expr_method_call(self, call);
+            self.frames += usize::from(self.runs(call));
         }
     }
 
@@ -334,7 +638,7 @@ impl<'ast> Visit<'ast> for Counts {
         let same = |count: &Expr, before: &Expr| {
             let Expr::Path(path) = peel(before) else { return false };
             let before = path.path.get_ident().and_then(|name| self.before.get(&name.to_string()));
-            before.is_some_and(|(before, calls)| *calls < self.calls && self.read(count).as_ref() == Some(before))
+            before.is_some_and(|(before, frames)| *frames < self.frames && self.read(count).as_ref() == Some(before))
         };
         if same(left, right) || same(right, left) {
             let message = "this expects no run of a memoized view, and the replay audit (`CRAFT_UI_AUDIT_REPLAY=1` in CI) runs each view that would \
@@ -342,7 +646,7 @@ impl<'ast> Visit<'ast> for Counts {
                            `craft_ui::testing::audit_replays(&ctx, false)`";
             self.findings.push(finding(REPLAY_COUNT, mac.span(), message.to_owned()));
         }
-        // `assert_eq!(fixture.settle(), 2)` shows frames too.
+        // `assert_eq!(fixture.settle().passes(), 1)` runs frames too.
         for arg in &args {
             Counts::visit_expr(self, arg);
         }

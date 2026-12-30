@@ -21,10 +21,13 @@ const FIXTURES: [&str; 9] = ["fixture", "fixtures", "golden", "goldens", "snapsh
 /// The extensions of files that Linux runs or parses: shell scripts, package repositories, and entries for `systemd` and
 /// desktops.
 const LINUX: [&str; 7] = ["desktop", "flatpakrepo", "install", "repo", "service", "sh", "sources"];
+/// The macros that run nothing in their tokens.
+const QUOTING: [&str; 3] = ["stringify", "quote", "quote_spanned"];
 
-/// The findings of the file at `path`. `test`: the whole file is test code. `converts` tells whether a checkout may change
-/// the line endings of the committed file at a path from the workspace root.
-pub(super) fn check(tree: &syn::File, path: &Path, test: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
+/// The findings of the file at `path`, each with the path of the file that it is about, as messages name it. `test`: the whole
+/// file is test code. `converts` tells whether a checkout may change the line endings of the committed file at a path from
+/// the workspace root.
+pub(super) fn check(tree: &syn::File, path: &Path, test: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<(String, Finding)> {
     let mut includes = Includes { path, test, converts, findings: Vec::new() };
     includes.visit_file(tree);
     includes.findings
@@ -34,7 +37,7 @@ struct Includes<'a> {
     path: &'a Path,
     test: bool,
     converts: &'a dyn Fn(&Path) -> bool,
-    findings: Vec<Finding>,
+    findings: Vec<(String, Finding)>,
 }
 
 impl Includes<'_> {
@@ -61,19 +64,22 @@ impl Includes<'_> {
                  to .gitattributes"
             )
         };
-        self.findings.push(finding(COMMITTED_TEXT, span, message));
+        self.findings.push((file, finding(COMMITTED_TEXT, span, message)));
     }
 
     /// Reads the tokens of another macro, such as `assert_eq!`.
     fn tokens(&mut self, tokens: TokenStream) {
-        // The name of an including macro, and whether its `!` has come.
-        let mut name: Option<(Span, bool)> = None;
+        // The place of an including macro's name, or none for a macro that only quotes its tokens, and whether its `!` has come.
+        let mut name: Option<(Option<Span>, bool)> = None;
         for token in tokens {
             name = match (token, name) {
-                (TokenTree::Ident(ident), _) => (ident == "include_str" || ident == "include_bytes").then(|| (ident.span(), false)),
+                (TokenTree::Ident(ident), _) if ident == "include_str" || ident == "include_bytes" => Some((Some(ident.span()), false)),
+                (TokenTree::Ident(ident), _) => QUOTING.iter().any(|quoting| ident == quoting).then_some((None, false)),
                 (TokenTree::Punct(mark), Some((span, false))) if mark.as_char() == '!' => Some((span, true)),
                 (TokenTree::Group(group), Some((span, true))) => {
-                    self.include(group.stream(), span);
+                    if let Some(span) = span {
+                        self.include(group.stream(), span);
+                    }
                     None
                 }
                 (TokenTree::Group(group), _) => {
@@ -119,7 +125,7 @@ impl<'ast> Visit<'ast> for Includes<'_> {
         let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return };
         if name == "include_str" || name == "include_bytes" {
             self.include(mac.tokens.clone(), mac.span());
-        } else if !["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+        } else if !QUOTING.iter().any(|quoting| name == quoting) {
             self.tokens(mac.tokens.clone());
         }
     }

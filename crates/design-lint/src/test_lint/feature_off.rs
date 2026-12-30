@@ -23,22 +23,30 @@ pub(crate) type TestFeatures = BTreeMap<PathBuf, BTreeSet<String>>;
 
 /// The features that the package of the manifest in `folder` turns on for its own tests: those of its dev-dependency on
 /// itself, with the features that they turn on. Another version of the package, or a package of its name in another folder,
-/// is a crate of its own.
-pub(crate) fn own_features(folder: &Path, manifest: &toml::Table) -> BTreeSet<String> {
+/// is a crate of its own. `workspace` is the manifest at the root, for a dependency with `workspace = true`.
+pub(crate) fn own_features(folder: &Path, manifest: &toml::Table, workspace: Option<&toml::Table>) -> BTreeSet<String> {
     let mut on = BTreeSet::new();
     let text = |value: &toml::Value| value.as_str().map(str::to_owned);
     let Some(package) = manifest.get("package").and_then(|package| package.get("name")).and_then(text) else { return on };
-    let dependencies = manifest.get("dev-dependencies").and_then(toml::Value::as_table).into_iter().flatten();
-    let own = dependencies.filter(|(key, value)| {
-        let here = value.get("path").and_then(toml::Value::as_str).is_some_and(|path| normalize(&folder.join(path)) == normalize(folder));
-        here && value.get("package").and_then(text).as_ref().unwrap_or(key) == &package
-    });
+    let shared = workspace.and_then(|root| root.get("workspace")).and_then(|workspace| workspace.get("dependencies"));
+    let flag = |dependency: &toml::Value, name: &str| dependency.get(name).and_then(toml::Value::as_bool);
     let mut pending: Vec<String> = Vec::new();
-    for (_, dependency) in own {
-        let listed = dependency.get("features").and_then(toml::Value::as_array).into_iter().flatten();
-        pending.extend(listed.filter_map(text));
-        let off = dependency.get("default-features").and_then(toml::Value::as_bool) == Some(false);
-        pending.extend((!off).then(|| "default".to_owned()));
+    for (key, dependency) in manifest.get("dev-dependencies").and_then(toml::Value::as_table).into_iter().flatten() {
+        // The path of an entry of the workspace starts at the root.
+        let inherited = flag(dependency, "workspace") == Some(true);
+        let (source, base) = if inherited { (shared.and_then(|shared| shared.get(key)), Path::new("")) } else { (Some(dependency), folder) };
+        let Some(source) = source else { continue };
+        let here = source.get("path").and_then(toml::Value::as_str).is_some_and(|path| normalize(&base.join(path)) == normalize(folder));
+        if !here || source.get("package").and_then(text).as_ref().unwrap_or(key) != &package {
+            continue;
+        }
+        for entry in [source, dependency] {
+            pending.extend(entry.get("features").and_then(toml::Value::as_array).into_iter().flatten().filter_map(text));
+        }
+        // Cargo reads the member's own value only when it turns the default features on.
+        if flag(source, "default-features") != Some(false) || flag(dependency, "default-features") == Some(true) {
+            pending.push("default".to_owned());
+        }
     }
     let table = manifest.get("features").and_then(toml::Value::as_table);
     while let Some(feature) = pending.pop() {
@@ -55,6 +63,8 @@ pub(crate) fn own_features(folder: &Path, manifest: &toml::Table) -> BTreeSet<St
 #[derive(Clone)]
 enum Condition {
     Feature(String),
+    /// `test`.
+    Test,
     /// A setting that this rule does not judge.
     Other,
     All(Vec<Condition>),
@@ -65,6 +75,7 @@ enum Condition {
 impl Condition {
     fn of(meta: &Meta) -> Self {
         match meta {
+            Meta::Path(name) if name.is_ident("test") => Self::Test,
             Meta::NameValue(pair) if pair.path.is_ident("feature") => match &pair.value {
                 Expr::Lit(syn::ExprLit { lit: Lit::Str(name), .. }) => Self::Feature(name.value()),
                 _ => Self::Other,
@@ -81,14 +92,16 @@ impl Condition {
         }
     }
 
-    /// Its value when the features `on` are on and nothing is known about the others and the rest of the build.
-    fn value(&self, on: &BTreeSet<String>) -> Option<bool> {
+    /// Its value when the features `on` are on and nothing is known about the others and the rest of the build. `harness`:
+    /// the build is one for the standard test harness, which sets `test`.
+    fn value(&self, on: &BTreeSet<String>, harness: bool) -> Option<bool> {
         let settled = |parts: &[Self], by: bool| {
-            let values: Vec<Option<bool>> = parts.iter().map(|part| part.value(on)).collect();
+            let values: Vec<Option<bool>> = parts.iter().map(|part| part.value(on, harness)).collect();
             if values.contains(&Some(by)) { Some(by) } else { (!values.contains(&None)).then_some(!by) }
         };
         match self {
             Self::Feature(name) => on.contains(name).then_some(true),
+            Self::Test => harness.then_some(true),
             Self::Other => None,
             Self::All(parts) => settled(parts, false),
             Self::Any(parts) => settled(parts, true),
@@ -100,7 +113,7 @@ impl Condition {
     fn features(&self, names: &mut BTreeSet<String>) {
         match self {
             Self::Feature(name) => _ = names.insert(name.clone()),
-            Self::Other => {}
+            Self::Test | Self::Other => {}
             Self::All(parts) | Self::Any(parts) | Self::Not(parts) => parts.iter().for_each(|part| part.features(names)),
         }
     }
@@ -112,6 +125,8 @@ pub(super) struct Gated {
     /// A `#[trial]` that no `cfg(test)` is around: the tests of a crate that uses the library can run it, in a build with
     /// other features.
     shared: bool,
+    /// Whether the standard harness runs it, as `#[test]`. A `#[trial]` has no build of its own that sets `test`.
+    harness: bool,
     /// The first and the last line of its name, and the column where it starts.
     place: (usize, usize, usize),
     conditions: Vec<Condition>,
@@ -134,7 +149,8 @@ pub(super) fn check(path: &Path, gated: Vec<Gated>, features: &TestFeatures) -> 
     let mut found = (Vec::new(), Vec::new());
     for test in gated.into_iter().filter(|test| !(library && test.shared)) {
         // A condition that holds nowhere anyway is not about the features.
-        let Some(condition) = test.conditions.iter().find(|c| c.value(on) == Some(false) && c.value(&nothing) != Some(false)) else { continue };
+        let off = |c: &&Condition| c.value(on, test.harness) == Some(false) && c.value(&nothing, test.harness) != Some(false);
+        let Some(condition) = test.conditions.iter().find(off) else { continue };
         let mut names = BTreeSet::new();
         condition.features(&mut names);
         let names: Vec<String> = names.intersection(on).map(|name| format!("`{name}`")).collect();
@@ -180,9 +196,11 @@ impl<'ast> Visit<'ast> for Tests {
         self.conditions.iter().for_each(|condition| condition.features(&mut names));
         if is_test_fn(&f.attrs) && !names.is_empty() {
             let (start, end) = (f.sig.ident.span().start(), f.sig.ident.span().end());
+            let harness = f.attrs.iter().any(is_test_harness);
             self.found.push(Gated {
                 name: f.sig.ident.to_string(),
-                shared: !self.under_test && !f.attrs.iter().any(is_test_harness),
+                shared: !self.under_test && !harness,
+                harness,
                 place: (start.line, end.line, start.column + 1),
                 conditions: self.conditions.clone(),
                 lines: function_lines(&f.attrs, &f.vis, &f.sig, f.span()),
