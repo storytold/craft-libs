@@ -8,7 +8,7 @@ use super::cx::CxCore;
 use super::{Component, Internal, ValueOf};
 use crate::runtime::egui::memory as store;
 pub use crate::runtime::keys::{EditCause, InputReply};
-use craft_behavior::{EditEvent, Intent, Value};
+use craft_behavior::{EditEvent, Intent, Value, ValueText};
 use craft_keymap::Mods;
 use egui::{Context, Id};
 use std::any::Any;
@@ -72,11 +72,13 @@ pub(crate) struct HookSet {
     input: Vec<InputHook>,
     /// `EditHook<V>` of the control's value type.
     edit: Vec<Rc<dyn Any>>,
+    /// How the control's number reads and is written.
+    text: Option<&'static ValueText>,
 }
 
 impl std::fmt::Debug for HookSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "HookSet {{ input: {}, edit: {} }}", self.input.len(), self.edit.len())
+        write!(f, "HookSet {{ input: {}, edit: {}, text: {:?} }}", self.input.len(), self.edit.len(), self.text)
     }
 }
 
@@ -108,6 +110,11 @@ impl Hooks {
     pub(crate) fn asks_edit(&self) -> bool {
         !(self.scope.edit.is_empty() && self.own.edit.is_empty())
     }
+
+    /// The nearest text form.
+    pub(crate) fn text(&self) -> Option<&'static ValueText> {
+        self.own.text.or(self.scope.text)
+    }
 }
 
 /// The hooks every control takes.
@@ -137,6 +144,12 @@ pub trait HookProps: Component {
 
 impl<C: Component> HookProps for C {}
 
+/// Sets how the number of `comp` reads and is written; the setter `value_text` of each control that shows one calls it.
+#[doc(hidden)]
+pub fn set_value_text<C: Component>(comp: &mut C, text: &'static ValueText) {
+    hooks_of(comp).text = Some(text);
+}
+
 fn hooks_of<C: Component>(comp: &mut C) -> &mut HookSet {
     let hooks = super::Meta::common_mut(comp, Internal::new()).hooks.get_or_insert_with(Rc::default);
     &mut Rc::make_mut(hooks).own
@@ -155,6 +168,7 @@ pub(super) fn set_down<C: Component>(comp: &mut C, own: Option<HookSet>) {
     let set = std::mem::replace(&mut hooks.own, own.unwrap_or_default());
     hooks.scope.input.extend(set.input);
     hooks.scope.edit.extend(set.edit);
+    hooks.scope.text = set.text.or(hooks.scope.text);
 }
 
 /// What the hooks of a control left to the app in this pass.

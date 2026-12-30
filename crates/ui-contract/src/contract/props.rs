@@ -387,6 +387,12 @@ pub struct Resolved<'p> {
 }
 
 impl Resolved<'_> {
+    /// How the app reads and writes the component's number (`set_value_text`).
+    #[doc(hidden)]
+    pub fn value_text(&self) -> Option<&'static craft_behavior::ValueText> {
+        self.hooks.and_then(|hooks| hooks.text())
+    }
+
     /// Whether the bound command itself is enabled, independently of the component's other actions.
     /// An unbound component has no command restriction.
     pub fn command_enabled(&self) -> bool {

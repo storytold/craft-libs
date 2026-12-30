@@ -43,6 +43,7 @@ pub(crate) mod step_arrows;
 pub(crate) mod submit_key;
 pub(crate) mod tab_source;
 pub(crate) mod text_field;
+pub(crate) mod value_text;
 pub(crate) mod widths;
 pub(crate) mod word_run;
 pub(crate) mod zoom_field;

@@ -26,7 +26,7 @@ use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
+    PressPhase, Preview, Sense, ValueDrag, ValueText, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -504,6 +504,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// it; the floor text still wins at the low end, and a derived value shows it in parentheses.
     #[prop(func = "Fn(f64) -> String")]
     format: Option<NumberFormat<'a>>,
+    /// The app's text form, read from the resolved props at the start of each step that writes a number.
+    app_text: Option<&'static ValueText>,
     #[style_key]
     status_zoom: bool,
     /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
@@ -890,6 +892,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub_both_axes: false,
             desktop_scrub: false,
             format: None,
+            app_text: None,
             status_zoom: false,
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
@@ -1198,9 +1201,24 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.codec.as_ref().filter(|_| self.fallback_length_unit.is_none())
     }
 
+    /// The app's `text` reads and writes the field's number.
+    #[must_use]
+    pub fn value_text(mut self, text: &'static ValueText) -> Self {
+        crate::contract::set_value_text(&mut self, text);
+        self
+    }
+
     /// Whether the field draws its unit inside the box, not the host after the field.
     fn unit_inside(&self) -> bool {
         !self.status_zoom && self.unit_placement == UnitPlacement::Inside
+    }
+
+    /// `unit` as the app's text shows it, or as it is.
+    fn app_unit(&self, unit: String, units: &Units) -> String {
+        if self.app_text.is_none() {
+            return unit;
+        }
+        self.number_codec(units).unit_text(&unit).unwrap_or(unit)
     }
 
     /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
@@ -1209,7 +1227,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if !self.unit_inside() || self.format.is_some() {
             return None;
         }
-        self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| env.units().symbol(kind).into()))
+        let units = env.units();
+        let unit = self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| units.symbol(kind).into()))?;
+        if self.app_text.is_none() {
+            return Some(unit);
+        }
+        let shown = self.app_unit(env.resolve(&unit).as_str().to_owned(), &units);
+        (!shown.trim().is_empty()).then(|| shown.trim().to_owned().into())
     }
 
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
@@ -1276,7 +1300,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// Whether `value` shows text at rest other than the codec's own, which the text part then shows in its place.
     fn rests_apart(&self, value: &V, env: &EnvView<'_>) -> bool {
-        self.floor_value_text(Some(value), env).is_some() || self.derives(Some(value)) || self.formatted(value).is_some()
+        self.floor_value_text(Some(value), env).is_some() || self.derives(Some(value)) || self.formatted(value).is_some() || self.app_text.is_some()
     }
 
     /// The step arrows the field shows: none on a readout.
@@ -1354,17 +1378,22 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// otherwise, or always after a space where the app spaces its signs ([`SignSpacing::Spaced`](crate::runtime::env::SignSpacing)).
     fn affixes(&self, env: &EnvView<'_>) -> Option<(String, String)> {
         if self.status_zoom {
-            return Some((String::new(), env.units().symbol(UnitKind::Percent)));
+            let units = env.units();
+            return Some((String::new(), self.app_unit(units.symbol(UnitKind::Percent), &units)));
         }
         if !self.unit_inside() || self.look == NumberLook::Centred {
             return None;
         }
         match (self.custom_unit(), self.shown_kind()) {
             (Some(unit), _) => {
-                let unit = env.resolve(unit);
-                Some((String::new(), env.get::<crate::runtime::env::SignSpacing>().suffix(unit.as_str())))
+                let unit = env.get::<crate::runtime::env::SignSpacing>().suffix(env.resolve(unit).as_str());
+                Some((String::new(), self.app_unit(unit, &env.units())))
             }
-            (None, Some(kind)) => Some(env.units().affixes(kind)),
+            (None, Some(kind)) => {
+                let units = env.units();
+                let (before, after) = units.affixes(kind);
+                Some((before, self.app_unit(after, &units)))
+            }
             (None, None) => None,
         }
     }
@@ -1477,7 +1506,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };
-        if self.explicit_plus { codec.explicit_plus() } else { codec }
+        let codec = if self.explicit_plus { codec.explicit_plus() } else { codec };
+        match self.app_text {
+            Some(text) => {
+                let max = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
+                let own = self.custom_codec().is_some() || self.fixed_decimals.is_some() || max.is_some() || self.truncate_display.is_some();
+                codec.text(text, self.shown_kind().and_then(UnitKind::tag), own)
+            }
+            None => codec,
+        }
     }
 
     /// [`number_codec`](Self::number_codec) before the field's sign rule.
@@ -2009,7 +2046,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// on commit, and keeps the number with the text (`SteppedDraft`).
     fn put_draft(&mut self, cx: &mut Cx<'_, Self>, next: f64) {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        let text = self.ruled(&cx.env, false, names).format(&V::of_number(next));
+        let mut ruled = self.ruled(&cx.env, false, names);
+        ruled.inner = ruled.inner.editing();
+        let text = ruled.format(&V::of_number(next));
         self.drafted = Some(self.to_shown(next));
         cx.memory::<SteppedDraft>().0 = Some((text.clone(), next));
         cx.set_draft(Some(text));
@@ -2181,6 +2220,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.app_text = cx.resolved.value_text();
         self.settle(&cx.env, cx.style);
         let codec = self.ruled(&cx.env, false, self.names(|row| cx.env.resolve(&row.label().clone())));
         let decimal = codec.inner.reader().decimal_separator();
@@ -2243,6 +2283,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        self.app_text = cx.resolved.value_text();
         self.settle(&cx.env, cx.style);
         self.track = cx.style.popup_slider_length;
         let rtl = cx.flow.is_rtl();
@@ -2285,9 +2326,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if self.applies_on_commit {
             ruled.stepped = cx.recall::<SteppedDraft>().0;
         }
-        // A floor text, a derived value's reading and a caller's format show until the field is edited; the text part
-        // keeps the plain number for the edit to start from.
+        // A floor text, a derived value's reading, a caller's format and the app's text at rest show until the field is
+        // edited; the text part keeps the plain number, or the app's text for an edit, for the edit to start from.
         self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
+        ruled.inner = ruled.inner.editing();
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {

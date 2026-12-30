@@ -2,6 +2,7 @@
 //! crate.
 
 use crate::quantity::{Reader, StrictReadError};
+use crate::value_text::{AppText, ValueText};
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -269,6 +270,8 @@ pub struct NumberCodec {
     strict: bool,
     /// Text the codec cannot read is the number it begins with, flagged ([`NumberCodec::keeps_leading_number`]).
     leading: bool,
+    /// The app's own way to read and write ([`NumberCodec::text`]).
+    app: Option<AppText>,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -297,6 +300,7 @@ impl fmt::Debug for NumberCodec {
             .field("primary", &self.primary.is_some())
             .field("empty", &self.empty)
             .field("unreadable", &self.unreadable)
+            .field("app", &self.app)
             .finish()
     }
 }
@@ -334,6 +338,7 @@ impl PartialEq for NumberCodec {
             && self.whole_percent == other.whole_percent
             && self.strict == other.strict
             && self.leading == other.leading
+            && self.app == other.app
             && same_custom
             && same_primary
     }
@@ -414,6 +419,7 @@ impl NumberCodec {
             whole_percent: false,
             strict: false,
             leading: false,
+            app: None,
         }
     }
 
@@ -658,9 +664,42 @@ impl NumberCodec {
         self
     }
 
+    /// The same codec with the app's `text` reading and writing its numbers. `unit` is the tag of the unit shown.
+    #[doc(hidden)]
+    pub fn text(mut self, text: &'static ValueText, unit: Option<u32>, own_decimals: bool) -> Self {
+        self.app = Some(AppText { text, unit, own_decimals, editing: false });
+        self
+    }
+
+    /// The unit the app's text shows where the field would write `unit`.
+    #[doc(hidden)]
+    pub fn unit_text(&self, unit: &str) -> Option<String> {
+        self.app.and_then(|app| app.unit(self, unit))
+    }
+
+    /// Whether `text` with a leading `+` stands for one number whatever the value was: with an app's text, when it
+    /// reads the same from two values.
+    #[doc(hidden)]
+    pub fn plus_is_sign(&self, text: &str) -> bool {
+        if self.app.is_none() {
+            return self.writes_sign() || self.reader.leading_plus_is_absolute();
+        }
+        let from = |start| self.parse_unrounded(text, Some(start)).ok().and_then(|(value, _)| value);
+        from(1.0).is_some_and(|value| from(2.0) == Some(value))
+    }
+
+    /// The same codec writing the text an edit starts from ([`TextCx::editing`](crate::TextCx::editing)).
+    #[doc(hidden)]
+    pub fn editing(mut self) -> Self {
+        if let Some(app) = &mut self.app {
+            app.editing = true;
+        }
+        self
+    }
+
     /// Parse the input and its note before converting the result to `f32`.
     pub fn parse_unrounded(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
-        let read = self.read_own(text, start);
+        let read = self.reading(text, start);
         match self.unreadable {
             Some(value) if !is_number(&read) => Ok((Some(value), ParseNote::default())),
             _ => read,
@@ -668,7 +707,15 @@ impl NumberCodec {
     }
 
     /// The reading of `text` before [`unreadable_as`](Self::unreadable_as) stands in for one that is no number.
-    fn read_own(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+    fn reading(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        match self.app.filter(|_| !text.trim().is_empty()) {
+            Some(app) => app.read(self, text.trim(), start).map(|(value, note)| (Some(value), note)).ok_or(NotAValue),
+            None => self.read_own(text, start),
+        }
+    }
+
+    /// [`reading`](Self::reading) without the app's `text`.
+    pub(crate) fn read_own(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             Ok((self.empty, ParseNote::default()))
@@ -916,8 +963,8 @@ fn is_number(read: &Result<(Option<f64>, ParseNote), NotAValue>) -> bool {
 }
 
 impl NumberCodec {
-    /// The text of `number`.
-    fn write_own(&self, number: f64) -> String {
+    /// The text of `number` without the app's `text`.
+    pub(crate) fn write_own(&self, number: f64) -> String {
         if self.round_trip_f32 {
             let number = number as f32;
             if !number.is_finite() {
@@ -968,7 +1015,11 @@ impl Codec for NumberCodec {
     type Value = Option<f64>;
 
     fn format(&self, v: &Option<f64>) -> String {
-        v.map_or_else(String::new, |number| self.write_own(number))
+        match (v, self.app) {
+            (None, _) => String::new(),
+            (Some(number), Some(app)) => app.write(self, *number),
+            (Some(number), None) => self.write_own(*number),
+        }
     }
 
     fn parse(&self, text: &str, start: &Option<f64>) -> Result<Option<f64>, NotAValue> {
@@ -990,7 +1041,7 @@ impl Codec for NumberCodec {
 
     /// Relative text ("*2") reads from the edit's start value, as the parse does: with none it is no number here.
     fn misreads(&self, text: &str, start: &Option<f64>) -> bool {
-        self.unreadable.is_some() && !is_number(&self.read_own(text, *start))
+        self.unreadable.is_some() && !is_number(&self.reading(text, *start))
     }
 
     /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the

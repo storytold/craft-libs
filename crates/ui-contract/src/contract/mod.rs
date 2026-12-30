@@ -105,6 +105,8 @@ pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
 pub(crate) use hooks::Hooks;
+#[doc(hidden)]
+pub use hooks::set_value_text;
 pub use hooks::{EditAsk, EditCause, EditReply, HookProps, InputAsk, InputReply, input_for_app};
 pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::{item_node, item_node_in};
