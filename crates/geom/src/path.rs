@@ -902,6 +902,12 @@ impl AreaSum {
         between.add_cross(a, b, 0.25);
         between.add_cross(a, c, 0.25);
         between.add_cross(b, c, 0.5);
+        if !between.total().is_finite() {
+            // The products with a coordinate of `b` can cancel, so the coordinate is taken times their difference.
+            let [[a, b, c], [au, bu, cu]] = [0, 1].map(|axis| [a[axis].0, b[axis].0, c[axis].0]);
+            let sum = b * (cu * 0.5 - au * 0.25) - bu * (c * 0.5 - a * 0.25) + (a * cu - au * c) * 0.25;
+            between = ExactSum { sum, ..ExactSum::default() };
+        }
         self.area.add_part(&between, 0.75, 1.25);
     }
 
@@ -1622,6 +1628,13 @@ mod tests {
         assert!((area / -6e307 - 1.0).abs() < 1e-9, "{area}");
         path.quad_to((f64::NAN, 0.0), (1.0, 1.0));
         assert!(signed_area(&path).is_nan());
+
+        // The products of the far handle cancel, though each is too large for a number.
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.curve_to((1.0, 20.0), (1e308, 0.0), (0.0, 10.0));
+        path.close_path();
+        assert_eq!(signed_area(&path), 1.5);
     }
 
     #[test]
