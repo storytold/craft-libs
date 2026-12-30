@@ -464,6 +464,21 @@ fn on_a_ui_that_the_branch_does_not_show(left: &mut Ui, right: &mut Ui, moves: b
     Dialog::new("Two").show(current, body);
 }
 
+/// One branch gives `shared` to the first local and the other one to the second, so the dialogs never have one `Ui`.
+fn on_a_ui_that_only_one_of_two_gets(left: &mut Ui, right: &mut Ui, shared: &mut Ui, moves: bool, first: bool) {
+    let mut one = &mut *left;
+    let mut other = &mut *right;
+    if moves {
+        one = &mut *shared;
+    } else {
+        other = &mut *shared;
+    }
+    if first {
+        Dialog::new("One").show(one, body);
+    }
+    Dialog::new("Two").show(other, body);
+}
+
 /// The condition of a `while` runs once in every pass.
 fn asked_before_the_first_round(ui: &mut Ui, again: bool) {
     while {

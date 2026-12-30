@@ -121,7 +121,7 @@ struct Place {
 impl Place {
     /// Whether the two can be one `Ui` where `known` holds.
     fn meets(&self, other: &Self, known: &[Fact]) -> bool {
-        let same = |one: &Target| other.uis.iter().any(|other| one.spot == other.spot && one.can_be(known) && other.can_be(known));
+        let same = |one: &Target| other.uis.iter().any(|other| one.spot == other.spot && one.can_be_with(other, known));
         self.source == other.source && self.uis.iter().any(same)
     }
 }
@@ -139,8 +139,11 @@ impl Target {
         Self { spot, when: vec![Vec::new()] }
     }
 
-    fn can_be(&self, known: &[Fact]) -> bool {
-        self.when.iter().any(|case| taken(case, known) != Some(false))
+    /// Whether both can stand for their `Ui` at once where `known` holds: not one in a branch and the other in its `else`.
+    fn can_be_with(&self, other: &Self, known: &[Fact]) -> bool {
+        let possible = |case: &&Case| taken(case, known) != Some(false);
+        let fits = |one: &Case| other.when.iter().filter(possible).any(|other| taken(other, one) != Some(false));
+        self.when.iter().filter(possible).any(fits)
     }
 }
 
