@@ -1,7 +1,7 @@
 //! Minimal failures found by the property suites (`props.rs`, `prop_pathops.rs`), kept as
 //! deterministic tests.
 
-use craft_geom::{Anchor, FillRule, PathData, SubPath, shapes};
+use craft_geom::{Anchor, FillRule, PathData, SubPath, shapes, signed_area};
 use craft_pathops::*;
 use kurbo::{BezPath, Rect, Shape as _};
 
@@ -21,7 +21,7 @@ fn intersection_keeps_a_loop_drawn_with_one_cubic() {
     let kept = try_boolean(&input, NZ, &outer, NZ, BoolOp::Intersect, DEFAULT_PRECISION).unwrap();
     assert_eq!(kept.subpaths.len(), 1);
     assert!(kept.subpaths[0].closed);
-    assert!(close(area(&kept, NZ), curve.area().abs(), 1e-9));
+    assert!(close(area(&kept, NZ), signed_area(&curve).abs(), 1e-9));
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn almost_horizontal_edge_meeting_an_arc_end() {
         let bp = BezPath::from_svg(&svg).unwrap();
         // The contours overlap by at most a `dy`-thin sliver (and levelling the edge moves it by
         // `dy`), so the filled area is the plain (Green's theorem) area up to `dy` × its length.
-        let want = bp.area().abs();
+        let want = signed_area(&bp).abs();
         let got = area(&PathData::from_bezpath(&bp), NZ);
         assert!((got - want).abs() <= dy * 40.0, "rise {dy}: area {got}, want {want}");
     }

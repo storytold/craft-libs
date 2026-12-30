@@ -26,6 +26,8 @@ impl Fit {
     /// system's own arrow.
     pub(crate) fn of(cursor: &PaintedCursor, scale: f32, thin: f32) -> Option<Fit> {
         let share = match cursor {
+            // The rings are brush geometry and keep their size; the tool's pointer inside them is fitted.
+            PaintedCursor::Ringed { pointer, .. } => return Fit::of(pointer, scale, thin),
             PaintedCursor::Circle { .. }
             | PaintedCursor::Outline { .. }
             | PaintedCursor::SmallTip { .. }

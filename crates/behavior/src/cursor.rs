@@ -115,7 +115,8 @@ pub enum CountMark {
     Delete,
 }
 
-/// The colours of a brush tip's ring ([`PaintedCursor::Circle`], [`PaintedCursor::Outline`]).
+/// The colours of a brush tip's ring ([`PaintedCursor::Circle`], [`PaintedCursor::Outline`]) and of the rings round a
+/// tool's pointer ([`PaintedCursor::Ringed`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RingTone {
@@ -354,10 +355,46 @@ pub enum PaintedCursor {
         /// The pointer the icon's marks belong to, its own point on the hotspot.
         pointer: Option<PointerGlyph>,
     },
+    /// A tool's own pointer with the outline of its brush round it, moved as one pointer
+    /// ([`ringed`](PaintedCursor::ringed)). The rings are brush geometry in screen points, so they keep their size; the
+    /// pointer takes the window's tool cursor size, as it does on its own.
+    #[non_exhaustive]
+    Ringed {
+        /// The tool's own pointer, drawn over the rings.
+        pointer: Box<PaintedCursor>,
+        /// The rings.
+        rings: Vec<CursorRing>,
+        /// The colours of the rings; the pointer keeps its own.
+        tone: RingTone,
+    },
     /// No cursor at all.
     Hidden,
     /// A plain I-beam with a tick across its stem at the baseline, visible on light and dark.
     IBeam,
+}
+
+/// A closed ring round a tool's pointer ([`PaintedCursor::Ringed`]): the outline of its brush, or a second one inside it
+/// for a strength.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CursorRing {
+    /// The ring's points, as offsets from the pointer in screen points. The first is not repeated at the end. A ring with
+    /// fewer than three points or with one that is not finite is not drawn, and the pointer is.
+    pub points: Vec<Pos2>,
+    /// Whether the ring is drawn as dashes.
+    pub dashed: bool,
+}
+
+impl CursorRing {
+    /// A solid ring through `points`.
+    pub const fn new(points: Vec<Pos2>) -> Self {
+        CursorRing { points, dashed: false }
+    }
+
+    /// A ring of dashes through `points`; a ring too short for three dashes is solid.
+    pub const fn dashed(points: Vec<Pos2>) -> Self {
+        CursorRing { points, dashed: true }
+    }
 }
 
 impl PaintedCursor {
@@ -409,10 +446,33 @@ impl PaintedCursor {
         }
     }
 
-    /// A circle, an outline or a small tip's rings in the colours of `tone`; any other cursor unchanged.
+    /// This tool pointer with `rings` round it, in the theme's cursor colours ([`toned`](Self::toned) changes them). A
+    /// pointer that has rings gets these in their place and keeps its tone. A ring with fewer than three points or with one
+    /// that is not finite is left out, and no rings give the pointer alone. A brush tip, which is a ring already, a
+    /// [`Badged`](PaintedCursor::Badged) cursor, whose arrow the system draws, and [`Hidden`](PaintedCursor::Hidden) stay
+    /// unchanged.
+    #[must_use]
+    pub fn ringed(self, mut rings: Vec<CursorRing>) -> Self {
+        rings.retain(|ring| ring.points.len() > 2 && ring.points.iter().all(|p| p.is_finite()));
+        match self {
+            PaintedCursor::Circle { .. }
+            | PaintedCursor::Outline { .. }
+            | PaintedCursor::SmallTip { .. }
+            | PaintedCursor::Badged { .. }
+            | PaintedCursor::Hidden => self,
+            PaintedCursor::Ringed { pointer, .. } if rings.is_empty() => *pointer,
+            pointer if rings.is_empty() => pointer,
+            PaintedCursor::Ringed { pointer, tone, .. } => PaintedCursor::Ringed { pointer, rings, tone },
+            pointer => PaintedCursor::Ringed { pointer: Box::new(pointer), rings, tone: RingTone::Themed },
+        }
+    }
+
+    /// A circle, an outline, a small tip's rings or the rings round a tool's pointer in the colours of `tone`; any other
+    /// cursor unchanged.
     #[must_use]
     pub fn toned(self, tone: RingTone) -> Self {
         match self {
+            PaintedCursor::Ringed { pointer, rings, .. } => PaintedCursor::Ringed { pointer, rings, tone },
             PaintedCursor::Circle { radius, weight, centre, badge, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
             PaintedCursor::Outline { rings, weight, centre, badge, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
             PaintedCursor::SmallTip { rings, extent, weight, badge, .. } => PaintedCursor::SmallTip { rings, extent, weight, badge, tone },

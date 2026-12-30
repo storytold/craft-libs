@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, Marker, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::StyleCx;
+use craft_ui::style::{Flags, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 use super::grab::{AXIS_HANDLES, BlurGrab, PinReach, drag, feather_handles, iris_point, round_handle, tilt_point, turn_handle};
@@ -101,6 +101,10 @@ struct Held {
 
 #[derive(Clone, Default)]
 struct HeldSlot(Option<Held>);
+
+/// The frame of the last assistive technology `SetValue` request: the focus that request brings selects no pin.
+#[derive(Clone, Default)]
+struct SetValueFrame(Option<u64>);
 
 /// One mark of the pins that takes the pointer.
 struct Mark {
@@ -291,11 +295,36 @@ impl<'a> BlurPinsOverlay<'a> {
         cx.memory::<HeldSlot>().0 = held;
     }
 
+    /// An assistive technology `SetValue` request on a pin sets its amount and selects it. One during a drag is dropped.
+    /// Returns whether a request was taken.
+    fn run_set_value(cx: &mut Cx<'_, Self>, pins: &BlurPins) -> bool {
+        let asked = (0..pins.pins.len()).find_map(|index| {
+            let part = PIN.at(index as u64);
+            cx.part_if_declared(part)?;
+            Some((index, cx.intents().take_set_value_at(part)?))
+        });
+        let Some((index, amount)) = asked.filter(|_| cx.resolved.enabled && !cx.resolved.read_only) else { return false };
+        let frame = cx.ctx.cumulative_frame_nr();
+        cx.memory::<SetValueFrame>().0 = Some(frame);
+        let current = pins.pins[index].amount;
+        let clamped = amount.clamp(0.0, pins.kind.max());
+        if amount != current && clamped != current && cx.gesture().is_none() {
+            let mut next = pins.clone();
+            next.pins[index].amount = clamped;
+            next.selected = Some(index);
+            cx.set(next);
+        }
+        true
+    }
+
     /// The keys of the focused pin: selection follows the focus, the arrows move it, Delete removes it.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, view: &CanvasView, pins: &BlurPins) {
         let focused = cx.active_part().filter(|part| part.key == PIN).and_then(|part| part.index);
         // Focus arriving on a pin by a key or a request selects it; a press selects by its own rule.
-        let arrived = cx.focus_arrived_by_key().is_some_and(|part| part.key == PIN && part.index.is_some());
+        // A value request can focus a pin, and that arrival is still visible if the frame runs again.
+        let frame = cx.ctx.cumulative_frame_nr();
+        let arrived =
+            cx.memory::<SetValueFrame>().0 != Some(frame) && cx.focus_arrived_by_key().is_some_and(|part| part.key == PIN && part.index.is_some());
         let Some(index) = focused.and_then(|index| usize::try_from(index).ok()).filter(|index| *index < pins.pins.len()) else { return };
         let mut next = pins.clone();
         if arrived {
@@ -441,7 +470,9 @@ impl Component for BlurPinsOverlay<'_> {
         }
         self.run_pointer(cx, &space.view, &pins);
         let pins = cx.value().cloned().unwrap_or(pins);
-        self.run_keys(cx, &space.view, &pins);
+        if !Self::run_set_value(cx, &pins) {
+            self.run_keys(cx, &space.view, &pins);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -475,6 +506,9 @@ impl Component for BlurPinsOverlay<'_> {
         for (index, pin) in pins.pins.iter().enumerate() {
             let node = access.node(PIN.at(index as u64), Role::SLIDER);
             node.name = Name::Text(Self::name_of(cx, pins, index, pin));
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(Numeric::new(pin.amount, 0.0..=pins.kind.max()));
         }
     }

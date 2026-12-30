@@ -2,14 +2,14 @@
 //! opens at the top, and a list longer than the room scrolls on its own.
 
 use craft_behavior::{DisplayOrder, ItemSource};
-use craft_ui::contract::{Role, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{Props as _, Role, Scroll, Show as _, ShowContainer as _, scroll_position};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::ListRow;
 use craft_ui::patterns::form_dialogs::SectionList;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -418,6 +418,54 @@ fn another_section_opens_at_the_top() {
     shown.set(0);
     fixture.frame(Vec::new());
     assert!(in_view(&fixture, "General line 1", room), "a section shown again opens at the top, not where it was left");
+}
+
+/// The arrow keys start from the section the caller shows, also in a body that scrolls, where the list reveals no row.
+#[trial]
+fn the_arrow_keys_start_from_a_section_the_caller_shows() {
+    for scrolls in [false, true] {
+        let shown = Rc::new(Cell::new(0_usize));
+        let at = Rc::clone(&shown);
+        let owner = Id::unique("sections scroll");
+        let mut fixture = Fixture::new(move |ui| {
+            let around = if scrolls { Stack::new().id(owner).fill().scroll(Scroll::vertical()) } else { Stack::new().fill() };
+            let source: &dyn ItemSource<usize> = if scrolls { &Many } else { &Names };
+            around.show(ui, |ui, _| {
+                // In a content-sized stack the list has no height to fill, so the body around it scrolls its rows.
+                let within = if scrolls { Stack::new() } else { Stack::new().fill() };
+                within.show(ui, |ui, _| {
+                    let key = SectionList::new("Sections", source, at.get()).show(
+                        ui,
+                        |key| ListRow::new(Label::from(source.text(*key).expect("the section name").into_owned())),
+                        |ui| {
+                            Text::new("Body").show(ui);
+                        },
+                    );
+                    if let Some(key) = key {
+                        at.set(key);
+                    }
+                });
+            });
+        });
+        let room = Vec2::new(700.0, 300.0);
+        fixture.window(room).settle();
+        let row = fixture.by_label(if scrolls { "Section 1" } else { "General" }).expect("the first row");
+        fixture.click(&row).settle();
+        let next = if scrolls { MANY - 2 } else { 2 };
+        let offscreen = format!("Section {}", next + 1);
+        let before = scroll_position(fixture.ctx(), owner);
+        if scrolls {
+            assert!(!in_view(&fixture, &offscreen, room), "the target section starts outside the view");
+        }
+        shown.set(next);
+        fixture.settle();
+        if scrolls {
+            assert_eq!(scroll_position(fixture.ctx(), owner), before, "the caller's section change leaves the outer offset");
+            assert!(!in_view(&fixture, &offscreen, room), "the target stays outside the view until the arrow key");
+        }
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(shown.get(), next + 1, "scrolling body {scrolls}: the arrow key goes to the section after the shown one");
+    }
 }
 
 /// Changing the arrangement keeps the body's scroll position. Picking another section in the select resets it.
