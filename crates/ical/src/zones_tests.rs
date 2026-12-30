@@ -253,6 +253,32 @@ END:VTIMEZONE\n";
     assert!(zones.get("Example/Even").is_none());
 }
 
+/// Outlook.com names a zone by what it shows for it. The commas are escaped in the definition, whose `TZID` is TEXT, and
+/// not in the quoted parameter that refers to it.
+#[test]
+fn a_zone_name_with_commas_is_found() {
+    let text = "BEGIN:VTIMEZONE\r\nTZID:(UTC+01:00) Amsterdam\\, Berlin\\, Bern\\, Rome\\, Stockholm\\, Vienna\r\n\
+BEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\n\
+BEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\n\
+END:VTIMEZONE\r\n";
+    let start = "DTSTART;TZID=\"(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna\":2\r\n 0260701T153000\r\n";
+    let start = ContentLine::parse(&Lines::new(start).next().unwrap()).unwrap();
+    let zones = TimeZones::collect(text);
+    let zone = zones.get(start.param("TZID").unwrap()).expect("the definition that the event names");
+    assert_eq!(zone.tzid(), "(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna");
+    assert_eq!(zone.instant(When::parse(&start.value).unwrap().wall()), utc(at(2026, 7, 1, 13, 30)));
+    assert_eq!(zone.instant(at(2026, 12, 1, 15, 30)), utc(at(2026, 12, 1, 14, 30)));
+    // A program that escapes the name in the parameter too means the same zone.
+    assert_eq!(zones.get("(UTC+01:00) Amsterdam\\, Berlin\\, Bern\\, Rome\\, Stockholm\\, Vienna"), Some(zone));
+}
+
+#[test]
+fn a_zone_name_is_written_as_text() {
+    let (text, read) = written("(UTC+01:00) Amsterdam, Berlin; a\\new", &berlin(2020..=2030), 2026, 2026);
+    assert!(text.contains("TZID:(UTC+01:00) Amsterdam\\, Berlin\\; a\\\\new\r\n"), "{text}");
+    assert_eq!(read.tzid(), "(UTC+01:00) Amsterdam, Berlin; a\\new");
+}
+
 #[test]
 fn nonsense_definitions_are_no_definitions() {
     for text in [

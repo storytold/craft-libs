@@ -16,7 +16,9 @@ use jiff::civil::{Date, DateTime, Weekday};
 
 use crate::lines::{ContentLine, Lines, fold, prefix};
 use crate::rrule::{weekday_code, weekday_of_code};
-use crate::values::{DAY, EPOCH, When, at_midnight, civil_seconds, format_local, from_civil_seconds, from_timestamp, to_timestamp};
+use crate::values::{
+    DAY, EPOCH, When, at_midnight, civil_seconds, escape_text, format_local, from_civil_seconds, from_timestamp, to_timestamp, unescape_text,
+};
 
 /// Most zones one text defines, most parts (`STANDARD`, `DAYLIGHT`) of one zone, and most dates
 /// (`RDATE`) of one part.
@@ -144,7 +146,7 @@ pub struct VTimezone {
 }
 
 impl VTimezone {
-    /// The `TZID`, at most [`MAX_TZID`] bytes.
+    /// The `TZID` with its TEXT escapes undone, at most [`MAX_TZID`] bytes.
     pub fn tzid(&self) -> &str {
         &self.tzid
     }
@@ -260,6 +262,14 @@ fn yearly(rule: &str, start: DateTime) -> Option<(Yearly, Option<i64>, Option<u3
     Some((rule, until, count))
 }
 
+/// The name in a `TZID` property. The property is TEXT, so a comma in it is written `\,`, while the `TZID` parameter that
+/// refers to it has the comma as it is (RFC 5545 §3.8.3.1, §3.2.19).
+fn tzid_text(value: &str) -> String {
+    // An escape is two bytes for one, so this much holds all that is kept.
+    let plain = unescape_text(prefix(value.trim(), 4 * MAX_TZID));
+    prefix(&plain, MAX_TZID).to_string()
+}
+
 /// A `STANDARD` or `DAYLIGHT` part being read.
 #[derive(Default)]
 struct PartBuilder {
@@ -347,7 +357,7 @@ impl TimeZones {
                         _ => {}
                     },
                     (Some(definition), None) => match name {
-                        "TZID" if definition.tzid.is_empty() => definition.tzid = value.to_string(),
+                        "TZID" if definition.tzid.is_empty() => definition.tzid = tzid_text(&line.value),
                         "X-LIC-LOCATION" if definition.place.is_empty() => definition.place = value.to_string(),
                         _ => {}
                     },
@@ -358,11 +368,14 @@ impl TimeZones {
         out
     }
 
-    /// The definition of `tzid`: the one of that name, else one whose name differs only in letter
-    /// case. The name is looked at to [`MAX_TZID`] bytes.
+    /// The definition of `tzid`, the value of a `TZID` parameter: the one of that name, else one whose
+    /// name differs only in letter case, else the one of that name with TEXT escapes, which don't
+    /// belong in a parameter. The name is looked at to [`MAX_TZID`] bytes.
     pub fn get(&self, tzid: &str) -> Option<&VTimezone> {
-        let tzid = prefix(tzid.trim(), MAX_TZID);
-        self.zones.iter().find(|zone| zone.tzid == tzid).or_else(|| self.zones.iter().find(|zone| zone.tzid.eq_ignore_ascii_case(tzid)))
+        let named = |tzid: &str| {
+            self.zones.iter().find(|zone| zone.tzid == tzid).or_else(|| self.zones.iter().find(|zone| zone.tzid.eq_ignore_ascii_case(tzid)))
+        };
+        named(prefix(tzid.trim(), MAX_TZID)).or_else(|| if tzid.contains('\\') { named(&tzid_text(tzid)) } else { None })
     }
 
     /// Every definition, in the order of the text.
@@ -470,7 +483,7 @@ pub fn write_vtimezone(out: &mut String, tzid: &str, zone: &dyn ZoneRules, from:
     fold(out, "BEGIN:VTIMEZONE");
     // A name can't start another line.
     let tzid: String = prefix(tzid, MAX_TZID).chars().filter(|c| !c.is_control()).collect();
-    fold(out, &format!("TZID:{tzid}"));
+    fold(out, &format!("TZID:{}", escape_text(&tzid)));
     if changes.is_empty() {
         write_part(out, "STANDARD", midnight(1601), before, before, None);
         fold(out, "END:VTIMEZONE");
