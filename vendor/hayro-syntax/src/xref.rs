@@ -934,16 +934,17 @@ impl XRef {
                 // Stream objects cannot themselves be stored in object streams
                 // (PDF 7.5.7). Reject malformed chains before recursively loading
                 // them, including A-in-B/B-in-A and arbitrarily deep chains.
-                if !matches!(
-                    repr.map.get().xref_map.get(&obj_stream_id),
-                    Some(EntryType::Normal(_))
-                ) {
+                let stream_entry = repr.map.get().xref_map.get(&obj_stream_id).copied();
+                let Some(EntryType::Normal(stream_offset)) = stream_entry else {
                     return None;
-                }
+                };
+                // Craft patch (repaired object streams): what was read before a repair is of the
+                // copy at the offset the table had then.
+                let stored = (obj_stream_id, stream_offset);
 
-                let data = repr.data.get_with(obj_stream_id, &ctx)?;
+                let data = repr.data.get_with(stored, &ctx)?;
                 // PdfCraft patch: the offset table is parsed once per stream (see Data).
-                let offsets = repr.data.object_offsets(obj_stream_id, || {
+                let offsets = repr.data.object_offsets(stored, || {
                     let _loading = repr.data.enter_loading(obj_stream_id)?;
                     let Fetched::Object(dict) = self.fetch::<Dict<'_>>(obj_stream_id, &ctx)? else {
                         return None;
@@ -2283,11 +2284,26 @@ mod tests {
     #[test]
     fn object_stream_offsets_are_parsed_once() {
         let data = Data::new(PdfData::from(Vec::new()));
-        let id = ObjectIdentifier::new(7, 0);
-        let first = data.object_offsets(id, || Some(vec![(1, 10), (2, 20)])).unwrap();
-        let again = data.object_offsets(id, || panic!("reparsed a cached offset table")).unwrap();
+        let stored = (ObjectIdentifier::new(7, 0), 100);
+        let first = data.object_offsets(stored, || Some(vec![(1, 10), (2, 20)])).unwrap();
+        let again = data.object_offsets(stored, || panic!("reparsed a cached offset table")).unwrap();
         assert!(Arc::ptr_eq(&first, &again));
-        assert!(data.object_offsets(ObjectIdentifier::new(8, 0), || None).is_none());
+        assert!(data.object_offsets((ObjectIdentifier::new(8, 0), 100), || None).is_none());
+        // Another copy of the stream, elsewhere in the file, has a table of its own.
+        assert!(data.object_offsets((ObjectIdentifier::new(7, 0), 200), || None).is_none());
+    }
+
+    /// Craft patch (repaired object streams): a rebuilt table finds the last copy of an object stream,
+    /// and its members are read from that copy also when the first one was read before.
+    #[test]
+    fn a_repaired_table_reads_the_copy_of_an_object_stream_that_it_found() {
+        let mut bytes = object_stream_fixture(false);
+        bytes.extend_from_slice(b"10 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length 22 >>\nstream\n20 0 << /Marker 456 >>\nendstream\nendobj\n");
+        let pdf = Pdf::new(bytes).unwrap();
+        let marker = || pdf.xref().get::<Dict<'_>>(ObjectIdentifier::new(20, 0)).unwrap().get::<i32>(b"Marker");
+        assert_eq!(marker(), Some(123));
+        pdf.xref().repair();
+        assert_eq!(marker(), Some(456));
     }
 
     // Contributor-original, MIT OR Apache-2.0. Matches the bounded, uncompressed

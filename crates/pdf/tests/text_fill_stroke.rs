@@ -17,8 +17,10 @@ fn colors(state: &str, show: &str) -> Vec<[u8; 3]> {
     let none = "[/Separation /None /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]";
     let resources = format!(
         "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /ExtGState << /G << {state} >> >> \
-         /ColorSpace << /No {none} /NoCells [/Pattern {none}] /NoTable [/Indexed {none} 1 <00FF>] >> /Pattern << /Cells 5 0 R >>"
+         /ColorSpace << /No {none} /NoCells [/Pattern {none}] /NoTable [/Indexed {none} 1 <00FF>] >> /Pattern << /Cells 5 0 R /Blank 6 0 R >>"
     );
+    let blank =
+        format!("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 80 80] /XStep 80 /YStep 80 /Resources << /ColorSpace << /No {none} >> >>");
     let cells = "/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 80 80] /XStep 80 /YStep 80 /Resources << >>";
     let pdf = Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
@@ -26,6 +28,7 @@ fn colors(state: &str, show: &str) -> Vec<[u8; 3]> {
         .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R /Resources << {resources} >> >>"))
         .stream("", format!("/G gs 1 0 0 rg 0 0 1 RG 16 w BT /F1 400 Tf -16 -100 Td {show} ET"))
         .stream(cells, "0 0 80 80 re f")
+        .stream(&blank, "/No cs 1 scn 0 0 80 80 re f /No CS 1 SCN 80 w 0 40 m 80 40 l S")
         .build();
     let pdf = open_slice(&pdf, None).unwrap();
     let options = Options { background: [255; 4], ..Default::default() };
@@ -74,15 +77,15 @@ fn a_see_through_stroke_of_text_replaces_the_fill_below_it() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// A stroke in the `None` colorant, in an uncolored pattern in it or in a palette of it paints nothing,
-/// so it takes away none of the fill below it.
+/// A stroke in the `None` colorant, in an uncolored pattern in it, in a pattern whose cell is in it or in
+/// a palette of it paints nothing, so it takes away none of the fill below it.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_stroke_without_a_colorant_keeps_the_fill_below_it() {
     let state = "/ca 0.5 /CA 0.5";
     let filled = colors(state, "0 Tr (I) Tj");
     assert_eq!(filled.len(), 3, "the page, the stem and the page: {filled:?}");
-    for stroke in ["/No CS 1 SCN", "/NoCells CS 1 /Cells SCN", "/NoTable CS 1 SCN"] {
+    for stroke in ["/No CS 1 SCN", "/NoCells CS 1 /Cells SCN", "/Pattern CS /Blank SCN", "/NoTable CS 1 SCN"] {
         // The last one strokes a second letter, in an operator of its own, on the first one.
         for show in ["2 Tr (I) Tj", "2 Tr [(I) 278 (I)] TJ", "2 Tr [(I) 278] TJ 1 Tr (I) Tj"] {
             let got = colors(state, &format!("{stroke} {show}"));

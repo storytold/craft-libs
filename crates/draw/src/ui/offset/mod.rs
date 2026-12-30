@@ -257,8 +257,10 @@ impl Component for OffsetHandles<'_> {
             }
         }
         *cx.press_slot::<Grip>() = held;
-        // An assistive technology `SetValue` request sets its handle's value. One during a drag is dropped.
+        // An assistive technology `SetValue` request sets its handle's value. One during a drag is dropped, and so is one
+        // for a handle that is no longer over the outline.
         let asked = shown.iter().enumerate().find_map(|(at, handle)| Some((at, cx.intents().take_set_value_at(HANDLE.at(handle.key))?)));
+        let asked = asked.filter(|(at, _)| cx.part_if_declared(HANDLE.at(shown[*at].key)).is_some());
         if let Some((at, value)) =
             asked.filter(|(at, value)| cx.resolved.enabled && !cx.resolved.read_only && *value != shown[*at].value && cx.gesture().is_none())
         {
@@ -319,10 +321,11 @@ impl Component for OffsetHandles<'_> {
         }
     }
 
-    /// A slider per handle; under the control's automation key the handle at `i` in the list is `<key>.offset.<i>`.
+    /// A slider per handle over the outline; under the control's automation key the handle at `i` in the list is
+    /// `<key>.offset.<i>`.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(handles) = cx.value() else { return };
-        for (i, handle) in handles.iter().enumerate() {
+        for (i, handle) in handles.iter().enumerate().filter(|(_, handle)| cx.part_if_declared(HANDLE.at(handle.key)).is_some()) {
             let node = access.node(HANDLE.at(handle.key), Role::SLIDER);
             node.automation_key(&format!("offset.{i}"));
             node.name = Name::Text(handle.name.as_str().to_owned());

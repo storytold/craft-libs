@@ -4,6 +4,62 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
+
+- New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
+  `SubPath::area` keep a small area on a path that also goes far away, where rounding could lose it before. The stencil
+  functions of `craft-pathops` use it.
+- `thinner_than` measures an open path that has a handle without a finite place past one of its ends. The fill does not
+  draw that handle, but the result was `None`.
+- Shape Builder cuts a piece from the subpath that it lies on when another subpath passes close to it.
+- Cutting a path at its crossings compares each visit of a point only with those of a similar direction, so a path that
+  passes many times through one point no longer takes time that grows with the square of the passes. A path that starts
+  again at a shallow crossing starts on its first pass there.
+
+### craft-mesh-ops: vertices that no triangle uses do not change the tangents
+
+- `compute_tangents` and `compute_tangents_split` use MikkTSpace when only vertices that no triangle uses have a position
+  or UV that it cannot take. Before, the whole mesh got the simpler tangents.
+
+### craft-svg, usvg: references that are not read do not count as a loop, and written lights keep their input
+
+- A reference is no longer removed as part of a loop when the drawing never follows it: through a mask, pattern, filter
+  or marker whose size is zero or negative, from a shape without a size or a line, or from a part of a text that has no
+  characters of its own or is not displayed.
+- `usvg` writes the input of `feDiffuseLighting` and `feSpecularLighting`.
+- The memory check before drawing counts a mask with a filter at each place that it is drawn at. Before, it used the
+  result of the first place for all of them.
+
+### craft-pdf, craft-prepress: the `None` colorant and glyphs with text overprint as they should
+
+- A paint in the `None` colorant has no shape, so it leaves what is below it in a knockout group also when a tiling
+  pattern has it in its cell.
+- After a damaged file is repaired, the members of an object stream come from the copy that the repair found. Before,
+  they could come from an older copy that was read first.
+- When a page is flattened, a stroke in a pattern whose cell shows a Type 3 glyph overprints its fill as one whose cell
+  has the same outline does.
+
+### craft-platform: the clipboard and recovery copies skip what cannot be read
+
+- `RecoveryStore::leftovers` leaves out folders, FIFOs and other things with the name of a recovery copy that are no
+  files. A copy in an older recovery folder no longer waits for one with another extension.
+- On X11, text and HTML that are read after the end of a read of the clipboard come from the usual reader. The types of
+  an app are looked up in the list that the read began with.
+
+### craft-image-codecs, craft-affinity, craft-metafile: checks of damaged and unusual files
+
+- `PngSeekRows` reports PNG data whose compressed stream has no end, also when all rows are there. The places that it
+  keeps to continue from are at least the asked number of bytes apart.
+- `craft-affinity` asks its source for the memory of the table offsets and of the copy that orders a 16-bit tile.
+- A skewed bitmap in a metafile whose corners round to a line is no longer drawn outside of its clip.
+
+### craft-font-catalog, craft-font-store, craft-draw: smaller corrections
+
+- `craft-font-catalog` reorders the marks around a meteg only after a Hebrew letter, as the shaper does. On other letters
+  they keep their order.
+- `craft-font-store` treats two spellings of one IPv6 address as the same source.
+- The offset tool drops a request to set the value of a handle that has no outline any more.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
@@ -199,8 +255,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
 
 - A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
-  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
-  not fit their image.
+  was drawn without it and `ignored_clips` counted it. A matte that cannot be read, does not fit its image or has pixels
+  that are not opaque themselves is still counted there, with the clip regions that are not applied.
 - Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them. It
   still counts a Cinepak image whose strips do not code every block of 4 by 4 pixels once.
 - `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
@@ -607,6 +663,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
   an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
   which `pathfinder_woven` leaves out of the union.
+- Divide with an open path is an exception. When the open paths cross too often, both functions give the pieces of the
+  filled areas without them. When a coordinate of an open path is not finite, only `pathfinder_woven` does, and
+  `try_pathfinder_woven` returns `PathOpsError::NonFinite`.
 
 ### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
 
@@ -783,8 +842,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CommandDef::with_named_path` adds a menu path and says which of its parts are names of the user's own, such as a
   folder of scripts. `CommandDef::own_names` holds them and `CommandDef::is_own_name` asks for one.
 - The Keyboard Shortcuts dialog and its summary show those parts as written. Before, a folder named File was shown as
-  Fichier in French. The same holds for the command's own name when the path ends in it and marks it. A path added with
-  `with_path` is translated as before.
+  Fichier in French. The same holds for the command's own name when its main menu path, the first one, ends in it and
+  marks it. A path added with `with_path` is translated as before.
 - In an area listed as a tree, a folder the user named like an app's submenu beside it is a menu of its own.
 - `CommandDef` has a new public field, so code that builds one with a struct literal adds `own_names: Vec::new()`. Code
   that uses `CommandDef::new` does not change.
