@@ -3331,6 +3331,63 @@ fn parked_pairs_are_not_reconsidered_at_every_object_flush() {
     assert_eq!(reviewed, 0, "later flushes reviewed {reviewed} parked marks over 10 object flushes");
 }
 
+/// A pair split by an object flush — its start goes out with the object,
+/// its end stays held — leaves the end in the loose-end queue: later
+/// flushes release ends from that queue alone and must not reconsider the
+/// parked pairs to do it. Park `pairs` complete pairs, then run `flushes`
+/// split-pair iterations (a start, one cached character, a note reference,
+/// and the end right at the object's end, the inclusive flush limit, so
+/// the pair splits). The drain this replaces reviewed
+/// (flushes - 1) * (2 * pairs + 1) parked marks; the queue reviews one
+/// parked end per flush after the first.
+#[test]
+fn parked_pairs_are_not_reconsidered_when_a_loose_end_is_released() {
+    use craft_wordmodel::props::CharProps;
+    let pairs = 200;
+    let flushes = 50;
+    let mut result = super::FieldResult::default();
+    for i in 0..pairs {
+        result.push_mark(super::InlineObject::BookmarkStart { name: format!("b{i}") });
+    }
+    result.push('x', CharProps::default());
+    for i in 0..pairs {
+        result.push_mark(super::InlineObject::BookmarkEnd { name: format!("b{i}") });
+    }
+    let object = |result: &mut super::FieldResult| {
+        result.push_object(super::InlineObject::NoteRef { kind: super::NoteKind::Footnote, id: 1, custom: String::new() }, CharProps::default());
+    };
+    object(&mut result);
+    let mut pb = super::ParaBuild::default();
+    super::flush_early_objects(&mut pb, &mut result);
+    assert_eq!(result.parked, 2 * pairs, "every pair is held for the field object");
+    assert!(result.parked_ends.is_empty(), "no loose end is queued yet");
+    super::PARKED_REVIEWED.with(|n| n.set(0));
+    for i in 0..flushes {
+        result.push_mark(super::InlineObject::BookmarkStart { name: format!("s{i}") });
+        result.push('y', CharProps::default());
+        object(&mut result);
+        result.push_mark(super::InlineObject::BookmarkEnd { name: format!("s{i}") });
+        let emitted_before = pb.objects.len();
+        super::flush_early_objects(&mut pb, &mut result);
+        assert_eq!(result.parked, 2 * pairs, "the pairs stay parked");
+        assert_eq!(result.marks.len(), 2 * pairs, "the loose end waits outside marks");
+        assert_eq!(result.parked_ends.len(), 1, "exactly the newest end stays queued");
+        let new = &pb.objects[emitted_before..];
+        if i == 0 {
+            assert_eq!(new.len(), 2, "the first split emits its start and the object");
+        } else {
+            // The previous iteration's end is released ahead of this
+            // flush's start and object, in that order.
+            assert_eq!(new.len(), 3, "each later flush emits the released end, the start and the object");
+            assert!(matches!(new[0], super::InlineObject::BookmarkEnd { ref name } if *name == format!("s{}", i - 1)), "the released end comes first, got {:?}", new[0]);
+            assert!(matches!(new[1], super::InlineObject::BookmarkStart { ref name } if *name == format!("s{i}")), "then the split pair's start, got {:?}", new[1]);
+            assert!(matches!(new[2], super::InlineObject::NoteRef { .. }), "then the object, got {:?}", new[2]);
+        }
+    }
+    let reviewed = super::PARKED_REVIEWED.with(std::cell::Cell::get);
+    assert!(reviewed <= flushes, "later flushes reviewed {reviewed} parked ends over {flushes} split-pair flushes with {pairs} pairs parked");
+}
+
 /// #3708: a result whose formatting changes every character pays for a target copy per run
 /// out of the work budget; past it the text stays, unlinked.
 #[test]
