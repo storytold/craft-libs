@@ -957,6 +957,7 @@ fn a_shifted_copy_runs_the_apps_command_in_a_form_field() {
         editor.fixture.key(Key::A, Modifiers::COMMAND).settle();
         let _ = take_output(editor.fixture.ctx());
         editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::COMMAND | Modifiers::SHIFT), Event::Copy]);
+        assert!(editor.fixture.copied().is_empty(), "{mode:?}: the clipboard keeps its content");
         editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
         let runs = take_output(editor.fixture.ctx()).fired.iter().filter(|fired| fired.command.id == APP).count();
         assert_eq!(runs, 1, "{mode:?}: the app's command runs");
