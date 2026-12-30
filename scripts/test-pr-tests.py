@@ -41,6 +41,33 @@ error: test run failed
 """
 
 
+def ended(how, at, test):
+    """nextest's line for a test that ended, with its colors."""
+    path, name = test.rsplit("::", 1)
+    return (f"\x1b[31;1m{how:>12}\x1b[0m [   0.043s] ({at:>5}/19541) \x1b[35;1mvectorcraft-engine\x1b[0m "
+            f"\x1b[36m{path}\x1b[0m\x1b[36m::\x1b[0m\x1b[34;1m{name}\x1b[0m\n")
+
+
+# What cargo-nextest 0.9.150 prints in CI when GNU `timeout` stops it, with fewer tests and shorter names.
+STARTING = ("\x1b[32;1m    Starting\x1b[0m \x1b[1m19541\x1b[0m tests across \x1b[1m58\x1b[0m binaries "
+            "(\x1b[1m21\x1b[0m tests \x1b[33;1mskipped\x1b[0m)\n")
+STOPPED = (
+    STARTING
+    + "\x1b[31;1m  Cancelling\x1b[0m due to \x1b[31;1msignal\x1b[0m: \x1b[1m2\x1b[0m tests still running\n"
+    + ended("SIGTERM", 3905, "clipboard::a_copy")
+    + ended("SIGKILL", 3906, "clipboard::a_paste")
+    + "\x1b[31;1m     Summary\x1b[0m [  68.155s] \x1b[1m3906\x1b[0m/\x1b[1m19541\x1b[0m tests run: \x1b[1m3904\x1b[0m "
+      "\x1b[32;1mpassed\x1b[0m (\x1b[1m9\x1b[0m \x1b[33;1mslow\x1b[0m), \x1b[1m2\x1b[0m \x1b[31;1mfailed\x1b[0m, "
+      "\x1b[1m21\x1b[0m \x1b[33;1mskipped\x1b[0m\n"
+    + ended("SIGTERM", 3905, "clipboard::a_copy")
+    + ended("SIGKILL", 3906, "clipboard::a_paste")
+    + "\x1b[31;1merror\x1b[0m: test run failed\n"
+)
+UNFINISHED = "Not finished in 50 minutes: 3,904 of 19,541 tests passed, none failed; the full CI tests it"
+BUILDING = "\x1b[1m\x1b[92m   Compiling\x1b[0m craft-geom v0.1.0\n"
+BUILD_UNFINISHED = "Not finished in 50 minutes: the build of the tests takes longer; the full CI tests it"
+
+
 def load():
     spec = importlib.util.spec_from_file_location("pr_tests", SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -137,23 +164,62 @@ class Selection(unittest.TestCase):
 class Results(unittest.TestCase):
     def test_a_passed_run_is_counted(self):
         log = "     Summary [  12.450s] {} run: {} passed (2 slow, 1 leaky), 7 skipped\n        LEAK [   0.1s] (1/2) craft-a::it b::c\n"
-        self.assertEqual(pr.result(log.format("1204 tests", 1204), 0, 3), (True, "1,204 passed in 3 crates"))
-        self.assertEqual(pr.result(log.format("1 test", 1), 0, 1, left=2, note="head alone: it conflicts with the base"),
+        self.assertEqual(pr.result(log.format("1204 tests", 1204), 0, 50, 3), (True, "1,204 passed in 3 crates"))
+        self.assertEqual(pr.result(log.format("1 test", 1), 0, 50, 1, left=2, note="head alone: it conflicts with the base"),
                          (True, "1 passed in 1 crate; the full CI tests 2 more (head alone: it conflicts with the base)"))
 
     def test_the_failed_tests_are_named(self):
-        self.assertEqual(pr.result(FAILED, 100, 1), (False, "2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate"))
+        self.assertEqual(pr.result(FAILED, 100, 50, 1), (False, "2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate"))
 
     def test_a_run_without_a_result_does_not_pass(self):
         build = "warning: unused\nerror[E0425]: cannot find value `x`\nerror: could not compile `craft-a`\n"
-        self.assertEqual(pr.result(build, 101, 1), (False, "The test run failed: error[E0425]: cannot find value `x`"))
+        self.assertEqual(pr.result(build, 101, 50, 1), (False, "The test run failed: error[E0425]: cannot find value `x`"))
         for status in (0, 143):
-            self.assertEqual(pr.result("", status, 1), (False, f"The test run stopped with exit status {status} and no result"))
+            self.assertEqual(pr.result("", status, 50, 1),
+                             (False, f"The test run stopped with exit status {status} and no result"))
+
+    def test_a_run_that_only_the_limit_ended_has_not_failed(self):
+        self.assertEqual(pr.result(STOPPED, 124, 50, 3), (True, UNFINISHED))
+        note = "head alone: it conflicts with the base"
+        self.assertEqual(pr.result(STOPPED, 124, 50, 3, left=2, note=note), (True, f"{UNFINISHED} ({note})"))
+        # Without the exit status of the limit, a signal is a failure.
+        self.assertEqual(pr.result(STOPPED, 100, 50, 3),
+                         (False, "2 failed: clipboard::a_copy, clipboard::a_paste; 3,904 passed in 3 crates"))
+        # The limit came after the last test: nextest gives one number.
+        done = "     Summary [   1.000s] 5 tests run: 5 passed, 0 skipped\n"
+        self.assertEqual(pr.result(done, 124, 1, 1),
+                         (True, "Not finished in 1 minute: 5 of 5 tests passed, none failed; the full CI tests it"))
+
+    def test_a_test_that_failed_before_the_limit_is_named(self):
+        rest = "not finished in 50 minutes: 3,903 of 19,541 tests passed"
+        less = STOPPED.replace("[1m3904", "[1m3903")
+        for how in ("FAIL", "TIMEOUT", "SIGABRT"):
+            with self.subTest(how):
+                self.assertEqual(pr.result(less + ended(how, 7, "turns::a_turn"), 124, 50, 1, left=2),
+                                 (False, f"1 failed: turns::a_turn; {rest}; the full CI tests 2 more"))
+        # A signal that ended a test before nextest got the one of the limit is a failure.
+        for how in ("SIGTERM", "SIGKILL"):
+            line = ended(how, 7, "turns::a_turn")
+            with self.subTest(how):
+                self.assertEqual(pr.result(less.replace(STARTING, STARTING + line) + line, 124, 50, 1),
+                                 (False, f"1 failed: turns::a_turn; {rest}"))
+        # A failure that no line names.
+        self.assertEqual(pr.result(less, 124, 50, 1), (False, f"The test run failed; its log says why; {rest}"))
+
+    def test_a_build_that_reaches_the_limit_has_failed_only_with_an_error(self):
+        self.assertEqual(pr.result(BUILDING, 124, 50, 1), (True, BUILD_UNFINISHED))
+        error = "\x1b[1m\x1b[91merror[E0425]\x1b[0m\x1b[1m: cannot find value `x` in this scope\x1b[0m\n"
+        self.assertEqual(pr.result(BUILDING + error, 124, 50, 1), (
+            False, "The build failed: error[E0425]: cannot find value `x` in this scope; not finished in 50 minutes"))
+
+    def test_tests_that_give_no_summary_at_the_limit_are_a_failure(self):
+        self.assertEqual(pr.result(BUILDING + STARTING, 124, 50, 1),
+                         (False, "Not finished in 50 minutes, and the tests gave no result"))
 
     def test_a_long_text_keeps_the_note_and_fits_a_status(self):
         summary = "     Summary [   1.0s] 40 tests run: 0 passed, 40 failed, 0 skipped\n"
         log = summary + "".join(f"        FAIL [   0.1s] ({n}/40) craft-a::it module::test_{n}\n" for n in range(40))
-        passed, text = pr.result(log, 100, 1, note="head alone: it conflicts with the base")
+        passed, text = pr.result(log, 100, 50, 1, note="head alone: it conflicts with the base")
         self.assertEqual((passed, len(text)), (False, 140))
         self.assertRegex(text, r"^40 failed: module::test_0, .*\.\.\. \(head alone: it conflicts with the base\)$")
 
@@ -243,7 +309,7 @@ class Checkout(unittest.TestCase):
         self.assertEqual(run("lint-packages", f"--compare={base}"), (0, "", "-p craft-a\n"))
         log = self.clone.parent / "log"
         log.write_text(FAILED, encoding="utf-8")
-        self.assertEqual(run("result", f"--log={log}", "--status=100", "--crates=1", "--left=1", "--note=")[:2],
+        self.assertEqual(run("result", f"--log={log}", "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note=")[:2],
                          (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"))
 
 
@@ -308,19 +374,62 @@ class Steps(unittest.TestCase):
         self.assertEqual(self.run_step(source, PR="12", ANSWER=f"closed {HEAD} main")[::2], (1, ""))
         self.assertEqual(self.run_step(source, PR="12/../3", ANSWER=f"open {HEAD} main"), (1, [], ""))
 
-    def test_the_tests_run_for_the_selected_crates_and_give_the_text(self):
-        source = block(WORKFLOW, "      - name: Test\n", "run")
+    def run_tests(self, cargo, minutes="50", **env):
+        """`run_step` of the Test step, with the commands `cargo` as cargo."""
         shutil.copy(SCRIPT, self.folder / "pr-tests.py")
         self.program("python3", f'"{Path(sys.executable).as_posix()}" "$@"')
-        self.program("cargo", 'printf "%s\\n" "$LOG" >&2; exit "$STATUS"')
-        selected = {"PACKAGES": "craft-a craft-b", "CRATES": "2", "LEFT": "0", "NOTE": ""}
-        run = ("cargo nextest run -p craft-a -p craft-b --tests --all-features --locked --profile ci --no-fail-fast "
-               "--no-tests=warn --config .config/cargo-dev.toml --config .config/cargo-ci.toml")
-        code, calls, outputs = self.run_step(source, LOG=FAILED, STATUS="100", **selected)
-        self.assertEqual((code, calls[0], outputs), (1, run, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 2 crates\n"))
+        self.program("cargo", cargo)
+        env = {"MINUTES": minutes, "PACKAGES": "craft-a craft-b", "CRATES": "2", "LEFT": "0", "NOTE": ""} | env
+        return self.run_step(block(WORKFLOW, "      - name: Test\n", "run"), **env)
+
+    def test_the_tests_run_for_the_selected_crates_and_give_the_text(self):
+        # In place of `timeout`: it only runs the command after its options and the seconds.
+        self.program("timeout", 'while [[ "$1" == -* ]]; do shift; done; shift; "$@"')
+        cargo = 'if [[ "$*" == *--no-run* ]]; then exit "$BUILT"; fi; printf "%s\\n" "$LOG" >&2; exit "$STATUS"'
+        nextest = ("cargo nextest run -p craft-a -p craft-b --tests --all-features --locked --profile ci "
+                   "--config .config/cargo-dev.toml --config .config/cargo-ci.toml")
+        build, run = f"{nextest} --no-run", f"{nextest} --no-fail-fast --no-tests=warn"
+        code, calls, outputs = self.run_tests(cargo, LOG=FAILED, BUILT="0", STATUS="100")
+        self.assertEqual((code, outputs), (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 2 crates\n"))
+        self.assertEqual((calls[1], calls[3]), (build, run))
+        # The build is stopped with all it started, the tests through nextest alone, and both by the same time.
+        limits = [re.fullmatch(rf"timeout (.*--kill-after=60) (\d+) {re.escape(command)}", call)
+                  for command, call in ((build, calls[0]), (run, calls[2]))]
+        self.assertEqual([limit[1] for limit in limits], ["--kill-after=60", "--foreground --kill-after=60"])
+        first, second = (int(limit[2]) for limit in limits)
+        self.assertTrue(1 < second <= first <= 50 * 60, (first, second))
         passed = "     Summary [   0.450s] 3 tests run: 3 passed, 38 skipped"
-        code, _, outputs = self.run_step(source, LOG=passed, STATUS="0", **selected)
+        code, _, outputs = self.run_tests(cargo, LOG=passed, BUILT="0", STATUS="0")
         self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates\n"))
+        # Without a build no test runs. `timeout` would take 0 seconds as no limit.
+        code, calls, outputs = self.run_tests(cargo, minutes="0", LOG=passed, BUILT="101", STATUS="0")
+        self.assertEqual((code, calls[:2], len(calls)), (1, [f"timeout --kill-after=60 1 {build}", build], 3))
+        self.assertEqual(outputs, "text=The test run stopped with exit status 101 and no result\n")
+
+    # The real `timeout` ends at a SIGALRM to itself, which the program in place of cargo sends when it is ready.
+    @unittest.skipUnless(sys.platform == "linux", "needs GNU timeout and process groups")
+    def test_the_tests_stop_at_the_limit_and_their_last_lines_count(self):
+        cargo = """if [[ "$*" == *--no-run* ]]; then exit 0; fi
+trap 'printf "%s" "$LOG" >&2; exit 100' TERM
+kill -ALRM "$PPID"
+while :; do :; done"""
+        code, _, outputs = self.run_tests(cargo, LOG=STOPPED)
+        self.assertEqual((code, outputs), (0, f"text={UNFINISHED}\n"))
+
+    @unittest.skipUnless(sys.platform == "linux", "needs GNU timeout and process groups")
+    def test_a_build_stops_at_the_limit_with_the_programs_it_started(self):
+        cargo = """printf "%s" "$LOG" >&2
+(trap 'echo "compiler ended" >> "$CALLS"; exit' TERM; kill -ALRM "$PPID"; sleep 30 & wait) &
+wait"""
+        code, calls, outputs = self.run_tests(cargo, LOG=BUILDING)
+        self.assertEqual((code, outputs), (0, f"text={BUILD_UNFINISHED}\n"))
+        self.assertEqual((len(calls), calls[1]), (3, "compiler ended"))
+
+    def test_the_limit_of_the_step_leaves_the_job_time_for_the_setup_and_the_result(self):
+        limit, job = int(value(WORKFLOW, "      - name: Test\n", "MINUTES")), int(value(WORKFLOW, "  test:\n", "timeout-minutes"))
+        # The setup takes up to 3 minutes, and a command that ignores the first signal ends a minute after it.
+        self.assertGreaterEqual(job - limit, 10)
+        self.assertIn(f"not finished after {limit} minutes", (ROOT / "docs/development.md").read_text(encoding="utf-8"))
 
     def test_the_lint_runs_every_command_and_fails_when_one_does(self):
         source = block(WORKFLOW, "  lint:\n", "lint-command")
@@ -350,14 +459,17 @@ class Steps(unittest.TestCase):
         self.assertGreater(len(passed), 5)
         env = WORKFLOW[WORKFLOW.index("\nenv:\n"):WORKFLOW.index("\njobs:\n")]
         self.assertEqual({name: value(env, "env:", name) for name in passed}, passed)
-        for key in ("craft-fonts-ref", "linux-env", "dev-strip", "packages", "tools", "cache-workspace-crates", "setup-command", "cache-key"):
+        for key in ("craft-fonts-ref", "linux-env", "dev-strip", "tools", "cache-workspace-crates", "setup-command", "cache-key"):
             with self.subTest(key):
                 self.assertEqual(value(WORKFLOW, setup, key), value(WORKSPACE, gate, key))
         for key in ("cache-paths", "cache-key-files"):
             with self.subTest(key):
                 self.assertEqual(block(WORKFLOW, setup, key), re.sub(r"(?m)^#.*\n", "", block_of_anchor(WORKSPACE, key)))
-        for key in ("craft-fonts-ref", "packages"):
-            self.assertEqual(value(WORKFLOW, "  lint:\n", key), value(WORKSPACE, gate, key))
+        self.assertEqual(value(WORKFLOW, "  lint:\n", "craft-fonts-ref"), value(WORKSPACE, gate, "craft-fonts-ref"))
+        # A build of single crates links libwayland-client, which the build of the whole workspace opens when it runs.
+        for job in ("  lint:\n", setup):
+            with self.subTest(job):
+                self.assertEqual(value(WORKFLOW, job, "packages"), value(WORKSPACE, gate, "packages") + " libwayland-dev")
         self.assertEqual(block(WORKFLOW, "  lint:\n", "unreached-rs-allow"), block(WORKSPACE, gate, "unreached-rs-allow"))
 
     def test_the_code_of_a_pull_request_gets_no_write_token_and_no_expression_reaches_a_shell(self):
