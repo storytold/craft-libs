@@ -412,6 +412,17 @@ impl Default for Live {
 }
 
 impl Live {
+    /// Restoring the generated table forgets the picked preset; a preset picked this pass is kept and its table asked for.
+    fn settle_preset(&mut self, asked: &mut options::Asked) {
+        if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+            self.picked_preset = None;
+        }
+        if let Some(name) = asked.picked_preset.take() {
+            self.pick_preset(Some(name.clone()));
+            asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+        }
+    }
+
     /// The clicked alternative whose wait is over. One still waiting is kept, with a pass asked for at its deadline
     /// through `wake`; one whose pane is no longer the picture that was clicked is dropped.
     fn due_variant(&mut self, pictures: &WebPictures, now: f64, wake: impl FnOnce(f64)) -> Option<PendingVariant> {
@@ -992,13 +1003,7 @@ impl<'a> SaveForWebDialog<'a> {
             if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
-            if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
-                live.picked_preset = None;
-            }
-            if let Some(name) = asked.picked_preset.take() {
-                live.pick_preset(Some(name.clone()));
-                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
-            }
+            live.settle_preset(&mut asked);
             let four_up = four_up_variants(options, formats);
             let four_up_changed = live.view == WebView::FourUp && four_up != live.four_up;
             live.four_up = four_up;
