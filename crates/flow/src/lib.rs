@@ -575,6 +575,12 @@ mod tests {
         assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Item(1, 18.0), Num(0, 72.0), Item(0, 36.0)]), [None, None]);
         assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0), Item(0, 36.0)]), [Some(1), None]);
         assert_eq!(members(&[Num(1, 72.0), Num(2, 108.0), Item(1, 18.0)]), [None]);
+        // One without a list of its own is body text, also between another header and its list.
+        let between = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 36.0), Item(2, 54.0), Num(0, 36.0)];
+        assert_eq!(members(&between), [None, None]);
+        // The header of one level says nothing of a deeper one.
+        let both = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0), Item(2, 54.0)];
+        assert_eq!(members(&both), [Some(1), None]);
         // Without a list that follows it was moved out, also past other items further out.
         assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Num(0, 72.0), Item(1, 18.0)]), [None]);
         // A numbered paragraph or a title after them starts over.
