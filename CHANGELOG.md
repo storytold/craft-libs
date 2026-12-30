@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
+
+- New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a
+  Rotate View drag. `AngleGuide` paints a straight-up reference line, rotated-up line, swept arc, pivot dot, and a
+  themed degree label (gated by `ShowReadouts`) instead of the compass rose and pointer-tracking readout.
+- Added `RotateViewTool::overlay`, `RotateViewTool::set_overlay`, `Momentary::rotate_overlay`, and
+  `Momentary::set_rotate_overlay`. The overlay latches at press so changing it mid-drag takes effect on the next drag.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or

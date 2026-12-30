@@ -51,8 +51,17 @@ fn format_rotate_degrees(units: &Units, deg: f64) -> String {
 }
 
 /// The transient Rotate View angle guide: a dashed straight-up reference line, a red line pointing along document up,
-/// a swept connecting arc, a pivot dot, and a themed degree readout placed opposite the swept side.
-pub(super) fn paint_drag_angle_guide(draw: &Draw<'_>, style: &StyleCx<'_>, units: &Units, view: &CanvasView, rotation: f64, last_sign: f64) {
+/// a swept connecting arc, a pivot dot, and (while `show_readout` is true) a themed degree readout placed opposite the
+/// swept side.
+pub(super) fn paint_drag_angle_guide(
+    draw: &Draw<'_>,
+    style: &StyleCx<'_>,
+    units: &Units,
+    view: &CanvasView,
+    rotation: f64,
+    last_sign: f64,
+    show_readout: bool,
+) {
     let mut preview = *view;
     preview.rotation = rotation;
     let center = preview.rect.center();
@@ -102,6 +111,10 @@ pub(super) fn paint_drag_angle_guide(draw: &Draw<'_>, style: &StyleCx<'_>, units
     let pivot = PaintShape::Circle(center, PIVOT_RADIUS);
     draw.fill(&pivot, white);
     draw.stroke(&pivot, StrokeWidth::Thin, halo);
+
+    if !show_readout {
+        return;
+    }
 
     // Rotation angle label placed opposite the swept side so neither line crosses it.
     let text = format_rotate_degrees(units, rotation);

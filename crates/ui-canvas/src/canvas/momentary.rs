@@ -192,7 +192,8 @@ impl Momentary {
         self
     }
 
-    /// Follows a change of what the momentary Rotate View tool paints over the canvas during a drag.
+    /// Follows a change of what the momentary Rotate View tool paints over the canvas during a drag. An active drag
+    /// keeps the overlay it started with; the new overlay takes effect on the next drag.
     pub fn set_rotate_overlay(&mut self, overlay: RotateViewOverlay) {
         self.rotate.set_overlay(overlay);
     }
