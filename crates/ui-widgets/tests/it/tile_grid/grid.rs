@@ -1512,11 +1512,52 @@ fn a_tile_dragged_to_the_end_of_one_row_scrolls_the_row() {
     fixture.release_at(egui::pos2(view.left() + 3.0, from.y));
 }
 
-/// Tiles in groups, justified tiles and a grid with tail rows do not stand in one row: `one_row` leaves them wrapped, and
-/// the plain wheel scrolls them down.
+/// Files held at the end edge of one row scroll it, and land in the gap last shown there, not at the one the tiles moved to
+/// since. The space between two tiles stops neither.
+#[craft_ui::testing::trial]
+fn files_dropped_while_one_row_scrolls_land_in_the_gap_last_shown() {
+    use craft_ui::contract::{DropAt, DropKind, DropPlace, OsFiles, PendingDrop};
+    let mut last = 0;
+    for ticks in (3..24).chain([90]) {
+        let (pending, dropped, view) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(Rect::NOTHING)));
+        let (held, landed, shown) = (pending.clone(), dropped.clone(), view.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..200).collect();
+            let source = keyed(&keys, |key| *key);
+            let between = DropKind::new(DropPlace::Between, |_: &OsFiles, _: &DropAt<usize>| true);
+            let grid = TileGrid::new("Strip").one_row(true).takes_drop(between);
+            let out = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+            shown.set(out.response.response.rect);
+            *held.borrow_mut() = out.response.pending_drop;
+            landed.borrow_mut().extend(out.response.events.into_iter().filter_map(|event| match event {
+                CollectionEvent::Dropped { at, .. } => Some(at),
+                _ => None,
+            }));
+        });
+        fixture.room(Vec2::new(600.0, 300.0)).settle();
+        let edge = view.get().right_center() - Vec2::new(5.0, 0.0);
+        fixture.hover_files(&["page.pdf"]);
+        fixture.frame(vec![pointer::moved(edge)]).idle(ticks);
+        let preview = match &*pending.borrow() {
+            Some(PendingDrop::Drop(at)) => at.clone(),
+            other => panic!("the hovering file has a pending gap at tick {ticks}: {other:?}"),
+        };
+        fixture.drop_with_bytes("page.pdf", b"%PDF");
+        fixture.frame(vec![]).idle(2);
+        if let DropAt::Gap { insert, .. } = &preview {
+            assert!(*insert >= last, "the row scrolls on: from gap {last} to {insert} at tick {ticks}");
+            last = *insert;
+        }
+        assert_eq!(*dropped.borrow(), [preview], "the gap seen before the release at tick {ticks}");
+    }
+    assert!(last > 6, "past more than one space between tiles: gap {last}");
+}
+
+/// Tiles in groups, justified tiles and a grid with tail rows or a body below the tiles do not stand in one row: `one_row`
+/// leaves them wrapped, and the plain wheel scrolls them down.
 #[craft_ui::testing::trial]
 fn one_row_leaves_groups_tails_and_justified_tiles_wrapped() {
-    const KINDS: [&str; 3] = ["groups", "tail", "justified"];
+    const KINDS: [&str; 4] = ["groups", "tail", "tail body", "justified"];
     for kind in KINDS {
         for after in [false, true] {
             let shown = Shown::shared();
@@ -1531,6 +1572,9 @@ fn one_row_leaves_groups_tails_and_justified_tiles_wrapped() {
                 let grid = match kind {
                     "groups" => grid.groups(&groups),
                     "tail" => grid.tail(&tails),
+                    "tail body" => grid.tail_body(|ui| {
+                        Text::new("Below the tiles").show(ui);
+                    }),
                     _ => grid.justified(),
                 };
                 let grid = if after { grid.one_row(true) } else { grid };

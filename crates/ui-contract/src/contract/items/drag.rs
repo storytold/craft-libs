@@ -308,8 +308,11 @@ struct FileHover {
     rows: usize,
     /// The first and last rows' rects at the start of the content: a relayout that moves or resizes rows changes them.
     geometry: Option<(Rect, Rect)>,
+    /// The scroll position the marker was painted at.
     offset: ScrollPos,
-    scrolled_y: f64,
+    /// The position after the edge step of that pass, along both axes: where the next pass finds the rows when nothing
+    /// else scrolled them.
+    scrolled: ScrollPos,
 }
 
 /// What a collection keeps of the drags it runs, in session memory.
@@ -948,8 +951,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         && shown.rtl == rtl
                         && shown.rows == rows
                         && shown.geometry == geometry
-                        && shown.offset.x == place.1.x
-                        && shown.scrolled_y == place.1.y =>
+                        && shown.scrolled == place.1 =>
                 {
                     (rect, shown.offset, rtl)
                 }
@@ -991,7 +993,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.drags.file_hover = if dropped {
                         previous
                     } else {
-                        Some(FileHover { session, point, rect, rtl, rows, geometry, offset: place.1, scrolled_y: self.offset })
+                        let scrolled = ScrollPos { x: self.offset_x, y: self.offset };
+                        Some(FileHover { session, point, rect, rtl, rows, geometry, offset: place.1, scrolled })
                     };
                 }
             }

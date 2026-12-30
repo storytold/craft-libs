@@ -584,8 +584,25 @@ impl RawDevelopWorkspace {
     /// Sets `mark` on `targets`; only raws being opened have marks.
     fn mark(&mut self, mark: Mark, targets: &[usize]) {
         if self.target == RawTarget::OpenRaw {
-            mark.apply(&mut self.filmstrip, targets);
+            self.marking(|w| mark.apply(&mut w.filmstrip, targets));
         }
+    }
+
+    /// Runs `change`, which sets marks, and has the filmstrip scroll to the photo shown when its own marks moved it in the
+    /// sort's order. A mark on another photo leaves the strip where it is.
+    fn marking<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let seen = |w: &Self| {
+            let marks = w.filmstrip.get(w.current).map(|item| (item.rating, item.label, item.rejected, item.delete));
+            let order = w.browse.as_ref().map(|browse| browse.order(&w.filmstrip)).unwrap_or_default();
+            (marks, order.iter().position(|index| *index == w.current))
+        };
+        let (marks, place) = seen(self);
+        let done = change(self);
+        let now = seen(self);
+        if now.0 != marks && now.1.is_some() && now.1 != place {
+            self.reveal_item = Some(self.current);
+        }
+        done
     }
 
     /// Runs `set` on each photo the marks act on, for the automation surface. Refused for a filter, which has no
@@ -594,11 +611,13 @@ impl RawDevelopWorkspace {
         if self.target != RawTarget::OpenRaw || self.targets().is_empty() {
             return Err(FieldRefusal::Inactive.message(field));
         }
-        for i in self.targets() {
-            if let Some(item) = self.filmstrip.get_mut(i) {
-                set(item);
+        self.marking(|w| {
+            for i in w.targets() {
+                if let Some(item) = w.filmstrip.get_mut(i) {
+                    set(item);
+                }
             }
-        }
+        });
         Ok(())
     }
 
@@ -1108,6 +1127,7 @@ struct Checkpoint {
     /// Each tile's stars, label, reject and delete marks.
     marks: Vec<(u8, Option<RawLabel>, bool, bool)>,
     browse: Option<RawBrowse>,
+    reveal_item: Option<usize>,
     before: bool,
     view: FullWindowView,
     scope: Option<ScopePanelState>,
@@ -1131,6 +1151,7 @@ impl Checkpoint {
             demosaics: w.filmstrip.iter().map(|item| item.demosaic).collect(),
             marks: w.filmstrip.iter().map(|item| (item.rating, item.label, item.rejected, item.delete)).collect(),
             browse: w.browse.clone(),
+            reveal_item: w.reveal_item,
             before: w.before,
             view: w.view,
             scope: w.scope.clone(),
@@ -1159,6 +1180,7 @@ impl Checkpoint {
         // The batch may have saved the browse state: the old one is saved again.
         w.browse = self.browse;
         w.save_browse(ctx);
+        w.reveal_item = self.reveal_item;
         w.before = self.before;
         w.view = self.view;
         // The batch wrote no saved scope, so only the state goes back.
@@ -1887,7 +1909,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     };
                     (item.rating, item.label, item.rejected, item.delete) = (rating, label, rejected, delete);
                 }
-                self.filmstrip = next;
+                self.marking(|w| w.filmstrip = next);
                 Ok(())
             }
             "rating" => {

@@ -12,7 +12,7 @@ use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Rect, Vec2};
 use serde_json::{Value, json};
 
-use super::raw_develop::{Hosted, Source, fixture};
+use super::raw_develop::{Hosted, Source, fixture, focus_canvas};
 
 /// The counts of photos every test here runs over.
 const COUNTS: [usize; 2] = [500, 1000];
@@ -305,4 +305,44 @@ fn the_photo_shown_stays_in_view_when_the_names_or_the_sort_move_the_tiles() {
             assert!(strip_shows(&fixture).contains(&400), "{case}: {:?}", strip_shows(&fixture));
         }
     }
+}
+
+#[trial]
+fn a_mark_that_moves_the_photo_shown_along_the_sort_brings_its_tile_into_view() {
+    for horizontal in [false, true] {
+        for (sort, by_key) in [("rating", true), ("rating", false), ("label", false)] {
+            let case = format!("under the preview: {horizontal}, {sort}, by its key: {by_key}");
+            let (host, mut fixture) = photos(500, 0, horizontal);
+            set(&host, &mut fixture, json!({"sort": sort}));
+            assert!(strip_shows(&fixture).contains(&0), "{case}: {:?}", strip_shows(&fixture));
+            // Unlabelled photos sort last, unrated ones first: the mark takes the photo to the other end of the strip.
+            if sort == "label" {
+                show(&host, 400);
+                fixture.idle(6);
+                assert!(!strip_shows(&fixture).contains(&0), "{case}: {:?}", strip_shows(&fixture));
+                set_field(&host, &mut fixture, "label", json!("select"));
+                assert!(strip_shows(&fixture).contains(&400), "{case}: {:?}", strip_shows(&fixture));
+                continue;
+            }
+            if by_key {
+                focus_canvas(&mut fixture);
+                fixture.key(Key::Num5, Modifiers::NONE).idle(6);
+            } else {
+                set_field(&host, &mut fixture, "rating", json!(5));
+            }
+            assert!(strip_shows(&fixture).contains(&0), "{case}: {:?}", strip_shows(&fixture));
+        }
+    }
+}
+
+#[trial]
+fn a_mark_on_another_photo_leaves_the_strip_where_it_was_scrolled_to() {
+    let (host, mut fixture) = photos(500, 0, true);
+    set(&host, &mut fixture, json!({"sort": "rating"}));
+    fixture.frame(vec![pointer::moved(list(&fixture, STRIP).center())]);
+    fixture.frame(vec![pointer::wheel_lines(-30.0)]).idle(4);
+    assert!(!strip_shows(&fixture).contains(&0), "the wheel scrolled away from the photo shown: {:?}", strip_shows(&fixture));
+    let marks = |at: usize| json!({"rating": if at == 400 { 5 } else { 0 }, "label": null, "rejected": false, "markedForDeletion": false});
+    set_field(&host, &mut fixture, "photos", (0..500).map(marks).collect());
+    assert!(!strip_shows(&fixture).contains(&0), "a rating of photo 400 scrolled back to photo 0: {:?}", strip_shows(&fixture));
 }

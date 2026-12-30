@@ -792,6 +792,16 @@ impl ItemLayout for GridLayout {
         }
     }
 
+    /// The space after a card of one row belongs to that card: a drag held at the row's edge goes on scrolling when that
+    /// space comes under it.
+    fn drop_hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
+        let gap = match &self.kind {
+            Kind::Equal { tiles, .. } if tiles.count <= tiles.columns() => tiles.gap,
+            _ => 0.0,
+        };
+        self.hit(point, offset).or_else(|| self.hit(pos2(point.x - gap, point.y), offset))
+    }
+
     fn hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
         match &self.kind {
             Kind::Equal { tiles, inset } => tiles.hit(point, shifted(offset, *inset)),
