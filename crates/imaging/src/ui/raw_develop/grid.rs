@@ -217,13 +217,15 @@ impl RawSortBy {
                 (None, None) => Ordering::Equal,
             }
         }
+        // Names that differ only in case are a tie, which stays as opened: `natural_cmp` alone would order them.
+        let names = || natural_cmp(&a.name.to_lowercase(), &b.name.to_lowercase());
         let area = |item: &RawFilmItem| item.meta.pixels.map(|[w, h]| u64::from(w) * u64::from(h));
         let aspect = |item: &RawFilmItem| item.meta.pixels.filter(|[_, h]| *h > 0).map(|[w, h]| f64::from(w) / f64::from(h));
         match self {
             RawSortBy::Added => Ordering::Equal,
             RawSortBy::CaptureDate => known(a.meta.captured.as_deref(), b.meta.captured.as_deref()),
-            RawSortBy::FileName => natural_cmp(&a.name, &b.name),
-            RawSortBy::FileType => extension(&a.name).cmp(&extension(&b.name)).then_with(|| natural_cmp(&a.name, &b.name)),
+            RawSortBy::FileName => names(),
+            RawSortBy::FileType => extension(&a.name).cmp(&extension(&b.name)).then_with(names),
             RawSortBy::PixelDimensions => known(area(a), area(b)),
             RawSortBy::AspectRatio => known(aspect(a), aspect(b)),
             RawSortBy::Rating => rating_rank(a).cmp(&rating_rank(b)),

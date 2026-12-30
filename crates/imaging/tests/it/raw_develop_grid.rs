@@ -212,6 +212,19 @@ fn names_sort_by_number_value_and_rejected_photos_rank_below_unrated() {
 }
 
 #[trial]
+fn names_that_differ_only_in_case_stay_as_opened() {
+    for names in [["img_2.NEF", "IMG_2.NEF", "img_2.nef"], ["IMG_2.NEF", "img_2.nef", "img_2.NEF"]] {
+        let items: Vec<RawFilmItem> = names.into_iter().map(RawFilmItem::new).collect();
+        for sort in [RawSortBy::FileName, RawSortBy::FileType] {
+            for reverse in [false, true] {
+                let browse = RawBrowse { sort, reverse, ..RawBrowse::default() };
+                assert_eq!(browse.order(&items), [0, 1, 2], "{names:?}, {sort:?}, reverse {reverse}");
+            }
+        }
+    }
+}
+
+#[trial]
 fn reverse_order_keeps_ties_as_opened_and_photos_without_the_data_last() {
     let mut items = three();
     let mut browse = RawBrowse { sort: RawSortBy::CaptureDate, reverse: true, ..RawBrowse::default() };
