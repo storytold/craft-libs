@@ -9,6 +9,7 @@ use craft_ui::contract::{Bind, CollectionEvent, ColumnEvent, ColumnLayout, Colum
 use craft_ui::list::ListRow;
 use craft_ui::runtime::env::with_env;
 use craft_ui::table::{LabelChips, MetadataGroup, MetadataRow, MetadataTable, Table};
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::{Fixture, Room, pointer, trial};
 use craft_ui::text::TextField;
 use egui::{Key, Modifiers, Pos2, Rect};
@@ -418,7 +419,10 @@ fn a_header_field_edits_and_a_header_remove_reports_its_column() {
         }
     });
     fixture.in_room(Room::Dialog).settle();
-    assert!(fixture.by_label("Name").is_some(), "the column header keeps its name");
+    let header = fixture.by_label("Name").expect("the column header keeps its name");
+    assert!(!fixture.tree().declares_key(header.node, Declared::Focus), "the header cell adds no focus stop to its field's");
+    let field = fixture.by_label("Name title").expect("the hosted field's node");
+    assert!(fixture.tree().declares_key(field.node, Declared::Focus), "the field is the cell's focus stop");
 
     // Tab enters the rows; Shift+Tab goes back to the header's roving group.
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::SHIFT).settle();
@@ -586,6 +590,13 @@ fn a_header_cell_with_nothing_to_do_is_no_focus_stop() {
             assert_eq!(focused.iter().any(|held| held == name), reached.contains(&name), "{name}, sorts {sorts}, plain {plain}: {focused:?}");
         }
         assert_eq!(headers(&fixture), ["Name", "Date"], "the cells stay column headers");
+        for header in fixture.by_role(Role::COLUMN_HEADER) {
+            let name = fixture.tree().name_of(header.node).unwrap_or_default().to_owned();
+            let (stop, menu) =
+                (fixture.tree().declares_key(header.node, Declared::Focus), fixture.tree().declares_key(header.node, Declared::ContextMenu));
+            assert_eq!(stop, reached.contains(&name.as_str()), "{name}, sorts {sorts}, plain {plain}: a screen reader focuses what Tab reaches");
+            assert_eq!(menu, !plain, "{name}, sorts {sorts}, plain {plain}: and opens a menu only where there is one");
+        }
     }
 }
 

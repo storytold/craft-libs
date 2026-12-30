@@ -1071,7 +1071,8 @@ impl Header {
                 key_part: self.specs[cell.spec].key_part(),
                 name,
                 rect: cell.rect,
-                focusable: self.acts(&self.specs[cell.spec]),
+                // The component a hosted cell shows is its keyboard stop, not the cell's own part.
+                focusable: self.acts(&self.specs[cell.spec]) && !self.hosted.contains(&self.specs[cell.spec].key),
                 clickable: self.specs[cell.spec].sortable && !self.hosted.contains(&self.specs[cell.spec].key),
                 active: focused == Some(at),
                 sort: self.sort_of(&self.specs[cell.spec].key),
