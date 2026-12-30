@@ -9,13 +9,14 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION,
-    PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE,
-    TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT,
+    NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER,
+    SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
+    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 13] = [
+const RULES: [(&str, &str, &[usize]); 16] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
@@ -36,6 +37,9 @@ const RULES: [(&str, &str, &[usize]); 13] = [
             627, 630, 652, 667, 670, 683, 696,
         ],
     ),
+    (SYSTEM_HELPER, "system-helper.rs", &[3, 16, 19, 32, 43]),
+    (REPLAY_COUNT, "replay-count.rs", &[27, 49, 66]),
+    (SOCKET_WAIT, "socket-wait.rs", &[12, 27, 28, 41, 50]),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
 
@@ -866,6 +870,477 @@ fn findings_of(rule: &str, tree: &Tree) -> Vec<(String, usize)> {
         (f.path.to_string_lossy().replace('\\', "/"), f.line)
     });
     found.collect()
+}
+
+/// The fixtures that a test compiles in, and the files for Linux that a program does, keep their bytes on Windows.
+#[test]
+fn a_file_that_is_compiled_in_keeps_its_line_endings() {
+    let src = concat!(
+        "const POLICY: &str = include_str!(\"repo/craft.repo\");\n",
+        "const SCRIPT: &[u8] = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/repo/install.sh\"));\n",
+        "const THEME: &str = include_str!(\"theme.json\");\n",
+        "const SHOWN: &str = stringify!(include_str!(\"repo/craft.repo\"));\n",
+        "// include_str!(\"repo/craft.repo\")\n",
+        "const NAME: &str = \"include_str!(\\\"repo/craft.repo\\\")\";\n",
+        "const SAMPLE: &str = include_str!(\"testdata/rows.tsv\");\n",
+        "#[cfg(test)]\nmod tests {\n",
+        "    const ROWS: &str = include_str!(\"testdata/rows.tsv\");\n",
+        "    #[test]\n    fn t() {\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/rows.tsv\")).len(), 2);\n",
+        "        assert_eq!(include_str!(\"testdata/rows.tsv\"), made());\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/fixed.tsv\")).len(), 2);\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/picture.png\")).len(), 2);\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/sample.rs\")).len(), 2);\n",
+        "        assert_eq!(super::parse(include_bytes!(\"theme.json\")).len(), 2);\n",
+        "        assert_eq!(\n            include_str!(\"testdata/rows.tsv\"),\n            made(),\n            \"{}\",\n",
+        "            include_str!(\"testdata/more.tsv\")\n        );\n",
+        "        assert_eq!(stringify!(include_str!(\"testdata/rows.tsv\")), shown());\n",
+        "    }\n}\n",
+    );
+    let files = [
+        (".gitattributes", "fixed.tsv -text\n"),
+        ("crates/a/src/lib.rs", src),
+        ("crates/a/src/repo/craft.repo", "a\nb\n"),
+        ("crates/a/src/repo/install.sh", "a\nb\n"),
+        ("crates/a/src/theme.json", "{\n}\n"),
+        ("crates/a/src/testdata/rows.tsv", "a\nb\n"),
+        ("crates/a/src/testdata/more.tsv", "a\nb\n"),
+        ("crates/a/src/testdata/fixed.tsv", "a\nb\n"),
+        ("crates/a/src/testdata/picture.png", "a\n\0b\n"),
+        ("crates/a/src/testdata/sample.rs", "fn a() {}\n"),
+    ];
+    let lines = |lines: &[usize]| -> Vec<_> { lines.iter().map(|&line| ("crates/a/src/lib.rs".to_owned(), line)).collect() };
+    let tree = Tree::new("compiled-in", &files);
+    // Line 19 starts the comparison of one file, and line 23 shows another in its message.
+    assert_eq!(findings_of(COMMITTED_TEXT, &tree), lines(&[1, 2, 10, 13, 14, 19, 23]));
+
+    let messages: Vec<_> = check_tests(&tree.0).unwrap().findings.into_iter().map(|f| f.message).collect();
+    assert!(messages[0].contains("add `crates/a/src/repo/craft.repo text eol=lf`"), "{messages:?}");
+    assert!(messages[2].contains("add `crates/a/src/testdata/rows.tsv -text`"), "{messages:?}");
+
+    let fixed = "crates/**/testdata/** -text\ncrates/a/src/repo/* text eol=lf\n";
+    std::fs::write(tree.0.join(".gitattributes"), fixed).unwrap();
+    assert_eq!(findings_of(COMMITTED_TEXT, &tree), []);
+}
+
+/// A crate that names itself in its `[dev-dependencies]` has the listed features in every test build.
+#[test]
+fn a_test_that_needs_a_feature_off_is_built_when_the_crate_does_not_turn_it_on() {
+    let manifest = |dev: &str| {
+        format!(
+            "[package]\nname = \"craft-zip\"\n[features]\ndefault = [\"deflate\"]\ndeflate = []\nlenient = [\"dep:x\"]\nzstd = [\"lenient\", \"y/z\"]\n\
+             bzip2 = [\"lenient\"]\n[dev-dependencies]\n{dev}\n"
+        )
+    };
+    let gated = |cfg: &str| format!("#[cfg({cfg})]\n{ONE_TEST}");
+    let found = |dev: &str, src: &str| {
+        let tree = Tree::new(
+            "feature-off",
+            &[("crates/zip/Cargo.toml", &manifest(dev)), ("crates/zip/src/lib.rs", "mod tests;\n"), ("crates/zip/src/tests.rs", src)],
+        );
+        findings_of(FEATURE_OFF, &tree).into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    let zstd = "craft-zip = { path = \".\", features = [\"zstd\"] }";
+    for cfg in [
+        "not(feature = \"zstd\")",
+        "all(test, not(feature = \"zstd\"))",
+        "not(any(feature = \"zstd\", feature = \"bzip2\"))",
+        // `zstd` turns `lenient` on, and nothing turns the default features off.
+        "not(feature = \"lenient\")",
+        "not(feature = \"deflate\")",
+        // Every build that can run a `#[test]` has `test`.
+        "any(not(feature = \"zstd\"), not(test))",
+    ] {
+        assert_eq!(found(zstd, &gated(cfg)), [3], "{cfg}");
+    }
+    assert_eq!(found(zstd, &format!("#[cfg(not(feature = \"zstd\"))]\nmod off {{\n{ONE_TEST}}}\n")), [4]);
+    assert_eq!(found(zstd, &format!("#![cfg(not(feature = \"zstd\"))]\n{ONE_TEST}")), [3]);
+    assert_eq!(found("own = { package = \"craft-zip\", path = \".\", features = [\"zstd\"] }", &gated("not(feature = \"zstd\")")), [3]);
+
+    for cfg in [
+        "feature = \"zstd\"",
+        "not(feature = \"bzip2\")",
+        "not(all(feature = \"zstd\", feature = \"bzip2\"))",
+        "any(not(feature = \"zstd\"), windows)",
+        "any(not(feature = \"zstd\"), test)",
+        "all(not(feature = \"zstd\"), not(test))",
+        "any()",
+        "all(windows, unix)",
+    ] {
+        assert_eq!(found(zstd, &gated(cfg)), NO_LINES, "{cfg}");
+    }
+    let off = gated("not(feature = \"zstd\")");
+    assert_eq!(found("craft-zip = { path = \".\", features = [\"bzip2\"] }", &off), NO_LINES);
+    assert_eq!(found("other-zip = { path = \"../other\", features = [\"zstd\"] }", &off), NO_LINES);
+    // An earlier version of the crate, and another crate of its name.
+    assert_eq!(found("old = { package = \"craft-zip\", version = \"0.1\", features = [\"zstd\"] }", &off), NO_LINES);
+    assert_eq!(found("craft-zip = { path = \"../old-zip\", features = [\"zstd\"] }", &off), NO_LINES);
+    assert_eq!(found("craft-zip = { path = \"../zip\", features = [\"zstd\"] }", &off), [3]);
+    let no_default = "craft-zip = { path = \".\", default-features = false, features = [\"zstd\"] }";
+    assert_eq!(found(no_default, &gated("not(feature = \"deflate\")")), NO_LINES);
+    assert_eq!(found(zstd, "#[cfg(not(feature = \"zstd\"))]\nfn helper() {}\n"), NO_LINES);
+    // The tests of a crate that uses the library can run its trials, without the library's dev-dependencies.
+    let trial = off.replace("#[test]", "#[trial]");
+    assert_eq!(found(zstd, &trial), NO_LINES);
+    assert_eq!(found(zstd, &format!("#[cfg(test)]\nmod own {{\n{trial}}}\n")), [5]);
+    // A target that runs trials can be built without `test`.
+    let trial = gated("any(not(feature = \"zstd\"), not(test))").replace("#[test]", "#[trial]");
+    assert_eq!(found(zstd, &format!("#[cfg(test)]\nmod own {{\n{trial}}}\n")), NO_LINES);
+    let marked = format!("// test/feature-off: allow(a build outside this repository runs it)\n{off}");
+    assert_eq!(found(zstd, &marked), NO_LINES);
+}
+
+/// A dependency with `workspace = true` has the path, the package and the features of the workspace's entry as well.
+#[test]
+fn a_feature_that_the_workspace_entry_gives_is_on() {
+    let found = |shared: &str, member: &str, feature: &str| {
+        let root = format!("[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\n{shared}\n");
+        let manifest =
+            format!("[package]\nname = \"craft-zip\"\n[features]\ndefault = [\"deflate\"]\ndeflate = []\nzstd = []\n[dev-dependencies]\n{member}\n");
+        let files = [
+            ("Cargo.toml", root.as_str()),
+            ("crates/zip/Cargo.toml", &manifest),
+            ("crates/zip/tests/it.rs", &format!("#[cfg(not(feature = \"{feature}\"))]\n{ONE_TEST}")),
+        ];
+        findings_of(FEATURE_OFF, &Tree::new("feature-off-workspace", &files)).into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    let shared = "craft-zip = { path = \"crates/zip\" }";
+    let zstd = "craft-zip = { workspace = true, features = [\"zstd\"] }";
+    assert_eq!(found(shared, zstd, "zstd"), [3]);
+    assert_eq!(found(shared, zstd, "deflate"), [3]);
+    assert_eq!(found("craft-zip = { path = \"crates/zip\", features = [\"zstd\"] }", "craft-zip.workspace = true", "zstd"), [3]);
+    let renamed = "own = { package = \"craft-zip\", path = \"crates/zip\" }";
+    assert_eq!(found(renamed, "own = { workspace = true, features = [\"zstd\"] }", "zstd"), [3]);
+    let no_default = "craft-zip = { path = \"crates/zip\", default-features = false }";
+    assert_eq!(found(no_default, "craft-zip = { workspace = true, default-features = true }", "deflate"), [3]);
+
+    assert_eq!(found(no_default, zstd, "deflate"), NO_LINES);
+    assert_eq!(found(shared, "craft-zip.workspace = true", "zstd"), NO_LINES);
+    // Another crate of the name, a published version, and no entry.
+    assert_eq!(found("craft-zip = { path = \"old/zip\" }", zstd, "zstd"), NO_LINES);
+    assert_eq!(found("craft-zip = \"0.1\"", zstd, "zstd"), NO_LINES);
+    assert_eq!(found("", zstd, "zstd"), NO_LINES);
+}
+
+/// The `cfg` of the declaration that loads a file counts as if it were around the file's code.
+#[test]
+fn a_helper_in_a_file_for_one_system_is_used_there() {
+    let src = "fn helper() -> u8 {\n    1\n}\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(helper(), 1);\n}\n";
+    let found = |name: &str, main: &str| {
+        findings_of(SYSTEM_HELPER, &Tree::new(name, &[("crates/a/tests/it/main.rs", main), ("crates/a/tests/it/sockets.rs", src)]))
+    };
+    let sockets = "crates/a/tests/it/sockets.rs".to_owned();
+    assert_eq!(found("helper-everywhere", "mod sockets;\n"), [(sockets, 1)]);
+    assert_eq!(found("helper-unix", "#[cfg(unix)]\nmod sockets;\n"), []);
+    assert_eq!(found("helper-unix-tests", "#[cfg(all(test, unix))]\nmod sockets;\n"), []);
+    // Cargo builds a target of its own for every system, also when another one loads its file for one system.
+    let files = [
+        ("crates/a/Cargo.toml", "[package]\nname = \"craft-a\"\n"),
+        ("crates/a/tests/all.rs", "#[cfg(unix)]\nmod sockets;\n"),
+        ("crates/a/tests/sockets.rs", src),
+    ];
+    assert_eq!(findings_of(SYSTEM_HELPER, &Tree::new("helper-target", &files)), [("crates/a/tests/sockets.rs".to_owned(), 1)]);
+    // `mod sockets;` in `outer.rs` is `outer/sockets.rs`, not the file beside it.
+    let files = [
+        ("crates/a/tests/it/main.rs", "mod outer;\n#[cfg(unix)]\nmod sockets;\n"),
+        ("crates/a/tests/it/outer.rs", "mod sockets;\n"),
+        ("crates/a/tests/it/outer/sockets.rs", ""),
+        ("crates/a/tests/it/sockets.rs", src),
+    ];
+    assert_eq!(findings_of(SYSTEM_HELPER, &Tree::new("helper-layout", &files)), []);
+    // A module in another file can use what this one has.
+    let child = "mod child;\nfn helper() -> u8 {\n    1\n}\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(helper(), 1);\n}\n";
+    let files = [("crates/a/tests/it/main.rs", child), ("crates/a/tests/it/child.rs", "")];
+    assert_eq!(findings_of(SYSTEM_HELPER, &Tree::new("helper-child", &files)), []);
+}
+
+/// The field that counts is told apart from the others, and a test that turns the audit on from one that turns it off.
+#[test]
+fn a_count_beside_another_value_is_told_apart() {
+    // Nothing runs between the two reads.
+    let still = "fn panel(_: &mut (), _: &mut Ui) {\n    RUNS.set(RUNS.get() + 1);\n}\n#[trial]\nfn t() {\n    let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n    \
+                 let before = RUNS.get();\n    let width = WIDTH.get();\n    assert_eq!(RUNS.get(), before);\n    assert_eq!(fixture.settle().size(), width);\n    \
+                 assert_eq!(RUNS.get(), before);\n}\n";
+    assert_eq!(hits(still, &[]), [(REPLAY_COUNT, 11)]);
+    let test = |first: &str, read: &str| {
+        format!(
+            "fn panel(_: &mut (), _: &mut Ui) {{\n    let (width, runs) = PANEL.get();\n    PANEL.set((width, runs + 1));\n}}\n#[trial]\nfn t() {{\n    \
+             {first}\n    let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n    let before = {read};\n    \
+             fixture.settle();\n    assert_eq!({read}, before);\n}}\n"
+        )
+    };
+    for read in ["PANEL.get().1", "PANEL.get()", "PANEL.with(|panel| panel.get().1)"] {
+        assert_eq!(hits(&test("", read), &[]), [(REPLAY_COUNT, 11)], "{read}");
+    }
+    assert_eq!(hits(&test("", "PANEL.get().0"), &[]), []);
+    assert_eq!(hits(&test("audit_replays(&ctx, true);", "PANEL.get().1"), &[]), [(REPLAY_COUNT, 11)]);
+    assert_eq!(hits(&test("audit_replays(&ctx, false);", "PANEL.get().1"), &[]), []);
+    assert_eq!(hits(&test("audit_replays(&ctx, audited);", "PANEL.get().1"), &[]), []);
+}
+
+/// Only a call that surely runs a frame counts: of the test kit's types, of `Context::run_ui`, or of a function or a closure
+/// of the file that makes such a call.
+#[test]
+fn only_a_frame_makes_a_count_grow() {
+    // The functions come after the test, so that its lines stay in place.
+    let test = |setup: &str, between: &str, functions: &str| {
+        let src = format!(
+            "fn panel(_: &mut (), _: &mut Ui) {{\n    RUNS.set(RUNS.get() + 1);\n}}\n#[trial]\nfn t() {{\n    \
+             {setup}\n    let runs = RUNS.get();\n    {between}\n    assert_eq!(RUNS.get(), runs);\n}}\n\
+             fn mount() -> Fixture {{\n    Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui))\n}}\n{functions}"
+        );
+        hits(&src, &[])
+    };
+    let mounted = "let mut fixture = mount();";
+    let runner = "fn again(fixture: &mut Fixture) {\n    twice(fixture);\n}\nfn twice(shown: &mut Fixture) {\n    shown.idle(2);\n}\n";
+    let inline = "mod helpers {\n    pub fn again(fixture: &mut Fixture) {\n        fixture.settle();\n    }\n}\n";
+    for (setup, between, functions) in [
+        (mounted, "fixture.settle();", ""),
+        (mounted, "fixture.room(size).idle(count);", ""),
+        (mounted, "fixture.click(&button);", ""),
+        (mounted, "let shown = &mut fixture; shown.settle();", ""),
+        (mounted, "assert_eq!(fixture.frame(Vec::new()).passes(), 1);", ""),
+        (mounted, "again(&mut fixture);", runner),
+        (mounted, "helpers::again(&mut fixture);", inline),
+        (mounted, "fixture.record_paint().settle();", ""),
+        (mounted, "let wide = fixture.room(size); wide.settle();", ""),
+        ("let mut fixture = mount(); let mut again = || _ = fixture.settle();", "again();", ""),
+        ("let mut frames = craft_ui::testing::Frames::new(); mount();", "frames.idle(2, &mut show);", ""),
+        ("let mut frames: Frames = made(); mount();", "frames.idle(2, &mut show);", ""),
+        ("let ctx = Context::default(); mount();", "ctx.run_ui(input, |ui| show(ui));", ""),
+    ] {
+        assert_eq!(test(setup, between, functions), [(REPLAY_COUNT, 9)], "{setup} {between}");
+    }
+
+    let still = "fn again(fixture: &mut Fixture) -> usize {\n    fixture.texts().len()\n}\n";
+    let two = "mod a {\n    fn again(fixture: &mut Fixture) {\n        fixture.settle();\n    }\n}\nfn again(_: &mut Fixture) {}\n";
+    let own = "struct Fixture;\n";
+    for (setup, between, functions) in [
+        (mounted, "fixture.ctx();", ""),
+        (mounted, "fixture.room(size);", ""),
+        (mounted, "fixture.idle(0);", ""),
+        (mounted, "fixture.data().release(id);", ""),
+        (mounted, "video.frame(3);", ""),
+        (mounted, "fixture.record_paint();", ""),
+        (mounted, "work(&mut fixture);", ""),
+        // The function of another file, though this one has a function of the name.
+        (mounted, "support::again(&mut fixture);", runner),
+        (mounted, "super::again(&mut fixture);", runner),
+        (mounted, "let data = fixture.data(); data.release(id);", ""),
+        (mounted, "again(&mut fixture);", still),
+        (mounted, "again(&mut fixture);", two),
+        (mounted, "fixture.settle();", own),
+        (mounted, "let fixture = other(); fixture.settle();", ""),
+        (mounted, "let again = || _ = fixture.settle();", ""),
+        (mounted, "let again = other(); again(&mut fixture);", runner),
+        (mounted, "{ let video = &mut fixture; } video.frame(3);", ""),
+    ] {
+        assert_eq!(test(setup, between, functions), [], "{setup} {between} {functions}");
+    }
+
+    // A count that is taken anew, or changed, is not the earlier one.
+    for again in ["runs = RUNS.get();", "runs += 1;", "*runs = 3;", "(runs, width) = both();", "refresh(&mut runs);"] {
+        assert_eq!(test(mounted, &format!("fixture.settle(); {again}"), ""), [], "{again}");
+        assert_eq!(test(mounted, &format!("{again} fixture.settle(); runs = RUNS.get(); fixture.settle();"), ""), [(REPLAY_COUNT, 9)], "{again}");
+    }
+    assert_eq!(test(mounted, "fixture.settle(); assert!(runs == 2 || runs >= 1);", ""), [(REPLAY_COUNT, 9)]);
+
+    // `super` in a module of the file is the file.
+    let inside = "fn again(fixture: &mut Fixture) {\n    fixture.settle();\n}\nmod tests {\n    fn panel(_: &mut (), _: &mut Ui) {\n        RUNS.set(RUNS.get() + 1);\n    }\n    \
+                  #[trial]\n    fn t() {\n        let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n        let runs = RUNS.get();\n        \
+                  super::again(&mut fixture);\n        assert_eq!(RUNS.get(), runs);\n    }\n}\n";
+    assert_eq!(hits(inside, &[]), [(REPLAY_COUNT, 13)]);
+    assert_eq!(hits(&inside.replace("super::again", "super::super::again"), &[]), []);
+}
+
+/// A cell counts the runs of a view when each run adds one to what the cell held.
+#[test]
+fn a_value_that_is_one_more_than_another_counts_no_run() {
+    let test = |body: &str| {
+        let src = format!(
+            "fn panel(props: &mut Panel, ui: &mut Ui) {{\n    {body}\n}}\n#[trial]\nfn t() {{\n    \
+             let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", Panel {{}}, panel), ui));\n    let shown = SHOWN.get();\n    \
+             fixture.settle();\n    assert_eq!(SHOWN.get(), shown);\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    for body in [
+        "SHOWN.set(SHOWN.get() + 1);",
+        "SHOWN.set((SHOWN.get() as usize) + 1usize);",
+        "let shown = SHOWN.get(); SHOWN.set(shown + 1);",
+        "let (rows, shown) = (props.rows, SHOWN.get()); SHOWN.set(shown + 1);",
+        "let before = SHOWN.get(); let shown = before; SHOWN.set(shown + 1);",
+        "SHOWN.with(|shown| shown.set(shown.get() + 1));",
+        "let runs = SHOWN.get(); SHOWN.with(|shown| shown.set(runs + 1));",
+        "SHOWN.with_borrow_mut(|shown| *shown += 1);",
+    ] {
+        assert_eq!(test(body), [(REPLAY_COUNT, 9)], "{body}");
+    }
+    for body in [
+        "SHOWN.set(props.rows + 1);",
+        "SHOWN.set(ROWS.get() + 1);",
+        "SHOWN.set(SHOWN.get().max(props.rows + 1));",
+        "let rows = props.rows; SHOWN.set(rows + 1);",
+        "let (rows, shown) = (props.rows, SHOWN.get()); SHOWN.set(rows + 1);",
+        "SHOWN.with(|shown| shown.set(props.rows + 1));",
+        "SHOWN.set(SHOWN.get() + 2);",
+    ] {
+        assert_eq!(test(body), [], "{body}");
+    }
+}
+
+/// Only the drop of what can be the other end of the connection ends a read.
+#[test]
+fn a_drop_of_something_else_does_not_end_a_read() {
+    let test = |dropped: &str| {
+        format!(
+            "#[test]\nfn t() {{\n    let (client, server) = pair();\n    let state = STATE.lock().unwrap();\n    let socket = Arc::new(client);\n    \
+             let reader = Arc::clone(&socket);\n    let read = std::thread::spawn(move || (&*reader).read(&mut [0; 1]));\n    \
+             socket.shutdown(Shutdown::Both).unwrap();\n    drop({dropped});\n    read.join().unwrap();\n}}\n"
+        )
+    };
+    for dropped in ["state", "socket"] {
+        assert_eq!(hits(&test(dropped), &[]), [(SOCKET_WAIT, 8)], "{dropped}");
+    }
+    assert_eq!(hits(&test("server"), &[]), []);
+}
+
+/// A cancel, a shutdown and a thread count for the socket that they are about.
+#[test]
+fn a_wait_for_one_of_two_sockets_is_told_apart() {
+    let test = |ends: &str| {
+        format!(
+            "#[test]\nfn t() {{\n    let (a, b, peer) = sockets();\n    let (first, second) = (Arc::clone(&a), Arc::clone(&b));\n    \
+             let read_a = std::thread::spawn(move || (&*a).read(&mut [0; 1]));\n    {ends}\n}}\n"
+        )
+    };
+    let both = "let read_b = std::thread::spawn(move || (&*b).read(&mut [0; 1]));";
+    let lines = |ends: &str| hits(&test(ends), &[]);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); peer.shutdown(Shutdown::Read); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); peer.shutdown(Shutdown::Write); read_a.join().unwrap();"), []);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); cancel_io(&a); read_a.join().unwrap();"), []);
+    // On an open socket, a canceled read can start to wait again.
+    assert_eq!(lines("cancel_io(&a); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(lines("std::thread::spawn(move || cancel_io(&first)); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), []);
+    // This thread has nothing of the connection.
+    assert_eq!(lines("std::thread::spawn(|| work()); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    // The other thread can hold the other end, and close it when its own read ends.
+    assert_eq!(lines(&format!("{both} a.shutdown(Shutdown::Both); read_a.join().unwrap();")), []);
+    assert_eq!(lines("std::thread::spawn(move || serve(peer)); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), []);
+    // The second read ends on its own, with one result.
+    assert_eq!(lines(&format!("{both} cancel_io(&a); read_b.join().unwrap().unwrap();")), []);
+    assert_eq!(lines(&format!("{both} cancel_io(&a); read_a.join().unwrap().unwrap();")), [(SOCKET_WAIT, 6)]);
+    // A cancel of another socket leaves this one waiting.
+    let other = "let read_b = std::thread::spawn(move || { (&*b).read(&mut [0; 1]); (&*a).read(&mut [0; 1]) });";
+    assert_eq!(lines(&format!("{other} cancel_io(&b); a.shutdown(Shutdown::Both); read_b.join().unwrap();")), [(SOCKET_WAIT, 6)]);
+}
+
+/// A cancel of a socket that no thread reads, and the end of a thread without a socket, end no read.
+#[test]
+fn an_idle_socket_and_an_idle_thread_end_no_read() {
+    let test = |second: &str, ends: &str| {
+        let src = format!(
+            "#[test]\nfn t() {{\n    let a = Arc::new(connect());\n    {second}\n    let reader = Arc::clone(&a);\n    \
+             let read = std::thread::spawn(move || (&*reader).read(&mut [0; 1]));\n    {ends}\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    let canceled = "a.shutdown(Shutdown::Both); cancel_io(&b); read.join().unwrap();";
+    assert_eq!(test("let b = connect();", canceled), [(SOCKET_WAIT, 7)]);
+    assert_eq!(test("let first = Arc::new(connect()); let b = Arc::clone(&first);", canceled), [(SOCKET_WAIT, 7)]);
+    // What the rule cannot tell from the socket that the thread reads.
+    for second in ["let b = raw(&a);", "let b = SOCKETS.last();", "let (b, c) = pair();", "let b = connect(); let b = raw(&a);"] {
+        assert_eq!(test(second, canceled), [], "{second}");
+    }
+    let on_thread = "std::thread::spawn(move || cancel_io(&a)); reader.shutdown(Shutdown::Both); read.join().unwrap();";
+    assert_eq!(test("let b = connect();", on_thread), []);
+
+    let worker = "let worker = std::thread::spawn(|| work());";
+    let named = "let worker = std::thread::Builder::new().spawn(|| work()).unwrap();";
+    for worker in [worker, named] {
+        assert_eq!(test(worker, "worker.join().unwrap(); a.shutdown(Shutdown::Both); read.join().unwrap();"), [(SOCKET_WAIT, 7)], "{worker}");
+    }
+    // The wait for the worker is none for the read, which the drop of the other end ends.
+    assert_eq!(test(worker, "a.shutdown(Shutdown::Both); worker.join().unwrap(); drop(server); read.join().unwrap();"), []);
+    assert_eq!(test(worker, "read.join().unwrap(); a.shutdown(Shutdown::Both); worker.join().unwrap();"), []);
+    // Two threads read the socket, and the test has waited for one.
+    let second = "let own = Arc::clone(&a); let first = std::thread::spawn(move || (&*own).read(&mut [0; 1]));";
+    assert_eq!(test(second, "first.join().unwrap(); a.shutdown(Shutdown::Both); read.join().unwrap();"), [(SOCKET_WAIT, 7)]);
+    let hidden = "{ let read = std::thread::spawn(|| work()); read.join().unwrap(); } a.shutdown(Shutdown::Both); read.join().unwrap();";
+    assert_eq!(test("", hidden), [(SOCKET_WAIT, 7)]);
+
+    // A thread that names no local can read a static.
+    let shared = "#[test]\nfn t() {\n    let read = std::thread::spawn(|| (&*STREAM).read(&mut [0; 1]));\n    \
+                  STREAM.shutdown(Shutdown::Both).unwrap();\n    read.join().unwrap();\n}\n";
+    assert_eq!(hits(shared, &[]), [(SOCKET_WAIT, 4)]);
+}
+
+/// A scope waits for its own threads where it ends, and code that Windows does not compile waits for nothing there.
+#[test]
+fn a_scope_waits_where_it_ends() {
+    let test = |first: &str, body: &str, last: &str| {
+        let src = format!(
+            "#[test]\nfn t() {{\n    let (a, peer) = pair();\n    {first}\n    std::thread::scope(|s| {{\n        {body}\n    }});\n    {last}\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    let read = "s.spawn(|| (&a).read(&mut [0; 1]));";
+    let shut = "a.shutdown(Shutdown::Both).unwrap();";
+    assert_eq!(test("", &format!("{read} {shut}"), ""), [(SOCKET_WAIT, 6)]);
+    // The scope has waited before the other end closes.
+    assert_eq!(test("", &format!("{read} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(test("", &format!("{read} {shut} drop(peer);"), ""), []);
+    // The thread is not one of the scope, which does not wait for it.
+    let outside = "let read = std::thread::spawn(move || (&a).read(&mut [0; 1]));";
+    assert_eq!(test(outside, shut, "drop(peer); read.join().unwrap();"), []);
+    assert_eq!(test(outside, shut, "read.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+
+    let gated = |attr: &str| format!("#[cfg({attr})]\n{{ {read} {shut} }}");
+    assert_eq!(test("", &gated("target_os = \"linux\""), ""), []);
+    assert_eq!(test("", &gated("not(target_os = \"linux\")"), ""), [(SOCKET_WAIT, 7)]);
+    let arm = |attr: &str| format!("match how {{\n#[cfg({attr})]\nHow::Shut => {{ {read} {shut} }}\n_ => {{}}\n}}");
+    assert_eq!(test("", &arm("target_os = \"linux\""), ""), []);
+    assert_eq!(test("", &arm("debug_assertions"), ""), [(SOCKET_WAIT, 8)]);
+}
+
+/// A read that a cancel alone ends has the same two endings.
+#[test]
+fn a_canceled_read_without_a_shutdown_is_checked() {
+    let src = "#[test]\nfn t() {\n    let socket = Arc::new(connect());\n    let reader = Arc::clone(&socket);\n    let read = std::thread::spawn(move || (&*reader).read(&mut [0; 1]));\n    cancel_io(&socket);\n    assert_eq!(read.join().unwrap().unwrap(), 0);\n}\n";
+    assert_eq!(hits(src, &[]), [(SOCKET_WAIT, 7)]);
+    // The shell of a system that has no such ending is not built there.
+    assert_eq!(hits(&src.replace("#[test]", "#[cfg(not(windows))]\n#[test]"), &[]), []);
+}
+
+/// Code outside tests has a lint job of its own for each system.
+#[test]
+fn a_helper_outside_tests_is_not_read() {
+    let src = "fn helper() -> u8 {\n    1\n}\n#[cfg(unix)]\npub fn f() -> u8 {\n    helper()\n}\n#[cfg(test)]\nmod tests {\n    fn own() -> u8 {\n        2\n    }\n    #[cfg(unix)]\n    #[test]\n    fn t() {\n        assert_eq!(super::f(), own());\n    }\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(SYSTEM_HELPER, 10)]);
+    // A format string is a use, also with a width.
+    let label = "#[cfg(test)]\nmod tests {\n    const LABEL: &str = \"a\";\n    #[cfg(unix)]\n    #[test]\n    fn t() {\n        assert_eq!(format!(\"{LABEL:>3}\"), \"  a\");\n    }\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", label), [(SYSTEM_HELPER, 3)]);
+    // Also as the width itself, after the flag for zeros.
+    let width = "const WIDTH: usize = 4;\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(format!(\"{:0WIDTH$}\", 1), \"0001\");\n}\n";
+    assert_eq!(hits(width, &[]), [(SYSTEM_HELPER, 1)]);
+    let everywhere = "#[test]\nfn all() {\n    assert_eq!(format!(\"{:0WIDTH$}\", 2), \"0002\");\n}\n";
+    assert_eq!(hits(&format!("{width}{everywhere}"), &[]), []);
+    let direct = width.replace("format!(\"{:0WIDTH$}\", 1), \"0001\"", "WIDTH, 4");
+    assert_eq!(hits(&format!("{direct}{everywhere}"), &[]), []);
+}
+
+/// A test can have the name of a helper in another module, and helpers that only call each other are used nowhere.
+#[test]
+fn a_helper_is_told_apart_from_a_test_and_from_its_callers() {
+    let twin = "fn helper() -> u8 {\n    1\n}\n#[cfg(windows)]\nmod windows {\n    #[test]\n    fn helper() {\n        assert_eq!(super::helper(), 1);\n    }\n}\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(helper(), 1);\n}\n";
+    assert_eq!(hits(twin, &[]), []);
+    assert_eq!(hits(&twin.replace("super::helper()", "own()"), &[]), []);
+
+    let pair = "fn even(n: u8) -> bool {\n    n == 0 || odd(n - 1)\n}\nfn odd(n: u8) -> bool {\n    n != 0 && even(n - 1)\n}\n";
+    let caller = "#[test]\nfn t() {\n    assert_eq!(even(2), true);\n}\n";
+    assert_eq!(hits(&format!("{pair}#[cfg(unix)]\n{caller}"), &[]), [(SYSTEM_HELPER, 1), (SYSTEM_HELPER, 4)]);
+    assert_eq!(hits(&format!("{pair}{caller}"), &[]), []);
 }
 
 /// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.

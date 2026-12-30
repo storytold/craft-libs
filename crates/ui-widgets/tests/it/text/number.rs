@@ -7050,3 +7050,31 @@ fn toolbar_split_fraction_fits_both_runs_and_keeps_the_step_targets_and_edit() {
         assert!(fine > 77.5 && fine < 78.5);
     }
 }
+
+/// Horizontal and upward movement on a diagonal count in the same edit.
+#[trial]
+fn a_number_scrub_can_add_both_axes_and_commit_once() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(RefCell::new(Some(100.0)));
+    let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let (held, seen) = (value.clone(), steps.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        let out = NumberField::new("Width", Bind::bound(&mut *guard)).scrub_both_axes().range(0.0..=1000.0).scrub_step(1.0).show(ui);
+        for event in &out.edit.events {
+            seen.borrow_mut().push(step_name(event));
+        }
+    });
+    fixture.settle();
+    let from = fixture.by_label("Width").expect("width field").rect.center();
+    let delta = Vec2::new(20.0, -20.0);
+    fixture.drag_hold_at(from, delta);
+    assert_eq!(*value.borrow(), Some(140.0), "right and upward travel add");
+    assert!(!steps.borrow().contains(&"commit"));
+    fixture.release_at(from + delta).settle();
+    assert_eq!(*value.borrow(), Some(140.0));
+    assert_eq!(steps.borrow().iter().filter(|step| **step == "begin").count(), 1);
+    assert_eq!(steps.borrow().iter().filter(|step| **step == "commit").count(), 1);
+}

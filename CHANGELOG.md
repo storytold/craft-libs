@@ -10,6 +10,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   5 seconds and then expects success. Such a test fails on a busy runner although it compares no time itself. Give it a
   clock that the test controls, or a limit that no runner reaches.
 
+### craft-design-lint: `test-lint` finds more tests that pass on one system or never run
+
+- `test/system-helper` reports a helper that only the tests of some systems use, which is dead code in the test build of
+  the others.
+- `test/feature-off` reports a test that needs a feature off when the crate's dev-dependency on itself always turns it on.
+- `test/replay-count` reports a test that expects no more runs of a memoized view and so fails with
+  `CRAFT_UI_AUDIT_REPLAY=1`.
+- `test/socket-wait` reports a test that ends the read of a socket on another thread with `shutdown` alone, which Windows
+  does not do, or that accepts one of the two endings of a canceled read there.
+- `test/committed-text` also reports a fixture, or a script or package file for Linux, that a program or a test includes
+  while `.gitattributes` does not fix its line endings.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a

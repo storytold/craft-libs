@@ -1,13 +1,14 @@
-//! The Slice tools: the pixel rules of a new slice, the origin rules of the overlay's moves and resizes, and the keys
-//! of the Select tool.
+//! The Slice tools: the pixel rules of a new slice, the origin rules of the overlay's moves and resizes, the modifiers
+//! of a move, and the keys of the Select tool.
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect};
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog, SliceOrigin,
     SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
+use craft_ui::canvas::Snap;
 use craft_ui::contract::{CommandSet, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
 use craft_ui::runtime::commands::CommandRef;
@@ -16,6 +17,7 @@ use craft_ui::testing::{Fixture, ToolFixture, access, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A canvas at 100 % whose document origin is the room's top left corner, so a document point is the room's corner
 /// plus the point.
@@ -88,11 +90,16 @@ fn items() -> Vec<SliceItem> {
 }
 
 fn board(selected: Option<usize>) -> Board {
+    snapping_board(selected, Snap::new(Arc::new(SnapTargets::new()), SnapOptions::default()))
+}
+
+/// [`board`] on a canvas that snaps with `snap`.
+fn snapping_board(selected: Option<usize>, snap: Snap) -> Board {
     let events = Rc::new(RefCell::new(Vec::new()));
     let (slices, seen) = (items(), Rc::clone(&events));
     let mut tool = SliceTool::new();
     tool.mode(SliceMode::Select).items(&slices).selected(selected);
-    let fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+    let fixture = ToolFixture::with_snap("Slices", tool, view, snap, move |ui, body| {
         let overlay = SliceOverlay::new("Slices", &slices).pick(true);
         let overlay = match selected {
             Some(number) => overlay.selected_slice(number),
@@ -162,6 +169,113 @@ fn user_slices_move_and_resize_and_other_slices_only_select() {
                 assert!(selects.contains(&number), "{name}: it selects slice {number}: {events:?}");
             }
         }
+    }
+}
+
+/// The rectangle and the copy flag a move of slice 1 commits, and whether every `Move` event of the gesture carried
+/// that same copy flag.
+fn committed_move(events: &[SliceEvent]) -> Option<(Rect, bool, bool)> {
+    let copies: Vec<bool> = events
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Move { number: 1, copy, .. } => Some(*copy),
+            _ => None,
+        })
+        .collect();
+    events.iter().find_map(|event| match event {
+        SliceEvent::Move { number: 1, event: EditEvent::Commit { after, .. }, copy, .. } => {
+            Some((*after, *copy, copies.iter().all(|seen| seen == copy)))
+        }
+        _ => None,
+    })
+}
+
+/// When the modifiers go down during a move of the user slice from (90, 80).
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    /// None held.
+    Nothing,
+    /// Held from before the press to the release.
+    FromThePress(Modifiers),
+    /// Pressed halfway through the drag and held to the release.
+    Midway(Modifiers),
+}
+
+/// A move with Shift stays on the axis the pointer travelled further along, whether Shift was down at the press or
+/// went down during the drag; Alt held at the press makes the move a copy (every `Move` of the gesture says so), Alt
+/// pressed only during the drag does not; with no modifiers the slice moves by the drag.
+#[trial]
+fn shift_keeps_a_move_on_one_axis_and_alt_at_the_press_copies() {
+    let start = Rect::new(40.0, 40.0, 140.0, 120.0);
+    let cases: [(&str, Held, (f32, f32)); 6] = [
+        ("no modifiers", Held::Nothing, (30.0, 6.0)),
+        ("Shift from the press, mostly right", Held::FromThePress(Modifiers::SHIFT), (30.0, 6.0)),
+        ("Shift from the press, mostly up", Held::FromThePress(Modifiers::SHIFT), (5.0, -25.0)),
+        ("Shift added during the move", Held::Midway(Modifiers::SHIFT), (30.0, 6.0)),
+        ("Alt from the press", Held::FromThePress(Modifiers::ALT), (20.0, 50.0)),
+        ("Alt added during the move", Held::Midway(Modifiers::ALT), (20.0, 50.0)),
+    ];
+    for (name, held, (dx, dy)) in cases {
+        let mut board = board(Some(1));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, 90.0, 80.0);
+        let by = Vec2::new(dx, dy);
+        match held {
+            Held::Nothing => {
+                board.fixture.drag_from(from, by);
+            }
+            Held::FromThePress(mods) => {
+                board.fixture.fixture().hold(mods);
+                board.fixture.drag_from(from, by);
+                board.fixture.fixture().hold(Modifiers::NONE);
+            }
+            Held::Midway(mods) => {
+                board.fixture.press_at(from).move_to(from + by * 0.25).move_to(from + by * 0.5);
+                board.fixture.fixture().hold(mods);
+                board.fixture.move_to(from + by * 0.75).move_to(from + by).release_at(from + by);
+                board.fixture.fixture().hold(Modifiers::NONE);
+            }
+        }
+        let events = board.events.borrow().clone();
+        let Some((after, copy, same_flag)) = committed_move(&events) else { panic!("{name}: the move commits: {events:?}") };
+        assert!(same_flag, "{name}: every Move of one gesture carries the same copy flag: {events:?}");
+        let (moved_x, moved_y) = (after.x0 - start.x0, after.y0 - start.y0);
+        assert_eq!(after.size(), start.size(), "{name}: a move keeps the size");
+        let shift = matches!(held, Held::FromThePress(mods) | Held::Midway(mods) if mods.shift);
+        if shift && dx.abs() >= dy.abs() {
+            assert_eq!(moved_y, 0.0, "{name}: the top stays where it was: {after:?}");
+            assert_eq!(moved_x, f64::from(dx), "{name}: it moves along with the pointer: {after:?}");
+        } else if shift {
+            assert_eq!(moved_x, 0.0, "{name}: the left edge stays where it was: {after:?}");
+            assert_eq!(moved_y, f64::from(dy), "{name}: it moves along with the pointer: {after:?}");
+        } else {
+            assert_eq!((moved_x, moved_y), (f64::from(dx), f64::from(dy)), "{name}: it moves by the drag: {after:?}");
+        }
+        let alt_at_press = matches!(held, Held::FromThePress(mods) if mods.alt);
+        assert_eq!(copy, alt_at_press, "{name}: only Alt held at the press makes a copy: {events:?}");
+    }
+}
+
+/// A click on a user slice whose left and right edges lie within snapping reach of guides moves the slice onto them
+/// without a drag. With Alt held that click is still a plain move: only a drag makes a copy.
+#[trial]
+fn an_alt_click_that_only_snaps_the_slice_is_not_a_copy() {
+    let start = Rect::new(40.0, 40.0, 140.0, 120.0);
+    for (name, mods) in [("plain click", Modifiers::NONE), ("Alt-click", Modifiers::ALT)] {
+        let mut targets = SnapTargets::new();
+        for edge in [start.x0, start.x1] {
+            targets.add(SnapTarget::new(Axis::Y, edge - 3.0, SnapKind::Guide));
+        }
+        let mut board = snapping_board(Some(1), Snap::new(Arc::new(targets), SnapOptions::default()));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, 90.0, 80.0);
+        board.fixture.fixture().hold(mods);
+        board.fixture.press_at(from).release_at(from);
+        board.fixture.fixture().hold(Modifiers::NONE);
+        let events = board.events.borrow().clone();
+        let Some((after, copy, same_flag)) = committed_move(&events) else { panic!("{name}: the click snaps the slice: {events:?}") };
+        assert!(after.x0 < start.x0, "{name}: the slice went to the guides: {after:?}");
+        assert!(!copy && same_flag, "{name}: a click makes no copy: {events:?}");
     }
 }
 
