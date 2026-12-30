@@ -1873,7 +1873,8 @@ fn held_mods(ctx: &Context) -> Option<Mods> {
     })
 }
 
-/// [`drop_modifiers`] in the pass of `frame`, for a caller that reads it for no view.
+/// The release's modifiers in the pass of `frame`, also while a stacking key is judged, for a caller that reads them for
+/// no view.
 fn release_mods(ctx: &Context, frame: &pointer::PointerFrame) -> Mods {
     let button = board(ctx, |board| board.session.as_ref().map(|session| (!session.os).then_some(session.button)));
     held_mods(ctx).unwrap_or_else(|| button.map_or(frame.pick_mods, |button| release_of(ctx, frame, button).1))

@@ -32,6 +32,7 @@ pub(crate) mod panel_no_thumbnails;
 pub(crate) mod panel_order;
 pub(crate) mod panel_rename_tab;
 pub(crate) mod panel_reveal;
+pub(crate) mod panel_row_hook;
 pub(crate) mod panel_row_tip;
 pub(crate) mod panel_rows;
 pub(crate) mod panel_type_thumbnail_tooltip;
