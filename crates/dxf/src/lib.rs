@@ -960,13 +960,21 @@ pub fn write_binary_lossy(tags: &[Tag], utf8: bool) -> Vec<u8> {
     binary(tags, if utf8 { Strings::Utf8 } else { Strings::Escaped(None) }, true).unwrap_or_default()
 }
 
-/// Whether the header says R12 or earlier, whose binary files have 1-byte group codes (see
-/// [`legacy_binary_layout`], which the reader tells them by).
+/// Whether the header says R12 or earlier, whose binary files have 1-byte group codes, and the
+/// first tag is one that [`legacy_binary_layout`] can tell them by.
 fn is_pre_r13(tags: &[Tag]) -> bool {
-    let header = tags.iter().take_while(|t| t.code != 0 || t.str_ref() != Some("ENDSEC"));
-    let mut version = header.skip_while(|t| t.code != 9 || t.str_ref() != Some("$ACADVER")).skip(1);
-    // The codes sort by age, from `AC1.2` to `AC1032`.
-    version.next().and_then(Tag::str_ref).is_some_and(|v| v.starts_with("AC") && v < "AC1012")
+    let telling = tags.first().is_some_and(|t| match t.code {
+        0 => t.str_ref().is_some_and(|s| !s.is_empty()),
+        code => (255..=1071).contains(&code),
+    });
+    if !telling {
+        return false;
+    }
+    let sections = section_slices(tags);
+    let header = sections.iter().find(|s| s.name == "HEADER").map_or(&[][..], |s| s.tags);
+    let version = header.iter().skip_while(|t| t.code != 9 || t.str_ref() != Some("$ACADVER")).nth(1).and_then(Tag::str_ref);
+    // The codes are `AC1.2` to `AC2.22` up to release 2, then `AC1001` and up; these sort by age.
+    version.map(|v| v.trim().to_ascii_uppercase()).is_some_and(|v| v.starts_with("AC2.") || (v.starts_with("AC") && *v < *"AC1012"))
 }
 
 fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> Result<Vec<u8>> {
@@ -1317,12 +1325,22 @@ mod tests {
             let header = [Tag::s(0, "SECTION"), Tag::s(2, "HEADER"), Tag::s(9, "$ACADVER"), Tag::s(1, version), Tag::s(0, "ENDSEC")];
             header.into_iter().chain(parse(&r12_binary()).unwrap()).collect::<Vec<_>>()
         };
-        for (version, short) in [("AC1.50", true), ("AC1006", true), ("AC1009", true), ("AC1012", false), ("AC1032", false)] {
+        for (version, short) in [("AC1.50", true), ("AC2.10", true), ("AC1006", true), ("AC1009", true), ("AC1012", false), ("AC1032", false)] {
             let tags = tags(version);
             for bytes in [write_binary(&tags, false).unwrap(), write_binary_in(&tags, "ANSI_1252").unwrap(), write_binary_lossy(&tags, false)] {
                 assert_eq!(bytes.ends_with(&r12_binary()[BINARY_SENTINEL.len()..]), short, "{version}");
                 assert_eq!(parse(&bytes).unwrap(), tags, "{version}");
             }
+        }
+
+        // The header may come after another section. Tags outside a file's sections can't show the reader the short
+        // codes, so they keep the long ones.
+        let later = [vec![Tag::s(0, "SECTION"), Tag::s(2, "CLASSES"), Tag::s(0, "ENDSEC")], tags("AC1009")].concat();
+        let unframed = vec![Tag::s(9, "$ACADVER"), Tag::s(1, "AC1009"), Tag::s(0, "EOF")];
+        for (tags, short) in [(later, true), (unframed, false)] {
+            let bytes = write_binary(&tags, false).unwrap();
+            assert_eq!(bytes[BINARY_SENTINEL.len() + 1] != 0, short);
+            assert_eq!(parse(&bytes).unwrap(), tags);
         }
     }
 
