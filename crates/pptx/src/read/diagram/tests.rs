@@ -4,7 +4,7 @@ const D: &str =
     r#"xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
 
 fn draw<'a>(data: &'a El, layout: &'a El, w: f64, h: f64) -> Vec<Drawn<'a>> {
-    super::draw(data, layout, w, h).unwrap_or_default()
+    super::draw(data, layout, w, h, Box::leak(Box::default())).unwrap_or_default()
 }
 
 fn parse(xml: &str) -> El {
@@ -117,7 +117,7 @@ fn needs(paragraph: &str) -> (f64, f64) {
     let t =
         d.child_mut(Local("ptLst")).unwrap().elements_mut().find(|p| p.attr_local("modelId") == Some("n0")).unwrap().child_mut(Local("t")).unwrap();
     *t = parse(&format!("<dgm:t {D}><a:p>{paragraph}</a:p></dgm:t>"));
-    Layout::open(&d, &lo).unwrap().needs(1, 10.0, 100.0)
+    Layout::open(&d, &lo, &Room::default()).unwrap().needs(1, 10.0, 100.0)
 }
 
 #[test]
@@ -165,7 +165,8 @@ fn points_under_themselves_or_twice_make_a_tree() {
     for (kind, from, to) in [("parOf", "n0", "n0"), ("parOf", "n1", "n0"), ("parOf", "n0", "doc"), ("presParOf", "a", "a"), ("presParOf", "b", "a")] {
         links.push(parse(&format!(r#"<dgm:cxn {D} modelId="z" type="{kind}" srcId="{from}" destId="{to}" srcOrd="0"/>"#)));
     }
-    let l = Layout::open(&d, &lo).unwrap();
+    let room = Room::default();
+    let l = Layout::open(&d, &lo, &room).unwrap();
     assert_eq!(l.nodes.len(), 4);
     assert!(l.points.iter().all(|p| p.children.len() < 7));
 }
@@ -214,7 +215,7 @@ fn a_background_needs_points_to_be_behind() {
     let shapes = |pres: &[(&str, &str, &str, &str, &str)]| {
         let mut d = data(&["A"], pres);
         d.push(parse(&format!("<dgm:bg {D}><a:solidFill/></dgm:bg>")));
-        tree(&d, &lo, None, None, 100.0, 100.0).1.len()
+        tree(&d, &lo, None, None, (100.0, 100.0), &Room::default()).1.len()
     };
     assert_eq!((shapes(&ROW[..2]), shapes(&[])), (2, 0));
 }
@@ -227,7 +228,8 @@ fn copies_of_one_text_are_limited() {
     pres.extend(ids.iter().map(|id| (id.as_str(), "box", "n0", "t", "")));
     let lo = layout(&format!(r#"<dgm:alg type="lin"/><dgm:shape/>{BOX}"#));
     let d = data(&[&long], &pres);
-    let l = Layout::open(&d, &lo).unwrap();
-    let shown = l.nodes.iter().filter(|n| !n.text.is_empty()).count();
-    assert!((1..40).contains(&shown), "{shown}");
+    let room = Room::default();
+    let shown = || Layout::open(&d, &lo, &room).unwrap().nodes.iter().filter(|n| !n.text.is_empty()).count();
+    assert_eq!(shown(), 1, "2 MB in all, a little of it for the elements");
+    assert_eq!(shown(), 0, "for all the diagrams together");
 }

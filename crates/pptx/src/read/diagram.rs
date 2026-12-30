@@ -22,13 +22,46 @@ const MM: f64 = 72.0 / 25.4;
 /// Most presentation points drawn.
 const MAX_NODES: usize = 2000;
 const MAX_DEPTH: usize = 40;
-/// Most elements of the layout looked at to find the nodes the points were made from.
-const MAX_LOOKED_AT: usize = 4_000_000;
-/// Most text, and most XML of the drawing, copied from the parts, as [`weigh`] counts it. Many
-/// points can show the same text.
+/// Most elements of the layouts looked at to find the nodes the points were made from.
+const MAX_LOOKED_AT: usize = 20_000_000;
+/// Most XML in the drawings, as [`weigh`] counts it.
 const MAX_COPIED: usize = 32 << 20;
+/// Most text shown, in bytes. Whoever draws it lays out every letter, which takes hundreds of
+/// times that memory.
+const MAX_SHOWN: usize = 2 << 20;
 /// Font sizes, in points, as DrawingML allows them.
 const FONTS: (f64, f64) = (1.0, 4000.0);
+
+/// What is left for what a presentation only shows, all of it together: many points can show the
+/// same text, and many frames the same diagram.
+pub struct Room {
+    looks: Cell<usize>,
+    copied: Cell<usize>,
+    text: Cell<usize>,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Room { looks: Cell::new(MAX_LOOKED_AT), copied: Cell::new(MAX_COPIED), text: Cell::new(MAX_SHOWN) }
+    }
+}
+
+impl Room {
+    /// Take from `left` what `count` needs; when it needs more, nothing is left after it.
+    fn take(left: &Cell<usize>, count: impl FnOnce(usize) -> Option<usize>) -> bool {
+        let rest = count(left.get());
+        left.set(rest.unwrap_or(0));
+        rest.is_some()
+    }
+    /// Is there room to copy `e` into a drawing?
+    fn copy(&self, e: &El) -> bool {
+        Room::take(&self.copied, |left| weigh(e, left))
+    }
+    /// Is there room to show the text in `e`?
+    pub fn show(&self, e: &El) -> bool {
+        Room::take(&self.text, |left| spell(e, left))
+    }
+}
 
 /// One shape of the drawing, in points from the corner of the frame.
 #[derive(Clone, Debug)]
@@ -145,9 +178,7 @@ impl<'a> Node<'a> {
 struct Layout<'a> {
     /// The loops of the layout that others refer to.
     loops: HashMap<&'a str, &'a El>,
-    /// What is left of [`MAX_LOOKED_AT`] and of [`MAX_COPIED`].
-    looks: Cell<usize>,
-    room: usize,
+    room: &'a Room,
     points: Vec<Point<'a>>,
     nodes: Vec<Node<'a>>,
     /// The size of the whole.
@@ -178,11 +209,11 @@ struct Search<'b> {
 pub(super) use shape::tree;
 
 /// The shapes of a diagram `w` by `h` points; `None` if it has no presentation points to draw.
-fn draw<'a>(data: &'a El, layout: &'a El, w: f64, h: f64) -> Option<Vec<Drawn<'a>>> {
+fn draw<'a>(data: &'a El, layout: &'a El, w: f64, h: f64, room: &'a Room) -> Option<Vec<Drawn<'a>>> {
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
         return None;
     }
-    let mut l = Layout::open(data, layout)?;
+    let mut l = Layout::open(data, layout, room)?;
     // The text and the boxes depend on each other: lay out, fit the text, and again.
     // Fewer for a very large diagram.
     for _ in 0..(20_000 / l.nodes.len().max(1)).clamp(2, 80) {
@@ -200,6 +231,16 @@ fn weigh(e: &El, room: usize) -> Option<usize> {
     let own = 64 + e.name.len() + e.attrs.iter().map(|a| 48 + a.0.len() + a.1.len()).sum::<usize>();
     e.children.iter().try_fold(room.checked_sub(own)?, |left, c| match c {
         craft_xml::Node::El(c) => weigh(c, left),
+        craft_xml::Node::Text(t) | craft_xml::Node::CData(t) => left.checked_sub(t.len()),
+        _ => Some(left),
+    })
+}
+
+/// What is left of `room`, in bytes, after the text of `e`. Each element counts a little too, as a
+/// line break or an empty paragraph takes room without a letter.
+fn spell(e: &El, room: usize) -> Option<usize> {
+    e.children.iter().try_fold(room.checked_sub(8)?, |left, c| match c {
+        craft_xml::Node::El(c) => spell(c, left),
         craft_xml::Node::Text(t) | craft_xml::Node::CData(t) => left.checked_sub(t.len()),
         _ => Some(left),
     })
@@ -249,7 +290,7 @@ fn number(e: &El, attr: &str) -> Option<f64> {
 }
 
 impl<'a> Layout<'a> {
-    fn open(data: &'a El, layout: &'a El) -> Option<Layout<'a>> {
+    fn open(data: &'a El, layout: &'a El, room: &'a Room) -> Option<Layout<'a>> {
         let mut points = vec![];
         let mut by_id = HashMap::new();
         for el in data.child(Local("ptLst"))?.children(Local("pt")) {
@@ -326,8 +367,7 @@ impl<'a> Layout<'a> {
         }
         let mut l = Layout {
             loops,
-            looks: Cell::new(MAX_LOOKED_AT),
-            room: MAX_COPIED,
+            room,
             points,
             nodes: vec![],
             frame: (0.0, 0.0),
@@ -360,8 +400,7 @@ impl<'a> Layout<'a> {
         let mut shown = HashSet::new();
         for t in shows.get(&point).into_iter().flatten().filter(|t| shown.insert(**t)) {
             let Some(p) = self.points.get(*t) else { continue };
-            self.room = weigh(p.el, self.room).unwrap_or(0);
-            if self.room == 0 {
+            if p.el.child(Local("t")).is_some_and(|t| !self.room.show(t)) {
                 break;
             }
             text.push((*t, self.depth(*t) as u32));
@@ -486,7 +525,9 @@ impl<'a> Layout<'a> {
             return None;
         }
         for e in body.elements() {
-            self.looks.set(self.looks.get().checked_sub(1)?);
+            if !Room::take(&self.room.looks, |left| left.checked_sub(1)) {
+                return None;
+            }
             let found = match e.local() {
                 "layoutNode" => (e.attr_local("name") == Some(s.name)).then_some(e),
                 "forEach" => {

@@ -645,7 +645,8 @@ fn drawn_diagram(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usiz
     let colours = target("r:cs").and_then(|t| imp.pkg.xml(&t));
     let styles = target("r:qs").and_then(|t| imp.pkg.xml(&t));
     let x = frame.xfrm?;
-    let (tree, level) = super::diagram::tree(&data.root, &layout.root, colours.as_ref().map(|d| &d.root), styles.as_ref().map(|d| &d.root), x.w, x.h);
+    let (tree, level) =
+        super::diagram::tree(&data.root, &layout.root, colours.as_ref().map(|d| &d.root), styles.as_ref().map(|d| &d.root), (x.w, x.h), &imp.drawn);
     // Its pictures are those of the data part.
     let dpart = Part::new(imp.pkg, &data_name, &data);
     let mut sub = IdCtx { fresh: true, ..Default::default() };
