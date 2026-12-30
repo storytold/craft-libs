@@ -45,6 +45,8 @@ jobs:
   # as the commit status `lint`. The commands are those of workspace.yml's Linux lint leg, with clippy for the crates that
   # own a changed file. Every command runs, so one run shows every problem. It picks the pull request's head itself: after a
   # push in the seconds between that and the `resolve` job, start the workflow again, as after every push.
+  # A build of single crates needs libwayland-dev, here and in the `test` job: the build of the whole workspace has
+  # winit's `dlopen`, which opens libwayland-client when it runs, and without that feature wayland-sys links it.
   lint:
     permissions:
       contents: read
@@ -54,7 +56,7 @@ jobs:
     with:
       pr: ${{ inputs.pr }}
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
       targets: ""
       tools: ""
       timeout-minutes: 60
@@ -250,7 +252,7 @@ jobs:
           craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
           linux-env: WGPU_BACKEND=vulkan
           dev-strip: "true"
-          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
           tools: cargo-nextest@0.9.150
           cache-version: ${{ steps.cache.outputs.version }}
           cache-job: gate
