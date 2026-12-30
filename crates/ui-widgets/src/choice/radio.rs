@@ -6,9 +6,9 @@ use crate::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, GroupHandle, GroupKind, GroupState, Input, MeasureCx,
     PaintUi, Pointer as _, Props as _, Remember as _, Role, Styled as _, Validity,
 };
-use crate::primitives::glyph;
 use crate::runtime::env::EnvValue;
 use crate::runtime::focus::{ActivateKeys, KeyUse};
+use crate::style::marks;
 use crate::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::{Metrics, NavShape, Roving, Value};
 use craft_theme::Stateful;
@@ -232,7 +232,7 @@ impl<T: Value + 'static> Component for Radio<T> {
         // A rectangle with full corner radius strokes inside its bounds, so the ring keeps the cell's width.
         draw.surface_look(Rect::from_center_size(center, Vec2::splat(cx.style.icon)), &super::rounded(&cx.style.well, cx.style.icon), cx.state());
         if self.checked {
-            draw.fill(&glyph::dot(center, cx.style.icon), cx.resolve(&cx.style.dot));
+            draw.dot_mark(marks::RADIO, center, cx.style.icon, cx.resolve(&cx.style.dot));
         }
     }
 

@@ -1,7 +1,9 @@
 //! The viewer's integration tests: one binary, run by `libtest-mimic` over the registered trials.
 
+pub(crate) mod frame_looks;
 pub(crate) mod mock;
 pub(crate) mod overview;
+pub(crate) mod own_marks;
 pub(crate) mod panels;
 pub(crate) mod registry;
 pub(crate) mod scene_browse;

@@ -11,7 +11,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
@@ -76,6 +76,8 @@ pub struct PerspectiveWarpStyle {
     pub corner_fill: StyleColor,
     /// A corner's diameter.
     pub corner: f32,
+    /// A corner's outline: a circle.
+    pub corner_shape: HandleShape,
     /// How far from a corner a press takes it, and the distance within which a dragged corner snaps to another plane's
     /// corner, in points: change it with `corner`.
     pub reach: f32,
@@ -399,6 +401,7 @@ impl Component for PerspectiveWarp<'_> {
             line: cx.color(overlay.line),
             corner_fill: cx.color(overlay.handle_fill),
             corner: tokens.size.handle.md,
+            corner_shape: HandleShape::Circle,
             reach: tokens.size.hit.target,
         }
     }
@@ -462,9 +465,9 @@ impl Component for PerspectiveWarp<'_> {
             outline.push(outline[0]);
             draw.stroke(&PaintShape::Path(outline.clone()), StrokeWidth::Thin, style.line);
             for &at in &outline[..4] {
-                let disc = PaintShape::Circle(at, style.corner / 2.0);
-                draw.fill(&disc, style.corner_fill);
-                draw.stroke(&disc, StrokeWidth::Thin, style.line);
+                let shape = style.corner_shape.outline(at, style.corner);
+                draw.fill(&shape, style.corner_fill);
+                draw.stroke(&shape, StrokeWidth::Thin, style.line);
             }
         }
         if let Some((start, to)) = cx.recall::<Band>().0 {

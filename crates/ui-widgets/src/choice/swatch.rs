@@ -17,7 +17,7 @@ use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
 use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, Ink, RuleWidth, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceKind, TypeRole,
-    UiTokens, resolve_style,
+    UiTokens, marks, resolve_style,
 };
 use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Opacity, Rgba, Srgba, Stateful, States, over};
@@ -805,12 +805,16 @@ fn paint_mark_in(draw: &Draw<'_>, ring: &RingWell, room: Rect, mark: MixedMark, 
         return;
     }
     if mark == MixedMark::Dash {
+        let color = ink.map_or(StrokeColor::from(style.ring_mark), StrokeColor::from);
+        if draw.own_mark(marks::MIXED, Rect::from_center_size(room.center(), ring.well.size().min(room.size())), color) {
+            return;
+        }
         // `glyph::dash` is half as long as its rect is wide: the length it has in the whole well, or the room's width
         // less an outline's width at each end where there is room for it.
         let length = (room.width() - 2.0 * ring.line).max(ring.line).min(room.width());
         let bounds = Rect::from_center_size(room.center(), Vec2::new(ring.well.width().min(2.0 * length), room.height()));
         let width = draw.width(StrokeWidth::Medium).min(room.height());
-        draw.stroke(&glyph::dash(bounds), DataWidth::points(width), ink.map_or(StrokeColor::from(style.ring_mark), StrokeColor::from));
+        draw.stroke(&glyph::dash(bounds), DataWidth::points(width), color);
         return;
     }
     draw.mark_within(&style.inked(TextRun::new("?").role(TypeRole::Caption), ink), room);

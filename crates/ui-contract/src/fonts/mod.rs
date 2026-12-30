@@ -72,6 +72,13 @@ impl FontRef {
     pub fn family(&self) -> FontFamily {
         self.0.clone()
     }
+
+    /// This face, or the interface face where egui has none for the family in this pass, as `TextRun` falls back: for a
+    /// component that lays a look's text out as a document run, which would draw no glyphs.
+    #[doc(hidden)]
+    pub fn or_proportional(self, ctx: &Context) -> FontRef {
+        if egui_fonts::has_family(ctx, &self) { self } else { FontRef::proportional() }
+    }
 }
 
 /// Whether the installed stack can draw `language`'s scripts (`Stack::covers_language`); `with_system` also asks the

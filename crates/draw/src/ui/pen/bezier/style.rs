@@ -3,6 +3,8 @@
 use craft_behavior::Metrics;
 use craft_ui::style::{ComponentStyle, FocusLook, HandleLook, StyleColor, StyleCx};
 
+use super::mark::corner_share;
+
 /// The style of the path overlay: the line and handle colours of the theme, which a path's own colour or the Path
 /// Options replace.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -68,6 +70,7 @@ impl BezierStyle {
     pub(super) fn handle_reach(&self, feather: f32) -> f32 {
         let side = self.control.side.max(self.close.side);
         let stroke = self.control.stroke_width.max(self.close.stroke_width);
-        self.reach.max(side / 2.0 + stroke + self.halo_width + feather.max(0.0))
+        let share = corner_share(&self.control).max(corner_share(&self.close));
+        self.reach.max(side / 2.0 + share * stroke + share * self.halo_width + feather.max(0.0))
     }
 }

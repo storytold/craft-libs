@@ -7,7 +7,7 @@ use crate::contract::{
 };
 use crate::display::{Kbd, KbdStyle};
 use crate::list::RowStyleCx as _;
-use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
+use crate::primitives::{HAlign, IconSpec, TextRun};
 use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandKind, CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
@@ -1130,16 +1130,11 @@ impl Component for MenuItem<'_> {
             // One mark per row: a checked row's check wins over its swatch, which the swatch painter every icon swatch
             // uses draws otherwise.
             match (mark, self.swatch) {
-                // A menu's radio pair is ● and ○: the chosen row's disc fills the ring the others show, so the two are
-                // one size and the mark column stays even.
-                (Some(Mark::Radio(true)), _) => {
-                    draw.fill(&glyph::ring(square.center(), side), ink);
-                    draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink);
-                }
-                (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
-                (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Radio(true)), _) => draw.filled_radio_mark(square.center(), side, ink),
+                (Some(Mark::Check(MarkState::On)), _) => draw.check_mark(square, ink),
+                (Some(Mark::Check(MarkState::Mixed)), _) => draw.mixed_mark(square, ink),
                 (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
-                (Some(Mark::Radio(false)), None) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
+                (Some(Mark::Radio(false)), None) => draw.empty_radio_mark(square.center(), side, ink),
                 _ => {}
             }
         }
@@ -1156,33 +1151,40 @@ impl Component for MenuItem<'_> {
         let look = self.label_look(cx.style);
         let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().look(look).color(cx.resolve(&look.color));
         // A sample-only row draws no label: the label stays its accessible name and its mnemonic source.
-        let mut label_width = 0.0;
-        if !self.sample_replaces_label() {
-            let layout = draw.layout(&run, placed.label.width());
-            let size = layout.size();
-            label_width = size.x;
-            let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
-            let y = placed.label.center().y - size.y / 2.0;
-            draw.galley(pos2(x, y), &layout);
-        }
+        let label = (!self.sample_replaces_label()).then(|| draw.layout(&run, placed.label.width()));
+        let label_width = label.as_ref().map_or(0.0, |layout| layout.size().x);
         // A detail after the label takes what the label leaves of its room, the shortcut gap after it, and cuts first.
         let after_gap = cx.style.shortcut_gap.max(gap);
-        if detail_after
-            && let Some(run) = &detail_run
-            && placed.label.width() - label_width - after_gap > 0.0
-        {
-            let (room, _) = Flow::new(placed.label, rtl).take_end(placed.label.width() - label_width - after_gap);
-            let layout = draw.layout(&run.clone().elide(), room.width());
+        let left = placed.label.width() - label_width - after_gap;
+        let after = detail_run.as_ref().filter(|_| detail_after && left > 0.0).map(|run| {
+            let (room, _) = Flow::new(placed.label, rtl).take_end(left);
+            (room, draw.layout(&run.clone().elide(), room.width()))
+        });
+        // A look that centres the label or ends it moves the two as one line.
+        let aligned = run.align != HAlign::Start;
+        let label_room = match &after {
+            Some((_, detail)) if aligned => Flow::new(placed.label, rtl).take_end(after_gap + detail.size().x).1.rect(),
+            _ => placed.label,
+        };
+        let mut moved = 0.0;
+        if let Some(layout) = &label {
+            let size = layout.size();
+            let x = draw.text_x(label_room, &run, layout);
+            if aligned {
+                moved = x - if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
+            }
+            draw.galley(pos2(x, placed.label.center().y - size.y / 2.0), layout);
+        }
+        if let Some((room, layout)) = &after {
             let size = layout.size();
             let x = if rtl { room.max.x - size.x } else { room.min.x };
-            draw.galley(pos2(x, room.center().y - size.y / 2.0), &layout);
+            draw.galley(pos2(x + moved, room.center().y - size.y / 2.0), layout);
         }
         // The detail under the label starts where the label starts, under the label line.
         if !detail_after && let Some(run) = &detail_run {
-            let layout = draw.layout(&run.clone().elide(), placed.label.width());
-            let size = layout.size();
-            let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
-            draw.galley(pos2(x, line.max.y), &layout);
+            let run = run.clone().elide();
+            let layout = draw.layout(&run, placed.label.width());
+            draw.galley(pos2(draw.text_x(placed.label, &run, &layout), line.max.y), &layout);
         }
         // Samples start at one edge of the shared column, after its gap, so a level's samples line up; a sample-only
         // row's sample takes the label's room and the column.

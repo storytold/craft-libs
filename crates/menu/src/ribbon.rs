@@ -554,7 +554,7 @@ impl RibbonMenuRequest {
 /// 240 bars of the light theme).
 const BODY_LIFT: u8 = 153;
 
-/// The style of the ribbon's group row: its sizes, the fill behind the groups and the distance a tab change slides them.
+/// The style of the ribbon's group row: its sizes, its fill and rules, and the distance a tab change slides them.
 /// The row shows in two regions with this style, the outer one around the inner one that slides.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -579,12 +579,14 @@ pub struct RibbonRowStyle {
     pub pad: f32,
     /// The room before the first group (`space.pad.regular`), as the old ribbon kept it.
     pub start: f32,
-    /// The body's fill selected by `RibbonLook::body`.
+    /// The row's fill; `RibbonLook::body` chooses the one it starts from.
     pub fill: Option<craft_ui::style::StyleColor>,
-    /// The corner radius of a card body (`RibbonBody::Card`): a surface's, as a card standing inset on the window's
-    /// surface takes.
+    /// The corner radius of the fill: a surface's for a card (`RibbonBody::Card`), which stands inset on the window's
+    /// surface.
     pub radius: f32,
-    /// The outer region's room around a card (the card's margin), and the inner region's room inside it.
+    /// The rules along the row's top and bottom edge, which a band has.
+    pub rule: Option<craft_ui::style::RuleLook>,
+    /// The outer region's room around the fill (a card's margin), and the inner region's room inside it.
     #[style(
         closed = "the outer region keeps the card's margin by it and the inner one the room in the card; a `TokenAdjust` changes the spaces both take"
     )]
@@ -675,7 +677,8 @@ impl Component for Region {
                 RibbonBody::Card => Some(cx.color(cx.tokens.color.surface.raised)),
                 _ => None,
             },
-            radius: cx.tokens.shape.radius.surface,
+            radius: if look.body == RibbonBody::Card { cx.tokens.shape.radius.surface } else { 0.0 },
+            rule: (look.body == RibbonBody::Band).then(|| cx.rule(craft_ui::style::RuleKind::Divider)),
             inset,
         };
         style.metrics = style.metrics.padding(style.inset);
@@ -688,19 +691,20 @@ impl Component for Region {
         if self.senses { Sense::SURFACE } else { Sense::empty() }
     }
 
-    /// The outer region paints the band's rules, or the card: the chosen surface, rounded and edgeless, inside its margin.
+    /// The outer region paints the row's fill inside its margin, and its rules at the top and bottom edge.
     fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(fill) = cx.style.fill.filter(|_| self.senses) else { return };
-        let draw = ui.draw();
-        if cx.env.get::<RibbonLook>().body == RibbonBody::Card {
-            let card = craft_behavior::Flow::new(cx.rect, cx.env.direction().is_rtl()).inset(cx.style.inset);
-            let shape = craft_ui::primitives::PaintShape::Rect(card, craft_ui::style::UiTokens::corner(cx.style.radius));
-            draw.fill(&shape, fill);
+        if !self.senses {
             return;
         }
-        draw.fill(&craft_ui::primitives::PaintShape::Rect(cx.rect, egui::CornerRadius::ZERO), fill);
-        for side in [craft_ui::primitives::RectSide::Top, craft_ui::primitives::RectSide::Bottom] {
-            draw.edge_rule(craft_ui::style::RuleKind::Divider, cx.rect, side);
+        let draw = ui.draw();
+        if let Some(fill) = cx.style.fill {
+            let card = craft_behavior::Flow::new(cx.rect, cx.env.direction().is_rtl()).inset(cx.style.inset);
+            draw.fill(&craft_ui::primitives::PaintShape::Rect(card, craft_ui::style::UiTokens::corner(cx.style.radius)), fill);
+        }
+        if let Some(rule) = &cx.style.rule {
+            for side in [craft_ui::primitives::RectSide::Top, craft_ui::primitives::RectSide::Bottom] {
+                draw.edge_rule_with(rule, cx.rect, side);
+            }
         }
     }
 

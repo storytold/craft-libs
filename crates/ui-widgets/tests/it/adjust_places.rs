@@ -1,22 +1,25 @@
 //! `Adjust` on the room around a control's parts: what is drawn stays where it takes presses and in line with the parts
 //! beside it.
 
-use craft_behavior::{Insets, Mixed};
+use craft_behavior::{IconId, Insets, Mixed};
 use craft_i18n::Direction;
 use craft_theme::TypeRole;
-use craft_ui::buttons::{SplitButton, SplitButtonStyle};
-use craft_ui::contract::{Bind, Entry, LeastWidth, MeasureCx, PaintUi, Props as _, Show as _, ShowContainer as _};
+use craft_ui::buttons::{IconButton, PopupMark, SplitButton, SplitButtonStyle};
+use craft_ui::contract::{Bind, Entry, LeastWidth, MeasureCx, PaintUi, PopupKind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::graph::{Node, NodeId, NodeKind, NodeStyle};
 use craft_ui::layout_components::{LayoutStyle, Stack};
+use craft_ui::list::{ListRow, ListRowStyle};
+use craft_ui::menu::{Menu, MenuDetailPlace, MenuItem, MenuItemStyle};
 use craft_ui::pickers::{
     Anchor9, Calendar, CalendarStyle, CalendarView, DatePrecision, PickedDate, ReferencePoint, ReferencePointLook, ReferencePointStyle,
 };
+use craft_ui::primitives::HAlign;
 use craft_ui::runtime::env::{Label, Overrides, with_env};
-use craft_ui::style::Adjust;
+use craft_ui::style::{Adjust, OwnIcons, marks};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::value_drag::{PointPicker, PointPickerStyle, RangeSlider, RangeSliderStyle};
-use egui::{Rect, Shape, Ui, Vec2, vec2};
+use egui::{Rect, Shape, TextureId, Ui, Vec2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -219,5 +222,76 @@ fn a_padded_stack_of_a_roles_width_ends_with_its_text() {
         fixture.room(vec2(1000.0, 800.0)).settle();
         let (stack, text) = ends.get();
         assert!((stack - text).abs() < SAME, "{words} words end at {text}, the stack at {stack}");
+    }
+}
+
+/// The rects of the icons in `fixture`, in paint order.
+fn icons(fixture: &mut Fixture) -> Vec<Rect> {
+    let textured = |shape: &Shape| match shape {
+        Shape::Rect(shape) => shape.brush.as_ref().is_some_and(|brush| brush.fill_texture_id != TextureId::default()),
+        Shape::Mesh(mesh) => mesh.texture_id != TextureId::default(),
+        _ => false,
+    };
+    fixture.frame_shapes().iter().filter(|shape| textured(shape)).map(Shape::visual_bounding_rect).collect()
+}
+
+/// An app's own icon for the arrow of a menu button hangs under the glyph and inside the button.
+#[trial]
+fn an_own_menu_arrow_stands_between_the_glyph_and_the_buttons_edge() {
+    static STAR: OwnIcons = OwnIcons::new("test.menu-star", &[(marks::MENU_BUTTON, "star")]);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(|ui| {
+            with_env(
+                ui,
+                |scope| _ = scope.own_icons(&STAR),
+                |ui| _ = IconButton::new(IconId::new("plus")).label("Add").popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui),
+            );
+        });
+        fixture.direction(direction);
+        fixture.settle();
+        let button = fixture.by_label("Add").expect("the button").rect;
+        let shown = icons(&mut fixture);
+        let [glyph, mark] = shown[..] else { panic!("the glyph and the mark show: {shown:?}") };
+        assert!(mark.top() >= glyph.bottom() - SAME, "{direction:?}: the mark {mark:?} is under the glyph {glyph:?}");
+        assert!(button.expand(SAME).contains_rect(mark), "{direction:?}: the mark {mark:?} is inside the button {button:?}");
+    }
+}
+
+static CENTRED_ITEM: Adjust<MenuItemStyle> = Adjust::new("test.centred-item", |style, _| style.text.align = Some(HAlign::Center));
+static ENDED_ITEM: Adjust<MenuItemStyle> = Adjust::new("test.ended-item", |style, _| style.text.align = Some(HAlign::End));
+static CENTRED_ROW: Adjust<ListRowStyle> = Adjust::new("test.centred-row", |style, _| style.text.align = Some(HAlign::Center));
+static ENDED_ROW: Adjust<ListRowStyle> = Adjust::new("test.ended-row", |style, _| style.text.align = Some(HAlign::End));
+
+/// A label that an app centres or ends keeps clear of the detail after it on its line, which follows it in reading order.
+#[trial]
+fn a_detail_follows_a_label_wherever_the_look_puts_it() {
+    const DETAIL: &str = "in the shared folder";
+    fn item(ui: &mut Ui) {
+        Menu::inline("Recent").show(ui, |ui, _| {
+            MenuItem::new("A row that is wider than the label and the detail of the other one together").show(ui);
+            MenuItem::new("Poster").detail(DETAIL).detail_place(MenuDetailPlace::After).show(ui);
+        });
+    }
+    fn row(ui: &mut Ui) {
+        let place = Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(300.0, 24.0));
+        let _ = ListRow::new("Poster").detail(DETAIL).detail_after().show_at(ui, place);
+    }
+    type Case = (&'static str, fn(&mut Ui), Change);
+    let cases: [Case; 4] = [
+        ("centred item", item, |scope| _ = scope.adjust(&CENTRED_ITEM)),
+        ("ended item", item, |scope| _ = scope.adjust(&ENDED_ITEM)),
+        ("centred row", row, |scope| _ = scope.adjust(&CENTRED_ROW)),
+        ("ended row", row, |scope| _ = scope.adjust(&ENDED_ROW)),
+    ];
+    for (name, show, change) in cases {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut fixture = Fixture::new(move |ui| with_env(ui, change, show));
+            fixture.direction(direction);
+            fixture.room(vec2(800.0, 400.0)).settle();
+            let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).expect("the text is painted").rect;
+            let (label, detail) = (text("Poster"), text(DETAIL));
+            let gap = if direction == Direction::Ltr { detail.left() - label.right() } else { label.left() - detail.right() };
+            assert!(gap > 0.0, "{name}, {direction:?}: the detail {detail:?} follows the label {label:?}");
+        }
     }
 }

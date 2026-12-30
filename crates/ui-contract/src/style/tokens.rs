@@ -130,6 +130,12 @@ impl UiTokens {
         Self::with_icons(Arc::new(tokens), self.mode, self.contrast, self.density, self.icons.clone(), self.app_icons.clone())
     }
 
+    /// This set drawing the app's own icons of `lists`.
+    pub(crate) fn with_own_icons(&self, lists: &super::OwnLists) -> Self {
+        let icons = Icons { own: lists.clone(), ..self.icons.clone() };
+        Self::with_icons(self.tokens.clone(), self.mode, self.contrast, self.density, icons, self.app_icons.clone())
+    }
+
     /// What SVG icons are drawn from.
     pub(crate) fn icons(&self) -> &Icons {
         &self.icons
@@ -242,6 +248,10 @@ fn content_key(
     app_icons.map(AppIconSet::key).hash(&mut hasher);
     if let Some((added, _)) = &icons.added {
         added.key().hash(&mut hasher);
+    }
+    for lists in [&*icons.own.app, &*icons.own.scopes] {
+        lists.len().hash(&mut hasher);
+        lists.iter().for_each(|list| list.key().hash(&mut hasher));
     }
     hasher.finish()
 }
