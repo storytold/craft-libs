@@ -92,7 +92,7 @@ fn decode_status(error: RawError) -> &'static str {
         RawError::NotRaw => "not_raw",
         RawError::Unsupported(_) => "unsupported",
         RawError::Corrupt(_) => "corrupt",
-        RawError::Limit(_) | RawError::Tiff(TiffError::Limit(_)) => "decode_limit",
+        RawError::Limit(_) | RawError::OverSamples { .. } | RawError::Tiff(TiffError::Limit(_)) => "decode_limit",
         RawError::Tiff(_) => "tiff_error",
     }
 }

@@ -1587,8 +1587,9 @@ fn the_sample_limit_is_enforced() {
     limits.max_samples = 20 * 12;
     assert_eq!(craft_raw::decode_with(&file, &limits).unwrap().data, RawData::U16(px));
     limits.max_samples = 20 * 12 - 1;
-    assert_eq!(craft_raw::decode_with(&file, &limits).err(), Some(craft_raw::RawError::Limit("image too large")));
-    assert_eq!(craft_raw::probe_info_with(&file, &limits).err(), Some(craft_raw::RawError::Limit("image too large")));
+    let over = craft_raw::RawError::OverSamples { declared: 20 * 12, allowed: 20 * 12 - 1 };
+    assert_eq!(craft_raw::decode_with(&file, &limits).err(), Some(over.clone()));
+    assert_eq!(craft_raw::probe_info_with(&file, &limits).err(), Some(over));
     // a limit above the crate's own ceiling is held to it
     limits.max_samples = usize::MAX;
     assert!(craft_raw::decode_with(&file, &limits).is_ok());

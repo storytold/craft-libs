@@ -160,9 +160,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let info = ifd0.image()?;
     let (w, hgt) = (info.width as usize, info.height as usize);
     let bits = info.bits() as u32;
-    if w == 0 || hgt == 0 || w.saturating_mul(hgt) > limits.samples() {
-        return Err(RawError::Limit("image too large"));
-    }
+    limits.admit(w.checked_mul(hgt).filter(|&n| n > 0))?;
     let make = ifd0.string(t::MAKE).unwrap_or_default();
     let mn =
         tiff.exif().and_then(|e| e.get(t::MAKER_NOTE)).and_then(|e| makernote::parse_makernote(bytes, e.offset, e.count() as u64, tiff.order, &make));

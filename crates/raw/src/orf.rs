@@ -211,7 +211,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     if w > u32::MAX as usize || h > u32::MAX as usize {
         return Err(RawError::Limit("ORF dimensions exceed u32::MAX"));
     }
-    let n = w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    let n = limits.admit(w.checked_mul(h).filter(|&n| n > 0))?;
     if info.compression != 1 {
         return Err(RawError::Unsupported(format!("ORF compression {}", info.compression)));
     }
@@ -549,7 +549,7 @@ mod tests {
         let bytes = orf_with(64, 4, 16, zero_compressed(64, 4), Some(RGGB));
         let limits = Limits { max_samples: 255, ..Default::default() };
         for result in [crate::decode_with(&bytes, &limits).map(|_| ()), crate::probe_info_with(&bytes, &limits).map(|_| ())] {
-            assert!(matches!(result, Err(RawError::Limit(_))));
+            assert!(matches!(result, Err(RawError::OverSamples { declared: 256, allowed: 255 })));
         }
     }
 

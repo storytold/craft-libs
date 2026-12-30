@@ -29,16 +29,25 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, caller: &Limits) -> Result<RawIma
     // (2³⁰) would let a malformed file ask for gigabytes. No sample may be filled after the
     // entropy stream ends (the crate allows one 64-sample block by default): every corpus file
     // ends exactly on its frame, so a shorter stream is a truncated file and is `Corrupt`.
-    let mut limits = craft_crw::Limits::default();
-    limits.max_stream_end_fill = 0;
-    limits.max_samples = limits.max_samples.min(caller.samples());
+    let mut own = craft_crw::Limits::default();
+    own.max_stream_end_fill = 0;
+    let mut limits = own;
+    limits.max_samples = own.max_samples.min(caller.samples());
+    // craft-crw doesn't say whose limit it was: the caller's, when its own lets the header through
+    let refused = |e| match e {
+        craft_crw::Error::LimitExceeded(_) => {
+            let over = craft_crw::header(bytes, &own).ok().and_then(|h| caller.admit(h.width.checked_mul(h.height)).err());
+            over.unwrap_or_else(|| map_err(e))
+        }
+        e => map_err(e),
+    };
     let full = mode == Mode::Full;
     let (h, samples, black, white) = if full {
-        let img = craft_crw::decode(bytes, &limits).map_err(map_err)?;
+        let img = craft_crw::decode(bytes, &limits).map_err(refused)?;
         let black = BlackLevel { repeat_rows: 2, repeat_cols: 2, values: img.black.values.to_vec(), delta_h: vec![], delta_v: vec![] };
         (img.header, img.samples, black, img.white)
     } else {
-        let h = craft_crw::header(bytes, &limits).map_err(map_err)?;
+        let h = craft_crw::header(bytes, &limits).map_err(refused)?;
         let white = ((1u32 << h.bits.clamp(1, 16)) - 1) as f32;
         (h, Vec::new(), BlackLevel::uniform(0.0), white)
     };
@@ -265,7 +274,7 @@ mod tests {
         let f = synthetic_crw("Canon EOS D60");
         let mut small = Limits { max_samples: W * H - 1, ..Limits::default() };
         for mode in [Mode::Header, Mode::Full] {
-            assert_eq!(decode(&f, mode, &small).err(), Some(RawError::Limit("image too large")), "{mode:?}");
+            assert_eq!(decode(&f, mode, &small).err(), Some(RawError::OverSamples { declared: W * H, allowed: W * H - 1 }), "{mode:?}");
         }
         small.max_samples = W * H;
         assert!(decode(&f, Mode::Header, &small).is_ok());

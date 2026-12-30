@@ -142,8 +142,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let raw = raw_ifd(&tiff).ok_or_else(|| RawError::Unsupported("Samsung raw image not found".into()))?;
     let info = raw.image()?;
     let (w, h) = (info.width as usize, info.height as usize);
-    let n =
-        w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples() && *n <= isize::MAX as usize / 2).ok_or(RawError::Limit("image too large"))?;
+    let n = limits.admit(w.checked_mul(h).filter(|&n| n > 0 && n <= isize::MAX as usize / 2))?;
     let chunks = info.chunks(bytes.len() as u64);
 
     let src = match chunks.as_slice() {

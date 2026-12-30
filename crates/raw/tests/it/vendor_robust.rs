@@ -72,7 +72,7 @@ fn compressed_srw_seeds_decode_and_obey_limits() {
         if code == 32772 {
             assert_eq!(raw.cfa.unwrap().name(), "RGGB");
         }
-        assert!(matches!(craft_raw::decode_with(&file, &limits), Err(craft_raw::RawError::Limit(_))));
+        assert!(matches!(craft_raw::decode_with(&file, &limits), Err(craft_raw::RawError::OverSamples { .. })));
     }
 }
 

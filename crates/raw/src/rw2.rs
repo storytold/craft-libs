@@ -585,7 +585,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     if w == 0 || h == 0 {
         return Err(RawError::Corrupt("RW2 without sensor size".into()));
     }
-    let n = w.checked_mul(h).filter(|n| *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    let n = limits.admit(w.checked_mul(h))?;
     let bits = ifd0.u32(BITS).unwrap_or(12);
     let encoding = encoding(ifd0, bits)?;
     let src = || {

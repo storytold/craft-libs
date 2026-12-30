@@ -92,9 +92,7 @@ impl Layout {
         if width == 0 || height == 0 || width > u32::MAX as usize || height > u32::MAX as usize {
             return Err(RawError::Limit("sRAW dimensions exceed u32::MAX"));
         }
-        if width.checked_mul(height).and_then(|p| p.checked_mul(3)).is_none_or(|s| s > limits.samples()) {
-            return Err(RawError::Limit("sRAW image too large"));
-        }
+        limits.admit(width.checked_mul(height).and_then(|p| p.checked_mul(3)))?;
         Ok(Layout { width, height, vertical, widths, rows, mcu, frame_width, frame_height })
     }
 }
