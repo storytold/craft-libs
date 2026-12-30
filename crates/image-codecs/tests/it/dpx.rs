@@ -513,6 +513,22 @@ fn cineon_frames_saved_as_cineon_keep_their_code_values_and_reopen_identically()
     }
 }
 
+/// Cineon 4.5, field 1.12: 0 is left to right and top to bottom, 1 left to right and bottom to top,
+/// 2 right to left and top to bottom, 3 right to left and bottom to top.
+#[test]
+fn cineon_frames_open_upright_whatever_order_their_lines_are_stored_in() {
+    // Two rows of three pixels, and the same picture as each code stores it.
+    for (code, stored) in [(0u8, [1u16, 2, 3, 4, 5, 6]), (1, [4, 5, 6, 1, 2, 3]), (2, [3, 2, 1, 6, 5, 4]), (3, [6, 5, 4, 3, 2, 1])] {
+        let mut file = cineon_bytes(1, 3, 2, &stored);
+        file[192] = code;
+        assert_eq!(
+            cineon_written(&encode(&decode(&file).unwrap(), Format::Cineon, &EncodeOptions::default()).unwrap()),
+            (1, 3, 2, vec![1, 2, 3, 4, 5, 6]),
+            "orientation {code}"
+        );
+    }
+}
+
 #[test]
 fn cineon_header_follows_the_kodak_layout() {
     let img = decode(&cineon_bytes(3, 4, 2, &cineon_codes(24))).unwrap();
