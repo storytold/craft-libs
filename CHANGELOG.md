@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-zip: check a whole archive before using any of it
+
+- New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
+  that disagrees with the central directory, also when the caller would not read that entry. It keeps nothing it unpacks,
+  has its own size limit, reports progress and can be stopped. Reads are unchanged.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

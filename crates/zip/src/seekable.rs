@@ -7,6 +7,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 use crate::entry::{has_traversal_component, has_traversal_component_bytes};
 use crate::{Budget, Error, MetadataReader, check_entry_count_seekable};
 
+mod verify;
+
 /// Why an indexed seekable archive exceeded its caller's limits.
 #[derive(Debug, thiserror::Error)]
 pub enum InspectError {
