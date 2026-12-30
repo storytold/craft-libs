@@ -8,6 +8,8 @@
 use std::io::{ErrorKind, Read, Seek};
 use std::ops::ControlFlow;
 
+use zip::CompressionMethod;
+
 use super::SeekableArchive;
 use crate::{Budget, Error};
 
@@ -64,9 +66,11 @@ impl<R: Read + Seek> SeekableArchive<R> {
     ) -> Result<ControlFlow<(), u64>, String> {
         {
             // Some writers mark an empty file or folder as deflated and store nothing for it, not even
-            // the two bytes of an empty DEFLATE stream. There is nothing to unpack.
+            // the two bytes of an empty DEFLATE stream. There is nothing to unpack. An empty entry that
+            // is encrypted or uses another method goes on, so that opening it refuses it.
             let raw = self.zip.by_index_raw(index).map_err(|e| e.to_string())?;
-            if raw.size() == 0 && raw.compressed_size() == 0 && raw.crc32() == 0 {
+            let readable = !raw.encrypted() && matches!(raw.compression(), CompressionMethod::Stored | CompressionMethod::Deflated);
+            if readable && raw.size() == 0 && raw.compressed_size() == 0 && raw.crc32() == 0 {
                 return Ok(ControlFlow::Continue(0));
             }
         }

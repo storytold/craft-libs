@@ -66,13 +66,20 @@ fn damage_in_an_entry_the_caller_ignores_refuses_the_archive() {
             bytes[at] ^= 1;
         }
     }
+    /// Declare `by` more bytes than there are, in both headers.
+    fn resize(bytes: &mut [u8], by: i32) {
+        for at in [header(bytes, LOCAL, 1) + SIZE.0, header(bytes, CENTRAL, 1) + SIZE.1] {
+            let size = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            bytes[at..at + 4].copy_from_slice(&size.checked_add_signed(by).unwrap().to_le_bytes());
+        }
+    }
     let damages: [(&str, Damage); 9] = [
         ("a data byte", |b| flip(b, Some(30 + 11 + 5), None)),
         ("the checksum in both headers", |b| flip(b, Some(CRC.0), Some(CRC.1))),
         ("the checksum in the local header", |b| flip(b, Some(CRC.0), None)),
         ("the checksum in the central header", |b| flip(b, None, Some(CRC.1))),
-        ("a longer length in both headers", |b| flip(b, Some(SIZE.0), Some(SIZE.1))),
-        ("a shorter length in both headers", |b| flip(b, Some(SIZE.0 + 1), Some(SIZE.1 + 1))),
+        ("a longer length in both headers", |b| resize(b, 1)),
+        ("a shorter length in both headers", |b| resize(b, -1)),
         ("the length in the local header", |b| flip(b, Some(SIZE.0), None)),
         ("the name in the local header", |b| flip(b, Some(30), None)),
         ("the method in the local header", |b| flip(b, Some(8), None)),
@@ -91,11 +98,16 @@ fn damage_in_an_entry_the_caller_ignores_refuses_the_archive() {
 #[test]
 fn an_entry_that_cannot_be_checked_refuses_the_archive() {
     // Bit 0 of the flags is encryption; 99 is a method no reader here decodes.
-    for (what, local, central, value) in [("encrypted", 6, 8, 1), ("unknown method", 8, 10, 99)] {
-        let mut bytes = pack(Compression::Stored);
-        let (l, c) = (header(&bytes, LOCAL, 1), header(&bytes, CENTRAL, 1));
-        (bytes[l + local], bytes[c + central]) = (value, value);
-        assert!(matches!(verify(&bytes), Err(Error::Entry { name, .. }) if name == "preview.jpg"), "{what}");
+    let mut empty = Writer::new();
+    empty.add("wanted.cube", b"0 0 0", Compression::Stored).unwrap();
+    empty.add("preview.jpg", b"", Compression::Stored).unwrap();
+    for (size, intact) in [("full", pack(Compression::Stored)), ("empty", empty.finish().unwrap())] {
+        for (what, local, central, value) in [("encrypted", 6, 8, 1), ("unknown method", 8, 10, 99)] {
+            let mut bytes = intact.clone();
+            let (l, c) = (header(&bytes, LOCAL, 1), header(&bytes, CENTRAL, 1));
+            (bytes[l + local], bytes[c + central]) = (value, value);
+            assert!(matches!(verify(&bytes), Err(Error::Entry { name, .. }) if name == "preview.jpg"), "{size}, {what}");
+        }
     }
 }
 
