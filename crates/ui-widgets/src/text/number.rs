@@ -1205,17 +1205,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
     /// draws it after the field, or when the caller's format writes the whole shown text.
-    fn unit_label(&self, units: &Units) -> Option<Label> {
+    fn unit_label(&self, env: &EnvView<'_>) -> Option<Label> {
         if !self.unit_inside() || self.format.is_some() {
             return None;
         }
-        self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| units.symbol(kind).into()))
+        self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| env.units().symbol(kind).into()))
     }
 
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
     /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
-    fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
-        if self.look != NumberLook::Centred || self.derives(value) { None } else { self.unit_label(units) }
+    fn shown_unit(&self, env: &EnvView<'_>, value: Option<&V>) -> Option<Label> {
+        if self.look != NumberLook::Centred || self.derives(value) { None } else { self.unit_label(env) }
     }
 
     fn floor_value_text(&self, value: Option<&V>, env: &EnvView<'_>) -> Option<String> {
@@ -1242,8 +1242,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
     /// already carries its unit.
-    fn derived_text(&self, number: &str, units: &Units) -> String {
-        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
+    fn derived_text(&self, number: &str, env: &EnvView<'_>) -> String {
+        match self.unit_label(env).filter(|_| self.look == NumberLook::Centred) {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
         }
@@ -1345,7 +1345,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn derived_reading(&self, number: &str, env: &EnvView<'_>) -> String {
         match &self.derived_word {
             Some(word) => format!("({})", env.resolve(word).as_str()),
-            None => self.derived_text(number, &env.units()),
+            None => self.derived_text(number, env),
         }
     }
 
@@ -1378,7 +1378,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The unit drawn this pass. A mixed value shows the dash alone: a unit beside it would claim a measure the
     /// selection does not have.
     fn painted_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
-        self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
+        self.shown_unit(&cx.env, cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
     }
 
     /// `stored` in the shown unit.
@@ -1625,7 +1625,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let shared = content_sized(cx);
         // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
         let worded = self.mixed_word && cx.value().is_none();
-        let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
+        let unit = self.shown_unit(&cx.env, cx.value()).filter(|_| !worded).map(|unit| {
             let unit = Adornment::text_in(unit, &cx.style.unit).apart().measured(cx);
             if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
         });

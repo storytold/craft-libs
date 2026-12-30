@@ -915,13 +915,11 @@ fn is_number(read: &Result<(Option<f64>, ParseNote), NotAValue>) -> bool {
     matches!(read, Ok((Some(_), note)) if !note.wrong_decimal)
 }
 
-impl Codec for NumberCodec {
-    type Value = Option<f64>;
-
-    fn format(&self, v: &Option<f64>) -> String {
-        let Some(number) = v else { return String::new() };
+impl NumberCodec {
+    /// The text of `number`.
+    fn write_own(&self, number: f64) -> String {
         if self.round_trip_f32 {
-            let number = *number as f32;
+            let number = number as f32;
             if !number.is_finite() {
                 return String::new();
             }
@@ -929,7 +927,7 @@ impl Codec for NumberCodec {
             return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
         }
         let truncate = self.truncate_display.filter(|_| number.is_finite());
-        let places = truncate.unwrap_or_else(|| if self.zoom { zoom_display_decimals(*number, self.decimals) } else { self.decimals });
+        let places = truncate.unwrap_or_else(|| if self.zoom { zoom_display_decimals(number, self.decimals) } else { self.decimals });
         let written = if truncate.is_some() {
             // Cut the shortest decimal spelling so binary scaling cannot turn 0.29 into 0.28.
             let plain = number.to_string();
@@ -963,6 +961,14 @@ impl Codec for NumberCodec {
         let shown = trimmed.replace('.', &self.reader.decimal_separator().to_string());
         let zero = trimmed.bytes().all(|byte| matches!(byte, b'0' | b'.'));
         if self.plus && !trimmed.starts_with('-') && !zero { format!("+{shown}") } else { shown }
+    }
+}
+
+impl Codec for NumberCodec {
+    type Value = Option<f64>;
+
+    fn format(&self, v: &Option<f64>) -> String {
+        v.map_or_else(String::new, |number| self.write_own(number))
     }
 
     fn parse(&self, text: &str, start: &Option<f64>) -> Result<Option<f64>, NotAValue> {
