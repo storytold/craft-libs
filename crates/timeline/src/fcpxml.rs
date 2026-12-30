@@ -148,8 +148,9 @@ const MAX_CACHE_EDGES: usize = 1_000_000;
 /// Resource identity includes the angle only for multicam media.
 type MediaKey<'a> = (&'a str, Option<&'a str>);
 
-struct ClipSources {
+struct ClipSources<'a> {
     video: Option<ItemId>,
+    video_adjustments: Option<Node<'a>>,
     audio: Option<(ItemId, bool)>, // item and whether audio placement awaits a resource rebuild
     origin: Tick,
 }
@@ -791,7 +792,7 @@ impl<'a> Imp<'a, '_, '_> {
         Some(item)
     }
 
-    fn multicam_sources(&mut self, el: Node<'a>, lane: i32) -> Option<ClipSources> {
+    fn multicam_sources(&mut self, el: Node<'a>, lane: i32) -> Option<ClipSources<'a>> {
         let Some(id) = el.attribute("ref") else {
             self.report.warn_limited(self.report_limit, "FCPXML mc-clip has no media reference; clip was skipped");
             return None;
@@ -838,23 +839,33 @@ impl<'a> Imp<'a, '_, '_> {
             let Some(source) = source else { continue };
             let angle_id = source.attribute("angleID");
             if let Some((angle_id, angle)) = angle_id.and_then(|id| angles.get(id).map(|&angle| (id, angle))) {
-                selected[index] = Some((angle_id, angle));
+                selected[index] = Some((angle_id, angle, source));
             } else {
                 let label = angle_id.unwrap_or("(missing)");
                 self.report.warn_limited(self.report_limit, format!("FCPXML mc-clip has unknown {wanted} angleID {label}; {wanted} was skipped"));
             }
         }
         let [video, audio] = selected.map(|angle| {
-            angle.and_then(|(angle_id, angle)| {
+            angle.and_then(|(angle_id, angle, source)| {
                 let key = (id, Some(angle_id));
                 let name = angle.attribute("name").unwrap_or(angle_id);
-                self.media_sequence(key, mc, Some(angle), name).map(|item| (key, item))
+                self.media_sequence(key, mc, Some(angle), name).map(|item| (key, item, source))
             })
         });
-        let video =
-            video.map(|(_, item)| item).filter(|&item| self.b.p.sequence(item).is_some_and(|s| s.video_tracks.iter().any(|t| !t.items.is_empty())));
-        let audio = audio.and_then(|(key, item)| self.nested_audio(key, item).map(|deferred| (item, deferred)));
-        Some(ClipSources { video, audio, origin: attr_time(mc, "tcStart").unwrap_or(Tick::ZERO) })
+        // A shallower import may rebuild this angle in place. Keep the earlier cut's reference.
+        let video = video.filter(|(key, item, _)| {
+            self.media_truncated_at.contains_key(key) || self.b.p.sequence(*item).is_some_and(|s| s.video_tracks.iter().any(|t| !t.items.is_empty()))
+        });
+        let audio = audio.and_then(|(key, item, _)| self.nested_audio(key, item).map(|deferred| (item, deferred)));
+        if audio.is_some() && (el.attribute("audioStart").is_some() || el.attribute("audioDuration").is_some()) {
+            self.report.warn_limited(self.report_limit, "FCPXML mc-clip split audio range is not supported; audio uses the clip range");
+        }
+        Some(ClipSources {
+            video: video.map(|(_, item, _)| item),
+            video_adjustments: video.map(|(_, _, source)| source),
+            audio,
+            origin: attr_time(mc, "tcStart").unwrap_or(Tick::ZERO),
+        })
     }
 
     /// Whether a nested audio reference is playable now or should be replayed after rebuilding.
@@ -1076,11 +1087,12 @@ impl<'a> Imp<'a, '_, '_> {
         } else {
             media.map(|(item, origin, has_video, has_audio)| ClipSources {
                 video: (has_video && src_enable != "audio" && lane >= 0).then_some(item),
+                video_adjustments: None,
                 audio: ((has_audio || incomplete_audio) && src_enable != "video").then_some((item, incomplete_audio)),
                 origin,
             })
         };
-        if let Some(ClipSources { video, audio, origin }) = sources
+        if let Some(ClipSources { video, video_adjustments, audio, origin }) = sources
             && dur > Tick::ZERO
         {
             let src_in = src_base - origin;
@@ -1098,7 +1110,13 @@ impl<'a> Imp<'a, '_, '_> {
                 if let Some(l) = el.attribute("label").and_then(Label::from_name) {
                     ti.label = l;
                 }
-                self.adjustments(&mut ti, el, LocalTiming { local_start, src_in, speed }, ctx, kind, deferred);
+                let timing = LocalTiming { local_start, src_in, speed };
+                self.adjustments(&mut ti, el, timing, ctx, kind, deferred);
+                if kind == TrackKind::Video
+                    && let Some(source) = video_adjustments
+                {
+                    self.adjustments(&mut ti, source, timing, ctx, kind, false);
+                }
                 if !primary || kind == TrackKind::Audio {
                     ti.markers = self.markers(el, local_start, src_in, speed, ctx.seq_rate);
                 }
@@ -1572,6 +1590,17 @@ impl Exp<'_, '_> {
             }
         }
         let merged_audio: std::collections::HashSet<_> = merged.values().copied().collect();
+        let mut linked_video_sources = HashMap::<_, HashSet<_>>::new();
+        for clip in seq.video_tracks.iter().flat_map(|track| &track.items) {
+            if let Some(link) = clip.link {
+                linked_video_sources.entry(link).or_default().insert(clip.item);
+            }
+        }
+        if seq.audio_tracks.iter().flat_map(|track| &track.items).any(|clip| {
+            clip.link.and_then(|link| linked_video_sources.get(&link)).is_some_and(|sources| sources.len() > 1 || !sources.contains(&clip.item))
+        }) {
+            self.report.warn_limited(self.report_limit, "FCPXML export cannot preserve links between linked clips from different sources");
+        }
         if seq.all_tracks().skip(1).any(|t| !t.transitions.is_empty()) {
             self.report.warn_limited(self.report_limit, "FCPXML export keeps transitions on V1 only; transitions on other tracks were dropped");
         }
