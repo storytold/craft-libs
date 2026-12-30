@@ -211,6 +211,48 @@ fn jpeg_frame(b: &[u8]) -> Option<(u32, u32, u8)> {
     let be16 = |k: usize| Some(u32::from(u16::from_be_bytes([at(k)?, at(k + 1)?])));
     Some((be16(7)?, be16(5)?, at(9)?))
 }
+
+/// What a TIFF directory has to say about a JPEG it holds.
+pub(crate) struct BaselineJpeg {
+    pub width: u32,
+    pub height: u32,
+    /// 1 (grey) or 3 (YCbCr).
+    pub components: u8,
+    /// How many times wider and taller a sample of the colour components is than one of the first.
+    pub subsampling: [u16; 2],
+}
+
+/// The frame header of an 8-bit baseline JPEG, grey or YCbCr; `None` for anything else, a JPEG without its end included.
+pub(crate) fn baseline_jpeg(b: &[u8]) -> Option<BaselineJpeg> {
+    let (_, i) = first_frame(b).filter(|(m, _)| *m == 0xc0)?;
+    let (width, height, components) = jpeg_frame(b)?;
+    let at = |k: usize| b.get(i.checked_add(k)?).copied();
+    if at(4)? != 8 || width == 0 || height == 0 || jpeg_end(b, &mut b.len().saturating_add(2)) != Some(b.len()) {
+        return None;
+    }
+    // (per component: its number, its sampling factors as two nibbles, its table)
+    let factors = |c: usize| at(11 + 3 * c).map(|v| (u16::from(v >> 4), u16::from(v & 15)));
+    let subsampling = match components {
+        1 => [1, 1],
+        3 => {
+            let ((lh, lv), (ch, cv)) = (factors(0)?, factors(1)?);
+            if factors(2)? != (ch, cv) || lh.checked_rem(ch)? != 0 || lv.checked_rem(cv)? != 0 {
+                return None;
+            }
+            [lh / ch, lv / cv]
+        }
+        _ => return None,
+    };
+    // TIFF 6.0 allows these, and no picture taller-sampled than wide
+    let allowed = |v: u16| matches!(v, 1 | 2 | 4);
+    (allowed(subsampling[0]) && allowed(subsampling[1]) && subsampling[1] <= subsampling[0]).then_some(BaselineJpeg {
+        width,
+        height,
+        components,
+        subsampling,
+    })
+}
+
 fn is_jxl(b: &[u8]) -> bool {
     b.starts_with(&[0xff, 0x0a]) || b.starts_with(&[0, 0, 0, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a])
 }

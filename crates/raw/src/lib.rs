@@ -161,7 +161,7 @@ mod tiffraw;
 mod unpack;
 
 #[cfg(feature = "dng")]
-pub use dngwrite::{DngCompression, DngWriteOptions, write_dng};
+pub use dngwrite::{DngCompression, DngPreview, DngWriteOptions, write_dng};
 pub use lens_metadata::LensMetadata;
 pub use opcodes::{Opcode, OpcodeLists};
 #[cfg(feature = "arw")]
