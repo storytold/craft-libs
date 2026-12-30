@@ -57,9 +57,13 @@ struct El {
 
 /// A length counted in the font's size (`em`, `rem`, `ex`, `ch` and their like). Lengths are read
 /// with a 12 point font, so in text of another size such a length is not the one the page shows.
+/// Zero is the same length in any font, so it is not one of these.
 fn font_relative(v: &str) -> bool {
     let v = v.trim().to_ascii_lowercase();
-    ["em", "ex", "ch", "cap", "ic", "lh"].iter().any(|unit| v.ends_with(unit))
+    let (number, unit) = v.split_at(v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len()));
+    // `rem` and its like count in the page's font size, which is not known either.
+    let unit = unit.strip_prefix('r').unwrap_or(unit);
+    matches!(unit, "em" | "ex" | "ch" | "cap" | "ic" | "lh") && number.trim().parse::<f32>() != Ok(0.0)
 }
 
 /// The size (points) of the box `css` makes of an element that hides what sticks out of it:

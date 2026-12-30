@@ -2981,9 +2981,14 @@ fn a_clipping_box_sized_in_the_fonts_size_crops_nothing() {
         ("font-size:20px;width:200px;height:100px", "margin-left:-2em"),
         ("font-size:20px;width:200px;height:100px", "margin:-1em 0 0 0"),
         ("font-size:20px;width:200px;height:100px", "width:20em"),
+        ("font-size:20px;width:200px;height:100px", "margin-left:-2ex"),
     ] {
         let got = boxed(style, img);
         assert!(got.0.iter().all(|c| *c == 0.0) && got.1 > w, "{style} {img}: {got:?}");
+    }
+    // No margin is no margin in any font.
+    for img in ["margin:0em", "margin-left:0em", "margin-top:0rem", "margin:0ex 0 0 0.0em"] {
+        assert_eq!(boxed("font-size:20px;width:200px;height:100px", img), (crop, w, h), "{img}");
     }
     // A later size in pixels is the one that counts.
     assert_eq!(boxed("width:10em;width:200px;height:100px", "width:20em;width:400px"), (crop, w, h));
