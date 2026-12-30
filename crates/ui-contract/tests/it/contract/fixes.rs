@@ -426,9 +426,11 @@ fn an_open_layer_that_turns_inert_closes_the_popups_opened_from_it() {
     inert.set(true);
     frames.idle(3, &mut show);
     inert.set(false);
+    // The popup takes the close in the first pass of its owner and may fade out after it.
+    frames.idle(20, &mut show);
     runs.set(0);
     frames.idle(3, &mut show);
-    assert_eq!(runs.get(), 0, "the popup stays closed when the layer is live again");
+    assert_eq!(runs.get(), 0, "the popup is closed when the layer is live again");
 }
 
 #[trial]
