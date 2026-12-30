@@ -328,7 +328,7 @@ fn ink(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<Shape> {
     if let ShapeKind::Picture { fill } = &s.kind
         && let Some(parts) = kept_parts(imp, part, e)
     {
-        s.kind = ShapeKind::Opaque { xml: part.keep(e), preview: Some(fill.media), label: "Ink".into(), parts };
+        s.kind = ShapeKind::Opaque { xml: part.keep_inner(e), preview: Some(fill.media), label: "Ink".into(), parts };
     }
     Some(s)
 }

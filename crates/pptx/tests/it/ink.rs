@@ -101,3 +101,73 @@ fn moved_ink_takes_its_strokes_along() {
     assert_eq!(at("<mc:Fallback"), [100, 200, 400, 200]);
     assert_eq!(at("<p14:xfrm"), [120, 220, 360, 160]);
 }
+
+/// The ink turns about the middle of its picture, in every form the file has it, and a picture
+/// without a place in the file gets one.
+#[test]
+fn turned_ink_stays_on_its_picture() {
+    let slide = |change: &dyn Fn(String) -> String, to: Xfrm| {
+        let src = rewrite(
+            &ink(),
+            |name, data| {
+                Some(if name == "ppt/slides/slide1.xml" { change(String::from_utf8(data.to_vec()).unwrap()).into_bytes() } else { data.to_vec() })
+            },
+            &[],
+        );
+        let mut p = import(&src);
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes.last_mut().unwrap().xfrm = Some(to);
+        let slide = part(&export(&p), "ppt/slides/slide1.xml");
+        common::assert_prefixes_bound("the slide", slide.as_bytes());
+        slide
+    };
+    let at = |slide: &str, of: &str| ["x", "y", "cx", "cy"].map(|a| value(slide, of, a).parse::<i64>().unwrap() / 12_700);
+    // The picture is 200 × 100 at (100, 100); this ink, 160 × 60 at (110, 110), is up and to the left of its middle.
+    let twice = |s: String| {
+        let s = s.replace(r#"cx="2286000" cy="1016000""#, r#"cx="2032000" cy="762000""#);
+        let (from, to) = (s.find("<mc:Choice").unwrap(), s.find("<mc:Fallback>").unwrap());
+        format!("{}{}{}", &s[..to], &s[from..to], &s[to..])
+    };
+    let turned = slide(&twice, Xfrm { rot: 90.0, ..Xfrm::new(100.0, 100.0, 200.0, 100.0) });
+    let second = &turned[turned.rfind("<mc:Choice").unwrap()..];
+    for form in [turned.as_str(), second] {
+        assert_eq!(at(form, "<p14:xfrm"), [130, 110, 160, 60]);
+        assert_eq!(value(form, "<p14:xfrm", "rot"), "5400000");
+    }
+    let flipped = slide(&twice, Xfrm { flip_h: true, ..Xfrm::new(100.0, 100.0, 200.0, 100.0) });
+    assert_eq!(at(&flipped, "<p14:xfrm"), [130, 110, 160, 60]);
+
+    let picture = |s: &str| s[s.find("<mc:Fallback").unwrap()..].to_string();
+    for (without, to) in [(XFRM, ""), (r#"<a:off x="1270000" y="1270000"/>"#, "")] {
+        let bare = |s: String| {
+            let i = s.find("<mc:Fallback").unwrap();
+            format!("{}{}", &s[..i], s[i..].replacen(without, to, 1))
+        };
+        assert_eq!(at(&picture(&slide(&bare, Xfrm::new(10.0, 20.0, 30.0, 40.0))), "<a:xfrm"), [10, 20, 30, 40]);
+    }
+}
+
+/// The ink's prefixes may be declared around it.
+#[test]
+fn ink_in_a_group_keeps_its_prefixes() {
+    let src = rewrite(
+        &ink(),
+        |name, data| {
+            let s = String::from_utf8_lossy(data);
+            const P14: &str = r#" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main""#;
+            let group =
+                format!(r#"<p:grpSp{P14}><p:nvGrpSpPr><p:cNvPr id="8" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><mc:Alt"#);
+            Some(match name {
+                "ppt/slides/slide1.xml" => s
+                    .replacen(P14, "", 1)
+                    .replacen("<mc:Alt", &group, 1)
+                    .replacen("</mc:AlternateContent>", "</mc:AlternateContent></p:grpSp>", 1)
+                    .into_bytes(),
+                _ => data.to_vec(),
+            })
+        },
+        &[],
+    );
+    let slide = part(&export(&import(&src)), "ppt/slides/slide1.xml");
+    assert!(slide.contains("<p14:xfrm"), "{slide}");
+    common::assert_prefixes_bound("the slide", slide.as_bytes());
+}
