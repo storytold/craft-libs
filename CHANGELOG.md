@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: FCPXML titles are read
+
+- The FCPXML reader skipped `<title>` elements. Each one that has text and a duration is now a clip of an
+  `ItemKind::Uncarried` item whose `what` is `fcpxml::TITLE_ITEM`, on its lane or in the storyline. The clip has a
+  `fcpxml::TITLE` effect with the text, position and size, and with the font, face, colour, bold, italic and alignment
+  the document gives. What is not read, such as the title template's look and animation, outlines and shadows, is in
+  the report.
+- An app that turns every `Uncarried` item of an import into one thing, as FilmCraft does with adjustment layers, has to
+  look at `what` before it takes this version, or titles arrive as that thing.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

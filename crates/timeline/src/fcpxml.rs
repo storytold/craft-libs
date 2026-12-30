@@ -15,6 +15,8 @@
 //! - Markers on primary-storyline elements become sequence markers; markers on connected clips stay
 //!   clip markers. Transitions are supported on the primary storyline (and read from secondary
 //!   storylines); transitions elsewhere are reported.
+//! - `title` elements become clips of an [`ItemKind::Uncarried`] `"title"` item with a [`TITLE`] effect that
+//!   holds the text and its basic style. Titles are read only: an export names them as uncarried.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -33,6 +35,9 @@ use crate::report::Report;
 use crate::time::{TICKS_PER_SECOND, Tick};
 use crate::xml::{Node, child, children, elements, escape_attr, num};
 use crate::{Error, ExportOptions, Format, ImportOptions, Result};
+
+mod title;
+pub use title::{TITLE, TITLE_ITEM};
 
 // ---------------------------------------------------------------------------------------------
 // Rational time
@@ -158,6 +163,7 @@ struct Imp<'a, 'c, 'r> {
     cache_edges_left: usize,
     depth: usize,
     effects: HashMap<String, String>,
+    text_styles: title::DocumentStyles<'a>,
 }
 
 /// Where an element's keyframe times start, the media time it starts at and its playback speed.
@@ -315,6 +321,7 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
         cache_edges_left: MAX_CACHE_EDGES,
         depth: 0,
         effects: HashMap::new(),
+        text_styles: title::DocumentStyles::new(root),
     };
     if let Some(res) = child(root, "resources") {
         for r in elements(res) {
@@ -960,7 +967,11 @@ impl<'a> Imp<'a, '_, '_> {
                 Some((item, tc, true, has_audio))
             }),
             "gap" => None,
-            "title" | "audio" | "sync-clip" | "mc-clip" | "live-drawing" => {
+            "title" => {
+                vclip = self.title(seq, ctx, el, t0, lane, primary);
+                None
+            }
+            "audio" | "sync-clip" | "mc-clip" | "live-drawing" => {
                 self.report.warn_limited(self.report_limit, format!("FCPXML <{tag}> elements are not supported and were skipped"));
                 None
             }
@@ -1913,6 +1924,7 @@ pub(crate) mod tests {
             cache_edges_left: MAX_CACHE_EDGES,
             depth: 0,
             effects: HashMap::new(),
+            text_styles: Default::default(),
         };
         let settings = settings_for(FrameRate::default(), 1920, 1080, false);
         let leaf = imp.b.reserve_sequence("Leaf", settings.clone(), None);

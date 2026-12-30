@@ -266,7 +266,8 @@ pub enum ItemKind {
     },
     /// Something no format here has an equivalent of (a title, an adjustment layer). Exports name
     /// each clip of one in the report (`<what> "<clip name>" at frame N`) and write what the
-    /// format's module documents instead.
+    /// format's module documents instead. The FCPXML reader gives titles as clips of a `"title"` one, with
+    /// the text in an effect of the clip (`fcpxml::TITLE`).
     Uncarried {
         what: String,
         width: u32,
