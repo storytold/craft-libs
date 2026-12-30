@@ -9,7 +9,7 @@ use crate::contract::{
 };
 use crate::primitives::IconSpec;
 use crate::runtime::focus::{ActivateKeys, KeyUse};
-use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, Ink, StyleCx, SurfaceKind, SurfaceLook};
+use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, Ink, StyleCx, SurfaceKind, SurfaceLook, grown};
 use craft_behavior::nav::{NavShape, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::{Flow, IconId, Metrics, PartKey, Roving, Sense};
 use craft_keymap::{Chord, Key};
@@ -50,6 +50,14 @@ pub struct RatingStyle {
     pub unlit: IconLook,
     /// The square one star takes. A star made larger than it widens it.
     pub cell: f32,
+    #[style(closed = "it is the side `lit` and `unlit` start from, which tells a star an adjustment enlarged")]
+    side: f32,
+}
+
+impl RatingStyle {
+    fn cell_width(&self) -> f32 {
+        self.cell.max(grown(self.lit.side, self.side)).max(grown(self.unlit.side, self.side))
+    }
 }
 
 /// A rating over a `u8` from 0 (unrated) to `max`. A `Mixed` binding shows no star lit.
@@ -118,21 +126,23 @@ impl Component for Rating<'_> {
             lit: IconLook::new(side, cx.host_ink(ink(cx.ink(Ink::OnPanel)))),
             unlit: IconLook::new(side, ink(cx.color(text.muted))),
             cell,
+            side,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let high = if self.compact { cx.style.lit.side } else { cx.style.cell };
-        Vec2::new(cx.style.cell * f32::from(self.max), high)
+        let cell = cx.style.cell_width();
+        let high = if self.compact { cx.style.lit.side } else { cell };
+        Vec2::new(cell * f32::from(self.max), high)
     }
 
     fn sense(&self) -> Sense {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let current = self.current(cx.value());
-        for (at, cell) in (0..self.max).zip(Self::cells(rect, cx.style.cell, cx.flow.is_rtl(), self.max)) {
+        for (at, cell) in (0..self.max).zip(Self::cells(cx.content_rect, cx.style.cell_width(), cx.flow.is_rtl(), self.max)) {
             let part = cx.part(Self::star(at), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer();
             if at + 1 == current {
                 part.flags(Flags::CHECKED).selected();
@@ -190,7 +200,7 @@ impl Component for Rating<'_> {
         let hovered = (0..self.max).find(|at| cx.part(Self::star(*at)).hovered).map(|at| at + 1);
         let shown = hovered.unwrap_or(current);
         let draw = ui.draw();
-        for (at, cell) in (0..self.max).zip(Self::cells(cx.rect, cx.style.cell, cx.flow.is_rtl(), self.max)) {
+        for (at, cell) in (0..self.max).zip(Self::cells(cx.content_rect, cx.style.cell_width(), cx.flow.is_rtl(), self.max)) {
             if self.compact && at >= shown {
                 break;
             }

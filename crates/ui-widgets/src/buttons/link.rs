@@ -71,6 +71,7 @@ pub struct Link {
     #[prop(into)]
     url: Option<String>,
     /// The type role, to match the text around it.
+    #[style_key]
     #[prop]
     role: TypeRole,
     /// How the text fits its room: cut with an ellipsis (`Wrap::Elide`, or `Wrap::ElidePath` for a path, so
@@ -142,7 +143,7 @@ impl Link {
         let link = Span::new(label).link();
         let link = if style.underline || self.sentence.is_some() { link.underline() } else { link };
         let spans = [Span::new(before), link, Span::new(after)];
-        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(self.role).wrap(self.wrap)
+        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(style.text.role).wrap(self.wrap)
     }
 
     /// Whether the link was activated this pass: on the node, or on one of its parts in a sentence.
@@ -184,11 +185,12 @@ impl Component for Link {
             })),
             (None, None) => None,
         };
-        let text = match color {
-            Some(color) => TextLook::new(TypeRole::Body, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
+        let mut text = match color {
+            Some(color) => TextLook::new(key.role, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
             // PLAN: `link_look` takes the enabled state while the style is per key, so the off state is the look's own.
             None => cx.link_look(true),
         };
+        text.role = key.role;
         // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
         let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
         LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline }

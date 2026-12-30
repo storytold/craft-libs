@@ -57,6 +57,18 @@ fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crat
     SurfaceLook::new(fill).kind(SurfaceKind::Sunken).radius(radius).border(cx.kind_edge(SurfaceKind::Sunken, line), width).border_replaces_edge()
 }
 
+/// The corners of a round well: full, which [`rounded`] paints as half the well's side.
+fn round() -> egui::CornerRadius {
+    crate::style::UiTokens::corner(craft_theme::Radius::Full.px())
+}
+
+/// `look` as a well `side` high paints it: full corners are half the side in whole points, so they follow a side an app
+/// changes; other corners are the app's own.
+fn rounded(look: &crate::style::SurfaceLook, side: f32) -> crate::style::SurfaceLook {
+    let radius = if look.radius == round() { egui::CornerRadius::from(side / 2.0) } else { look.radius };
+    look.clone().radius(radius)
+}
+
 /// The track of a switch with `radius` corners under [`ChoiceLook::Well`]: the bare well edged as a field while off,
 /// and filled with the mark's ink while on, so the track itself shows the state as production's switches did. The edge
 /// takes the failure colour while the value is invalid, over a bevel too.

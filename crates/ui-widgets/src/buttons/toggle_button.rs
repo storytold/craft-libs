@@ -67,6 +67,7 @@ pub struct ToggleButton<'a> {
     #[prop(into)]
     painted: Option<Label>,
     /// The type role of the label, for a path or a value in `Mono`; the label role by default.
+    #[style_key]
     #[prop]
     role: Option<TypeRole>,
     /// Shows only the icon, as an `IconButton` does; the label stays the accessible name.
@@ -138,12 +139,12 @@ impl<'a> ToggleButton<'a> {
         <ToggleButton as Props>::command(button, command)
     }
 
-    fn spec<'s>(&'s self, label: &'s str, on: bool) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, style: &ToggleButtonStyle, on: bool) -> FaceSpec<'s> {
         let lead = if on { self.on_icon.as_ref().or(self.icon.as_ref()) } else { self.icon.as_ref() };
         FaceSpec {
             arrangement: self.arrangement,
             label: if self.icon_only { "" } else { self.painted.as_ref().map_or(label, Label::as_str) },
-            role: self.role,
+            role: Some(style.text.role),
             lead,
             picture: None,
             trail: self.trailing_icon.as_ref(),
@@ -217,6 +218,7 @@ impl Component for ToggleButton<'_> {
             }
         };
         let (mut text, mut icon) = face::ink(cx);
+        text.role = key.role.unwrap_or(text.role);
         let (mut surface, metrics) = if key.icon_only {
             let face = match (tone, key.active_look) {
                 // An explicitly solid switch moves the tone from its glyph onto its tile,
@@ -255,11 +257,13 @@ impl Component for ToggleButton<'_> {
         let label_on = if lit_glyph.is_some() { off.text.off } else { on.text.off };
         text.color = text.color.on(label_on).when(Flags::MIXED, off.text.off.rest);
         icon.color = icon.color.when(Flags::MIXED, off.text.off.rest);
-        ToggleButtonStyle { surface, metrics, focus: face::focus(cx), text, icon, face: FaceLook::of(cx) }
+        // The parts stand a control's gap apart in every toggle, whose metrics keep less where it is a square or a tile.
+        let face = FaceLook { extra_gap: cx.control().gap - metrics.gap, ..FaceLook::of(cx) };
+        ToggleButtonStyle { surface, metrics, focus: face::focus(cx), text, icon, face }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure_spaced(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side, cx.style.face.gap)
+        face::measure_spaced(cx, &self.spec(cx.resolved.label, cx.style, true), cx.style.icon.side, cx.style.face.gap(&cx.style.metrics))
     }
 
     fn sense(&self) -> Sense {
@@ -294,7 +298,7 @@ impl Component for ToggleButton<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let on = cx.value().copied().unwrap_or(false);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, on), cx.content_rect);
+        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, cx.style, on), cx.content_rect);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ToggleButtonOutput {
