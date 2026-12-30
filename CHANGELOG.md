@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a gradient editor can show a photo editor's Stops group
+
+- `GradientEditor::stops_group(true)` opens the editor with no stop selected, and the Delete button leaves no stop
+  selected and gives the focus to the bar. Under the Opacity form both stop rows always show, the opacity stop's above
+  the colour stop's: the row of the selected stop is live, the other greyed with empty fields and a well without a
+  colour, so selecting a stop moves nothing. The rows' Location fields and Delete buttons are named for their row
+  ("Color stop location", "Delete opacity stop"). It is off by default.
+
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 
 - In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app

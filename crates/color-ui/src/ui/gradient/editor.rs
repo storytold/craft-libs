@@ -50,6 +50,10 @@ impl Default for Selection {
     }
 }
 
+/// The selection the editor keeps under [`GradientEditor::stops_group`] when the host gives none: nothing until set.
+#[derive(Clone, Copy, Debug, Default)]
+struct GroupSelection(Option<StopRef>);
+
 /// What [`GradientEditor::show`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -107,6 +111,13 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// passes a neighbour keeps the selection on its stop. Under `StopFields::Transparency` a stop has a "Position" field,
 /// then a "Transparency" slider in place of the Opacity field, and a "Remove stop" text button.
 ///
+/// Stops group (`stops_group`, off by default): the fields of a photo editor's Stops group. Under the default
+/// `StopFields::Opacity`, both stop rows always show, the opacity stop's above the colour stop's (one colour stop row under
+/// `Combined`); the row of the selected stop is live, the other greyed, with its fields empty and its well without a
+/// colour, so selecting a stop moves nothing. The editor's own selection starts empty, and the Delete button leaves
+/// nothing selected, the focus on the bar. Each row's Location field and Delete button are named for its row ("Color
+/// stop location", "Delete opacity stop"). A selected midpoint shows its Midpoint field as without it.
+///
 /// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's
 /// own: the first colour stop until set.
 #[must_use = "show the editor with `show`"]
@@ -122,6 +133,7 @@ pub struct GradientEditor<'a, P: Clone + Send + Sync + 'static = ()> {
     location_decimals: usize,
     fields: bool,
     stop_fields: StopFields,
+    stops_group: bool,
     color_popover: bool,
     picker: Option<PickerSetup<'a>>,
     shared_selection: Option<Bind<'a, Option<StopRef>>>,
@@ -145,6 +157,7 @@ impl<'a> GradientEditor<'a> {
             location_decimals: 0,
             fields: true,
             stop_fields: StopFields::Opacity,
+            stops_group: false,
             color_popover: false,
             picker: None,
             shared_selection: None,
@@ -200,6 +213,14 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         self
     }
 
+    /// Whether the fields read as a photo editor's Stops group (see the type's docs): both stop rows always shown, the one
+    /// of no selected stop greyed and empty, and nothing selected at the start and after the Delete button; off by
+    /// default.
+    pub fn stops_group(mut self, on: bool) -> Self {
+        self.stops_group = on;
+        self
+    }
+
     /// Whether the editor edits a colour stop's colour in a colour popover itself, anchored on the Color well (on the bar
     /// without the fields); off by default, when the request goes to the host in `color_requested`.
     pub fn color_popover(mut self, popover: bool) -> Self {
@@ -250,6 +271,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             location_decimals,
             fields,
             stop_fields,
+            stops_group,
             color_popover,
             picker,
             shared_selection,
@@ -267,6 +289,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             location_decimals,
             fields,
             stop_fields,
+            stops_group,
             color_popover,
             picker,
             shared_selection,
@@ -288,6 +311,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             location_decimals,
             fields,
             stop_fields,
+            stops_group,
             color_popover,
             picker,
             shared_selection: mut selected,
@@ -303,6 +327,8 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 Some(bind) => bind.reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or(None),
                 None => cx.memory::<Selection>().0,
             };
+            // A Stops group's own selection starts empty.
+            let held = if stops_group && selected.is_none() { cx.memory::<GroupSelection>().0 } else { held };
             let mut bar = GradientBar::<P>::new(label.clone(), stops.reborrowed())
                 .rules(rules.clone())
                 .midpoints(midpoints)
@@ -332,6 +358,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     enabled,
                     fields,
                     stop_fields,
+                    stops_group,
                     color_popover,
                     picker: &picker,
                     sampled,
@@ -351,11 +378,19 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     stops.reborrow().write(cx, &event);
                     edit.events.push(event);
                 }
+                if report.deleted && stops_group {
+                    // The Delete button of a Stops group leaves nothing selected, and the bar keeps the focus.
+                    now_selected = None;
+                    focus_bar(ui, &edit.response);
+                }
                 color_requested = color_requested.filter(|(i, _)| *i < now.color.len());
                 if let Some((i, rect)) = color_requested {
                     let request = ColorRequest::new(REQUEST_KEY, stop_color(&now, rules.rows, i)).title(label.clone());
                     output = Some(StopColor::new(i, now.color[i].tag, request).at(rect));
                 }
+            }
+            if stops_group && selected.is_none() {
+                cx.memory::<GroupSelection>().0 = now_selected;
             }
             if now_selected != held {
                 match selected.as_mut() {
@@ -384,3 +419,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         }
     }
 }
+
+/// Gives the focus to the bar, after the Delete button of a Stops group left nothing selected and greyed the button.
+fn focus_bar(ui: &Ui, bar: &Response) {
+    craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(bar.id));
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod stops_group_tests;
