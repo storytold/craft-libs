@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use craft_xml::{El, Local, value};
 
-use super::{Drawn, Kind, Layout, MM, Node, TextLook, number};
+use super::{Drawn, FONTS, Kind, Layout, MM, Node, TextLook, number};
 
 /// A connector: an arrow with a preset outline, or a path.
 #[derive(Clone, Debug)]
@@ -29,19 +29,79 @@ fn advance(c: char) -> f64 {
     }
 }
 
-fn text_of(p: &El) -> Vec<(String, Option<f64>)> {
-    let size = |p: &El| {
-        p.find_all(Local("rPr")).filter_map(|r| number(r, "sz")).fold(None, |a: Option<f64>, s| Some(a.map_or(s, |a| a.max(s)))).map(|s| s / 100.0)
+/// A stretch of a paragraph in one size.
+struct Piece {
+    /// `None` is a line break.
+    text: Option<String>,
+    /// The size its author set, in points.
+    size: Option<f64>,
+}
+
+/// The paragraphs of the text of point `p`.
+fn text_of(p: &El) -> Vec<Vec<Piece>> {
+    let piece = |e: &El| {
+        let size = e.find_all(Local("rPr")).filter_map(|r| number(r, "sz")).reduce(f64::max).map(|s| (s / 100.0).clamp(FONTS.0, FONTS.1));
+        if e.local() == "br" {
+            return Some(Piece { text: None, size });
+        }
+        let text: String = e.find_all(Local("t")).map(|t| t.text()).collect();
+        (!text.is_empty()).then_some(Piece { text: Some(text), size })
     };
-    p.child(Local("t"))
-        .map(|t| t.children(Local("p")).map(|p| (p.find_all(Local("t")).map(|r| r.text()).collect::<String>(), size(p))).collect())
-        .unwrap_or_default()
+    p.child(Local("t")).map(|t| t.children(Local("p")).map(|p| p.elements().filter_map(piece).collect()).collect()).unwrap_or_default()
+}
+
+/// Sets words in lines `width` long, each line as high as the largest size in it.
+#[derive(Default)]
+struct Lines {
+    width: f64,
+    /// The height of the lines before this one, in font sizes.
+    height: f64,
+    widest: f64,
+    /// This line: how long it is, and its largest size.
+    at: f64,
+    size: f64,
+    /// The word at its end, not yet in it, and the space before it.
+    word: f64,
+    word_size: f64,
+    space: f64,
+}
+
+impl Lines {
+    fn add(&mut self, text: &str, size: f64) {
+        for c in text.chars() {
+            if c.is_whitespace() {
+                self.end_word();
+                self.space = advance(' ') * size;
+            } else {
+                self.word += advance(c) * size;
+                self.word_size = self.word_size.max(size);
+            }
+        }
+    }
+    fn end_word(&mut self) {
+        if self.word > 0.0 {
+            if self.at > 0.0 && self.at + self.space + self.word > self.width {
+                self.height += self.size;
+                (self.at, self.size) = (0.0, 0.0);
+            }
+            self.at += self.word + if self.at > 0.0 { self.space } else { 0.0 };
+            self.size = self.size.max(self.word_size);
+            self.widest = self.widest.max(self.word);
+        }
+        (self.word, self.word_size, self.space) = (0.0, 0.0, 0.0);
+    }
+    /// End the line; `size` is its size if it has no text.
+    fn end(&mut self, size: f64) {
+        self.end_word();
+        self.height += if self.size > 0.0 { self.size } else { size };
+        (self.at, self.size) = (0.0, 0.0);
+    }
 }
 
 impl<'a> Layout<'a> {
     fn holds_text(&self, i: usize) -> bool {
         self.nodes.get(i).is_some_and(|n| {
-            n.alg == "tx" && n.text.iter().any(|(t, _)| self.points.get(*t).is_some_and(|p| text_of(p.el).iter().any(|s| !s.0.is_empty())))
+            n.alg == "tx" && n.text.iter().any(|(t, _)| self.points.get(*t).is_some_and(|p| text_of(p.el).iter().flatten().any(|s| s.text.is_some())))
         })
     }
 
@@ -60,8 +120,15 @@ impl<'a> Layout<'a> {
     /// The largest size of text whose author set it, which then doesn't follow the layout.
     fn own_size(&self, i: usize) -> Option<f64> {
         let n = self.nodes.get(i)?;
-        let all: Vec<Option<f64>> =
-            n.text.iter().filter_map(|(t, _)| self.points.get(*t)).flat_map(|p| text_of(p.el)).filter(|t| !t.0.is_empty()).map(|t| t.1).collect();
+        let all: Vec<Option<f64>> = n
+            .text
+            .iter()
+            .filter_map(|(t, _)| self.points.get(*t))
+            .flat_map(|p| text_of(p.el))
+            .flatten()
+            .filter(|t| t.text.is_some())
+            .map(|t| t.size)
+            .collect();
         let set = self.points.get(n.point)?.el.child(Local("prSet"))?.attr_local("custT").and_then(value::to_bool) == Some(true);
         (set || all.iter().all(Option::is_some)).then(|| all.into_iter().flatten().reduce(f64::max))?
     }
@@ -110,31 +177,30 @@ impl<'a> Layout<'a> {
     }
 
     /// The height the text of `i` takes at `font` points in lines `width` long, and the widest word.
-    fn needs(&self, i: usize, font: f64, width: f64) -> (f64, f64) {
+    pub(super) fn needs(&self, i: usize, font: f64, width: f64) -> (f64, f64) {
         let Some(n) = self.nodes.get(i) else { return (0.0, 0.0) };
         let mut height = 0.0;
         let mut word = 0.0f64;
         let mut gap = 0.0;
-        let own = self.own_size(i).is_some();
         for (t, level) in &n.text {
             let Some(p) = self.points.get(*t) else { continue };
             let size = if *level > 0 { self.second(i, font) } else { font };
-            for (text, set) in text_of(p.el) {
-                let size = set.filter(|_| own).unwrap_or(size);
-                let indent = if *level > 0 { size * 0.6 * f64::from(*level) } else { 0.0 };
-                let mut lines = 1.0;
-                let mut at = 0.0;
-                for w in text.split_whitespace() {
-                    let len: f64 = w.chars().map(advance).sum::<f64>() * size;
-                    word = word.max(len + indent);
-                    if at > 0.0 && at + advance(' ') * size + len > width - indent {
-                        lines += 1.0;
-                        at = len;
-                    } else {
-                        at += len + if at > 0.0 { advance(' ') * size } else { 0.0 };
+            for pieces in text_of(p.el) {
+                // The sizes its author set stay, whatever that of the rest.
+                let of = |p: &Piece| p.size.unwrap_or(size);
+                let most = pieces.iter().map(of).reduce(f64::max).unwrap_or(size);
+                let indent = if *level > 0 { most * 0.6 * f64::from(*level) } else { 0.0 };
+                let mut lines = Lines { width: width - indent, ..Default::default() };
+                for p in &pieces {
+                    match &p.text {
+                        Some(t) => lines.add(t, of(p)),
+                        None => lines.end(of(p)),
                     }
                 }
-                height += gap + lines * size * 1.2207 * 0.9;
+                lines.end(pieces.last().map_or(size, of));
+                word = word.max(lines.widest + indent);
+                let size = most;
+                height += gap + lines.height * 1.2207 * 0.9;
                 gap = size * if *level > 0 { 0.15 } else { 0.35 };
             }
         }
@@ -196,7 +262,8 @@ impl<'a> Layout<'a> {
                         inside &= own;
                         let least = number(r, "val").unwrap_or(5.0).max(1.0);
                         while size > least && !done {
-                            size = (size - 1.0).max(least);
+                            // By more from a very large size, not to take long.
+                            size = (size - (size / 100.0).max(1.0)).max(least);
                             done = fits(self, size, most);
                         }
                     }
@@ -398,6 +465,8 @@ impl<'a> Layout<'a> {
         let len = (dist - p0 - p1).max(0.0);
         let u = if dist > 1e-6 { ((to.0 - from.0) / dist, (to.1 - from.1) / dist) } else { (1.0, 0.0) };
         let (from, to) = ((from.0 + u.0 * p0, from.1 + u.1 * p0), (to.0 - u.0 * p1, to.1 - u.1 * p1));
+        // What is left between the two once padded.
+        let chord = (to.0 - from.0).hypot(to.1 - from.1);
         let path = if rout == "curve"
             && let Some((_, Some(r), Some(mx), Some(my))) = ring
         {
@@ -439,11 +508,11 @@ impl<'a> Layout<'a> {
                 pts.extend((0..=16).rev().map(|k| wide(t0 + (head - t0) * f64::from(k) / 16.0, -half * 0.6)));
                 Some((pts, true))
             }
-        } else if !thin && let Some(diam) = self.nodes.get(i).and_then(|n| n.val.get("diam")).filter(|d| d.abs() > dist) {
+        } else if !thin && let Some(diam) = self.nodes.get(i).and_then(|n| n.val.get("diam")).filter(|d| d.abs() > chord) {
             // Part of a circle of that size, bent to one side or the other.
             let (r, side) = (diam.abs() / 2.0, diam.signum());
             let m = (f64::midpoint(from.0, to.0), f64::midpoint(from.1, to.1));
-            let away = (r * r - dist * dist / 4.0).max(0.0).sqrt() * side;
+            let away = (r * r - chord * chord / 4.0).max(0.0).sqrt() * side;
             let (cx, cy) = (m.0 - u.1 * away, m.1 + u.0 * away);
             let ang = |p: (f64, f64)| (p.1 - cy).atan2(p.0 - cx);
             let turn = std::f64::consts::TAU;
@@ -571,7 +640,7 @@ impl<'a> Layout<'a> {
                 .filter(|s| !s.is_empty())
                 .or_else(|| n.def.attr_local("styleLbl"))
                 .unwrap_or("node1");
-            let off = shape.attr_local("zOrderOff").and_then(value::to_f64).unwrap_or(0.0) as i64;
+            let off = shape.attr_local("zOrderOff").and_then(value::to_f64).unwrap_or(0.0).clamp(-1e6, 1e6) as i64;
             let turn = number(shape, "rot").unwrap_or(0.0);
             // The box in the layout is that of the shape already turned.
             let (mut x, mut y, mut w, mut h) = (n.x, n.y, n.w(), n.h());
