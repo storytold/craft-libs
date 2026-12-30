@@ -8,6 +8,7 @@ use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
 };
+use crate::display::{Shade, Text};
 use crate::edit::outer::{self, OuterEnd};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::Access;
@@ -753,6 +754,12 @@ impl Container for Dialog<'_> {
             DialogPlacement::Layer => self.props.restore_layer(),
             DialogPlacement::Viewport => self.props.prefer_viewport(),
         }
+        // In an OS window of its own whose frame the OS draws, the OS title bar carries the dialog's title and stands
+        // for its title row (`HeaderRegion::os_title`); on a layer, or in a window the app frames, the dialog keeps
+        // the row.
+        if matches!(self.props.mount, Mount::Viewport { .. }) {
+            self.props.header = self.props.header.map(|header| header.os_title(true));
+        }
         frame::adapt_header(&mut self.props, env);
         if self.place != ButtonPlace::Foot || self.footer.is_some() {
             self.button_row_spacing = None;
@@ -786,9 +793,24 @@ impl Container for Dialog<'_> {
         self.keep_window_draggable(ui);
     }
 
+    /// The OS title bar stands for the header, so the header hook never runs: the outer gesture still starts here,
+    /// before the body's fields run, and the title note shows as a muted line at the top of the body. The title bar
+    /// carries the label itself, so no title row is drawn.
+    fn os_title_header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if self.holds_outer_gesture() {
+            outer::keep(ui.ctx(), cx);
+        }
+        if let Some(note) = self.title_note.as_ref() {
+            Text::new(note.clone()).shade(Shade::Muted).show(ui);
+        }
+    }
+
     /// The refusal notice, under the body and above the footer: the reason is read in every run, after the body ran.
     /// Then, in an OS window of its own, the dialogs a host opened over this one.
     fn body_end(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+        // The header marks the body shown, but an OS title bar can stand for the header and skip it: the body's own
+        // end marks it then, so a held outer gesture is not settled as a body that stopped running.
+        self.body_shown = true;
         if let Some(reason) = self.refusal.as_mut().and_then(|reason| reason()) {
             Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
         }

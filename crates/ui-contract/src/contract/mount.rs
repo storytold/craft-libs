@@ -436,8 +436,7 @@ impl Host for ViewportHost {
         let title = env.view().resolve(&self.title);
         // Without a spec, a modal fallback is a dialog window and anything else a tool window. The size limits,
         // the position and the resizability are the fallback overlay's, whichever form the container takes.
-        let by_rank = || if self.overlay.rank.is_modal() { WindowSpec::dialog() } else { WindowSpec::tool() };
-        let spec = self.spec.clone().unwrap_or_else(by_rank);
+        let spec = windows::open_spec(self.overlay.rank, self.spec.as_ref());
         let placed = self.overlay.placed;
         let full_window = self.overlay.is_full_window();
         // A full-window container fills its window and has no content size: its window opens at the opener's content

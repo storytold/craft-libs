@@ -677,6 +677,11 @@ pub trait Container: Component + HasProps + Meta<Shape = shape::Body> {
     /// Fills the header region the body step laid out.
     fn header(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
+    /// Runs at the top of the body, before its content, where the header region is skipped because the OS title bar
+    /// stands for it (`HeaderRegion::os_title`): what the title bar leaves of the header, such as a dialog's outer
+    /// gesture and its title note. Default: nothing.
+    fn os_title_header(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
+
     /// The room the container's own parts take at the edges of its header's line (a menu button, a drag band). The
     /// header's children take the rest; `parts` declares the parts in `PartsCx::header_slot` with
     /// `PartsCx::header_part`.

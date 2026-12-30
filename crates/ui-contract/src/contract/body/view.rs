@@ -30,6 +30,8 @@ pub(super) trait ContainerView {
     fn senses(&self) -> Sense;
     /// `Container::header`.
     fn fill_header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>);
+    /// `Container::os_title_header`.
+    fn fill_os_title_header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>);
     /// `Container::controls`.
     fn fill_controls(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>);
     /// `Container::footer`.
@@ -71,6 +73,10 @@ impl<C: Container> ContainerView for C {
 
     fn fill_header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         Container::header(self, ui, cx);
+    }
+
+    fn fill_os_title_header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        Container::os_title_header(self, ui, cx);
     }
 
     fn fill_controls(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
