@@ -105,7 +105,8 @@ impl<T> Job<T> {
     }
 
     /// End the job. Its outcome is [`RunnerError::Canceled`] from now on, unless it has ended. The
-    /// runner is told in the background. This does not call
+    /// runner is told in the background for work it can cancel. A removal request the runner has
+    /// already received takes effect even if the app cancels the job. This does not call
     /// [`RunnerOptions::on_change`](crate::RunnerOptions::on_change).
     pub fn cancel(&self) {
         self.mute();

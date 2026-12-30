@@ -755,6 +755,18 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), whole[..10].to_vec(), "only the bytes of the first record, and no error record after them");
     }
 
+    #[test]
+    fn a_picture_result_with_an_expired_write_deadline_times_out() {
+        let (writer, seen) = rig(1024);
+        let request = json!({"req": 7, "id": "mask"});
+        let header = json!({"req": 7, "w": 1, "h": 1, "stride": 1, "format": "gray8"});
+        let stop = AtomicBool::new(false);
+        let deadline = Instant::now() - Duration::from_nanos(1);
+        let result = send_picture_result(&writer, &request, &header, &[255], deadline, &stop);
+        assert!(matches!(result, Err(LinkError::Timeout)));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
     struct DelayedRead {
         until: Instant,
     }

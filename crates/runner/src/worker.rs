@@ -9,7 +9,7 @@ use craft_ipc::picture::{PICTURES_CAP, PictureClient, PictureFormat, PictureLayo
 use craft_ipc::{Discovery, InstanceRecord, LinkError, RuntimeDir, launch, wire};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::client::{Availability, HeldPicture, Mask, PROGRAM, Program, RunnerOptions, Segmented};
 use crate::error::RunnerError;
@@ -151,8 +151,8 @@ impl Worker {
                 }
             }
             Command::Remove { model, promise } => {
-                let removed = self.connect_for(&promise).and_then(|_| self.call(method::MODEL_REMOVE, &ModelRef::new(model)));
-                promise.finish(removed.map(|_: Value| ()));
+                let removed = self.connect_for(&promise).and_then(|_| self.call::<Map<String, Value>>(method::MODEL_REMOVE, &ModelRef::new(model)));
+                promise.finish(removed.map(|_| ()));
             }
             Command::Forget(id) => {
                 let kept = self.session.as_mut().and_then(|session| {
@@ -429,6 +429,9 @@ impl Worker {
 
     fn fetch_mask(&mut self, id: &JobRef, picture: &HeldPicture, ticket: &str, promise: &Promise<Segmented>) -> Result<Segmented, RunnerError> {
         let result: JobResult = self.call(method::JOB_RESULT, id)?;
+        if result.origin.model.as_deref().is_none_or(str::is_empty) && result.origin.service.as_deref().is_none_or(str::is_empty) {
+            return Err(RunnerError::Answer("the result must name a model or service".into()));
+        }
         let JobOutput::Segment { w, h } = result.output;
         let size = picture.picture.layout();
         if (w, h) != (size.w(), size.h()) {

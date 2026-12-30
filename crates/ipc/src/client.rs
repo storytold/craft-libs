@@ -86,7 +86,7 @@ impl Client {
     /// the answer to the next request. The inner `Err` is what the peer answered, with its `code` and
     /// `data` as sent. An error that the peer sent as a string has an empty `code`. An error object
     /// without a `code`, or with a field of the wrong type, is `Err(Invalid)`; `message` and `data` may
-    /// be absent.
+    /// be absent. A null `data` counts as absent.
     ///
     /// `timeout` limits the wait for the reply, and is at most [`wire::REPLY_DEADLINE_SECS`].
     pub fn call_reply(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Result<Value, ErrorObject>, LinkError> {

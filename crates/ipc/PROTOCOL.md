@@ -250,8 +250,9 @@ back pictures that it made from them. It lists `pictures` in `caps`. A server wi
 2. New connection: `auth`, then `bulk.attach` with the ticket, as in section 6. Several connections
    can attach to one ticket.
 3. Client picture record: `'CFPT' | u32 header_len | u64 payload_len | header JSON | payload`, header
-   `{"req","w","h","stride","format"}`. The server compares the header and `payload_len` with the
-   announcement before it reserves memory. The answer is a `CFRM` record with the header `{"req"}` and
+   `{"req","w","h","stride","format"}`. Both `CFPT` and `CFRQ` require an unsigned integer `req`.
+   The server compares the header and `payload_len` with the announcement before it reserves memory.
+   The answer is a `CFRM` record with the header `{"req"}` and
    `payload_len` 0, sent when the app has the whole picture. A ticket takes one picture. After a
    transfer that ended early, or that the app refused, the client can send it again.
 4. Client request for a result: `CFRQ` with the header `{"req","id"}`. `id` names a result that the app
@@ -262,7 +263,7 @@ back pictures that it made from them. It lists `pictures` in `caps`. A server wi
    header of a picture record the server closes the connection, because it has not read the payload.
 6. Control connection: `picture.close {"ticket"}` -> `{}`. Only the control connection that opened a
    ticket can close it. The ticket also closes when that connection ends. The server then closes the
-   connections that are attached to the ticket.
+   connections that are attached to the ticket. A result already being written may finish.
 
 By default, the server allows 10 s plus 1 s for each 8 MiB to receive a picture or send a result.
 Rows are from the top.

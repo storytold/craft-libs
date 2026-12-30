@@ -268,6 +268,9 @@ impl PictureClient {
     /// `Err`. The server drops a picture of which only a part arrived. It keeps one that arrived whole
     /// before the call ended, so close the ticket with [`Client::picture_close`] to be sure that the
     /// picture is released.
+    ///
+    /// The server closes the connection if it refuses the header. If the app refuses the picture,
+    /// the client can send it again on the same connection.
     pub fn send(&mut self, picture: &Picture, stop: &AtomicBool) -> Result<Result<(), String>, LinkError> {
         let layout = picture.layout();
         let req = self.request_id()?;
@@ -275,7 +278,7 @@ impl PictureClient {
         wire::write_cfpt_head(&mut paced, &layout.to_header(&json!(req)), layout.byte_len())?;
         if let Err(err) = paced.write_all(picture.pixels()) {
             // A server that refused the header can close while the client is still writing.
-            if matches!(err.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
+            if matches!(err.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::InvalidInput)
                 && !stop.load(Ordering::SeqCst)
                 && let Ok(Err(refusal)) = read_answer(&mut paced, req)
             {

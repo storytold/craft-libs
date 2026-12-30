@@ -271,6 +271,8 @@ pub fn write_cfrm(writer: &mut impl Write, header: &Value, payload: &[u8]) -> Re
     Ok(())
 }
 
+/// Read a `CFRM` record and reserve memory for its whole payload within the size limits.
+/// The caller checks the header fields.
 pub fn read_cfrm(reader: &mut impl Read) -> Result<(Value, Vec<u8>), LinkError> {
     let (header, payload_len) = read_cfrm_head(reader)?;
     let mut payload = vec![0u8; usize::try_from(payload_len).map_err(|_| LinkError::TooLarge)?];

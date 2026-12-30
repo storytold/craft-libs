@@ -43,6 +43,18 @@ fn count(runner: &StandInRunner, method: &str) -> usize {
 }
 
 #[test]
+fn debug_shows_environment_names_without_values() {
+    let program = Program { env: vec![("EXAMPLE_NAME".into(), "example-value".into())], ..Program::default() };
+    let mut options = RunnerOptions::new("test-app", "1");
+    let program_debug = format!("{program:?}");
+    options.program = Some(program);
+    for debug in [program_debug, format!("{options:?}")] {
+        assert!(debug.contains("EXAMPLE_NAME"));
+        assert!(!debug.contains("example-value"));
+    }
+}
+
+#[test]
 fn a_whole_job_gives_a_mask_and_the_next_one_uses_the_same_picture() {
     let stand_in = StandInRunner::start().unwrap();
     stand_in.set_origin(Origin::online("Example Service"));
@@ -128,6 +140,27 @@ fn a_running_job_shows_its_progress_and_can_be_canceled_or_dropped() {
 }
 
 #[test]
+fn progress_can_return_to_waiting_and_then_cancel_the_job() {
+    let stand_in = StandInRunner::start().unwrap();
+    stand_in.hold(None);
+    let runner = Runner::new(options(&stand_in));
+    let picture = picture(&runner);
+    let job = red_click(&runner, &picture);
+    assert!(stand_in.wait_for_call(method::JOB_PROGRESS, 2));
+    assert_eq!(job.status(), JobStatus::Running(None));
+
+    stand_in.set_answer(method::JOB_PROGRESS, Some(json!({"state": "waiting"})));
+    let asked = count(&stand_in, method::JOB_PROGRESS);
+    assert!(stand_in.wait_for_call(method::JOB_PROGRESS, asked + 2));
+    assert_eq!(job.status(), JobStatus::Waiting);
+
+    stand_in.set_answer(method::JOB_PROGRESS, Some(json!({"state": "canceled"})));
+    assert_eq!(end(&job), Err(RunnerError::Canceled));
+    end(&runner.models()).unwrap();
+    assert_eq!(stand_in.kept(), (1, 0));
+}
+
+#[test]
 fn a_runner_that_stops_ends_its_jobs_and_the_next_job_uses_the_next_runner() {
     let stand_in = StandInRunner::start().unwrap();
     stand_in.hold(None);
@@ -181,6 +214,40 @@ fn an_older_and_a_newer_runner_are_told_apart() {
     // A newer runner that still speaks version 1.
     stand_in.set_protocol(range(1, 3));
     assert!(matches!(end(&runner.look()), Ok(Availability::Ready(found)) if found.protocol == 1));
+}
+
+#[test]
+fn a_capabilities_reply_can_report_a_protocol_that_is_too_new() {
+    let stand_in = StandInRunner::start().unwrap();
+    stand_in.set_answer(method::CAPABILITIES, Some(json!({"protocol": 9, "jobs": []})));
+    let runner = Runner::new(options(&stand_in));
+    let range = ProtocolRange { min: 9, max: 9 };
+    assert_eq!(end(&runner.look()), Ok(Availability::TooNew(range)));
+    assert_eq!(end(&runner.models()), Err(RunnerError::TooNew(range)));
+}
+
+#[test]
+fn model_removal_requires_an_object_reply() {
+    let stand_in = StandInRunner::start().unwrap();
+    let runner = Runner::new(options(&stand_in));
+    for reply in [json!(null), json!(true), json!("removed"), json!([])] {
+        stand_in.set_answer(method::MODEL_REMOVE, Some(reply));
+        assert!(matches!(end(&runner.remove_model(MODEL)), Err(RunnerError::Answer(_))));
+    }
+    stand_in.set_answer(method::MODEL_REMOVE, None);
+    assert_eq!(end(&runner.remove_model(MODEL)), Ok(()));
+}
+
+#[test]
+fn a_segment_result_requires_a_model_or_service_before_fetching_the_mask() {
+    let stand_in = StandInRunner::start().unwrap();
+    let runner = Runner::new(options(&stand_in));
+    let picture = picture(&runner);
+    for origin in [json!({"left_computer": false}), json!({"model": "", "service": "", "left_computer": true})] {
+        stand_in.set_answer(method::JOB_RESULT, Some(json!({"origin": origin, "output": {"job": "segment", "w": 4, "h": 2}})));
+        assert!(matches!(end(&red_click(&runner, &picture)), Err(RunnerError::Answer(_))));
+    }
+    assert_eq!(count(&stand_in, "mask"), 0);
 }
 
 #[test]

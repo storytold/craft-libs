@@ -350,6 +350,46 @@ mod bytes {
         rig.server.shutdown().unwrap();
     }
 
+    #[test]
+    fn picture_headers_require_an_unsigned_request_id() {
+        let rig = boot(true);
+        let mut control = Client::connect(&rig.record).unwrap();
+        let ticket = control.picture_open(&color(2, 1).layout(), HANG).unwrap().unwrap();
+        let invalid = [None, Some(json!("7")), Some(json!(-1)), Some(json!(1.5)), Some(Value::Null)];
+        for req in &invalid {
+            let mut header = json!({"w": 2, "h": 1, "stride": 8, "format": "rgba8_premul"});
+            if let Some(req) = req {
+                header["req"] = req.clone();
+            }
+            let mut stream = attach(&rig.record, &ticket);
+            stream.write_all(&record(&header.to_string(), 8, &[])).unwrap();
+            let (answer, payload) = wire::read_cfrm(&mut stream).unwrap();
+            assert_eq!(answer["req"], header["req"]);
+            assert!(answer["error"].as_str().unwrap().contains("req must be an unsigned integer"));
+            assert!(payload.is_empty());
+            assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+        }
+        assert!(!rig.album.arrived.load(Ordering::SeqCst));
+
+        let mut stream = attach(&rig.record, &ticket);
+        stream.write_all(&record(HEADER, 8, b"abcdefgh")).unwrap();
+        assert_eq!(wire::read_cfrm(&mut stream).unwrap(), (json!({"req": 7}), Vec::new()));
+        for req in invalid {
+            let mut header = json!({"id": "alpha"});
+            if let Some(req) = req {
+                header["req"] = req;
+            }
+            wire::write_cfrq(&mut stream, &header).unwrap();
+            let (answer, payload) = wire::read_cfrm(&mut stream).unwrap();
+            assert_eq!(answer["req"], header["req"]);
+            assert!(answer["error"].as_str().unwrap().contains("req must be an unsigned integer"));
+            assert!(payload.is_empty());
+        }
+        wire::write_cfrq(&mut stream, &json!({"req": 8, "id": "alpha"})).unwrap();
+        assert_eq!(wire::read_cfrm(&mut stream).unwrap().1, b"dh");
+        rig.server.shutdown().unwrap();
+    }
+
     /// A server for one connection. It answers auth and attach, runs `then` and closes.
     fn fake_server(then: impl FnOnce(&mut UnixStream) + Send + 'static) -> (InstanceRecord, std::thread::JoinHandle<()>, Tmp) {
         static NEXT: AtomicU64 = AtomicU64::new(0);

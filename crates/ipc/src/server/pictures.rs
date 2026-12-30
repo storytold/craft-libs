@@ -120,7 +120,8 @@ impl PictureDesk {
         if !self.has(ticket) {
             return Err(unknown_ticket());
         }
-        self.app.result(ticket, id)
+        let result = self.app.result(ticket, id);
+        if self.has(ticket) { result } else { Err(unknown_ticket()) }
     }
 }
 
@@ -207,6 +208,14 @@ pub(super) fn picture_loop(reader: &mut BufReader<Box<dyn Read + Send>>, writer:
     }
 }
 
+fn picture_header(header: &Value) -> Result<&Map<String, Value>, LinkError> {
+    let fields = wire::params_object(header)?;
+    if fields.get("req").and_then(Value::as_u64).is_none() {
+        return Err(LinkError::BadParams("req must be an unsigned integer".into()));
+    }
+    Ok(fields)
+}
+
 /// Take in one picture. `Err` ends the connection.
 fn put(
     reader: &mut BufReader<Box<dyn Read + Send>>,
@@ -217,7 +226,7 @@ fn put(
     header: &Value,
     payload_len: u64,
 ) -> Result<(), LinkError> {
-    let incoming = match wire::params_object(header).and_then(|fields| desk.begin(ticket, fields, payload_len)) {
+    let incoming = match picture_header(header).and_then(|fields| desk.begin(ticket, fields, payload_len)) {
         Ok(incoming) => incoming,
         Err(err) => {
             // The payload has not been read, so the connection cannot go on after the answer.
@@ -236,7 +245,7 @@ fn put(
 
 /// Answer one request for a result. `Err` ends the connection.
 fn get(writer: &Writer, hub: &Hub, desk: &PictureDesk, ticket: &str, header: &Value) -> Result<(), LinkError> {
-    match wire::params_object(header).and_then(|fields| desk.result(ticket, fields)) {
+    match picture_header(header).and_then(|fields| desk.result(ticket, fields)) {
         Ok(picture) => {
             let answer = picture.layout().to_header(header.get("req").unwrap_or(&Value::Null));
             let deadline = Instant::now() + hub.limits.partial_line + transfer_time(picture.layout().byte_len());
@@ -253,7 +262,7 @@ mod tests {
 
     use super::*;
 
-    /// Writes down which methods were called. With a desk it closes a ticket while it takes the picture.
+    /// Records picture calls and closes the ticket during a call if a desk is set.
     #[derive(Default)]
     struct Diary(Mutex<Vec<&'static str>>, OnceLock<Weak<PictureDesk>>);
 
@@ -270,8 +279,12 @@ mod tests {
             Ok(())
         }
 
-        fn result(&self, _ticket: &str, _id: &str) -> Result<Picture, LinkError> {
-            Err(unknown_ticket())
+        fn result(&self, ticket: &str, _id: &str) -> Result<Picture, LinkError> {
+            lock(&self.0).push("result");
+            if let Some(desk) = self.1.get().and_then(Weak::upgrade) {
+                desk.close(1, &json!({"ticket": ticket}))?;
+            }
+            Picture::new(PictureLayout::packed(2, 1, crate::picture::PictureFormat::Gray8)?, vec![0; 2])
         }
 
         fn close(&self, _ticket: &str) {
@@ -330,5 +343,18 @@ mod tests {
         assert!(incoming.deliver(vec![0; 8]).is_err());
         // The second call comes after the app has the picture.
         assert_eq!(*lock(&diary.0), ["receive", "close", "close"]);
+    }
+
+    #[test]
+    fn a_result_is_refused_if_the_app_closes_the_ticket() {
+        let diary = Arc::new(Diary::default());
+        let desk = Arc::new(PictureDesk::new(Arc::clone(&diary) as Arc<dyn Pictures>));
+        assert!(diary.1.set(Arc::downgrade(&desk)).is_ok());
+        let announced = json!({"w": 2, "h": 1, "stride": 8, "format": "rgba8_premul", "len": 8});
+        let ticket = desk.open(1, &announced).unwrap()["ticket"].as_str().unwrap().to_string();
+        let header = json!({"req": 1, "id": "mask"});
+        let result = desk.result(&ticket, header.as_object().unwrap());
+        assert!(matches!(result, Err(LinkError::BadParams(message)) if message == "unknown or closed ticket"));
+        assert_eq!(*lock(&diary.0), ["result", "close"]);
     }
 }

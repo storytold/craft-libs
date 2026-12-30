@@ -21,7 +21,7 @@ pub const PROGRAM: &str = "sidecraft";
 
 /// A program to start in place of the installed [`PROGRAM`]. It must publish its instance record
 /// under the name [`PROGRAM`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Program {
     /// The absolute path. A path with no file counts as not installed.
     pub path: PathBuf,
@@ -29,6 +29,13 @@ pub struct Program {
     pub args: Vec<OsString>,
     /// Environment variables to add.
     pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for Program {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<_> = self.env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("Program").field("path", &self.path).field("args", &self.args).field("env", &env).finish()
+    }
 }
 
 /// How [`Runner`] works.
@@ -43,7 +50,8 @@ pub struct RunnerOptions {
     pub start_on_demand: bool,
     /// Called after each change of a job, on the thread that does the work. An app asks for a new frame
     /// here. The app's own call of [`Job::cancel`], and a request that is refused at once, do not call it.
-    /// A panic in it ends that thread: every job, also a later one, ends with [`RunnerError::Lost`].
+    /// A panic in it ends the worker thread. Unfinished and later jobs end with
+    /// [`RunnerError::Lost`]. Finished jobs keep their outcomes.
     pub on_change: Option<Arc<dyn Fn() + Send + Sync>>,
     /// How long to wait for one answer, 30 seconds by default and at most 60. A transfer gets one more
     /// second for each 8 MiB. A program that is started has 15 seconds to publish its instance record,
@@ -260,7 +268,8 @@ impl Runner {
         self.hand_over(|promise| Command::Install { model: model.into(), promise }).without_cancel_on_drop()
     }
 
-    /// Delete an installed model. Dropping the job does not cancel this.
+    /// Delete an installed model. Dropping the job lets the removal continue. Once the runner
+    /// receives the request, [`Job::cancel`] only changes the app's job outcome.
     ///
     /// Call this only for a person who asked for it in the app. It must not be reachable from a script,
     /// a plug-in or an AI agent, as with [`Runner::install_model`].

@@ -182,7 +182,8 @@ impl StandInRunner {
         end_jobs(&mut state);
     }
 
-    /// Answer no request until [`StandInRunner::resume`].
+    /// Hold runner protocol replies until [`StandInRunner::resume`].
+    /// `picture.open`, `picture.close`, and pixel transfers continue.
     pub fn pause(&self) {
         self.desk.lock().paused.get_or_insert_default();
     }

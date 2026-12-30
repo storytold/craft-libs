@@ -63,6 +63,7 @@ one of these:
   picture, and at least one with `include` `true`.
 - `{"description":"red car"}`: a text of 1 to 1024 bytes that is not only spaces.
 
+The result's `origin` must give a nonempty `model` or `service` name.
 The output is `{"job":"segment","w","h"}` with the size of the picture. The app gets the mask on a bulk connection of
 the picture's ticket, with the job's id as the `id` of the result. Its format is `gray8` and its `stride` is `w`.
 A pixel is 255 inside the object and 0 outside, with the values between on the edge.
