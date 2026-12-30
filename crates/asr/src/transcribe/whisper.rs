@@ -131,11 +131,11 @@ impl Whisper {
         self.tok.languages.iter().map(|l| l.0.clone()).collect()
     }
 
-    fn window(mel: &[f32], n_mels: usize, frames: usize, seek: usize) -> Vec<f32> {
-        let mut w = vec![0f32; n_mels * N_FRAMES];
-        for m in 0..n_mels {
-            let end = (seek + N_FRAMES).min(frames);
-            if seek < end {
+    fn window(mel: &[f32], n_mels: usize, frames: usize, seek: usize, range_end: usize, pad_value: f32) -> Vec<f32> {
+        let mut w = vec![pad_value; n_mels * N_FRAMES];
+        let end = (seek + N_FRAMES).min(range_end).min(frames);
+        if seek < end {
+            for m in 0..n_mels {
                 w[m * N_FRAMES..m * N_FRAMES + end - seek].copy_from_slice(&mel[m * frames + seek..m * frames + end]);
             }
         }
@@ -415,12 +415,35 @@ fn repeating(seq: &[u32], tb: u32) -> bool {
 
 struct SegmentDecodeCtx<'a> {
     mel: &'a [f32],
+    pad_value: f32,
     n_mels: usize,
     total_frames: usize,
     content_frames: usize,
     opts: &'a Options,
     trace: bool,
     clock: std::time::Instant,
+}
+
+/// Merge adjacent Silero VAD frame ranges into contiguous Whisper decode chunks up to `max_frames`
+/// (29 s) whenever the silence gap between them is `<= max_gap_frames` (3 s). This avoids running
+/// Whisper's 30 s encoder separately on every 3-second utterance while still skipping long silences.
+fn pack_speech_ranges(ranges: Vec<std::ops::Range<usize>>, max_frames: usize, max_gap_frames: usize) -> Vec<std::ops::Range<usize>> {
+    let mut packed: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        if r.start >= r.end {
+            continue;
+        }
+        if let Some(last) = packed.last_mut() {
+            let gap = r.start.saturating_sub(last.end);
+            let combined_len = r.end.saturating_sub(last.start);
+            if gap <= max_gap_frames && combined_len <= max_frames {
+                last.end = last.end.max(r.end);
+                continue;
+            }
+        }
+        packed.push(r);
+    }
+    packed
 }
 
 impl Whisper {
@@ -440,7 +463,7 @@ impl Whisper {
                 return Err(SpeechError::Cancelled);
             }
             let seg_frames = N_FRAMES.min(range.end - seek);
-            let win = Self::window(ctx.mel, ctx.n_mels, ctx.total_frames, seek);
+            let win = Self::window(ctx.mel, ctx.n_mels, ctx.total_frames, seek, range.end, ctx.pad_value);
             let x = Tensor::from_vec(win, (1, ctx.n_mels, N_FRAMES), &m.device).map_err(merr)?;
             let xa = m.encoder.forward(&x).map_err(merr)?;
             if ctx.trace {
@@ -509,6 +532,7 @@ fn detect_speech_ranges(
                 (b > a).then_some(a..b)
             })
             .collect();
+        let ranges = pack_speech_ranges(ranges, 2_900, 300);
         return Ok(SpeechRanges { ranges, vad_probs: Some(probs) });
     }
     let mut ranges = Vec::new();
@@ -580,7 +604,9 @@ impl Transcriber for Whisper {
             return Err(SpeechError::Model(format!("the model does not know the language `{}`", language.unwrap_or_default())));
         }
         let mut words: Vec<Word> = Vec::new();
-        let ctx = SegmentDecodeCtx { mel: &mel, n_mels, total_frames: frames, content_frames, opts, trace, clock };
+        let pad_value = mel.iter().copied().filter(|v| v.is_finite()).fold(f32::INFINITY, f32::min);
+        let pad_value = if pad_value.is_finite() { pad_value } else { -1.0 };
+        let ctx = SegmentDecodeCtx { mel: &mel, pad_value, n_mels, total_frames: frames, content_frames, opts, trace, clock };
         for range in ranges {
             self.decode_frame_range(&mut m, &ctx, range, &mut language, &mut words, progress)?;
         }
@@ -706,5 +732,27 @@ mod tests {
         }
         assert!(repeating(&s, tb));
         assert!(!repeating(&[1, 2, 3, 4, 5, 6, 7], tb));
+    }
+
+    #[test]
+    fn window_clamps_to_range_end_and_fills_silence_floor() {
+        let n_mels = 2;
+        let frames = 10;
+        let mel: Vec<f32> = (0..n_mels * frames).map(|i| i as f32).collect();
+        let w = Whisper::window(&mel, n_mels, frames, 2, 5, -1.0);
+        assert_eq!(w.len(), n_mels * N_FRAMES);
+        assert_eq!(&w[0..3], &[2.0, 3.0, 4.0]);
+        assert_eq!(w[3], -1.0);
+        assert_eq!(w[N_FRAMES - 1], -1.0);
+        assert_eq!(&w[N_FRAMES..N_FRAMES + 3], &[12.0, 13.0, 14.0]);
+        assert_eq!(w[N_FRAMES + 3], -1.0);
+    }
+
+    #[test]
+    fn pack_speech_ranges_merges_short_pauses_and_keeps_long_gaps_split() {
+        let packed = pack_speech_ranges(vec![0..400, 450..900, 960..1400, 2000..2500, 2600..3100], 2_900, 300);
+        assert_eq!(packed, vec![0..1400, 2000..3100]);
+        let capped = pack_speech_ranges(vec![0..2000, 2050..3200], 2_900, 300);
+        assert_eq!(capped, vec![0..2000, 2050..3200]);
     }
 }

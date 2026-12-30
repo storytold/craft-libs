@@ -181,15 +181,19 @@ pub struct SileroVad {
 #[cfg(feature = "candle")]
 impl SileroVad {
     /// Load and SHA-256-verify `silero-vad-v5` from `<models_dir>/silero-vad-v5/`.
-    pub fn load(models_dir: &std::path::Path, requested: crate::ComputeDevice) -> Result<Self, SpeechError> {
+    ///
+    /// Runs on CPU regardless of `requested`: Silero VAD v5 is a tiny (0.6 M-parameter) stateful
+    /// 128-unit LSTM evaluated sequentially over 32 ms chunks (~5,600 steps per 3 minutes), which
+    /// is ~10x faster on CPU (>400x realtime) than sync-bound single-chunk GPU kernel launches and
+    /// preserves VRAM for Whisper and ECAPA-TDNN.
+    pub fn load(models_dir: &std::path::Path, _requested: crate::ComputeDevice) -> Result<Self, SpeechError> {
         let info = super::models::find_any(super::models::SILERO_VAD_ID)
             .ok_or_else(|| SpeechError::UnknownModel(super::models::SILERO_VAD_ID.into()))?;
         let dir = super::models::model_dir(models_dir, info);
         let mut assets = crate::candle_backend::verified_assets(&dir, &info.manifest())
             .map_err(|_| SpeechError::NotInstalled(super::models::SILERO_VAD_ID.into()))?;
         let weights = crate::candle_backend::asset(&mut assets, "silero-vad-v5.safetensors").map_err(|e| SpeechError::Model(e.to_string()))?;
-        let (device, _) = crate::compute::resolve_device(requested);
-        Self::from_safetensors(weights, device)
+        Self::from_safetensors(weights, candle_core::Device::Cpu)
     }
 
     /// Build a [`SileroVad`] instance directly from verified safetensors bytes (also used by

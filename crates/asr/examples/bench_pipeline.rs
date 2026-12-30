@@ -5,8 +5,10 @@
 //! cargo run --release -p craft-asr --features candle --example bench_pipeline -- --seconds 120
 //! ```
 //!
-//! Run full RTX 5080 GPU benchmark on Windows (with downloaded models):
+//! Run full RTX 5080 GPU benchmark on Windows (with downloaded models, from a VS x64 Native Tools
+//! prompt; on CUDA Toolkit 13.5 set `CUDARC_CUDA_VERSION=13040` for `cudarc 0.19.10`):
 //! ```powershell
+//! $env:CUDARC_CUDA_VERSION = "13040"
 //! cargo run --release -p craft-asr --features candle,cuda --example bench_pipeline -- `
 //!   --models-dir "$env:APPDATA\FilmCraft\models" --model whisper-large-v3-turbo --device cuda --wav sample.wav
 //! ```
@@ -177,6 +179,7 @@ fn main() {
             println!("| Neural VAD (silero-vad-v5) | — | — | not installed in `{}` |", dir.display());
         }
 
+        let mut asr_tr: Option<Transcript> = None;
         match craft_asr::transcribe::load_on_device(dir, &model_id, device) {
             Ok(asr) => {
                 let opts = Options { device, models_dir: Some(dir.to_path_buf()), ..Default::default() };
@@ -185,6 +188,7 @@ fn main() {
                     Ok(t) => {
                         let dt = t0.elapsed().as_secs_f64();
                         println!("| ASR (`{model_id}`) | {dt:.3} | {:.4}x | {} words, {} speakers |", dt / audio_secs, t.words.len(), t.speakers.len());
+                        asr_tr = Some(t);
                     }
                     Err(e) => println!("| ASR (`{model_id}`) | — | — | error: {e} |"),
                 }
@@ -192,15 +196,23 @@ fn main() {
             Err(e) => println!("| ASR (`{model_id}`) | — | — | skipped: {e} |"),
         }
 
+        let diarize_src = asr_tr.as_ref().or((!synth_tr.words.is_empty()).then_some(&synth_tr));
         if let Ok(ecapa) = craft_asr::transcribe::diarize_neural::EcapaDiarizer::load(dir, device)
-            && !synth_tr.words.is_empty()
+            && let Some(src) = diarize_src
+            && !src.words.is_empty()
         {
-            let mut tr_copy = synth_tr.clone();
+            let mut tr_copy = src.clone();
             let t0 = Instant::now();
             if let Ok(label) = ecapa.diarize(&audio, &mut tr_copy, &diarize::Params::default(), &mut |_, _| true) {
                 let dt = t0.elapsed().as_secs_f64();
                 println!("| Neural Diarization (ecapa-tdnn-voxceleb) | {dt:.3} | {:.4}x | {} speakers found |", dt / audio_secs, label.speakers);
             }
+        }
+        if let Some(t) = asr_tr.as_ref()
+            && !t.words.is_empty()
+        {
+            let preview: String = t.words.iter().take(24).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            println!("\n- **Transcript preview (first 24 words):** {preview}");
         }
     }
 }
