@@ -1,7 +1,7 @@
 //! The Wayland calls that need `unsafe`, behind a safe API: unmapping a window while it and its connection stay open
-//! ([`unmap_window`]), reading pen tablet events on the window's own connection ([`spawn_tablet`]), and reading Caps Lock
-//! on it ([`LockKeys`]). Linux only; elsewhere the crate has [`pipe`] and [`data_control_copy`] alone, on the BSDs, and is
-//! empty on every other system.
+//! ([`unmap_window`]), attaching a global menu bar address ([`AppMenu`]), reading pen tablet events on the window's own
+//! connection ([`spawn_tablet`]), and reading Caps Lock on it ([`LockKeys`]). Linux only; elsewhere the crate has
+//! [`pipe`] and [`data_control_copy`] alone, on the BSDs, and is empty on every other system.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -9,6 +9,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![allow(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+mod appmenu;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))]
@@ -20,6 +22,8 @@ pub mod pipe;
 #[cfg(target_os = "linux")]
 mod tablet;
 
+#[cfg(target_os = "linux")]
+pub use appmenu::AppMenu;
 #[cfg(target_os = "linux")]
 pub use lock_keys::LockKeys;
 #[cfg(target_os = "linux")]
