@@ -4,7 +4,7 @@
 use super::areas;
 use egui::epaint::{ClippedShape, RectShape};
 use egui::layers::ShapeIdx;
-use egui::{Color32, Context, CornerRadius, LayerId, Rect, Shape};
+use egui::{Color32, Context, CornerRadius, LayerId, Rect, Shape, Stroke};
 use std::sync::Arc;
 
 /// The maximum inset in points for a rounded fill under a bevel.
@@ -106,16 +106,26 @@ impl Frame {
         self.inside(entry)?.square(&mut entry.shape)
     }
 
-    /// Makes the first such part in `shape` run along the window's edges with square corners. Returns the largest corner
-    /// radius of its frame in viewport points, including the part's inset.
+    /// Makes the first such part in `shape` run along the window's edges with square corners. The outline of a fill stays as
+    /// it is, in a shape of its own. Returns the largest corner radius of the frame in viewport points, including the
+    /// part's inset.
     fn square(self, shape: &mut Shape) -> Option<f32> {
         match shape {
             Shape::Rect(rect) if self.is(rect) => {
                 let CornerRadius { nw, ne, sw, se } = rect.corner_radius;
                 let radius = f32::from(nw.max(ne).max(sw).max(se)) * self.scale;
                 let inset = (rect.rect.min.x - self.window.min.x).max(0.0) * self.scale;
-                rect.rect = self.window;
-                rect.corner_radius = CornerRadius::ZERO;
+                let mut square = rect.clone();
+                square.rect = self.window;
+                square.corner_radius = CornerRadius::ZERO;
+                *shape = if matches!(self.part, Part::Fill) && !rect.stroke.is_empty() {
+                    let mut outline = rect.clone();
+                    outline.fill = Color32::TRANSPARENT;
+                    square.stroke = Stroke::NONE;
+                    Shape::Vec(vec![Shape::Rect(square), Shape::Rect(outline)])
+                } else {
+                    Shape::Rect(square)
+                };
                 Some(if radius > 0.0 { radius + inset } else { 0.0 })
             }
             Shape::Vec(shapes) => shapes.iter_mut().find_map(|shape| self.square(shape)),
@@ -133,7 +143,7 @@ impl Frame {
 #[crate::testing::trial]
 fn the_fill_and_the_border_of_a_window_reach_its_corners() {
     use egui::emath::TSTransform;
-    use egui::{Stroke, StrokeKind, Vec2};
+    use egui::{StrokeKind, Vec2};
     let (side, bevel, line, corner) = (100.0, 4.0, 1.0, 8_u8);
     let (opaque, radius) = (Color32::from_gray(u8::MAX), CornerRadius::same(corner));
     let window = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(side));
@@ -150,6 +160,7 @@ fn the_fill_and_the_border_of_a_window_reach_its_corners() {
         ("a square picture inside the window", Shape::rect_filled(window.shrink(bevel), CornerRadius::ZERO, opaque), false),
         ("a fill in a chunk", chunk(window, Shape::Vec(vec![Shape::Noop, fill(window, opaque)])), true),
         (scaled_case, Shape::PaintChunk([scaled_fill].into()), true),
+        ("a fill with a border", Shape::Rect(RectShape::new(window, radius, opaque, Stroke::new(line, opaque), StrokeKind::Inside)), true),
         ("a border", border(window), true),
         ("a border in a chunk", chunk(window, border(window)), true),
         ("a clipped fill", chunk(window.shrink(bevel), fill(window, opaque)), false),
@@ -164,9 +175,9 @@ fn the_fill_and_the_border_of_a_window_reach_its_corners() {
         let mut out = ctx.run_ui(input, |ui| {
             ui.ctx().layer_painter(LayerId::background()).add(shape.clone());
             let found = fill_corners(ui.ctx());
-            square_border(ui.ctx());
-            let filled = reaches && !what.contains("border");
-            assert_eq!(found.is_some_and(|found| found >= f32::from(radius.nw)), filled, "{what}: {found:?}");
+            assert_eq!(found.is_some_and(|found| found >= f32::from(radius.nw)), reaches && what.contains("fill"), "{what}: {found:?}");
+            let rounded_border = square(ui.ctx(), Part::Border);
+            assert_eq!(rounded_border, (reaches && what.contains("border")).then_some(f32::from(radius.nw)), "{what}");
             if what == scaled_case {
                 assert_eq!(found, Some(f32::from(radius.nw) * 2.0), "{what}");
             }
