@@ -347,6 +347,17 @@ fn is_plain(text: &str) -> bool {
     !text.starts_with(['+', '*', '/', ':']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | ':' | '(' | ')'))
 }
 
+/// Whether `text` has a product sign that [`is_plain`] lets through: `×`, `÷`, or an `x` or `X` with a number after
+/// it. Any other `x` is part of a unit (`4px`, `4px²`).
+fn has_product_sign(text: &str) -> bool {
+    text.contains(['×', '÷'])
+        || text.split(['x', 'X']).skip(1).any(|after| {
+            let after = after.trim_start();
+            let after = after.strip_prefix(['.', ',', '\u{66b}']).unwrap_or(after);
+            after.starts_with(|c| craft_i18n::decimal_digit(c).is_some())
+        })
+}
+
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
 /// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap or
 /// the inline look defers them, which apply on commit only, and unless the field applies on commit
@@ -674,8 +685,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         } else if trimmed.starts_with('+') {
             // The custom reader sees the original sign and may add the expression to the starting value.
             // Keep plain signed values like +4px, but also recognize the reader's other product operators.
-            let number = plain.trim_end().trim_end_matches(char::is_alphabetic);
-            is_plain(plain) && !number.contains(['×', '÷', 'x', 'X'])
+            is_plain(plain) && !has_product_sign(plain)
         } else {
             !trimmed.starts_with(['*', '/', '×', '÷']) && !trimmed.contains(':')
         };

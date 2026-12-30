@@ -749,7 +749,10 @@ fn live_expressions_respect_the_reader_and_commit_policy() {
 #[trial]
 fn live_expressions_keep_relative_sums_pending_on_signed_fields() {
     use craft_behavior::{NumberCodec, Reader};
-    let codec = NumberCodec::default().parse_with(|text| Reader::new().unit("px", 1.0).read(text, Some(START)).ok());
+    let codec = NumberCodec::default().parse_with(|text| match text.strip_suffix("px²") {
+        Some(number) => number.parse().ok(),
+        None => Reader::new().unit("px", 1.0).read(text, Some(START)).ok(),
+    });
     for written in [false, true] {
         let typed = |text: &str, live: bool| {
             typed_with_states(None, text, |field| {
@@ -758,7 +761,7 @@ fn live_expressions_keep_relative_sums_pending_on_signed_fields() {
                 if live { field.live_expressions() } else { field }
             })
         };
-        for text in ["+4", "+4px"] {
+        for text in ["+4", "+4px", "+4px²"] {
             assert_eq!(typed(text, true), typed(text, false), "{text} keeps its existing preview");
         }
         for (text, expected) in [("+(2+3)", 15.0), ("  +2*3", 16.0), ("+2×3", 16.0), ("+8÷2", 14.0), ("+2x3", 16.0)] {
