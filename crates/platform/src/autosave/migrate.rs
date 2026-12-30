@@ -407,7 +407,8 @@ fn move_entries(from: &Path, to: &Path) -> bool {
     let (Ok(names), Ok(there)) = (names_in(from), copies_in(to)) else { return false };
     let mut all_moved = true;
     let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // The keys with a part held or set aside that has no other file with contents at its name.
+    // The keys with a part held or set aside that has no other file with contents at its name, and those with a sidecar in
+    // `to` where `from` has no file at that name.
     let mut held = BTreeSet::new();
     let mut temps = Vec::new();
     for name in names {
@@ -421,10 +422,13 @@ fn move_entries(from: &Path, to: &Path) -> bool {
             } else if name.ends_with(".craft_tmp") {
                 temps.push(name);
             }
-        } else if let Some((stem, _)) = name.split_once('.')
-            && !is_no_file(&from.join(&name))
-        {
-            keys.entry(stem.to_owned()).or_default().push(name);
+        } else if let Some((stem, _)) = name.split_once('.') {
+            if !is_no_file(&from.join(&name)) {
+                keys.entry(stem.to_owned()).or_default().push(name);
+            } else if is_sidecar(&name) && std::fs::symlink_metadata(to.join(&name)).is_ok() {
+                // The sidecar in `to` would describe a copy that moves beside it.
+                held.insert(stem.to_owned());
+            }
         }
     }
     for (key, mut parts) in keys {
@@ -1983,6 +1987,22 @@ mod tests {
             assert_eq!(adopt_locked(&from, &to), to);
             assert_eq!(if from.exists() { names(&from) } else { Vec::new() }, left, "{old_folder:?}, {new_folder:?}");
             assert_eq!(names(&to), moved, "{old_folder:?}, {new_folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_copy_does_not_move_beside_a_sidecar_when_its_own_is_no_file() {
+        for (sidecar_there, left, moved) in [(true, "a.json a.pcraft", "a.json"), (false, "a.json", "a.pcraft")] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-sidecar-no-file").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            std::fs::create_dir_all(from.join("a.json")).unwrap();
+            std::fs::create_dir(&to).unwrap();
+            std::fs::write(from.join("a.pcraft"), b"work").unwrap();
+            if sidecar_there {
+                std::fs::write(to.join("a.json"), r#"{"name":"b","original":null,"extension":"pcraft","revision":1}"#).unwrap();
+            }
+            assert_eq!(adopt_locked(&from, &to), to);
+            assert_eq!([&from, &to].map(|dir| names(dir).join(" ")), [left, moved], "{sidecar_there}");
         }
     }
 

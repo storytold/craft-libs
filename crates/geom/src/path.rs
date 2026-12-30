@@ -829,14 +829,12 @@ fn area_of_elements(elements: impl Iterator<Item = PathEl>) -> f64 {
 struct AreaSum {
     /// Where the subpath being added starts.
     start: Point,
-    /// The area inside the straight lines between the ends of the segments.
-    straight: f64,
-    /// What rounding left out of `straight`.
+    /// The area inside the straight lines between the ends of the segments, and between those and the curves.
+    sum: f64,
+    /// What rounding left out of `sum`.
     lost: f64,
     /// The products of what rounding left out of two coordinates, which are small beside `lost`.
     least: f64,
-    /// The area between the curves and those lines.
-    curved: f64,
 }
 
 /// `a - b`, and what rounding left out of it.
@@ -864,23 +862,29 @@ impl AreaSum {
     /// encloses the area between itself and its line.
     fn curve(&mut self, from: Point, to: Point, moved: impl kurbo::ParamCurveArea) {
         self.line(from, to);
-        self.curved += moved.signed_area();
+        self.add(moved.signed_area());
+    }
+
+    /// Adds `area` to the sum, and what rounding leaves out of that beside it.
+    fn add(&mut self, area: f64) {
+        let sum = self.sum + area;
+        let added = sum - self.sum;
+        self.lost += (self.sum - (sum - added)) + (area - added);
+        self.sum = sum;
     }
 
     /// Adds the product of two rounded numbers, each with what rounding left out of it.
     fn add_product(&mut self, (x, lost_x): (f64, f64), (y, lost_y): (f64, f64)) {
         let product = x * y;
-        let sum = self.straight + product;
-        let added = sum - self.straight;
-        self.lost += x.mul_add(y, -product) + ((self.straight - (sum - added)) + (product - added)) + (x * lost_y + lost_x * y);
+        self.add(product);
+        self.lost += x.mul_add(y, -product) + (x * lost_y + lost_x * y);
         self.least += lost_x * lost_y;
-        self.straight = sum;
     }
 
     fn total(&self) -> f64 {
         // An area too large for an `f64` is infinite, and nothing is known of its rounding then.
-        let lost = if self.straight.is_finite() { self.lost + self.least } else { 0.0 };
-        self.straight + lost + self.curved
+        let lost = if self.sum.is_finite() { self.lost + self.least } else { 0.0 };
+        self.sum + lost
     }
 }
 
@@ -1490,6 +1494,17 @@ mod tests {
         // From the start here, all corners of a square of 1 are at the same rounded place.
         let corners = [(1e17, 1e17), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)].map(Point::from);
         assert_eq!(polygon_area(&corners), 1.0);
+
+        // Here the area under a curve takes back that of the lines, 2^59.
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((1073741824.0, 0.0));
+        path.quad_to((-268435456.0, -268435456.0), (0.0, 1073741824.0));
+        for corner in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            path.line_to(corner);
+        }
+        path.close_path();
+        assert_eq!(area_of_elements(path.iter()), 1.0);
     }
 
     #[test]

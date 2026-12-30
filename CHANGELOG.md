@@ -34,6 +34,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A paint in the `None` colorant has no shape, so it leaves what is below it in a knockout group also when a tiling
   pattern has it in its cell.
+- Text in the cell of an uncolored tiling pattern is drawn in the color that the pattern is used with. Before, it was
+  black.
 - After a damaged file is repaired, the members of an object stream come from the copy that the repair found. Before,
   they could come from an older copy that was read first.
 - When a page is flattened, a stroke in a pattern whose cell shows a Type 3 glyph overprints its fill as one whose cell

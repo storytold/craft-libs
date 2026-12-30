@@ -2346,7 +2346,8 @@ fn text_and_html_read_after_the_end_of_the_read_are_left_to_arboard() {
     assert_eq!(read_x11_html(&mut state, 8, &mut offered), Some(Ok(Some("<b>a</b>".into()))));
 }
 
-/// No X11 server is asked here, so the list of the read is the only one that can name the type.
+/// No X11 server is asked here, so the list of the read is the only one that can name the type. The read is over, so no
+/// compositor is asked either.
 #[test]
 fn an_app_type_is_read_by_the_list_of_the_read() {
     use super::{FakeOffer, Offered, State, app};
@@ -2355,6 +2356,7 @@ fn an_app_type_is_read_by_the_list_of_the_read() {
     let mut state = State::new();
     let payloads = [(CRAFT_OBJECTS.mime.to_owned(), b"objects".to_vec())].into();
     state.set_fake(FakeOffer { formats: vec![], payloads, listed: Default::default() });
+    state.read_end = Some(Instant::now());
     let mut read = |name: &str, whole| {
         let mut offered = Some(Offered { formats: vec![name.to_owned()], data_device: false, wayland: false, whole });
         app(&mut state, CRAFT_OBJECTS.mime, 8, &mut offered)
