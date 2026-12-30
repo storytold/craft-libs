@@ -5,7 +5,7 @@ use super::support;
 
 use craft_timeline::interchange::{
     BinEntry, ClipId, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, Sequence, TrackKind,
-    TransitionAlign,
+    TransitionAlign, Vec2,
 };
 use craft_timeline::{ExportOptions, FcpxmlVersion, Format, Report, detect_text as detect};
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
@@ -1327,4 +1327,37 @@ fn a_time_map_too_slow_to_tell_from_zero_is_a_freeze() {
         assert!(clip.frame_hold.is_some(), "{value}: a freeze, got speed {}", clip.speed);
         assert!(clip.speed > 0.0, "{value}: speed {}", clip.speed);
     }
+}
+
+/// FCPXML measures an anchor from the clip's own centre, in percent of the clip's own height, and not in the
+/// sequence's frame: centred is `0 0` whatever the two sizes are (storytold/filmcraft#2639).
+#[trial]
+fn an_anchor_is_measured_in_the_clips_own_picture() {
+    let r = FrameRate::FPS_25;
+    let mut p = Project::new("anchor");
+    let small = media(&mut p, "/media/small.mov", true, false, r);
+    let video = p.item_mut(small).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()).unwrap();
+    (video.width, video.height) = (480, 360);
+    let s = sequence(&mut p, "cut", r, false);
+    let clips = [0, 1, 2].map(|n| clip(&mut p, s, TrackKind::Video, 0, small, n * 50..(n + 1) * 50, 0));
+    let centre = ParamValue::Vec2(Vec2::new(240.0, 180.0));
+    let top_edge = ParamValue::Vec2(Vec2::new(420.0, 0.0));
+    let mut set = |clip, value: &ParamValue, keys: Vec<Keyframe>| {
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(clip).unwrap();
+        let anchor = it.effect_mut("motion").unwrap().param_mut("anchor").unwrap();
+        (anchor.value, anchor.keyframes) = (value.clone(), keys);
+    };
+    set(clips[0], &centre, vec![]);
+    set(clips[1], &top_edge, vec![]);
+    set(clips[2], &centre, vec![Keyframe::new(r.tick_of(0), centre.clone()), Keyframe::new(r.tick_of(25), top_edge.clone())]);
+
+    let (imported, text, _) = roundtrip(&p, s, Format::Fcpxml, &xopts());
+    assert!(text.contains(r#"anchor="0 0""#), "a centred anchor\n{text}");
+    assert!(text.contains(r#"anchor="50 50""#), "half the clip's height right of its centre and above it\n{text}");
+    let read = &imported.project.sequence(only_seq(&imported)).unwrap().video_tracks[0].items;
+    let anchor = |n: usize| read[n].effect("motion").unwrap().param("anchor").unwrap();
+    assert!(anchor(0).value.as_vec2().unwrap().x.is_nan(), "a centred anchor stays automatic");
+    assert_eq!(anchor(1).value, top_edge);
+    let keys: Vec<_> = anchor(2).keyframes.iter().map(|k| k.value.clone()).collect();
+    assert_eq!(keys, [centre, top_edge], "an animation that starts at the centre is kept");
 }

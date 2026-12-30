@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: an FCPXML anchor is measured in the clip's own picture
+
+- The FCPXML writer and reader measured a clip's anchor from the centre of the sequence's frame. They now measure it from
+  the clip's own centre, in percent of the clip's own height, as FCPXML does. A centred anchor is written as `0 0` for a
+  clip of any size.
+- An anchor animation that starts at the centre is no longer dropped on import.
+- A file an earlier version wrote reads back with another anchor where the clip had one set and is not the size of the
+  sequence.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
