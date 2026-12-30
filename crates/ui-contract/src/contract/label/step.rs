@@ -409,7 +409,8 @@ pub(crate) fn report_after_reach(ctx: &egui::Context, env: &Env, side: &SideLabe
 /// icon and detail of `side`, and the child takes the width the label leaves. The row is as high as the placement
 /// measured: the child (plus the label line when the label stacks), and the label when it is taller. `id` is the
 /// child's id, `owner` the component whose eviction takes the label scope's facts, and `under` the enabled state and
-/// size the child inherits. `trailing` is content shown inside the label, after its text.
+/// size the child inherits. `trailing` is content shown inside the label, after its text. A child that takes no space
+/// because it is inert shows no label ([`drops_inert`]).
 pub(crate) fn flow_leaf<C: Show>(
     (ui, env): (&mut Ui, Env),
     (id, owner): (Id, Id),
@@ -419,6 +420,9 @@ pub(crate) fn flow_leaf<C: Show>(
     child: C,
     trailing: Option<Trailing<'_>>,
 ) -> C::Output {
+    if drops_inert(&env, id, &child) {
+        return crate::contract::run::show_leaf(&mut Some(child.id(id)), ui, (crate::contract::run::ShowAt::Flow, env), None);
+    }
     // In a grid the row is the grid's next cell, read under its column's group, as `run` shows any other cell: the
     // room before the row is the whole grid's, and a row placed there would stand under the one before it.
     let ctx = ui.ctx().clone();
@@ -592,12 +596,7 @@ pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output
     let named_by_scope = env.arena.is_none() && scope::label_container(ui.ctx()).is_some_and(|container| named_directly(&env, container));
     let shows = C::LABELLED_AFTER && child.shows_label() && child.common(crate::contract::Internal::new()).label != Label::Empty && !named_by_scope;
     let facts = crate::contract::run::TypeFacts::of::<C>();
-    // The run's room and measure steps drop an inert leaf unless it is the item the scope shows; the label goes with it.
-    let inert = || {
-        let item = steps_id(ui, &child, &facts);
-        !env.item_facts.as_ref().is_some_and(|facts| facts.item == item) && child.inert()
-    };
-    if !shows || inert() {
+    if !shows || drops_inert(&env, steps_id(ui, &child, &facts), &child) {
         return crate::contract::run::show_leaf(&mut Some(child), ui, (crate::contract::run::ShowAt::Flow, env), None);
     }
     let label = std::mem::take(&mut child.common_mut(crate::contract::Internal::new()).label);
@@ -614,6 +613,12 @@ pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output
     };
     let under = (env.enabled, env.size);
     flow_leaf((ui, env), (id, id), under, label, side, child, None)
+}
+
+/// Whether the run drops `child`, whose id is `id`: its room and measure steps drop an inert leaf unless it is the
+/// collection item the scope shows. Its label goes with it.
+pub(crate) fn drops_inert<C: Show>(env: &Env, id: Id, child: &C) -> bool {
+    !env.item_facts.as_ref().is_some_and(|facts| facts.item == id) && child.inert()
 }
 
 /// The id the run's step 3 gives `child` when it compares it with the collection item the scope shows.

@@ -28,7 +28,7 @@ pub(crate) struct ValueEdit {
 }
 
 /// Steps 11 and 15, apply: the events not yet applied are checked and written to the binding. A read-only component refuses
-/// every one.
+/// every one but the cancel of a gesture that began before it was read-only, which takes the gesture's preview back.
 pub(crate) fn apply_values<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) -> ValueEdit {
     apply_of(&mut cx.steps(comp))
 }
@@ -39,7 +39,7 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
     let from = *s.applied;
     *s.applied = s.vals.events.len();
     if s.vals.core.resolved.read_only {
-        // A gesture's end still reaches the app; only events that carry a value are refused.
+        // A gesture's end still reaches the app and its binding; only events that carry a new value are refused.
         let mut at = 0;
         s.vals.events.retain(|event| {
             let keep = at < from || matches!(event, EditEvent::Cancel { .. });
@@ -47,8 +47,10 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
             keep
         });
         *s.applied = s.vals.events.len();
-        *s.vals.shown_before_edits = None;
-        return ValueEdit::default();
+        if s.vals.events.len() <= from {
+            *s.vals.shown_before_edits = None;
+            return ValueEdit::default();
+        }
     }
     let shown_before = s.vals.shown.clone();
     let Some(bind) = s.comp.bind_of() else {

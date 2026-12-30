@@ -381,7 +381,9 @@ fn switching_to_display_only_cancels_a_picker_drag() {
     display_only.set(true);
     fixture.idle(1);
     assert!(canceled.get(), "the drag reports a cancellation");
+    assert_eq!(*paint.borrow(), original, "the canceled drag leaves no preview in the binding");
     fixture.release_at(area.center()).idle(4);
+    assert_eq!(*paint.borrow(), original, "the release writes nothing");
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the picker closes");
     display_only.set(false);
     fixture.idle(4);

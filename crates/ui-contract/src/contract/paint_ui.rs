@@ -246,8 +246,11 @@ impl PaintUi<'_> {
     /// The label step of `labelled`, with the label column `column` says.
     fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
-        self.note_shown(rect);
         let env = Env::of(self.ui);
+        if label::drops_inert(&env, id, &child) {
+            return self.child_with(id, rect, child, None, None);
+        }
+        self.note_shown(rect);
         let mut child = child;
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
         let beside = side.layout == label::FieldLayout::Beside;
