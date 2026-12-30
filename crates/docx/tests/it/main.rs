@@ -72,4 +72,5 @@ mod wps_fallback;
 
 mod application_name;
 mod matrix_save_size;
+mod package_budget;
 mod protection;
