@@ -539,14 +539,11 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         // Bin the rotated rectangle, with a pixel of slack for the floating-point edge test.
-        // A square built from the diagonal is much larger for long, thin stamps.
-        let (rad_x, rad_y) = if matches!(self.target, Target::Raster(_)) {
-            let norm = sn * sn + cs * cs;
-            let projected = |a: f32, b: f32, pixels: i64| ((hw * a).abs() + (hh * b).abs()) / norm + 1.0 / pixels as f32;
-            (projected(cs, sn, cw).min(rad), projected(sn, cs, ch).min(rad))
-        } else {
-            (rad, rad)
-        };
+        // A square built from the diagonal is much larger for long, thin stamps. The same for both targets, so that the
+        // limit on samples below refuses the same patterns with and without an accelerator.
+        let norm = sn * sn + cs * cs;
+        let projected = |a: f32, b: f32, pixels: i64| ((hw * a).abs() + (hh * b).abs()) / norm + 1.0 / pixels as f32;
+        let (rad_x, rad_y) = (projected(cs, sn, cw).min(rad), projected(sn, cs, ch).min(rad));
         // 0: the pyramid level for the footprint, bilinear. 1: the image itself, bilinear. 2: the image itself, nearest.
         let filter = node.nums.get("image_filter").copied().unwrap_or(0.0).round() as i32;
         // instances come by the thousand and mostly share a level, so a level is made once
@@ -640,13 +637,17 @@ impl<'a> Walk<'a> {
                 let last = (((c + rad + margin - at) / period).ceil() as i64).saturating_add(1);
                 first.max(*copies.start())..=last.min(*copies.end())
             };
-            let layers = |rad: f32, copies: &std::ops::RangeInclusive<i64>, period: f32| {
-                let all = (copies.end() - copies.start() + 1).max(0) as f64;
-                all.min(2.0 * f64::from(rad) / f64::from(period) + 1.0)
-            };
+            let count = |copies: &std::ops::RangeInclusive<i64>| (copies.end() - copies.start() + 1).max(0) as f64;
             let pixels = |ranges: &[(i64, i64)]| ranges.iter().map(|r| r.1 - r.0 + 1).sum::<i64>() as f64;
-            let samples = pixels(&columns) * pixels(&rows) * layers(rad_x, &kx, px_) * layers(rad_y, &ky, py_);
-            if samples > MAX_LAYERED_SAMPLES {
+            let column_at = |x: i64| pixel_position(x, cw, rx0, rw);
+            let row_at = |y: i64| pixel_position(y, ch, ry0, rh);
+            // Counted pixel by pixel, as the loops below go, only when every repeat on every pixel would be too many.
+            let too_many = pixels(&columns) * pixels(&rows) * count(&kx) * count(&ky) > MAX_LAYERED_SAMPLES && {
+                let across: f64 = columns.iter().flat_map(|r| r.0..=r.1).map(|x| count(&near(cx, rad_x, &kx, px_, column_at(x)))).sum();
+                let down: f64 = rows.iter().flat_map(|r| r.0..=r.1).map(|y| count(&near(cy, rad_y, &ky, py_, row_at(y)))).sum();
+                across * down > MAX_LAYERED_SAMPLES
+            };
+            if too_many {
                 return Err("a pattern repeats over itself too many times: its repeat box is far smaller than the pattern".into());
             }
             if let Target::Raster(raster) = &mut self.target {
@@ -664,11 +665,9 @@ impl<'a> Walk<'a> {
                 if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
                     return Ok(());
                 }
-                let v = (y as f32 + 0.5) / ch as f32;
-                let py = if rh > 0.0 { ry0 + v * rh } else { v };
+                let py = row_at(y);
                 for x in columns.iter().flat_map(|r| r.0..=r.1) {
-                    let u = (x as f32 + 0.5) / cw as f32;
-                    let px = if rw > 0.0 { rx0 + u * rw } else { u };
+                    let px = column_at(x);
                     let (kx, ky) = (near(cx, rad_x, &kx, px_, px), near(cy, rad_y, &ky, py_, py));
                     for j in ky {
                         unchecked += (kx.end() - kx.start() + 1).max(0) as usize;
@@ -717,6 +716,13 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
+}
+
+/// Where the centre of pixel `i` of `n` along an axis lies in pattern space: `start + (i + 0.5) / n * span`, or without the
+/// start and span when `span` isn't positive.
+fn pixel_position(i: i64, n: i64, start: f32, span: f32) -> f32 {
+    let u = (i as f32 + 0.5) / n as f32;
+    if span > 0.0 { start + u * span } else { u }
 }
 
 /// The ascending, separate ranges of pixels (of `n` along an axis) where a box of radius `rad` around `c` may show, for its
@@ -1227,6 +1233,11 @@ mod tests {
         assert!(t.px.iter().all(|p| (p[0] - 16.0 * 0.015625).abs() < 1e-6), "{:?}", t.px[0]);
         // thousands deep per axis is a mistake or an attack, and would take hours
         let refused = stacked(1e-6).map(|t| t.w);
+        assert!(refused.as_ref().is_err_and(|e| e.contains("repeat box")), "{refused:?}");
+        // a pattern as small as its tiny repeat box covers a pixel once, but thousands of repeats are tried there
+        let body = "node 1 pp_quadrant pattern=0 draws=1 size_x=0.000001 size_y=0.000001\nnode 2 pp_out in=@1\n";
+        let frame = Frame { region: [0.499, 0.501, 0.499, 0.501], repeat: [0.0, 1e-6, 0.0, 1e-6], ..Frame::default() };
+        let refused = try_framed(body, 64, frame).map(|t| t.w);
         assert!(refused.as_ref().is_err_and(|e| e.contains("repeat box")), "{refused:?}");
     }
 
