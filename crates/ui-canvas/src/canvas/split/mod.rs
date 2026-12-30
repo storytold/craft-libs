@@ -612,7 +612,14 @@ fn resize<D: Clone + Send + Sync + 'static>(cx: &mut Cx<'_, SplitViews<'_, D>>, 
         }
         match dragged {
             Some(Drag::Start(coord) | Drag::To(coord)) => cx.propose(moved(laid, index, divider, coord, rect)),
-            Some(Drag::Release) => cx.commit(),
+            Some(Drag::Release) => {
+                if cx.gesture().is_some()
+                    && let Some(coord) = divider::pointer_coord(cx, DIVIDER, index as u64, divider)
+                {
+                    cx.propose(moved(laid, index, divider, coord, rect));
+                }
+                cx.commit();
+            }
             None => {}
         }
     }
@@ -686,7 +693,8 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         // A divider lies over the panes' bodies (a canvas whose tool takes any press): it takes the whole press on its
         // bar, click and secondary press included, or a press below a drag-only shape would go to the body under it (a
         // right press would ask that canvas for its menu). Neither does anything, so the divider declares no
-        // accessible Click.
+        // accessible Click. A drag puts the divider under the pointer, so a long hold starts none: a slow click off its
+        // middle would move it.
         for (index, divider) in dividers(&laid, &sizes).iter().enumerate() {
             divider::declare(cx, rect, DIVIDER, index as u64, divider)
                 .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)

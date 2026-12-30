@@ -318,8 +318,9 @@ pub(super) struct Drags<K> {
     /// The row a row drag started on: it stays built while scrolled out of view.
     pub(super) grabbed: Option<K>,
     /// Where the last pass painted each row's name, in the rows' layer space, with the layer's mapping to the screen at
-    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name.
-    pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
+    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name. They are kept
+    /// in the collection's shown memory (`PaintedNames`), so they go when the collection does.
+    pub(super) names: Vec<PaintedName<K>>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
     /// Stable key of the row carrying an ordinary spatial move while its rectangle changes.
@@ -352,11 +353,74 @@ pub(super) struct Drags<K> {
     /// The second press of a double click on a renamable item of a `label_double_click_rename` collection: its release
     /// renames when the press landed on the item's label, else activates the item.
     pub(super) label_rename: Option<LabelPress<K>>,
-    /// The row a press an item part won landed on, and whether the row held the lead when the press began.
-    pub(super) part_press: Option<(K, bool)>,
+    /// The press an item part won, while it is held and in the pass it ends.
+    pub(super) part_press: Option<ItemPartPress<K>>,
     /// The request the collection last made for a row's menu: the row shows as the menu's row, and the response
     /// reports the request (`CollectionResponse::menu`), while a menu hung from the collection is open.
     pub(super) menu: Option<ContextMenuRequest<K>>,
+}
+
+/// The key of a row, where its name was painted and the layer's mapping to the screen then (`Drags::names`).
+type PaintedName<K> = (K, Rect, Option<areas::LayerMap>);
+
+/// The slot of `Drags::names`.
+#[derive(Clone)]
+pub(super) struct PaintedNames<K>(pub(super) Vec<PaintedName<K>>);
+
+impl<K> Default for PaintedNames<K> {
+    fn default() -> Self {
+        PaintedNames(Vec::new())
+    }
+}
+
+impl<K> crate::runtime::memory::Resting for Drags<K> {
+    fn at_rest(&self) -> bool {
+        // Every field is named, so a new one has to say when it is at rest.
+        let Drags {
+            grabbed,
+            names,
+            sweep,
+            moving,
+            moving_row,
+            file_hover,
+            pending,
+            collapse,
+            pick,
+            rename,
+            activate,
+            command,
+            secondary_origin,
+            secondary_target,
+            marquee,
+            slow,
+            label_rename,
+            part_press,
+            menu,
+        } = self;
+        names.is_empty()
+            && [grabbed, moving_row, collapse, pick, rename, activate, command].into_iter().all(Option::is_none)
+            && sweep.is_none()
+            && moving.is_none()
+            && file_hover.is_none()
+            && pending.is_none()
+            && secondary_origin.is_none()
+            && secondary_target.is_none()
+            && marquee.is_none()
+            && slow.is_none()
+            && label_rename.is_none()
+            && part_press.is_none()
+            && menu.is_none()
+    }
+}
+
+/// A press a part of an item won, on the row it landed on.
+#[derive(Clone)]
+pub(super) struct ItemPartPress<K> {
+    pub(super) key: K,
+    /// Whether the row held the lead when the press began.
+    pub(super) was_lead: bool,
+    /// The lead's key and position before the press: a click on the part that picks ranges from there.
+    pub(super) lead_before: (Option<K>, usize),
 }
 
 /// The second press of a double click that renames when it landed on the item's label.
@@ -493,6 +557,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let dt = crate::runtime::frame::facts(&cx.core.ctx).elapsed.clamp(0.0, 0.1) as f32;
         self.follows_end = false;
         self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
+        crate::runtime::focus::note_body_scroll(&cx.core.ctx, cx.core.id);
     }
 
     /// Takes the edge step without moving when `y` is in an edge band: a release keeps the gap it painted, and
@@ -917,7 +982,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if own && !matches!(kind.place(), DropPlace::Onto) {
                 continue;
             }
-            let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
+            let dragged = cx.core.dragging_of(kind.payload());
+            let covered = dragged.is_none();
+            let Some((payload, at)) = dragged.or_else(|| cx.core.covered_drag_of(kind.payload())) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
             let placement = match (phase, previous) {
                 (Some((session, true)), Some(shown))
@@ -943,6 +1010,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             else {
                 continue;
             };
+            if covered {
+                // The source learns that it may have to wait for this target; the rows show and scroll nothing.
+                cx.core.drop_target_of(kind.payload(), &KindDrop { mark });
+                return;
+            }
             if !own {
                 let y = Self::logical(layout, rect, rtl, point).y;
                 if phase.is_some_and(|(_, dropped)| dropped) {

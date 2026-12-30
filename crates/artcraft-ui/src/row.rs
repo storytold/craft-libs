@@ -11,7 +11,9 @@ use craft_ui::runtime::focus::{FocusRequest, focus_in_run};
 use craft_ui::style::TypeRole;
 use egui::Ui;
 
-use crate::account::{Account, AccountAction, Balance, SignedIn, WebPage, credits_text, last_checked_text, one_ending};
+use crate::account::{
+    Account, AccountAction, Balance, SignedIn, WebPage, credits_text, in_own_direction, last_checked_text, one_ending, text_in_own_direction,
+};
 use crate::by_person;
 use crate::notices::{AccountNotices, FocusIn, Kind, NoticePress, Step};
 use crate::words::ArtCraftWords;
@@ -66,8 +68,9 @@ impl<'a> AccountRow<'a> {
                     Stack::new().fill_width().gap(Gap::Stack).id_salt("account").show(ui, |ui, _| {
                         action = action.or(balance_row(ui, signed_in, &step, &mut credits_focused));
                         action = action.or(buy(ui, app, signed_in));
-                        let check = check_website(&Env::of(ui).words::<ArtCraftWords>(), signed_in);
-                        Text::new(check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
+                        let env = Env::of(ui);
+                        let check = check_website(&env.words::<ArtCraftWords>(), signed_in);
+                        text_in_own_direction(&env, check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
                     });
                 }
                 action = action.or(notices.show(ui, app, account, &step, false).and_then(NoticePress::account));
@@ -93,7 +96,7 @@ pub(crate) fn balance_row(ui: &mut Ui, signed_in: &SignedIn, step: &Step, focuse
         row.least_height(LeastHeight::Points(refresh.y)).center_line()
     };
     row.show(ui, |ui, _| {
-        Text::new(signed_in.name.as_str().to_owned()).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
+        text_in_own_direction(&Env::of(ui), signed_in.name.as_str().to_owned()).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
         action = action.or(credits_line(ui, signed_in, step, (TypeRole::Body, IconButtonShape::Glyph), focused));
     });
     action
@@ -176,9 +179,10 @@ pub(crate) fn check_website(words: &ArtCraftWords, signed_in: &SignedIn) -> Stri
 
 /// Buy Credits on Website, whose tooltip names the account the app uses.
 pub(crate) fn buy(ui: &mut Ui, app: &str, signed_in: &SignedIn) -> Option<AccountAction> {
-    let words = Env::of(ui).words::<ArtCraftWords>();
+    let env = Env::of(ui);
+    let words = env.words::<ArtCraftWords>();
     let name = signed_in.name.short();
-    let tip = one_ending(&words.buy_tip.fill(&[("app", app), ("name", &name)]));
+    let tip = in_own_direction(&env, one_ending(&words.buy_tip.fill(&[("app", app), ("name", &name)])));
     let out = Button::new(words.buy.clone()).tooltip(tip).id_salt("buy").show(ui);
     clicked(&out).then_some(AccountAction::Open(WebPage::BuyCredits))
 }

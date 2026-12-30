@@ -11,6 +11,7 @@ use crate::style::{Ink, StateSet, StyleColor, StyleView, surface_style};
 use craft_behavior::HitShape;
 use craft_theme::{Contrast, Opacity};
 use egui::{Color32, CornerRadius, Shape, Ui};
+use std::sync::Arc;
 
 /// The ink the surface reads in: the surface kind of the state, else `inherited`.
 pub(crate) fn surface_ink(look: Option<&crate::style::SurfaceLook>, state: &StateSet, inherited: Ink) -> Ink {
@@ -59,10 +60,23 @@ pub(crate) fn fade(ui: &Ui, env: &Env, core: &mut CxCore<'_>) -> Option<Fade> {
 /// Over the ground the component sits on, each colour under it shows mixed toward that ground by the disabled share.
 /// A range that painted nothing adds no veil; a later range of the same component moves the veil to its own end, so
 /// one veil covers all the component paints. The veil is a shape of the paint list, so a settled view's record,
-/// taken when the region closes, keeps it.
+/// taken when the region closes, keeps it. A `Ui` egui disabled with its disabled alpha (`Ui::disable`,
+/// `add_enabled_ui`) already fades the colours it paints. Only callbacks need a veil there:
+/// the renderer runs them without the painter’s opacity.
 pub(crate) fn unfade(ui: &Ui, core: &mut CxCore<'_>, fade: Option<Fade>) {
     core.fade = None;
     let Some(fade) = fade.filter(|fade| !fade.covered && fade.layer == ui.layer_id()) else { return };
+    if crate::runtime::egui::style::fades_disabled(ui) {
+        let veil = fade.ground.gamma_multiply(1.0 - ui.opacity());
+        ui.ctx().graphics_mut(|layers| {
+            if let Some(list) = layers.get_mut(fade.layer) {
+                for at in fade.from..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(at), |entry| veil_callbacks(&mut entry.shape, veil));
+                }
+            }
+        });
+        return;
+    }
     if next_shape(ui) == fade.from {
         return;
     }
@@ -73,6 +87,39 @@ pub(crate) fn unfade(ui: &Ui, core: &mut CxCore<'_>, fade: Option<Fade>) {
     }
     let veil = Shape::rect_filled(ui.clip_rect(), record.surface_radius, fade.ground.gamma_multiply(1.0 - Opacity::DISABLED));
     record.veil = Some(painter.add(veil));
+}
+
+/// Cover only the callback, at its own place in the paint order and under its original clip.
+/// A later caption or border in the same picture already carries the host opacity.
+fn veil_callbacks(shape: &mut Shape, veil: Color32) {
+    match shape {
+        Shape::Vec(shapes) => {
+            for child in shapes {
+                veil_callbacks(child, veil);
+            }
+        }
+        // A chunk shares its members, so they are copied only when one of them holds a callback. The cover stays in
+        // its member, under the member's clip and transform.
+        Shape::PaintChunk(members) if members.iter().any(|member| holds_callback(&member.shape)) => {
+            for member in Arc::make_mut(members) {
+                veil_callbacks(&mut member.shape, veil);
+            }
+        }
+        Shape::Callback(callback) => {
+            let cover = Shape::rect_filled(callback.rect, CornerRadius::ZERO, veil);
+            *shape = Shape::Vec(vec![Shape::Callback(callback.clone()), cover]);
+        }
+        _ => {}
+    }
+}
+
+fn holds_callback(shape: &Shape) -> bool {
+    match shape {
+        Shape::Callback(_) => true,
+        Shape::Vec(shapes) => shapes.iter().any(holds_callback),
+        Shape::PaintChunk(members) => members.iter().any(|member| holds_callback(&member.shape)),
+        _ => false,
+    }
 }
 
 /// The index the next shape `ui` paints gets in its layer's paint list.
@@ -176,14 +223,21 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
 pub(crate) fn paint_focus(ui: &Ui, core: &CxCore<'_>, style: &dyn StyleView) {
     let Some(look) = style.focus() else { return };
     let ppp = ui.ctx().pixels_per_point();
-    let flags = core.state.flags;
+    let opacity = core.state.ring_opacity();
+    if opacity <= 0.0 {
+        return;
+    }
+    let mut ring = *look;
+    ring.stroke.color = ring.stroke.color.gamma_multiply(opacity);
+    let look = &ring;
     let well = style.surface().is_some_and(|surface| surface.kind == Some(crate::style::SurfaceKind::Well));
-    if let Some(part) = core.active.filter(|_| FocusRing::visible(flags)) {
-        let rect = core.part(part).rect;
+    if let Some(part) = core.active.or(core.state.fading_part) {
+        let Some(result) = core.part_if_declared(part) else { return };
+        let rect = result.rect;
         let declared = core.focus_shapes.iter().find(|((key, index), _)| craft_behavior::PartRef { key: *key, index: *index } == part);
         let outline = declared.map_or(PaintShape::Rect(rect, egui::CornerRadius::ZERO), |(_, shape)| FocusRing::outline(shape, rect));
         ui.painter().extend(FocusRing::shapes(look, FocusKind::Ring, &outline, ppp));
-    } else if FocusRing::visible(flags) && !well {
+    } else if !well {
         let outline = match &core.focus_shape {
             Some(shape) => FocusRing::outline(shape, core.rect),
             None => PaintShape::Rect(core.rect, style.surface().map_or(egui::CornerRadius::ZERO, |surface| surface.radius)),

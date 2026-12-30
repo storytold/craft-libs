@@ -143,6 +143,11 @@ impl Component for Rating<'_> {
         Some(self.value.reborrow())
     }
 
+    /// The star of the current rating clears it, and sets it again once it is clear.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == STAR)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let current = self.current(cx.value());
         for at in 0..self.max {
@@ -158,6 +163,12 @@ impl Component for Rating<'_> {
                 if next != current {
                     cx.set(next);
                 }
+            }
+        }
+        if let Some(value) = cx.intents().take_set_value() {
+            let next = value.round().clamp(0.0, f64::from(self.max)) as u8;
+            if cx.value() != Some(&next) {
+                cx.set(next);
             }
         }
         for (digit, chord) in (0..=self.max).zip(DIGITS) {

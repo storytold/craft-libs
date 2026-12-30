@@ -225,7 +225,24 @@ impl StackDialog for Inner {
 
 #[trial]
 fn a_question_over_a_window_opened_from_a_window_shows_in_the_topmost() {
-    let mut scene = Scene::new();
+    ask_over_inner_window(Scene::new());
+}
+
+/// The app prefers separate windows, but a hosted question belongs to the window that asked it.
+#[trial]
+fn a_hosted_question_stays_in_its_parents_window_when_windows_are_preferred() {
+    use craft_ui::dialog::DialogPlacement;
+    use craft_ui::runtime::env::RootEnv;
+
+    let scene = Scene::new();
+    let mut root = RootEnv::default();
+    root.values.set(DialogPlacement::Viewport);
+    scene.windows.root_env(root);
+    ask_over_inner_window(scene);
+}
+
+/// An explicit child window opens separately. Its own question stays inside it.
+fn ask_over_inner_window(mut scene: Scene) {
     let (outer, _) = scene.place("Count").expect("the dialog shows");
     let inner = scene.host.open_child(Inner { open: true, ask: false }, scene.settings);
     scene.idle();
@@ -270,4 +287,50 @@ fn a_dialog_that_finishes_drops_what_the_dialogs_over_it_ask_for() {
     assert!(scene.host.take::<Inner>().is_some(), "the one over it closed with it");
     assert!(!scene.host.is_open::<Settings>() && !scene.host.is_open::<Inner>());
     assert_eq!(scene.host.open_serial(below), opening, "the question it asked for replaced nothing");
+}
+
+/// A failed window is not the user's acknowledgement. The alert stays on its opener until answered.
+#[trial]
+fn a_refused_alert_waits_for_the_user_on_its_layer_and_retries_when_reopened() {
+    use craft_ui::contract::Role;
+    use craft_ui::dialog::{Alert, DialogPlacement, HostedAlert};
+    use craft_ui::runtime::env::RootEnv;
+
+    let alert = || HostedAlert::new(Alert::new("Could not save", "Choose a different path.").ok_label("Dismiss"));
+    let setup = || {
+        let windows = Windows::new();
+        let mut root = RootEnv::default();
+        root.values.set(DialogPlacement::Viewport);
+        windows.root_env(root);
+        let mut host = DialogHost::new();
+        host.open(alert());
+        (windows, host)
+    };
+    let (windows, mut host) = setup();
+    let first = windows.frame(vec![], vec![], |ui| host.run(ui));
+    let child = first.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Could not save")).expect("the window opens").0;
+    let (windows, mut host) = setup();
+    windows.refuse(child);
+    windows.focus(ViewportId::ROOT);
+    let escape = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    for opening in 1..=3 {
+        let mut out = windows.frame(vec![], vec![], |ui| host.run(ui));
+        for _ in 0..4 {
+            assert!(host.is_open::<HostedAlert>(), "a refused window did not answer the alert");
+            out = windows.frame(vec![], vec![], |ui| host.run(ui));
+        }
+        let (_, tree) = out.trees.iter().find(|(id, _)| *id == ViewportId::ROOT).expect("the opener has a tree");
+        assert!(tree.with_role(Role::BUTTON).iter().any(|button| tree.name_of(*button) == Some("Dismiss")));
+        assert_eq!(windows.refused_attempts(child), opening, "the window is tried once per opening");
+        windows.frame(vec![escape(true)], vec![], |ui| host.run(ui));
+        assert_eq!(host.take::<HostedAlert>(), Some(DialogResult::Ok(())), "Escape answers opening {opening}");
+        // A second alert can replace the first before key-up, without an empty frame between them.
+        if opening == 1 {
+            host.open(alert());
+        }
+        windows.frame(vec![escape(false)], vec![], |ui| host.run(ui));
+        if opening == 2 {
+            host.open(alert());
+        }
+    }
 }

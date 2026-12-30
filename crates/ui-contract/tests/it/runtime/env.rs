@@ -86,7 +86,7 @@ fn scopes_merge_by_the_table_and_follow_the_ui_tree() {
 /// without a salt beside it.
 #[trial]
 fn a_scope_id_holds_under_every_parent_and_wins_over_the_salt() {
-    let (salt, own) = (egui::Id::new("salt"), egui::Id::new("own"));
+    let (salt, own) = (egui::Id::unique("salt"), egui::Id::unique("own"));
     let shown = |ui: &mut egui::Ui, id_salt: Option<egui::Id>, scope_id: Option<egui::Id>| {
         with_env(ui, |o| (o.id_salt, o.scope_id) = (id_salt, scope_id), |ui| ui.scope_id())
     };

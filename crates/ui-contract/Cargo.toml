@@ -29,8 +29,11 @@ suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
 snapshot = ["dep:egui_kittest", "dep:image"]
 # Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
 color_fonts = ["dep:epaint", "epaint/color_fonts"]
+# Take egui's default faces (Hack, Ubuntu Light, egui's icons) from egui's `default_fonts`, for an app that builds egui
+# with it: the app then has one copy of them. Without this, the crate embeds copies of its own.
+egui_fonts = ["egui/default_fonts"]
 # Find installed fonts for characters the app's faces lack (desktop only).
-system_fonts = ["dep:fontique"]
+system_fonts = ["dep:fontique", "dep:craft-font-os-fontconfig"]
 
 [dependencies]
 sha2 = "0.10"
@@ -76,8 +79,8 @@ serde = { workspace = true }
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # The installed font folders, for the on-demand font candidates (`fonts::SystemCandidates`).
 craft-font-catalog = { path = "../font-catalog", default-features = false }
-# The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::ServedFace`).
-craft-fonts-build = { workspace = true }
+# The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::PackedFace`, `fonts::ServedFace`).
+craft-fonts-build = { workspace = true, features = ["packed"] }
 # Only `color_fonts` reads it: the feature turns on epaint's colour glyphs.
 epaint = { version = "0.37", default-features = false, optional = true }
 # The combining marks a clamped run looks past at the end of a row (`Wrap::Clamp`).
@@ -91,6 +94,8 @@ web-time = "1.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The versions egui_system_font_provider 0.37 uses.
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
+# Tells whether fontconfig has any font before fontique asks it (`fonts/system/fontique.rs`).
+craft-font-os-fontconfig = { workspace = true, optional = true }
 # `testing::snapshot`: egui's wgpu test renderer, which prefers a software adapter, and PNG output.
 egui_kittest = { version = "0.37", features = ["wgpu"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }

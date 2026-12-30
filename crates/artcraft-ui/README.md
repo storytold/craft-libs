@@ -47,7 +47,8 @@ app read the sign-in. The notice is then announced again.
 
 1. Open a `SignInDialog`, ask ArtCraft for a code and open the browser.
 2. Call `set_stage(SignInStage::Waiting(Approval::new(code, left)))` once. The dialog counts down by itself and stops
-   with `SignInProblem::Expired`. Give the stage again only when it changes. `current()` has the time still left.
+   with `SignInProblem::Expired`. Give the stage again only when it changes. `current()` has the time still left. Use
+   `Approval::without_code(left)` for a sign-in with Craft ID, which has no code to compare.
 3. After each `DialogHost::run`, act on `take_request()`.
 4. When the approval arrives, cancel the dialog and open an `IdentityDialog`. Save the sign-in on `DialogResult::Ok`, and
    end the session on `DialogResult::Cancel`.

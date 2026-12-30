@@ -25,7 +25,7 @@ pub use anchors::Anchors;
 pub use arc::ArcPath;
 pub use kurbo;
 pub use kurbo::{Affine, BezPath, CubicBez, Line, ParamCurve, PathEl, PathSeg, Point, Rect, Shape, Size, Vec2};
-pub use path::{Anchor, AnchorKind, FillRule, PathData, SubPath};
+pub use path::{Anchor, AnchorKind, FillRule, PathData, SubPath, signed_area};
 pub use projective::Homography;
 
 /// Tolerance used when comparing handle positions to anchor positions.

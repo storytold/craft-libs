@@ -8,6 +8,8 @@ pub(crate) mod flyout_hold_threshold;
 pub(crate) mod flyout_marks;
 pub(crate) mod hover_open;
 pub(crate) mod locate;
+pub(crate) mod rule_looks;
+pub(crate) mod tool_settings;
 pub(crate) mod work;
 
 pub(crate) mod flyout_context_selects;
@@ -16,10 +18,10 @@ use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
 use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::docking::{FloatingGroup, GroupDrag};
-use craft_ui::rails::{FlyoutButton, FlyoutReleaseAway, LastUsed, RailTool, ToolRail, ToolSlot};
+use craft_ui::rails::{FlyoutButton, FlyoutReleaseAway, LastUsed, RailDensity, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
-use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::env::{Overrides, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, secondary};
@@ -406,18 +408,25 @@ fn a_tool_groups_button_is_one_node_that_reports_and_opens_the_flyout() {
 }
 
 /// A tool group's corner triangle is drawn with sides of at least 4 points in every density, and the corner a press
-/// opens the flyout from holds the whole triangle.
+/// opens the flyout from holds the whole triangle. It leaves the glyph to the button, except in a dense rail, whose
+/// buttons have no room for the triangle beside the glyph.
 #[trial]
 fn a_tool_groups_corner_triangle_is_large_enough_to_see_and_press() {
-    for density in [craft_theme::Size::Compact, craft_theme::Size::Comfortable] {
+    let (compact, comfortable) = (craft_theme::Size::Compact, craft_theme::Size::Comfortable);
+    let (regular, dense) = (RailDensity::Regular, RailDensity::Dense);
+    for density in [(compact, regular), (compact, dense), (comfortable, regular), (comfortable, dense)] {
+        let (size, rail) = density;
         let owner = Rc::new(Cell::new(None));
         let seen = owner.clone();
         let all = tools(&[UNDO, REDO]);
         let mut fixture = Fixture::new(move |ui| {
-            let out = FlyoutButton::new(&all, &UNDO).show(ui);
+            let set = |env: &mut Overrides| {
+                env.values.set(rail);
+            };
+            let out = with_env(ui, set, |ui| FlyoutButton::new(&all, &UNDO).show(ui));
             seen.set(Some(out.response.id));
         });
-        fixture.density(density).settle();
+        fixture.density(size).settle();
         let button = fixture.by_label("Undo").expect("the rail button").rect;
         let shapes = fixture.frame_shapes();
         // Antialiasing moves the opaque vertices inward and the transparent fringe outward by the same amount, so the
@@ -441,7 +450,10 @@ fn a_tool_groups_corner_triangle_is_large_enough_to_see_and_press() {
         assert!(mark.expand(0.5).contains_rect(triangle), "{density:?}: the press area {mark:?} does not hold the triangle {triangle:?}");
         assert!(!mark.contains(button.center()), "{density:?}: the press area {mark:?} covers the middle of the button {button:?}");
         let glyph = glyph_bounds(&shapes, button);
-        assert!(!mark.intersects(glyph.shrink(0.5)), "{density:?}: the press area {mark:?} overlaps the glyph {glyph:?}");
+        assert!(rail == dense || !mark.intersects(glyph.shrink(0.5)), "{density:?}: the press area {mark:?} overlaps the glyph {glyph:?}");
+        assert!(fixture.by_role(Role::MENU).is_empty(), "{density:?}: the flyout starts closed");
+        fixture.frame(vec![moved(triangle.center())]).frame(vec![press(triangle.center())]).idle(2);
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "{density:?}: a press on the triangle opens the flyout");
     }
 }
 

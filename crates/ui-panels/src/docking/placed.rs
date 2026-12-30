@@ -3,7 +3,7 @@
 
 use super::frame::{maximize, split_below};
 use super::tree::{self, FrameRules};
-use super::{ColumnBar, DockSizes, HidePanels, PanelSpec, column_cells, group_rects, stacked_height};
+use super::{ColumnBar, DockSizes, HidePanels, PanelSpec, column_cells, column_scrolls, group_rects, stacked_height};
 use craft_behavior::Flow;
 use craft_behavior::dock::{Column, Layout, Node, SplitSize, node_at, tree_panels};
 use egui::Rect;
@@ -55,8 +55,8 @@ impl<'a, P> Placing<'a, P> {
 pub fn with_area_rules<P, R>(sizes: &DockSizes, spec: &dyn Fn(&P) -> PanelSpec, f: impl FnOnce(FrameRules<'_, P>) -> R) -> R {
     let limits = |panel: &P| spec(panel).limits;
     let dock_width = |columns: &[Column<P>]| sizes.natural(columns, spec).iter().map(|(width, _)| *width).sum::<f32>();
-    let stripless = |panel: &P| spec(panel).canvas;
-    f(FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(sizes.dock_gap))
+    let canvas = |panel: &P| spec(panel).canvas;
+    f(FrameRules::new(&limits).dock_width(&dock_width).stripless(&canvas).canvas(&canvas).dock_gap(sizes.dock_gap))
 }
 
 /// The rect the panels `moved` take in `layout`, the layout after a drop, laid out in `room` (the room the dock
@@ -100,12 +100,20 @@ pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: 
 }
 
 /// The room a dock laid its panels out in and how it lays them out: what [`split_keeping_row_below`] measures with.
-#[derive(Clone, Copy)]
 pub(super) struct Laid<'a, P> {
     pub room: Rect,
     pub placing: &'a Placing<'a, P>,
     pub rtl: bool,
 }
+
+// A derive would ask for a panel type that copies.
+impl<P> Clone for Laid<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Copy for Laid<'_, P> {}
 
 /// The size of the split between the frame of `canvas` and the rows under it in `rest`, `layout` without the panels a
 /// drop moves, with which those rows together stay as high as `layout` shows them: what the moved panels leave goes to
@@ -168,7 +176,7 @@ fn column_rects<P: PartialEq>(
     }
     // A column whose groups are taller than it scrolls them, so where they show depends on its scroll.
     let insets = if card { 2.0 * placing.sizes.card } else { 0.0 };
-    if stacked_height(column, placing.spec, &placing.sizes) + bar.height(&placing.sizes) + insets > cell.height() {
+    if column_scrolls(stacked_height(column, placing.spec, &placing.sizes) + bar.height(&placing.sizes) + insets, cell.height()) {
         return None;
     }
     let groups = column.groups.iter().zip(group_rects(column, placing.spec, cell, bar, &placing.sizes));

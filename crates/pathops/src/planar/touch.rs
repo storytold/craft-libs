@@ -174,7 +174,7 @@ impl Search<'_> {
         }
         let from = self.out.len();
         if long_b {
-            self.corners((i, a), (j, b), long_a)?;
+            self.corners((i, a), (j, b), true)?;
         }
         if long_a {
             self.corners((j, b), (i, a), !long_b)?;
@@ -254,7 +254,7 @@ impl Search<'_> {
             if turn < 0.3 {
                 self.spend(16)?;
                 if let Some((s, t)) = side_by_side(a, b, ra, rb) {
-                    self.settle((i, a, s), (j, b, t));
+                    self.settle((i, a, s), (j, b, t))?;
                 }
                 // A piece that bends both ways can run beside the other in two places. A straight
                 // one can seem to by a rounding error, far less than the reach.
@@ -276,8 +276,10 @@ impl Search<'_> {
 
     /// Keeps the place where `a` and `b` run side by side when they are within reach there and
     /// bend apart within their length, so that it is a single point. Where they bend apart more
-    /// slowly, the ends of one lie beside the other.
-    fn settle(&mut self, (i, a, s): (usize, PathSeg, f64), (j, b, t): (usize, PathSeg, f64)) {
+    /// slowly, it is left out if an end of one lies within reach of the other: the two share that
+    /// anchor, or [`corners`](Self::corners) gives it.
+    fn settle(&mut self, (i, a, s): (usize, PathSeg, f64), (j, b, t): (usize, PathSeg, f64)) -> Result<(), TooManyPieces> {
+        use kurbo::ParamCurveNearest;
         let (p, q) = (a.eval(s), b.eval(t));
         let gap = q - p;
         let [(da, dda), (db, ddb)] = [slopes(a, s), slopes(b, t)];
@@ -285,18 +287,32 @@ impl Search<'_> {
         let across = if gap.dot(across) < 0.0 { -across } else { across };
         // How fast `b` bends away from `a` towards its own side.
         let bend = ddb.dot(across) / db.hypot2() - dda.dot(across) / da.hypot2();
-        let run = (2.0 * self.far / bend.abs()).sqrt();
-        if run.is_nan() || run > extent(&a).min(extent(&b)) {
-            return;
-        }
         let apart = if bend > 0.0 { gap.hypot() } else { -gap.hypot() };
+        // How far along the curves get another `room` apart.
+        let run = |room: f64| (2.0 * room / bend.abs()).sqrt();
+        let size = extent(&a).min(extent(&b));
+        let slow = run(self.far) > size;
+        // An end of the shorter one is at most half its length away, 0.71 times the extent.
+        if bend.is_nan() || slow && run(self.far - apart.max(0.0)) >= 0.75 * size {
+            return Ok(());
+        }
         let (min, max) = self.reach.smooth;
         // Halves of a piece can give the place that the whole piece gave.
         let mut pair = self.out.iter().rev().take_while(|c| (c.at[0].0, c.at[1].0) == (i, j));
         let found = pair.any(|c| (c.at[0].1 - s).abs().max((c.at[1].1 - t).abs()) < 1e-6);
-        if apart >= min && apart <= max && !found {
-            self.out.push(Contact { at: [(i, s), (j, t)], points: [p, q], held: false });
+        if apart < min || apart > max || found {
+            return Ok(());
         }
+        if slow {
+            // That is an estimate, and an end can lie nearer.
+            self.spend(64)?;
+            let beside = |p: Point, c: &PathSeg| p.distance(c.eval(c.nearest(p, 1e-12).t)) <= self.reach.corner.1;
+            if [a.start(), a.end()].into_iter().any(|p| beside(p, &b)) || [b.start(), b.end()].into_iter().any(|p| beside(p, &a)) {
+                return Ok(());
+            }
+        }
+        self.out.push(Contact { at: [(i, s), (j, t)], points: [p, q], held: false });
+        Ok(())
     }
 }
 
