@@ -137,6 +137,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
   corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
 
+### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
+
+- The stacking keys (Cmd/Ctrl+[ and ], with Shift all the way) keep a row that may not lie at the top level
+  (`LayerTree::top_level_takes`) in the layer or group that holds it. One place is past the next row there, all the way is
+  the top or bottom of that layer or group, and at its edge the key does nothing. The keys used to take an object into the
+  layer above or below. This changes VectorCraft's list, the one app with such rows so far; in its isolation
+  mode the rule covers sublayers too. Rows selected in several layers or groups do not move, and with a filter that hides
+  the layers a row moves only where it stays in its own. Illustrator's Arrange
+  commands work within an object's group or layer too, and InDesign's within its layer. A drag still moves a row to another
+  layer, and an app whose rows may all lie at the top level sees no change. `runtime::drag::judges_key` tells a
+  collection's `accepts_move` that a key, not a drop, asks.
+- A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
+  `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
+  the wrong ones. `reorder::ItemMove::mods` has the key's.
+- A Shift range keeps its start when the app answers a pick at once with only part of it, such as its top-level
+  layers. The next Shift click used to start from the active layer, and still does once the app selects something itself
+  or the layer the range started at is hidden.
+- The description of an active layer no longer says "pixels targeted" where its row marks no picture and the layer has no
+  mask and no Smart Filters: a row without a thumbnail, and every row with `LayerRowLook::ColorBar`. A frame still does,
+  for its shape and its content.
+
 ### craft-runner: an app can give jobs to an optional runner program
 
 - New crate, in `craft` as `craft::runner` with the feature `runner`. A runner is a program on the same computer.

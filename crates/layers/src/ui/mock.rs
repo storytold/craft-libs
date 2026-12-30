@@ -69,8 +69,12 @@ pub struct FakeLayers {
     pub row_tip: Option<String>,
     /// Only [`LayerKind::Layer`] rows may lie at the top level (VectorCraft).
     pub layers_on_top: bool,
+    /// No row may lie at the top level, layers included, as while an app isolates one layer.
+    pub isolated: bool,
     /// The layer that takes no drop inside it, as a locked one does.
     pub refuses: Option<u32>,
+    /// The layer that takes a drop inside it only with Cmd/Ctrl held.
+    pub needs_cmd: Option<u32>,
     /// The layers besides smart objects that take a Smart Filter drop, as layers an app's drop converts to a smart
     /// object first ([`LayerTree::accepts_filter_drop`]).
     pub filter_targets: Vec<u32>,
@@ -626,8 +630,9 @@ impl LayerTree for FakeLayers {
         listed_blend_modes(false)
     }
 
-    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _: Mods) -> bool {
-        self.refuses.is_none_or(|id| mv.parent != Some(LayerRowKey::Layer(id)))
+    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, mods: Mods) -> bool {
+        let into = |layer: Option<u32>| layer.is_some_and(|id| mv.parent == Some(LayerRowKey::Layer(id)));
+        !into(self.refuses) && (mods.cmd || !into(self.needs_cmd))
     }
 
     fn takes_smart_filters(&self, to: &u32) -> bool {
@@ -635,7 +640,7 @@ impl LayerTree for FakeLayers {
     }
 
     fn top_level_takes(&self, rows: &[LayerRowKey<u32>]) -> bool {
-        !self.layers_on_top || rows.iter().all(|row| self.info(row.layer()).kind == LayerKind::Layer)
+        !self.isolated && (!self.layers_on_top || rows.iter().all(|row| self.info(row.layer()).kind == LayerKind::Layer))
     }
 
     fn accepts_filter_drop(&self, transfer: &RowTransfer<u32>) -> bool {
