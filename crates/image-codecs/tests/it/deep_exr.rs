@@ -1214,7 +1214,7 @@ fn cropped_deep_data_opens_on_the_display_stage() {
 }
 
 /// The per-pixel tables a deep decode builds (counts, running totals, chunk indices) are admitted
-/// against `max_alloc` along with the samples, not left outside it.
+/// against their own `max_alloc` bound, as the samples are, not left outside it.
 #[test]
 fn deep_pixel_tables_are_admitted_against_max_alloc() {
     let counts = vec![0u32; 600 * 600];
