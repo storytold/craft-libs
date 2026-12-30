@@ -416,7 +416,7 @@ impl<'a> Builder<'a> {
                     alt: img.alt.clone(),
                     float: float.unwrap_or_default(),
                     crop,
-                    fx: Default::default(),
+                    fx: img.fx.clamped(),
                     ole,
                 })
             }
