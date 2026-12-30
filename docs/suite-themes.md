@@ -95,7 +95,7 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 
 ### Built-in themes
 
-Seventeen themes with 28 mode variants. A theme with both modes is two variants.
+Eighteen themes with 29 mode variants. A theme with both modes is two variants.
 
 | Theme | Id | Modes |
 |---|---|---|
@@ -116,6 +116,7 @@ Seventeen themes with 28 mode variants. A theme with both modes is two variants.
 | One Dark | `craft.one-dark` | dark |
 | VectorCraft Modern | `craft.vectorcraft-modern` | light, dark |
 | VectorCraft Modern Medium | `craft.vectorcraft-modern-medium` | light, dark |
+| Charcoal | `craft.charcoal` | dark |
 
 `craft.soft` has `contrast_intent: low`. `craft.app-default` is not a theme: it stands for the
 app's own palette, and settings lists it beside the others. High contrast is a setting, not a
