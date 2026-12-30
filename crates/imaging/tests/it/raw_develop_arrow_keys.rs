@@ -174,3 +174,16 @@ fn a_step_asked_for_before_the_first_pass_follows_the_saved_order() {
     harness.host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
     assert_eq!(harness.set("showNext", json!(true)).at().0, json!(1), "the next photo in the reversed order");
 }
+
+#[trial]
+fn a_step_to_a_photo_that_could_not_be_shown_is_forgotten() {
+    let mut harness = Harness::new();
+    harness.set("select", json!([2, 4]));
+    harness.fixture.idle(2);
+    let ctx = harness.fixture.ctx().clone();
+    assert_eq!(harness.host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "showNext", json!(true)), Ok(()));
+    harness.fixture.idle(2);
+    // The app could not show it, and answers nothing.
+    harness.host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events);
+    assert_eq!(harness.set("show", json!(2)).at(), (json!(2), json!([2])), "shown by its place, a photo is selected alone");
+}

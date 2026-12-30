@@ -185,3 +185,16 @@ fn a_drag_cut_short_by_another_photo_is_a_step_of_the_photo_it_began_on() {
     assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [0.0, -100.0, 0.0]));
     assert_eq!(app.set("undo", json!(true)).now(), (json!(1), [0.0; 3]));
 }
+
+#[trial]
+fn undo_after_an_arrow_key_went_through_the_selected_photos_keeps_them_selected() {
+    let mut app = App::new();
+    app.set("select", json!([1, 2])).set("contrast", json!(20)).set("showNext", json!(true));
+    let selected = |app: &App| app.host.borrow().get::<Hosted>().map(|hosted| hosted.workspace().selected());
+    assert_eq!((app.now().0, selected(&app)), (json!(1), Some(vec![0, 1, 2])));
+    assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [0.0; 3]));
+    assert_eq!(selected(&app), Some(vec![0, 1, 2]), "the next edit changes the same photos");
+    app.set("show", json!(1));
+    assert_eq!(app.set("redo", json!(true)).now(), (json!(0), [20.0; 3]));
+    assert_eq!(selected(&app), Some(vec![0]), "a photo outside the selection is selected alone");
+}

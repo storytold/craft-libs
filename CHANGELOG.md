@@ -1499,8 +1499,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-imaging, craft-behavior: RAW Develop's undo goes on after another photo was shown
 
 - Undo and redo step through the edits of every photo of the filmstrip, also after others were shown. A step
-  made while another photo showed goes back to that photo (`RawDevelopEvent::Show`). Before, showing another photo
-  dropped the history.
+  made while another photo showed goes back to that photo (`RawDevelopEvent::Show`), and photos selected with it stay
+  selected. Before, showing another photo dropped the history.
 - `craft_behavior::EditHistory::redo_value` is the value a redo would restore.
 
 ### craft-font-store: a removal that was cut short is finished or undone

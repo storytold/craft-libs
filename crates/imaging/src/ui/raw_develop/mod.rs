@@ -438,7 +438,7 @@ pub struct RawDevelopWorkspace {
     current: usize,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
-    /// The selected raw a key asked to show: showing it keeps the selection.
+    /// The selected raw a key, an undo or a redo asked to show: showing it keeps the selection.
     stepping: Option<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's are in `settings`.
     items: Arc<ItemSettings>,
@@ -722,7 +722,7 @@ impl RawDevelopWorkspace {
     /// steps would then restore settings the app has replaced.
     ///
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone, except
-    /// where an arrow key went to it through several selected raws: those stay selected.
+    /// where an arrow key, an undo or a redo went to one of several selected raws: those stay selected.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
         if current != left {
@@ -1051,7 +1051,11 @@ impl RawDevelopWorkspace {
             events.push(RawDevelopEvent::Settings(Box::new(EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None))));
         }
         events.extend(changed.into_iter().map(|index| self.item_event(index)));
+        // A request to show a raw from before this step is gone; the one the step asks for keeps the raws selected, as
+        // an arrow key does.
+        self.stepping = None;
         if now.shown != self.current && now.shown < self.filmstrip.len() {
+            self.note_step(now.shown);
             events.push(RawDevelopEvent::Show(now.shown));
         }
     }
@@ -1933,6 +1937,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let index = whole_number::<usize>(&value).filter(|index| *index < self.filmstrip.len());
                 let index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 if index != self.current {
+                    self.stepping = None;
                     self.queued.push(RawDevelopEvent::Show(index));
                 }
                 Ok(())
