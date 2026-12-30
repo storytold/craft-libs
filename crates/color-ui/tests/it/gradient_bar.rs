@@ -104,6 +104,37 @@ fn the_default_sampler_bends_each_segment_to_its_midpoint_and_splits_alpha_by_la
     assert_eq!(sample(&stops, StopRows::Combined, 0.0).a, 0.0);
 }
 
+#[trial]
+fn a_ramp_draws_the_half_mix_of_a_midpoint_stored_at_the_next_stop() {
+    let mut stops = red_to_blue();
+    stops.color[0].midpoint = 1.0;
+    let colors = GradientRamp::colors(&stops, &|stops: &GradientStops, at: f32| sample(stops, StopRows::Split, at));
+    let half: Vec<_> = colors.iter().filter(|(at, _)| (at - 0.99).abs() < 1e-5).collect();
+    assert_eq!(half.len(), 1, "one sample where the segment mixes half and half");
+    assert!((half[0].1.r - 0.5).abs() < 1e-3 && (half[0].1.b - 0.5).abs() < 1e-3, "{half:?}");
+
+    // A half mix and a nearby stop each have their own sample in either row.
+    let mut close_pair = GradientStops::new(vec![ColorStop::new(0.5, RED).with_midpoint(1.0), ColorStop::new(0.505, BLUE)]);
+    let assert_near = |stops: &GradientStops, stop: f32, half_mix: f32| {
+        let colors = GradientRamp::colors(stops, &|_: &GradientStops, at: f32| Srgba::rgb(at, 0.0, 0.0));
+        let samples: Vec<_> = colors.iter().map(|(at, _)| *at).filter(|at| (at - stop).abs() < 1e-3).collect();
+        for expected in [stop, half_mix] {
+            assert!(samples.iter().any(|at| (at - expected).abs() < 1e-6), "expected a sample at {expected}, found {samples:?}");
+        }
+    };
+    assert_near(&close_pair, 0.505, 0.5 + 0.99 * 0.005);
+    close_pair.color[1].location = 1.0;
+    close_pair.color[0].location = 0.0;
+    close_pair.opacity = vec![OpacityStop::new(0.0, 0.0), OpacityStop::new(0.99005, 1.0), OpacityStop::new(1.0, 0.0)];
+    assert_near(&close_pair, 0.99005, 0.99);
+
+    // A sampler of the app's own can turn at the stored midpoint.
+    stops.color[0].midpoint = 0.001;
+    let colors = GradientRamp::colors(&stops, &|_: &GradientStops, at: f32| Srgba::rgb(at, 0.0, 0.0));
+    let turns: Vec<f32> = colors.iter().map(|(at, _)| *at).filter(|at| *at > 0.0 && *at < 0.0125).collect();
+    assert_eq!(turns, [0.001, 0.01]);
+}
+
 /// What the editor reported, pass by pass.
 #[derive(Default)]
 struct Seen {

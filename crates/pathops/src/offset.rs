@@ -60,11 +60,19 @@ fn stroke_bez_without_spine_compact(bp: &BezPath, width: f64, cap: Cap, join: Jo
 }
 
 /// `bp` with a `ClosePath` at the end of every subpath, such as the outline of an open path, which
-/// kurbo's stroker may leave without one.
+/// kurbo's stroker may leave without one. A path built with `extend` can lack the first
+/// `MoveTo`: it starts at the end of its first segment, as in [`BezPath::segments`], and a
+/// `ClosePath` before that, on which `segments` panics, is left out.
 pub(crate) fn close_all(bp: &BezPath) -> BezPath {
     let mut out = BezPath::new();
     let mut open = false;
     for el in bp.iter() {
+        if out.elements().is_empty() && !matches!(el, PathEl::MoveTo(_)) {
+            let Some(start) = el.end_point() else {
+                continue;
+            };
+            out.move_to(start);
+        }
         match el {
             PathEl::MoveTo(_) => {
                 if open {
@@ -73,7 +81,8 @@ pub(crate) fn close_all(bp: &BezPath) -> BezPath {
                 open = true;
             }
             PathEl::ClosePath => open = false,
-            _ => {}
+            // Drawn after a `ClosePath`, these start another subpath at the same point.
+            PathEl::LineTo(_) | PathEl::QuadTo(..) | PathEl::CurveTo(..) => open = true,
         }
         out.push(el);
     }
@@ -85,43 +94,87 @@ pub(crate) fn close_all(bp: &BezPath) -> BezPath {
 
 /// Object → Path → Outline Stroke: the filled area painted by stroking `path` with `width`.
 /// Overlaps produced by the stroker are removed, so the result is a clean compound path.
+/// Returns an empty path if the width is not a finite positive number or the outline is too complex to sweep.
 pub fn outline_stroke(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> PathData {
-    if width <= 0.0 || !width.is_finite() || path.is_empty() {
-        return PathData::default();
+    outline_stroke_or_refusal(path, width, cap, join, miter_limit).unwrap_or_default()
+}
+
+/// [`outline_stroke`], or why the outline could not be swept. Empty for an empty path and for a
+/// width of zero or less.
+pub(crate) fn outline_stroke_or_refusal(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> Result<PathData, PathOpsError> {
+    if !width.is_finite() {
+        return Err(PathOpsError::NonFinite);
     }
-    stroke_region(&[stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit)])
+    if width <= 0.0 || path.is_empty() {
+        return Ok(PathData::default());
+    }
+    try_stroke_region(&[stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit)])
+}
+
+/// The area covered by one stroke outline whose subpaths are closed, as one clean path.
+fn one_outline_region(outline: &BezPath) -> Result<PathData, PathOpsError> {
+    if outline.elements().is_empty() {
+        return Ok(PathData::default());
+    }
+    normalize_bez(outline, FillRule::NonZero).map(|c| all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)))
 }
 
 /// The area covered by stroke outlines (each filled with the non-zero rule, open subpaths
 /// closed) as one clean path: overlaps removed and the stroker's pieces refitted.
+/// Leaves out an outline that cannot be swept, and returns an empty path if the outlines together
+/// cannot be swept. [`try_stroke_region`] returns an error in both cases.
 pub fn stroke_region(outlines: &[BezPath]) -> PathData {
-    match crate::sweep_axis::turned_outlines(outlines) {
-        Some(turned) => crate::sweep_axis::unturn(stroke_region_upright(&turned)),
-        None => stroke_region_upright(outlines),
+    region_of_outlines(outlines, |_| Ok(())).unwrap_or_default()
+}
+
+/// [`stroke_region`], or the first error: a coordinate that is not finite, or an outline that
+/// cannot be swept, on its own or together with the others. An empty path means that the outlines
+/// cover no area or only slivers: parts with a mean width (twice the area divided by the perimeter)
+/// below [`DEFAULT_PRECISION`] or, at very large coordinates, below the tolerance of the sweep.
+pub fn try_stroke_region(outlines: &[BezPath]) -> Result<PathData, PathOpsError> {
+    region_of_outlines(outlines, Err)
+}
+
+/// The area covered by `outlines`. When there are several, `refused` gets the error of each one
+/// that cannot be swept on its own, and leaves that outline out by returning `Ok`.
+fn region_of_outlines(outlines: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
+    let closed = closed_outlines(outlines);
+    match crate::sweep_axis::turned_outlines(&closed) {
+        Some(turned) => region_of_closed(&turned, refused).map(crate::sweep_axis::unturn),
+        None => region_of_closed(&closed, refused),
     }
 }
 
-/// [`stroke_region`] with the sweep run on `outlines` as they are.
-pub(crate) fn stroke_region_upright(outlines: &[BezPath]) -> PathData {
-    let tidy = Tidy::free(DEFAULT_PRECISION);
-    let parts: Vec<BezPath> = outlines.iter().map(close_all).filter(|o| !o.elements().is_empty()).collect();
-    if let [one] = &parts[..] {
-        return normalize_bez(one, FillRule::NonZero).map(|c| all_contours_to_path(&c, &tidy)).unwrap_or_default();
+/// `outlines` with every subpath closed, without the empty ones.
+fn closed_outlines(outlines: &[BezPath]) -> Vec<BezPath> {
+    outlines.iter().map(close_all).filter(|o| !o.elements().is_empty()).collect()
+}
+
+/// [`region_of_outlines`] with the sweep run on the [`closed_outlines`] `parts` as they are.
+fn region_of_closed(parts: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
+    if let [one] = parts {
+        return one_outline_region(one);
     }
     // Each outline is normalised on its own first: a hollow arrowhead may wind against the line
     // it overlaps, and the raw windings would cancel there under the non-zero rule.
     let mut all = BezPath::new();
-    for p in &parts {
-        if let Ok(c) = normalize_bez(p, FillRule::NonZero) {
-            for ct in c.contours() {
-                all.extend(ct.path.iter());
+    for p in parts {
+        match normalize_bez(p, FillRule::NonZero) {
+            Ok(c) => {
+                for ct in c.contours() {
+                    all.extend(ct.path.iter());
+                }
             }
+            Err(e) => refused(e)?,
         }
     }
-    if all.elements().is_empty() {
-        return PathData::default();
-    }
-    normalize_bez(&all, FillRule::NonZero).map(|c| all_contours_to_path(&c, &tidy)).unwrap_or_default()
+    one_outline_region(&all)
+}
+
+/// [`stroke_region`] with the sweep run on `outlines` as they are, for comparison in tests.
+#[cfg(test)]
+pub(crate) fn stroke_region_upright(outlines: &[BezPath]) -> PathData {
+    region_of_closed(&closed_outlines(outlines), |_| Ok(())).unwrap_or_default()
 }
 
 /// Validate that all anchor coordinates and control handles of `path` are finite.
@@ -134,7 +187,8 @@ fn path_is_finite(path: &PathData) -> bool {
 }
 
 /// Fallible [`offset_path`] that returns an error when the input is non-finite or exceeds
-/// the complexity bound ([`MAX_OFFSET_SEGMENT_PAIRS`]), or when planar arrangement fails.
+/// the complexity bound ([`MAX_OFFSET_SEGMENT_PAIRS`]), or when planar arrangement fails or gives
+/// winding numbers that contradict each other around a point.
 pub fn try_offset_path(path: &PathData, delta: f64, join: Join, miter_limit: f64) -> Result<PathData, PathOpsError> {
     offset_with_check(path, delta, join, miter_limit, |part| {
         let bp = part.to_bezpath();
@@ -210,7 +264,7 @@ fn offset_region(
 fn offset_faces(parts: Vec<BezPath>, delta: f64, covered: impl Fn(kurbo::Point, f64) -> bool) -> Result<PathData, PathOpsError> {
     let d = delta.abs();
     let arr = Arrangement::new_budgeted(parts.into_iter().map(|p| (p, FillRule::NonZero)).collect(), MAX_OFFSET_SEGMENT_PAIRS)?;
-    let c = if delta >= 0.0 { arr.contours_covering(|c| !c.is_empty()) } else { arr.contours_covering(|c| c.contains(&0) && !c.contains(&1)) };
+    let c = if delta >= 0.0 { arr.contours_covering(|c| !c.is_empty()) } else { arr.contours_covering(|c| c.contains(&0) && !c.contains(&1)) }?;
     // When `d` exceeds a curvature radius the stroker's inner offset inverts and its loops cancel
     // winding, leaving faces uncovered that the stroke of each segment and join does cover. Every
     // face of the true offset is bounded by arrangement edges, so a contour is spurious iff a point
@@ -799,6 +853,132 @@ mod tests {
         assert!((area - (224.0 + 40.0 + 24.0)).abs() < 1e-6, "{area}");
     }
 
+    /// 1,100 thin bars side by side, as the outline of one stroke. Swept together with the same bars
+    /// lying across them, they cross more often than a sweep accepts.
+    fn bars(across: bool) -> BezPath {
+        let bar = |i: u32| {
+            let at = f64::from(i) * 0.5;
+            let upright = kurbo::Rect::new(at, 0.0, at + 0.25, 550.0);
+            if across { kurbo::Rect::new(upright.y0, upright.x0, upright.y1, upright.x1) } else { upright }
+        };
+        (0..1100).flat_map(|i| bar(i).to_path(0.1)).collect()
+    }
+
+    #[test]
+    fn a_stroke_region_reports_an_outline_it_cannot_sweep() {
+        let square = kurbo::Rect::new(600.0, 0.0, 610.0, 10.0).to_path(0.1);
+        let mut not_finite = kurbo::Rect::new(620.0, 0.0, 630.0, 10.0).to_path(0.1);
+        not_finite.line_to((f64::NAN, 0.0));
+        let mut crossed = bars(false);
+        crossed.extend(bars(true));
+        for (outline, error) in [(not_finite, PathOpsError::NonFinite), (crossed, PathOpsError::TooComplex)] {
+            assert_eq!(try_stroke_region(std::slice::from_ref(&outline)), Err(error), "alone");
+            assert!(stroke_region(std::slice::from_ref(&outline)).is_empty(), "{error:?}: alone");
+            for outlines in [[square.clone(), outline.clone()], [outline, square.clone()]] {
+                assert_eq!(try_stroke_region(&outlines), Err(error), "beside a square");
+                let region = stroke_region(&outlines);
+                let left = crate::area(&region, FillRule::NonZero);
+                assert!((left - 100.0).abs() < 1e-6, "{error:?}: the square is left, not {left}");
+                assert_eq!(region.to_bezpath().bounding_box(), square.bounding_box(), "{error:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stroke_region_reports_outlines_it_cannot_unite() {
+        let outlines = [bars(false), bars(true)];
+        for one in &outlines {
+            assert!(try_stroke_region(std::slice::from_ref(one)).is_ok_and(|p| p.subpaths.len() == 1100));
+        }
+        assert_eq!(try_stroke_region(&outlines), Err(PathOpsError::TooComplex));
+        assert!(stroke_region(&outlines).is_empty());
+    }
+
+    #[test]
+    fn a_stroke_region_closes_a_subpath_drawn_on_after_a_close() {
+        // A square, and from its first corner an open triangle on the other side of that corner.
+        let mut outline = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        outline.line_to((-10.0, 0.0));
+        outline.line_to((0.0, -10.0));
+        let region = try_stroke_region(&[outline]).unwrap();
+        let area = crate::area(&region, FillRule::NonZero);
+        assert!((area - 150.0).abs() < 1e-6, "{area}");
+    }
+
+    #[test]
+    fn every_kind_of_segment_after_a_close_is_closed_at_the_next_move() {
+        let (a, b, c) = (kurbo::Point::new(-10.0, 0.0), kurbo::Point::new(-10.0, -10.0), kurbo::Point::new(0.0, -10.0));
+        for drawn in [PathEl::LineTo(b), PathEl::QuadTo(a, b), PathEl::CurveTo(a, b, c)] {
+            let mut open = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+            open.push(drawn);
+            let mut closed = open.clone();
+            closed.close_path();
+            let next = kurbo::Rect::new(30.0, 0.0, 40.0, 10.0).to_path(0.1);
+            open.extend(next.iter());
+            closed.extend(next.iter());
+            assert_eq!(close_all(&open), closed, "{drawn:?}");
+        }
+    }
+
+    #[test]
+    fn a_stroke_region_takes_an_outline_without_its_first_move() {
+        let square = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        let (mut closed_first, mut drawn_first, mut nothing) = (BezPath::new(), BezPath::new(), BezPath::new());
+        closed_first.extend(std::iter::once(PathEl::ClosePath).chain(square.iter()));
+        drawn_first.extend([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|p| PathEl::LineTo(p.into())));
+        nothing.extend([PathEl::ClosePath]);
+        for outline in [closed_first, drawn_first] {
+            let area = crate::area(&try_stroke_region(std::slice::from_ref(&outline)).unwrap(), FillRule::NonZero);
+            assert!((area - 100.0).abs() < 1e-6, "{outline:?}: {area}");
+        }
+        assert_eq!(try_stroke_region(&[nothing]), Ok(PathData::default()));
+
+        let start = kurbo::Point::ORIGIN;
+        let curve = PathEl::CurveTo((20.0, 0.0).into(), (0.0, 20.0).into(), start);
+        let mut curve_first = BezPath::new();
+        curve_first.extend([curve]);
+        let mut with_move = BezPath::new();
+        with_move.extend([PathEl::MoveTo(start), curve]);
+        let swept_area = |outline| crate::area(&try_stroke_region(&[outline]).unwrap(), FillRule::NonZero);
+        let expected = swept_area(with_move);
+        let actual = swept_area(curve_first);
+        assert!(expected > 0.0 && (actual - expected).abs() < 1e-6, "{actual} vs {expected}");
+
+        let mut not_finite = BezPath::new();
+        not_finite.extend([PathEl::CurveTo((f64::NAN, 0.0).into(), (0.0, 20.0).into(), start)]);
+        assert_eq!(try_stroke_region(&[not_finite]), Err(PathOpsError::NonFinite));
+    }
+
+    #[test]
+    fn a_stroke_region_reports_the_first_error_and_reports_it_from_a_turned_sweep() {
+        let too_far = kurbo::Rect::new(1e14, 0.0, 1.1e14, 10.0).to_path(0.1);
+        let mut not_finite = BezPath::new();
+        not_finite.move_to((0.0, 0.0));
+        not_finite.line_to((f64::INFINITY, 0.0));
+        assert_eq!(try_stroke_region(&[too_far.clone(), not_finite.clone()]), Err(PathOpsError::Degenerate));
+        assert_eq!(try_stroke_region(&[not_finite, too_far.clone()]), Err(PathOpsError::NonFinite));
+        let turns = || crate::sweep_axis::TURNS.with(std::cell::Cell::get);
+        let before = turns();
+        assert_eq!(try_stroke_region(&[bars(false), too_far]), Err(PathOpsError::Degenerate));
+        assert_eq!(turns(), before + 1, "a row of upright bars is swept turned");
+    }
+
+    #[test]
+    fn outlines_without_an_area_give_an_empty_stroke_region() {
+        let square = kurbo::Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        let mut point = BezPath::new();
+        point.move_to((3.0, 3.0));
+        let mut line = point.clone();
+        line.line_to((30.0, 3.0));
+        assert_eq!(try_stroke_region(&[]), Ok(PathData::default()));
+        for flat in [BezPath::new(), point, line] {
+            assert_eq!(try_stroke_region(std::slice::from_ref(&flat)), Ok(PathData::default()), "{flat:?}");
+            assert_eq!(try_stroke_region(&[flat.clone(), flat.clone()]), Ok(PathData::default()), "{flat:?}");
+            let both = try_stroke_region(&[flat.clone(), square.clone()]).unwrap();
+            assert!((crate::area(&both, FillRule::NonZero) - 100.0).abs() < 1e-6, "{flat:?}: {both:?}");
+        }
+    }
+
     #[test]
     fn miter_offset_finishes_where_the_sweep_used_to_loop() {
         // Issue #1028: with linesweeper 0.4 the sweep over this miter offset never finished and
@@ -946,6 +1126,34 @@ mod tests {
         assert_eq!(try_offset_path(&path, 5.0, Join::Round, 4.0), Err(PathOpsError::TooComplex));
         let res = offset_path(&path, 5.0, Join::Round, 4.0);
         assert_eq!(res, path);
+    }
+
+    /// A sweep whose windings contradict each other gives an error and not an empty offset, and
+    /// [`offset_path`] keeps the path then.
+    #[test]
+    fn contradicting_windings_do_not_empty_an_offset() {
+        use crate::boolean::with_failing_passes;
+        let path = PathData::from_bezpath(&kurbo::Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.1));
+        for delta in [5.0, -5.0] {
+            assert_eq!(with_failing_passes(0..1, || try_offset_path(&path, delta, Join::Miter, 4.0)), Err(PathOpsError::Degenerate), "{delta}");
+            assert_eq!(with_failing_passes(0..1, || offset_path(&path, delta, Join::Miter, 4.0)), path, "{delta}");
+        }
+    }
+
+    #[test]
+    fn outline_stroke_distinguishes_non_finite_and_nonpositive_widths() {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((10.0, 0.0));
+        bp.line_to((10.0, 10.0));
+        let path = PathData::from_bezpath(&bp);
+        let outline = |width| outline_stroke_or_refusal(&path, width, Cap::Butt, Join::Round, 4.0);
+        for width in [f64::NAN, f64::INFINITY] {
+            assert_eq!(outline(width), Err(PathOpsError::NonFinite));
+        }
+        for width in [0.0, -1.0] {
+            assert!(outline(width).unwrap().is_empty());
+        }
     }
 
     #[test]

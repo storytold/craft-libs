@@ -682,6 +682,18 @@ and `end_text_object` are called at `BT` and `ET` (a text object without an `ET`
 the glyphs of each `Tj`, `TJ`, `'` and `"`. `TextShow` holds the operator's text knockout (`TK` of a
 graphics state parameter dictionary, ISO 32000-2 §9.3.8) and the constant alpha that it fills with
 and that it strokes with, if it does. All four default to no-ops. Tests: `text_operator_tests`.
+A device whose `groups_text_fill_and_stroke` returns `true` gets text of rendering modes 2 and 6 in
+the implicit knockout group of a fill and a stroke (ISO 32000-2 §11.7.4.4): one
+group for the operator with text knockout on, and one for each glyph with it off. `hayro`'s renderer
+and the PDF reader of `craft-prepress` do. The default is `false`, for a device that composites the
+two itself. A fill and a stroke of which one paints nothing (`paints_nothing` in
+`interpret/path.rs`: the `None` colorant, or overprinting on a plate it has no ink for) have no group
+for paths or with text knockout off. With text knockout on, all glyphs of the operator share a group
+for the passes that mark the page. A pass that paints nothing runs outside the group, and there is
+no group when neither pass marks the page. A color of an `Indexed` space over the `None` colorant
+paints nothing either (`ColorSpace::is_none`).
+Tests: `text_operator_tests`, `crates/pdf/tests/text_fill_stroke.rs`, `crates/pdf/tests/plates.rs`
+and `crates/prepress/tests/flatten_pdf.rs`.
 
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
@@ -870,3 +882,7 @@ Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the f
 ## What stays in a content stream
 
 A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.
+
+## PNG palettes that end inside a color
+
+A craft-libs patch, labeled `Craft patch (PNG palettes)` in code comments of `vello_common`. `png` 0.18 panics when it expands a palette that ends inside a color. `Pixmap::from_png` returns an error for an indexed PNG with such a palette. The `vello_cpu` paints example calls this function to load an image for a pattern. Test: `pixmap::pdfcraft_tests::a_png_with_a_cut_palette_is_an_error` in `vello_common`.

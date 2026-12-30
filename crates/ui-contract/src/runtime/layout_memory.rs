@@ -1066,6 +1066,24 @@ pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
     }
 }
 
+/// Gives this pass the texts and widths of `handed`, what a memoized view's last sizing run handed forward, where the
+/// pass holds none under their ids: a pass that takes a kept transcript of the body around the view does not run the
+/// view's sizing run, and the run that the replay audit compares with the view's replay reads them.
+#[cfg(feature = "testing")]
+pub(crate) fn recall_handed(ctx: &Context, handed: &Handed) {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        // The last record under an id stands, as it does after the sizing run.
+        for handing in handed.handings.iter().rev() {
+            if let Handing::Record(id, recorded @ (Recorded::Text(_) | Recorded::Width(_))) = handing
+                && memory.measured.get(id).is_none_or(|found| found.pass != moment.pass)
+            {
+                memory.measured.insert(*id, Found { pass: moment.pass, recorded: recorded.clone(), kept: None });
+            }
+        }
+    });
+}
+
 fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
     let moment = Moment::of(ctx);
     let pass = moment.pass;
@@ -1955,15 +1973,15 @@ pub(crate) fn measures_afresh(ctx: &Context) -> bool {
     with(ctx, &Moment::of(ctx), |memory| memory.afresh > 0)
 }
 
-#[cfg(test)]
-#[test]
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn measuring_afresh_restores_the_outer_scope_after_unwinding() {
     let ctx = Context::default();
     let depth = || with(&ctx, &Moment::of(&ctx), |memory| memory.afresh);
     measuring_afresh(&ctx, || {
         assert_eq!(depth(), 1);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            measuring_afresh(&ctx, || panic!("measurement interrupted"));
+            measuring_afresh(&ctx, || std::panic::resume_unwind(Box::new("measurement interrupted")));
         }));
         assert!(unwound.is_err());
         assert_eq!(depth(), 1);
@@ -2587,6 +2605,7 @@ pub(crate) mod guard {
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewChildren", "view children: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
+        ("layout::body::HeldCells", "held cells: opened and closed by each measuring sweep of the grid's cells"),
         (
             "layout::body::LineBreaks",
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",

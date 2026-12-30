@@ -754,6 +754,46 @@ fn measure_shape<C: Component>(
     super::measure_shape(&mut Typed::new(Held::Lent(comp), hooks), ui, id, proposal, under, purpose)
 }
 
+/// Runs `show` inside a component tree, as a component's run does, unless one is bound already. A top-level show reads
+/// the pass state in its environment lookup, setup, run and teardown: one hold of it serves them all. Kept out of the
+/// shows, which nest: only the outermost one takes this frame.
+#[inline(never)]
+fn bind_tree<R>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    crate::runtime::pass_state::with_component_tree(&ctx, || show(ui))
+}
+
+/// Shows a leaf at `at` in `ui`, taking the env it places its children under from `ui`.
+#[inline(never)]
+pub(crate) fn show_leaf_at<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
+    slot: &mut Option<C>,
+    ui: &mut Ui,
+    at: ShowAt,
+    tip: Option<TipFn<'_>>,
+) -> C::Output {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_leaf_at(slot, ui, at, tip));
+    }
+    let place = Env::of(ui);
+    show_leaf(slot, ui, (at, place), tip)
+}
+
+/// Shows a container at `at` in `ui`, taking the env it places its children under from `ui`.
+#[inline(never)]
+pub(crate) fn show_container_at<C: Container, R>(
+    slot: &mut Option<C>,
+    ui: &mut Ui,
+    at: ShowAt,
+    body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    tip: Option<TipFn<'_>>,
+) -> Inner<C::Output, R> {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_container_at(slot, ui, at, body, tip));
+    }
+    let place = Env::of(ui);
+    show_container(slot, ui, (at, place), body, tip)
+}
+
 /// Shows a leaf in `ui`, whose children are placed under `place` (the env installed for it).
 #[inline(never)]
 pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
@@ -786,6 +826,9 @@ pub(crate) fn show_container_taking<C: Container, R>(
     rect: Rect,
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_container_taking(slot, ui, rect, body));
+    }
     let place = Env::of(ui);
     let inert = {
         let comp = held(slot);
@@ -902,6 +945,9 @@ pub(crate) fn show_items<'r, C: Collection>(
     source: &dyn ItemSource<C::Key>,
     item: &mut ItemFn<'r, C>,
 ) -> C::Output {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_items(slot, ui, source, item));
+    }
     let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
     let mut typed = Typed::owned(slot, &mut hooks);
     let place = Env::of(ui);

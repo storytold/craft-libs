@@ -100,12 +100,20 @@ pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: 
 }
 
 /// The room a dock laid its panels out in and how it lays them out: what [`split_keeping_row_below`] measures with.
-#[derive(Clone, Copy)]
 pub(super) struct Laid<'a, P> {
     pub room: Rect,
     pub placing: &'a Placing<'a, P>,
     pub rtl: bool,
 }
+
+// A derive would ask for a panel type that copies.
+impl<P> Clone for Laid<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Copy for Laid<'_, P> {}
 
 /// The size of the split between the frame of `canvas` and the rows under it in `rest`, `layout` without the panels a
 /// drop moves, with which those rows together stay as high as `layout` shows them: what the moved panels leave goes to

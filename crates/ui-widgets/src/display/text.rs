@@ -240,9 +240,11 @@ impl Component for Text {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        // Asked for its size in a rect, the text wraps at that rect's width, as it does when it is shown there.
+        // A parent measuring a paragraph before placing it can offer a narrower width than its own column.
         let wrap = match cx.proposal {
-            Proposal::Size(room) if room.x.is_finite() => Some(cx.wrap_limit().map_or(room.x, |limit| limit.min(room.x))),
+            Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if width.is_finite() => {
+                Some(cx.wrap_limit().map_or(width, |limit| limit.min(width)))
+            }
             _ => cx.column_room(),
         };
         if !self.spans.is_empty() {
