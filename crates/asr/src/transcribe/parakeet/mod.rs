@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn the_language_comes_from_the_opening() {
-        let word = |text: &str, s: i64| Word::new(text.into(), sample_tick(s * 16_000), sample_tick(s * 16_000 + 8_000));
+        let word = |text: &str, s: i64| Word::new(text, sample_tick(s * 16_000), sample_tick(s * 16_000 + 8_000));
         let french = ["je", "ne", "sais", "pas", "et", "vous", "les", "une"];
         let mut words = vec![word("what", 1), word("is", 2), word("this", 29)];
         words.extend(french.iter().zip(30..).map(|(w, s)| word(w, s)));
