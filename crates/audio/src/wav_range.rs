@@ -1,7 +1,7 @@
 //! Range-backed PCM WAVE reader and canonical 16-bit writer.
 //!
 //! Reads chunk headers and only the requested sample range; it never loads a whole file.
-//! [`probe_header`](crate::wav_range::probe_header) reads the header alone, for a caller that only checks a file.
+//! [`probe_header`] reads the header alone, for a caller that only checks a file.
 
 use crate::{AudioError, Result};
 use craft_media::ByteSource;

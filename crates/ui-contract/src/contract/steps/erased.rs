@@ -16,10 +16,12 @@ pub(crate) trait Bound<V> {
 }
 
 impl<C: Component> Bound<ValueOf<C>> for C {
+    #[inline(never)]
     fn bind_of(&mut self) -> Option<BindMut<'_, ValueOf<C>>> {
         self.bind()
     }
 
+    #[inline(never)]
     fn scrub_of(&self) -> Option<Scrub<ValueOf<C>>> {
         self.scrub()
     }
@@ -47,7 +49,8 @@ pub(crate) trait ValueSteps<'a> {
     fn gesture(&self) -> Option<GesturePhase>;
     /// Whether the gesture stays canceled until its press is released.
     fn gesture_dead(&mut self) -> bool;
-    /// `Edit::begin`.
+    /// `Edit::begin` for a scrub's drag. A wheel run still running (a notch in the frame of the press) is committed
+    /// first, as a press ends one, so the drag's edit is its own and the wheel's end does not commit it.
     fn begin(&mut self);
     /// `Edit::commit`.
     fn commit(&mut self);
@@ -115,27 +118,37 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         self.vals.core
     }
 
+    #[inline(never)]
     fn gesture(&self) -> Option<GesturePhase> {
         self.vals.gesture()
     }
 
+    #[inline(never)]
     fn gesture_dead(&mut self) -> bool {
         let slot = gesture_key(self.vals.core.id);
         self.vals.core.memory.shown::<Gesture<V>>(slot).dead
     }
 
+    #[inline(never)]
     fn begin(&mut self) {
+        let slot = gesture_key(self.vals.core.id);
+        if self.vals.core.memory.shown::<Gesture<V>>(slot).wheel {
+            self.vals.commit();
+        }
         self.vals.begin();
     }
 
+    #[inline(never)]
     fn commit(&mut self) {
         self.vals.commit();
     }
 
+    #[inline(never)]
     fn cancel(&mut self, reason: CancelReason) {
         self.vals.cancel(reason);
     }
 
+    #[inline(never)]
     fn reset(&mut self) {
         if let Some(reset) = self.comp.bind_of().and_then(|bind| bind.reset_value().cloned())
             && self.vals.value() != Some(&reset)
@@ -144,6 +157,7 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         }
     }
 
+    #[inline(never)]
     fn revive_gesture(&mut self, held: bool) {
         let slot = gesture_key(self.vals.core.id);
         let gesture = self.vals.core.memory.shown::<Gesture<V>>(slot);
@@ -152,32 +166,39 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         }
     }
 
+    #[inline(never)]
     fn read_scrub(&mut self) -> bool {
         self.scrub = self.comp.scrub_of();
         self.scrub.is_some()
     }
 
+    #[inline(never)]
     fn kept_scrub(&mut self) -> Option<(ScrubSources<'_>, &mut CxCore<'a>)> {
         let scrub = self.scrub.as_ref()?;
         Some((ScrubSources::of(scrub), &mut *self.vals.core))
     }
 
+    #[inline(never)]
     fn scrub_press(&mut self) -> Option<(PressState, ValueDrag)> {
         let scrub = self.comp.scrub_of()?;
         super::label::press_of(&ScrubSources::of(&scrub), self.vals.core)
     }
 
+    #[inline(never)]
     fn scrub_start(&self) -> f64 {
         let Some(scrub) = &self.scrub else { return 0.0 };
         self.vals.value().map_or(0.0, |value| (scrub.read)(value))
     }
 
+    #[inline(never)]
     fn scrub_to(&mut self, start: f64, at: f64) {
         let Some(scrub) = &self.scrub else { return };
-        let next = (scrub.write)(start, at);
+        let write = scrub.part_write.as_ref().filter(|_| super::label::part_pressed(&scrub.parts, self.vals.core)).unwrap_or(&scrub.write);
+        let next = write(start, at);
         self.vals.take_proposal(next);
     }
 
+    #[inline(never)]
     fn adopt_children(&mut self) {
         let adopted = std::mem::take(&mut self.vals.core.paint.borrow_mut().adopted);
         for event in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
@@ -187,6 +208,7 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         }
     }
 
+    #[inline(never)]
     fn apply_values(&mut self) -> ValueEdit {
         super::apply::apply_of(self)
     }

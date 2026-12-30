@@ -8,6 +8,8 @@
 
 pub mod access;
 #[cfg(feature = "suite")]
+pub(crate) mod added_icon_trials;
+#[cfg(feature = "suite")]
 pub(crate) mod app_icon_trials;
 pub mod bypass;
 pub mod contract;
@@ -57,8 +59,10 @@ pub use crate::fonts::document::set_budget as document_face_budget;
 #[cfg(feature = "testing")]
 pub use crate::primitives::pointer_art::raster_builds;
 #[cfg(feature = "testing")]
-pub use crate::primitives::sensing::known_part_lookups;
+pub use crate::primitives::sensing::{known_member_lookups, known_part_lookups};
 pub use crate::runtime::audit::{in_run as in_audit_run, set as audit_replays};
+#[cfg(feature = "testing")]
+pub use crate::runtime::egui::fonts::before_providers_given;
 #[cfg(feature = "testing")]
 pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes};
 #[cfg(feature = "testing")]

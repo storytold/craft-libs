@@ -133,6 +133,12 @@ pub enum InfoMeasure {
         /// The horizontal skew.
         skew: Label,
     },
+    /// An angle alone, such as the turn of a crop's top edge.
+    #[non_exhaustive]
+    Angle {
+        /// The angle.
+        angle: Label,
+    },
 }
 
 impl InfoMeasure {
@@ -154,6 +160,11 @@ impl InfoMeasure {
     /// A transform box's scale, angle and skew.
     pub fn transform(scale: [impl Into<Label>; 2], angle: impl Into<Label>, skew: impl Into<Label>) -> Self {
         InfoMeasure::Transform { scale: scale.map(Into::into), angle: angle.into(), skew: skew.into() }
+    }
+
+    /// An angle with no length beside it.
+    pub fn angle(angle: impl Into<Label>) -> Self {
+        InfoMeasure::Angle { angle: angle.into() }
     }
 }
 
@@ -260,7 +271,7 @@ impl InfoDocumentSizes {
 
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
 /// (in percent), with an Idx row under R/G/B when the readings carry a palette index, the Ruler tool's measure (the
-/// angle A beside the length L, or a protractor's arms L1 and L2 stacked beside it), X/Y beside W/H, the document's
+/// angle A beside the length L, or a protractor's arms L1 and L2 stacked beside it) or an angle A alone, X/Y beside W/H, the document's
 /// dimensions or memory sizes, then a position block and a colour block per sampler; a dash for a missing value. A
 /// move's offsets or a transform's scale, angle and skew take the CMYK half's place, and the RGB half keeps its names
 /// without values; `document: None` shows "No document" as a centred notice in place of the blocks.
@@ -421,6 +432,9 @@ impl<'a> InfoPanel<'a> {
                             vec![(name(&words.angle), Some(angle.clone()))],
                             vec![(name(&words.length1), Some(first.clone())), (name(&words.length2), Some(second.clone()))],
                         ]);
+                    }
+                    Some(InfoMeasure::Angle { angle }) => {
+                        blocks.push([vec![(name(&words.angle), Some(angle.clone()))], Vec::new()]);
                     }
                     Some(InfoMeasure::Move { .. } | InfoMeasure::Transform { .. }) | None => {}
                 }

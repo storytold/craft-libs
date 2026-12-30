@@ -283,7 +283,8 @@ impl DisplayOrder<PdfSection> for Pages<'_> {
 impl ItemSource<PdfSection> for Pages<'_> {}
 
 /// File > Save as PDF: a preset row, Standard and Compatibility, and a list of sections (General, Compression, Marks
-/// and Bleeds, Output, Advanced, Security and Summary) beside the shown section.
+/// and Bleeds, Output, Advanced, Security and Summary) beside the shown section. In a narrow window, a select above
+/// the shown section takes the place of the list.
 ///
 /// - **Presets.** The row lists the built-in presets and the app's `saved_presets`. Choosing one fills every row; a
 ///   change to any value marks the preset as modified, and so do custom flattener options (`custom_flattener`). New,
@@ -651,42 +652,45 @@ impl<'a> PdfExportDialog<'a> {
             let changed = differences(&words, work, &base);
             let range_text = range_error(&live.artboards);
 
-            // The section list and the shown section.
+            // The section picker and the shown section.
             let mut choice = live.artboards.clone();
             let mut switches = live.switches;
             let sides = if work.bleed.use_document { document_bleed } else { work.bleed.values() };
             let mut linked = live.bleed_linked.unwrap_or_else(|| sides_equal(sides));
             let section = live.section;
             let pages = Pages(&words);
-            let picked = SectionList::new(words.sections.clone(), &pages, section).body_label(section.title(&words).clone()).show(
-                ui,
-                |key| ListRow::new(key.title(&words).clone()),
-                |ui| {
-                    Text::new(section.title(&words).clone()).role(TypeRole::Title).show(ui);
-                    Sections {
-                        words: &words,
-                        units: &units,
-                        length: length_unit,
-                        profiles,
-                        flatteners: flattener_presets,
-                        document_bleed,
-                        work: &mut *work,
-                        artboards: &mut choice,
-                        switches: &mut switches,
-                        bleed_linked: &mut linked,
-                        range_error: range_text.as_deref(),
-                        warnings: &warnings,
-                        changed: &changed,
-                        preset_name: &preset_name,
-                        mode,
-                        custom_flattener,
-                        pressed: &mut presses,
-                        draft: if editor { Some(&mut draft) } else { None },
-                        art_bounds,
-                    }
-                    .show(ui, section);
-                },
-            );
+            let picked = SectionList::new(words.sections.clone(), &pages, section)
+                .body_label(section.title(&words).clone())
+                .select_when_narrow(|key| key.title(&words).clone())
+                .show(
+                    ui,
+                    |key| ListRow::new(key.title(&words).clone()),
+                    |ui| {
+                        Text::new(section.title(&words).clone()).role(TypeRole::Title).show(ui);
+                        Sections {
+                            words: &words,
+                            units: &units,
+                            length: length_unit,
+                            profiles,
+                            flatteners: flattener_presets,
+                            document_bleed,
+                            work: &mut *work,
+                            artboards: &mut choice,
+                            switches: &mut switches,
+                            bleed_linked: &mut linked,
+                            range_error: range_text.as_deref(),
+                            warnings: &warnings,
+                            changed: &changed,
+                            preset_name: &preset_name,
+                            mode,
+                            custom_flattener,
+                            pressed: &mut presses,
+                            draft: if editor { Some(&mut draft) } else { None },
+                            art_bounds,
+                        }
+                        .show(ui, section);
+                    },
+                );
             live.section = picked.unwrap_or(section);
             live.artboards = choice;
             live.switches = switches;

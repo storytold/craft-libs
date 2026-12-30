@@ -6,30 +6,10 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Cancels a download from another thread. Clones share the flag.
-#[derive(Clone, Debug, Default)]
-pub struct Cancel(Arc<AtomicBool>);
-
-impl Cancel {
-    /// A flag that isn't set.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Asks the download to stop. It stops within a few tens of milliseconds, even while a
-    /// server sends nothing.
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether [`Cancel::cancel`] was called.
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
+use crate::cancel::Cancel;
 
 /// How long a request may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +57,9 @@ pub enum FetchError {
 /// How long a preview service that failed on the network is skipped.
 pub const SERVICE_BACKOFF: Duration = Duration::from_secs(60);
 
+/// The message of [`FetchError::Failed`] for a request skipped in that time.
+pub const SERVICE_PAUSED: &str = "the preview service is down";
+
 /// `scheme://host:port` of `url`, lowercased.
 fn service_origin(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
@@ -91,6 +74,28 @@ fn now_millis() -> u64 {
 /// The User-Agent every request sends: the crate and its version, nothing about the user.
 pub const USER_AGENT: &str = concat!("craft-font-store/", env!("CARGO_PKG_VERSION"));
 
+/// What the clones of a [`Client`] know about preview services, by origin.
+#[derive(Default)]
+struct Services {
+    /// The services that failed on the network, each with when it may be tried again.
+    down: HashMap<String, u64>,
+    /// How often [`Client::clear_service_down`] ran for a service: a request that started before the last one says
+    /// nothing about the service now.
+    cleared: HashMap<String, u64>,
+}
+
+impl Services {
+    fn cleared(&self, url: &str) -> u64 {
+        self.cleared.get(&service_origin(url)).copied().unwrap_or_default()
+    }
+
+    fn mark_down(&mut self, url: &str) {
+        let now = now_millis();
+        self.down.retain(|_, until| now < *until);
+        self.down.insert(service_origin(url), now + SERVICE_BACKOFF.as_millis() as u64);
+    }
+}
+
 /// The HTTP client. HTTPS only, except [`Client::get_from_service`], which also speaks plain
 /// http to `127.0.0.1` or `::1`; no cookies, no credentials.
 #[derive(Clone)]
@@ -98,9 +103,8 @@ pub struct Client {
     agent: ureq::Agent,
     /// For `http://` to a loopback host. It follows no redirects, so it never leaves the machine.
     loopback: ureq::Agent,
-    /// The origins of preview services that failed on the network, each with when it may be
-    /// tried again. Clones share it.
-    service_down: Arc<Mutex<HashMap<String, u64>>>,
+    /// Which preview services are down. Clones share it.
+    services: Arc<Mutex<Services>>,
     https_only: bool,
     /// URL prefixes the tests serve from a local server.
     #[cfg(test)]
@@ -144,7 +148,7 @@ impl Client {
         Self {
             agent: agent(https_only, 3),
             loopback: agent(false, 0),
-            service_down: Arc::new(Mutex::new(HashMap::new())),
+            services: Arc::default(),
             https_only,
             #[cfg(test)]
             rewrite: Vec::new(),
@@ -162,7 +166,7 @@ impl Client {
     pub fn with_timeouts(&self, timeouts: Timeouts) -> Client {
         let fresh = Self::build(timeouts, self.https_only);
         Client {
-            service_down: Arc::clone(&self.service_down),
+            services: Arc::clone(&self.services),
             #[cfg(test)]
             rewrite: self.rewrite.clone(),
             ..fresh
@@ -200,29 +204,42 @@ impl Client {
     /// doesn't make every request wait out the timeouts. Clones of the client share this.
     pub fn get_from_service(&self, url: &str, max: u64, cancel: &Cancel, on_bytes: &mut dyn FnMut(u64)) -> Result<Vec<u8>, FetchError> {
         if self.service_is_down(url) {
-            return Err(FetchError::Failed("the preview service is down".into()));
+            return Err(FetchError::Failed(SERVICE_PAUSED.into()));
         }
+        let cleared = self.services().cleared(url);
         let got = self.request(url, max, cancel, on_bytes, true);
         if got.as_ref().is_err_and(FetchError::is_network) {
-            self.mark_service_down(url);
+            // Under one lock with the check, so that a retry in between is not undone.
+            let mut services = self.services();
+            if services.cleared(url) == cleared {
+                services.mark_down(url);
+            }
         }
         got
+    }
+
+    fn services(&self) -> MutexGuard<'_, Services> {
+        self.services.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether a network failure of the preview service at `service` (its URL or any URL on it)
     /// is recent enough to skip it. Another service is not down.
     pub fn service_is_down(&self, service: &str) -> bool {
-        let down = self.service_down.lock().unwrap_or_else(|e| e.into_inner());
-        down.get(&service_origin(service)).is_some_and(|until| now_millis() < *until)
+        self.services().down.get(&service_origin(service)).is_some_and(|until| now_millis() < *until)
     }
 
     /// Marks the preview service at `service` as down for [`SERVICE_BACKOFF`].
     pub fn mark_service_down(&self, service: &str) {
-        let until = now_millis() + SERVICE_BACKOFF.as_millis() as u64;
-        let mut down = self.service_down.lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_millis();
-        down.retain(|_, until| now < *until);
-        down.insert(service_origin(service), until);
+        self.services().mark_down(service);
+    }
+
+    /// Ends the pause of the preview service at `service`: the next request reaches it. A request that is running now
+    /// doesn't start the pause again when it fails.
+    pub fn clear_service_down(&self, service: &str) {
+        let origin = service_origin(service);
+        let mut services = self.services();
+        services.down.remove(&origin);
+        *services.cleared.entry(origin).or_default() += 1;
     }
 
     fn request(&self, url: &str, max: u64, cancel: &Cancel, on_bytes: &mut dyn FnMut(u64), allow_loopback_http: bool) -> Result<Vec<u8>, FetchError> {

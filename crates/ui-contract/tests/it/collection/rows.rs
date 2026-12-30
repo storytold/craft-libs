@@ -9,12 +9,15 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, commit_rename, request_rename,
+    MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Pointer as _, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, cancel_rename, commit_rename, request_rename, reset_scroll, scroll_position,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::testing::{Frames, Target, input, pointer, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -231,8 +234,11 @@ struct Probe<'a> {
     rename: Option<(&'a str, &'a Cell<bool>)>,
     /// The typed Enter the rename field reports, one per `Typing::press`.
     typing: Option<&'a Typing>,
+    rename_conflict: Option<&'a Cell<bool>>,
     section_rename: bool,
     room_rows: bool,
+    /// When given, the rename field is a `Suggesting`; once set, it opens its popup and stops asking for the focus.
+    suggests: Option<&'a Cell<bool>>,
 }
 
 impl<'a> Probe<'a> {
@@ -246,8 +252,10 @@ impl<'a> Probe<'a> {
             auto: false,
             rename: None,
             typing: None,
+            rename_conflict: None,
             section_rename: false,
             room_rows: false,
+            suggests: None,
         }
     }
 
@@ -262,6 +270,11 @@ impl<'a> Probe<'a> {
     fn typing(mut self, draft: &'a str, typing: &'a Typing) -> Self {
         self = self.renaming(draft, &typing.enter);
         self.typing = Some(typing);
+        self
+    }
+
+    fn rename_conflict(mut self, conflict: &'a Cell<bool>) -> Self {
+        self.rename_conflict = Some(conflict);
         self
     }
 
@@ -338,6 +351,10 @@ impl Collection for Probe<'_> {
         self.rename.map(|(draft, _)| draft.to_owned())
     }
 
+    fn rename_problem(&self, _: &usize, name: &str) -> Option<craft_ui::runtime::env::Label> {
+        (name == "taken" && self.rename_conflict.is_some_and(Cell::get)).then(|| "Name Taken".into())
+    }
+
     fn rename_editor(&mut self, ui: &mut Ui, _: Bind<'_, String>, label: Rect, _: &str) -> Option<EditResponse<String>> {
         let (draft, enter) = self.rename?;
         let mut events = EditEvents::new();
@@ -352,13 +369,56 @@ impl Collection for Probe<'_> {
             }
             None => (enter.get(), Mods::NONE),
         };
-        let mut editor = EditResponse::lifted(ui.allocate_rect(label, egui::Sense::hover()), events, None);
+        let suggesting = self.suggests.map(Cell::get);
+        let response = match suggesting {
+            Some(open) => ui.scope_builder(egui::UiBuilder::new().max_rect(label), |ui| Suggesting { common: Common::new(), open }.show(ui)).inner,
+            None => ui.allocate_rect(label, egui::Sense::hover()),
+        };
+        let mut editor = EditResponse::lifted(response, events, None);
         // The probe field is no focus stop, so it asks for the focus a real text field keeps: a field that holds the focus
         // and then loses it ends the rename.
-        request(ui.ctx(), FocusTarget::Id(editor.response.id));
+        if suggesting != Some(true) {
+            request(ui.ctx(), FocusTarget::Id(editor.response.id));
+        }
         editor.submitted = submitted;
         editor.submit_mods = mods;
         Some(editor)
+    }
+}
+
+/// A rename field with a popup of its own that is not its edit menu, as a field with suggestions has.
+#[derive(craft_ui::contract::Component)]
+#[component(overlay)]
+struct Suggesting {
+    #[common]
+    common: Common,
+    open: bool,
+}
+
+impl Component for Suggesting {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: SuggestingStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(40.0, 20.0))
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup("suggestions");
+        if self.open && !popup.is_open(cx) {
+            popup.open(cx);
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        ui.show(cx.popup("suggestions"), Overlay::menu(), |ui, _| {
+            ui.label("Suggestion");
+        });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
     }
 }
 
@@ -532,6 +592,46 @@ fn section_renaming_is_opt_in_and_cancellation_allows_a_fresh_request() {
         .collect();
     assert_eq!(begins.len(), 2);
     assert_ne!(begins[0], begins[1], "the fresh editor owns its own gesture");
+}
+
+/// A disabled collection opens no rename asked for from outside, then or once it is enabled again, and disabling a
+/// collection ends the rename it has open.
+#[trial]
+fn a_disabled_collection_neither_opens_nor_keeps_a_rename() {
+    let (log, typing, enabled) = (Log::new(), Typing::new(), Cell::new(false));
+    let words = Words::flat(&["a", "b", "c"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").typing("b", &typing).enabled(enabled.get());
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let renames = || {
+        let kind = |event: &CollectionEvent<usize, Dismissed>| match event {
+            CollectionEvent::Rename(EditEvent::Begin { .. }) => Some(None),
+            CollectionEvent::Rename(EditEvent::Cancel { reason, .. }) => Some(Some(*reason)),
+            _ => None,
+        };
+        log.events.borrow().iter().filter_map(kind).collect::<Vec<_>>()
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    enabled.set(true);
+    frames.idle(3, &mut show);
+    assert!(renames().is_empty(), "the request to the disabled collection is dropped: {:?}", renames());
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    let shown = typing.shown.get();
+    assert!(shown > 0, "premise: the enabled collection opens the rename");
+    enabled.set(false);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "the disabled collection shows no rename field");
+    enabled.set(true);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "the rename does not come back");
+    assert_eq!(renames(), [None, Some(CancelReason::HostChanged)], "one rename began, and disabling ended it");
 }
 
 /// A collection that fits its rows to the room must receive height changes before deciding its extent and scroll range.
@@ -987,6 +1087,61 @@ fn a_reveal_from_a_hosted_field_scrolls_its_collection_in_the_same_pass() {
     assert_eq!(changes, 1, "the collection scrolls once for the reveal: {held:?}");
 }
 
+/// Input that asks for a row, End in a list its body scrolls and Scroll Into View in a capped list that scrolls itself,
+/// scrolls the body around the list to the row. A reset of the body in the pass of the input, before the list or after
+/// it, is the newer request: the body stays at the top.
+#[trial]
+fn a_reset_of_the_body_drops_the_row_reveal_of_the_same_pass() {
+    for capped in [false, true] {
+        for reset_before in [None, Some(true), Some(false)] {
+            let (log, source) = (Log::new(), Count(30));
+            let body = Id::unique("body around the list");
+            let reset = Cell::new(None);
+            let mut frames = Frames::new();
+            let mut show = |ui: &mut Ui| {
+                if !ui.is_sizing_pass() && reset.get() == Some(true) {
+                    reset.set(None);
+                    reset_scroll(ui.ctx(), body);
+                }
+                in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                    Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(body).show(ui, |ui, _| {
+                        Block::new(Vec2::new(100.0, VIEW.y - 1.5 * ROW_H)).show(ui);
+                        let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                        if capped {
+                            list.items = list.items.max_rows(5);
+                        }
+                        log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+                    });
+                });
+                if !ui.is_sizing_pass() && reset.get() == Some(false) {
+                    reset.set(None);
+                    reset_scroll(ui.ctx(), body);
+                }
+            };
+            frames.idle(3, &mut show);
+            let input = if capped {
+                // The lowest row: the tree lists its nodes in no order, and the body shows the first row already.
+                let tree = frames.tree();
+                let top = |node| tree.bounds_of(node).map_or(f32::NEG_INFINITY, |rect| rect.top());
+                let rows = tree.with_role(Role::LIST_ITEM);
+                let node = rows.into_iter().max_by(|a, b| top(*a).total_cmp(&top(*b))).expect("the list's rows have nodes");
+                access_request_on(AccessActionKind::ScrollIntoView, &Target { node, rect: Rect::NOTHING })
+            } else {
+                request(&frames.ctx, FocusTarget::Id(log.id()));
+                frames.idle(2, &mut show);
+                input::key_press(Key::End, Modifiers::NONE)
+            };
+            assert_eq!(scroll_position(&frames.ctx, body), ScrollPos::default(), "the body starts at the top");
+            reset.set(reset_before);
+            frames.frame(vec![input], &mut show);
+            frames.idle(3, &mut show);
+            assert_eq!(reset.get(), None, "the pass made the reset");
+            let y = scroll_position(&frames.ctx, body).y;
+            assert_eq!(y > 0.0, reset_before.is_none(), "capped {capped}, reset before the list {reset_before:?}: the body is at {y}");
+        }
+    }
+}
+
 /// A reveal of a rect the view already shows moves nothing, so it asks for no second pass: a part that asks every frame
 /// (a focused row that keeps itself in view) must not make every frame run twice (egui's "request_discard has been
 /// called N frames in a row").
@@ -1008,6 +1163,36 @@ fn a_reveal_of_a_rect_in_view_runs_no_second_pass() {
         let passes = frames.frame(vec![], &mut show);
         assert_eq!(passes, idle, "a reveal of a row in view runs no extra pass");
     }
+}
+
+/// Only the rename field's edit menu keeps the rename while the focus is away: with another popup of the field's open,
+/// a field that loses the focus ends it.
+#[trial]
+fn another_popup_of_the_rename_field_does_not_keep_the_rename_without_the_focus() {
+    let (log, enter, suggests, words) = (Log::new(), Cell::new(false), Cell::new(false), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut list = Probe::new(SelectMode::Single).id_salt("list").renaming("b", &enter);
+            list.suggests = Some(&suggests);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let cancelled =
+        || log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Blur, .. })));
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    assert!(!cancelled(), "the field holds the focus: {:?}", log.events.borrow());
+    suggests.set(true);
+    frames.idle(3, &mut show);
+    frames.ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+    frames.idle(3, &mut show);
+    assert!(cancelled(), "the rename ends: {:?}", log.events.borrow());
 }
 
 /// Enter on a rename field nobody typed in commits the draft the collection proposed, and ends with no event when the
@@ -1041,6 +1226,105 @@ fn enter_on_an_untyped_rename_commits_only_a_proposed_draft() {
     };
     assert_eq!(renamed("proposed"), ["proposed"], "Enter accepts the proposed draft");
     assert!(renamed("b").is_empty(), "a draft equal to the row's text reports no commit");
+}
+
+/// Replacing an item's displayed text during an open rename does not turn an untouched draft into a rename.
+#[trial]
+fn a_host_commit_ignores_an_untouched_rename_after_the_label_changes() {
+    let (log, enter, changed) = (Log::new(), Cell::new(false), Cell::new(false));
+    let before = Words::flat(&["a", "b", "c"]);
+    let after = Words::flat(&["a", "translated", "c"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").renaming("b", &enter);
+            let words = if changed.get() { &after } else { &before };
+            log.take(list.show_items(ui, words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    changed.set(true);
+    commit_rename::<usize>(&frames.ctx, log.id());
+    frames.idle(3, &mut show);
+    assert!(log.events.borrow().iter().all(|event| !matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. }))));
+}
+
+/// A rename refused by the validator stays pending on both the host and Enter paths, then commits
+/// the retained name once it becomes available without typing it again.
+#[trial]
+fn refused_rename_commits_the_retained_name_when_the_conflict_clears() {
+    for host in [false, true] {
+        let (log, typing, conflict, words) = (Log::new(), Typing::new(), Cell::new(true), Words::flat(&["a", "b", "c"]));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let draft = if host { "taken" } else { "b" };
+                let list = Probe::new(SelectMode::Single).id_salt("list").typing(draft, &typing).rename_conflict(&conflict);
+                log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        };
+        let commits = || {
+            log.events
+                .borrow()
+                .iter()
+                .filter_map(|event| match event {
+                    CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        frames.idle(3, &mut show);
+        request_rename(&frames.ctx, log.id(), &1_usize);
+        frames.idle(3, &mut show);
+        if host {
+            commit_rename::<usize>(&frames.ctx, log.id());
+            request_rename(&frames.ctx, log.id(), &2_usize);
+        } else {
+            typing.press(Some("taken"), false);
+        }
+        frames.idle(3, &mut show);
+        assert!(commits().is_empty(), "the conflicting name cannot commit");
+        let shown = typing.shown.get();
+        frames.idle(2, &mut show);
+        assert!(typing.shown.get() > shown, "the refused rename stays open");
+        conflict.set(false);
+        typing.press(None, false);
+        frames.idle(3, &mut show);
+        assert_eq!(commits(), ["taken"], "the retained name commits without retyping");
+        let starts = log.events.borrow().iter().filter(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. }))).count();
+        assert_eq!(starts, 1, "a refused host commit discards the paired start");
+    }
+}
+
+/// A validator may reject a name that is already displayed by a row, but Enter on its unchanged draft
+/// ends the rename without an edit.
+#[trial]
+fn unchanged_rename_ends_even_when_its_name_conflicts() {
+    for host in [false, true] {
+        let (log, typing, conflict, words) = (Log::new(), Typing::new(), Cell::new(true), Words::flat(&["a", "taken", "c"]));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = Probe::new(SelectMode::Single).id_salt("list").typing("taken", &typing).rename_conflict(&conflict);
+                log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        };
+        frames.idle(3, &mut show);
+        request_rename(&frames.ctx, log.id(), &1_usize);
+        frames.idle(3, &mut show);
+        if host {
+            commit_rename::<usize>(&frames.ctx, log.id());
+        } else {
+            typing.press(None, false);
+        }
+        frames.idle(3, &mut show);
+        assert!(log.events.borrow().iter().all(|event| !matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. }))));
+        let shown = typing.shown.get();
+        frames.idle(2, &mut show);
+        assert_eq!(typing.shown.get(), shown, "the unchanged rename ends");
+    }
 }
 
 /// Guards `request_rename` keeping a pending `commit_rename`: a host that commits the open rename and starts another
@@ -1131,6 +1415,50 @@ fn shift_enter_applies_a_rename_and_keeps_the_field_open() {
     let shown = typing.shown.get();
     frames.idle(2, &mut show);
     assert!(typing.shown.get() > shown, "and keeps the rename going");
+}
+
+/// A rename that goes on after Shift+Enter begins at the first change of its name, once and with the gesture that its
+/// commit has, and an unchanged name begins nothing.
+#[trial]
+fn a_rename_that_goes_on_begins_when_its_name_changes() {
+    let (log, typing, words) = (Log::new(), Typing::new(), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").typing("proposed", &typing);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let renames = || -> Vec<(GestureId, String)> {
+        log.events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Rename(EditEvent::Begin { id, before: Mixed::Same(before), .. }) => Some((*id, format!("begin {}", before.name))),
+                CollectionEvent::Rename(EditEvent::Commit { id, after, .. }) => Some((*id, format!("commit {}", after.name))),
+                _ => None,
+            })
+            .collect()
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    typing.press(Some("one"), true);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    typing.press(None, true);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(renames().len(), 2, "going on with the applied name begins nothing: {:?}", renames());
+
+    typing.press(Some("two"), false);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    let seen = renames();
+    let names: Vec<&str> = seen.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["begin proposed", "commit one", "begin one", "commit two"], "the changed name begins, then commits");
+    assert_eq!(seen[2].0, seen[3].0, "both have the gesture of the rename that went on");
+    assert_ne!(seen[0].0, seen[2].0, "which is not the first one's");
 }
 
 /// The renaming list's view: its rows, its log and its Enter, which the trial reads.
