@@ -646,6 +646,12 @@ pub fn decode_png(bytes: &[u8], limits: PngLimits) -> Result<DecodedPng, ImageEr
     limit("PNG width", width, limits.max_width)?;
     limit("PNG height", height, limits.max_height)?;
     let mut reader = decoder.read_info().map_err(decoding_error)?;
+    // The decoder panics when it expands a palette that ends inside a color. `craft_png::check_palette` is the same check, in a crate
+    // that this one doesn't depend on.
+    let palette = reader.info().palette.as_deref().filter(|_| reader.info().color_type == png::ColorType::Indexed);
+    if palette.is_some_and(|colors| !colors.len().is_multiple_of(3)) {
+        return Err(ImageError::Decode("the palette ends inside a color".into()));
+    }
     let pixels = to_usize(width)?.checked_mul(to_usize(height)?).ok_or(ImageError::InvalidDimensions { width, height })?;
     let channels = match reader.output_color_type().0 {
         png::ColorType::Grayscale => 1,

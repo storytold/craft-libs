@@ -17,15 +17,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const ROOM: Vec2 = Vec2::new(800.0, 500.0);
-const SLACK: f32 = 0.5;
+pub(super) const ROOM: Vec2 = Vec2::new(800.0, 500.0);
+pub(super) const SLACK: f32 = 0.5;
 
 /// Each group's rect as the area last showed it, by the group's panels.
-type Shown = Rc<RefCell<HashMap<Vec<usize>, Rect>>>;
+pub(super) type Shown = Rc<RefCell<HashMap<Vec<usize>, Rect>>>;
 
 /// Records the rect of every group the area shows and leaves the group to the dock.
-struct Panels {
-    shown: Shown,
+pub(super) struct Panels {
+    pub(super) shown: Shown,
 }
 
 impl DockPanels<usize> for Panels {
@@ -39,14 +39,14 @@ impl DockPanels<usize> for Panels {
     }
 }
 
-struct Bed {
-    fixture: Fixture,
-    workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
-    shown: Shown,
+pub(super) struct Bed {
+    pub(super) fixture: Fixture,
+    pub(super) workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
+    pub(super) shown: Shown,
 }
 
 /// `[1, 2]` beside `[3]`.
-fn row() -> Node<usize> {
+pub(super) fn row() -> Node<usize> {
     Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1, 2], 0), Node::tabs(vec![3], 0))
 }
 
@@ -60,20 +60,40 @@ fn bed_on(root: Node<usize>) -> Bed {
 }
 
 fn bed_with(root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    bed_in(ROOM, Layout::new(Some(root), Vec::new()), specs, DockConfig::default())
+}
+
+/// `layout` with the panels of `specs` in a dock of `config` that fills `room`.
+pub(super) fn bed_in(room: Vec2, layout: Layout<usize>, specs: impl PanelSpecs<usize> + 'static, config: DockConfig) -> Bed {
+    bed_maximizing(None, room, layout, specs, config)
+}
+
+/// [`bed_in`] with the frame of `maximized` alone.
+pub(super) fn bed_maximizing(
+    maximized: Option<usize>,
+    room: Vec2,
+    layout: Layout<usize>,
+    specs: impl PanelSpecs<usize> + 'static,
+    config: DockConfig,
+) -> Bed {
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let shown: Shown = Rc::default();
     let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(specs));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let mut panels = Panels { shown: Rc::clone(&seen) };
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+        let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone());
+        if let Some(panel) = maximized {
+            area = area.maximized(panel);
+        }
+        area.show(ui);
         *held.borrow_mut() = workspace;
     });
-    fixture.room(ROOM).settle();
+    fixture.room(room).settle();
     Bed { fixture, workspace, shown }
 }
 
-fn tab(bed: &Bed, panel: usize) -> Rect {
+pub(super) fn tab(bed: &Bed, panel: usize) -> Rect {
     let tree = bed.fixture.tree();
     let name = format!("Panel {panel}");
     bed.fixture
@@ -85,7 +105,7 @@ fn tab(bed: &Bed, panel: usize) -> Rect {
 }
 
 /// Drags the tab of `panel` to `to` and returns the mark shown there, then releases it.
-fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
+pub(super) fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
     let from = tab(bed, panel).center();
     bed.fixture.frame(vec![moved(from)]);
     bed.fixture.frame(vec![press(from)]);
@@ -100,7 +120,7 @@ fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
 }
 
 /// Presses the tab of `panel` and drags it to `to`, holding the button there.
-fn hold_tab_at(bed: &mut Bed, panel: usize, to: Pos2) {
+pub(super) fn hold_tab_at(bed: &mut Bed, panel: usize, to: Pos2) {
     let from = tab(bed, panel).center();
     hold_at(bed, from, to);
 }
@@ -113,7 +133,7 @@ fn hold_group_at(bed: &mut Bed, panel: usize, to: Pos2) {
 }
 
 /// Presses `from` and drags to `to`, holding the button there.
-fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
+pub(super) fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
     bed.fixture.frame(vec![moved(from)]);
     bed.fixture.frame(vec![press(from)]);
     for step in 1..=4 {
@@ -123,27 +143,30 @@ fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
 }
 
 /// The rect the area shows the group of `panel` in.
-fn group_rect(bed: &Bed, panel: usize) -> Rect {
+pub(super) fn group_rect(bed: &Bed, panel: usize) -> Rect {
     let layout = bed.workspace.borrow().layout().clone();
     let place = layout.place(&panel).expect("the panel is docked");
     let Some(Node::Tabs { panels, .. }) = layout.node_of(&place) else { panic!("panel {panel} is in a tab group") };
     *bed.shown.borrow().get(panels).unwrap_or_else(|| panic!("the group {panels:?} was shown"))
 }
 
-fn same(a: Rect, b: Rect) -> bool {
+pub(super) fn same(a: Rect, b: Rect) -> bool {
     (a.min - b.min).length() <= SLACK && (a.max - b.max).length() <= SLACK
+}
+
+/// A point in the bottom zone of a docked group's body, for a group clear of the layout's bottom edge band.
+pub(super) fn foot(group: Rect) -> Pos2 {
+    Pos2::new(group.center().x, group.bottom() - 12.0)
 }
 
 #[trial]
 fn a_tab_dropped_beside_a_group_marks_the_rect_its_group_takes() {
     let mut bed = bed();
-    let right = group_rect(&bed, 3);
-    // In the bottom third of the right group's body, clear of the layout's bottom edge band.
-    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
-    let mark = drop_tab(&mut bed, 2, to);
+    let top = group_rect(&bed, 4);
+    let mark = drop_tab(&mut bed, 2, foot(top));
     let DropMark::Region { area, line: None, .. } = mark else { panic!("a side drop marks a region without a line: {mark:?}") };
     let placed = group_rect(&bed, 2);
-    assert!(placed.top() > right.top(), "the tab went below the right group: {placed:?}");
+    assert!(placed.top() > top.top() && placed.bottom() <= top.bottom() + SLACK, "the tab went below the top group: {placed:?}");
     assert!(same(area, placed), "the mark {area:?} is the rect the dropped panel's group took: {placed:?}");
 }
 
@@ -183,10 +206,9 @@ fn a_tab_joining_a_group_marks_the_group_as_shown_now_not_the_rect_it_grows_to()
 fn a_tab_drag_names_its_panel_inside_the_drop_region_and_not_by_the_pointer() {
     let mut bed = bed();
     let own = tab(&bed, 2);
-    let right = group_rect(&bed, 3);
-    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
+    let to = foot(group_rect(&bed, 4));
     hold_tab_at(&mut bed, 2, to);
-    let Some(DropMark::Region { area, .. }) = drag::mark(bed.fixture.ctx()) else { panic!("the dock marks the region below the right group") };
+    let Some(DropMark::Region { area, .. }) = drag::mark(bed.fixture.ctx()) else { panic!("the dock marks the region below the top group") };
     assert!(to.y > area.center().y, "the pointer {to:?} is in the region's lower half: {area:?}");
     let names: Vec<Rect> = bed
         .fixture
@@ -226,9 +248,9 @@ fn a_tab_dropped_on_a_strip_at_the_layouts_top_edge_joins_its_group_and_the_edge
 
 /// The panels of `canvases` are canvases, which take frames beside them when `splits`.
 #[derive(PlainData)]
-struct Canvas {
-    canvases: &'static [usize],
-    splits: bool,
+pub(super) struct Canvas {
+    pub(super) canvases: &'static [usize],
+    pub(super) splits: bool,
 }
 
 impl PanelSpecs<usize> for Canvas {
@@ -261,9 +283,10 @@ fn a_tab_dropped_on_the_boundary_under_the_canvas_makes_a_row_above_the_one_ther
     let (canvas, row) = (group_rect(&bed, 1), group_rect(&bed, 2));
     let boundary = |canvas: Rect| Pos2::new(canvas.center().x, canvas.bottom() - 1.0);
     let mark = drop_tab(&mut bed, 5, boundary(canvas));
-    let DropMark::Region { area, line: None, .. } = mark else { panic!("the boundary marks the row the drop adds: {mark:?}") };
+    let DropMark::Slot { line: Some([from, end]), .. } = mark else { panic!("the boundary marks the line the row goes in at: {mark:?}") };
     let placed = group_rect(&bed, 5);
-    assert!(same(area, placed), "the mark {area:?} is the rect of the new row {placed:?}");
+    assert!(from.y == end.y && from.y >= canvas.bottom() - SLACK && from.y <= row.top() + SLACK, "between the canvas and the row: {from:?} {end:?}");
+    assert!((from.x - placed.left()).abs() <= SLACK && (end.x - placed.right()).abs() <= SLACK, "as wide as the new row {placed:?}");
     assert!((placed.width() - canvas.width()).abs() <= SLACK, "as wide as the canvas {canvas:?}: {placed:?}");
     assert!(placed.top() >= group_rect(&bed, 1).bottom() && placed.bottom() <= row.top() + SLACK, "between the canvas and the row: {placed:?}");
     assert!(same(group_rect(&bed, 2), row), "the row below keeps its place: {row:?}");

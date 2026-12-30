@@ -308,5 +308,5 @@ pub fn read_cmx_without_recovery(bytes: &[u8], limits: crate::Limits) -> Result<
     if bytes.len() > limits.input {
         return Err(crate::Error::Limit("input size"));
     }
-    crate::cmx::drawing_without_recovery(bytes, &mut crate::limits::Budget::new(limits))
+    crate::cmx::drawing_without_recovery(&crate::input::Cached::new(bytes), &mut crate::limits::Budget::new(limits))
 }

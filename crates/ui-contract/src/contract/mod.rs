@@ -47,7 +47,7 @@ pub use crate::bind_tracked;
 pub use crate::layout::{BodyLayout, RowAlign};
 pub use crate::primitives::FacesCx;
 pub use crate::runtime::access::{
-    Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
+    Access, FieldLabel, GridPlace, Name, Numeric, OutlineLevel, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
 pub use crate::runtime::keys::MenuKey;
@@ -62,7 +62,7 @@ pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing};
+pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing, scrolled_down_around};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
@@ -79,8 +79,8 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
     HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
-    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
-    WrapWidth,
+    PaneEdge, PanelRules, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing,
+    ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -140,7 +140,6 @@ pub use steps::scrub_press_blocked as edit_target_press_blocked;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
-use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Flags, StyleCx, StyleKey};
@@ -148,10 +147,11 @@ pub use craft_behavior::Input;
 use craft_behavior::{CellSpace, ItemLayout, ItemSource, PartRef, Proposal, ScrollPos, SelectionModel, Sense};
 use egui::{Id, IdSalt, Pos2, Rect, Ui, Vec2};
 use run::ShowAt;
+use std::any::TypeId;
 use std::hash::Hash;
 use std::ops::Deref;
 
-pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, NameBeside, OsFile, OsFiles, WindowDropTarget};
+pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, DropZones, NameBeside, OsFile, OsFiles, WindowDropTarget, ZoneShape};
 pub(crate) use body::MOVE_BAND;
 pub use craft_behavior::ColumnKey;
 pub use craft_behavior::DropOperation;
@@ -176,6 +176,8 @@ pub enum IdSource {
     /// Derived from the parent scope and the order of its siblings.
     #[default]
     Auto,
+    /// An automatic id whose sibling order is tracked under the enclosing pattern's type.
+    AutoFor(TypeId),
     /// A salt added to the parent scope's id.
     Salt(IdSalt),
     /// The caller's id.
@@ -351,7 +353,8 @@ pub enum DisabledLook {
     /// `paint_over`, not its focus ring. Each colour under the veil shows mixed toward that surface by the disabled
     /// share, and its parts do not show through each other. A component that shows data (a picture, a colour, a plot)
     /// takes it, so the data dims with the rest. The children of its body are not under the veil; each shows its own
-    /// disabled look.
+    /// disabled look. A `Ui` egui disabled with its disabled alpha already fades the colours painted in it, so there
+    /// the veil covers only paint callbacks, which egui does not fade.
     Faded,
 }
 
@@ -371,6 +374,11 @@ pub enum EscapeEdit {
 pub trait Component: Meta + Sized {
     /// The AccessKit role.
     const ROLE: Role;
+    /// The role used only for control feedback timing. A row shown as a list-box
+    /// option can request immediate paint without changing its component type.
+    fn feedback_role(&self) -> Role {
+        Self::ROLE
+    }
     /// Roles `access` may pick per instance.
     const ALT_ROLES: &'static [Role] = &[];
     /// How input reaches the component.
@@ -518,6 +526,14 @@ pub trait Component: Meta + Sized {
         false
     }
 
+    /// Whether the component breaks its content onto more lines where it does not fit, so it shows whole at its least (a
+    /// link that wraps). In a row too short for its children it narrows before the labels beside it are cut. A
+    /// component that takes no click or focus and is taller at its least does so without saying it. A bar does not narrow
+    /// it first, and one that keeps its line there reports that line as its least.
+    fn wraps_whole(&self) -> bool {
+        false
+    }
+
     /// The root's sense; the shape's default unless a canvas control.
     fn sense(&self) -> Sense {
         if Self::CANVAS_CONTROL { Sense::empty() } else { <Self::Shape as ShowShape>::DEFAULT_SENSE }
@@ -589,6 +605,15 @@ pub trait Component: Meta + Sized {
         cx.activation().is_some()
     }
 
+    /// Whether an activation while `part` is the focused part (`None` for the component's own focus) flips something
+    /// back and forth, as a check, a disclosure or a popup does: a held Enter or Space then activates at its press, and
+    /// its auto-repeats activate nothing. The default is a component that shows a `bool`, with the focus on the
+    /// component itself. A bound toggle command and the popup of the focused part (`PartBuilder::toggles`) flip
+    /// whatever this returns.
+    fn flips_on_activation(&self, cx: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_none() && steps::shows_two_states(cx)
+    }
+
     /// Content only; surface, state fill and focus ring are painted by the pipeline.
     fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 
@@ -602,6 +627,14 @@ pub trait Component: Meta + Sized {
     /// is not used.
     fn tooltip_anchor(&self, _cx: &Cx<'_, Self>) -> Option<Rect> {
         None
+    }
+
+    /// Whether what a click on `part` opens and closes is open now, for a part whose node says
+    /// `SubNode::expands_by_click`; `None` when the click no longer opens and closes anything. The node said `shown`,
+    /// which the default gives back, and the app can have changed it since. An Expand of an open part, or a Collapse of
+    /// a closed one, then clicks nothing. The pipeline asks before `update`, for such a request only.
+    fn part_expanded(&self, _part: craft_behavior::PartRef, shown: bool) -> Option<bool> {
+        Some(shown)
     }
 
     /// Value, range, relations, sub-nodes and custom actions beyond role, label and flags.
@@ -714,6 +747,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// value and takes no rich tooltip.
     const MEMBERS: bool = false;
 
+    /// Opt draw-only items into a shared run in a transformed body. Unlike [`Self::MEMBERS`], these items can
+    /// extend past their row and use the body's view to clip their accessible bounds. A row with a rich
+    /// tooltip ([`ItemCx::tip`]) or an auto-height detail body ([`ItemCx::detail`]) keeps its own run.
+    ///
+    /// Switching between a shared run and a row's own run changes the row's accessibility ID even if
+    /// its key stays the same. Keep batching, the presence of a body transform and each row's eligibility
+    /// stable while an assistive client holds a target. If adding or removing a rich tooltip or opening
+    /// or closing a detail changes the run, reacquire the row from the updated tree before retrying
+    /// a click or focus request.
+    fn batch_transformed_items(&self) -> bool {
+        false
+    }
+
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;
 
@@ -785,7 +831,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
-    /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
+    /// hold (the rows stamp or the source's revision, the item count, the room, the env, `dress_inputs` and, in a view
+    /// `filtered` made, the items' positions in the caller's source).
     fn measures_items(&self) -> bool {
         false
     }
@@ -812,7 +859,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// A view of `source` for this pass, such as the rows a filter keeps; `None` shows `source` as it is. `kept` is the
-    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place.
+    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place. `ItemCx::at` uses
+    /// the position returned by `ItemSource::given_at`. When that returns `None`, it uses the first position of the
+    /// item's key in `source`, or the position in the view if the key is absent.
     fn filtered<'s>(
         &self,
         _source: &'s dyn ItemSource<Self::Key>,
@@ -1014,25 +1063,27 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
     /// Shows the component in the flow of `ui`.
     fn show(self, ui: &mut Ui) -> Self::Output {
-        label::show_leaf_in_flow(self, ui)
+        // The label scope is read between the environment walk and the run. Keep all three in the same tree.
+        if crate::runtime::pass_state::in_component_tree() {
+            return label::show_leaf_in_flow(self, ui);
+        }
+        let ctx = ui.ctx().clone();
+        crate::runtime::pass_state::with_component_tree(&ctx, || label::show_leaf_in_flow(self, ui))
     }
 
     /// Shows the component at `rect`, with no allocation.
     fn show_at(self, ui: &mut Ui, rect: Rect) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), None)
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Rect(rect), None)
     }
 
     /// Shows the component with rich tooltip content from the same call.
     fn show_with_tip(self, ui: &mut Ui, tip: impl FnOnce(&mut Ui)) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Flow, place), Some(Box::new(tip)))
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Flow, Some(Box::new(tip)))
     }
 
     /// Shows the component at `rect` with rich tooltip content.
     fn show_at_with_tip(self, ui: &mut Ui, rect: Rect, tip: impl FnOnce(&mut Ui)) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), Some(Box::new(tip)))
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Rect(rect), Some(Box::new(tip)))
     }
 
     /// Measures without allocating: steps 1 to 5 under the id `show` would use next. It registers no id, opens no
@@ -1046,14 +1097,12 @@ pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
 pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container in the flow of `ui`.
     fn show<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, None)
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Flow, &mut body, None)
     }
 
     /// Shows the container at `rect`, with no allocation: a frame over a split or a layer the parent places.
     fn show_at<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, None)
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Rect(rect), &mut body, None)
     }
 
     /// Shows the container at `rect` and takes that rect's room in the flow of `ui`: what is shown after it lies
@@ -1099,8 +1148,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
 
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Flow, &mut body, Some(Box::new(tip)))
     }
 
     /// Shows the container at `rect` with rich tooltip content.
@@ -1111,8 +1159,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
         tip: impl FnOnce(&mut Ui),
     ) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Rect(rect), &mut body, Some(Box::new(tip)))
     }
 }
 

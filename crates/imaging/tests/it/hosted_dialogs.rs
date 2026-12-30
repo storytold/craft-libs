@@ -119,6 +119,9 @@ fn a_hosted_adjustment_dialog_previews_and_answers_with_its_value() {
     let refused = host.borrow_mut().set_json_field(&ctx, id, "noSuchField", serde_json::json!(1));
     assert!(refused.is_err(), "an unknown field is refused");
     // The view fields the dialog keeps beside its value take the same path and read back.
+    let set = host.borrow_mut().set_json_field(&ctx, id, "channel", serde_json::json!(2.0));
+    let read = host.borrow().get::<Adjust>().and_then(|dialog| dialog.json_fields()).map(|fields| fields["channel"].clone());
+    assert_eq!((set, read), (Ok(()), Some(serde_json::json!(2))), "a channel written with a zero fraction");
     for (field, value) in [("channel", serde_json::json!(1)), ("picker", serde_json::json!("gray")), ("preview", serde_json::json!(false))] {
         let set = host.borrow_mut().set_json_field(&ctx, id, field, value.clone());
         assert_eq!(set, Ok(()), "{field} is a field of the dialog");

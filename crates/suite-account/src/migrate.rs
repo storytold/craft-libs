@@ -81,7 +81,8 @@ pub enum Adopted {
 ///
 /// The token is the only key that has to be there: a file without one carries no session at all.
 /// Everything else defaults. That is what lets the earliest `{"token": "..."}` file still parse.
-/// [`adopt`] then leaves such a file alone. Keying an account on nothing is the alternative.
+/// [`adopt`] keeps the file at the same path with the same contents. On macOS, reading it can
+/// still remove its access control list.
 #[derive(Deserialize)]
 struct Stored {
     #[serde(alias = "session", alias = "session_token", alias = "bearer", alias = "access_token")]
@@ -100,6 +101,10 @@ struct Stored {
 const MAX_BYTES: u64 = 64 << 10;
 
 /// Reads a legacy session file. A missing file is `Ok(None)`.
+///
+/// On macOS a file that holds a session loses its access control list, which can let other accounts
+/// read the token, unless the file's mode lets them use it. When that fails, the log has a warning
+/// and the session is read all the same, so nobody is signed out.
 pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_BYTES => {
@@ -116,16 +121,19 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
     // clone and no second plain copy to forget about.
     // The buffer has room for all that is read, so it never moves and leaves a copy behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_BYTES as usize + 1));
-    match std::fs::File::open(path).and_then(|file| accounts::read_up_to(file, MAX_BYTES, &mut bytes)) {
-        Ok(true) => {}
-        Ok(false) => return Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be a session", path.display()))),
-        Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", path.display()))),
+    let unread = |e: std::io::Error| Error::Io(format!("couldn't read {} ({e})", path.display()));
+    let file = std::fs::File::open(path).map_err(unread)?;
+    if !accounts::read_up_to(&file, MAX_BYTES, &mut bytes).map_err(unread)? {
+        return Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be a session", path.display())));
     }
     let Stored { token, service, user, display, email } =
         serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{} didn't parse ({e})", path.display())))?;
     let token = Zeroizing::new(token);
     if token.trim().is_empty() {
         return Err(Error::Malformed(format!("{} carries no session", path.display())));
+    }
+    if let Err(e) = accounts::drop_access_list(path, &file) {
+        log::warn!("the access control list of the earlier session file can't be removed ({})", e.kind());
     }
     let service = accounts::normalise(&service);
     // The subject is never stood in for. A handle built on anything else would file the token
@@ -148,8 +156,11 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
 /// A file that stays, after an error or [`Adopted::Kept`], is still the application's own sign-in. An
 /// application that signs the person out removes the file too, or the next call signs them in again.
 ///
-/// When another application signs the account in or out while this runs, that can be
-/// [`Error::StaleGeneration`]. Nothing is stored then, and the file stays for the next call.
+/// When another application signs the account in or out, or clears its token with [`Store::forget`],
+/// while this runs, that can be [`Error::StaleGeneration`]. Nothing is stored then, and the file stays
+/// for the next call. A sign-out or a [`Store::forget`] that comes after this has looked at the list for the
+/// last time is not noticed. The answer is then [`Adopted::Taken`] and the file goes, as when it comes
+/// after this has returned.
 ///
 /// An account that is already on the list does not become the one in use, so [`Store::shared`] can
 /// answer with another account, or with nobody, after [`Adopted::Taken`]. The application can offer
@@ -185,7 +196,7 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
         // `has_token` is also true for a token that is only in the entry of an earlier build, which
         // the installed applications can remove. `keeps_token` copies that one first.
         // A sign-out can have removed the token since, so `kept` looks again before the file goes.
-        Some(listed) if store.keeps_token(&listed)? => store.kept(&id)?,
+        Some(listed) if store.keeps_token(&listed)? => store.kept(&listed)?,
         // A sign-out that was cut short after it removed the token left the row, and a refresh of it
         // is refused. The row can be without a name and an address, and the file has them then.
         Some(mut listed) if leaving => {

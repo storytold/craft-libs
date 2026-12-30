@@ -723,16 +723,18 @@ fn share_at_start(installer: &dyn Installer, injected_installs: &AtomicBool) -> 
     Finished::SharedAtStart { changes, interrupted: false }
 }
 
-#[cfg(test)]
-mod runner_tests {
+#[cfg(feature = "suite")]
+pub(crate) mod runner_tests {
+    use std::panic::resume_unwind;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, channel};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use craft_host::Wake;
+    use craft_ui::testing::trial;
 
-    use super::{Finished, Jobs, Kind, Msg, NOT_STARTED, Queue, Runner, Running, STOPPED, Task};
-    use crate::store::{Cancel, Progress, StoreError};
+    use super::{Finished, JobResult, Jobs, Kind, Msg, NOT_STARTED, Queue, Runner, Running, STOPPED, Task};
+    use crate::store::{Cancel, Progress};
 
     /// A runner of `tasks`, numbered from 0, with its queue, its messages and the count of its wakes.
     fn runner(tasks: Vec<Task>) -> (Runner, Arc<Mutex<Queue>>, Receiver<Msg>, Arc<AtomicUsize>) {
@@ -761,7 +763,7 @@ mod runner_tests {
         !queue.draining && queue.tasks.is_empty()
     }
 
-    #[test]
+    #[trial]
     fn a_runner_dropped_unrun_ends_the_waiting_jobs_and_wakes_the_panel() {
         let ran = Arc::new(AtomicUsize::new(0));
         let task = || -> Task {
@@ -779,7 +781,7 @@ mod runner_tests {
     }
 
     /// The result the panel gets for a job whose runner was dropped and whose Cancel, if any, came just after.
-    fn dropped_job(canceled: bool) -> Result<Finished, StoreError> {
+    fn dropped_job(canceled: bool) -> JobResult<Finished> {
         let mut jobs = Jobs::new();
         let cancel = Cancel::new();
         let job = Running {
@@ -799,7 +801,7 @@ mod runner_tests {
             cancel: Some(cancel.clone()),
         };
         jobs.running.insert(0, job);
-        jobs.queue.lock().unwrap().tasks.push_back((0, Box::new(|| {})));
+        jobs.queue.lock().unwrap_or_else(PoisonError::into_inner).tasks.push_back((0, Box::new(|| {})));
         drop(Runner { queue: Some(Arc::clone(&jobs.queue)), tx: jobs.tx.clone(), wake: Wake::none() });
         if canceled {
             jobs.cancel(0);
@@ -807,23 +809,23 @@ mod runner_tests {
         }
         let mut done = jobs.poll();
         assert_eq!(done.len(), 1);
-        done.remove(0).result.expect("the input policy did not refuse the job")
+        done.remove(0).result
     }
 
-    #[test]
+    #[trial]
     fn a_cancel_after_the_runner_was_dropped_ends_the_job_as_canceled() {
-        assert!(matches!(dropped_job(true), Ok(Finished::Canceled)));
-        assert!(matches!(dropped_job(false), Err(error) if error.0 == NOT_STARTED));
+        assert!(matches!(dropped_job(true), Some(Ok(Finished::Canceled))));
+        assert!(matches!(dropped_job(false), Some(Err(error)) if error.0 == NOT_STARTED));
     }
 
-    #[test]
+    #[trial]
     fn a_task_that_panics_ends_its_job_and_the_next_task_runs() {
         let ran = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&ran);
         let next: Task = Box::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         });
-        let (runner, queue, rx, wakes) = runner(vec![Box::new(|| panic!("the task panics")), next]);
+        let (runner, queue, rx, wakes) = runner(vec![Box::new(|| resume_unwind(Box::new("the task panics"))), next]);
         runner.run();
         assert_eq!(failures(&rx), [(0, STOPPED.to_owned())]);
         assert_eq!(ran.load(Ordering::SeqCst), 1);

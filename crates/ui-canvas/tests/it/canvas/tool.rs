@@ -3013,16 +3013,18 @@ type HideableRig = (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Momentary>
 /// A canvas with the momentary set kept outside it, shown only while `shown` is set, so a frame can pass without it:
 /// returns the fixture, the app's view and the set.
 fn hideable_momentary_canvas(main: Probe, shown: Rc<Cell<bool>>) -> HideableRig {
-    hideable_momentary_canvas_with(main, shown, NavigationOptions::default())
+    hideable_momentary_canvas_with(main, shown, NavigationOptions::default(), |_, _| {})
 }
 
 /// [`hideable_momentary_canvas`] with the momentary set's navigation `options`.
-fn hideable_momentary_canvas_with(main: Probe, shown: Rc<Cell<bool>>, options: NavigationOptions) -> HideableRig {
+/// `beside` shows what stands above the canvas, or in its place: it is told whether the canvas shows.
+fn hideable_momentary_canvas_with(main: Probe, shown: Rc<Cell<bool>>, options: NavigationOptions, beside: fn(&mut egui::Ui, bool)) -> HideableRig {
     let main = RefCell::new(main);
     let view = Rc::new(Cell::new(None::<CanvasView>));
     let set = Rc::new(RefCell::new(Momentary::new(options)));
     let (shown_view, shown_set) = (Rc::clone(&view), Rc::clone(&set));
     let mut fixture = Fixture::new(move |ui| {
+        beside(ui, shown.get());
         if !shown.get() {
             return;
         }
@@ -3087,7 +3089,7 @@ fn space_repeat_mid_pan_then_release(up_after_drag: bool) {
     let shown = Rc::new(Cell::new(true));
     let mut options = NavigationOptions::default();
     options.flick_panning = false;
-    let (mut fixture, view, set) = hideable_momentary_canvas_with(Probe::new("main", &log), shown, options);
+    let (mut fixture, view, set) = hideable_momentary_canvas_with(Probe::new("main", &log), shown, options, |_, _| {});
     let at = fixture.by_role(Role::CANVAS)[0].rect.center();
     let repeat = || craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE);
     fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
@@ -3137,6 +3139,167 @@ fn space_held_while_the_canvas_is_away_keeps_the_momentary_hand() {
     fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
     assert_ne!(view.get().expect("the canvas ran").center, before, "the press with Space down pans");
     assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+}
+
+/// The app's keymap with `hand` for the Hand and `rotate` for Rotate View, in place of their default keys.
+fn momentary_keys(hand: &str, rotate: &str, revision: u64) -> CommandInput {
+    let parse = |binding: &str| vec![Binding::parse(binding).expect("the trial's binding parses")];
+    let catalog = AppCatalog::new(Vec::new(), revision)
+        .expect("the catalog is valid")
+        .replace_defaults(MomentaryCommands::Hand.id(), parse(hand))
+        .replace_defaults(MomentaryCommands::RotateView.id(), parse(rotate));
+    CommandInput::new().catalog(catalog)
+}
+
+/// Space let go and pressed again while the canvas is hidden is another press: the Hand it held before does not come back
+/// with the canvas, also where Space runs another command by then.
+#[trial]
+fn space_pressed_again_while_the_canvas_is_away_does_not_revive_the_hand() {
+    for rebound in [false, true] {
+        let log = Log::default();
+        let shown = Rc::new(Cell::new(true));
+        let (mut fixture, _, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::clone(&shown));
+        let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+        assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+        shown.set(false);
+        fixture.settle();
+        if rebound {
+            fixture.commands(momentary_keys("H", "Space", 1)).settle();
+        }
+        fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+        shown.set(true);
+        fixture.frame(vec![pointer::moved(at)]).settle();
+        assert_eq!(set.borrow().held(), None, "the press the Hand began with is over (rebound: {rebound})");
+        fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+        assert!(log.borrow().iter().any(|call| call == "main press"), "the selected tool takes the press (rebound: {rebound})");
+        fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    }
+}
+
+thread_local! {
+    /// Where [`recorder`] shows.
+    static RECORDER_AT: Cell<Rect> = const { Cell::new(Rect::NOTHING) };
+}
+
+/// A shortcut recorder, which keeps every key it hears once a click has focused it ([`focus_recorder`]).
+fn recorder(ui: &mut egui::Ui) {
+    use craft_ui::testing::focus::{Stop, named_id, press_shape, register_stop, widget};
+    let id = named_id("shortcut_recorder");
+    let bounds = widget(ui, id);
+    register_stop(ui.ctx(), Stop::new(id, craft_ui::runtime::focus::KeyUse::RECORDER));
+    press_shape(ui, bounds, craft_behavior::Sense::CLICK | craft_behavior::Sense::TAKE_FOCUS, id);
+    RECORDER_AT.with(|at| at.set(bounds));
+}
+
+/// Gives [`recorder`] the keys with a click.
+fn focus_recorder(fixture: &mut Fixture) {
+    use craft_ui::testing::focus::{is_focused, named_id};
+    let field = RECORDER_AT.with(Cell::get).center();
+    fixture.frame(vec![pointer::moved(field)]).frame(vec![pointer::press(field)]).frame(vec![pointer::release(field)]).settle();
+    assert!(is_focused(fixture.ctx(), named_id("shortcut_recorder")), "the recorder has the keys");
+}
+
+/// A shortcut recorder that stays in front keeps the release of the held Space. The Hand ends with the key all the same
+/// where its canvas shows by then: one that was hidden for a while, and one that always showed.
+#[trial]
+fn space_let_go_in_a_shortcut_recorder_beside_the_canvas_ends_the_hand() {
+    for hidden in [true, false] {
+        let log = Log::default();
+        let shown = Rc::new(Cell::new(true));
+        let options = NavigationOptions::default();
+        let (mut fixture, _, set) = hideable_momentary_canvas_with(Probe::new("main", &log), Rc::clone(&shown), options, |ui, _| recorder(ui));
+        let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+        assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand (hidden: {hidden})");
+        shown.set(!hidden);
+        fixture.settle();
+        focus_recorder(&mut fixture);
+        shown.set(true);
+        fixture.settle();
+        assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space is still down (hidden: {hidden})");
+        fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        assert_eq!(set.borrow().held(), None, "the Hand ends once its key is up (hidden: {hidden})");
+    }
+}
+
+/// A shortcut recorder shown in the hidden canvas's place keeps every key it hears, the release of the held Space too:
+/// the Hand has ended all the same when the canvas is back.
+#[trial]
+fn space_let_go_in_a_shortcut_recorder_while_the_canvas_is_away_ends_the_hand() {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let options = NavigationOptions::default();
+    let in_its_place = |ui: &mut egui::Ui, shown: bool| {
+        if !shown {
+            recorder(ui);
+        }
+    };
+    let (mut fixture, _, set) = hideable_momentary_canvas_with(Probe::new("main", &log), Rc::clone(&shown), options, in_its_place);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+    shown.set(false);
+    fixture.settle();
+    focus_recorder(&mut fixture);
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(set.borrow().held(), None, "the Hand ends once its key is up");
+}
+
+/// With repeats on, a Space held since before the canvas was hidden keeps the Hand when the canvas is back, though the
+/// keymap gave Space to Rotate View meanwhile: the repeats run what the press did.
+#[trial]
+fn repeats_after_the_canvas_returns_keep_the_hand_that_its_press_held() {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let (mut fixture, _, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::clone(&shown));
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.shortcuts_repeat = true;
+    fixture.root(root);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let repeat = || craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+    shown.set(false);
+    fixture.commands(momentary_keys("H", "Space", 1)).settle();
+    fixture.frame(vec![repeat()]).settle();
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    fixture.frame(vec![repeat()]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "the repeat leaves the Hand held");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), None, "letting go of Space ends the Hand");
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::RotateView), "a new press runs the new binding");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// With repeats on, a key pressed while the canvas is hidden holds the Hand from its first repeat over the canvas until it
+/// goes up, also on a layout that types the bound A at the US Q position.
+#[trial]
+fn a_repeat_holds_the_hand_on_a_layout_that_moves_its_key() {
+    for physical in [Key::A, Key::Q] {
+        let log = Log::default();
+        let shown = Rc::new(Cell::new(false));
+        let (mut fixture, _, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::clone(&shown));
+        let mut root = craft_ui::runtime::env::RootEnv::new();
+        root.shortcuts_repeat = true;
+        fixture.root(root);
+        fixture.commands(momentary_keys("A", "Space", 1)).settle();
+        let key = |pressed, repeat| Event::Key { key: Key::A, physical_key: Some(physical), pressed, repeat, modifiers: Modifiers::NONE };
+        fixture.frame(vec![key(true, false)]).settle();
+        shown.set(true);
+        fixture.settle();
+        let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+        fixture.frame(vec![pointer::moved(at)]).settle();
+        assert_eq!(set.borrow().held(), None, "a press the canvas never saw holds nothing (at {physical:?})");
+        fixture.frame(vec![key(true, true)]).settle();
+        assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "the repeat holds the Hand (at {physical:?})");
+        fixture.frame(vec![key(false, false)]).settle();
+        assert_eq!(set.borrow().held(), None, "letting go of the key ends the Hand (at {physical:?})");
+    }
 }
 
 /// The fixture, the app's view, the momentary set and the button's clicks of [`canvas_beside_a_button`].
