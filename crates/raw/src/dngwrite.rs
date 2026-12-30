@@ -123,7 +123,8 @@ impl Default for DngWriteOptions {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DngPreview {
     /// An 8-bit baseline JPEG, grey or YCbCr, stored as it is. It lies as the raw image does: readers turn both by the
-    /// file's `Orientation`, so a picture that is already upright has to be turned back first.
+    /// file's `Orientation`, so a picture that is already upright has to be turned back first. What its directory states
+    /// is checked, and that it isn't cut short; that its tables and image data decode is up to the encoder that made it.
     pub jpeg: Vec<u8>,
     /// The colour space of `jpeg`.
     pub color_space: PreviewColorSpace,
@@ -138,7 +139,7 @@ pub struct DngPreview {
 impl DngPreview {
     fn directory(&self) -> Result<IfdBuilder> {
         let frame = crate::preview::baseline_jpeg(&self.jpeg)
-            .ok_or_else(|| RawError::Unsupported("a DNG preview has to be a complete 8-bit baseline JPEG, grey or YCbCr".into()))?;
+            .ok_or_else(|| RawError::Unsupported("a DNG preview has to be an 8-bit baseline JPEG, grey or YCbCr, with its end".into()))?;
         let mut ifd = IfdBuilder::new();
         ifd.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
         ifd.set(t::IMAGE_WIDTH, Value::Long(vec![frame.width]));

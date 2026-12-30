@@ -222,7 +222,8 @@ pub(crate) struct BaselineJpeg {
     pub subsampling: [u16; 2],
 }
 
-/// The frame header of an 8-bit baseline JPEG, grey or YCbCr; `None` for anything else, a JPEG without its end included.
+/// The frame header of an 8-bit baseline JPEG, grey or YCbCr; `None` for anything else, a JPEG without its end
+/// included. The image data is not decoded.
 pub(crate) fn baseline_jpeg(b: &[u8]) -> Option<BaselineJpeg> {
     let (_, i) = first_frame(b).filter(|(m, _)| *m == 0xc0)?;
     let (width, height, components) = jpeg_frame(b)?;
