@@ -3,10 +3,11 @@
 use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped, spoken};
 use super::ramp::Gamut;
 use crate::AreaMode;
-use craft_behavior::{EditEvent, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{EditEvent, Flow, Insets, Metrics, Mixed, Proposal, Sense};
 use craft_theme::{ModelValues, Srgba};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, MeasureCx, PaintUi, Props as _, Role, Sizing, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, MeasureCx, PaintUi, Props as _, Role, Sizing,
+    WordSetCx as _, style_of,
 };
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::Label;
@@ -146,21 +147,32 @@ impl<'a> ColorArea<'a> {
         self.quantize.map(|levels| levels.max(2))
     }
 
-    /// The values the pointer at `at` picks in `rect`: the picker's own point-to-value mapping, then the settle and
+    /// The padding round the field of this area where `cx` is: its picker's.
+    pub(crate) fn field_padding(&self, cx: &StyleCx<'_>) -> Insets {
+        style_of(cx, &self.picker(None, false, None)).metrics.padding
+    }
+
+    /// The field of an area shown at `rect`, less its [`padding`](ColorArea::field_padding): where the colours lie and the
+    /// pointer picks. An area flows left to right.
+    pub(crate) fn field_in(rect: Rect, padding: Insets) -> Rect {
+        Flow::new(rect, false).inset(padding)
+    }
+
+    /// The values the pointer at `at` picks in `field`: the picker's own point-to-value mapping, then the settle and
     /// quantise steps. `ColorHud` drives it with the host's pointer.
-    pub(crate) fn value_at(&self, rect: Rect, values: &ModelValues, at: Pos2) -> ModelValues {
+    pub(crate) fn value_at(&self, field: Rect, values: &ModelValues, at: Pos2) -> ModelValues {
         let mut mine = *values;
-        if let Some(point) = self.picker(Some(values), false, None).value_at(rect, at) {
+        if let Some(point) = self.picker(Some(values), false, None).value_at(field, at) {
             self.settle_into(&mut mine, point.map(Some));
         }
         mine
     }
 
-    /// Where `values` stands in `rect`: the picker's own value-to-point mapping.
-    pub(crate) fn point_in(&self, rect: Rect, values: &ModelValues) -> Pos2 {
+    /// Where `values` stands in `field`: the picker's own value-to-point mapping.
+    pub(crate) fn point_in(&self, field: Rect, values: &ModelValues) -> Pos2 {
         let [across, down] = self.channels();
         let picker = self.picker(Some(values), false, None);
-        picker.position([values.values[across], values.values[down]].map(f64::from), picker.plot(rect))
+        picker.position([values.values[across], values.values[down]].map(f64::from), picker.plot(field))
     }
 
     /// Writes the area's two components from `point` (an axis that is `None` stays) onto `mine`, settled on the

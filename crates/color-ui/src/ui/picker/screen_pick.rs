@@ -93,7 +93,7 @@ impl Component for ScreenPickButton {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let glyph = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        let glyph = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.glyph.side));
         let icon = IconSpec::svg(IconId::new("eyedropper")).color(cx.resolve(&cx.style.glyph.color));
         ui.draw().icon(glyph, &icon);
     }

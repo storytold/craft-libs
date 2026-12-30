@@ -469,7 +469,7 @@ impl Component for ColorDisc<'_> {
                 let marker = nearest_within(places.iter().map(|place| place.distance(pos)), grab_reach);
                 let spoke = match marker {
                     Some(_) => None,
-                    None => nearest_within(places.iter().map(|place| segment_distance(center, *place, pos)), grab_reach),
+                    None => nearest_within(places.iter().map(|place| segment_distance(center, *place, pos)), cx.style.grab),
                 };
                 self.context = Some(DiscHit::new(marker, spoke, point.hue, point.radial));
             }
