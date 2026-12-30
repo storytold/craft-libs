@@ -171,6 +171,12 @@ impl TryFrom<StoredCopy> for Copied {
         if selected.len() != fields.len() {
             return Err("Incomplete copied settings".into());
         }
+        // The general settings reader falls back to HighlightPriority for unknown styles.
+        if let Some(style) = selected.get("vignetteStyle")
+            && !matches!(style.as_str(), Some("colorPriority" | "paintOverlay" | "highlightPriority"))
+        {
+            return Err("Invalid copied vignette style".into());
+        }
         for wheel in ["gradeShadows", "gradeMidtones", "gradeHighlights", "gradeGlobal"] {
             if let Some(value) = selected.get(wheel)
                 && ["hue", "sat", "lum"].iter().any(|key| value.get(*key).is_none())

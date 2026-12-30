@@ -84,6 +84,19 @@ fn an_unselected_legacy_curve_does_not_discard_light_settings() {
 }
 
 #[trial]
+fn a_copied_vignette_requires_a_known_style() {
+    let fields = sync::requested_fields("copy", &serde_json::json!(["vignette"])).unwrap();
+    let mut stored = serde_json::to_value(Copied { settings: RawDevelopSettings::default(), fields }).unwrap();
+    for style in ["colorPriority", "paintOverlay", "highlightPriority"] {
+        stored["settings"]["vignetteStyle"] = serde_json::json!(style);
+        let restored: Copied = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap()["settings"]["vignetteStyle"], style);
+    }
+    stored["settings"]["vignetteStyle"] = serde_json::json!("unknown");
+    assert!(serde_json::from_value::<Copied>(stored).is_err());
+}
+
+#[trial]
 fn an_incomplete_grading_wheel_invalidates_the_copy() {
     let fields = sync::requested_fields("copy", &serde_json::json!(["colorGrading"])).unwrap();
     let valid = serde_json::to_value(Copied { settings: RawDevelopSettings::default(), fields }).unwrap();
