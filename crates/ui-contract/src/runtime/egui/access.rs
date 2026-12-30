@@ -7,6 +7,7 @@ mod layout;
 mod node;
 mod patch;
 mod roles;
+mod sets;
 mod text;
 mod tree;
 
@@ -18,7 +19,7 @@ use super::{memory, pass};
 
 pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
-pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
+pub(crate) use patch::{write_access_key, write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,
@@ -95,6 +96,10 @@ struct Settled {
     inert: HashMap<ViewportId, Vec<accesskit::NodeId>>,
     /// Layout-only body Uis to check before delivering an accessibility update.
     layout_bodies: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
+    /// The nodes the runtime wrote in a viewport's last pass with a place in a set, taken when the pass settles: they
+    /// carry the size of their set until [`sets::size_holders`] moves it. A node a host wrote itself already has the
+    /// size of what it holds.
+    set_items: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
 }
 
 /// Records that the node of `id` has a tooltip or a command hint in the running pass. A replay of the run that wrote
@@ -129,22 +134,28 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
     with_emitted(ctx, |emitted| emitted.layout_bodies.insert(id.accesskit_id()));
 }
 
-/// The output step of a pass: settles the update's focus ([`settle_focus`]), records the settled update as the
-/// ending viewport's, or forgets that viewport's update while AccessKit is off, and then clamps the bounds of the
-/// update the platform gets into the clips its nodes show under ([`note_clip`]).
+/// The output step of a pass: settles the update's focus ([`settle_focus`]), moves the size of each set to the node
+/// that holds it ([`sets::size_holders`]), records the settled update as the ending viewport's, or forgets that
+/// viewport's update while AccessKit is off, and then clamps the bounds of the update the platform gets into the clips
+/// its nodes show under ([`note_clip`]).
 pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     settle_focus(output);
     disable_inert_subtrees(ctx, output);
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
+    let mut own_sizes = HashMap::new();
     if let Some(update) = output.platform_output.accesskit_update.as_mut() {
-        let bodies = memory::with::<Settled, _>(ctx, |settled| {
-            let viewport = *settled.ending.last()?;
-            settled.layout_bodies.remove(&viewport)
+        let (bodies, items) = memory::with::<Settled, _>(ctx, |settled| {
+            let viewport = settled.ending.last().copied();
+            let bodies = viewport.and_then(|viewport| settled.layout_bodies.remove(&viewport));
+            (bodies, viewport.and_then(|viewport| settled.set_items.remove(&viewport)))
         });
         if let Some(bodies) = bodies {
             layout::fold_bodies(update, &bodies);
+        }
+        if let Some(items) = items {
+            own_sizes = sets::size_holders(update, &items);
         }
     }
     let update = output.platform_output.accesskit_update.clone();
@@ -154,7 +165,8 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
         let clips = settled.clips.remove(&viewport);
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::new(update, hinted, clips.clone().unwrap_or_default())));
+                let tree = AccessTree::new(update, hinted, clips.clone().unwrap_or_default()).with_own_sizes(own_sizes);
+                settled.trees.insert(viewport, std::sync::Arc::new(tree));
             }
             None => {
                 settled.trees.remove(&viewport);
@@ -212,6 +224,7 @@ fn prune_settled(ctx: &Context, live: &[ViewportId]) {
         settled.clips.retain(|viewport, _| live.contains(viewport));
         settled.hinted.retain(|viewport, _| live.contains(viewport));
         settled.layout_bodies.retain(|viewport, _| live.contains(viewport));
+        settled.set_items.retain(|viewport, _| live.contains(viewport));
     });
 }
 
@@ -459,13 +472,18 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
         Some(node) => memory::put(ctx, focused_node_key(viewport), FocusedNode(node)),
         None => drop(memory::take::<FocusedNode>(ctx, focused_node_key(viewport))),
     }
+    let mut set_items = HashSet::new();
     for parent in &emitted.written {
         ctx.accesskit_node_builder(*parent, |node| {
             let mut children = node.children().to_vec();
             children.sort_by_key(|id| emitted.order.get(&id.0).copied().unwrap_or(usize::MAX));
             node.set_children(children);
+            if node.position_in_set().is_some() {
+                set_items.insert(parent.accesskit_id());
+            }
         });
     }
+    memory::with::<Settled, _>(ctx, |settled| settled.set_items.insert(viewport, set_items));
     emitted.written
 }
 

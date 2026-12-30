@@ -81,6 +81,14 @@ A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull
 
 `scripts/test-property-seeds.py` fails when a workflow runs tests without the seed, and the lint rule `test/random-seed` when a test draws input that the seed does not reach ([craft-design-lint](../crates/design-lint/README.md)).
 
+## Git downloads in CI
+
+A git download that stalls would keep a job waiting until its time limit. Every workflow with a job that runs cargo in its own steps sets five variables in its top-level `env`, so that cargo drops the download after 30 seconds and tries again, and `git` drops one that stays under 10,000 bytes a second for 60 seconds. `actions/checkout` then tries again. `scripts/test-git-downloads.py` lists them with the reason for each, and fails when a workflow lacks one. The shared workflows of craft-common-actions set their own; a job that gives the shared gate a `setup-command` that runs cargo passes the two variables of `git` in the gate's `env` input.
+
+## Ubuntu packages in CI
+
+A job with its own steps installs Ubuntu packages with the `install-apt-packages` action of craft-common-actions, not with `apt-get`. It keeps the downloaded packages in the Actions cache, and it stops and repeats a download from a slow mirror. The package lists and the packages each get three attempts of 5 minutes, so an install can take about 32 minutes when nothing is cached. The job's `timeout-minutes` leaves room for that on top of its tests. Jobs that need the same packages on the same runner image share one cache entry.
+
 ## What not to run locally
 
 - `--all-features`: enables `snapshot`, `system_fonts`, `color_fonts`, text's `all-languages` and more, a set no loop uses; it rebuilt 206 dependency crates and every framework crate once. CI runs it.
@@ -98,6 +106,23 @@ What CI covers (.github/workflows). Pushes to `main` and `next` and every pull r
 - `house-rules.yml` runs the organisation's shared house-rules check.
 
 A crate without its own workflow (craft-behavior, craft-host, the domain crates that use the framework, the gallery, the story renderer and the benchmark) is tested only by `workspace.yml` in CI. Locally, check it with its own `cl test`.
+
+### Checks for one pull request
+
+A push whose last commit message has `[skip ci]` starts nothing on GitHub. A person who can start workflows then runs the lint and the tests of the changed crates by hand:
+
+```sh
+gh workflow run pr-tests.yml -f pr=<number>
+```
+
+`pr-tests.yml` checks out the pull request's head merged with the newest base, or the head alone when the two conflict, and sets two commit statuses on the head:
+
+- `lint` runs the commands of the Workspace gate's Linux lint leg, with clippy only for the crates that own a changed file, without and with `--all-features`. When the root manifest, the toolchain, `.cargo/`, `.config/` or `clippy.toml` changed, or more than 8 crates did, clippy runs for the whole workspace.
+- `tests` runs the tests of the crates that own a changed file, or that name it in `[package.metadata.craft] reads`, with `--all-features`. Its text says how many passed or which ones failed. A build or a test run that is not finished after 50 minutes is stopped. The status passes when nothing failed until then, and its text says how many of the tests passed; it fails when a test failed or the build had an error.
+
+A change that is in no crate, such as one to the documentation or the workflows, runs no tests and passes. So does a change to the root manifest, the toolchain, `.cargo/` or `.config/`, one in more than 8 crates, and one to `Cargo.lock`, `craft-i18n.rev` or `vendor/` alone; the text then says that the full CI tests it. `scripts/pr-tests.py` has the limit and the reason for it.
+
+These checks do not replace `workspace.yml`. They leave out the crates that depend on the changed ones, the crates that read the whole repository, doctests, the tests with features off, the replay audit, macOS and Windows.
 
 ## Profiles
 

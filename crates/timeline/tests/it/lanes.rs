@@ -10,7 +10,8 @@ use craft_timeline::ui::{
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView, format_time};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 
 const ROOM: egui::Vec2 = vec2(600.0, 60.0);
@@ -145,6 +146,34 @@ fn overview_rig(start: f64, shown: f64) -> (Fixture, Rc<RefCell<TimeView>>) {
     fixture.room(ROOM);
     fixture.settle();
     (fixture, view)
+}
+
+/// Assistive technology sets where the window starts, inside the runs' span, and the zoom stays.
+#[trial]
+fn a_set_value_request_moves_the_overviews_window() {
+    let (mut fixture, view) = overview_rig(5.0, 10.0);
+    let zoom = view.borrow().points_per_second;
+    let target = fixture.by_label("Overview").expect("the overview");
+    let most = *fixture.tree().numeric_of(target.node).expect("the overview has a range").range.end();
+    for (asked, expected) in [(7.5, 7.5), (-3.0, 0.0), (most + 50.0, most)] {
+        fixture.access(AccessActionKind::SetValue(asked), &target).settle();
+        let current = view.borrow();
+        assert!((current.start.seconds() - expected).abs() < 1e-3, "{asked}: {} s, expected {expected} s", current.start.seconds());
+        assert_eq!(current.points_per_second, zoom);
+    }
+
+    let (mut overscrolled, before_zero) = overview_rig(-2.0, 10.0);
+    let bar = overscrolled.by_label("Overview").expect("the overview");
+    let shown = overscrolled.tree().numeric_of(bar.node).and_then(|number| number.value).expect("the overview has a position");
+    overscrolled.access(AccessActionKind::SetValue(shown), &bar).settle();
+    assert_eq!(before_zero.borrow().start, seconds(-2.0));
+
+    let center = overview_rect(&fixture).center();
+    view.borrow_mut().start = seconds(5.0);
+    fixture.settle().frame(vec![pointer::moved(center), pointer::press(center)]);
+    let held = view.borrow().start;
+    fixture.access(AccessActionKind::SetValue(0.0), &target).settle();
+    assert_eq!(view.borrow().start, held, "a request while the overview is pressed is dropped");
 }
 
 /// A press outside the window moves by one visible span in either direction.

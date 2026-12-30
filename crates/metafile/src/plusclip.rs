@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::budget;
 use crate::canvas::{MAX_CLIP_PATHS, RawClipPath, Xform};
-use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, convex, flatten, ops_bbox, pts_bbox, rect_poly};
+use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, convex, cross, flatten, ops_bbox, pts_bbox, rect_poly};
 use crate::combine::{self, Combine};
 use crate::geom::{Op, P};
 
@@ -116,15 +116,25 @@ impl Area {
         poly.into_iter().chain(paths).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])])
     }
 
-    /// The area through an affine map. None when the file's work budget is used up.
+    /// The area through an affine map. None when the work or retained path limit prevents it.
     pub fn map(&self, m: Xform) -> Option<Self> {
         if !self.read() {
             return None;
         }
         let to = |p: P| (p.0 * m[0] + p.1 * m[2] + m[4], p.0 * m[1] + p.1 * m[3] + m[5]);
-        // The map keeps a polygon convex; its orientation is put right again.
-        let poly = self.poly.as_ref().map(|pts| convex(&pts.iter().map(|p| to(*p)).collect::<Vec<_>>()).unwrap_or_default().into());
         let mut paths = Vec::with_capacity(self.paths.len());
+        let mut poly = None;
+        if let Some(pts) = &self.poly {
+            let mapped: Vec<_> = pts.iter().copied().map(to).collect();
+            if let Some(c) = convex(&mapped) {
+                poly = Some(c.into());
+            } else if has_area(&mapped) {
+                // Rounding can turn a shallow convex corner inward.
+                paths.push(Arc::new(polygon_path(&mapped)));
+            } else {
+                return Some(Area::nothing());
+            }
+        }
         for path in &self.paths {
             let ops: Vec<Op> = path
                 .ops
@@ -141,7 +151,7 @@ impl Area {
             }
             paths.push(Arc::new(RawClipPath { ops, ..**path }));
         }
-        Some(Area { poly, paths })
+        capped(Area { poly, paths })
     }
 
     /// The polygon and the paths as one shape. None when they cannot be merged.
@@ -191,14 +201,20 @@ fn intersect(a: &Area, b: &Area) -> Option<Area> {
     let mut paths = [a.paths.as_slice(), &b.paths].concat();
     let poly = match (&a.poly, &b.poly) {
         (None, p) | (p, None) => p.clone(),
-        (Some(p), Some(q)) => match budget::within(MAX_AREA_CLIP_WORK, |left| clip_polygon_within(p, q, left)) {
-            Some(cut) => Some(convex(&cut).unwrap_or_default().into()),
-            // Polygons with too many corners to cut: the second one is a clip path beside the first.
-            None => {
-                paths.push(Arc::new(polygon_path(q)));
-                Some(p.clone())
+        (Some(p), Some(q)) => {
+            let cut = budget::within(MAX_AREA_CLIP_WORK, |left| clip_polygon_within(p, q, left));
+            if let Some(cut) = cut {
+                if let Some(c) = convex(&cut) {
+                    return capped(Area { poly: Some(c.into()), paths });
+                }
+                if !has_area(&cut) {
+                    return Some(Area::nothing());
+                }
             }
-        },
+            // Keep both clips when cutting exceeds the budget or rounds a corner inward.
+            paths.push(Arc::new(polygon_path(q)));
+            Some(p.clone())
+        }
     };
     capped(Area { poly, paths })
 }
@@ -258,7 +274,8 @@ fn capped(mut area: Area) -> Option<Area> {
     intersect(&area, &merged)
 }
 
-fn polygon_path(pts: &[P]) -> RawClipPath {
+/// The convex polygon `pts` as a clip path.
+pub(crate) fn polygon_path(pts: &[P]) -> RawClipPath {
     let mut ops: Vec<Op> = pts.iter().enumerate().map(|(i, p)| if i == 0 { Op::M(*p) } else { Op::L(*p) }).collect();
     ops.push(Op::Z);
     RawClipPath::new(ops, true)
@@ -307,8 +324,14 @@ fn fill_their_box(a: &[P], b: &[P]) -> bool {
 
 /// The area a polygon encloses, whatever its orientation.
 fn poly_area(pts: &[P]) -> f64 {
-    let twice: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
+    let Some((&first, rest)) = pts.split_first() else { return 0.0 };
+    let twice: f64 = rest.windows(2).map(|edge| cross(first, edge[0], edge[1])).sum();
     (twice / 2.0).abs()
+}
+
+fn has_area(pts: &[P]) -> bool {
+    let area = poly_area(pts);
+    area.is_finite() && area > 0.0
 }
 
 #[cfg(test)]
@@ -337,7 +360,7 @@ mod tests {
             let mut crossings = 0;
             for (pts, _) in flatten(ops) {
                 for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
-                    if (a.1 <= p.1) != (b.1 <= p.1) && a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) > p.0 {
+                    if (a.1 <= p.1) != (b.1 <= p.1) && (a.0 - p.0) + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) > 0.0 {
                         crossings += 1;
                     }
                 }
@@ -349,6 +372,59 @@ mod tests {
 
     fn combined(a: &Area, b: &Area, mode: Mode) -> (Area, bool) {
         Area::combine((a.clone(), false), (b.clone(), false), mode)
+    }
+
+    #[test]
+    fn intersect_keeps_coverage_when_a_triangle_vertex_is_near_the_clip_edge() {
+        let window = Area::path(rect(-5.0, 0.0, 5.0, 2.0));
+        for y in [0.0, f64::EPSILON / 32.0] {
+            let triangle = Area::polygon(vec![(2.0, -1.0), (-f64::EPSILON / 4.0, y), (-4.0, 1.0)]);
+            let (cut, inexact) = combined(&triangle, &window, Mode::Intersect);
+            assert!(!inexact);
+            assert!(covers(&cut, (-1.5, 0.25)));
+            assert!(!covers(&cut, (0.0, -0.25)));
+        }
+    }
+
+    #[test]
+    fn intersect_keeps_a_narrow_clip_mapped_far_from_the_origin() {
+        let far = f64::from(1 << 27);
+        let original = square(0.0, 1.0);
+        assert!(covers(&original, (0.5, 0.5)));
+        let translated = original.map([1.0, 0.0, 0.0, 1.0, far, far]).expect("the narrow clip maps to the page");
+        let window = Area::path(rect(far + 0.25, far - 1.0, far + 2.0, far + 2.0));
+        let (cut, inexact) = combined(&translated, &window, Mode::Intersect);
+        assert!(!inexact);
+        assert!(covers(&cut, (far + 0.5, far + 0.5)));
+        assert!(!covers(&cut, (far + 0.125, far + 0.5)));
+        assert!(!covers(&cut, (far + 1.5, far + 0.5)));
+    }
+
+    #[test]
+    fn intersect_keeps_both_clips_when_a_rounded_cut_turns_inward() {
+        let far = 4_503_599_627_370_496.0; // 2^52, where the spacing above `far` is one.
+        // The crossing at x = far + 1.5 rounds to far + 2, reversing the turn at the next vertex.
+        let subject = Area::polygon(vec![(far + 1.0, -1.0), (far + 2.0, 1.0), (far + 3.0, 4.0), (far - 2.0, 4.0), (far - 2.0, -1.0)]);
+        let window = Area::path(rect(far - 3.0, 0.0, far + 4.0, 5.0));
+        let (cut, inexact) = combined(&subject, &window, Mode::Intersect);
+        assert!(!inexact);
+        assert!(covers(&cut, (far + 2.0, 1.25)));
+        assert!(!covers(&cut, (far + 1.0, -0.75)));
+        assert!(!covers(&cut, (far + 3.0, 1.25)));
+
+        let touching = Area::path(rect(far - 3.0, 4.0, far + 4.0, 5.0));
+        let (cut, inexact) = combined(&subject, &touching, Mode::Intersect);
+        assert!(!inexact);
+        assert!(cut.is_nothing());
+    }
+
+    #[test]
+    fn mapping_retains_area_when_a_rounded_corner_turns_inward() {
+        let far = 4_503_599_627_370_496.0; // 2^52
+        let original = Area::polygon(vec![(1.0, 0.0), (1.5, 0.0), (2.0, 1.0), (3.0, 4.0)]);
+        let mapped = original.map([1.0, 0.0, 0.0, 1.0, far, 0.0]).expect("the translated clip is retained");
+        assert!(covers(&mapped, (far + 2.0, 1.25)));
+        assert!(!covers(&mapped, (far + 3.0, 1.25)));
     }
 
     const POINTS: [P; 5] = [(2.0, 5.0), (7.0, 5.0), (12.0, 5.0), (5.0, 15.0), (40.0, 40.0)];

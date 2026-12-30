@@ -10,6 +10,7 @@ use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::drag::{self, DragPreview};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -411,6 +412,38 @@ impl GripRig {
         grips.dedup();
         grips
     }
+}
+
+/// Assistive technology sets a grip's value as one `Set`, between 0 and 1; a request during a drag is dropped.
+#[trial]
+fn a_set_value_request_sets_its_grip() {
+    let mut rig = grip_rig(vec![0.2, 0.5, 0.8]);
+    let grip = rig.fixture.by_label("Loop start").expect("the grip is in the access tree");
+    for (asked, expected) in [(0.625, 0.625), (7.0, 1.0)] {
+        rig.events.borrow_mut().clear();
+        rig.fixture.access(AccessActionKind::SetValue(asked), &grip).settle();
+        assert_eq!(*rig.values.borrow(), [0.2, expected, 0.8]);
+        assert!(matches!(rig.events.borrow()[..], [(1, EditEvent::Set { .. })]), "{:?}", rig.events.borrow());
+    }
+    rig.events.borrow_mut().clear();
+    rig.fixture.access(AccessActionKind::SetValue(1.0), &grip).settle();
+    assert!(rig.events.borrow().is_empty(), "the value it has is no edit");
+
+    let from = rig.at(0.2);
+    rig.fixture.drag_hold_at(from, vec2(20.0, 0.0));
+    rig.fixture.access(AccessActionKind::SetValue(0.0), &grip).settle();
+    assert_eq!(rig.values.borrow()[1], 1.0, "a request while a grip is dragged is dropped");
+
+    rig.events.borrow_mut().clear();
+    let release = pointer::release(from + vec2(20.0, 0.0));
+    rig.fixture.frame(vec![release, access_request_on(AccessActionKind::SetValue(0.0), &grip)]).settle();
+    assert!(matches!(rig.events.borrow()[..], [(0, EditEvent::Commit { .. })]), "{:?}", rig.events.borrow());
+
+    let mut rig = grip_rig(vec![0.2, 1.1, 0.8]);
+    let grip = rig.fixture.by_label("Loop start").expect("the grip is in the access tree");
+    let shown = rig.fixture.tree().numeric_of(grip.node).and_then(|number| number.value).expect("the grip has a value");
+    rig.fixture.access(AccessActionKind::SetValue(shown), &grip).settle();
+    assert!(rig.events.borrow().is_empty());
 }
 
 /// Coincident grips give the press to the later index and a nearer grip beats both; a drag is one gesture under one

@@ -882,7 +882,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
         // of its text.
         changed |= settle_composition(input, state, text, widget);
     }
-    while let Some((command, from_hold)) = input.intents.take_edit_from() {
+    while let Some((command, origin)) = input.intents.take_edit_from() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
         }
@@ -947,7 +947,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *text = previous;
                         changed = true;
                     }
-                    None => commands::fall_through(ctx, command, None, from_hold),
+                    None => commands::fall_through(ctx, command, None, origin),
                 }
             }
             _ => {}
@@ -1530,7 +1530,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     // A cut line keeps the whole text as the layout's full text, which the field's access value reads.
     let layout = TextLayout::new(shown.galley, shown.elided, full);
-    super::text::note_painted(ctx, input.ui.layer_id(), &layout);
+    // The widget painted the line already, a cut one with a galley of its own (`text_edit::show`).
+    super::text::note_full_text(ctx, &layout.galley, &layout);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
     AdapterOut { layout, selection, focused: shown.focused, tab, up_down, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }

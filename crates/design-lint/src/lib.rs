@@ -21,9 +21,11 @@ mod baseline;
 mod clippy;
 mod config;
 mod contract;
+mod harness;
 mod markers;
 mod report;
 mod rules;
+mod systems;
 mod test_lint;
 mod time_bounds;
 
@@ -52,15 +54,17 @@ pub use baseline::{Baseline, BaselineCheck, Increase};
 pub use clippy::{ClippyDrift, ClippyShadow, DriftKind, check_clippy, clippy_drift, clippy_shadows, merge_clippy, write_clippy};
 pub use config::{Config, Exemption};
 pub use contract::{RuleScope, StaticScope, Types, analyze_contract};
+pub use harness::HARNESS;
 use markers::FilePlace;
 pub use markers::{Marked, analyze_with_markers};
 pub use report::{Finding, Report, Severity};
 use resolve::Parsed;
 pub use rules::{Analysis, RULES, analyze_source};
 pub use test_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
-    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
-    run_test_lint,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, FEATURE_OFF, FREEBSD_LINT, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE,
+    RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP,
+    TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS,
+    analyze_tests, check_tests, run_test_lint,
 };
 pub use time_bounds::{
     TIME_BOUND, TIME_BOUND_MARKER, TIME_BOUNDS_BASELINE, analyze_time_bounds, check_time_bounds, is_test_source, render_check, run_time_bounds,
