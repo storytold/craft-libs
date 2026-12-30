@@ -587,6 +587,13 @@ mod tests {
         // The header of one level says nothing of a deeper one.
         let both = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0), Item(2, 54.0)];
         assert_eq!(members(&both), [Some(1), None]);
+        // One out of a deeper list that ended is body text, also between a header and its list.
+        let between = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Item(2, 54.0), Num(1, 18.0)];
+        assert_eq!(members(&between), [None, None]);
+        assert_eq!(members(&[Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0)]), [Some(1)]);
+        // After a table nothing is left of the deeper list.
+        let after = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Table, Item(1, 18.0), Item(2, 54.0), Num(1, 18.0)];
+        assert_eq!(members(&after), [Some(1), Some(2)]);
         // Without a list that follows it was moved out, also past other items further out.
         assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Num(0, 72.0), Item(1, 18.0)]), [None]);
         // A numbered paragraph or a title after them starts over.

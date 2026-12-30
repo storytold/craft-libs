@@ -218,8 +218,13 @@ impl Record {
         };
         // Before the old files, as it was in their place last.
         for file in &self.files {
-            if file.out.is_none() && !is_held(&file.name) {
-                let is_kept = keep_old_of_copy(stage, dir, file);
+            if file.out.is_none() {
+                let is_kept = match is_copy_over_old(stage, dir, file) {
+                    // The copy waits until the old file can be kept.
+                    Ok(true) if is_held(&file.name) => continue,
+                    Ok(true) => keep_for_user(stage, &dir.join(old_name(&file.name))).map(|()| true),
+                    other => other,
+                };
                 if !matches!(is_kept, Ok(false)) {
                     stays.insert(file.name.as_str());
                 }
@@ -229,9 +234,9 @@ impl Record {
                     continue;
                 }
             }
-            let theirs = put_theirs_back(&mut folder, stage, dir, &path, file);
-            count += usize::from(matches!(theirs, Ok(true)));
-            result = result.and(theirs.map(drop));
+            let (is_back, settled) = put_theirs_back(&mut folder, stage, dir, &path, file);
+            count += usize::from(is_back);
+            result = result.and(settled);
         }
         for file in self.files.iter().filter(|file| file.out.is_none() && !stays.contains(file.name.as_str()) && !is_held(&file.name)) {
             let (old, place) = (dir.join(old_name(&file.name)), path.join(&file.name));
@@ -249,29 +254,33 @@ impl Record {
     }
 }
 
-/// Keeps the old file of `file` for the user when what the install took out as its new one is another program's copy
-/// with the same bytes, and tells whether it did. Once that copy is back in the family's folder, nothing tells it from
-/// the install's own file, for which the old one goes.
-fn keep_old_of_copy(stage: &Dir, dir: &Path, file: &NewFile) -> std::io::Result<bool> {
+/// Whether what the install took out as its new `file` is another program's copy with the same bytes, and the old file is
+/// there too. That one is kept for the user before the copy goes back to the family's folder: from then on nothing tells
+/// the copy from the install's own file, for which the old one goes.
+fn is_copy_over_old(stage: &Dir, dir: &Path, file: &NewFile) -> std::io::Result<bool> {
     let taken = dir.join(new_name(&file.name));
-    if !has_old(stage, &file.name) || !is_staged(stage, &taken)? || file.is_at(stage, &taken)? || !file.has_bytes_of(stage, &taken)? {
-        return Ok(false);
-    }
-    keep_for_user(stage, &dir.join(old_name(&file.name))).map(|()| true)
+    Ok(has_old(stage, &file.name) && is_staged(stage, &taken)? && !file.is_at(stage, &taken)? && file.has_bytes_of(stage, &taken)?)
 }
 
 /// Puts what an install had taken out as its new `file` back into the family's folder at `path`, open as `folder`, when
-/// it is another program's, and tells whether it went back. It stays for the user where something else has its place.
-/// The new file itself stays in the temporary folder at `dir`, open as `stage`, and goes with it.
-fn put_theirs_back(folder: &mut Folder, stage: &Dir, dir: &Path, path: &Path, file: &NewFile) -> std::io::Result<bool> {
-    let taken = dir.join(new_name(&file.name));
-    if !is_staged(stage, &taken)? || file.is_at(stage, &taken)? {
-        return Ok(false);
+/// it is another program's, and tells whether it went back, also when its name in the temporary folder can't be deleted.
+/// It stays for the user where something else has its place. The new file itself stays in the temporary folder at `dir`,
+/// open as `stage`, and goes with it.
+fn put_theirs_back(folder: &mut Folder, stage: &Dir, dir: &Path, path: &Path, file: &NewFile) -> (bool, std::io::Result<()>) {
+    let (taken, place) = (dir.join(new_name(&file.name)), path.join(&file.name));
+    match is_staged(stage, &taken).and_then(|is_there| Ok(is_there && !file.is_at(stage, &taken)?)) {
+        Ok(true) => {}
+        other => return (false, other.map(drop)),
     }
-    match put_file_back(folder, stage, &taken, &path.join(&file.name)) {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => keep_for_user(stage, &taken).map(|()| false),
-        // It can have both names now.
-        back => back.and_then(|()| drop_old(stage, &taken)).map(|()| true),
+    let was_there = std::fs::symlink_metadata(&place).is_ok();
+    match put_file_back(folder, stage, &taken, &place) {
+        Ok(()) => {
+            // It can have both names now. While the second one stays, only the first call put it back.
+            let dropped = drop_old(stage, &taken);
+            (!was_there || dropped.is_ok(), dropped)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (false, keep_for_user(stage, &taken)),
+        Err(error) => (false, Err(error)),
     }
 }
 

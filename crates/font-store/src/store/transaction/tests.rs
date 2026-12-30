@@ -150,7 +150,7 @@ fn a_failed_install_records_its_fonts_before_it_takes_them_out() {
 }
 
 /// An install that fails and is cut short takes out another program's copy of its new font, which had replaced one. The
-/// copy goes back, and the replaced font stays for the user.
+/// copy goes back, and the replaced font stays for the user. Both wait while a removal can't be read.
 #[test]
 fn a_replaced_font_is_kept_when_a_copy_of_the_new_one_has_its_place() {
     let root = Root(std::env::temp_dir().join(format!("craft-font-store-copied-{}", std::process::id())));
@@ -172,6 +172,17 @@ fn a_replaced_font_is_kept_when_a_copy_of_the_new_one_has_its_place() {
     let store = FontStore::new(root.0.join("stopped"), crate::store::Caller::User);
     copy_folder(&running, &store.dir);
     let (font, old) = (store.dir.join("family/A.ttf"), store.dir.join(STAGING).join(stage.dir.file_name().unwrap()).join("A.ttf.old"));
+    let removal = store.dir.join(REMOVING).join(stage.dir.file_name().unwrap());
+    std::fs::create_dir_all(&removal).unwrap();
+    std::fs::write(removal.join(".removal.json"), b"damaged").unwrap();
+    std::fs::write(removal.join("Other.ttf"), b"font").unwrap();
+    for _ in 0..2 {
+        drop(store.lock().unwrap());
+        assert!(!font.exists(), "the copy waits");
+        assert_eq!(std::fs::read(old.with_extension("new")).unwrap(), b"new");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+    }
+    std::fs::remove_dir_all(&removal).unwrap();
     for _ in 0..2 {
         drop(store.lock().unwrap());
         assert_eq!(std::fs::read(&font).unwrap(), b"new");
@@ -229,4 +240,42 @@ fn a_font_of_another_program_that_went_out_with_a_failed_install_is_not_lost() {
             assert_eq!(std::fs::read(path.join(name).join("A.ttf.new.kept")).unwrap(), b"mine");
         }
     }
+}
+
+/// Another program's font goes back to the family, but its name in the temporary folder can't be deleted. The catalog is
+/// told once that the fonts changed, not by each later call.
+#[cfg(unix)]
+#[test]
+fn a_font_that_went_back_counts_when_its_staged_name_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Root(std::env::temp_dir().join(format!("craft-font-store-both-names-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let family = root.0.join("running/family");
+    std::fs::create_dir_all(&family).unwrap();
+    let stage = Stage::new(&root.0.join("running")).unwrap();
+    let staged = [stage.write("A.ttf", b"new").unwrap()];
+    let mut commit = Commit::apply(Folder::ByPath(family.clone()), &stage, &staged, &go_on).unwrap();
+    commit.note_new_files();
+    let replace = || {
+        std::fs::remove_file(family.join("A.ttf")).unwrap();
+        std::fs::write(family.join("A.ttf"), b"mine").unwrap();
+    };
+    commit.take_new_out(&commit.moved[0], &replace, &|| {}).unwrap();
+
+    let store = FontStore::new(root.0.join("stopped"), crate::store::Caller::User);
+    copy_folder(&root.0.join("running"), &store.dir);
+    let stopped = store.dir.join(STAGING).join(stage.dir.file_name().unwrap());
+    let set_mode = |mode| std::fs::set_permissions(&stopped, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o500);
+    if std::fs::write(stopped.join("probe"), b"").is_ok() {
+        return; // Modes don't hold root back.
+    }
+    let changed = [(); 2].map(|()| store.lock().unwrap().settled.changed);
+    let is_staged = stopped.join("A.ttf.new").exists();
+    set_mode(0o700);
+    assert_eq!((changed, is_staged), ([true, false], true));
+    assert_eq!(std::fs::read(store.dir.join("family/A.ttf")).unwrap(), b"mine");
+    drop(store.lock().unwrap());
+    assert!(!stopped.join("A.ttf.new").exists());
+    assert_eq!(std::fs::read(store.dir.join("family/A.ttf")).unwrap(), b"mine");
 }

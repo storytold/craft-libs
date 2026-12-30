@@ -203,12 +203,13 @@ fn apply_binding<V: Value>(
         if bind.is_kept() {
             let id = core.id;
             // After a refused `Set`, the shown value holds the refused candidate, so the kept value is compared with the
-            // value shown before the edits were queued.
+            // value shown before the edits were queued. A cancel has restored the shown value by now, while the slot can
+            // still hold the proposal an earlier pass stored.
             let before = match (dropped_set, &shown_before_edits) {
                 (true, Some((before, _))) => before,
                 _ => &*state.shown,
             };
-            written |= before.as_deref() != Some(&value);
+            written |= before.as_deref() != Some(&value) || bind.kept(&mut *core.memory, id, &*state.shown).as_deref() != Some(&value);
             bind.keep(&mut *core.memory, id, value.clone());
         }
         *state.shown = Some(Arc::new(value));
