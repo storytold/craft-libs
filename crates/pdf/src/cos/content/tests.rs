@@ -137,8 +137,8 @@ fn operators_after_nested_unclosed_openers_are_read_once() {
         assert!(rescanned <= 2 * src.len(), "{rescanned} bytes read again of {} for {open}", src.len());
         // Every operator is still there, and the closed array among the broken ones is still an operand.
         assert_eq!(p.ops.iter().filter(|op| op.is("q")).count(), 20 * count, "{open}");
-        let dash = p.ops.last().map(|op| (op.is("d"), op.operands.len()));
-        assert_eq!(dash, Some((true, 2)), "{open}");
+        let dash = |p: &Parsed| p.ops.last().map(|op| (op.is("d"), op.operands.clone()));
+        assert_eq!(dash(&p), dash(&parse(b"[1 2] 0 d")), "{open}");
     }
 }
 
