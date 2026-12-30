@@ -170,8 +170,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) type_ahead: bool,
     /// Cmd/Ctrl+A with the rows focused selects every shown row.
     pub(super) select_all: bool,
-    /// How a top-level layer without rows under it lines up with the ones that have some.
-    pub(super) tree_leaves: TreeLeaves,
+    /// How a top-level layer without rows under it lines up with the ones that have some; the row look's way for `None`.
+    pub(super) tree_leaves: Option<TreeLeaves>,
     /// The most UTF-16 units the name field takes.
     pub(super) rename_max_utf16_units: Option<usize>,
     /// The name field keeps the first line of entered text.

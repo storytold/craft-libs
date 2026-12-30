@@ -5,7 +5,8 @@ pub(super) mod rows;
 use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
-use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
+use crate::runtime::memory::Resting;
+use craft_behavior::{Axis, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -75,8 +76,9 @@ mod marquee;
 mod request;
 
 pub use drag::{SweepApply, SweepStep};
-pub use header::ColumnCommands;
+pub use empty_text::EmptyTextStyle;
 pub(crate) use header::HeaderFacts;
+pub use header::{ColumnCommands, HeaderTextStyle};
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
@@ -222,7 +224,52 @@ impl<K> Renaming<K> {
 #[derive(Clone, Default)]
 struct Typing(TypeAhead);
 
-/// The full-width item layout of the last pass, kept per collection in session memory.
+impl Resting for Scrolled {
+    fn at_rest(&self) -> bool {
+        self.x == 0.0 && self.y == 0.0 && self.anchor.is_none()
+    }
+}
+
+impl Resting for LeftEnd {
+    fn at_rest(&self) -> bool {
+        !self.left && self.end.is_none()
+    }
+}
+
+impl<K> Resting for Lead<K> {
+    fn at_rest(&self) -> bool {
+        // Every field is named, here and below, so a new one has to say when it is at rest.
+        let Lead { key, at, column, stamp, rested } = self;
+        key.is_none() && *at == 0 && *column == 0 && stamp.is_none() && rested.is_none()
+    }
+}
+
+impl<K> Resting for Renaming<K> {
+    fn at_rest(&self) -> bool {
+        let Renaming { key, draft, original, gesture, focused, held, proposed, label, unbegun, ring } = self;
+        key.is_none()
+            && draft.is_empty()
+            && original.is_none()
+            && *gesture == GestureId::default()
+            && !(*focused || *held || *proposed || *unbegun)
+            && label.is_empty()
+            && ring.is_none()
+    }
+}
+
+impl<S: Default + PartialEq> Resting for Held<S> {
+    fn at_rest(&self) -> bool {
+        self.0 == S::default()
+    }
+}
+
+impl Resting for craft_behavior::MiddleScroll {
+    fn at_rest(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The full-width item layout of the last pass, kept in the collection's shown memory: the next pass reuses its room.
 #[derive(Clone)]
 struct LastLayout<L>(Option<Arc<L>>);
 
@@ -316,7 +363,7 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
-    /// One step of a tree's indent: the icon side at the collection's size, as its rows indent.
+    /// One level of a sub-row's indent (`Collection::sub_row_indent`).
     indent_step: f32,
     /// The axes (x, y) the collection takes from its content under a body sized from its content: the height in every
     /// run, the width in every run except the real run of a collection held in a content-sized column, which shows
@@ -333,6 +380,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The room the style's padding takes around the header and rows, less what the collection counts itself
+    /// (`Collection::padding_in_layout`). `inner_room` takes it off, and step 5 adds the style's padding back.
+    style_pad: Insets,
     /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
     least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
@@ -406,9 +456,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     input_at: crate::runtime::moment::Moment,
     /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<Revealing>,
-    /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
-    /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
-    reveal_around: Option<usize>,
+    /// The row brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
+    /// goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
+    reveal_around: Option<(usize, crate::runtime::moment::Moment)>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
@@ -473,6 +523,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             own_wheel: false,
             in_view: false,
             capped: false,
+            style_pad: Insets::default(),
             least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,

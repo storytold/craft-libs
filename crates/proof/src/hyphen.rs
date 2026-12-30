@@ -346,17 +346,31 @@ pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
         _ => {}
     }
     let patterns = crate::packs::hyphenation(lang)?;
+    let lowercase = |chars: &[char]| -> Vec<char> { chars.iter().map(|&c| c.to_lowercase().next().unwrap_or(c)).collect() };
     let source: Vec<char> = run.chars().collect();
-    let lowered: Vec<char> = source.iter().map(|&c| c.to_lowercase().next().unwrap_or(c)).collect();
+    let lowered = lowercase(&source);
     if let Some(points) = patterns.source_exception_points(&source, &lowered) {
         return Some(points);
     }
-    let (core, starts) = composed_chars(&lowered);
-    if !pack_patterns_fit(lang.built_in(), &patterns, &core, false) {
+    // The breaks of `letters`, composed for the patterns and counted in `letters`.
+    let breaks = |letters: &[char]| -> Option<Vec<usize>> {
+        let (core, starts) = composed_chars(letters);
+        if !pack_patterns_fit(lang.built_in(), &patterns, &core, false) {
+            return None;
+        }
+        let points = patterns.points(&core)?;
+        Some(points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect())
+    };
+    if let Some(points) = breaks(&lowered) {
+        return Some(points);
+    }
+    // For patterns that don't know a combining dot above, composed before the lowercase too, as in [`word_breaks_in`]: an
+    // I and that dot are then the `i` that `İ` is.
+    let (composed, starts) = composed_chars(&source);
+    if composed.len() == source.len() {
         return None;
     }
-    let points = patterns.points(&core)?;
-    Some(points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect())
+    Some(breaks(&lowercase(&composed))?.into_iter().filter_map(|p| starts.get(p).copied().flatten()).collect())
 }
 
 /// Unrestricted break points of an English `word` ([`word_breaks_in`] with [`ProofLang::En`]).

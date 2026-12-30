@@ -6,14 +6,15 @@
 
 use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
 use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextLayout, TextRun, outline};
-use crate::runtime::drag::{self, DragBadgeLook, DragPreview, DropMark};
+use crate::runtime::drag::{self, DragBadgeLook, DragPreview, DropMark, DropZones};
 use crate::runtime::egui::areas;
 use crate::runtime::env::{Env, EnvValue, EnvView, Label};
-use crate::runtime::{cursor, pointer};
+use crate::runtime::{cursor, pointer, windows};
 use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look, surface_style};
 use craft_behavior::{Flow, IconId};
 use craft_theme::variant::Tone;
-use egui::{Context, CornerRadius, Pos2, Rect, Vec2, vec2};
+use egui::emath::GuiRounding as _;
+use egui::{Color32, Context, CornerRadius, Pos2, Rect, Vec2, vec2};
 use std::cell::RefCell;
 
 /// The end hook's painter of the ghost layer: pass it to `InstallSpec::frame_layers`. The drag preview paints in the
@@ -203,6 +204,8 @@ pub fn painter(ctx: &Context) -> egui::Painter {
 /// the region's over it. Otherwise its ring paints on the region's layer clipped to the region, under the panels,
 /// menus and dialogs above it, and the window takes its marks as a too large tip's.
 ///
+/// The rings round a tool's own pointer are a tip outline too, and that pointer is their mark.
+///
 /// With [`cursor::BrushTipMarks::WithRing`] the window takes no marks: both cases paint the whole tip in one place, with
 /// the marks it asks for. Only a pointer that has itself left the region (a drag onto a panel) still gives the window the
 /// marks, since the region would clip them away.
@@ -212,21 +215,34 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
     // The hand stays open while the primary button pans; it closes only for a middle-button pan.
     let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::MIDDLE);
-    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
+    // The tool's own pointer, inside the rings of its brush where it has them.
+    let (ringed, own) = match &cursor {
+        PaintedCursor::Ringed { pointer, .. } => (true, &**pointer),
+        other => (false, other),
+    };
+    let tip = ringed || matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let compact = is_compact(env, &cursor);
     // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit
     // makes an `NSImage` as many points wide as the image has pixels.
     let tool_scale = if tip || compact { cursor::WindowsToolCursorScale::Continuous } else { env.get() };
     let target = cursor::image_target(ctx, tool_scale).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
-    // follows it.
-    let factor = if tip { 1.0 } else { cursor::art_scale(ctx) };
+    // follows it, the pointer inside the rings of its brush too.
+    let factor = if tip && !ringed { 1.0 } else { cursor::art_scale(ctx) };
+    // The rings need the window's exact scale; the pointer inside them keeps the size its own tool cursor scale gives it.
+    let factor = match target.filter(|_| ringed && !compact).zip(cursor::image_target(ctx, env.get())) {
+        Some((target, alone)) => factor * alone.scale / target.scale,
+        None => factor,
+    };
     let pixels_per_point = ctx.pixels_per_point();
-    let whole = sized_art(env, &cursor, closed, factor, target.map_or(pixels_per_point, |target| target.scale));
+    let image_scale = target.map_or(pixels_per_point, |target| target.scale);
+    let whole = sized_art(env, &cursor, closed, factor, image_scale);
+    // A tip without its ring: the centre cross and badge, a small tip's arms or a tool's own pointer.
+    let marks = |scale: f32| if ringed { sized_art(env, own, closed, factor, scale) } else { pointer_art(env, &cursor, closed, true) };
     let confined = cursor::current_region(ctx).filter(|region| tip && !shows_whole(ctx, region, &whole, at));
     let ring = |painter: &egui::Painter| {
-        // The ring pass paints the rings alone: a small tip's arms, like a ring's centre cross and badge, stay with the
-        // marks.
+        // The ring pass paints the rings alone: a small tip's arms and a tool's own pointer, like a ring's centre cross and
+        // badge, stay with the marks.
         let rings = match &cursor {
             PaintedCursor::SmallTip { rings, weight, tone, .. } => PaintedCursor::outline(rings.clone()).weighted(*weight).toned(*tone),
             other => other.clone().marked(false, None),
@@ -244,27 +260,22 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
         }
-        if tip && !with_ring && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
+        if tip && !with_ring && cursor::show_image(ctx, &marks(target.scale), target) {
             ring(painter);
             return;
         }
     }
+    // Keep the compact art and the anchor badge's cutout aligned to the same device pixels as the window image.
+    let aligned = compact || matches!(own, PaintedCursor::AnchorSelection { .. });
+    let whole = if aligned && image_scale != pixels_per_point { sized_art(env, &cursor, closed, factor, pixels_per_point) } else { whole };
+    let hotspot = if aligned { pixel_center(at, pixels_per_point) } else { at };
     match confined {
-        Some(region) if with_ring => paint_in_region(ctx, region, &whole, at),
+        Some(region) if with_ring => paint_in_region(ctx, region, &whole, hotspot),
         Some(_) => {
             ring(painter);
-            pointer_art(env, &cursor, closed, true).paint(painter, at);
+            marks(pixels_per_point).paint(painter, hotspot);
         }
-        // Keep the compact art and the anchor badge's cutout aligned to the same device pixels as the window image.
-        None if compact || matches!(cursor, PaintedCursor::AnchorSelection { .. }) => {
-            let whole = if target.is_some_and(|target| target.scale != pixels_per_point) {
-                sized_art(env, &cursor, closed, factor, pixels_per_point)
-            } else {
-                whole
-            };
-            whole.paint(painter, pixel_center(at, pixels_per_point));
-        }
-        None => whole.paint(painter, at),
+        None => whole.paint(painter, hotspot),
     }
 }
 
@@ -295,8 +306,8 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
 /// The drag preview, in `env`, the source's, and the drop mark of the running drag, with the payload's name in the mark
 /// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
-    if let Some((drag::Marked { mark, beside }, tokens)) = &session.mark {
-        paint_mark(painter, tokens, *mark);
+    if let Some((drag::Marked { mark, beside, .. }, tokens)) = session.mark.as_ref().filter(|_| session.paints_mark) {
+        paint_mark(painter, tokens, *mark, session.custom_outline);
         if let DragPreview::Named(name) = &session.preview {
             let record = RefCell::new(PaintRecord::default());
             let flag_mark = env.get::<crate::primitives::FlagMark>();
@@ -308,7 +319,9 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 (Some(beside), mark) => {
                     let line = match mark {
                         DropMark::Line { from, to } => Some([from, to]),
-                        DropMark::Region { line, .. } | DropMark::Slot { line, .. } | DropMark::Tabs { line, .. } => line,
+                        DropMark::Region { line, .. } | DropMark::Slot { line, .. } | DropMark::Tabs { line, .. } | DropMark::Zones { line, .. } => {
+                            line
+                        }
                         _ => None,
                     };
                     chip.show_beside(beside.clear, line);
@@ -316,6 +329,7 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 (None, DropMark::Region { area, line } | DropMark::Slot { area, line } | DropMark::Tabs { area, line, .. }) => {
                     chip.show_in(area, line)
                 }
+                (None, DropMark::Zones { zones, area: Some(_), line }) => chip.show_in(zones.target(), line),
                 (None, _) => {}
             }
         }
@@ -571,6 +585,109 @@ fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     width / 2.0 + halo
 }
 
+/// The alpha of the drop mark's colour in the zone that takes the drop: strong enough to tell it from the others' outlines
+/// at a glance, with the content under it still readable.
+const ZONE_FILL: f32 = 0.35;
+
+/// What a drop mark paints, in the order it paints in, its rects on whole physical pixels.
+#[derive(Default)]
+struct MarkRects {
+    /// The translucent wash of a region, or the tint of a group's tab strip.
+    wash: Option<(Rect, Color32)>,
+    /// The drop zones of the target.
+    zones: ZonePaint,
+    /// The halos, which are the mark's opaque part, then the bands inside them. Every halo comes before any band, so the
+    /// halo of one side never covers the band of the side before it.
+    halos: Vec<(Rect, Color32)>,
+    bands: Vec<(Rect, Color32)>,
+}
+
+/// The drop zones of a mark: the fill of the one that takes the drop, and thin outlines.
+#[derive(Default)]
+struct ZonePaint {
+    /// Where they show.
+    view: Option<Rect>,
+    fills: Vec<([Pos2; 4], Color32)>,
+    /// The level and upright lines.
+    lines: Vec<(Rect, Color32)>,
+    /// The slanted lines, where two zones meet.
+    slants: Vec<Slant>,
+}
+
+/// A slanted line of a drop mark.
+#[derive(Clone, Copy)]
+struct Slant {
+    ends: [Pos2; 2],
+    width: f32,
+    color: Color32,
+}
+
+impl Slant {
+    /// The line as one rect for each row of physical pixels it crosses, for a window that shows rects only.
+    fn rows(self, ppp: f32) -> impl Iterator<Item = (Rect, Color32)> + Clone {
+        let Slant { ends: [a, b], width, color } = self;
+        let (from, to) = if a.y <= b.y { (a, b) } else { (b, a) };
+        let (first, last) = ((from.y * ppp).round() as i32, (to.y * ppp).round() as i32);
+        // How far the line reaches to each side in a row: its width is measured across it.
+        let reach = width * 0.5 * (to - from).length() / (to.y - from.y).max(f32::EPSILON);
+        (first..last).map(move |row| {
+            let y = (row as f32 + 0.5) / ppp;
+            let x = egui::remap_clamp(y, from.y..=to.y, from.x..=to.x);
+            let (left, top) = (((x - reach) * ppp).round() / ppp, row as f32 / ppp);
+            let across = (2.0 * reach * ppp).round().max(1.0) / ppp;
+            (Rect::from_min_size(Pos2::new(left, top), vec2(across, 1.0 / ppp)), color)
+        })
+    }
+}
+
+impl ZonePaint {
+    fn of(tokens: &UiTokens, zones: &DropZones, ppp: f32) -> Self {
+        let color = rule_look(tokens, RuleKind::DropMark).color;
+        let width = RuleWidth::Points(tokens.stroke.thin).points(ppp);
+        let mut paint = ZonePaint { view: zones.shown_in(), ..ZonePaint::default() };
+        for shape in zones.shapes() {
+            if shape.hit {
+                paint.fills.push((shape.corners, color.gamma_multiply(ZONE_FILL)));
+            }
+            for (at, from) in shape.corners.into_iter().enumerate() {
+                let to = shape.corners[(at + 1) % shape.corners.len()];
+                if from.x != to.x && from.y != to.y {
+                    paint.slants.push(Slant { ends: [from, to], width, color });
+                } else {
+                    paint.lines.push((Rect::from_two_pos(from, to).expand(width / 2.0).round_to_pixels(ppp), color));
+                }
+            }
+        }
+        paint
+    }
+
+    /// The lines as rects, cut to the view.
+    fn line_rects(&self, ppp: f32) -> impl Iterator<Item = (Rect, Color32)> + Clone + '_ {
+        let rects = self.lines.iter().copied().chain(self.slants.iter().flat_map(move |slant| slant.rows(ppp)));
+        rects.map(|(rect, color)| (self.view.map_or(rect, |view| rect.intersect(view)), color)).filter(|(rect, _)| rect.is_positive())
+    }
+
+    /// Paints the fills, and the outlines when `outlined`.
+    fn paint(&self, painter: &egui::Painter, outlined: bool) {
+        let painter = match self.view {
+            Some(view) => painter.with_clip_rect(painter.clip_rect().intersect(view)),
+            None => painter.clone(),
+        };
+        for (corners, color) in &self.fills {
+            painter.add(egui::Shape::convex_polygon(corners.to_vec(), *color, egui::Stroke::NONE));
+        }
+        if !outlined {
+            return;
+        }
+        for Slant { ends, width, color } in &self.slants {
+            painter.line_segment(*ends, egui::Stroke::new(*width, *color));
+        }
+        for (rect, color) in &self.lines {
+            painter.rect_filled(*rect, CornerRadius::ZERO, *color);
+        }
+    }
+}
+
 /// The line from `from` to `to`, moved across its direction to lie inside `inner` (`window` shrunk by the mark's reach);
 /// its ends stay as they are. A line that lies outside `window` itself belongs to another window's space: it stays
 /// where it is, for the painter to clip.
@@ -593,44 +710,57 @@ fn shifted_into(window: Rect, inner: Rect, from: Pos2, to: Pos2) -> (Pos2, Pos2)
 
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
-/// colour, so the area the payload takes reads as one piece, and carries its line band. A slot paints its line alone,
-/// moved in from the window's edge so the whole band shows (a line outside the window stays where it is and is
-/// clipped); a tab join paints the group's outline, its tab strip tinted
-/// with the rule's colour, and its line.
-fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
+/// colour, so the area the payload takes reads as one piece, and carries its line band. A slot has its line alone,
+/// moved in from the edge of `window`, the content of the window the mark lies in, so the whole band shows (a line
+/// outside the window stays where it is and is clipped); a tab join has the group's outline, its tab strip tinted
+/// with the rule's colour, and its line. Zones ([`ZonePaint`]) show with the line alone: the fill says which zone takes the
+/// drop, and the area the payload takes has no outline and no wash.
+fn mark_rects(tokens: &UiTokens, mark: DropMark, ppp: f32, window: Rect) -> MarkRects {
     let look = rule_look(tokens, RuleKind::DropMark);
-    let ppp = painter.ctx().pixels_per_point();
     let (width, half) = (mark_reach(tokens, ppp).0, mark_half(tokens, ppp));
     let outline = |rect: Rect| {
         let inside = rect.shrink(half);
         let corners = [inside.left_top(), inside.right_top(), inside.right_bottom(), inside.left_bottom()];
         (0..corners.len()).map(move |at| (corners[at], corners[(at + 1) % corners.len()]))
     };
-    let segments: Vec<(Pos2, Pos2)> = match mark {
-        DropMark::Line { from, to } => vec![(from, to)],
-        DropMark::Into(rect) => outline(rect).collect(),
-        DropMark::Region { area, line } => {
-            painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
-            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
-        }
-        DropMark::Slot { line, .. } => {
-            let window = painter.ctx().content_rect();
-            let inner = window.shrink(half);
-            line.map(|[from, to]| shifted_into(window, inner, from, to)).into_iter().collect()
-        }
-        DropMark::Tabs { area, strip, line } => {
-            painter.rect_filled(strip, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::TINT));
-            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
-        }
-        DropMark::None => return,
+    let line = |line: Option<[Pos2; 2]>| line.map(|[from, to]| (from, to));
+    let washed = |area: Rect, opacity: f32| Some((area, look.color.gamma_multiply(opacity)));
+    let zones = match &mark {
+        DropMark::Zones { zones, .. } => ZonePaint::of(tokens, zones, ppp),
+        _ => ZonePaint::default(),
     };
-    let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
-    // Every halo before any band, so the halo of one side never covers the band of the side before it.
-    let panel = crate::style::rgba_color(tokens.color.surface.panel);
-    for &segment in &segments {
-        painter.rect_filled(band(segment, half), CornerRadius::ZERO, panel);
-    }
-    for &segment in &segments {
-        painter.rect_filled(band(segment, width / 2.0), CornerRadius::ZERO, look.color);
-    }
+    let (segments, wash) = match mark {
+        DropMark::Line { from, to } => (vec![(from, to)], None),
+        DropMark::Into(rect) => (outline(rect).collect(), None),
+        DropMark::Region { area, line: at } => (outline(area).chain(line(at)).collect(), washed(area, craft_theme::Opacity::WASH)),
+        DropMark::Slot { line: at, .. } => {
+            let inner = window.shrink(half);
+            (line(at).map(|(from, to)| shifted_into(window, inner, from, to)).into_iter().collect(), None)
+        }
+        DropMark::Tabs { area, strip, line: at } => (outline(area).chain(line(at)).collect(), washed(strip, craft_theme::Opacity::TINT)),
+        DropMark::Zones { line: at, .. } => (line(at).into_iter().collect(), None),
+        DropMark::None => return MarkRects::default(),
+    };
+    let bands = |half: f32, color: Color32| -> Vec<_> {
+        segments.iter().map(|&(from, to)| (Rect::from_two_pos(from, to).expand(half).round_to_pixels(ppp), color)).collect()
+    };
+    MarkRects { wash, zones, halos: bands(half, crate::style::rgba_color(tokens.color.surface.panel)), bands: bands(width / 2.0, look.color) }
+}
+
+/// Paints the drop mark `mark` ([`mark_rects`]), without its opaque lines while a window above shows them
+/// ([`windows::takes_lines`]) and where the drag's source paints its own (`custom_outline`).
+fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark, custom_outline: bool) {
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point();
+    let MarkRects { wash, zones, halos, bands } = mark_rects(tokens, mark, ppp, ctx.content_rect());
+    let lines = halos.into_iter().chain(bands).filter(move |_| !custom_outline);
+    let all = zones.line_rects(ppp).filter(move |_| !custom_outline).chain(lines.clone());
+    // A slot without a line has nothing to leave.
+    let taken = all.clone().next().is_some() && windows::takes_lines(ctx, all);
+    let fill = |(rect, color): (Rect, Color32)| {
+        painter.rect_filled(rect, CornerRadius::ZERO, color);
+    };
+    wash.into_iter().for_each(fill);
+    zones.paint(painter, !taken && !custom_outline);
+    lines.filter(|_| !taken).for_each(fill);
 }

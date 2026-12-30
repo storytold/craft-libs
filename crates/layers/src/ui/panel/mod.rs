@@ -20,6 +20,7 @@ pub use events::{
     ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, MaskMove, MenuTarget, RowTransfer,
     SubRowMove,
 };
+pub use filter_rule::FilterRuleStyle;
 pub use footer::{LayersFooterAction, LayersFooterButton};
 pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_rows};
 #[cfg(feature = "screen-testing")]
@@ -357,7 +358,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     cell_menu: CellMenu,
     type_ahead: bool,
     select_all: bool,
-    tree_leaves: TreeLeaves,
+    tree_leaves: Option<TreeLeaves>,
     rename_max_utf16_units: Option<usize>,
     rename_first_line: bool,
     rename_tab_selects: bool,
@@ -386,7 +387,8 @@ pub enum LayerRowLook {
     #[default]
     EyeLabel,
     /// VectorCraft: each row shows `LayerInfo::color` as a stripe, `Heavy` on `LayerKind::Layer` rows and `Thick` on
-    /// the others; the active layer's row gets a corner mark and no target brackets, and the eye cell no label fill.
+    /// the others; the active layer's row gets a corner mark and no target brackets, the eye cell no label fill, and
+    /// empty top-level layers keep the disclosure column so their thumbnails and names line up with non-empty layers.
     ColorBar,
 }
 
@@ -480,7 +482,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             cell_menu: CellMenu::default(),
             type_ahead: false,
             select_all: false,
-            tree_leaves: TreeLeaves::default(),
+            tree_leaves: None,
             rename_max_utf16_units: None,
             rename_first_line: false,
             rename_tab_selects: false,
@@ -776,9 +778,10 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// How a top-level layer without rows under it lines up with the ones that have some: its name starts where their
-    /// disclosure does, the default, or lines up with their names. For an app whose top level holds only layers.
+    /// disclosure does, or lines up with their names. By default the first, and the second under
+    /// [`LayerRowLook::ColorBar`]. For an app whose top level holds only layers.
     pub fn tree_leaves(mut self, leaves: TreeLeaves) -> Self {
-        self.tree_leaves = leaves;
+        self.tree_leaves = Some(leaves);
         self
     }
 

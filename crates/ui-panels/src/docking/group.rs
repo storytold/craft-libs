@@ -30,7 +30,7 @@ use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, Rule
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::dock::DockEdge;
 use craft_behavior::{
-    CursorIcon, CursorPriority, DockSide, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense, keyed,
+    CursorIcon, CursorPriority, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense, keyed,
 };
 use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
@@ -39,17 +39,19 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
 
-/// The style of a group grip: its size comes from the tokens.
+/// The style of a group grip: it covers the strip the dock shows it in.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GroupGripStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock shows the grip over the strip it keeps for it")]
     metrics: Metrics,
     /// The ring the grip shows while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The marks a grip with [`ticks`](GroupGrip::ticks) shows.
-    marks: GripMarks,
+    pub marks: GripMarks,
 }
 
 /// Whether the dock's grips show their marks. An app sets it once at its root (`RootEnv::values`); this is how an app
@@ -82,9 +84,12 @@ const GRIP_TICK_GAP: f32 = 1.0;
 /// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
 /// ([`DockGripMarks::Hidden`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct GripMarks {
-    ink: StyleColor,
-    look: DockGripMarks,
+#[non_exhaustive]
+pub struct GripMarks {
+    /// The ticks: `line.grip`.
+    pub ink: StyleColor,
+    /// Whether the ticks show, as the app sets [`DockGripMarks`] at its root.
+    pub look: DockGripMarks,
 }
 
 impl GripMarks {
@@ -435,14 +440,22 @@ impl Outcome for DockGroupOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DockGroupStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock gives it its rect, and its parts are laid out in the whole of it")]
     metrics: Metrics,
     /// The ring around the drag band or the panel menu button while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The rule across the top of the body of the dock's current group: `line.focus`.
-    current: StyleColor,
+    pub current: StyleColor,
+    /// The height of the header with the tabs: `DockSizes::strip`.
+    #[style(
+        closed = "the dock keeps this height for every header, whatever an `Adjust` gives a tab or a button in it; a `TokenAdjust` changes them all"
+    )]
     header: f32,
+    /// The docking sizes, which the drop zones at the sides of the group's body take.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
 }
 
@@ -478,9 +491,8 @@ struct Reported {
 /// A group of panels: a header of tab strip and panel menu button, dragged by its empty part, over the active panel's
 /// body. Show it with `show_at(group_rect)` in the body of a `SplitArea`, with an `IdSource::Id` made from the
 /// group's anchor so its state survives a re-dock. Under a `dock` id it registers the spots a drop lands on: the
-/// strip, and (while expanded) the sides and the middle of the body; in a floating window
-/// ([`in_window`](DockGroup::in_window)) the top, the bottom and the middle only. The group is an instance of the
-/// `dockGroup` command scope: it publishes the panel command states it is given and reports the commands that reach it.
+/// strip, and (while expanded) the middle of the body and the sides its [`zones`](DockGroup::zones) rule gives it. The
+/// group is an instance of the `dockGroup` command scope: it publishes the panel command states it is given and reports the commands that reach it.
 /// It is a pane of the app: F6 visits each group and lands on its shown tab, never in a hidden one.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, overlay, probe(DockGroup<'static, usize>))]
@@ -518,13 +530,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The dock whose drop registry the group's spots go to.
     #[prop]
     dock: Option<Id>,
-    /// How the body's side zones are sized.
+    /// Which side zones the body has, by where the group is: a docked column's by default.
     #[prop]
     zones: ZoneRule,
-    /// The group is in a floating window, which is one column with nothing beside it: the body's start and end
-    /// sides take no drop, and its top, bottom and middle zones reach across them.
-    #[prop(flag)]
-    in_window: bool,
     /// The group is the dock's current one (`DockConfig::current_outline`): its body shows the current outline.
     #[prop(flag)]
     current: bool,
@@ -632,8 +640,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             centered_title: false,
             take_focus: false,
             dock: None,
-            zones: ZoneRule::Fraction,
-            in_window: false,
+            zones: ZoneRule::Column,
             current: false,
             host_body: false,
             menu: None,
@@ -1175,6 +1182,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.size = cx.rect.size();
         self.rect = cx.rect;
         self.id = cx.core.id;
+        focus::mark_pane_boundary(&cx.core.ctx, self.id);
         if let Some(panel) = self.centered_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
             self.reported.closed.push(panel.key);
         }
@@ -1233,14 +1241,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             return;
         }
         let body = Rect::from_min_max(Pos2::new(rect.left(), strip.bottom()), rect.max);
-        for (side, zone) in self.zones.zones(body, &cx.style.sizes, rtl) {
-            let zone = match side {
-                DockSide::Start | DockSide::End if self.in_window => continue,
-                _ if self.in_window => Rect::from_x_y_ranges(body.x_range(), zone.y_range()),
-                _ => zone,
-            };
-            DockTargets::<P>::register_in(&cx.core.ctx, dock, DockSpot::group(self.anchor.clone(), side), zone, rect);
-        }
+        DockTargets::<P>::register_zones(&cx.core.ctx, dock, self.anchor.clone(), self.zones.zones(body, &cx.style.sizes, rtl), rect);
     }
 
     /// A drag that started on the strip's empty room in the header starts here, and a context request on a tab or the
@@ -1958,14 +1959,17 @@ enum TitleStop {
 /// The style of a titled header's panel title: the shown panel's ink and the other members'.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TitleTabStyle {
+pub struct TitleTabStyle {
+    /// Padding around the title and the least size: none.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The shown tab is the keyboard stop when cycling between panels.
+    pub metrics: Metrics,
+    /// The focus ring: the shown panel's title is the keyboard stop when cycling between panels.
     #[style(focus)]
-    focus: FocusLook,
-    shown: StyleColor,
-    other: StyleColor,
+    pub focus: FocusLook,
+    /// The shown panel's title: `text.normal`.
+    pub shown: StyleColor,
+    /// The other members' titles: `text.muted`.
+    pub other: StyleColor,
 }
 
 /// A member panel's title in a titled group's header ([`DockGroup::titled`]): its name in the title type, the shown

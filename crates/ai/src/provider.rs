@@ -211,6 +211,7 @@ mod tests {
     use std::net::TcpListener;
 
     /// Answers one request with a model list and a completion and gives back the request's head.
+    #[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
     fn answer_one(listener: TcpListener) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();

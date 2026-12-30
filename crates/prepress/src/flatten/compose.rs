@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use craft_geom::signed_area;
 use kurbo::{BezPath, Rect, Shape as _};
 
 use super::geom::{self, ClipPath, GeomError, Shape};
@@ -396,7 +397,7 @@ fn kept_members(members: &[usize], transparent: &[bool], owners: &[usize], regio
 /// written as one path; with one orientation, their shared edges cancel in an anti-aliasing
 /// rasterizer's coverage instead of leaving a seam.
 fn oriented(path: BezPath) -> BezPath {
-    if path.area() < 0.0 { path.reverse_subpaths() } else { path }
+    if signed_area(&path) < 0.0 { path.reverse_subpaths() } else { path }
 }
 
 /// Complex regions whose boxes touch, merged, so that one image spans their shared edges. A
@@ -970,6 +971,15 @@ mod tests {
         let Paint::Solid(InkColor::Tints(t)) = &fi.paint else { panic!("{:?}", fi.paint) };
         let tint = |id: InkId| t.iter().find(|(i, _)| *i == id).map_or(0.0, |(_, v)| (v * 1000.0).round() / 1000.0);
         (fi, inks.iter().map(|&id| tint(id)).collect())
+    }
+
+    #[test]
+    fn faces_turn_one_way_also_far_from_the_origin() {
+        for at in [0.0, 1e9] {
+            let square = Rect::new(at, at, at + 5.0, at + 5.0).to_path(0.1);
+            assert_eq!(signed_area(&oriented(square.clone())), 25.0, "at {at}");
+            assert_eq!(signed_area(&oriented(square.reverse_subpaths())), 25.0, "at {at}, reversed");
+        }
     }
 
     #[test]

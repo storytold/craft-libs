@@ -235,17 +235,17 @@ impl Glyph for DisclosureGlyph {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DisclosureStyle {
+    /// The least size, a square of the control's icon side, and the padding around the triangle.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The triangle.
+    pub focus: FocusLook,
+    /// The triangle, and the side of the square it turns in ([`Disclosure::side`]).
     #[style(icon)]
-    glyph: IconLook,
-    /// A disabled triangle is an outline: at high contrast.
-    hollows: bool,
-    /// The side of the square the disclosure measures ([`Disclosure::side`]).
-    side: f32,
+    pub glyph: IconLook,
+    /// Whether a disabled triangle is an outline in place of a filled one: at high contrast.
+    pub hollows: bool,
 }
 
 /// How a [`Disclosure`] turns between closed and open.
@@ -292,8 +292,8 @@ impl<'a> Disclosure<'a> {
         Disclosure { common: Common::new(), open, node: true, turn: DisclosureTurn::default() }
     }
 
-    /// The side of the square a disclosure measures under `control`, for a composite that lays out room for its face
-    /// in a hook that cannot measure one.
+    /// The side of the square a disclosure measures under `control` without an `Adjust` of its `DisclosureStyle`. A
+    /// composite that leaves room for a disclosure reads the adjusted style (`StyleCx::adjusted_style`).
     pub fn side(control: ControlMetrics) -> f32 {
         control.icon
     }
@@ -311,11 +311,11 @@ impl Component for Disclosure<'_> {
         let side = Self::side(cx.control());
         let metrics = Metrics::new().min_size(Vec2::splat(side));
         let hollows = cx.contrast() == craft_theme::Contrast::High;
-        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows, side }
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        Vec2::splat(cx.style.glyph.side)
     }
 
     fn sense(&self) -> Sense {
@@ -341,8 +341,8 @@ impl Component for Disclosure<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
-        let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        let open = cx.presence("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE).t;
+        let rect = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.glyph.side));
         let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
         let (glyph, color) = (PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
         // At high contrast a disabled triangle is hollow: its color alone stands only a small step from the enabled one.

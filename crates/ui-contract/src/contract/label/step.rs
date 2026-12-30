@@ -157,7 +157,7 @@ pub(crate) fn decide_leaf<C: Show>(ui: &mut Ui, env: &Env, at: &LeafLabel<'_>, c
 /// it, and returns the rect left for the child.
 pub(crate) fn show_leaf(ui: &mut Ui, env: &Env, at: &LeafLabel<'_>, decided: Decided, down: f32, trailing: Option<Trailing<'_>>) -> LeafPlaced {
     let size = trailing.as_ref().map_or(Vec2::ZERO, |trailing| trailing.size);
-    let input = leaf_input(env, at, at.row.translate(Vec2::new(0.0, down)), decided.facts, size);
+    let input = leaf_input(env, at, crate::layout::room_moved(at.row, Vec2::new(0.0, down)), decided.facts, size);
     let placed = show(ui, env, &input, decided.moved(down), trailing);
     LeafPlaced { control: placed.control, label: placed.label, trailing: placed.trailing, scope: input.scope }
 }
@@ -248,7 +248,7 @@ impl Decided {
     fn moved(mut self, down: f32) -> Self {
         let by = Vec2::new(0.0, down);
         self.placed.label = self.placed.label.translate(by);
-        self.placed.control = self.placed.control.translate(by);
+        self.placed.control = crate::layout::room_moved(self.placed.control, by);
         self.placed.trailing = self.placed.trailing.translate(by);
         self
     }
@@ -317,9 +317,9 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     let mut placed = decide(&ctx, env, input, &kids, &mut leaf, glyph, flow);
     if input.trailing.x > 0.0 {
         // The label without its reset dot, which keeps its own press; the content sits at its end, on the first line.
-        let (_, unslotted) = Flow::new(placed.label, rtl).take_end(slot);
+        let (_, unslotted) = leaf.content(placed.label, rtl).take_end(slot);
         let cell = unslotted.take_end(input.trailing.x).0;
-        let middle = cell.top() + leaf.first_line.get() / 2.0;
+        let middle = placed.label.top() + leaf.first_line.get() / 2.0;
         placed.trailing = Rect::from_min_size(egui::pos2(cell.min.x, middle - input.trailing.y / 2.0), input.trailing);
     }
     Decided { placed, leaf: Some(DecidedLeaf { leaf, kids, installed, reset }), facts }
@@ -340,7 +340,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     let slot = reset_slot(env, input.side, reset.is_some());
     // The label without its reset dot, which keeps its own press. The gap before the dot stays with the label, so a
     // control that claims the label takes a press there.
-    let (_, unslotted) = Flow::new(placed.label, rtl).take_end(reset_cell(env, slot));
+    let (_, unslotted) = Flow::new(placed.label, rtl).take_end(leaf.dot_width(reset_cell(env, slot)));
     // A label and its control show together when the scroll view has room for the whole row or bar member.
     let strip_view = env.lazy.filter(|view| view.whole_rows);
     let row = scroll_row(placed.label, placed.control, placed.trailing, strip_view.is_some());
@@ -451,7 +451,7 @@ fn flow_leaf_row<C: Show>(
     let flow = ui.available_rect_before_wrap();
     let avail = match crate::layout::flow_region(ui, &env) {
         region if in_cell && region.width().is_finite() => region,
-        region if in_cell => Rect::from_min_size(region.min, Vec2::new(flow.width(), region.height())),
+        region if in_cell => crate::layout::corner_of(region, Vec2::new(flow.width(), region.height())),
         _ => flow,
     };
     // The label step decides where the label and the control sit at the flow's top, and the row then takes its place
@@ -468,11 +468,12 @@ fn flow_leaf_row<C: Show>(
     // A row of a horizontal flow is as wide as its label and control: the room it has there is unbounded.
     // So is a grid's cell: the room before it is the whole grid's, and a row spanning it measures its column as wide
     // as the grid, so the grid could never set two such cells beside each other (two columns of check boxes). An egui
-    // grid's cell is too, also inside a scope of its own there.
-    let content = env.content.0 || ui.layout().is_horizontal() || in_cell || egui_cell;
+    // grid's cell is too, also inside a scope of its own there. A row in a view that a grid's probe measures has a room
+    // with no bound as well.
+    let content = env.content.0 || ui.layout().is_horizontal() || in_cell || egui_cell || !avail.width().is_finite();
     let control_width = if content { decided.control().width().min(ideal.x) } else { decided.control().width() };
     let rtl = env.direction.is_rtl();
-    let span = |cell: Rect| Flow::new(Rect::from_min_size(cell.min, Vec2::new(cell.width(), ideal.y)), rtl).span(0.0, control_width);
+    let span = |cell: Rect| Flow::new(Rect::from_min_max(cell.min, egui::pos2(cell.max.x, cell.min.y + ideal.y)), rtl).span(0.0, control_width);
     let (decided_control, decided_label) = (span(decided.control()), decided.label());
     // An egui grid's cell takes its extent from its left edge in any direction.
     let extent = if !content {

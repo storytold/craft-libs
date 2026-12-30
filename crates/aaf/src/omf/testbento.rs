@@ -4,6 +4,8 @@ use super::bento::MAGIC;
 
 /// Standard ids of the specification.
 pub(crate) const ASCII: u32 = 21;
+/// Property ID for a global type name.
+pub(crate) const TYPE_NAME: u32 = 23;
 pub(crate) const PROPERTY_NAME: u32 = 24;
 pub(crate) const REFERENCES: u32 = 31;
 pub(crate) const REFERENCE_DATA: u32 = 32;
