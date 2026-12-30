@@ -347,8 +347,13 @@ fn divide_slices_can_retry_a_held_answer_and_cancel_it_while_waiting() {
 
 /// [`board`] on a canvas that snaps with `snap`.
 fn snapped_board(selected: Option<usize>, snap: Snap) -> Board {
+    snapped_board_of(items(), selected, snap)
+}
+
+/// [`snapped_board`] with `slices` in place of [`items`].
+fn snapped_board_of(slices: Vec<SliceItem>, selected: Option<usize>, snap: Snap) -> Board {
     let events = Rc::new(RefCell::new(Vec::new()));
-    let (slices, seen) = (items(), Rc::clone(&events));
+    let seen = Rc::clone(&events);
     let mut tool = SliceTool::new();
     tool.mode(SliceMode::Select).items(&slices).selected(selected);
     let fixture = ToolFixture::with_snap("Slices", tool, view, snap, move |ui, body| {
@@ -475,4 +480,35 @@ fn a_moved_slice_keeps_an_edge_on_its_target_and_snaps_by_its_far_edge() {
     let whole = Snap::new(vertical_targets(&[160.0]), SnapOptions::default()).whole_pixels(true);
     let moved = committed_move(whole, (90.0, 80.0), Vec2::new(17.6, 0.0)).expect("the slice moved");
     assert_eq!(moved.x1, 160.0, "the right edge snaps to its target: {moved:?}");
+}
+
+/// A click changes no slice: not one with half-pixel edges on a whole-pixel canvas with no targets, not one with a
+/// target in reach of an edge, and not by a press beside a handle's own point. A drag with no target in reach keeps the
+/// axis it did not move on.
+#[trial]
+fn a_click_changes_no_slice_and_a_drag_with_no_target_keeps_the_axis_it_did_not_move_on() {
+    let half = || vec![SliceItem::new(1, Some(1), Rect::new(40.5, 40.5, 140.5, 120.5), SliceOrigin::User)];
+    let no_targets = || Snap::new(vertical_targets(&[]), SnapOptions::default()).whole_pixels(true);
+    let near_right_edge = Snap::new(vertical_targets(&[142.0]), SnapOptions::default());
+    let cases = [
+        ("half-pixel edges, no targets", snapped_board_of(half(), Some(1), no_targets()), (90.0, 80.0)),
+        ("a target in reach of one edge", snapped_board(Some(1), near_right_edge), (90.0, 80.0)),
+        ("beside the right handle", board(Some(1)), (142.0, 80.0)),
+    ];
+    for (name, mut board, (x, y)) in cases {
+        let from = at(&mut board.fixture, x, y);
+        board.fixture.press_at(from).release_at(from);
+        let events = board.events.borrow();
+        let changed = events.iter().any(|event| matches!(event, SliceEvent::Move { .. } | SliceEvent::Resize { .. }));
+        assert!(!changed, "{name}: a click changes nothing: {events:?}");
+    }
+
+    let mut dragged = snapped_board_of(half(), Some(1), no_targets());
+    let from = at(&mut dragged.fixture, 90.0, 80.0);
+    dragged.fixture.drag_from(from, Vec2::new(0.0, 15.0));
+    let moved = dragged.events.borrow().iter().rev().find_map(|event| match event {
+        SliceEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+        _ => None,
+    });
+    assert_eq!(moved.map(|rect| rect.x0), Some(40.5), "a drag straight down leaves x alone");
 }

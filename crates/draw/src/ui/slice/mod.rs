@@ -397,8 +397,8 @@ pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &E
 /// (the position along the axis the guide would run along and the rectangle's extent across it, as `Snap::apply_at`
 /// takes them), and the nearer snap of the two edges wins, the low edge on a tie. Where the snapping tells
 /// ([`EdgeSnap::found`]), an edge already on a target is the nearest snap and keeps the box in place, and an edge with no
-/// target never wins over one that has, so a box snaps by its far edge too (storytold/photocraft#26588). Both axes settle
-/// as in `Snap::apply_point` ([`snap_both`]).
+/// target never wins over one that has, so a box snaps by its far edge too (storytold/photocraft#26588). An axis on which
+/// neither edge has a target keeps the offset `by`. Both axes settle as in `Snap::apply_point` ([`snap_both`]).
 pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     let rect = rect.abs();
     // The edge of `a..b` whose snap is nearer, and by how much it snaps.
@@ -406,10 +406,12 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
         let (da, db) = ((snap.at)(along, a, across) - a, (snap.at)(along, b, across) - b);
         let has = |edge: f64| snap.found.as_ref().is_none_or(|found| found(along, edge, across));
         match (has(a), has(b)) {
+            // No snap: what `at` still does to the position (its whole-pixel rounding) is no correction of the move.
+            (false, false) => (a, 0.0),
             (true, false) => (a, da),
             (false, true) => (b, db),
-            _ if da.abs() <= db.abs() => (a, da),
-            _ => (b, db),
+            (true, true) if da.abs() <= db.abs() => (a, da),
+            (true, true) => (b, db),
         }
     };
     // The move lands on whole pixels, so that is where a guide's extent is judged.
