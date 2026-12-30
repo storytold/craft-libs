@@ -1,4 +1,5 @@
 use super::{Align, Document, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, Para, Spacing, VAlign, base64_encode, mime_of, model};
+use craft_wordmodel::numbering::{Counters, Numbering};
 
 // ---------------------------------------------------------------------------------------------
 // Export
@@ -510,33 +511,74 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool, counts: 
     out.push_str("</table>\n");
 }
 
-/// Append `blocks` as HTML. With `spaced`, plain paragraphs and headings write their own spacing
-/// and indents (for a fragment, which has no style sheet). List items, code and quotes don't.
-/// The number each list of the document last showed at each level (0: none yet), by
-/// [`ListInfo::list`](model::ListInfo::list).
-type ListCounts = std::collections::HashMap<u32, [u32; 9]>;
-
-/// The numbers the levels of `li`'s list show at `li`, counting it: one more than its level's
-/// last, also after other text. A list the source gives no identity starts where it opens.
-fn item_numbers(li: model::ListInfo, counts: &mut ListCounts) -> [u32; 9] {
-    let mut unknown = [0; 9];
-    let numbers = if li.list == 0 { &mut unknown } else { counts.entry(li.list).or_default() };
-    let level = usize::from(li.level.min(8));
-    for (i, n) in numbers.iter_mut().enumerate().skip(level) {
-        *n = if i > level {
-            0
-        } else if *n == 0 {
-            li.start.max(1)
-        } else {
-            n.saturating_add(1)
-        };
-    }
-    *numbers
+/// The numbers of the lists of a document, counted as its paragraphs are written.
+#[derive(Default)]
+struct ListCounts<'a> {
+    /// The document's own numbering, where the flow comes from one: numbering instances of one
+    /// definition count together, and a list can start over after a section.
+    document: Option<(&'a Numbering, Counters)>,
+    /// The number each other list last showed at each level (0: none yet), by
+    /// [`ListInfo::list`](model::ListInfo::list).
+    by_list: std::collections::HashMap<u32, [u32; 9]>,
 }
 
+impl<'a> ListCounts<'a> {
+    fn of(doc: &'a Document) -> Self {
+        ListCounts { document: Some((&doc.numbering, Counters::default())), ..Default::default() }
+    }
+
+    /// The numbers the levels of `li`'s list show at `li`, counting it: one more than its level's
+    /// last, also after other text. A list the source gives no identity starts where it opens.
+    fn count(&mut self, li: model::ListInfo) -> [u32; 9] {
+        if let Some((numbering, counters)) = &mut self.document
+            && li.num != 0
+            && counters.next_label(numbering, li.num, li.level).is_some()
+            && let Some(numbers) = counters.values(numbering, li.num)
+        {
+            return numbers;
+        }
+        let mut unknown = [0; 9];
+        let numbers = if li.list == 0 { &mut unknown } else { self.by_list.entry(li.list).or_default() };
+        let level = usize::from(li.level.min(8));
+        for (i, n) in numbers.iter_mut().enumerate().skip(level) {
+            *n = if i > level {
+                0
+            } else if *n == 0 {
+                li.start.max(1)
+            } else {
+                n.saturating_add(1)
+            };
+        }
+        *numbers
+    }
+
+    /// Whether `p` ends a section after which a list starts over.
+    fn restarts_after(&self, p: &Para) -> bool {
+        p.section.is_some() && self.document.as_ref().is_some_and(|(n, _)| n.abstracts.iter().any(|a| a.restart_after_section_break))
+    }
+
+    /// Starts the lists over that do so after a section, when `p` ends one.
+    fn end_section(&mut self, p: &Para) {
+        if p.section.is_some()
+            && let Some((numbering, counters)) = &mut self.document
+        {
+            counters.section_break(numbering);
+        }
+    }
+}
+
+/// Append `blocks` as HTML. With `spaced`, plain paragraphs and headings write their own spacing
+/// and indents (for a fragment, which has no style sheet). List items, code and quotes don't.
 fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool, counts: &mut ListCounts) {
     let mut i = 0;
+    let mut written = 0;
     while let Some(b) = blocks.get(i) {
+        for b in blocks.get(written..i).unwrap_or_default() {
+            if let FBlock::Para(p) = b {
+                counts.end_section(p);
+            }
+        }
+        written = i;
         match b {
             FBlock::Table(t) => {
                 if depth < model::MAX_DEPTH {
@@ -550,6 +592,10 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool, 
                 // the same level and of the same kind, a different id starts a new `<ol>`/`<ul>`.
                 let mut stack: Vec<(bool, u32, bool)> = Vec::new(); // (ordered, list id, li open)
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
+                    // A list that starts over after a section is written as another one.
+                    if i > written && blocks.get(i - 1).is_some_and(|b| matches!(b, FBlock::Para(p) if counts.restarts_after(p))) {
+                        break;
+                    }
                     let Some(li) = q.list else {
                         // A list item's further paragraph, in its item (its sublists end first).
                         let Some(lv) = model::continues_list(blocks, i).map(usize::from) else { break };
@@ -564,7 +610,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool, 
                         continue;
                     };
                     let lv = li.level.min(8) as usize;
-                    let numbers = item_numbers(li, counts);
+                    let numbers = counts.count(li);
                     while stack.len() > lv + 1 {
                         close_list(&mut stack, out);
                     }
@@ -655,9 +701,11 @@ fn close_list(stack: &mut Vec<(bool, u32, bool)>, out: &mut String) {
 
 /// A complete HTML document.
 pub fn export(doc: &Document) -> String {
-    let flow =
-        model::from_doc_with(doc, model::FlowOpts { paras: true, highlights: true, lists: true, numbered_headings: true, ..Default::default() });
-    export_flow(&flow, doc.styles.default_chr.lang.as_deref().unwrap_or("en"))
+    let flow = model::from_doc_with(
+        doc,
+        model::FlowOpts { paras: true, highlights: true, lists: true, numbering: true, numbered_headings: true, ..Default::default() },
+    );
+    page_html(&flow, doc.styles.default_chr.lang.as_deref().unwrap_or("en"), &mut ListCounts::of(doc))
 }
 
 /// `doc`'s content as an HTML fragment (no head or style sheet): what a copy puts on the system
@@ -666,14 +714,26 @@ pub fn export(doc: &Document) -> String {
 pub fn export_fragment(doc: &Document) -> String {
     let flow = model::from_doc_with(
         doc,
-        model::FlowOpts { paras: true, highlights: true, cell_paragraph_margins: true, lists: true, numbered_headings: true, ..Default::default() },
+        model::FlowOpts {
+            paras: true,
+            highlights: true,
+            cell_paragraph_margins: true,
+            lists: true,
+            numbering: true,
+            numbered_headings: true,
+            ..Default::default()
+        },
     );
     let mut out = String::from("<meta charset=\"utf-8\">");
-    blocks_html(&flow.blocks, &mut out, 0, true, &mut ListCounts::new());
+    blocks_html(&flow.blocks, &mut out, 0, true, &mut ListCounts::of(doc));
     out
 }
 
 pub fn export_flow(flow: &Flow, lang: &str) -> String {
+    page_html(flow, lang, &mut ListCounts::default())
+}
+
+fn page_html(flow: &Flow, lang: &str, counts: &mut ListCounts) -> String {
     let m = &flow.meta;
     let mut out = String::new();
     out.push_str("<!DOCTYPE html>\n");
@@ -690,7 +750,7 @@ pub fn export_flow(flow: &Flow, lang: &str) -> String {
          table{border-collapse:collapse;margin:0.5em 0}\nblockquote{margin:0.5em 2em;font-style:italic;color:#404040}\n\
          pre{background:#f5f5f5;padding:0.5em;font-family:'Courier New',monospace;font-size:10pt}\n</style>\n</head>\n<body>\n",
     );
-    blocks_html(&flow.blocks, &mut out, 0, false, &mut ListCounts::new());
+    blocks_html(&flow.blocks, &mut out, 0, false, counts);
     out.push_str("</body>\n</html>\n");
     out
 }

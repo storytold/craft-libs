@@ -2817,3 +2817,40 @@ fn a_numbered_list_counts_on_after_other_text() {
     let numbers = ["first", "second", "inner", "inner two", "third", "in a cell", "fifth", "inner again", "other"].map(shown);
     assert_eq!(numbers, [1, 2, 1, 2, 3, 4, 5, 1, 1], "{html}");
 }
+
+/// The numbers are the document's: a parent item restarts a sublist numbered by another instance
+/// of the same definition, and a list that starts over after a section does.
+#[test]
+fn a_numbered_list_restarts_where_the_document_does() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    let document = |restart_after_section_break: bool, paras: &[(u32, u8, bool)]| {
+        let mut d = craft_wordmodel::Document::new();
+        let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+        numbering.abstracts = vec![AbstractNum { id: 0, levels: levels_for(ListKind::Numbered), restart_after_section_break, ..Default::default() }];
+        numbering.nums = vec![
+            Num { id: 1, abstract_id: 0, ..Default::default() },
+            Num { id: 2, abstract_id: 0, start_overrides: vec![(1, 1)], ..Default::default() },
+        ];
+        d.body = paras
+            .iter()
+            .map(|&(num, level, ends_section)| {
+                let mut p = craft_wordmodel::Paragraph::with_text("x", Default::default());
+                p.props.numbering = (num != 0).then_some(craft_wordmodel::props::NumRef { num, level });
+                p.section = ends_section.then(Default::default);
+                craft_wordmodel::para_block(p)
+            })
+            .collect();
+        d
+    };
+    let html = export(&document(false, &[(1, 0, false), (2, 1, false), (1, 0, false), (2, 1, false)]));
+    assert!(!html.contains("start="), "{html}");
+    // The section ends with a paragraph of its own, and with an item.
+    for paras in [&[(1, 0, false), (1, 0, false), (0, 0, true), (1, 0, false)][..], &[(1, 0, false), (1, 0, true), (1, 0, false)]] {
+        for write in [export, export_fragment] {
+            let html = write(&document(true, paras));
+            assert!(html.matches("<ol").count() == 2 && !html.contains("start="), "{html}");
+        }
+    }
+    let html = export(&document(false, &[(1, 0, false), (1, 0, false), (0, 0, true), (1, 0, false)]));
+    assert!(html.contains("<ol start=\"3\">"), "{html}");
+}
