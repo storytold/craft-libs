@@ -290,6 +290,9 @@ pub(super) struct Drags<K> {
     /// The unselected row a plain primary press landed on: a click on it picks it, a drag carries it alone and leaves
     /// the selection as it was.
     pub(super) pick: Option<K>,
+    /// The unselected row a plain primary press landed on whose lead move waits with its pick (`pick`), as a host may
+    /// re-derive the selection from the lead: a click on it moves the lead there, and so does a drag.
+    pub(super) lead_to: Option<K>,
     /// The row whose rename column got a double press: the editor opens when the press ends as a click, not when it
     /// becomes a drag.
     pub(super) rename: Option<K>,
@@ -349,6 +352,7 @@ impl<K> Default for Drags<K> {
             pending: None,
             collapse: None,
             pick: None,
+            lead_to: None,
             rename: None,
             activate: None,
             command: None,

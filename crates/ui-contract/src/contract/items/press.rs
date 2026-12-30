@@ -13,7 +13,7 @@ use crate::runtime::focus;
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
 use crate::runtime::motion::Animate as _;
-use craft_behavior::{Flow, ItemLayout, MiddleButton, PointerButton, PressPhase, SelectionChange, Sense};
+use craft_behavior::{Flow, ItemLayout, MiddleButton, NavShape, PointerButton, PressPhase, SelectionChange, Sense};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
@@ -154,16 +154,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     // so a drag carries the row without firing a click-pick on press. A later click of a multi-click on
                     // a held row keeps the selection the earlier click left (`keeps_pick`). Opt-in drag policies act at
                     // DragStart, leaving these click rules intact. The exception is a collection with a current item
-                    // that does not keep its pick beside it (unless `DragSelection::Preserve` keeps the selection
-                    // across a drag of an unselected row): a plain press moves the lead there at once (below), and a
-                    // host following the lead to its current item may re-derive the bound selection from that item
-                    // before the release, which would leave a deferred pick reporting no change.
+                    // that does not keep its pick beside it: a host following the lead to its current item may
+                    // re-derive the bound selection from that item, so a pick that came after the lead would report no
+                    // change. There the pick lands no later than the lead, both at the press. Where a flow's drag of
+                    // the row keeps the selection (`DragSelection::ByLayout`), both wait for the release as a click;
+                    // `DragSelection::Preserve` lets the pick wait alone.
                     let holds = match Self::select_mode(comp) {
                         SelectMode::Multi => true,
                         SelectMode::Single => props.allow_empty,
                         _ => false,
                     };
                     let plain = primary && !mods.shift && !mods.cmd;
+                    let leads_pick = plain && !props.picks_beside_current && props.current.is_some() && !self.holds(at);
+                    let waits = leads_pick
+                        && column.is_none()
+                        && props.drag_selection == DragSelection::ByLayout
+                        && !matches!(layout.nav(), NavShape::Spatial)
+                        && (props.reorder.is_some() || !props.drag_payloads.is_empty())
+                        && !self.source.section_stop(at)
+                        && comp.can_drag(&key);
                     let hold = plain && holds && self.holds(at);
                     let again = plain && self.keeps_pick(at, start.clicks);
                     let slow = primary
@@ -185,12 +194,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         None if again => {}
                         None if hold => self.drags.collapse = Some(key.clone()),
                         None if keep => {}
-                        None if plain
-                            && props.drag_selection != DragSelection::Preserve
-                            && !props.picks_beside_current
-                            && props.current.is_some()
-                            && !self.holds(at) =>
-                        {
+                        None if leads_pick && !waits && props.drag_selection != DragSelection::Preserve => {
                             self.click_pick(comp, at, false, false, mods)
                         }
                         None if plain => self.drags.pick = Some(key.clone()),
@@ -199,7 +203,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     }
                     // A modified click on a pick kept beside the current item changes the pick only: the lead, which the
                     // host follows to the current item, stays.
-                    if !(props.picks_beside_current && primary && (mods.shift || mods.cmd)) {
+                    if waits {
+                        self.drags.lead_to = Some(key.clone());
+                    } else if !(props.picks_beside_current && primary && (mods.shift || mods.cmd)) {
                         self.move_lead(at, LeadSource::Pointer);
                     }
                     // A secondary press takes focus the way a primary press does: egui and the press classification only move it for the primary button.
@@ -315,6 +321,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 {
                     self.click_pick(comp, at, false, false, click_mods);
                 }
+                if let Some(key) = self.drags.lead_to.take()
+                    && click
+                    && let Some(at) = self.index_of(&key)
+                {
+                    self.move_lead(at, LeadSource::Pointer);
+                }
                 if click
                     && props.menu_on_click
                     && start.button == craft_behavior::PointerButton::Primary
@@ -382,11 +394,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     }
                 }
             }
-            PressPhase::DragStart { .. } => self.drags.slow = None,
+            PressPhase::DragStart { .. } => {
+                self.drags.slow = None;
+                if let Some(key) = self.drags.lead_to.take()
+                    && let Some(at) = self.index_of(&key)
+                {
+                    self.move_lead(at, LeadSource::Pointer);
+                }
+            }
             PressPhase::Cancel { .. } => {
                 self.drags.slow = None;
                 self.drags.collapse = None;
                 self.drags.pick = None;
+                self.drags.lead_to = None;
                 self.drags.rename = None;
                 self.drags.label_rename = None;
                 self.drags.activate = None;

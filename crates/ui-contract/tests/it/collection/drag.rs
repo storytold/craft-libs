@@ -414,3 +414,28 @@ fn sibling_only_drops_clamp_to_complete_subtrees_and_preview_the_committed_gap()
         assert!(committed.to != grabbed, "the drop changes the grabbed row's position");
     }
 }
+
+/// In a collection with a current item a press-drag of an unselected row reorders it and keeps the selection, while a
+/// click on that row still picks it. The lead goes to the row either way.
+#[trial]
+fn a_row_drag_keeps_the_selection_beside_a_current_item() {
+    let (scene, source) = (Scene::default(), Count(5));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_table(ui, reorderable().current(Some(0)), &source, &scene);
+    frames.idle(3, &mut show);
+    let led = |key: usize| scene.events.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key: to, .. } if *to == key));
+    pointer::click(&mut frames, scene.row(1).center(), &mut show);
+    assert_eq!(scene.selected(), vec![1]);
+
+    let (from, to) = (scene.row(3).center(), scene.row(0).center());
+    pull(&mut frames, from, to, &mut show);
+    assert_eq!(scene.selected(), vec![1], "the held drag keeps the selection");
+    let_go(&mut frames, to, &mut show);
+    assert_eq!(scene.reorders(), 1, "the drag carried the row");
+    assert_eq!(scene.selected(), vec![1], "and its drop keeps the selection");
+    assert!(led(3), "the lead went to the dragged row");
+
+    pointer::click(&mut frames, scene.row(2).center(), &mut show);
+    assert_eq!(scene.selected(), vec![2], "a click on an unselected row picks it");
+    assert!(led(2), "and the lead goes with the pick");
+}
