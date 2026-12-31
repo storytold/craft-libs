@@ -315,7 +315,13 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     if let Some(facts) = text_facts {
-        crate::runtime::access::text::report_text(ctx, (id, core.clip), &facts, access.unit.as_deref(), access.value.as_deref());
+        crate::runtime::access::text::report_text(
+            ctx,
+            (id, core.clip),
+            &facts,
+            access.unit.as_deref(),
+            access.value.as_deref().or_else(|| access.numeric.as_ref().and_then(|numeric| numeric.text.as_deref())),
+        );
     } else if let Some(editor) = &core.editor {
         crate::runtime::access::text::fold_editor(ctx, editor.widget, id);
     }

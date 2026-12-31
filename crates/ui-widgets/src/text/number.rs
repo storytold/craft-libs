@@ -2549,6 +2549,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
     }
 
+    fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
+        // only a mixed value: an empty one (automatic, blank) shows its own word or the dash, and a draft is being typed
+        (self.mixed_word && cx.value().is_none() && !self.has_pending(cx)).then(|| cx.env.resolve(&cx.words::<TextWords>().mixed).as_str().to_owned())
+    }
+
     /// A readout or split face paints the value itself until editing begins. Expose that same
     /// reading alongside the number. During editing the text part supplies the draft and selection.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

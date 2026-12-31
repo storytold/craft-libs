@@ -229,6 +229,9 @@ pub struct SliderField<'a> {
     /// snap to the step as they do without it.
     #[prop]
     field_decimals: FieldDecimals,
+    /// A mixed number field shows the word "Mixed", not the dash ([`NumberField::mixed_word`]).
+    #[prop]
+    mixed_word: bool,
     /// The change of one wheel notch over the slider where it is coarser than the step.
     #[prop(quantity = "step")]
     wheel_step: Option<f64>,
@@ -449,6 +452,7 @@ impl<'a> SliderField<'a> {
             short: false,
             typed_range: None,
             select_on_focus: false,
+            mixed_word: false,
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
             whole_only: false,
@@ -570,6 +574,7 @@ impl<'a> SliderField<'a> {
             marks: self.marks.clone(),
             short: self.short,
             select_on_focus: self.select_on_focus,
+            mixed_word: self.mixed_word,
             explicit_plus: self.explicit_plus,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
@@ -628,6 +633,7 @@ struct Look {
     marks: Option<FieldMarks>,
     short: bool,
     select_on_focus: bool,
+    mixed_word: bool,
     explicit_plus: bool,
     whole_only: bool,
     refuse_typed_decimal: bool,
@@ -835,6 +841,7 @@ impl Look {
         let field = if let OffsetPrecision::Stored(places) = self.offset_precision { field.stored_offsets(places) } else { field };
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
+        let field = if self.mixed_word { field.mixed_word(true) } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.whole_only { field.whole_only(true) } else { field };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
@@ -1048,6 +1055,9 @@ impl Component for SliderField<'_> {
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
         let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        // A mixed slider has no thumb, and says the same word as its number field. A value off every track (NaN) has no
+        // thumb either, and is not mixed.
+        let slider = if look.mixed_word && !look.blank && matches!(shown, Mixed::Mixed) { slider.says_mixed() } else { slider };
         let slider = if can_focus { slider.pointer_release(&mut pointer_released) } else { slider };
         let (slider, field_view) = match cx.resolved.automation_key {
             Some(key) => (slider.automation_key(key), field_view.automation_key(crate::runtime::access::part_key(key, "field"))),

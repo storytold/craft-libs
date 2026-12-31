@@ -7,7 +7,7 @@
 use super::track::{self, Along, Committed, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Props, Remember as _, Role, Styled as _, Tooltip, Validity,
+    Props, Remember as _, Role, Styled as _, Tooltip, Validity, WordSetCx as _,
 };
 use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
@@ -15,6 +15,7 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
+use crate::text::TextWords;
 use crate::text::number::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{StepResult, ValueAxes, WheelRule, step_value, wheel_notches};
@@ -157,6 +158,8 @@ pub struct Slider<'a> {
     #[style_key]
     #[prop]
     thumb: SliderThumb,
+    /// A slider of no one value reads "Mixed" to assistive technology.
+    says_mixed: bool,
     /// The range's end and its start are the same value (a hue): a host that writes the end back as the start has not
     /// changed the value under a drag.
     #[prop(vis = "pub(crate)")]
@@ -326,6 +329,7 @@ impl<'a> Slider<'a> {
             fill: SliderFill::Start,
             hue: None,
             thumb: SliderThumb::Round,
+            says_mixed: false,
             wraps: false,
             marks: Marks::default(),
             fallback_marks: None,
@@ -359,6 +363,11 @@ impl<'a> Slider<'a> {
     pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
         self.key_policy = Some(policy);
         self.scalar_delegate = true;
+        self
+    }
+
+    pub(crate) fn says_mixed(mut self) -> Self {
+        self.says_mixed = true;
         self
     }
 
@@ -928,7 +937,9 @@ impl Component for Slider<'_> {
     /// The app's words for the shown value when it gives them, else the value as the slider words it; `None` with no
     /// number to show.
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
-        let value = Self::number(cx)?;
+        let Some(value) = Self::number(cx) else {
+            return self.says_mixed.then(|| cx.env.resolve(&cx.words::<TextWords>().mixed).as_str().to_owned());
+        };
         match &self.value_text {
             Some(text) => Some(cx.env.resolve(text).as_str().to_owned()),
             None => self.word_value(&value, cx),
