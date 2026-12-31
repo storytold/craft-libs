@@ -8512,6 +8512,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-timeline: a timecode field's drag step
+
+- `TimecodeField::drag_step` sets how many frames a point of drag moves, for a format counted in frames too fine to
+  pick one by one, such as audio samples.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

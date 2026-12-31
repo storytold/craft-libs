@@ -243,6 +243,10 @@ pub struct TimecodeField<'a> {
     /// The latest time the field accepts; none by default.
     #[prop]
     max: Option<Tick>,
+    /// Frames a point of drag moves; 0 or 1, the default, is one. For a format whose frames are far finer than a
+    /// pointer can pick, such as audio samples.
+    #[prop]
+    drag_step: u32,
     /// How the field shows itself at rest.
     #[style_key]
     #[prop]
@@ -262,8 +266,18 @@ impl<'a> TimecodeField<'a> {
         options.keeps_rejected = true;
         options.steps_value = true;
         options.arrows_from_end = true;
-        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, max: None, look: FieldLook::default(), large: false, options }
-            .label(label)
+        TimecodeField {
+            common: Common::new(),
+            value,
+            format,
+            min: Tick::ZERO,
+            max: None,
+            drag_step: 1,
+            look: FieldLook::default(),
+            large: false,
+            options,
+        }
+        .label(label)
     }
 
     /// The large readout: the timecode face in the accent ink (the large body type with tabular figures under
@@ -348,7 +362,7 @@ impl Component for TimecodeField<'_> {
         let (rate, min) = (self.format.rate, self.min);
         let codec = self.codec();
         let frames = rate.frame_at(min) as f64..=rate.frame_at(self.max.unwrap_or(Tick::MAX)) as f64;
-        let drag = ValueDrag::relative(1.0, frames).hold_pointer(true).coarse(LARGE_STEPS);
+        let drag = ValueDrag::relative(f64::from(self.drag_step.max(1)), frames).hold_pointer(true).coarse(LARGE_STEPS);
         let scrub =
             Scrub::new(drag, move |time: &Tick| rate.frame_at(*time) as f64, move |frames: f64| codec.clamp(rate.tick_of(frames.round() as i64)));
         Some(scrub.on_field().by_label())
