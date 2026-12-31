@@ -13,7 +13,7 @@ use craft_ui::contract::{
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::textures::{Priority, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, texture_side};
-use craft_ui::primitives::{PaintShape, ReadingMeasure};
+use craft_ui::primitives::{MAX_LINES, PaintShape, ReadingMeasure};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -179,14 +179,16 @@ impl ReadingState {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ReadingViewStyle {
+    /// The least size. The view draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The gap between columns.
-    gap: f32,
+    pub gap: f32,
     /// The least width of a side margin's page-turn part.
-    reach: f32,
+    pub reach: f32,
 }
 
 /// What the view did this pass.
@@ -259,7 +261,8 @@ impl<'a> ReadingView<'a> {
     /// columns of `viewport`, the last gap with the trailing margin. A margin part is at least `reach` wide.
     fn turn_rects(full: Rect, viewport: Rect, column: f32, gap: f32, reach: f32, rtl: bool) -> Vec<Rect> {
         let step = column + gap;
-        let columns = (((viewport.width() - gap) / step).round().max(1.0)) as usize;
+        // A gap an app sets as far below 0 as a column is wide leaves no step to count columns by.
+        let columns = if step > 0.0 { (((viewport.width() - gap) / step).round().max(1.0) as usize).min(MAX_LINES) } else { 1 };
         (0..=columns)
             .map(|at| {
                 let (left, right) = (viewport.left() + at as f32 * step, viewport.left() + at as f32 * step + gap);

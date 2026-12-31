@@ -273,7 +273,8 @@ const fn key(frame: i64) -> FrameKey {
     FrameKey { frame, scale_milli: 1000 }
 }
 
-const WAIT: Duration = Duration::from_secs(2);
+/// The time that an ask with an answer gets. A busy runner can need seconds for one.
+const WAIT: Duration = HANG_GUARD;
 
 #[test]
 fn fetch_returns_the_frame_and_the_second_ask_is_a_cache_hit() {
@@ -402,7 +403,8 @@ fn a_peer_that_goes_away_makes_the_fetcher_down_and_asks_return_at_once() {
 #[test]
 fn the_cache_stays_inside_its_byte_budget() {
     let rig = boot();
-    let options = FetchOptions { connections: 1, cache_bytes: usize::try_from(STRIDE * H).unwrap() * 3, ..FetchOptions::default() };
+    let cache_bytes = usize::try_from(STRIDE * H).unwrap() * 3;
+    let options = FetchOptions { connections: 1, io_timeout: 2 * HANG_GUARD, cache_bytes, ..FetchOptions::default() };
     let fetcher = FrameFetcher::connect(&rig.record, "link-a", FrameFormat::Rgba8Premul, 1.0, options).unwrap();
     for n in 0..6 {
         assert!(matches!(fetcher.fetch(key(n), n as f64, 1, WAIT), Fetched::Frame(_)));

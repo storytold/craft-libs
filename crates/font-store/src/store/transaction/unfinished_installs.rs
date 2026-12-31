@@ -11,6 +11,9 @@
 //!   family's next install writes the manifest again.
 //! - Something else is in the place, or the old file can't go back: it stays in the temporary folder, which
 //!   isn't deleted while the record is there, and a later call tries again.
+//! - The install failed, and stopped while it had a file out that it took for its new one. When another program
+//!   had just put that file there, it goes back. It stays for the user when something else has its place by now.
+//!   When it is a copy of the new file, the old one stays for the user first.
 //!
 //! What a later call does to an old file that still waits ([`WaitingFile`]):
 //!
@@ -62,14 +65,16 @@ use super::super::folder::{append_staged, move_new_between, open_folder, rename_
 use super::super::own::regular_file_sha256;
 use super::unfinished::{is_staged, kept_by_removals, named_by_removals, put_file_back, remove_or_empty};
 use super::{
-    Dir, Error, Folder, FontStore, MAX_MANIFEST_BYTES, Path, PathBuf, STAGE_NAMES, STAGING, Settled, Stage, Staged, Write, create_staged,
-    find_staged, io, open_stage, read_staged, remove_staged, safe_dir, safe_file_name,
+    Dir, Error, Folder, FontStore, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, Path, PathBuf, STAGE_NAMES, STAGING, Settled, Stage, SystemTime, Write,
+    create_staged, find_staged, io, open_stage, read_staged, remove_staged, safe_dir, safe_file_name, sha256_hex,
 };
 
 /// The record's name in an install's stage. Managed file names cannot start with a dot.
 const RECORD: &str = ".install.json";
 /// The ending of the name that a replaced file has in an install's stage.
 const OLD: &str = ".old";
+/// The ending of the name that a new file has in an install's stage while the install takes it out again.
+const NEW: &str = ".new";
 /// The ending that a name in an install's stage gets when the file stays for the user and the record can't say so.
 /// No call puts such a file back or deletes it, and its folder stays while it is there.
 const KEPT: &str = ".kept";
@@ -77,6 +82,11 @@ const KEPT: &str = ".kept";
 /// The name the file that `name` replaces has in an install's stage.
 pub(super) fn old_name(name: &str) -> String {
     format!("{name}{OLD}")
+}
+
+/// The name the new file `name` has in an install's stage when it is taken out again.
+pub(super) fn new_name(name: &str) -> String {
+    format!("{name}{NEW}")
 }
 
 /// The files an install moves into a family's folder.
@@ -90,12 +100,33 @@ struct Record {
 }
 
 #[derive(Serialize, Deserialize)]
-struct NewFile {
+pub(super) struct NewFile {
     name: String,
     sha256: String,
+    /// When it was written, which tells it from a copy that another program puts in its place. Records of earlier
+    /// versions of this crate don't have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<SystemTime>,
     /// Set when the file that this one replaced doesn't go back any more.
     #[serde(skip)]
     out: Option<Out>,
+}
+
+impl NewFile {
+    pub(super) fn new(name: &str, sha256: &str, written: Option<SystemTime>) -> Self {
+        Self { name: name.to_owned(), sha256: sha256.to_owned(), written, out: None }
+    }
+
+    /// Whether the file at `path` in the temporary folder open as `stage` is this one.
+    fn is_at(&self, stage: &Dir, path: &Path) -> std::io::Result<bool> {
+        let written = find_staged(stage, path)?.modified().ok().map(|time| time.into_std());
+        Ok((self.written.is_none() || written == self.written) && self.has_bytes_of(stage, path)?)
+    }
+
+    /// Whether the file at `path` in the temporary folder open as `stage` has the same bytes.
+    fn has_bytes_of(&self, stage: &Dir, path: &Path) -> std::io::Result<bool> {
+        Ok(read_staged(stage, path, MAX_FILE_BYTES)?.is_some_and(|bytes| sha256_hex(&bytes) == self.sha256))
+    }
 }
 
 /// What becomes of an old file that doesn't go back. The record gets a line at its end for it: a line break, a space
@@ -185,6 +216,28 @@ impl Record {
             Ok(folder) => folder,
             Err(error) => return (0, Err(error)),
         };
+        // Before the old files, as it was in their place last.
+        for file in &self.files {
+            if file.out.is_none() {
+                let is_kept = match is_copy_over_old(stage, dir, file) {
+                    // The copy waits until the old file can be kept.
+                    Ok(true) if is_held(&file.name) => continue,
+                    Ok(true) => keep_for_user(stage, &dir.join(old_name(&file.name))).map(|()| true),
+                    other => other,
+                };
+                if !matches!(is_kept, Ok(false)) {
+                    stays.insert(file.name.as_str());
+                }
+                if let Err(error) = is_kept {
+                    // The copy waits with it.
+                    result = result.and(Err(error));
+                    continue;
+                }
+            }
+            let (is_back, settled) = put_theirs_back(&mut folder, stage, dir, &path, file);
+            count += usize::from(is_back);
+            result = result.and(settled);
+        }
         for file in self.files.iter().filter(|file| file.out.is_none() && !stays.contains(file.name.as_str()) && !is_held(&file.name)) {
             let (old, place) = (dir.join(old_name(&file.name)), path.join(&file.name));
             let is_replaced = regular_file_sha256(&folder, &place).is_ok_and(|there| there.as_ref() == Some(&file.sha256));
@@ -198,6 +251,36 @@ impl Record {
             result = result.and(settled.and_then(|()| drop_for_good(stage, &file.name)));
         }
         (count, result)
+    }
+}
+
+/// Whether what the install took out as its new `file` is another program's copy with the same bytes, and the old file is
+/// there too. That one is kept for the user before the copy goes back to the family's folder: from then on nothing tells
+/// the copy from the install's own file, for which the old one goes.
+fn is_copy_over_old(stage: &Dir, dir: &Path, file: &NewFile) -> std::io::Result<bool> {
+    let taken = dir.join(new_name(&file.name));
+    Ok(has_old(stage, &file.name) && is_staged(stage, &taken)? && !file.is_at(stage, &taken)? && file.has_bytes_of(stage, &taken)?)
+}
+
+/// Puts what an install had taken out as its new `file` back into the family's folder at `path`, open as `folder`, when
+/// it is another program's, and tells whether it went back, also when its name in the temporary folder can't be deleted.
+/// It stays for the user where something else has its place. The new file itself stays in the temporary folder at `dir`,
+/// open as `stage`, and goes with it.
+fn put_theirs_back(folder: &mut Folder, stage: &Dir, dir: &Path, path: &Path, file: &NewFile) -> (bool, std::io::Result<()>) {
+    let (taken, place) = (dir.join(new_name(&file.name)), path.join(&file.name));
+    match is_staged(stage, &taken).and_then(|is_there| Ok(is_there && !file.is_at(stage, &taken)?)) {
+        Ok(true) => {}
+        other => return (false, other.map(drop)),
+    }
+    let was_there = std::fs::symlink_metadata(&place).is_ok();
+    match put_file_back(folder, stage, &taken, &place) {
+        Ok(()) => {
+            // It can have both names now. While the second one stays, only the first call put it back.
+            let dropped = drop_old(stage, &taken);
+            (!was_there || dropped.is_ok(), dropped)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (false, keep_for_user(stage, &taken)),
+        Err(error) => (false, Err(error)),
     }
 }
 
@@ -440,12 +523,11 @@ fn add_line(stage: &Dir, name: &str, out: Out) -> std::io::Result<()> {
     append_staged(stage, Path::new(RECORD), &line)
 }
 
-/// Records that `staged` move into `folder`, in the temporary folder open as `stage`, before the first of
-/// them replaces something there.
-pub(super) fn note_install(store: &Path, folder: &Folder, staged: &[Staged], stage: &Dir) -> Result<(), Error> {
+/// Records that `files` move into `folder`, in the temporary folder open as `stage`: before the first of them replaces
+/// something there, or before the first one that replaced nothing is taken out again.
+pub(super) fn note_install(store: &Path, folder: &Folder, files: Vec<NewFile>, stage: &Dir) -> Result<(), Error> {
     let write = || -> std::io::Result<()> {
         let dir = dir_in(store, folder)?;
-        let files = staged.iter().map(|file| NewFile { name: file.name.clone(), sha256: file.sha256.clone(), out: None }).collect();
         let record = Record { dir, is_own: !matches!(folder, Folder::ByPath(_)), files };
         let mut file = create_staged(stage, Path::new(RECORD))?;
         file.write_all(&serde_json::to_vec(&record)?)?;
@@ -478,14 +560,14 @@ fn has_ending(stage: &Dir, ending: &str) -> bool {
 }
 
 /// Whether the record in the temporary folder open as `stage`, which says nothing that can be used, was whole
-/// once: an old file is out, and the first one moves only after the record is on the disk. An emptied record is one
-/// that was deleted ([`forget_install`]).
+/// once: an old or a new file is out, and the first one moves only after the record is on the disk. An emptied
+/// record is one that was deleted ([`forget_install`]).
 fn has_damaged_record(stage: &Dir) -> bool {
     let is_there = match find_staged(stage, Path::new(RECORD)) {
         Ok(there) => !there.is_file() || there.len() > 0,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
-    is_there && has_ending(stage, OLD)
+    is_there && [OLD, NEW].iter().any(|ending| has_ending(stage, ending))
 }
 
 impl FontStore {

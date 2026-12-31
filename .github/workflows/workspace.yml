@@ -49,17 +49,17 @@ jobs:
       deps-profile: ${{ steps.audit.outputs.deps-profile }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       # The merge commit and its first parent.
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
           fetch-depth: 2
       - id: select
-        uses: storytold/craft-common-actions/actions/select-platforms@499a258815b97a710bbb4c87179d9779c01a7345
+        uses: storytold/craft-common-actions/actions/select-platforms@main
         with:
           os: '["ubuntu-latest","windows-latest","macos-latest"]'
           select-os: '["windows-latest","macos-latest"]'
@@ -74,7 +74,7 @@ jobs:
       # settings that reach a dependency: `[profile.dev]` and `[profile.dev.package."*"]`. Every
       # other override names a workspace crate (scripts/test-workspace-tests.py), so changing one
       # keeps those entries.
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'pull_request'
         with:
           persist-credentials: false
@@ -91,8 +91,9 @@ jobs:
           echo "audit=$(bash scripts/ci-workspace-tests.sh audit)" >> "$GITHUB_OUTPUT"
           echo "codecs=$(bash scripts/ci-workspace-tests.sh codecs)" >> "$GITHUB_OUTPUT"
           echo "shards=$(bash scripts/ci-workspace-tests.sh shards)" >> "$GITHUB_OUTPUT"
-          echo "profile=$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
           # An assignment, so a failure stops the step (`bash -e`) instead of naming every entry `v2-`.
+          profile=$(bash scripts/ci-workspace-tests.sh profile)
+          echo "profile=$profile" >> "$GITHUB_OUTPUT"
           deps=$(python3 -I - <<'PY'
           import hashlib, json, tomllib
           kept = []
@@ -107,7 +108,9 @@ jobs:
 
   # The Linux leg keeps the compiled workspace crates between runs (`cache-workspace-crates`): each
   # main run saves a rolling cache entry of its own, every run restores the newest one, and Cargo
-  # rebuilds only the crates a change reaches. `cache-prune` keeps the newest entry. The builds record
+  # rebuilds only the crates a change reaches. nightly.yml restores it too. With `cache-replace`, a
+  # job of the gate deletes the entries that the new one replaces as soon as the job that saved it
+  # has ended; `cache-prune` deletes any older entry that is left after the tests. The builds record
   # the units they use (scripts/ci-workspace-tests.sh, `recorded`), so an entry holds one build and
   # nothing of older Cargo.lock files. `cache-max-size` leaves out the largest test executables over
   # 12 GB on disk, about 3 GB in the cache; the next run links those again. That leaves room for the
@@ -120,10 +123,16 @@ jobs:
     name: Workspace
     needs: platforms
     if: ${{ !cancelled() }}
+    # `actions: write` is for the gate's `cache replace` job, which checks out and runs nothing from
+    # the repository. Every job of the gate that builds or runs tests limits its token to `contents: read`.
+    permissions:
+      contents: read
+      actions: write
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-latest"]'
       cache-workspace-crates: true
+      cache-replace: true
       cache-max-size: "12"
       cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
@@ -178,18 +187,28 @@ jobs:
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
       # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), when a job
       # tests a crate of .config/cargo-ci.toml without the gate's profile files, when a job runs
-      # tests without the fixed seed of the property tests, and when a job runs cargo without the
-      # settings that drop a stalled git download.
+      # tests without the fixed seed of the property tests, when a job runs cargo without the
+      # settings that drop a stalled git download, when a job has no time limit or two gate calls
+      # save the same cache entry, when the jobs of pdf.yml or docs.yml leave out a part
+      # (scripts/test-split-jobs.py), and when pr-tests.yml has other values or lint commands than this
+      # file.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-wasm-test-targets.py
           python3 scripts/test-workspace-tests.py
+          # Also fails when scripts/test-groups.py does not plan every test target exactly once.
+          python3 scripts/test-test-groups.py
+          # Also fails when crates/ci-root/Cargo.toml is not what scripts/gen-ci-root.py writes.
+          python3 scripts/test-ci-root.py
           python3 scripts/test-ci-deny-warnings.py
           python3 scripts/test-workflow-profiles.py
           python3 scripts/test-property-seeds.py
           python3 scripts/test-git-downloads.py
+          python3 scripts/test-workflow-limits.py
+          python3 scripts/test-split-jobs.py
           python3 scripts/test-fetch-test-data.py
+          python3 scripts/test-pr-tests.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -306,9 +325,10 @@ jobs:
       command: cargo nextest run -p craft-font-store --lib --locked --profile ci --run-ignored only -E 'test(/^store::own::tests::windows::/)'
 
   # Each main run's Linux leg saves a rolling cache entry of its own (`cache-workspace-crates`), and
-  # every run restores only the newest. This deletes the older ones as soon as the Linux leg is
-  # done, instead of leaving them to the 10 GB budget's eviction, which would evict other entries
-  # too. The only job with `actions: write`; it checks out and runs nothing from the repository.
+  # every run restores only the newest. The gate's `cache replace` job (see `native`) deletes the
+  # one before it. This deletes any older ones that are left when the Linux leg is done, instead of
+  # leaving them to the 10 GB budget's eviction, which would evict other entries too. It checks out
+  # and runs nothing from the repository, since it has `actions: write`.
   cache-prune:
     name: cache prune
     needs: native
@@ -319,7 +339,7 @@ jobs:
       actions: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Delete all but the newest rolling entry of each job and runner
@@ -360,7 +380,8 @@ jobs:
       require-craft-fonts: false
       timeout-minutes: 15
       dev-debug: ""
-      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --lib --all-features --locked
+      # ci-root turns on the features that only the tests need, and a library that lacks one of them would pass with it.
+      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --exclude ci-root --lib --all-features --locked
 
   wasm:
     name: UI and settings WASM

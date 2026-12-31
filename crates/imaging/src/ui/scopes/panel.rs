@@ -343,7 +343,8 @@ impl Pass<'_> {
     fn warnings(&mut self, ui: &mut Ui, plot: Rect, clipping: ClippingFrame) {
         let words = self.words.clone();
         let settings = &mut self.panel.state.settings;
-        let mut shadows = ClipWarning::new(words.shadow_warning.clone(), Bind::bound(&mut settings.shadow_warning), clipping.shadows);
+        let mut shadows =
+            ClipWarning::new(words.shadow_warning.clone(), Bind::bound(&mut settings.shadow_warning), clipping.shadows).with_changes(ui);
         let side = shadows.measure_in(ui, Proposal::Ideal);
         let toggled_shadows = !shadows.show_at(ui, Rect::from_min_size(plot.min, side)).events.is_empty();
         let highlights = ClipWarning::new(words.highlight_warning.clone(), Bind::bound(&mut settings.highlight_warning), clipping.highlights);
@@ -366,7 +367,7 @@ impl Pass<'_> {
                 words.readout_lab.fill(&[("l", &number(l, 1, 1.0)), ("a", &number(a, 1, 1.0)), ("b", &number(b, 1, 1.0))])
             }
         };
-        let mut badge = Badge::new(Label::from(text));
+        let mut badge = Badge::new(Label::from(text)).with_changes(ui);
         let size = badge.measure_in(ui, Proposal::Ideal);
         badge.show_at(ui, Rect::from_center_size(pos2(plot.center().x, plot.top() + size.y / 2.0), size));
     }
