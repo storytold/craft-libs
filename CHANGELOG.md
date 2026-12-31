@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets, craft-automation: narrow forms and list rows keep their columns
+
+- A form in which a label wraps in the shared label column comes to rest. Before, the form measured itself a second time
+  in every third frame, also with nothing changed.
+- Captioned `LinkedFields` in a `FieldGroup` now line up with the other fields in narrow forms. The shared label column
+  leaves room for the link toggle, and in the `Columns` layout it fits one of the two columns of fields. Before, the
+  fields started at another place in the widths where the column fit the form and not the cell. In those widths the
+  labels of the other fields now wrap in a narrower column. Linked fields whose own cell cannot hold a caption beside its
+  number box no longer narrow the column.
+- The link of `LinkedFields` keeps its width where a style or a rect makes the fields higher than their content, and it
+  stays centered. Before, it grew with the lines, and a form around the fields could measure itself again in every frame.
+- New `ColumnLead::cells(count, past)` says that a composite shows its labels in cells narrower than itself.
+  `MeasureCx::label_column_with_control_min` takes a `ColumnLead` or a number of points as its lead.
+- A `ListRow` with columns measures its wrapped lines and its label field beside the trailing items that fit its label
+  column. Before, a row could come out too high where an optional trailing item fit the whole row only.
+- New `ListRow::level_indent()` keeps the same indent for rows whose names are cut, as long as the trailing items fit
+  beside it. The Actions panel sets it so the name of the action that records starts where the other names do.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
