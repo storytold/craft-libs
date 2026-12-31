@@ -116,6 +116,37 @@ fn jpeg_xl_preserves_sixteen_bit_alpha_across_dimension_header_sizes() {
 }
 
 #[cfg(feature = "jxl-encode")]
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[expect(clippy::disallowed_methods, reason = "the test reads its own files with a decoder of its own")]
+fn jpeg_xl_keeps_grain_beside_long_blank_runs() {
+    use jxl_oxide::JxlImage;
+
+    // Grain gives the run symbols long codes, and the blank area gives the runs large lengths.
+    let (width, height, grain) = (1536u32, 1024u32, 768u32);
+    let mut state = 0x2545_f491u32;
+    let mut samples = Vec::with_capacity(width as usize * height as usize * 3);
+    for y in 0..height {
+        for x in 0..width {
+            for _ in 0..3 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                samples.push(if x < grain && y < grain { 96 + (state >> 26) as u8 } else { 255 });
+            }
+        }
+    }
+    let expected: Vec<u16> = samples.iter().map(|v| u16::from(*v) * 257).collect();
+    let input = Image::from_u8(width, height, ChannelLayout::Rgb, samples).unwrap();
+    let encoded = encode(&input, Format::Jxl, &EncodeOptions::default()).unwrap();
+    let decoder = JxlImage::builder().read(&encoded[..]).unwrap();
+    let render = decoder.render_frame(0).unwrap();
+    let mut output = vec![0u16; expected.len()];
+    assert_eq!(render.stream().write_to_buffer(&mut output), expected.len());
+    assert!(output == expected, "the decoded pixels differ");
+}
+
+#[cfg(feature = "jxl-encode")]
 #[test]
 fn jpeg_xl_rejects_one_pixel_images_without_panicking() {
     // zune-jpegxl currently requires at least two pixels on each axis.
