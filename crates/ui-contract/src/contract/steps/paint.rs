@@ -220,11 +220,16 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
     }
 }
 
-/// Step 13, paint, after `C::paint`: the focus ring of the focused component or its active part, when focus is
-/// keyboard-visible. An active part's ring takes the shape the part declared (`focus_shape`), else its rect; the
-/// component's own ring takes the shape it declared (`Cx::focus_shape`), else its rect with its surface's corners. Never
-/// on `Well` surfaces. A collection with no active part rings itself, empty or not, around the shape it declared
-/// (`Collection::rings_lead`), else its rect.
+/// The part of the component the focus ring, showing or fading, goes around, when it is not around the component.
+pub(crate) fn ringed_part(core: &CxCore<'_>, style: &dyn StyleView) -> Option<craft_behavior::PartRef> {
+    style.focus().and(core.active.or(core.state.fading_part))
+}
+
+/// Step 13, paint, after `C::paint` (after `C::paint_over` for a collection and for a container's part): the focus ring
+/// of the focused component or its active part, when focus is keyboard-visible. An active part's ring takes the shape
+/// the part declared (`focus_shape`), else its rect; the component's own ring takes the shape it declared
+/// (`Cx::focus_shape`), else its rect with its surface's corners. Never on `Well` surfaces. A collection with no active
+/// part rings itself, empty or not, around the shape it declared (`Collection::rings_lead`), else its rect.
 ///
 /// Where an adjustment left nothing of the focus (`style::focus`), the shared ring stands in for a ring that doesn't show,
 /// and a component whose surface doesn't tell the focus has a ring, a well and a field without a ring look included.
@@ -236,7 +241,7 @@ pub(crate) fn paint_focus(ui: &Ui, env: &Env, core: &CxCore<'_>, style: &dyn Sty
     let (own, surface) = (style.focus(), style.surface());
     let shown = own.filter(|look| !look.lost());
     let shared = || crate::style::focus_look(&env.tokens);
-    let (mut look, outline) = if let (Some(_), Some(part)) = (own, core.active.or(core.state.fading_part)) {
+    let (mut look, outline) = if let Some(part) = ringed_part(core, style) {
         let Some(result) = core.part_if_declared(part) else { return };
         let rect = result.rect;
         let declared = core.focus_shapes.iter().find(|((key, index), _)| craft_behavior::PartRef { key: *key, index: *index } == part);
