@@ -134,6 +134,7 @@ pub(super) fn in_cloud_folder(path: &Path) -> bool {
 }
 
 /// The name for a report and the place of the file system type `kind`; the name is `other` for an unknown one.
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 pub(super) fn file_system(kind: &str) -> (&'static str, Option<Place>) {
     const LOCAL: [&str; 24] = [
         "ext2", "ext3", "ext4", "btrfs", "xfs", "zfs", "f2fs", "bcachefs", "vfat", "msdos", "fat", "fat32", "exfat", "ntfs", "ntfs3", "fuseblk",
