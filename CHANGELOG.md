@@ -4,13 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-media-catalog: recordings and imports can be published to an ExFAT drive on macOS
+### craft-media-catalog: recordings and imports can be published to an ExFAT drive or a plain network share on macOS
 
 - `ManagedWave::publish_capture`, `PendingWave::publish` and `PendingWave::publish_batch` give a finished file its name
-  also where the file system has neither a rename that refuses to replace nor hard links, as macOS on ExFAT. They used
-  to fail there with "Operation not supported (os error 45)". They use `craft_atomic::rename_new` for it.
+  also where the file system has neither a rename that refuses to replace nor hard links, as macOS on ExFAT and on some
+  network shares. They used to fail there with "Operation not supported (os error 45)". They use
+  `craft_atomic::rename_new` for it.
 - An empty file at that name, as a publication cut off there leaves it, no longer stops the retry. It is removed first,
   on every file system. A file with contents is still never replaced.
+- `ManagedWave::prepare` and `ManagedWave::publish_capture` flush the file with `craft_atomic::sync_file`. On macOS an SMB
+  share can refuse the full flush, and both failed there with the same error. They now use an ordinary flush where the
+  full one is refused.
 
 ### craft-ui-contract: the rows of a narrow form are as high as what they show
 

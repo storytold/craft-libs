@@ -50,8 +50,8 @@ fn persist_new(temp: TempPath, path: &Path) -> std::result::Result<(), PathPersi
 }
 
 /// [`persist_new`], with `noclobber` as the file system's own step that names a file only while the name is free. Where
-/// there is none (macOS on ExFAT), `craft_atomic::rename_new` holds the name with an empty file until the finished one is
-/// renamed over it.
+/// there is none (macOS on ExFAT and on some network shares), `craft_atomic::rename_new` holds the name with an empty file
+/// until the finished one is renamed over it.
 fn persist_new_with(
     temp: TempPath,
     path: &Path,
@@ -169,7 +169,7 @@ impl ManagedWave {
         if observed != header {
             return Err(Error::Invalid(format!("unexpected recording header at {}", capture.display())));
         }
-        at(&capture, f.sync_all())?;
+        at(&capture, craft_atomic::sync_file(&f))?;
         let digest = at(&capture, files::digest(&mut f, || false))?;
         drop(f);
         let path = self.path(folder);
@@ -223,7 +223,7 @@ impl ManagedWave {
         let mut enc = FileEncoder::new(temp.as_file_mut(), &options, audio.sample_rate, audio.num_channels()).map_err(encode_error)?;
         enc.write(&audio.channels, audio.frames()).map_err(encode_error)?;
         enc.finish().map_err(encode_error)?;
-        at(temp.path(), temp.as_file().sync_all())?;
+        at(temp.path(), craft_atomic::sync_file(temp.as_file()))?;
         let digest = self.verify_staged(&temp)?;
         Ok(PendingWave { temp, output: PublishedWave { path, umid: self.umid(), digest, original_umid }, wave: self.clone() })
     }
