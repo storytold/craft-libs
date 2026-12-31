@@ -574,6 +574,9 @@ impl Type0Font {
             let code = bytes[offset..offset + len]
                 .iter()
                 .fold(0, |code, byte| (code << 8) | u32::from(*byte));
+            // The CID is looked up from the value alone, and a longer or shorter code of the same
+            // value may have one. No code that has a CID is `u32::MAX`.
+            let code = if self.code_to_cid(code).is_some() { u32::MAX } else { code };
             return (code, len);
         }
 
