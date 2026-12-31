@@ -284,6 +284,17 @@ class Checkout(unittest.TestCase):
         self.assertEqual(quiet(pr.checkout, self.clone, self.head, "main", base)[0], (base, base, ""))
         self.assertEqual((self.clone / "crates/b/src/lib.rs").read_text(), "two\n")
 
+    def test_the_generated_manifest_does_not_select_its_package(self):
+        base = self.commit("crates/ci-root/src/main.rs", "one\n", '[package]\nname = "ci-root"\n')
+        self.git("checkout", "--quiet", "-b", "regenerated")
+        (self.origin / pr.GENERATED).write_text('[package]\nname = "ci-root"\nautobins = false\n')
+        head = self.commit("crates/a/src/lib.rs", "two\n")
+        quiet(pr.checkout, self.clone, head, "main", base)
+        self.assertEqual(pr.changed_files(self.clone, base), ["crates/a/src/lib.rs"])
+        code = self.commit("crates/ci-root/src/main.rs", "two\n")
+        quiet(pr.checkout, self.clone, code, "main", base)
+        self.assertEqual(pr.changed_files(self.clone, base), ["crates/a/src/lib.rs", "crates/ci-root/src/main.rs"])
+
     def test_a_head_that_conflicts_is_checked_out_alone(self):
         fork = self.git("rev-parse", "main")
         base = self.commit("crates/a/src/lib.rs", "three\n")

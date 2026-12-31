@@ -147,7 +147,8 @@ fn crates_that_read_files_deny_panics() {
     for (name, dir) in crates() {
         let manifest = common::read_toml(&dir.join("Cargo.toml"));
         let roots = target_roots(&manifest, &default_sources(&dir));
-        assert!(!roots.is_empty() || manifest.contains_key("test"), "{name} has no library, no program and no test target");
+        let has_code = !roots.is_empty() || manifest.contains_key("test") || name == "ci-root";
+        assert!(has_code, "{name} has no library, no program and no test target");
         let missing = roots.iter().filter(|root| !denies_panics(&std::fs::read_to_string(dir.join(root)).unwrap()));
         let before = open.len();
         open.extend(missing.map(|root| format!("{name}/{root}")));
