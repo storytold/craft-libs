@@ -95,13 +95,18 @@ fn read_text(stream: &mut UnixStream, secs: u64) -> String {
 }
 
 /// Like [`read_text`], and also whether the server closed the connection. `false` means the read
-/// timeout passed with the connection still open.
+/// timeout passed with the connection still open. A read that fails in another way says neither, so
+/// it fails the test with its error.
 fn read_until_closed(stream: &mut UnixStream, secs: u64) -> (String, bool) {
     arm_read_timeout(stream, secs);
     let mut text = String::new();
     let closed = match stream.read_to_string(&mut text) {
         Ok(_) => true,
-        Err(err) => !matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        Err(err) => match err.kind() {
+            std::io::ErrorKind::ConnectionReset => true,
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => false,
+            _ => panic!("reading until the server closes the connection: {err}"),
+        },
     };
     (text, closed)
 }

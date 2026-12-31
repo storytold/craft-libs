@@ -89,16 +89,20 @@ type Takes<'a, K> = Rc<dyn Fn(&K) -> bool + 'a>;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FreeBinStyle {
+    /// Padding and the least size; the cards' own `gap` spaces them.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The picture side of a card at zoom 1: the card thumbnail.
+    #[style(closed = "the cards are laid out from the same tokens before the bin resolves its style; a `TokenAdjust` changes both")]
     thumb: f32,
     /// What a tile adds around its picture.
+    #[style(closed = "the cards are laid out from the same tokens before the bin resolves its style; a `TokenAdjust` changes both")]
     around: Around,
     /// The space between flowed cards and from the view's edges.
+    #[style(closed = "the cards are laid out from the same tokens before the bin resolves its style; a `TokenAdjust` changes both")]
     gap: f32,
     /// The grid lines: a quiet separator on the view's surface, under the cards, not an overlay grid over a picture.
-    grid: DataColor,
+    pub grid: DataColor,
 }
 
 impl FreeBinStyle {
@@ -407,13 +411,14 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(step) = self.grid.filter(|step| step.is_finite() && *step > 0.0) {
             let spacing = step * self.position_scale();
+            let room = cx.content_rect;
             // The lines run through the positions' origin, as the cards do: they scroll with the cards and, under
             // right-to-left, count from the right edge as the cards' places do.
-            let origin = self.origin.unwrap_or(if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.min });
+            let origin = self.origin.unwrap_or(if cx.flow.is_rtl() { room.right_top() } else { room.min });
             let aligned = |origin: f32, edge: f32| edge - (edge - origin).rem_euclid(spacing);
-            let from = pos2(aligned(origin.x, cx.rect.left()), aligned(origin.y, cx.rect.top()));
-            let lattice = if from.x.is_finite() && from.y.is_finite() { Rect::from_min_max(from, cx.rect.max) } else { cx.rect };
-            let grid = GridLines::screen(lattice, Vec2::splat(spacing), cx.rect, ui.content_painter(cx).painter.ctx().pixels_per_point());
+            let from = pos2(aligned(origin.x, room.left()), aligned(origin.y, room.top()));
+            let lattice = if from.x.is_finite() && from.y.is_finite() { Rect::from_min_max(from, room.max) } else { room };
+            let grid = GridLines::screen(lattice, Vec2::splat(spacing), room, ui.content_painter(cx).painter.ctx().pixels_per_point());
             ui.content_painter(cx).grid_lines(&grid, &GridInk::new().major(cx.style.grid));
         }
     }

@@ -24,10 +24,11 @@ use egui::{Rect, Response, Ui, Vec2, ViewportId};
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DocumentWindowStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The offset between cascaded windows (`size.window.cascade`).
-    cascade: f32,
+    pub cascade: f32,
 }
 
 /// What a document window reports: its response, how it was asked to close in this pass, and whether it has OS

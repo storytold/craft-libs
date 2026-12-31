@@ -73,7 +73,7 @@ fn read(m: &Map) -> Adjacency {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(&m.edges, h)).collect();
         segs_to_subpath(&tidy_segments(segs, closed, &m.tidy), closed)
     };
-    let unsheared = |subpaths: Vec<SubPath>| unshear(PathData::new(subpaths), &m.anchors);
+    let unsheared = |subpaths: Vec<SubPath>| unshear(PathData::new(subpaths), &m.places);
 
     // Connected pieces, by the vertices the edges join, numbered in the order they are first met.
     let vertices = m.edges.iter().flat_map(|e| e.ends).max().map_or(0, |v| v + 1);
@@ -115,7 +115,7 @@ fn read(m: &Map) -> Adjacency {
         let mut subpaths: Vec<SubPath> = path(cycle, true).into_iter().collect();
         subpaths.extend(holes().filter_map(|(c, _)| path(c, true)));
         // A hole's outer boundary winds the other way: its area is negative.
-        let area = area + holes().map(|(_, bp)| bp.area()).sum::<f64>();
+        let area = area + holes().map(|(_, bp)| signed_area(bp)).sum::<f64>();
         faces.push(MapFace { path: unsheared(subpaths), area, piece: piece_of(cycle) });
     }
 

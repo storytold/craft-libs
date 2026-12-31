@@ -649,7 +649,7 @@ impl<'a> HarmonyPanel<'a> {
             // The rule fills the room the swatches leave. When there is too little room for a short field, the
             // plain swatches go below the rule and wrap as needed.
             let one_line = shows_plain && {
-                let well = Swatch::new(words.set_base.clone(), base).measure_in(ui, Proposal::Ideal).x;
+                let well = Swatch::new(words.set_base.clone(), base).with_changes(ui).measure_in(ui, Proposal::Ideal).x;
                 let wells = (1 + PlainColor::ALL.len()) as f32 * (well + Gap::Row.points(ui));
                 ui.available_width() >= wells + Env::of(ui).tokens.size.length.short
             };

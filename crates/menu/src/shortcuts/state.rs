@@ -1,7 +1,7 @@
 //! The dialog's persistent state and every action it takes, as calls on [`EditSession`],
 //! [`Recorder`], [`editor::holders`] and [`Profiles`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use craft_keymap::editor::{self, ClickRecorded, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
@@ -37,6 +37,25 @@ pub(crate) struct Env<'e> {
 /// `draw` with the closure's lifetime cut to the borrow: `Env` is invariant in its lifetime.
 pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) + 'a)) -> &'s mut (dyn FnMut(&mut egui::Ui) + 's) {
     draw
+}
+
+/// The labels that more than one of the commands has.
+pub(crate) fn shared_labels<'a>(labeled: impl IntoIterator<Item = (&'a CommandRef, &'a str)>) -> HashSet<&'a str> {
+    let mut first: HashMap<&str, &CommandRef> = HashMap::new();
+    let mut shared = HashSet::new();
+    for (command, label) in labeled {
+        if *first.entry(label).or_insert(command) != command {
+            shared.insert(label);
+        }
+    }
+    shared
+}
+
+/// Joins the commands' names. A command with the same name twice is named once; two commands of one name are both named.
+pub(crate) fn join_names<'a>(named: impl IntoIterator<Item = (&'a CommandRef, String)>) -> String {
+    let mut seen = HashSet::new();
+    let once = named.into_iter().filter(|(command, name)| seen.insert((command.key(), name.clone())));
+    once.map(|(_, name)| name).collect::<Vec<_>>().join(", ")
 }
 
 impl Env<'_> {
@@ -77,20 +96,70 @@ impl Env<'_> {
         self.keymap.bindable(command).map_or_else(|| command.id.clone(), |b| self.text.command(b))
     }
 
-    /// `label (Scope)` for each holder, joined.
-    fn holder_labels(&self, holders: &[Holder]) -> String {
-        let mut out: Vec<String> = Vec::new();
-        for h in holders {
-            let label = self.label(&h.command);
-            let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.panel_name(self.keymap.scopes(), scope.as_str()))),
+    /// The menus of the command's main path, joined; empty for a command without menus.
+    pub(crate) fn menus(&self, command: &CommandRef) -> String {
+        let submenus = self.keymap.bindable(command).map(|b| rows::submenus_below(&rows::main_path(b), 0, self.text));
+        submenus.unwrap_or_default().join(rows::PATH_SEPARATOR)
+    }
+
+    /// Names each command with its menus when another command in the list has the same label.
+    pub(crate) fn command_names(&self, commands: &[&CommandRef]) -> Vec<String> {
+        let labels: Vec<String> = commands.iter().map(|command| self.label(command)).collect();
+        let shared = shared_labels(commands.iter().copied().zip(labels.iter().map(String::as_str)));
+        commands
+            .iter()
+            .zip(&labels)
+            .map(|(command, label)| {
+                let menus = if shared.contains(label.as_str()) { self.menus(command) } else { String::new() };
+                if menus.is_empty() { label.clone() } else { [menus.as_str(), label.as_str()].join(rows::PATH_SEPARATOR) }
+            })
+            .collect()
+    }
+
+    /// Whether the field's command already has its effective trigger in the same scope.
+    pub(crate) fn field_already_assigned(&self, field: &FieldChord) -> bool {
+        let Some(command) = self.keymap.bindable(&field.command) else { return false };
+        let platform = self.keymap.platform();
+        let trigger = field.binding.trigger.effective(platform);
+        let scope = field.binding.scope_or(&command.scope);
+        self.keymap
+            .bindings(&field.command)
+            .iter()
+            .any(|binding| binding.trigger.effective(platform) == trigger && binding.scope_or(&command.scope) == scope)
+    }
+
+    /// The names of the field's holders, and those of its shadows. A shadow in another scope than the field's shortcut
+    /// has that scope after its name, and that both work; one in the same scope shares the shortcut and has its name
+    /// alone.
+    pub(crate) fn field_names(&self, field: &FieldChord) -> (Vec<String>, Vec<String>) {
+        let commands: Vec<&CommandRef> = field.commands().collect();
+        let mut names = self.command_names(&commands);
+        let shadows = names.split_off(field.holders.len());
+        let home = |command: &CommandRef| self.keymap.bindable(command).map_or_else(Scope::app, |b| b.scope.clone());
+        let own_home = home(&field.command);
+        let own = field.binding.scope_or(&own_home);
+        let shadows = field.shadows.iter().zip(shadows).map(|(h, label)| {
+            let home = home(&h.command);
+            let scope = h.binding.scope_or(&home);
+            if scope == own {
+                return label;
+            }
+            fill!(self, label_scope_both_work, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope)))
+        });
+        (names, shadows.collect())
+    }
+
+    /// Joins the holders' names, each with the scope its shortcut names.
+    pub(crate) fn holder_labels(&self, holders: &[Holder]) -> String {
+        let commands: Vec<&CommandRef> = holders.iter().map(|h| &h.command).collect();
+        let named = holders.iter().zip(self.command_names(&commands)).map(|(h, label)| {
+            let name = match &h.binding.scope {
+                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope))),
                 None => label,
             };
-            if !out.contains(&s) {
-                out.push(s);
-            }
-        }
-        out.join(", ")
+            (&h.command, name)
+        });
+        join_names(named)
     }
 
     /// The window title and the summary's heading: [`Options::title`], else the dialog's own words.
@@ -188,8 +257,15 @@ pub(crate) struct FieldChord {
     pub binding: Binding,
     /// Commands whose bindings would clash ("Currently assigned to").
     pub holders: Vec<Holder>,
-    /// Commands with the same trigger in another scope that do not clash ("both work").
+    /// Commands with the same trigger that do not clash: in another scope ("both work"), or sharing it in the same one.
     pub shadows: Vec<Holder>,
+}
+
+impl FieldChord {
+    /// The commands of the holders, then those of the shadows.
+    pub(crate) fn commands(&self) -> impl Iterator<Item = &CommandRef> {
+        self.holders.iter().chain(&self.shadows).map(|h| &h.command)
+    }
 }
 
 /// The conflict bar, for one pending chord.
@@ -250,7 +326,12 @@ pub(crate) struct Message {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Then {
     Switch(String),
-    NewSet { name: String, based_on: Option<String> },
+    /// `saves`: the form came from Save on a built-in set, so Cancel keeps the new set.
+    NewSet {
+        name: String,
+        based_on: Option<String>,
+        saves: bool,
+    },
     Import,
 }
 
@@ -322,19 +403,29 @@ pub(crate) struct SetForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SetFormKind {
-    /// `None`: based on the current shortcuts.
+    /// Creates a new shortcut set.
     New {
+        /// `None`: based on the current shortcuts.
         based_on: Option<String>,
+        /// Opened by Save on a built-in set: the new set holds its edits, and Cancel keeps it.
+        saves: bool,
     },
-    Rename,
+    /// Renames an existing shortcut set.
+    Rename {
+        /// The set the form was opened for, also when the app makes another set active meanwhile.
+        from: String,
+    },
 }
 
+/// What Cancel goes back to: the dialog as it opened, or its shortcuts and sets as the last Save left them.
 #[derive(Clone, Debug)]
-struct Opened {
-    profiles: Option<Profiles>,
-    overrides: Overrides,
+pub(super) struct Opened {
+    pub(super) profiles: Option<Profiles>,
+    pub(super) overrides: Overrides,
     /// The hold setting as the app gave it, when it gave one.
     holds: Option<HoldSetting>,
+    /// Whether Save stored something since the dialog opened.
+    saved: bool,
 }
 
 /// Which way [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button steps the last change.
@@ -612,7 +703,8 @@ impl DialogState {
         if let Some(setting) = &holds {
             env.keymap.set_holds(setting.on);
         }
-        self.opened = Some(Opened { profiles: env.sets.as_ref().map(|(p, _)| (**p).clone()), overrides: env.keymap.overrides().clone(), holds });
+        self.opened =
+            Some(Opened { profiles: env.sets.as_ref().map(|(p, _)| (**p).clone()), overrides: env.keymap.overrides().clone(), holds, saved: false });
         self.session = Some(EditSession::begin(env.keymap));
         self.sync_areas(env);
         self.sync_set(env);
@@ -1681,15 +1773,17 @@ impl DialogState {
 
     /// Cancel, window ×, or Escape when idle: everything back as it was when the dialog opened.
     /// When that undoes edits, Changed follows, so the app rebuilds its menus (and saves, if it
-    /// saved the edits live).
+    /// saved the edits live). What Save stored stays: the shortcuts and the sets go back to the last
+    /// Save, and the dialog reports Ok, so the app saves them.
     pub(crate) fn cancel(&mut self, env: &mut Env) {
         // Each edit of the command lists is applied at once and has no Cancel, so closing keeps them.
         if env.options.layout == Layout::CommandLists {
             self.ok(env);
             return;
         }
-        let mut undone = false;
+        let (mut undone, mut saved) = (false, false);
         if let Some(opened) = self.opened.take() {
+            saved = opened.saved;
             undone = *env.keymap.overrides() != opened.overrides;
             env.keymap.set_overrides(opened.overrides);
             if let (Some((p, _)), Some(profiles)) = (env.sets.as_mut(), opened.profiles) {
@@ -1702,8 +1796,24 @@ impl DialogState {
                 *setting = was;
             }
         }
-        self.close(Outcome::Cancel);
+        self.close(if saved { Outcome::Ok } else { Outcome::Cancel });
         self.changed = undone;
+    }
+
+    /// What the open dialog's Cancel goes back to, once Save stored something.
+    pub(super) fn saved(&self) -> Option<&Opened> {
+        self.opened.as_ref().filter(|opened| opened.saved)
+    }
+
+    /// After Save stored the edits: Cancel goes back to the shortcuts and the sets as they are now. The hold setting is
+    /// no part of a set, so Cancel still puts it back as it was when the dialog opened.
+    fn keep_saved(&mut self, env: &Env) {
+        let Some((profiles, _)) = env.sets.as_ref() else { return };
+        if let Some(opened) = self.opened.as_mut() {
+            opened.profiles = Some((**profiles).clone());
+            opened.overrides = env.keymap.overrides().clone();
+            opened.saved = true;
+        }
     }
 
     fn close(&mut self, outcome: Outcome) {
@@ -1752,12 +1862,21 @@ impl DialogState {
         env.custom_set_name()
     }
 
+    /// Gives a set that shares its name with a new built-in another name, as every change to the sets does, and reports
+    /// it: called before the change, so that it is reported also when the change is refused.
+    fn reconcile_sets(&mut self, env: &mut Env) {
+        if let Some((p, b)) = env.sets.as_mut() {
+            self.changed |= p.reconcile(b);
+        }
+    }
+
     /// Stores the overrides in the active set; a built-in's edits become a new set.
     fn store(&mut self, env: &mut Env) -> Result<(), ProfileError> {
         let custom = Self::custom_name(env);
         if let Some((p, b)) = env.sets.as_mut()
             && p.active_overrides(b) != env.keymap.overrides()
         {
+            self.changed |= p.reconcile(b);
             p.store(env.keymap.overrides().clone(), b, &custom)?;
             self.changed = true;
         }
@@ -1766,6 +1885,7 @@ impl DialogState {
 
     /// Makes `name` active and loads it, with a fresh undo history.
     fn load_set(&mut self, env: &mut Env, name: &str) -> Result<(), ProfileError> {
+        self.reconcile_sets(env);
         let Some((p, b)) = env.sets.as_mut() else { return Err(ProfileError::NotFound) };
         p.select(name, b)?;
         self.load_active(env);
@@ -1812,13 +1932,14 @@ impl DialogState {
     }
 
     /// New Set…: a copy of the current shortcuts (`based_on: None`) or of a set. A name that is
-    /// taken (ignoring case) is refused, before any prompt to save.
-    pub(crate) fn new_set(&mut self, env: &mut Env, name: &str, based_on: Option<&str>) {
+    /// taken (ignoring case) is refused, before any prompt to save. `saves`: Save on a built-in set
+    /// opened the form, so Cancel keeps the new set.
+    pub(crate) fn new_set(&mut self, env: &mut Env, name: &str, based_on: Option<&str>, saves: bool) {
         if Self::name_taken(env, name) {
             self.refuse(profile_error(env, &ProfileError::NameTaken));
             return;
         }
-        let then = Then::NewSet { name: name.to_string(), based_on: based_on.map(str::to_string) };
+        let then = Then::NewSet { name: name.to_string(), based_on: based_on.map(str::to_string), saves };
         if based_on.is_none() {
             self.run(env, then);
         } else {
@@ -1844,7 +1965,8 @@ impl DialogState {
     fn run(&mut self, env: &mut Env, then: Then) {
         let result = match then {
             Then::Switch(name) => self.load_set(env, &name),
-            Then::NewSet { name, based_on } => {
+            Then::NewSet { name, based_on, saves } => {
+                self.reconcile_sets(env);
                 // Saving edits to a built-in first can have made a set of this name.
                 let taken = Self::name_taken(env, &name);
                 let made = match (env.sets.as_mut(), based_on) {
@@ -1853,7 +1975,11 @@ impl DialogState {
                     (Some((p, b)), None) => p.save_as(&name, env.keymap.overrides().clone(), b),
                     (Some((p, b)), Some(from)) => p.duplicate(&from, &name, b),
                 };
-                made.and_then(|n| self.load_set(env, &n))
+                let loaded = made.and_then(|n| self.load_set(env, &n));
+                if saves && loaded.is_ok() {
+                    self.keep_saved(env);
+                }
+                loaded
             }
             Then::Import => {
                 let formats = std::iter::once(JSON_FORMAT).chain(env.options.import_formats.iter().map(|f| f.id)).collect();
@@ -1869,19 +1995,21 @@ impl DialogState {
         p.taken(&name, b)
     }
 
-    /// Rename… (not for built-ins).
-    pub(crate) fn rename_set(&mut self, env: &mut Env, to: &str) {
+    /// Renames `from` to `to`. Refuses built-ins and missing sets.
+    /// If the name is unchanged, the target keeps its name. Another set that shares its name with a new built-in
+    /// can still get a new name, which is reported as a change.
+    pub(crate) fn rename_set(&mut self, env: &mut Env, from: &str, to: &str) {
+        // Reconciling can give another set the name of one that is gone.
+        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(from, b).is_some());
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) => {
-                let from = p.active_name(b).to_string();
-                p.rename(&from, to, b).map(|_| ())
-            }
-            None => Err(ProfileError::NotFound),
+            Some((p, b)) if known => p.rename(from, to, b),
+            _ => Err(ProfileError::NotFound),
         };
-        if result.is_ok() {
+        if result.as_ref().is_ok_and(|name| name != from) {
             self.changed = true;
         }
-        self.report(env, result);
+        self.report(env, result.map(|_| ()));
     }
 
     /// Delete: asks first.
@@ -1897,12 +2025,14 @@ impl DialogState {
     /// Deletes a user set. Deleting the active set loads the one that becomes active, or no
     /// overrides when no set is left.
     fn delete_set(&mut self, env: &mut Env, name: &str) {
+        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(name, b).is_some());
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) => {
+            Some((p, b)) if known => {
                 let was_active = p.active_name(b) == name;
                 p.delete(name, b).map(|()| was_active)
             }
-            None => Err(ProfileError::NotFound),
+            _ => Err(ProfileError::NotFound),
         };
         match result {
             Ok(true) => self.load_active(env),
@@ -1912,9 +2042,12 @@ impl DialogState {
         self.report(env, result.map(|_| ()));
     }
 
-    /// Save: stores the edits; a built-in's become a copy. The undo history stays.
+    /// Save: stores the edits; a built-in's become a copy. The undo history stays, and Cancel keeps what was stored.
     pub(crate) fn save_set(&mut self, env: &mut Env) {
         let result = self.store(env);
+        if result.is_ok() {
+            self.keep_saved(env);
+        }
         self.report(env, result);
     }
 
@@ -2006,8 +2139,18 @@ impl DialogState {
             (_, Answer::Cancel) => {}
             (Prompt::ResetAll, Answer::Yes) => self.reset_all(env),
             (Prompt::DeleteSet(name), Answer::Yes) => self.delete_set(env, &name),
+            (Prompt::SaveChanges { .. }, Answer::Yes) if env.sets.is_none() => {
+                self.refuse(profile_error(env, &ProfileError::NotFound));
+            }
+            // The app made another set active meanwhile: the edits are over that one now, so the question names it.
+            (Prompt::SaveChanges { set, then }, Answer::Yes | Answer::No) if env.sets.as_ref().is_some_and(|(p, b)| p.active_name(b) != set) => {
+                self.after_save_prompt(env, then);
+            }
             (Prompt::SaveChanges { then, .. }, Answer::Yes) => match self.store(env) {
-                Ok(()) => self.run(env, then),
+                Ok(()) => {
+                    self.keep_saved(env);
+                    self.run(env, then);
+                }
                 Err(e) => self.refuse(profile_error(env, &e)),
             },
             // Don't Save reloads the stored set first, so an import does not start from the edits.
@@ -2072,6 +2215,7 @@ impl DialogState {
     /// Import as New Set (with sets), else applies the plan to the keymap as one undo step.
     pub(crate) fn import_reviewed(&mut self, env: &mut Env) {
         let Some(mut r) = self.review.take() else { return };
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
             Some((p, b)) => p.import_plan(&r.plan, env.keymap, Some(&r.name), b),
             None => {
