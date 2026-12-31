@@ -745,6 +745,18 @@ fn live_expressions_respect_the_reader_and_commit_policy() {
     );
 }
 
+/// A parser of the host's own reads the shown number too, also where the field's reader takes a bare number in another
+/// unit.
+#[trial]
+fn a_custom_parser_reads_the_shown_number_typed_again() {
+    use craft_behavior::{NumberCodec, Reader};
+    let codec = NumberCodec::new(Reader::new().bare(0.5), 2).parse_with(|text| text.parse::<f64>().ok().map(|number| number * 2.0));
+    for (text, expected) in [("10.0", 20.0), ("7", 14.0)] {
+        let (_, committed) = typed_with_states(None, text, |field| field.codec(codec.clone()));
+        assert_eq!(committed, Some(expected), "{text}");
+    }
+}
+
 /// A sign printed by the field says nothing about how its custom parser treats a leading plus.
 #[trial]
 fn live_expressions_keep_relative_sums_pending_on_signed_fields() {

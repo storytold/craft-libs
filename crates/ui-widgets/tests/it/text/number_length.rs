@@ -300,6 +300,34 @@ fn length_suffixes_survive_a_different_bare_unit_in_every_look() {
     }
 }
 
+/// Where the unit stands outside the text, typing the shown number again keeps the length, also when bare numbers use
+/// another unit. With the unit in the text, the number without it is in the bare unit.
+#[trial]
+fn the_shown_number_typed_again_keeps_the_length() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+    use std::rc::Rc;
+
+    // 72 points show as 6 picas.
+    for (look, bare) in [(NumberLook::Centred, START), (NumberLook::Plain, 6.0), (NumberLook::Inline, 6.0)] {
+        for (text, expected) in [("6", bare), ("6 ", bare), ("6.0", bare), ("6 pt", 6.0), ("6 pica", START), ("7", 7.0), ("3+3", 6.0), ("2×3", 6.0)]
+        {
+            let value = Rc::new(Cell::new(Some(START)));
+            let v = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = v.get();
+                let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Picas, 144.0).bare_in(UnitKind::Points);
+                NumberField::length("Width", Bind::bound(&mut now), lengths).show(ui);
+                v.set(now);
+            });
+            fixture.root_value(look);
+            fixture.settle();
+            fixture.key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+            assert!((value.get().unwrap_or_default() - expected).abs() < SAME, "{look:?}, {text:?}: {:?}", value.get());
+        }
+    }
+}
+
 /// Deleting the number from a length field's typed text puts back the length from before the typing, in every look,
 /// though the unit left in the text is one the field reads.
 #[trial]

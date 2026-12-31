@@ -36,6 +36,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/27-device-n-registration.patch` | DeviceN colors that hold registration | `graphics/{color,device_n,shading_function}.rs` |
 | `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
 | `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
+| `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -636,3 +637,25 @@ exponential function, and its fallback color can be RGB or gray as well as CMYK.
 Tests: `crates/pdf/tests/print_color.rs` (`a_separation_image_*`).
 
 Dropping the patch: remove it once Krilla has images in Separation spaces.
+
+## 30: replacement text over several draws
+
+`Surface::draw_glyphs` writes `/ActualText` for a cluster of several glyphs only when one call draws
+them all. The parts of a cluster that are turned by different angles, as on a curved path, need a
+call each. Each call wrote the text of the whole cluster, so readers repeated it for every part.
+
+- `Surface::start_replacement_text(text)` and `Surface::end_replacement_text()`, both returning
+  `KrillaResult<()>`, write `/Span << /ActualText (…) >> BDC` … `EMC` around the calls.
+- The calls inside, also those in a group, opacity or mask pushed there, write no `/ActualText` and
+  no `/ReversedChars`. They still set the character mappings of their glyphs
+  (`map_replaced_glyphs`), but a glyph with an empty text range gets none, so that a use of it
+  outside the replacement text can set one. The validators that require a mapping for every glyph
+  report a glyph without one.
+- The marks share the stack of the optional content marks (patch 12) and its rules, and return
+  `KrillaError::UnbalancedOptionalContent`. A replacement text inside another is refused too.
+- Text drawn without them is written as before.
+
+Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_has_one_replacement_text`,
+`a_replacement_text_left_open_is_an_error`).
+
+Dropping the patch: remove it once Krilla can write one replacement text around several draws.

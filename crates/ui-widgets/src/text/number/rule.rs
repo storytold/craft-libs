@@ -571,6 +571,25 @@ impl<V: NumberValue> Ruled<V> {
         let text = text.trim();
         self.names.iter().find(|(_, name)| name.eq_ignore_ascii_case(text)).and_then(|(id, _)| V::from_name(*id))
     }
+
+    /// Whether `text` is the number that the field shows for `start`, in any spelling (`4.0` for `4`), in a field that
+    /// reads a number without a unit in another unit than the one it shows. Read as typed, it would change the value
+    /// though the number stays. With the unit in the text itself, a number without it is an edit. A parser of the host's
+    /// own reads every text its way.
+    fn restates_shown(&self, text: &str, start: &V) -> bool {
+        if self.affixes.is_some() || self.mixed || self.inner.has_primary_reader() || !is_plain(text) || has_product_sign(text) {
+            return false;
+        }
+        // A strict field reports a wrong decimal mark.
+        if !matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal) {
+            return false;
+        }
+        let own = self.inner.reader();
+        let in_shown = own.clone().bare(1.0);
+        let read = |text: &str| in_shown.read(text, None).ok();
+        // Only a number without a unit reads otherwise with the field's own reader. A 0 is 0 in both, and is stored.
+        read(text).is_some_and(|number| own.read(text, None) != Ok(number) && read(&self.format(start)) == Some(number))
+    }
 }
 
 impl<V: NumberValue> Codec for Ruled<V> {
@@ -608,6 +627,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
         }
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
+        }
+        if let Some(number) = start.number()
+            && (!self.positive_only || number > 0.0)
+            && (self.rule.low..=self.rule.high).contains(&(number * self.scale))
+            && self.restates_shown(text, start)
+        {
+            return Ok((V::of_number(number), ParseNote::default()));
         }
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
         // spelling is not an edit; range and positive-only checks still apply to the original stored value.

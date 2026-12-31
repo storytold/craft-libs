@@ -470,9 +470,14 @@ fn a_file_with_the_name_of_a_cloud_service_is_not_in_a_cloud_folder() {
     assert_eq!(place(&file), plain);
     let cloud = folder.path().join("Nextcloud");
     std::fs::create_dir(&cloud).unwrap();
-    assert_eq!(place(&cloud), Some(Place::Cloud));
+    // The name counts on a drive of this computer. A temporary folder in memory or on a share keeps that place.
+    let named = match plain {
+        None | Some(Place::Local | Place::Removable) => Some(Place::Cloud),
+        other => other,
+    };
+    assert_eq!(place(&cloud), named);
     std::fs::write(cloud.join("a.svg"), "a drawing").unwrap();
-    assert_eq!(place(&cloud.join("a.svg")), Some(Place::Cloud));
+    assert_eq!(place(&cloud.join("a.svg")), named);
 }
 
 /// A path is followed up to the part that the system does not show. A link whose target is out of reach leaves the volume
@@ -489,6 +494,28 @@ fn a_link_that_cannot_be_followed_leaves_the_volume_unknown() {
     std::os::unix::fs::symlink(real.join("gone"), real.join("broken")).unwrap();
     assert_eq!(resolved(&real.join("broken")), None);
     assert_eq!(resolved(&real.join("broken").join("hidden")), None);
+}
+
+/// A link whose target is missing is not taken for a missing folder, whose place is that of the folder above it.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn a_dangling_link_does_not_get_the_facts_of_its_own_folder() {
+    let folder = crate::temp::TempDir::new("craft-facts").unwrap();
+    let reader = FactReader::new().with_limit(PATIENT);
+    let broken = folder.path().join("broken");
+    std::os::unix::fs::symlink(folder.path().join("gone"), &broken).unwrap();
+    assert_eq!(reader.folder(&broken), Fact::Unknown);
+    // The empty part ends the path with a separator.
+    assert_eq!(reader.folder(&broken.join("")), Fact::Unknown);
+    assert_eq!(reader.folder(&broken.join("child").join("a.svg")), Fact::Unknown);
+    let above = reader.folder(folder.path()).known().unwrap().place;
+    assert_eq!(reader.folder(&folder.path().join("missing").join("a.svg")).known().unwrap().place, above);
+    // A link to a file that exists has the facts of the file, also with a separator after it.
+    std::fs::write(folder.path().join("a.svg"), "a drawing").unwrap();
+    let live = folder.path().join("live");
+    std::os::unix::fs::symlink(folder.path().join("a.svg"), &live).unwrap();
+    assert_eq!(reader.folder(&live).known().unwrap().place, above);
+    assert_eq!(reader.folder(&live.join("")).known().unwrap().place, above);
 }
 
 /// The running system: a new file in a folder that exists gets the facts of the folder, and the facts hold no part of the path.

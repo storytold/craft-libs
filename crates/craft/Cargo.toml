@@ -220,6 +220,8 @@ craft-dds = { workspace = true, optional = true }
 craft-frame = { workspace = true, optional = true }
 craft-ipc = { workspace = true, optional = true }
 craft-runner = { workspace = true, optional = true }
+craft-guard = { workspace = true, optional = true }
+craft-model-store = { workspace = true, optional = true }
 craft-media-source = { workspace = true, optional = true }
 craft-palette = { workspace = true, optional = true }
 craft-press-print = { workspace = true, optional = true }
@@ -690,6 +692,8 @@ gpu-yuv = ["dep:craft-gpu-yuv"]
 
 gridcraft-format = ["dep:craft-gridcraft-format"]
 
+guard = ["dep:craft-guard"]
+
 gzip = ["dep:craft-gzip"]
 
 haptics = ["dep:craft-haptics"]
@@ -873,6 +877,8 @@ mime-detect = ["mime", "craft-mime/detect"]
 
 model-list = ["dep:craft-model-list"]
 model-list-check = ["model-list", "craft-model-list/check"]
+
+model-store = ["dep:craft-model-store"]
 
 naming = ["dep:craft-naming"]
 
