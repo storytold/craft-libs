@@ -101,7 +101,7 @@ impl DockPanels<usize> for Demo {
         if !(self.canvas_view && panels.contains(&CANVAS)) {
             return None;
         }
-        let mut document = Text::new("Document");
+        let mut document = Text::new("Document").with_changes(ui);
         Some(match at {
             GroupAt::Measure(width) => document.measure_in(ui, Proposal::Width(width)).y,
             GroupAt::Show(rect) => {
@@ -239,4 +239,19 @@ fn a_tool_card_beside_flush_panels(ui: &mut Ui, data: &mut StoryData) -> StoryOu
     let mut demo = Demo { canvas_view: false, host_rows: false };
     let config = DockConfig::default().column_cards(ColumnCards::Stepped).flush_docks(true).tab_look(PanelTabLook::Block);
     DockArea::new("Stepped cards dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).show(ui).into()
+}
+
+/// A workspace of frames, as in video apps (`DockConfig::side_edge_zones`): a panel dragged over a frame shows the frame's
+/// drop zones, and a drop on one splits the frame there.
+#[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
+fn frames_with_drop_zones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (workspace, workspace_at) = data.value_at("frames workspace", {
+        let side = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![PROPERTIES, LAYERS], 0), Node::tabs(vec![HISTORY], 0));
+        let below = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::tabs(vec![SWATCHES, CHANNELS], 0), Node::tabs(vec![NAVIGATOR], 0));
+        let main = Node::split(Axis::Y, SplitSize::Ratio(0.6), Node::tabs(vec![CANVAS], 0), below);
+        Arc::new(Workspace::new(Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.7), main, side)), Vec::new())))
+    });
+    let mut demo = Demo { canvas_view: false, host_rows: false };
+    let config = DockConfig::default().side_edge_zones(true);
+    DockArea::new("Frames dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).show(ui).into()
 }

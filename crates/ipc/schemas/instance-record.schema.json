@@ -43,7 +43,7 @@
     },
     "caps": {
       "type": "array",
-      "description": "Roles and optional verbs this app offers. Merged into the link.hello caps (link-protocol.md section 3). 'hub' marks a hub peer, 'assets' marks an app that answers link.resolve and asset.describe on the connection thread. Absent means none.",
+      "description": "Roles and optional verbs this app offers. Merged into the link.hello caps (link-protocol.md section 3). 'hub' marks a hub peer, 'assets' marks an app that answers link.resolve and asset.describe on the connection thread, 'pictures' marks an app that takes pictures from a client, 'runner' marks a program that does jobs for the apps. Absent means none.",
       "uniqueItems": true,
       "items": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" }
     },

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_imaging::ui::adjust::{HostedAdjustDialog, Levels, LevelsPanel, ToneChannels, TonePicker, TonePickerRow, ToneSpace};
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, StackDialog as _};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Vec2};
@@ -102,10 +102,10 @@ fn the_levels_dialog_stands_its_buttons_auto_pickers_and_preview_in_a_side_colum
     assert!(text_of(&fixture, "Eyedroppers").is_none(), "the column's picker row has no caption");
 
     let tree = fixture.tree();
-    let autos = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Auto")).count();
-    assert_eq!(autos, 1, "the dialog has one Auto, among its buttons");
-    let options = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Options…")).count();
-    assert_eq!(options, 1, "the dialog has one Options…, among its buttons");
+    let buttons: Vec<_> = tree.with_role(Role::BUTTON).into_iter().filter_map(|key| tree.name_of(key)).collect();
+    for label in ["Auto", "Options…"] {
+        assert_eq!(buttons.iter().filter(|name| **name == label).count(), 1, "the dialog has one {label}, among its buttons: {buttons:?}");
+    }
 
     let input = text_of(&fixture, "Input Levels").expect("the Input Levels caption");
     let output = text_of(&fixture, "Output Levels").expect("the Output Levels caption");

@@ -224,6 +224,55 @@ fn a_packed_store_shares_pages_and_a_full_store_never_restarts_a_page_drawn_this
     assert_eq!(distinct(kept.iter().map(|key| page_of(*key)).chain([restarted.id])).len(), pages.len(), "no page was added");
 }
 
+/// A packed store can defer its first page while it holds only a handful of pictures.
+#[trial]
+fn a_packed_store_can_delay_the_first_page_until_it_grows() {
+    let frames = Frames::new();
+    let ctx = &frames.ctx;
+    let unit = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let budget = TextureBudget::new(usize::MAX, usize::MAX);
+    let picture_bytes = SMALL * SMALL * 4;
+    let options = TextureStoreOptions::thumbnails().packed_small().pack_after(3).budget(budget);
+    let store = TextureStore::<u32>::in_context(ctx, "unpacked", options);
+    let own: Vec<_> = (0..3).map(|key| store.put(ctx, key, Revision::new(1), square(SMALL, shade(40 + key as u8)))).collect();
+    assert_eq!(distinct(own.iter().map(|texture| texture.id)).len(), 3, "each picture before packing has a texture of its own");
+    assert!(own.iter().all(|texture| texture.uv() == unit && texture.page == texture.size), "and is drawn whole: {own:?}");
+    assert_eq!(store.statistics(ctx).bytes, 3 * picture_bytes, "the store holds its pictures' bytes and no page");
+
+    let replaced = store.put(ctx, 0, Revision::new(2), square(SMALL, shade(70)));
+    assert_eq!(replaced.uv(), unit, "replacing a picture at the limit does not open a page");
+    let first_packed = store.put(ctx, 3, Revision::new(1), square(SMALL, shade(80)));
+    assert_ne!(first_packed.uv(), unit, "past the initial entries, the next picture goes on a page");
+    let next = store.put(ctx, 4, Revision::new(1), square(SMALL, shade(90)));
+    assert_eq!(next.id, first_packed.id, "and the pictures after it share the page");
+    assert!(ready(&store.state(ctx, &0, Revision::new(2))));
+    assert!((1..5).all(|key| ready(&store.state(ctx, &key, Revision::new(1)))), "every picture stays");
+
+    let plain = TextureStore::<u32>::in_context(ctx, "packed-first", TextureStoreOptions::thumbnails().packed_small().budget(budget));
+    assert_ne!(plain.put(ctx, 0, Revision::new(1), square(SMALL, shade(40))).uv(), unit, "by default the first picture opens a page");
+}
+
+/// Packing remembers that the store grew, even when the last page is evicted and only a standalone entry remains.
+#[trial]
+fn a_store_keeps_packing_after_evicting_its_last_page() {
+    let mut frames = Frames::new();
+    let ctx = &frames.ctx.clone();
+    let budget = TextureBudget::new(SMALL * SMALL * 4, usize::MAX);
+    let options = TextureStoreOptions::thumbnails().packed_small().pack_after(2).budget(budget);
+    let store = TextureStore::<u32>::in_context(ctx, "keep-packing", options);
+    let revision = Revision::new(1);
+    let put = |key| store.put(ctx, key, revision, square(SMALL, shade(40)));
+    let first = put(0);
+    put(1);
+    assert_ne!(put(2).page, first.size, "the third picture opened a page");
+
+    frames.idle(QUIET_FRAMES, |_| {});
+    assert!(ready(&store.state(ctx, &0, revision)));
+    assert_eq!(store.statistics(ctx).entries, 1, "only the refreshed standalone texture fits the budget");
+    assert_eq!(store.state(ctx, &2, revision), TextureState::Missing);
+    assert_ne!(put(3).page, first.size, "evicting the last page must not restart the packing delay");
+}
+
 fn loader_with(ctx: &Context, lanes: usize, uploads: usize) -> (TextureLoader<u32>, Arc<ManualJobs>) {
     let jobs = Arc::new(ManualJobs::new());
     let budget = TextureBudget::new(usize::MAX, usize::MAX).uploads(uploads, usize::MAX);
