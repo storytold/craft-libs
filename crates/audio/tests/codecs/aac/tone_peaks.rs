@@ -54,8 +54,9 @@ fn peak(samples: &[f32]) -> f32 {
     samples.iter().fold(0.0, |peak, v| peak.max(v.abs()))
 }
 
-/// How many dB louder than its source the loudest channel comes out, at 160 kbit/s a channel.
-fn over(rate: u32, source: &[Vec<f32>]) -> f32 {
+/// How many dB each channel comes out louder (or, below zero, quieter) than its source, at
+/// 160 kbit/s a channel.
+fn level_changes(rate: u32, source: &[Vec<f32>]) -> Vec<f32> {
     let channels = source.len();
     let mut encoder = Encoder::new(EncoderConfig::cbr(rate, channels, 160_000 * channels as u32)).expect("encoder");
     let mut units = encoder.encode(&source.iter().map(Vec::as_slice).collect::<Vec<_>>());
@@ -67,7 +68,7 @@ fn over(rate: u32, source: &[Vec<f32>]) -> f32 {
             *loudest = loudest.max(peak(&channel));
         }
     }
-    out.iter().zip(source).map(|(out, source)| 20.0 * (out / peak(source)).log10()).fold(f32::MIN, f32::max)
+    out.iter().zip(source).map(|(out, source)| 20.0 * (out / peak(source)).log10()).collect()
 }
 
 /// A tone of `hz` for `length` samples from `from`, in half a second of silence, with `fade`
@@ -102,14 +103,16 @@ fn a_short_tone_keeps_its_level_in_mono_and_when_left_and_right_differ() {
                     for (what, source) in
                         [("mono", vec![left.clone()]), ("over noise", vec![under(1), under(2)]), ("two tones", vec![left.clone(), right])]
                     {
-                        let db = over(rate, &source);
-                        if db > 2.0 {
-                            off.push(format!("{what}, {ms} ms, {hz} Hz at {rate}+{offset}: {db:+.1} dB"));
+                        // every channel, too loud or too quiet
+                        for (channel, db) in level_changes(rate, &source).into_iter().enumerate() {
+                            if db.abs() > 2.0 {
+                                off.push(format!("{what}, channel {channel}, {ms} ms, {hz} Hz at {rate}+{offset}: {db:+.1} dB"));
+                            }
                         }
                     }
                 }
             }
         }
     }
-    assert!(off.is_empty(), "{} too loud, the worst: {:#?}", off.len(), &off[..off.len().min(40)]);
+    assert!(off.is_empty(), "{} off their level, among them: {:#?}", off.len(), &off[..off.len().min(40)]);
 }
