@@ -44,6 +44,9 @@ const MARKS: &[&str] = &[
     "\u{2026}",
 ];
 
+/// Finds what one mask replaces.
+type Rule<'a> = dyn Fn(&ReportText) -> Vec<Edit> + 'a;
+
 fn is_mark(text: &str) -> bool {
     MARKS.contains(&text)
 }
@@ -272,7 +275,7 @@ impl Masks {
 
     fn automatic(&self, mut out: ReportText, kind: TextKind, selected: &mut Vec<Range<usize>>) -> ReportText {
         // The order matters: an address or a key can hold a path or a name, and a path can hold a name.
-        let rules: [&dyn Fn(&ReportText) -> Vec<Edit>; 11] = [
+        let rules: [&Rule<'_>; 11] = [
             &secrets::secrets,
             &|t| net::urls(self, t),
             &net::addresses,

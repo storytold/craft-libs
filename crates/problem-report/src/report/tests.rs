@@ -119,9 +119,9 @@ fn a_report_file_stays_within_its_limit() {
 
 #[test]
 fn history_of_one_moment_loses_only_what_does_not_fit() {
-    let lines = (0..2_000).map(|n| (7, format!("line {n:04} of the messages")));
+    let lines = (0..3_000).map(|n| (7, format!("line {n:04} of the messages")));
     let text = report().section(Section::new("m", "Messages").history("Last messages", lines)).finish(&Masks::new()).copy_text();
-    assert!(text.as_str().contains("line 1999") && !text.as_str().contains("line 0000"));
+    assert!(text.as_str().contains("line 2999") && !text.as_str().contains("line 0000"));
     assert!(chars(text.as_str()) > COPY_LIMIT / 2, "the room is used");
 }
 

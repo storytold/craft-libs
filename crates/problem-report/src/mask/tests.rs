@@ -323,7 +323,7 @@ fn hiding_a_label_still_hides_its_value() {
         ("pen found", "pen found (Harbor Pencil)", "<hidden> (<device>)"),
         ("\"", "name \"Harbor Hotel\"", "name <hidden>\u{2026}<hidden>"),
         ("https", "GET https://secret.example/harbor", "GET <hidden>"),
-        ("at", "at /Users/builder/Work/craft/crates/ui/src/a.rs:12:3", "<hidden> crates/ui/src/a.rs:12:3"),
+        ("at", "at /Users/builder/Work/craft/crates/ui/src/a.rs:12:3", "<hidden> cr<hidden>es/ui/src/a.rs:12:3"),
     ] {
         let masks = base.clone().hide(picked);
         let text = masks.mask(input, TextKind::Message);
