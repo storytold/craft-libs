@@ -53,7 +53,8 @@ mount), the store opens read-only and says so at startup.
 ## Files in the folder
 
 - `config.toml`: starts with `schema_version = N`, then one `[section]` per settings area.
-  Written on first launch so people can find it. `0600` on Unix.
+  Written on first launch so people can find it. `0600` on Unix; on Windows an
+  access list of the user and SYSTEM only, on a volume that keeps access lists.
 - `config.toml.bak`: the previous version, refreshed before every save.
 - `config.broken-<unix-ts>.toml`: a file that was not valid TOML, moved aside and never deleted.
 
@@ -113,7 +114,9 @@ prefix; `Location::Auto` keeps settings in memory. Storage holds about 5 MB per 
 store caps an item at 4 MB: a stored item over the cap reads as absent and the next save replaces
 it, and a save over the cap fails and keeps the old item. An app's older hand-written item is a
 `LegacyFile` read through the same storage. Browser storage takes no lock; tabs of one site share
-the items, and each save still merges in what another tab wrote since.
+the items, and each save still merges in what another tab wrote since. Settings, drafts and the suite themes reach
+localStorage through one layer, `craft_settings::Items` (`LocalStorage` in the browser, `testing::MemoryItems` in
+tests); the suite themes take at most `craft_theme_store::BROWSER_BUDGET` of it, so settings keep room.
 
 ## Not yet
 

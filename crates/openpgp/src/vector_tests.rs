@@ -6,14 +6,14 @@ use ed25519_dalek::Signer;
 use sha1::Digest as _;
 
 use crate::fixtures::{LATER, SIGNED_PART, base64, pgp_mime};
-use crate::{KeyRing, Outcome, PublicKey, verify};
+use crate::{CantCheck, KeyRing, Outcome, PublicKey, verify};
 
 /// When the key and the signatures were made (2024-01-01).
 const MADE: u32 = 1_704_067_200;
 const USER_ID: &[u8] = b"Hand <hand@example.org>";
 
 /// A packet: a new-format header (§4.2.1) with the tag, its length, then `body`.
-fn packet(tag: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn packet(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![0xC0 | tag];
     match body.len() {
         n @ 0..=191 => out.push(n as u8),
@@ -87,9 +87,37 @@ impl Hand {
 
     /// A PGP/MIME message whose signature is over [`SIGNED_PART`] (a binary signature, §5.2.1.1).
     fn message(&self) -> Vec<u8> {
-        let sig = self.signature(0x00, SIGNED_PART.as_bytes(), &[]);
-        pgp_mime("hand@example.org", SIGNED_PART, &format!("-----BEGIN PGP SIGNATURE-----\n\n{}\n-----END PGP SIGNATURE-----", base64(&sig)))
+        message_with(&self.signature(0x00, SIGNED_PART.as_bytes(), &[]))
     }
+}
+
+/// A PGP/MIME message over [`SIGNED_PART`] whose signature is the packet `sig`.
+fn message_with(sig: &[u8]) -> Vec<u8> {
+    pgp_mime("hand@example.org", SIGNED_PART, &format!("-----BEGIN PGP SIGNATURE-----\n\n{}\n-----END PGP SIGNATURE-----", base64(sig)))
+}
+
+/// RFC 9580 §5.2.5: bytes left over after a signature's value make it malformed. It is told as
+/// unreadable, not as of an algorithm that isn't known, and never as good.
+#[test]
+fn a_signature_with_bytes_left_over_is_unreadable() {
+    let hand = Hand::new();
+    let keys: KeyRing = PublicKey::parse(hand.certificate().as_bytes()).unwrap().into_iter().collect();
+    let yes = |_: &crate::Fingerprint, _: &str| true;
+    let sig = hand.signature(0x00, SIGNED_PART.as_bytes(), &[]);
+    // Its header is two bytes here (§4.2.1.1); the same packet with one byte more in it.
+    assert!(sig[1] < 192);
+    let mut body = sig[2..].to_vec();
+    assert!(matches!(verify(&message_with(&packet(2, &body)), "hand@example.org", &keys, LATER, yes).unwrap().outcome, Outcome::Verified(_)));
+    body.push(0);
+    let outcome = verify(&message_with(&packet(2, &body)), "hand@example.org", &keys, LATER, yes).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::CantCheck { why: CantCheck::Unreadable, .. }), "{outcome:?}");
+    // Before a good signature whose key isn't here, it doesn't hide who signed.
+    let both = [packet(2, &body), sig.clone()].concat();
+    let outcome = verify(&message_with(&both), "hand@example.org", &KeyRing::new(), LATER, yes).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::CantCheck { why: CantCheck::NoPublicKey, .. }), "{outcome:?}");
+    // One of a version nobody knows is still that.
+    let outcome = verify(&message_with(&packet(2, &[9, 0, 0, 0])), "hand@example.org", &keys, LATER, yes).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::CantCheck { why: CantCheck::UnknownAlgorithm, .. }), "{outcome:?}");
 }
 
 #[test]

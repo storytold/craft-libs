@@ -2,8 +2,8 @@
 
 use super::super::stories::{hosted, opener};
 use super::super::{
-    Alert, DialogHost, HostedAlert, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog, RevertAnswerLook, StackDialog as _, StandardPrompt,
-    UnsavedChangesDialog,
+    Alert, DialogHost, HoldsOk as _, HostedAlert, HostedUnsavedChangesDialog, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog,
+    RevertAnswerLook, StackDialog as _, StandardPrompt, UnsavedChangesDialog,
 };
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _};
@@ -156,6 +156,20 @@ fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         dialog = dialog.save_blocked(Some("Stop recording first".into()));
     }
     dialog.opened(data.bind("open", true)).show(ui).into()
+}
+
+/// The question on the host while its held Save waits for the app's save: the answers and the "Apply to All" box are
+/// disabled, and Escape still answers Cancel. The story files Save as the question opens and never answers it.
+#[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
+fn unsaved_changes_dialog_waiting_for_its_save(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    opener(ui, data, "Close Document…");
+    let ctx = ui.ctx().clone();
+    hosted(ui, data, (), move || {
+        let mut dialog = HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(3)).held_ok();
+        // A programmatic OK on a held question files Save, as a click on Save does.
+        let _ = dialog.confirm(&ctx);
+        dialog
+    })
 }
 
 #[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]

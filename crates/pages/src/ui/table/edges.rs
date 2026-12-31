@@ -155,24 +155,27 @@ const INNER: [EdgeKey; 2] = [EdgeKey::InsideHorizontal, EdgeKey::InsideVertical]
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EdgePickerStyle {
+    /// The least size. The picker draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: its border and corners, and its fill outside the outer lines.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of the square.
-    side: f32,
+    pub side: f32,
     /// The side of the square at [`EdgeSize::Sample`].
-    sample_side: f32,
+    pub sample_side: f32,
     /// How far the outer lines sit inside the square, and how near a line the pointer picks it.
-    inset: f32,
+    pub inset: f32,
     /// The area inside the lines.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// A chosen line.
-    on: Stateful<StyleColor>,
-    /// A line that is not chosen.
-    off: Stateful<StyleColor>,
+    pub on: Stateful<StyleColor>,
+    /// A line that is not chosen, and the text bars of a sample.
+    pub off: Stateful<StyleColor>,
 }
 
 /// The picker, editing a [`BorderEdges`] in place.
@@ -366,13 +369,13 @@ impl Component for EdgePicker<'_> {
             surface: SurfaceLook::new(Stateful::new(cx.color(colors.surface.sunken)))
                 .kind(SurfaceKind::Sunken)
                 .radius(sunken.radius)
-                .border(edge, cx.tokens.stroke.thin),
+                .border(cx.kind_edge(SurfaceKind::Sunken, edge), cx.tokens.stroke.thin),
             focus: cx.focus_look(),
             side: cx.tokens.size.thumb.lg,
             sample_side: cx.tokens.size.thumb.sample.lg,
             inset: cx.tokens.space.pad.regular,
             fill: cx.color(colors.surface.sunken),
-            on: Stateful::new(cx.color(colors.accent.solid)),
+            on: Stateful::new(cx.color(colors.accent.indicator)),
             off: Stateful::new(cx.color(colors.text.faint)),
         }
     }

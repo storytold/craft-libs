@@ -2,7 +2,7 @@
 
 use crate::flow::Axis;
 use crate::press::{PressPhase, PressState};
-use emath::{Pos2, Rect, Vec2};
+use emath::Pos2;
 use std::ops::{Range, RangeInclusive};
 
 /// A modifier that changes continuous pointer-drag sensitivity. It does not remap input or keys.
@@ -57,7 +57,7 @@ enum Mapping {
     /// The pointer position on a track from `track.start` to `track.end` along the axis, in layer points.
     Absolute { track: Range<f32> },
     /// Value units per point of travel from where the press began.
-    Relative { rate: f64 },
+    Relative { rate: f64, both_axes: bool },
 }
 
 /// Turns a press into a value. Components set it as data and call [`ValueDrag::value`] in `update`.
@@ -66,8 +66,7 @@ pub struct ValueDrag {
     mapping: Mapping,
     axis: Axis,
     range: RangeInclusive<f64>,
-    warp: bool,
-    hide_cursor: bool,
+    hold_pointer: bool,
     fine: f64,
     coarse: Option<f64>,
     modifiers: DragModifiers,
@@ -75,12 +74,6 @@ pub struct ValueDrag {
 
 /// The factor Alt (Option) applies to travel when a drag sets none.
 const FINE: f64 = 0.1;
-
-/// How close to an edge of the window, in points, the pointer warps.
-const EDGE: f32 = 2.0;
-
-/// How far from the far edge the pointer lands after a warp: outside the zone that warps.
-const LANDING: f32 = 2.0 * EDGE;
 
 impl ValueDrag {
     /// The value follows the pointer on `track`: `range.start()` at `track.start`, `range.end()` at `track.end`.
@@ -91,8 +84,7 @@ impl ValueDrag {
             mapping: Mapping::Absolute { track },
             axis: Axis::X,
             range,
-            warp: false,
-            hide_cursor: false,
+            hold_pointer: false,
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
@@ -102,11 +94,10 @@ impl ValueDrag {
     /// The value changes by `rate` units per point of travel from the press. Vertical travel upwards increases it.
     pub fn relative(rate: f64, range: RangeInclusive<f64>) -> Self {
         ValueDrag {
-            mapping: Mapping::Relative { rate },
+            mapping: Mapping::Relative { rate, both_axes: false },
             axis: Axis::X,
             range,
-            warp: false,
-            hide_cursor: false,
+            hold_pointer: false,
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
@@ -117,6 +108,20 @@ impl ValueDrag {
     pub const fn axis(mut self, axis: Axis) -> Self {
         self.axis = axis;
         self
+    }
+
+    /// Add horizontal and upward travel in a relative drag. Right-to-left layout mirrors
+    /// only the horizontal part. Absolute tracks still use their configured axis.
+    pub const fn both_axes(mut self, on: bool) -> Self {
+        if let Mapping::Relative { both_axes, .. } = &mut self.mapping {
+            *both_axes = on;
+        }
+        self
+    }
+
+    /// The primary axis, also used for the cursor when both axes contribute.
+    pub const fn travel_axis(&self) -> Axis {
+        self.axis
     }
 
     /// The factor Alt (Option) applies to travel.
@@ -138,70 +143,30 @@ impl ValueDrag {
         self
     }
 
-    /// Warps the pointer to the other side of the window when the drag reaches an edge, so the drag has no end
-    /// ([`ValueDrag::warp_by`], [`DragWarp`]). It sets no wrap of the value.
-    pub const fn warp(mut self, on: bool) -> Self {
-        self.warp = on;
+    /// Holds the pointer while the drag runs: hidden, its motion endless so no window edge stops the drag, and back at
+    /// the press point when it ends. The component asks for the hold on each pass of the drag.
+    pub const fn hold_pointer(mut self, on: bool) -> Self {
+        self.hold_pointer = on;
         self
     }
 
-    /// Hides the pointer while the drag runs, as a scrub does that warps the pointer.
-    pub const fn hide_cursor(mut self, on: bool) -> Self {
-        self.hide_cursor = on;
-        self
-    }
-
-    /// Whether the pointer warps at a window edge.
-    pub const fn warps(&self) -> bool {
-        self.warp
-    }
-
-    /// Whether the pointer is hidden while the drag runs.
-    pub const fn hides_cursor(&self) -> bool {
-        self.hide_cursor
-    }
-
-    /// How far to move the pointer when the drag at `pos` has reached an edge of `bounds` on the drag's axis: to
-    /// the far side, inside the zone that warps. `None` away from the edges and for a drag that does not warp.
-    pub fn warp_by(&self, pos: Pos2, bounds: Rect) -> Option<Vec2> {
-        if !self.warp {
-            return None;
-        }
-        let (at, min, max) = match self.axis {
-            Axis::X => (pos.x, bounds.min.x, bounds.max.x),
-            Axis::Y => (pos.y, bounds.min.y, bounds.max.y),
-        };
-        let to = if at <= min + EDGE {
-            max - LANDING
-        } else if at >= max - EDGE {
-            min + LANDING
-        } else {
-            return None;
-        };
-        Some(match self.axis {
-            Axis::X => Vec2::new(to - at, 0.0),
-            Axis::Y => Vec2::new(0.0, to - at),
-        })
+    /// Whether the drag holds the pointer while it runs.
+    pub const fn holds_pointer(&self) -> bool {
+        self.hold_pointer
     }
 
     /// The value the press gives, `None` while it gives none: before a drag starts, and after a cancel. `start` is the
     /// value when the drag began. Horizontal travel mirrors when `rtl`.
     pub fn value(&self, start: f64, press: &PressState, rtl: bool) -> Option<f64> {
-        self.value_shifted(start, press, rtl, Vec2::ZERO)
-    }
-
-    /// [`ValueDrag::value`] for a pointer that warped by `shift` in total ([`DragWarp::shift`]): the pointer
-    /// counts as where it would be without the warps, so the value stays continuous across them.
-    pub fn value_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64> {
-        let (travel, factor) = self.travel(press, rtl, shift)?;
+        let (travel, factor) = self.travel(press, rtl)?;
         Some(self.fit(Segment::first(self, start, factor, rtl, press).value_at(travel)))
     }
 
-    /// [`ValueDrag::value_shifted`] where a fine or coarse modifier pressed or released mid-drag scales only the
+    /// [`ValueDrag::value`] where a fine or coarse modifier pressed or released mid-drag scales only the
     /// travel made after it: travel made before keeps the value it gave, so the value does not jump.
     /// `segments` carries the drag's segments from pass to pass; start each drag with a fresh one.
-    pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2, segments: &mut DragSegments) -> Option<f64> {
-        let (travel, factor) = self.travel(press, rtl, shift)?;
+    pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments) -> Option<f64> {
+        let (travel, factor) = self.travel(press, rtl)?;
         Some(self.fit(self.segment(start, press, rtl, travel, factor, segments)))
     }
 
@@ -237,16 +202,16 @@ impl ValueDrag {
     /// travel made before the drag started keeps the factors held while it was made.
     pub fn begin_held_segments(&self, start: f64, press: &PressState, rtl: bool, held: DragSegments) -> DragSegments {
         let mut segments = held;
-        let _ = self.value_segmented(start, press, rtl, Vec2::ZERO, &mut segments);
+        let _ = self.value_segmented(start, press, rtl, &mut segments);
         segments
     }
 
     /// The travel of the press in value units before any modifier factor, and the factor the held modifiers apply.
     /// An absolute drag measures it from the track's start, a relative drag from the press. `None` while the press
     /// gives no value.
-    fn travel(&self, press: &PressState, rtl: bool, shift: Vec2) -> Option<(f64, f64)> {
+    fn travel(&self, press: &PressState, rtl: bool) -> Option<(f64, f64)> {
         let (origin, pos) = Self::points(press)?;
-        Some(self.travel_between(origin, pos - shift, press, rtl))
+        Some(self.travel_between(origin, pos, press, rtl))
     }
 
     /// [`ValueDrag::travel`] from `origin`, where the press began, to the pointer at `pos`.
@@ -260,7 +225,11 @@ impl ValueDrag {
         };
         let travel = match &self.mapping {
             Mapping::Absolute { track } => self.on_track(pos, track, rtl),
-            Mapping::Relative { rate } => {
+            Mapping::Relative { rate, both_axes: true } => {
+                let horizontal = if rtl { origin.x - pos.x } else { pos.x - origin.x };
+                f64::from(horizontal + (origin.y - pos.y)) * rate
+            }
+            Mapping::Relative { rate, .. } => {
                 let (from, to) = (self.along(origin), self.along(pos));
                 let travel = match self.axis {
                     Axis::X if rtl => from - to,
@@ -350,6 +319,17 @@ pub struct DragSegments {
     last: f64,
 }
 
+impl DragSegments {
+    /// Continues the drag from `value` at the travel it has reached, for a value another input moved during the drag
+    /// (a wheel notch): the drag's later travel adds to `value`, and none of its travel so far does. Segments with no
+    /// travel yet stay as they are.
+    pub fn rebase(&mut self, value: f64) {
+        if let Some(segment) = &mut self.segment {
+            *segment = Segment { travel: self.last, value, ..*segment };
+        }
+    }
+}
+
 /// `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it. A period that is
 /// not finite and positive leaves the value as it is.
 pub fn wrap_value(value: f64, low: f64, period: f64) -> f64 {
@@ -357,37 +337,6 @@ pub fn wrap_value(value: f64, low: f64, period: f64) -> f64 {
         return value;
     }
     low + (value - low).rem_euclid(period)
-}
-
-/// The pointer warps of one drag. The OS reports the pointer at its new place a frame after a warp, so a warp
-/// counts once the pointer is seen there.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct DragWarp {
-    shift: Vec2,
-    sent: Option<(Pos2, Vec2)>,
-}
-
-impl DragWarp {
-    /// The total warp so far, given the pointer `pos` of this pass. Pass it to [`ValueDrag::value_shifted`].
-    pub fn shift(&mut self, pos: Pos2) -> Vec2 {
-        if let Some((from, by)) = self.sent
-            && (pos - (from + by)).length() < (pos - from).length()
-        {
-            self.shift += by;
-            self.sent = None;
-        }
-        self.shift
-    }
-
-    /// Whether a warp waits for the pointer to show up at its new place: no second warp starts before it does.
-    pub const fn pending(&self) -> bool {
-        self.sent.is_some()
-    }
-
-    /// Records that the pointer at `from` was warped by `by`.
-    pub fn sent(&mut self, from: Pos2, by: Vec2) {
-        self.sent = Some((from, by));
-    }
 }
 
 #[cfg(test)]
@@ -435,13 +384,27 @@ mod tests {
     }
 
     #[test]
+    fn both_axes_add_only_for_relative_drags_and_only_horizontal_travel_mirrors() {
+        let press = drag(pos2(5.0, 12.0), pos2(15.0, 6.0), Mods::NONE);
+        let field = ValueDrag::relative(2.0, 0.0..=100.0);
+        assert_eq!(field.value(50.0, &press, false), Some(70.0));
+        let both = field.both_axes(true);
+        assert_eq!(both.value(50.0, &press, false), Some(82.0));
+        assert_eq!(both.value(50.0, &press, true), Some(42.0));
+        assert_eq!(both.value(90.0, &press, false), Some(100.0));
+        let cancel = drag(pos2(0.0, 0.0), pos2(10.0, 10.0), Mods::NONE);
+        assert_eq!(both.value(50.0, &cancel, false), Some(50.0));
+        let track = ValueDrag::absolute(0.0..20.0, 0.0..=100.0);
+        assert_eq!(track.clone().both_axes(true).value(50.0, &press, false), track.value(50.0, &press, false));
+    }
+
+    #[test]
     fn a_modifier_pressed_mid_drag_scales_only_the_travel_after_it() {
         let (coarse, fine) = (10.0, 0.1);
         let scrub = ValueDrag::relative(1.0, 0.0..=1000.0).coarse(coarse).fine(fine);
         let mut segments = DragSegments::default();
-        let mut at = |x: f32, mods: Mods| {
-            scrub.value_segmented(20.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, Vec2::ZERO, &mut segments).expect("a drag")
-        };
+        let mut at =
+            |x: f32, mods: Mods| scrub.value_segmented(20.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, &mut segments).expect("a drag");
         let plain = at(5.0, Mods::NONE);
         assert_eq!(at(5.0, Mods::SHIFT), plain, "pressing Shift without moving keeps the value");
         let shifted = at(7.0, Mods::SHIFT);
@@ -462,7 +425,7 @@ mod tests {
         scrub.hold_segments(20.0, &held.mods(Mods::NONE), false, &mut segments);
         let begun = PressState::new(PressPhase::DragStart { start, pos: pos2(4.0, 0.0) }).mods(Mods::NONE);
         let mut segments = scrub.begin_held_segments(20.0, &begun, false, segments);
-        let at = scrub.value_segmented(20.0, &drag(pos2(0.0, 0.0), pos2(7.0, 0.0), Mods::NONE), false, Vec2::ZERO, &mut segments);
+        let at = scrub.value_segmented(20.0, &drag(pos2(0.0, 0.0), pos2(7.0, 0.0), Mods::NONE), false, &mut segments);
         assert_eq!(at, Some(45.0), "Shift +2 within slop, Shift up, +5: 20 + 20 + 5");
         let fresh = scrub.begin_segments(20.0, &begun, false);
         assert_eq!(fresh, scrub.begin_held_segments(20.0, &begun, false, DragSegments::default()), "no held passes: as before");
@@ -477,31 +440,10 @@ mod tests {
                 let mut segments = DragSegments::default();
                 for x in [30.0, 33.0, 41.0] {
                     let press = drag(pos2(20.0, 0.0), pos2(x, 0.0), mods);
-                    assert_eq!(drag_of.value_segmented(0.5, &press, false, Vec2::ZERO, &mut segments), drag_of.value(0.5, &press, false));
+                    assert_eq!(drag_of.value_segmented(0.5, &press, false, &mut segments), drag_of.value(0.5, &press, false));
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_warped_scrub_keeps_its_value_continuous() {
-        let scrub = ValueDrag::relative(1.0, 0.0..=1000.0).warp(true);
-        let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 300.0));
-        let origin = pos2(400.0, 100.0);
-        let mut warp = DragWarp::default();
-        let at = |warp: &mut DragWarp, pos: Pos2| scrub.value_shifted(100.0, &drag(origin, pos, Mods::NONE), false, warp.shift(pos));
-
-        assert_eq!(at(&mut warp, pos2(450.0, 100.0)), Some(150.0));
-        let edge = pos2(499.0, 100.0);
-        assert_eq!(at(&mut warp, edge), Some(199.0));
-        let by = scrub.warp_by(edge, bounds).expect("the pointer is at the right edge");
-        assert_eq!(edge + by, pos2(LANDING, 100.0), "the pointer lands inside the left edge");
-        warp.sent(edge, by);
-        let landed = edge + by;
-        assert_eq!(at(&mut warp, landed), Some(199.0), "the first pass at the new place continues from the value before the warp");
-        assert_eq!(at(&mut warp, landed + Vec2::new(10.0, 0.0)), Some(209.0));
-        assert_eq!(scrub.warp_by(pos2(250.0, 100.0), bounds), None, "no warp away from the edges");
-        assert_eq!(ValueDrag::relative(1.0, 0.0..=1.0).warp_by(edge, bounds), None, "a drag that does not warp stays put");
     }
 
     #[test]

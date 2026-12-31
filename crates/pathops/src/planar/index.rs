@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::*;
 
 /// The sweep's frame: y + x / 32. Only edges sloping -1/32 in the document are horizontal in it.
@@ -9,13 +11,29 @@ pub(super) const UNSHEAR: Affine = Affine::new([1.0, -1.0 / 32.0, 0.0, 1.0, 0.0,
 /// segments running one way, slot `2i + 1` the other. An open path traced there and back adds one
 /// to each, so its edges never cancel out of the map. Only the slots that aren't 0 are kept, in
 /// order: the sweep keeps one of these for every edge, and a vector as long as the input's number
-/// (as this was) made disjoint shapes cost the square of their count in memory.
+/// (as this was) made disjoint shapes cost the square of their count in memory. The two sides of an
+/// edge and the edges next to it share one list: where hundreds of shapes nest, the lists are long.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Crossings(pub(super) Vec<(usize, u32)>);
+pub(super) struct Crossings(pub(super) Rc<Vec<(usize, u32)>>);
 
 impl Crossings {
     pub(super) fn get(&self, slot: usize) -> u32 {
         self.0.binary_search_by_key(&slot, |(s, _)| *s).map_or(0, |i| self.0.get(i).map_or(0, |(_, c)| *c))
+    }
+
+    /// Whether an edge with these crossings on one side and `other` on the other side can bound a
+    /// region that one of `shapes` (all closed) fills: the winding of a non-zero shape changes
+    /// across it, or an even-odd shape's does by an odd number.
+    pub(super) fn bounds_fill(&self, other: &Self, shapes: &[Shape]) -> bool {
+        self.0.iter().chain(other.0.iter()).any(|&(slot, _)| {
+            let i = slot / 2;
+            let winding = |c: &Self| i64::from(c.get(2 * i)) - i64::from(c.get(2 * i + 1));
+            let change = winding(self) - winding(other);
+            match shapes.get(i).map(|s| s.rule) {
+                Some(FillRule::EvenOdd) => change % 2 != 0,
+                _ => change != 0,
+            }
+        })
     }
 }
 
@@ -32,32 +50,33 @@ impl std::ops::AddAssign for Crossings {
         if rhs.0.is_empty() {
             return;
         }
-        let mut out = Vec::with_capacity(self.0.len() + rhs.0.len());
-        let (mut a, mut b) = (std::mem::take(&mut self.0).into_iter().peekable(), rhs.0.into_iter().peekable());
-        loop {
-            let next = match (a.peek(), b.peek()) {
-                (Some(x), Some(y)) if x.0 == y.0 => {
-                    let (x, y) = (a.next(), b.next());
-                    x.zip(y).map(|(x, y)| (x.0, x.1.saturating_add(y.1)))
-                }
-                (Some(x), Some(y)) if x.0 < y.0 => a.next(),
-                (Some(_), Some(_)) | (None, Some(_)) => b.next(),
-                (Some(_), None) => a.next(),
-                (None, None) => break,
-            };
-            out.extend(next.filter(|(_, c)| *c != 0));
+        // The sweep adds one input's crossing at a time to a list that a side of an edge shares.
+        if Rc::get_mut(&mut self.0).is_none() {
+            let mut copy = Vec::with_capacity(self.0.len() + rhs.0.len());
+            copy.extend_from_slice(&self.0);
+            self.0 = Rc::new(copy);
         }
-        self.0 = out;
+        let list = Rc::make_mut(&mut self.0);
+        for &(slot, count) in rhs.0.iter() {
+            match list.binary_search_by_key(&slot, |(s, _)| *s) {
+                Ok(i) => {
+                    if let Some((_, c)) = list.get_mut(i) {
+                        *c = c.saturating_add(count);
+                    }
+                }
+                Err(i) => list.insert(i, (slot, count)),
+            }
+        }
     }
 }
 
 impl WindingNumber for Crossings {
     type Tag = usize;
     fn single(tag: usize, positive: bool) -> Self {
-        Crossings(vec![(2 * tag + usize::from(!positive), 1)])
+        Crossings(Rc::new(vec![(2 * tag + usize::from(!positive), 1)]))
     }
     fn of_tag(&self, tag: usize) -> Self {
-        Crossings([2 * tag, 2 * tag + 1].into_iter().map(|slot| (slot, self.get(slot))).filter(|(_, c)| *c != 0).collect())
+        Crossings(Rc::new([2 * tag, 2 * tag + 1].into_iter().map(|slot| (slot, self.get(slot))).filter(|(_, c)| *c != 0).collect()))
     }
 }
 
@@ -67,8 +86,8 @@ thread_local! {
     static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many items [`RectIndex::at`] has read and segments [`run_around`](super::run_around) has
-/// searched for the nearest point on a whole piece, on this thread.
+/// How many cells a [`RectIndex`] has filed items under, items its lookups have read and segments
+/// [`run_around`](super::run_around) and [`cut_out`](super::cut_out) have searched, on this thread.
 #[cfg(test)]
 pub(super) fn work_done() -> u64 {
     WORK.get()
@@ -85,6 +104,48 @@ pub(super) fn mid(segs: &[Seg]) -> Option<Point> {
     segs.get(segs.len() / 2).map(|s| s.c.eval(0.5))
 }
 
+/// The middle of a run of segments, to tell whether it is a copy of another run with the same ends.
+/// On a run within `flat` of a straight line it is halfway between the ends, so that a line and a
+/// straight cubic over it have the same middle: [`mid`] is off the middle of a straight cubic whose
+/// handles have different lengths.
+pub(super) fn copy_mid(segs: &[Seg], flat: f64) -> Option<Point> {
+    // Half of the parameter is halfway for handles of the same length, as those of a drawn line are.
+    let even = matches!(segs, [s] if s.c.p1 - s.c.p0 == s.c.p3 - s.c.p2);
+    let halfway = if even { None } else { straight_mid(segs, flat) };
+    halfway.or_else(|| mid(segs))
+}
+
+/// The point of `segs` halfway between its ends, when the run stays within `flat` of the line between
+/// them and does not turn back along it.
+fn straight_mid(segs: &[Seg], flat: f64) -> Option<Point> {
+    /// A cubic that never turns back has handles at most this part of its length past its ends.
+    const PAST: f64 = 1.0 / 3.0;
+    let (start, end) = (segs.first()?.c.p0, segs.last()?.c.p3);
+    let chord = end - start;
+    let len = chord.hypot();
+    let dir = chord / len;
+    let along = |p: Point| (p - start).dot(dir);
+    let reach = -PAST * len - flat..=(1.0 + PAST) * len + flat;
+    // A run without a length has no direction, and its numbers are in no range.
+    let on_line = |p: Point| (p - start).cross(dir).abs() <= flat && reach.contains(&along(p));
+    if !segs.iter().all(|s| [s.c.p1, s.c.p2, s.c.p3].into_iter().all(on_line)) {
+        return None;
+    }
+    let half = 0.5 * len;
+    let c = segs.iter().find(|s| along(s.c.p3) >= half)?.c;
+    let (mut lo, mut hi) = (0.0, 1.0);
+    // Each turn finds one more binary digit of the parameter.
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let t = 0.5 * (lo + hi);
+        if along(c.eval(t)) < half {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    Some(c.eval(hi))
+}
+
 /// Rectangles looked up by a point inside them, when there are too many to test one by one for
 /// every point (the map asks once per edge and once per hole, so a scan of them all made it
 /// quadratic in the input, #937). A grid of cells over their bounds, each cell listing the
@@ -93,7 +154,7 @@ pub(super) fn mid(segs: &[Seg]) -> Option<Point> {
 /// covering too many cells (a long diagonal's bounds take in most of the art, so an index of the
 /// bounds alone scanned a diagonal hatch whole for every point) is filed under the cells of a
 /// smaller footprint instead ([`Self::with_footprint`]), or, failing that, scanned for every point.
-pub(super) struct RectIndex<T> {
+pub(crate) struct RectIndex<T> {
     items: Vec<(kurbo::Rect, T)>,
     /// The grid's top-left corner, cell size and column count; `cells` lists the items touching
     /// each cell, row by row.
@@ -142,7 +203,7 @@ impl<T> RectIndex<T> {
     /// lookup's tolerance of it. The bounds themselves (`new`) suit items as compact as their
     /// bounds; a long diagonal segment is better filed under the bounds of its pieces, about a
     /// cell long each, which take in the cells along it rather than every cell its bounds cover.
-    pub(super) fn with_footprint(items: Vec<(kurbo::Rect, T)>, footprint: impl Fn(&kurbo::Rect, &T, f64) -> Vec<kurbo::Rect>) -> Self {
+    pub(crate) fn with_footprint(items: Vec<(kurbo::Rect, T)>, footprint: impl Fn(&kurbo::Rect, &T, f64) -> Vec<kurbo::Rect>) -> Self {
         let n = items.len().max(1);
         let all = items.iter().map(|(r, _)| *r).filter(kurbo::Rect::is_finite).reduce(|a, b| a.union(b)).unwrap_or(kurbo::Rect::ZERO);
         // A cell's side holds one rectangle on average; a grid of collinear rectangles (zero area)
@@ -175,25 +236,21 @@ impl<T> RectIndex<T> {
                     _ => scan = true,
                 }
             }
-            // The item's cells, counted before they are filed: past the grid's budget the item,
-            // and the ones after it, are scanned instead (the index stays bounded in memory).
+            // The item's cells, counted from the spans before any is listed: an item past the
+            // grid's budget is scanned instead (the index stays bounded in memory and in work).
             // Pieces of one segment that fall in the same cell (a degenerate grid's tiny cells)
             // count and file it once: the pieces come in order, so the repeats are consecutive.
-            let mut mine: Vec<usize> = if scan {
-                Vec::new()
-            } else {
-                spans.iter().flat_map(|(xs, ys)| ys.clone().flat_map(|y| xs.clone().map(move |x| y * cols + x))).collect()
-            };
-            mine.dedup();
-            if !scan && mine.len() > budget {
-                scan = true;
-            }
-            if scan {
+            let listed: usize = spans.iter().map(|(xs, ys)| (xs.end() - xs.start() + 1) * (ys.end() - ys.start() + 1)).sum();
+            let repeats = spans.iter().zip(spans.iter().skip(1)).filter(|((x0, y0), (x1, y1))| x0.end() == x1.start() && y0.end() == y1.start());
+            let count = listed - repeats.count();
+            if scan || count > budget {
                 rest.push(i);
                 continue;
             }
-            budget -= mine.len();
-            for c in mine {
+            budget -= count;
+            for c in spans.iter().flat_map(|(xs, ys)| ys.clone().flat_map(move |y| xs.clone().map(move |x| y * cols + x))) {
+                #[cfg(test)]
+                note_work(1);
                 if let Some(c) = cells.get_mut(c)
                     && c.last() != Some(&index)
                 {
@@ -206,30 +263,38 @@ impl<T> RectIndex<T> {
 
     /// The items whose rectangle, grown by `tol`, holds `p` (and, with a footprint, one of whose
     /// footprint rectangles is within `tol` of it).
-    pub(super) fn at(&self, p: Point, tol: f64) -> impl Iterator<Item = &T> {
-        let mut found = self.rest.clone();
-        let rows = self.cells.len() / self.cols.max(1);
-        if let (Some(xs), Some(ys)) = (
-            cell_span(p.x - tol, p.x + tol, self.origin.x, self.cell.0, self.cols),
-            cell_span(p.y - tol, p.y + tol, self.origin.y, self.cell.1, rows),
-        ) {
-            for y in ys {
-                for x in xs.clone() {
-                    found.extend(self.cells.get(y * self.cols + x).into_iter().flatten().map(|&i| i as usize));
-                }
-            }
-        }
-        #[cfg(test)]
-        note_work(found.len());
+    pub(crate) fn at(&self, p: Point, tol: f64) -> impl Iterator<Item = &T> {
+        let mut found: Vec<usize> = self.listed(p, tol).collect();
         found.sort_unstable();
         found.dedup();
         found.into_iter().filter_map(move |i| self.items.get(i)).filter(move |(r, _)| r.inflate(tol, tol).contains(p)).map(|(_, t)| t)
+    }
+
+    /// Is `test` true of one of the items [`Self::at`] gives? It reads no item after the first one
+    /// that passes, where `at` reads them all before it gives the first.
+    pub(super) fn any_at(&self, p: Point, tol: f64, test: impl Fn(&T) -> bool) -> bool {
+        let mut tested = std::collections::HashSet::new();
+        self.listed(p, tol).any(|i| self.items.get(i).is_some_and(|(r, item)| r.inflate(tol, tol).contains(p) && tested.insert(i) && test(item)))
+    }
+
+    /// The indices of the items filed under the cells within `tol` of `p`, then of those in no
+    /// cell. An item filed under several of the cells comes once for each.
+    fn listed(&self, p: Point, tol: f64) -> impl Iterator<Item = usize> {
+        let rows = self.cells.len() / self.cols.max(1);
+        let xs = cell_span(p.x - tol, p.x + tol, self.origin.x, self.cell.0, self.cols);
+        let ys = cell_span(p.y - tol, p.y + tol, self.origin.y, self.cell.1, rows);
+        let near = xs.zip(ys).into_iter().flat_map(|(xs, ys)| ys.flat_map(move |y| xs.clone().map(move |x| (x, y))));
+        let filed = near.filter_map(|(x, y)| self.cells.get(y * self.cols + x)).flatten().map(|&i| i as usize);
+        filed.chain(self.rest.iter().copied()).inspect(|_| {
+            #[cfg(test)]
+            note_work(1);
+        })
     }
 }
 
 /// A segment's footprint in a [`RectIndex`]: the bounds of its pieces about a cell long, so a long
 /// diagonal is filed under the cells along it, not under every cell its bounds cover.
-pub(super) fn segment_footprint(bounds: &kurbo::Rect, seg: &PathSeg, cell: f64) -> Vec<kurbo::Rect> {
+pub(crate) fn segment_footprint(bounds: &kurbo::Rect, seg: &PathSeg, cell: f64) -> Vec<kurbo::Rect> {
     let pieces = (bounds.width().max(bounds.height()) / cell).ceil();
     // A count past the cap gives longer pieces, each filed under more cells.
     if pieces.is_nan() || pieces <= 1.0 {

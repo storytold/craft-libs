@@ -1,7 +1,7 @@
 //! Geometry assertions.
 
 use craft_geom::{BezPath, ParamCurve, PathData, Point, Rect};
-use kurbo::{ParamCurveNearest, Shape};
+use kurbo::ParamCurveNearest;
 
 pub fn approx(a: f64, b: f64, eps: f64) -> bool {
     (a - b).abs() <= eps
@@ -65,15 +65,15 @@ pub fn assert_paths_close(a: &PathData, b: &PathData, tol: f64) {
     assert!(d <= tol, "paths differ by {d} > {tol}");
 }
 
-/// Shoelace area of a polygon (absolute).
+/// Shoelace area of a polygon (absolute), measured from its first point.
 pub fn polygon_area(pts: &[Point]) -> f64 {
-    let n = pts.len();
-    (0..n).map(|i| pts[i].to_vec2().cross(pts[(i + 1) % n].to_vec2())).sum::<f64>().abs() / 2.0
+    let Some(&first) = pts.first() else { return 0.0 };
+    pts.windows(2).map(|pair| (pair[0] - first).cross(pair[1] - first)).sum::<f64>().abs() / 2.0
 }
 
-/// Signed area enclosed by a path (kurbo's Green's theorem area, all subpaths).
+/// Signed area enclosed by a path (all subpaths), as [`craft_geom::signed_area`] measures it.
 pub fn signed_area(p: &PathData) -> f64 {
-    p.to_bezpath().area()
+    craft_geom::signed_area(&p.to_bezpath())
 }
 
 /// Is every point finite?

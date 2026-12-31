@@ -1,0 +1,39 @@
+name: Shared JPEG XL decoder
+
+on:
+  push:
+    branches: [main]
+    paths: ["vendor/jxl-*/**", "scripts/test-jxl-decoder.sh", ".github/workflows/jxl.yml"]
+  pull_request:
+    paths: ["vendor/jxl-*/**", "scripts/test-jxl-decoder.sh", ".github/workflows/jxl.yml"]
+  workflow_dispatch:
+
+concurrency:
+  # A pull request and main each have one group, so a newer push cancels the queued or running run
+  # it supersedes; manual runs get a group of their own and always finish.
+  group: jxl-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+# The vendored decoder crates are outside the workspace, so the Workspace gate does not run their
+# unit tests.
+jobs:
+  unit-tests:
+    name: JPEG XL decoder unit tests
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      # Its own cache entry.
+      # Without a name, it shares the key of other gate calls that pass neither a name nor a version.
+      cache-name: jxl
+      os: '["ubuntu-latest"]'
+      main-ci-interval-minutes: 0
+      targets: ""
+      tools: ""
+      craft-fonts-ref: ''
+      require-craft-fonts: false
+      timeout-minutes: 20
+      # The same property test cases on every run (docs/development.md, "Property tests").
+      env: PROPTEST_RNG_SEED=1592629887
+      command: bash scripts/test-jxl-decoder.sh

@@ -11,6 +11,16 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
+
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
@@ -53,14 +63,17 @@ jobs:
         with:
           toolchain: stable
       # Pull requests restore the entry main saved and never write their own: the same
-      # files saved once per pull request took a share of the 10 GB cache budget.
+      # files saved once per pull request took a share of the 10 GB cache budget. After a change
+      # to the manifest they restore the entry of the earlier one: the fetch script checks each
+      # file against its pinned hash and downloads only a file that is missing or different.
       - name: Restore the CC0 sample files
         id: samples
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ runner.temp }}/crw-samples
           key: crw-samples-${{ hashFiles('crates/crw/tests/samples.json') }}
-      - name: Fetch the pinned CC0 sample files (raw.pixls.us)
+          restore-keys: crw-samples-
+      - name: Fetch the pinned CC0 sample files (raw.pixls.us or web.archive.org)
         run: python scripts/fetch-crw-samples.py "$RUNNER_TEMP/crw-samples"
       - name: Save the CC0 sample files
         if: github.event_name != 'pull_request' && steps.samples.outputs.cache-hit != 'true'

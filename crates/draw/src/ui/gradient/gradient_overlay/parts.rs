@@ -5,6 +5,7 @@ use craft_behavior::{CursorBadge, CursorIcon, HitLevel, HitPriority, HitShape, N
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::PartsCx;
 use craft_ui::primitives::{Marker, MarkerSize};
+use craft_ui::style::grown;
 use egui::{Pos2, Vec2, vec2};
 
 use super::{GradientOverlay, screen_line};
@@ -47,12 +48,34 @@ const ADD_REACH: f32 = 23.0;
 /// How far before the start, on the line's extension, a click still adds a stop (at the start), in screen points.
 const ADD_BEFORE: f32 = 22.0;
 
+/// How far along the line from the start the sides of the add band begin, in screen points: a press 18 px beside and
+/// 5 px along from the start adds nothing, so the band leaves the start's own surroundings out.
+const ADD_SKIP: f32 = 13.0;
+/// How near the line the part left out beside the start begins, in screen points; the start handle and the line take
+/// the presses nearer than that.
+const ADD_SKIP_FROM: f32 = 8.0;
+
 /// The add band around the line `start` to `end`: from [`ADD_BEFORE`] before the start to the end, [`ADD_REACH`] each
-/// side. The parts declared over it (the line, the handles, the stops and midpoints) take their presses first.
+/// side, except beside the start up to [`ADD_SKIP`] along from it. The parts declared over it (the line, the handles,
+/// the stops and midpoints) take their presses first.
 fn add_band(start: Pos2, end: Pos2) -> Vec<Pos2> {
     let (dir, up) = axes(start, end);
     let before = start - dir * ADD_BEFORE;
-    vec![before + up * ADD_REACH, end + up * ADD_REACH, end - up * ADD_REACH, before - up * ADD_REACH]
+    let skip = start + dir * ADD_SKIP.min(start.distance(end));
+    vec![
+        before + up * ADD_REACH,
+        start + up * ADD_REACH,
+        start + up * ADD_SKIP_FROM,
+        skip + up * ADD_SKIP_FROM,
+        skip + up * ADD_REACH,
+        end + up * ADD_REACH,
+        end - up * ADD_REACH,
+        skip - up * ADD_REACH,
+        skip - up * ADD_SKIP_FROM,
+        start - up * ADD_SKIP_FROM,
+        start - up * ADD_REACH,
+        before - up * ADD_REACH,
+    ]
 }
 
 /// Angle's add band: [`ADD_REACH`] inside and outside the circle round `start` through `end`.
@@ -158,7 +181,7 @@ impl GradientOverlay<'_> {
         let sense = if live { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK } else { Sense::HOVER };
         let radius = |part: LinePart| match part {
             LinePart::Start => Marker::reach(&style.marker, MarkerSize::Large),
-            LinePart::End => END_REACH,
+            LinePart::End => END_REACH.max(grown(Marker::reach(&style.marker, MarkerSize::Large), style.own_reach)),
             LinePart::Stop(i) => {
                 // The measured 22 px stop zone is for a stop not at an end: a stop that sits on the start or the end
                 // point keeps its old theme marker reach, so the end and start zones stay the only wider thing near
@@ -188,6 +211,10 @@ impl GradientOverlay<'_> {
                 LinePart::Stop(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 2, CursorIcon::Grab),
                 LinePart::Midpoint(_) => (HitShape::Polygon(self.midpoint_shape(start, end, at(part), style)), HitLevel::Handle, 1, CursorIcon::Grab),
             };
+            // A click on the line changes nothing and a drag moves it by the pointer's travel, so a long hold may start the
+            // drag; a click on the other parts picks the stop. Where Shift draws a line, a slow Shift+click would draw one
+            // the size of its drift.
+            let sense = if live && part == LinePart::Line && !self.shift_draws_line { sense | Sense::HOLD_DRAGS } else { sense };
             let builder =
                 cx.part(part_ref(part), shape).sense(sense).priority(HitPriority::new(level, sub)).cursor(cursor).drag_cursor(CursorIcon::Grabbing);
             if live {

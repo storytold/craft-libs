@@ -404,6 +404,14 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
     bar
 }
 
+/// Whether the layouts write `item`'s label themselves: About, Settings and the app's Quit take the layout's text
+/// ("About {app}", "Settings…", "Preferences…", "Quit {app}"). [`crate::apply_state`] runs before the layout, so a
+/// title from the app's state never shows on them, and the in-window rows that ask the state as they are drawn
+/// ([`crate::MenuBarUi::state`]) leave their titles out too.
+pub(crate) fn writes_label(item: &Item) -> bool {
+    matches!(item.role, Some(ItemRole::About | ItemRole::Settings | ItemRole::Quit))
+}
+
 /// The app's menus with only what `target` shows: no items or submenus whose [`Platforms`]
 /// leave it out, and no AppKit items off macOS. Tidied, so a submenu left empty goes.
 fn shown_on(bar: &MenuBar, target: Target) -> MenuBar {
@@ -466,9 +474,24 @@ fn ensure_menu<'b>(bar: &'b mut MenuBar, role: MenuRole, english: &'static str, 
     &mut bar.menus[at]
 }
 
-/// Tidy every menu and drop the ones the moves emptied, unless `keep_empty`.
+/// Tidy every menu and drop the ones the moves emptied, unless `keep_empty`. The
+/// [`ItemRole::ShowAllMenuItems`] item of a menu or submenu goes back to its end, after a separator,
+/// past the items the moves put there (Preferences, Exit, About, the open documents, Next Theme).
 fn finish(bar: &mut MenuBar, keep_empty: impl Fn(&Menu) -> bool) {
+    fn show_all_last(nodes: &mut Vec<Node>) {
+        let show_all = |n: &Node| matches!(n, Node::Item(it) if it.role == Some(ItemRole::ShowAllMenuItems));
+        if let Some(at) = nodes.iter().position(show_all) {
+            let row = nodes.remove(at);
+            nodes.extend([Node::Separator, row]);
+        }
+        for node in nodes {
+            if let Node::Submenu { children, .. } = node {
+                show_all_last(children);
+            }
+        }
+    }
     for m in &mut bar.menus {
+        show_all_last(&mut m.children);
         tidy(&mut m.children);
     }
     bar.menus.retain(|m| !m.children.is_empty() || keep_empty(m));
