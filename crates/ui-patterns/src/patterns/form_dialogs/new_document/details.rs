@@ -126,6 +126,9 @@ pub(super) fn show<S: DocumentSettings>(
             if read.tabs == DocumentTabs::RecentPresetsSaved {
                 let title = words.save_preset_title.clone();
                 let save = IconButton::new(IconId::new("save")).label(title.clone()).tooltip(title).id_salt("save-preset").show(ui);
+                if session.focus_save_icon {
+                    session.focus_save_icon = !focus::request(ui.ctx(), FocusTarget::Id(save.response.id));
+                }
                 if clicked(&save) {
                     session.naming = Some(proposed_name(read));
                     session.name_tried = false;
@@ -452,7 +455,7 @@ fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &
     let refusals = RefusalWords { taken: &read.library_words.name_taken, invalid: &read.library_words.name_invalid, full: &read.words.too_many };
     let inputs = (read.library.names(), tried, refusals);
     Text::new(words.save_preset_title.clone()).role(TypeRole::Label).shade(Shade::Muted).show(ui);
-    Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, _| {
+    Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, cx| {
         let shown = TextField::new(
             words.preset_name.clone(),
             Bind::given(name.clone()).check_with(&inputs, |(names, tried, refusals), typed| match refusal(names, typed) {
@@ -471,7 +474,11 @@ fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &
         if shown.submitted {
             right.save = true;
         }
-        if session.focus_preset_name {
+        if (shown.escaped || focus::is_focused(ui.ctx(), shown.response.id)) && cx.take_cancel() {
+            session.naming = None;
+            session.name_tried = false;
+            session.focus_save_icon = true;
+        } else if session.focus_preset_name {
             focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
         }
     });

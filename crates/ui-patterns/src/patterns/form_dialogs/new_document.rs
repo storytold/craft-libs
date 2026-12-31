@@ -215,6 +215,7 @@ struct Session<S: DocumentSettings> {
     name_tried: bool,
     focus_name: bool,
     focus_preset_name: bool,
+    focus_save_icon: bool,
     /// What the settings type's details rows keep.
     memory: S::Memory,
 }
@@ -229,6 +230,7 @@ impl<S: DocumentSettings> Default for Session<S> {
             name_tried: false,
             focus_name: true,
             focus_preset_name: false,
+            focus_save_icon: false,
             memory: S::Memory::default(),
         }
     }
@@ -530,7 +532,8 @@ pub enum DocumentTabs {
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.
-/// - Keys: Tab walks the fields, Enter is Create unless a field owns it, Escape closes. Holding Alt turns Close into
+/// - Keys: Tab walks the fields, Enter is Create unless a field owns it, Escape in the preset name returns to the
+///   save icon and otherwise closes the dialog. Holding Alt turns Close into
 ///   Reset, which restores the settings from when the dialog opened and keeps it open. Ctrl+Z inside the dialog steps
 ///   the dialog's own settings.
 /// - Settings: the dialog opens on the value in the bind (the app seeds it from the last created settings) and writes
