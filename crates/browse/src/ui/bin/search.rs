@@ -1,13 +1,16 @@
 //! `name_matches` and the flat list of a search's matches.
 
+use craft_i18n::Folder;
+
 use super::{BinEntry, BinItem, BinModel, MAX_DEPTH};
 
 /// Whether `name` matches the search `filter`: every whitespace-separated word of `filter` is in
-/// `name`, in any order, both compared in Unicode lower case (`str::to_lowercase`). An empty or blank
-/// filter matches everything.
+/// `name`, in any order, ignoring case and how the text is composed ([`Folder`]), so typed text finds
+/// a decomposed file name. Accents count. An empty or blank filter matches everything.
 pub fn name_matches(name: &str, filter: &str) -> bool {
-    let name = name.to_lowercase();
-    filter.to_lowercase().split_whitespace().all(|word| name.contains(word))
+    let folder = Folder::new("en").keep_accents();
+    let name = folder.fold(name);
+    filter.split_whitespace().all(|word| name.find(&folder.fold(word)).is_some())
 }
 
 /// The items under `parent` (`None`: the root), sub-bins included, whose names match `filter`, in
