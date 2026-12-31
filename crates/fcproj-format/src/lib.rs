@@ -219,14 +219,21 @@ pub fn encode_with_thumbnail<P: Serialize, V: Serialize>(
     generator: String,
     pretty: bool,
 ) -> Vec<u8> {
-    let envelope = EnvelopeWithThumbnail {
-        format: FORMAT_ID,
-        schema_version: SCHEMA_VERSION,
-        thumbnail: thumbnail.map(Thumbnail::to_json),
-        generator,
-        project,
-        view,
-    };
+    encode_with_thumbnail_at(project, view, thumbnail, generator, pretty, SCHEMA_VERSION)
+}
+
+/// [`encode_with_thumbnail`], stamped `schema_version` as [`encode_at`] stamps it.
+pub fn encode_with_thumbnail_at<P: Serialize, V: Serialize>(
+    project: &P,
+    view: Option<&V>,
+    thumbnail: Option<&Thumbnail>,
+    generator: String,
+    pretty: bool,
+    schema_version: u32,
+) -> Vec<u8> {
+    let schema_version = schema_version.clamp(OLDEST_SCHEMA, SCHEMA_VERSION);
+    let envelope =
+        EnvelopeWithThumbnail { format: FORMAT_ID, schema_version, thumbnail: thumbnail.map(Thumbnail::to_json), generator, project, view };
     let result = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
     result.unwrap_or_default()
 }
@@ -515,6 +522,12 @@ mod tests {
         // never a version this build could not read back
         assert_eq!(detect_bytes(&write(SCHEMA_VERSION + 5)).unwrap(), SCHEMA_VERSION);
         assert_eq!(write(SCHEMA_VERSION), encode(&project, None::<&Value>, "test".into(), false));
+        // the same with a thumbnail beside the project
+        let thumb = Thumbnail::from_rgba8(2, 2, &[200u8; 2 * 2 * 4]).unwrap();
+        let with = |version| encode_with_thumbnail_at(&project, None::<&Value>, Some(&thumb), "test".into(), false, version);
+        let (env, found) = decode::<Value>(&with(SCHEMA_VERSION - 1)).unwrap();
+        assert_eq!((found, env.thumbnail), (SCHEMA_VERSION - 1, Some(thumb.clone())));
+        assert_eq!(detect_bytes(&with(SCHEMA_VERSION + 5)).unwrap(), SCHEMA_VERSION);
     }
 
     #[test]
@@ -701,9 +714,9 @@ mod tests {
 
         // Older schema with a thumbnail beside it migrates and preserves the thumbnail.
         doc[THUMBNAIL_KEY] = thumb.to_value();
-        doc["schema_version"] = Value::from(SCHEMA_VERSION - 1);
+        doc["schema_version"] = Value::from(SAME_SHAPE_FROM - 1);
         let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
-        assert_eq!(version, SCHEMA_VERSION - 1);
+        assert_eq!(version, SAME_SHAPE_FROM - 1);
         assert_eq!(env.thumbnail, Some(thumb));
     }
 
@@ -798,11 +811,11 @@ mod tests {
         // Older schema path (parsed through serde_json::Value + migrations) also preserves it.
         let legacy = json!({
             "format": FORMAT_ID,
-            "schema_version": SCHEMA_VERSION - 1,
+            "schema_version": SAME_SHAPE_FROM - 1,
             "project": project,
         });
         let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
-        assert_eq!(version, SCHEMA_VERSION - 1);
+        assert_eq!(version, SAME_SHAPE_FROM - 1);
         assert_eq!(env.project["sentinel"], sentinel);
         assert_eq!(env.project["items"]["1"]["meta"], sentinel);
     }
@@ -863,7 +876,7 @@ mod tests {
         assert!(matches!(decode::<Value>(overflow_project.as_bytes()), Err(FormatError::Corrupt(_))));
 
         // Older schema migration path also drops `1e400` and deeply nested thumbnails without failing.
-        let prev_schema = SCHEMA_VERSION - 1;
+        let prev_schema = SAME_SHAPE_FROM - 1;
         let nested = format!("{}null{}", "[".repeat(130), "]".repeat(130));
         for bad_thumb in ["1e400".to_owned(), format!(r#"{{"format":"jpeg","width":1e400,"height":2,"data":"{thumb_b64}"}}"#), nested] {
             let legacy = format!(
