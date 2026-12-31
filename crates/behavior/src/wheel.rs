@@ -87,7 +87,8 @@ pub struct Wheel {
     /// The running gesture's `zoom_lines` gathered so far, this share included, for the taker that owns the gesture;
     /// another taker's share gathers only itself, as with `gathered`.
     pub zoom_gathered: Vec2,
-    /// The modifiers held.
+    /// The modifiers the share counts with: those held at a wheel's notch, and for a finger scroll and its momentum
+    /// those it began with ([`WheelMods`]). `held` has the keys pressed since.
     pub mods: Mods,
     /// The unit the device reported.
     pub unit: WheelUnit,
@@ -441,13 +442,12 @@ impl<O: Copy> WheelGesture<O> {
 /// event's modifiers.
 ///
 /// - A finger scroll, a point-unit `Start` from no wheel, keeps the modifiers of that first event through its `Move`s
-///   to its `End` or `Cancel`.
-/// - A momentum run ([`WheelSource::Momentum`]) goes on with the scroll before it. One with no scroll before it counts
-///   with no modifiers: a momentum run never starts a zoom.
+///   to its `End` or `Cancel`. A trackpad's `Move` with no scroll running begins one too: its start was missed.
+/// - Fingers that rest for [`GESTURE_GAP`] seconds and move on begin the scroll anew, with the modifiers held then.
+/// - A momentum run ([`WheelSource::Momentum`]) goes on with the scroll before it, however late a slow frame reads it.
+///   One with no scroll before it counts with no modifiers: a momentum run never starts a zoom.
 /// - A wheel reports no phases: each notch (a line or page unit, or [`WheelSource::Wheel`]) counts with its own
 ///   modifiers, as does any event outside a finger scroll. A notch also ends a scroll that never reported its end.
-/// - A scroll whose events stop for [`GESTURE_GAP`] seconds without an end is over: the next event counts with its own
-///   modifiers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WheelMods<M> {
     /// The modifiers the latest finger scroll began with, while it runs or its momentum may still follow.
@@ -468,11 +468,6 @@ impl<M: Copy + Default> WheelMods<M> {
     /// The modifiers a wheel event in `phase` from `source`, in `unit`, at `now` seconds counts with; `held` are the
     /// modifiers the event reports.
     pub fn read(&mut self, phase: WheelPhase, source: WheelSource, unit: WheelUnit, held: M, now: f64) -> M {
-        // A clock that breaks (a NaN gap) ends the scroll too.
-        let gap = now - self.last;
-        if gap.is_nan() || gap >= GESTURE_GAP {
-            *self = WheelMods::default();
-        }
         if source == WheelSource::Momentum {
             let Some(kept) = self.kept else { return M::default() };
             self.running = !matches!(phase, WheelPhase::End | WheelPhase::Cancel);
@@ -483,18 +478,24 @@ impl<M: Copy + Default> WheelMods<M> {
             *self = WheelMods::default();
             return held;
         }
-        if phase == WheelPhase::Start {
+        let running = self.kept.filter(|_| self.running);
+        // A clock that breaks (a NaN gap) counts as a rest.
+        let gap = now - self.last;
+        let rested = gap.is_nan() || gap >= GESTURE_GAP;
+        let begins = match phase {
+            WheelPhase::Start => true,
+            WheelPhase::Move if running.is_some() => rested,
+            WheelPhase::Move => source == WheelSource::Trackpad,
+            WheelPhase::End | WheelPhase::Cancel => false,
+        };
+        if begins {
             *self = WheelMods { kept: Some(held), running: true, last: now };
             return held;
         }
-        match self.kept.filter(|_| self.running) {
-            Some(kept) => {
-                self.running = phase == WheelPhase::Move;
-                self.last = now;
-                kept
-            }
-            None => held,
-        }
+        let Some(kept) = running else { return held };
+        self.running = phase == WheelPhase::Move;
+        self.last = now;
+        kept
     }
 }
 
@@ -1444,29 +1445,101 @@ mod tests {
     }
 
     #[test]
-    fn kept_modifiers_last_only_while_their_finger_scroll_does() {
+    fn each_wheel_event_counts_with_the_modifiers_its_scroll_began_with() {
         use WheelPhase::{Cancel, End, Move, Start};
-        use WheelSource::{Momentum, Trackpad};
+        use WheelSource::{Momentum, Trackpad, Unknown};
         // The modifiers as a number: none, or the zoom key.
         const NONE: u8 = 0;
         const KEY: u8 = 1;
+        const REST: f64 = GESTURE_GAP + 0.1;
         let point = WheelUnit::Point;
-        let mut mods = WheelMods::<u8>::default();
-        assert_eq!(mods.read(Move, Momentum, point, KEY, 0.0), NONE, "a momentum run with no scroll before it starts no zoom");
-
-        mods.read(Start, Trackpad, point, NONE, 1.0);
-        assert_eq!(mods.read(Move, Trackpad, point, KEY, 1.01 + GESTURE_GAP), KEY, "a scroll whose events stop for the gap is over");
-
-        mods.read(Start, Trackpad, point, NONE, 2.0);
-        assert_eq!(mods.read(Move, WheelSource::Wheel, WheelUnit::Line, KEY, 2.01), KEY, "a notch counts with its own keys");
-        assert_eq!(mods.read(Move, Trackpad, point, KEY, 2.02), KEY, "a notch ends a scroll that never reported its end");
-
-        mods.read(Start, Trackpad, point, NONE, 3.0);
-        assert_eq!(mods.read(Cancel, Trackpad, point, KEY, 3.01), NONE, "a cancel is the scroll's last event");
-        assert_eq!(mods.read(Move, Trackpad, point, KEY, 3.02), KEY, "after it an event counts with its own keys");
-
-        mods.read(Start, Trackpad, point, KEY, 4.0);
-        mods.read(End, Trackpad, point, KEY, 4.01);
-        assert_eq!(mods.read(Start, Momentum, point, KEY, 4.02 + GESTURE_GAP), NONE, "a momentum run after the gap starts no zoom");
+        // Each step: the seconds since the last, the event, the modifiers held at it and those it counts with.
+        type Step = (f64, WheelPhase, WheelSource, WheelUnit, u8, u8);
+        let cases: [(&str, Vec<Step>); 11] = [
+            (
+                "a key pressed in the scroll or its coast joins neither",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (0.01, Move, Trackpad, point, KEY, NONE),
+                    (0.01, End, Trackpad, point, KEY, NONE),
+                    (0.01, Start, Momentum, point, KEY, NONE),
+                    (0.01, Move, Momentum, point, KEY, NONE),
+                    (0.01, End, Momentum, point, KEY, NONE),
+                    (0.01, Start, Trackpad, point, KEY, KEY),
+                ],
+            ),
+            ("a momentum run with no scroll before it starts no zoom", vec![(0.0, Move, Momentum, point, KEY, NONE)]),
+            (
+                "a zoom whose fingers rest and flick on coasts as a zoom",
+                vec![
+                    (0.0, Start, Trackpad, point, KEY, KEY),
+                    (REST, Move, Trackpad, point, KEY, KEY),
+                    (0.01, End, Trackpad, point, KEY, KEY),
+                    (0.01, Start, Momentum, point, KEY, KEY),
+                    (0.01, Move, Momentum, point, NONE, KEY),
+                ],
+            ),
+            (
+                "a key pressed while the fingers rest joins the scroll that goes on, and its coast",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (REST, Move, Trackpad, point, KEY, KEY),
+                    (0.01, Move, Trackpad, point, NONE, KEY),
+                    (0.01, End, Trackpad, point, NONE, KEY),
+                    (0.01, Move, Momentum, point, NONE, KEY),
+                ],
+            ),
+            (
+                "a key let go while the fingers rest leaves the scroll that goes on",
+                vec![(0.0, Start, Unknown, point, KEY, KEY), (REST, Move, Unknown, point, NONE, NONE), (0.01, Move, Unknown, point, KEY, NONE)],
+            ),
+            (
+                "slow frames at the lift and in the coast leave a zoom a zoom",
+                vec![
+                    (0.0, Start, Trackpad, point, KEY, KEY),
+                    (REST, End, Trackpad, point, NONE, KEY),
+                    (REST, Start, Momentum, point, NONE, KEY),
+                    (REST, Move, Momentum, point, NONE, KEY),
+                ],
+            ),
+            (
+                "slow frames at the lift and in the coast leave a scroll a scroll",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (REST, End, Trackpad, point, KEY, NONE),
+                    (REST, Start, Momentum, point, KEY, NONE),
+                    (REST, Move, Momentum, point, KEY, NONE),
+                ],
+            ),
+            (
+                "a trackpad scroll whose start was missed keeps the keys of its first event",
+                vec![(0.0, Move, Trackpad, point, KEY, KEY), (0.01, End, Trackpad, point, NONE, KEY), (0.01, Start, Momentum, point, NONE, KEY)],
+            ),
+            (
+                "a notch counts with its own keys and ends a scroll that never reported its end",
+                vec![
+                    (0.0, Start, Unknown, point, NONE, NONE),
+                    (0.01, Move, WheelSource::Wheel, WheelUnit::Line, KEY, KEY),
+                    (0.01, Move, Unknown, point, KEY, KEY),
+                    (0.01, Move, Momentum, point, KEY, NONE),
+                ],
+            ),
+            (
+                "a wheel in points with no phases never keeps a key",
+                vec![(0.0, Move, Unknown, point, KEY, KEY), (0.01, Move, Unknown, point, NONE, NONE), (0.01, Move, Unknown, point, KEY, KEY)],
+            ),
+            (
+                "a cancel is the scroll's last event",
+                vec![(0.0, Start, Unknown, point, NONE, NONE), (0.01, Cancel, Unknown, point, KEY, NONE), (0.01, Move, Unknown, point, KEY, KEY)],
+            ),
+        ];
+        for (name, steps) in cases {
+            let mut mods = WheelMods::<u8>::default();
+            let mut now = 1.0;
+            for (at, (wait, phase, source, unit, held, counts)) in steps.into_iter().enumerate() {
+                now += wait;
+                assert_eq!(mods.read(phase, source, unit, held, now), counts, "{name}: event {at}, {source:?} {phase:?}");
+            }
+        }
     }
 }

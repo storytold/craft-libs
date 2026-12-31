@@ -1255,7 +1255,7 @@ pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
             let folded = folded(&range);
             match side {
                 WheelSide::BeforeRelease | WheelSide::ToRelease(_) => (range.start..(range.end + 1).min(all.len()), folded),
-                // A device's end carries the modifiers held as it came.
+                // A device's end carries the modifiers its scroll counts with (`keep_gesture_modifiers`).
                 WheelSide::ToEnd(..) => (range, folded),
                 WheelSide::Whole | WheelSide::AfterRelease | WheelSide::From(_) => (range, input.modifiers | folded),
             }
