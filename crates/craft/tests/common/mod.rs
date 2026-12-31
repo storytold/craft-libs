@@ -30,6 +30,7 @@ pub const NOT_IN_FACADE: &[(&str, &str)] = &[
     ("ui-shell", "part of craft-ui, which the facade exposes as `ui`"),
     ("ui-test-kit", "test support shared by craft-ui's integration binaries"),
     ("ui-widgets", "part of craft-ui, which the facade exposes as `ui`"),
+    ("unix-connect", "a connection to a Unix socket with a time limit, used by craft-ipc, craft-ipp, craft-print and craft-wayland"),
     ("win32", "the `unsafe` Win32 calls behind a safe API, used by craft-window"),
     ("xtask", "a build tool: the step runner and reports of the apps' `cargo xtask` binaries"),
 ];

@@ -2213,11 +2213,16 @@ fn ring_shapes(quad: &[Pos2; 4], points: f32, mut declare: impl FnMut(u64, HitSh
     }
 }
 
+/// Twice the signed area of `quad`, from its diagonals: positive when its corners run clockwise on screen.
+fn doubled_area(quad: &[Pos2; 4]) -> f32 {
+    let (a, b) = (quad[2] - quad[0], quad[3] - quad[1]);
+    a.x * b.y - b.x * a.y
+}
+
 /// The unit normal of each side of `quad` that points out of the box, whichever way its corners turn; a side with no
 /// length points away from the box's centre.
 fn outward_normals(quad: &[Pos2; 4]) -> [Vec2; 4] {
-    let area: f32 = (0..4).map(|k| quad[k].to_vec2().x * quad[(k + 1) % 4].y - quad[(k + 1) % 4].x * quad[k].y).sum();
-    let turn = if area < 0.0 { -1.0 } else { 1.0 };
+    let turn = if doubled_area(quad) < 0.0 { -1.0 } else { 1.0 };
     let centre = quad.iter().fold(Vec2::ZERO, |sum, corner| sum + corner.to_vec2()) / 4.0;
     std::array::from_fn(|side| {
         let (a, b) = (quad[side], quad[(side + 1) % 4]);
@@ -3554,9 +3559,8 @@ fn outward(quad: &[Pos2; 4], side: usize) -> Option<Vec2> {
         return None;
     }
     // The winding tells outside from inside, as `quad::outset` reads it.
-    let area: f32 = (0..4).map(|i| quad[i].x * quad[(i + 1) % 4].y - quad[(i + 1) % 4].x * quad[i].y).sum();
     let d = along.normalized();
-    Some(Vec2::new(d.y, -d.x) * if area >= 0.0 { 1.0 } else { -1.0 })
+    Some(Vec2::new(d.y, -d.x) * if doubled_area(quad) >= 0.0 { 1.0 } else { -1.0 })
 }
 
 /// The band from `a` to `b` reaching `width` out along `out`, with the line itself: half a point inside the line

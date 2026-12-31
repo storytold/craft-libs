@@ -38,7 +38,7 @@ pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx,
 #[cfg(feature = "suite")]
 pub(crate) use paint::next_shape;
 pub(crate) use paint::{
-    Fade, UnderVeil, fade, own_shape, paint_disabled_outline, paint_focus, paint_part_layers, paint_surface, surface_ink, unfade,
+    Fade, UnderVeil, fade, own_shape, paint_disabled_outline, paint_focus, paint_part_layers, paint_surface, ringed_part, surface_ink, unfade,
 };
 #[cfg(feature = "testing")]
 pub(crate) use parts::declares_none;

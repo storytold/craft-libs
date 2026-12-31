@@ -272,6 +272,21 @@
 //!   `CARGO_BIN_EXE_name` with `var` or `var_os`, which can have the built path as its last choice. The rule does not
 //!   follow a lookup in another function.
 //!
+//! In code that ships, four more:
+//!
+//! - `socket/unbounded-connect`: `connect` or `connect_addr` of `std::os::unix::net::UnixStream`, called or passed on, and
+//!   `connect_sync` on options with no `wait_mode`, or with `ConnectWaitMode::Unbounded`. On Linux they wait with no
+//!   limit while the server's queue is full;
+//! - `image/unchecked-palette`: a file that can be a PNG or an ICO file decoded with `image` or `tiny_skia`, or with
+//!   `png::Decoder` when its transformations expand palettes, in a function that has not called `craft_png::check_palette`
+//!   or `check_icon_palettes` before. A check in another branch does not count, and one in an `if` counts after it. The
+//!   rule does not compare the bytes. A decoder that another function configured is not seen;
+//! - `geometry/area-from-origin`: a sum, through `sum()`, `fold`, `+=`, `-=` or `area = area + ..`, of the cross products of
+//!   neighboring points of a polygon, written as `cross`, `perp_dot` or `a.x * b.y - b.x * a.y`, when neither point is a
+//!   difference. Coordinates that are locals of their own, as in `ax * by - bx * ay`, are not seen;
+//! - `vendor/unlisted-patch`: a file that `SOURCE.json` of a copy in `vendor` records with a local change, and that the
+//!   `README.craft.md` beside it does not name. A copy without one of the two files passes.
+//!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
 //!
@@ -284,7 +299,9 @@
 //! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
 //! reports a marker that has no reason or covers nothing.
 
+mod area_sum;
 mod built_path;
+mod connect_wait;
 mod copied_samples;
 mod feature_off;
 mod fixture_text;
@@ -292,12 +309,14 @@ mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
 mod outcomes;
+mod png_palette;
 mod private_mode;
 mod process_text;
 mod random_seed;
 mod random_source;
 mod replay_count;
 mod root_command;
+mod shipped;
 mod short_limit;
 mod socket_wait;
 mod system_helper;
@@ -305,6 +324,7 @@ mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
 mod unflushed;
+mod vendored_patch;
 mod waiting_places;
 mod wheel_focus;
 mod window_os;
@@ -407,6 +427,14 @@ pub const WAITING_PLACES: &str = "server/waiting-places";
 pub const FREEBSD_LINT: &str = "ci/freebsd-lint";
 /// Rule id of an image made with a copy of the samples that a decoder or a conversion just filled.
 pub const COPIED_SAMPLES: &str = "image/copied-samples";
+/// Rule id of a connection to a Unix socket that waits with no limit while the server's queue is full.
+pub const UNBOUNDED_CONNECT: &str = "socket/unbounded-connect";
+/// Rule id of a file decoded by a decoder that panics on a PNG palette that ends inside a color.
+pub const UNCHECKED_PALETTE: &str = "image/unchecked-palette";
+/// Rule id of a polygon's area measured from the origin.
+pub const AREA_FROM_ORIGIN: &str = "geometry/area-from-origin";
+/// Rule id of a patched file of a vendored copy that the copy's `README.craft.md` does not name.
+pub const UNLISTED_PATCH: &str = "vendor/unlisted-patch";
 /// Rule id of a file of `/proc` with a process's name, arguments or environment that is read as UTF-8.
 pub const PROCESS_TEXT: &str = "file/process-text";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
@@ -415,7 +443,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 32] = [
+const FORMS: [MarkerForm; 35] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -445,12 +473,15 @@ const FORMS: [MarkerForm; 32] = [
     MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
     MarkerForm { prefix: "test/replay-count: allow", rule: TEST_MARKER, covers: "test/replay-count finding" },
     MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
+    MarkerForm { prefix: "socket/unbounded-connect: allow", rule: TEST_MARKER, covers: "socket/unbounded-connect finding" },
+    MarkerForm { prefix: "image/unchecked-palette: allow", rule: TEST_MARKER, covers: "image/unchecked-palette finding" },
+    MarkerForm { prefix: "geometry/area-from-origin: allow", rule: TEST_MARKER, covers: "geometry/area-from-origin finding" },
     MarkerForm { prefix: "test/lost-error: allow", rule: TEST_MARKER, covers: "test/lost-error finding" },
     MarkerForm { prefix: "test/either-outcome: allow", rule: TEST_MARKER, covers: "test/either-outcome finding" },
     MarkerForm { prefix: "test/built-path: allow", rule: TEST_MARKER, covers: "test/built-path finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 32] = [
+const RULES: [&str; 35] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -480,6 +511,9 @@ const RULES: [&str; 32] = [
     FEATURE_OFF,
     REPLAY_COUNT,
     SOCKET_WAIT,
+    UNBOUNDED_CONNECT,
+    UNCHECKED_PALETTE,
+    AREA_FROM_ORIGIN,
     LOST_ERROR,
     EITHER_OUTCOME,
     BUILT_PATH,
@@ -499,8 +533,10 @@ const USAGE: &str = "usage:
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
       views fails, tests that end the read of a socket the way only some systems do, assertions that fail without
       saying what the error was or that hold for a success and for a failure, tests that start a binary by its
-      path on the computer that built them, files of /proc with a process's name read as UTF-8, and crates whose
-      FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
+      path on the computer that built them, files of /proc with a process's name read as UTF-8, connections to Unix
+      sockets that wait with no limit, PNG files decoded with no check of the palette, areas of polygons measured
+      from the origin, patched files of a copy in <root>/vendor that its README.craft.md does not name, and crates
+      whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -592,6 +628,7 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
     let mut packages = targets.packages;
     packages.retain(|folder, _| folder.parent() == Some(Path::new("crates")));
     report.findings.extend(freebsd_lint::check(root, &packages, &differences)?);
+    report.findings.extend(vendored_patch::check(root)?);
     for scan in scans {
         report.markers += scan.markers.iter().map(Vec::len).sum::<usize>();
         let path = scan.path.clone();
@@ -811,8 +848,8 @@ impl FileScan {
         if file.ships && copied_samples::applies(path) {
             outside_tests.extend(copied_samples::check(tree));
         }
-        if file.ships && !is_kit(path) && process_text::applies(src) {
-            outside_tests.extend(process_text::check(tree));
+        if file.ships && !is_kit(path) {
+            outside_tests.extend(shipped_code_rules(src, tree));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {
@@ -884,6 +921,24 @@ impl FileScan {
         out.sort_by_key(|f| (f.line, f.column));
         out
     }
+}
+
+/// The findings of the rules that read only the text and the code of a file that ships.
+fn shipped_code_rules(src: &str, tree: &syn::File) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if process_text::applies(src) {
+        findings.extend(process_text::check(tree));
+    }
+    if connect_wait::applies(src) {
+        findings.extend(connect_wait::check(tree));
+    }
+    if png_palette::applies(src) {
+        findings.extend(png_palette::check(tree));
+    }
+    if area_sum::applies(src) {
+        findings.extend(area_sum::check(tree));
+    }
+    findings
 }
 
 // --- what a file declares ---
