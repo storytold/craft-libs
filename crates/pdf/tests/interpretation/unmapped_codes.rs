@@ -67,17 +67,20 @@ fn codes_of_one_value_and_two_lengths_have_their_own_cids() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_code_has_the_text_written_for_its_length() {
     let (short, long) = ("<41> <0058>", "<0041> <0059>");
-    let text = |cid_chars: &[&str], operator, entries: &[&str], code| -> Vec<Option<BfString>> {
+    let text = |cid_chars: &[&str], operator, entries: &[&str], code| -> Vec<Option<char>> {
         let pdf = mixed_length_pdf(cid_chars, Some((operator, entries)), code);
-        glyphs_and_text(&pdf, TINY_GLYF, InterpreterSettings::default()).into_iter().map(|(_, text)| text).collect()
+        let character = |text| match text {
+            BfString::Char(c) => c,
+            BfString::String(s) => panic!("each entry gives one character, not {s:?}"),
+        };
+        glyphs_and_text(&pdf, TINY_GLYF, InterpreterSettings::default()).into_iter().map(|(_, text)| text.map(character)).collect()
     };
-    let (x, y) = (Some(BfString::Char('X')), Some(BfString::Char('Y')));
-    assert_eq!(text(&["<0041> 1"], "bfchar", &[short], "41"), [x.clone()], "an unmapped code with an entry");
-    assert_eq!(text(&["<0041> 1"], "bfchar", &[long], "410041"), [None, y.clone()], "the entry of the longer code");
+    assert_eq!(text(&["<0041> 1"], "bfchar", &[short], "41"), [Some('X')], "an unmapped code with an entry");
+    assert_eq!(text(&["<0041> 1"], "bfchar", &[long], "410041"), [None, Some('Y')], "the entry of the longer code");
     let both = ["<41> 2", "<0041> 1"];
-    assert_eq!(text(&both, "bfchar", &[short, long], "410041"), [x.clone(), y.clone()], "an entry for each");
-    assert_eq!(text(&both, "cidchar", &["<41> 88", "<0041> 89"], "410041"), [x.clone(), y], "a numeric entry for each");
-    assert_eq!(text(&["<0041> 1"], "bfchar", &[short], "0041"), [x], "an entry written with another length");
+    assert_eq!(text(&both, "bfchar", &[short, long], "410041"), [Some('X'), Some('Y')], "an entry for each");
+    assert_eq!(text(&both, "cidchar", &["<41> 88", "<0041> 89"], "410041"), [Some('X'), Some('Y')], "a numeric entry for each");
+    assert_eq!(text(&["<0041> 1"], "bfchar", &[short], "0041"), [Some('X')], "an entry written with another length");
 }
 
 /// A byte that starts no code, and the first byte of a code that the string cuts off, are stepped
