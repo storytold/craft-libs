@@ -9,7 +9,7 @@ use craft_ui::canvas_controls::CanvasControlWords;
 use craft_ui::canvas_controls::brush::{
     BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor, ResizeAxes, ResizeChords,
 };
-use craft_ui::primitives::{Draw, PaintShape};
+use craft_ui::primitives::Draw;
 use egui::Pos2;
 
 use super::{BrushSizes, EditPhase, SelectMaskTool, SelectMaskToolOptions};
@@ -516,9 +516,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         let screen = |points: &[Point]| points.iter().map(|p| view.to_screen(*p)).collect::<Vec<Pos2>>();
         let stroke = |tool: SelectMaskTool, points: &[Point]| {
             let radius = (self.options.sizes.get(tool) / 2.0 * view.zoom) as f32;
-            for at in screen(points) {
-                draw.fill(&PaintShape::Circle(at, radius), ink);
-            }
+            draw.fill_swept_disc(&screen(points), radius, ink);
         };
         // The released stroke stays until the preview shows it.
         if canvas.gesture.is_none()

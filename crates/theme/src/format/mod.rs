@@ -3,6 +3,12 @@
 //! and [`ThemeDef::validate`] checks a theme against what [`parse`] accepts.
 //!
 //! The library does no I/O: callers hand over bytes and take back text.
+//!
+//! The names a file uses (colour token paths and format keys) are fixed for each [`SCHEMA_VERSION`]: renaming or
+//! removing one raises it, and the `format_names` test holds every version to its list. A file of another version is
+//! refused with both versions named ([`ErrorKind::TooNew`], [`ErrorKind::TooOld`]). When a version change can carry
+//! old files forward, that is a one-step migration from vN to vN+1 that rewrites the file's keys, run on the raw
+//! object between the header check and the parser and kept apart from the parser; there is none yet.
 
 use std::fmt;
 
@@ -111,7 +117,8 @@ pub(crate) fn check_header(raw: &Map<String, Value>, schema: &'static str, versi
     }
     match raw.get("schema_version").and_then(Value::as_u64) {
         Some(v) if v == version => Ok(()),
-        Some(v) if v > version => stop("schema_version", ErrorKind::TooNew { schema_version: v }),
+        Some(v) if v > version => stop("schema_version", ErrorKind::TooNew { schema_version: v, supported: version }),
+        Some(v) if v >= 1 => stop("schema_version", ErrorKind::TooOld { schema_version: v, supported: version }),
         _ => stop("schema_version", ErrorKind::BadSchemaVersion),
     }
 }
@@ -123,6 +130,9 @@ pub struct ThemeFile {
     pub theme: ThemeDef,
     /// The sets carried with the theme, in a file outside the library. Library files never embed.
     pub embedded: Embedded,
+    /// The keys outside colour maps that the format does not read, in the file as parsed: the theme ignores them and
+    /// [`fn@write`] keeps them. A key whose name changed in a later format shows up here.
+    pub unknown_keys: Vec<UnknownKey>,
     #[plain_data(assume = "serde_json values: plain data with no interior mutability")]
     raw: Map<String, Value>,
 }
@@ -131,7 +141,7 @@ pub struct ThemeFile {
 /// when [`ThemeDef::validate`] does.
 pub fn to_file(theme: &ThemeDef) -> Result<ThemeFile, FormatErrors> {
     theme.validate()?;
-    Ok(ThemeFile { theme: theme.clone(), embedded: Embedded::default(), raw: Map::new() })
+    Ok(ThemeFile { theme: theme.clone(), embedded: Embedded::default(), unknown_keys: Vec::new(), raw: Map::new() })
 }
 
 /// The sets a theme file outside the library carries under `embedded`, so the theme travels as one file: the icon pack
@@ -177,6 +187,15 @@ pub enum ErrorKind {
     TooNew {
         /// The file's `schema_version`.
         schema_version: u64,
+        /// The `schema_version` this build reads.
+        supported: u64,
+    },
+    /// Written by an older format than this build reads, with no migration to it.
+    TooOld {
+        /// The file's `schema_version`.
+        schema_version: u64,
+        /// The `schema_version` this build reads.
+        supported: u64,
     },
     /// `schema_version` is missing or not a positive integer.
     BadSchemaVersion,
@@ -247,12 +266,42 @@ pub struct FormatError {
     pub kind: ErrorKind,
 }
 
+/// A JSON path as displayed: dot-separated, a segment containing a dot quoted (`dark."surface.panel"`).
+fn path_string(path: &[String]) -> String {
+    let segments: Vec<String> = path.iter().map(|s| if s.contains('.') || s.is_empty() { format!("\"{s}\"") } else { s.clone() }).collect();
+    segments.join(".")
+}
+
+/// A key outside the colour maps that the format does not read ([`ThemeFile::unknown_keys`]).
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
+pub struct UnknownKey {
+    /// The JSON path: object keys from the top, the unknown key last.
+    pub path: Vec<String>,
+}
+
+impl UnknownKey {
+    /// The path as displayed, as [`FormatError::path_string`].
+    pub fn path_string(&self) -> String {
+        path_string(&self.path)
+    }
+
+    /// What the reader does with it, as a sentence fragment.
+    pub fn message(&self) -> &'static str {
+        "unknown key, ignored"
+    }
+}
+
+impl fmt::Display for UnknownKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path_string(), self.message())
+    }
+}
+
 impl FormatError {
     /// The path as displayed: dot-separated, a segment containing a dot quoted
     /// (`dark."surface.panel"`).
     pub fn path_string(&self) -> String {
-        let segments: Vec<String> = self.path.iter().map(|s| if s.contains('.') || s.is_empty() { format!("\"{s}\"") } else { s.clone() }).collect();
-        segments.join(".")
+        path_string(&self.path)
     }
 
     /// What is wrong, as a sentence fragment.
@@ -265,7 +314,12 @@ impl FormatError {
             ErrorKind::Json(e) => format!("not JSON: {e}"),
             ErrorKind::NotObject => "not a JSON object".to_owned(),
             ErrorKind::OtherSchema { schema, expected } => format!("schema is {schema:?}, not {expected:?}"),
-            ErrorKind::TooNew { schema_version } => format!("schema_version {schema_version} is newer than this build reads"),
+            ErrorKind::TooNew { schema_version, supported } => {
+                format!("schema_version {schema_version} is newer than this build reads ({supported})")
+            }
+            ErrorKind::TooOld { schema_version, supported } => {
+                format!("schema_version {schema_version} is older than this build reads ({supported}), and no migration reads it")
+            }
             ErrorKind::BadSchemaVersion => "not a positive integer".to_owned(),
             ErrorKind::Missing => "missing".to_owned(),
             ErrorKind::WrongType { expected } => format!("expected {expected}"),
@@ -313,6 +367,7 @@ impl FormatErrors {
                     | ErrorKind::NotObject
                     | ErrorKind::OtherSchema { .. }
                     | ErrorKind::TooNew { .. }
+                    | ErrorKind::TooOld { .. }
                     | ErrorKind::BadSchemaVersion
             )
         };

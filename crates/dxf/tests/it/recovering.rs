@@ -1,6 +1,6 @@
 //! `parse_recovering`: what a damaged or truncated file still holds.
 
-use craft_dxf::{DxfError, parse, parse_recovering, section_slices, write_binary};
+use craft_dxf::{DxfError, parse, parse_recovering, parse_recovering_with_limit, section_slices, write_binary};
 
 const WHOLE: &str = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nA\n0\nENDSEC\n0\nEOF\n";
 
@@ -33,6 +33,20 @@ fn a_file_cut_after_a_group_code_keeps_the_groups_before_it() {
     // The section it was cut in still has its records.
     let s = section_slices(&tags);
     assert_eq!((s.len(), s[0].name, s[0].tags.len()), (1, "ENTITIES", 1));
+}
+
+#[test]
+fn a_damaged_file_is_read_within_the_callers_limit() {
+    // Four groups, a damaged pair of lines and one group more.
+    let text = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nA\n<<garbage>>\nmore\n0\nCIRCLE\n";
+    let (tags, damaged) = parse_recovering_with_limit(text.as_bytes(), 6).unwrap();
+    assert_eq!((tags.len(), damaged), (4, Some(9)));
+    assert!(matches!(parse_recovering_with_limit(text.as_bytes(), 5), Err(DxfError::TooLarge { tags: 6, limit: 5 })));
+    // The six groups of a binary file.
+    let tags = parse(WHOLE.as_bytes()).unwrap();
+    let binary = write_binary(&tags, true).unwrap();
+    assert_eq!(parse_recovering_with_limit(&binary, 6).unwrap(), (tags, None));
+    assert!(matches!(parse_recovering_with_limit(&binary, 5), Err(DxfError::TooLarge { tags: 6, limit: 5 })));
 }
 
 #[test]

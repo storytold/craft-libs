@@ -37,12 +37,21 @@ impl Plugin for RuntimePlugin {
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
         crate::runtime::egui::sizing::note_foreign_output(ctx, output);
+        let discarded = super::sizing::output_discarded(ctx, output);
+        crate::runtime::windows::take_back_left_out(ctx, discarded);
+        if crate::runtime::windows::closes_after_last_document(ctx, discarded) {
+            super::viewports::close_root_in(ctx, output);
+        }
+        crate::runtime::windows::note_commands(ctx, super::viewports::commanded(output));
         // Dangling `controls` go first, so the settled tree the testing module reads is the one the platform gets.
         crate::runtime::egui::access::drop_dangling_relations(output);
-        crate::runtime::egui::access::settle_output(ctx, output);
+        crate::runtime::egui::access::settle_output(ctx, output, discarded);
         #[cfg(target_arch = "wasm32")]
         if let Some(update) = &output.platform_output.accesskit_update {
-            self.access.output(update);
+            // A page has one viewport of its own, the root; the others show inside it.
+            let settled = crate::runtime::egui::access::settled_tree(ctx, egui::ViewportId::ROOT);
+            let none = std::collections::HashMap::new();
+            self.access.output(update, settled.as_deref().map_or(&none, |tree| tree.own_sizes()));
         }
         crate::runtime::egui::output::open_requested(ctx, output);
     }

@@ -134,35 +134,18 @@ fn links_from_remote_to_loopback_are_refused() {
     assert_eq!(local.check_link(&remote), Ok(()));
 }
 
+/// The (reference, expected) rows of a fixture with one tab-separated pair per line.
+fn examples(fixture: &str) -> Vec<(&str, &str)> {
+    fixture.lines().map(|line| line.split_once('\t').unwrap_or_else(|| panic!("no tab in {line:?}"))).collect()
+}
+
 // RFC 3986 §5.4.1: the normal examples, hosts moved under example domains (the non-http "g:h" is
 // refused, as this crate only knows http and https).
 #[test]
 fn resolves_normal_examples() {
     let base = Address::parse("http://a.example.com/b/c/d;p?q").unwrap();
-    let cases = [
-        ("g", "http://a.example.com/b/c/g"),
-        ("./g", "http://a.example.com/b/c/g"),
-        ("g/", "http://a.example.com/b/c/g/"),
-        ("/g", "http://a.example.com/g"),
-        ("//g.example.org", "http://g.example.org/"),
-        ("?y", "http://a.example.com/b/c/d;p?y"),
-        ("g?y", "http://a.example.com/b/c/g?y"),
-        ("#s", "http://a.example.com/b/c/d;p?q"),
-        ("g#s", "http://a.example.com/b/c/g"),
-        ("g?y#s", "http://a.example.com/b/c/g?y"),
-        (";x", "http://a.example.com/b/c/;x"),
-        ("g;x", "http://a.example.com/b/c/g;x"),
-        ("g;x?y#s", "http://a.example.com/b/c/g;x?y"),
-        ("", "http://a.example.com/b/c/d;p?q"),
-        (".", "http://a.example.com/b/c/"),
-        ("./", "http://a.example.com/b/c/"),
-        ("..", "http://a.example.com/b/"),
-        ("../", "http://a.example.com/b/"),
-        ("../g", "http://a.example.com/b/g"),
-        ("../..", "http://a.example.com/"),
-        ("../../", "http://a.example.com/"),
-        ("../../g", "http://a.example.com/g"),
-    ];
+    let cases = examples(include_str!("testdata/rfc3986-normal-examples.tsv"));
+    assert_eq!(cases.len(), 22);
     for (reference, expected) in cases {
         assert_eq!(base.resolve(reference).unwrap().as_str(), expected, "{reference:?}");
     }
@@ -173,26 +156,8 @@ fn resolves_normal_examples() {
 #[test]
 fn resolves_abnormal_examples() {
     let base = Address::parse("http://a.example.com/b/c/d;p?q").unwrap();
-    let cases = [
-        ("../../../g", "http://a.example.com/g"),
-        ("../../../../g", "http://a.example.com/g"),
-        ("/./g", "http://a.example.com/g"),
-        ("/../g", "http://a.example.com/g"),
-        ("g.", "http://a.example.com/b/c/g."),
-        (".g", "http://a.example.com/b/c/.g"),
-        ("g..", "http://a.example.com/b/c/g.."),
-        ("..g", "http://a.example.com/b/c/..g"),
-        ("./../g", "http://a.example.com/b/g"),
-        ("./g/.", "http://a.example.com/b/c/g/"),
-        ("g/./h", "http://a.example.com/b/c/g/h"),
-        ("g/../h", "http://a.example.com/b/c/h"),
-        ("g;x=1/./y", "http://a.example.com/b/c/g;x=1/y"),
-        ("g;x=1/../y", "http://a.example.com/b/c/y"),
-        ("g?y/./x", "http://a.example.com/b/c/g?y/./x"),
-        ("g?y/../x", "http://a.example.com/b/c/g?y/../x"),
-        ("g#s/./x", "http://a.example.com/b/c/g"),
-        ("g#s/../x", "http://a.example.com/b/c/g"),
-    ];
+    let cases = examples(include_str!("testdata/rfc3986-abnormal-examples.tsv"));
+    assert_eq!(cases.len(), 18);
     for (reference, expected) in cases {
         assert_eq!(base.resolve(reference).unwrap().as_str(), expected, "{reference:?}");
     }

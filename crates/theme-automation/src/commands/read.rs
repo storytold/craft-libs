@@ -299,15 +299,22 @@ pub(super) fn theme_check(host: &mut dyn Host, params: &Map<String, Value>) -> R
     Ok(report)
 }
 
-/// A theme file's errors, or its failing contrast pairs for the theme and each of its apps in both contrasts, in the
-/// shape of `theme.contrast`'s `issues`: `{errors: [{path, message}], warnings: [{app, contrast, fg, bg, ratio, minimum,
-/// modes}]}`.
+/// A theme file's errors, or its unknown keys and its failing contrast pairs for the theme and each of its apps in both
+/// contrasts, the pairs in the shape of `theme.contrast`'s `issues`: `{errors: [{path, message}], unknown_keys: [{path,
+/// message}], warnings: [{app, contrast, fg, bg, ratio, minimum, modes}]}`.
 pub fn check_bytes(bytes: &[u8]) -> Value {
     match format::parse_shared(bytes) {
         Err(errors) => {
             let errors: Vec<Value> = errors.0.iter().map(|e| json!({ "path": e.path_string(), "message": e.message() })).collect();
-            json!({ "errors": errors, "warnings": [] })
+            json!({ "errors": errors, "unknown_keys": [], "warnings": [] })
         }
-        Ok(file) => json!({ "errors": [], "warnings": issue_rows(&file.theme, None, &[Contrast::Standard, Contrast::High]) }),
+        Ok(file) => {
+            let unknown: Vec<Value> = file.unknown_keys.iter().map(|k| json!({ "path": k.path_string(), "message": k.message() })).collect();
+            json!({
+                "errors": [],
+                "unknown_keys": unknown,
+                "warnings": issue_rows(&file.theme, None, &[Contrast::Standard, Contrast::High]),
+            })
+        }
     }
 }

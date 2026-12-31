@@ -2,12 +2,17 @@
 //! actions; a footer bar with a start group shows it at the start edge and the rest from the end edge.
 
 use craft_behavior::IconId;
-use craft_ui::buttons::IconButton;
-use craft_ui::choice::Segmented;
+use craft_theme::variant::Tone;
+use craft_ui::buttons::Link;
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, ListDrag, Props as _, RowAlign, Show as _, ShowContainer as _};
+use craft_ui::dialog::Dialog;
+use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::sections::{
-    DialogRole, DropAction, FooterAction, FooterBar, FooterButton, ReorderableSections, SectionKey, SectionLayout, SectionSpec,
+    DialogFooterLook, DialogRole, DropAction, FooterAction, FooterBar, FooterButton, ReorderableSections, SectionKey, SectionLayout, SectionSpec,
 };
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::tile_grid::{ThumbnailSlider, TileZoom};
@@ -48,6 +53,38 @@ fn a_footer_row_narrows_its_slider_to_leave_the_footer_bar_its_actions() {
     assert!(end(&actions) <= width + 0.5, "the actions end at {} past a {width}-point row", end(&actions));
     assert!(slider.width() < wide.width() - 0.5, "the slider kept its width {} in a narrow row", slider.width());
     assert!(slider.max.x <= start(&actions) + 0.5, "the slider {slider:?} runs into the actions {actions:?}");
+}
+
+/// The rects of a footer bar's six actions, the first three at its start, and of the button after the bar, in a row
+/// sized from its content in a room `width` wide.
+fn footer_and_button(width: f32) -> (Vec<Rect>, Rect) {
+    let seen = Rc::new(RefCell::new((Vec::new(), Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            let actions = ["ban", "check", "copy", "trash", "plus", "more"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+            let bar = FooterBar::actions(actions).at_start(3).show_footer(ui);
+            let button = Button::new("Go").show(ui).rect;
+            *out.borrow_mut() = (bar.responses.iter().map(|response| response.rect).collect(), button);
+        });
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.borrow().clone()
+}
+
+/// A footer bar in a row sized from its content moves actions to another line within the width the row gives it, and
+/// the control after it ends inside the room.
+#[trial]
+fn a_footer_bar_in_a_content_sized_row_leaves_the_control_after_it_its_room() {
+    let end = |rects: &[Rect]| rects.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
+    let (wide, _) = footer_and_button(900.0);
+    assert!(wide.iter().all(|rect| (rect.min.y - wide[0].min.y).abs() <= 0.5), "a wide room holds the actions on one line: {wide:?}");
+    // A room that the bar fills with its actions on one line.
+    let width = end(&wide) + 1.0;
+    let (actions, button) = footer_and_button(width);
+    assert!(button.is_positive() && button.max.x <= width + 0.5, "the button ends at {} past a {width}-point room", button.max.x);
+    assert_eq!(actions.len(), wide.len(), "the bar shows every action: {actions:?}");
+    assert!(end(&actions) <= button.min.x + 0.5, "the actions {actions:?} run into the button {button:?}");
 }
 
 /// The rects of a footer bar's four actions whose first two sit at the start edge, in a bar `WIDE` points wide.
@@ -657,9 +694,9 @@ fn a_footer_bar_beside_leading_controls_in_a_content_column_settles_at_every_wid
 
 #[trial]
 fn a_footer_bar_moves_its_buttons_below_leading_controls_when_they_do_not_fit_beside_them() {
-    let (_, wide) = dialog_buttons(900.0, false);
+    let (_, wide) = dialog_buttons(900.0, false, None);
     let width = wide.iter().map(Rect::width).fold(0.0, f32::max) + 8.0;
-    let (bar, buttons) = dialog_buttons(width, true);
+    let (bar, buttons) = dialog_buttons(width, true, None);
     assert!(buttons.iter().all(|rect| bar.expand(0.5).contains_rect(*rect)), "buttons overflow the bar {bar:?}: {buttons:?}");
 }
 
@@ -697,8 +734,8 @@ fn a_focused_leading_control_keeps_its_focus_when_the_end_group_moves_below_it()
 }
 
 /// The rect of a bar of four dialog buttons and the rect of each button, in a room `width` wide; `leading` puts a
-/// control at the start of the buttons' line.
-fn dialog_buttons(width: f32, leading: bool) -> (Rect, Vec<Rect>) {
+/// control at the start of the buttons' line. `look` selects the footer convention when given.
+fn dialog_buttons(width: f32, leading: bool, look: Option<DialogFooterLook>) -> (Rect, Vec<Rect>) {
     let seen = Rc::new(RefCell::new(Rect::NOTHING));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
@@ -715,6 +752,9 @@ fn dialog_buttons(width: f32, leading: bool) -> (Rect, Vec<Rect>) {
         };
         *out.borrow_mut() = output.response.rect;
     });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
     fixture.room(Vec2::new(width, 200.0)).settle();
     let buttons = DIALOG_BUTTONS.iter().map(|label| fixture.by_label(label).map_or(Rect::NOTHING, |target| target.rect)).collect();
     (*seen.borrow(), buttons)
@@ -725,7 +765,7 @@ fn dialog_buttons(width: f32, leading: bool) -> (Rect, Vec<Rect>) {
 #[trial]
 fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
     for leading in [false, true] {
-        let (bar, buttons) = dialog_buttons(240.0, leading);
+        let (bar, buttons) = dialog_buttons(240.0, leading, None);
         for (label, rect) in DIALOG_BUTTONS.iter().zip(&buttons) {
             assert!(rect.is_positive(), "leading {leading}: {label} is shown: {rect:?}");
             assert!(bar.expand(0.5).contains_rect(*rect), "leading {leading}: {label} at {rect:?} lies outside the bar {bar:?}");
@@ -734,11 +774,192 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
         let top_line = buttons.iter().map(|rect| rect.max.y).fold(f32::INFINITY, f32::min);
         assert!(buttons.iter().any(|rect| rect.min.y > top_line - 0.5), "leading {leading}: the buttons take more lines: {buttons:?}");
 
-        let (bar, buttons) = dialog_buttons(900.0, leading);
+        let (bar, buttons) = dialog_buttons(900.0, leading, None);
         assert!(buttons.iter().all(|rect| (rect.min.y - buttons[0].min.y).abs() < 0.5), "leading {leading}: one line in a wide bar: {buttons:?}");
         let end = buttons.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
         assert!(end > bar.max.x - 1.0, "leading {leading}: the buttons end at {end}, short of the bar's end {}", bar.max.x);
     }
+}
+
+#[trial]
+fn wrapped_dialog_buttons_without_leading_controls_align_each_line_to_the_configured_edge() {
+    for look in [DialogFooterLook::Start, DialogFooterLook::End] {
+        let (bar, buttons) = dialog_buttons(240.0, false, Some(look));
+        assert!(buttons.iter().all(|rect| rect.is_positive() && bar.expand(0.5).contains_rect(*rect)), "{look:?}: inside {bar:?}: {buttons:?}");
+        assert!(buttons.iter().any(|rect| (rect.top() - buttons[0].top()).abs() > 0.5), "{look:?}: the buttons wrap: {buttons:?}");
+
+        let distance_to_edge = |rect: &Rect| {
+            if look == DialogFooterLook::Start { rect.left() - bar.left() } else { bar.right() - rect.right() }
+        };
+        for button in &buttons {
+            let distance = buttons.iter().filter(|rect| (rect.top() - button.top()).abs() < 0.5).map(distance_to_edge).fold(f32::INFINITY, f32::min);
+            assert!(distance.abs() <= 0.5, "{look:?}: each line reaches the edge of {bar:?}: {buttons:?}");
+        }
+    }
+}
+
+/// Dialog buttons that do not fit beside the leading control but fit one line of the bar move below it together, and
+/// buttons that take more lines end each line at the bar's end edge.
+#[trial]
+fn dialog_buttons_that_leave_the_leading_line_stay_together_at_the_end_edge() {
+    let (_, wide) = dialog_buttons(900.0, false, None);
+    let button = wide[0].width();
+    // Room for the four buttons and the space between them, and none for the control beside them.
+    let line = wide.iter().map(Rect::right).fold(f32::NEG_INFINITY, f32::max) - wide.iter().map(Rect::left).fold(f32::INFINITY, f32::min);
+    let (bar, buttons) = dialog_buttons(line + 4.0, true, None);
+    assert!(buttons.iter().all(|rect| (rect.center().y - buttons[0].center().y).abs() < 0.5), "one line below the control: {buttons:?}");
+    assert!(buttons.iter().all(|rect| bar.expand(0.5).contains_rect(*rect)), "inside {bar:?}: {buttons:?}");
+
+    for leading in [false, true] {
+        let (bar, buttons) = dialog_buttons(line - button / 2.0, leading, None);
+        let lines: Vec<f32> = buttons.iter().map(|rect| rect.top()).collect();
+        assert!(lines.iter().any(|top| (top - lines[0]).abs() > 0.5), "leading {leading}: more than one line: {buttons:?}");
+        for top in lines {
+            let end = buttons.iter().filter(|rect| (rect.top() - top).abs() < 0.5).map(Rect::right).fold(f32::NEG_INFINITY, f32::max);
+            assert!((end - bar.right()).abs() < 1.0, "leading {leading}: each line ends at the edge of {bar:?}: {buttons:?}");
+        }
+    }
+}
+
+/// Dialog buttons take a line below a leading button when sharing its line would shorten its label.
+#[trial]
+fn dialog_buttons_move_below_a_leading_button_to_keep_its_label_whole() {
+    const LEADING: &str = "Restore the Default Settings for This Panel";
+    let mut fixture = Fixture::new(|ui| {
+        FooterBar::buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)]).show_footer_leading(
+            ui,
+            |ui, _| {
+                Button::new(LEADING).show(ui);
+            },
+        );
+    });
+    let rects = |fixture: &Fixture| [LEADING, "Cancel", "OK"].map(|label| fixture.by_label(label).expect(label).rect);
+    let wide = Vec2::new(900.0, 200.0);
+    fixture.room(wide).settle();
+    let [leading, cancel, ok] = rects(&fixture);
+    let end_width = cancel.union(ok).width();
+    // Each group fits the narrow bar on its own. The two groups together exceed its width by a small amount.
+    let width = leading.width() + end_width - leading.height() / 4.0;
+    assert!(width > leading.width().max(end_width));
+    fixture.room(Vec2::new(width, wide.y)).settle();
+
+    let [leading, cancel, ok] = rects(&fixture);
+    assert!(
+        leading.bottom() <= cancel.top().min(ok.top()) + 0.5,
+        "the dialog buttons stand below the leading button: {leading:?}, {cancel:?}, {ok:?}"
+    );
+    assert!((cancel.center().y - ok.center().y).abs() < 0.5, "the dialog buttons share a line: {cancel:?}, {ok:?}");
+    let run = fixture.texts().iter().find(|run| run.text == LEADING).expect("the leading label is painted");
+    assert!(!run.elided && run.clip.contains_rect(run.rect), "the leading label is whole: {run:?}");
+
+    fixture.room(wide).settle();
+    let [leading, cancel, ok] = rects(&fixture);
+    assert!(
+        [cancel, ok].iter().all(|rect| (rect.center().y - leading.center().y).abs() < 0.5 && rect.left() >= leading.right()),
+        "all three buttons share a line: {leading:?}, {cancel:?}, {ok:?}"
+    );
+}
+
+/// Leading controls in a row that wraps by itself, a check box with a long label and a link, leave the dialog buttons
+/// whole at every width, beside them or below them.
+#[trial]
+fn dialog_buttons_stay_whole_beside_leading_controls_that_wrap() {
+    const CHECK: &str = "Show a dot when there is something new";
+    const LINK: &str = "Release Notes";
+    fn leading(ui: &mut Ui) {
+        Row::new().fill_width().center_line().wrap(true).show(ui, |ui, _| {
+            Checkbox::new(Bind::given(true)).label(CHECK).show(ui);
+            Link::new(LINK).show(ui);
+        });
+    }
+    let mut bad = Vec::new();
+    for (labels, in_dialog, rtl) in [
+        (&["Go"][..], true, false),
+        (&["Go"], true, true),
+        (&["Cancel", "Go"], true, false),
+        (&["Go"], false, false),
+        (&["Cancel", "Go"], false, false),
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let roles = [DialogRole::Accept, DialogRole::Cancel];
+            let buttons = labels.iter().rev().zip(roles).map(|(label, role)| FooterButton::new(*label, role));
+            if in_dialog {
+                Dialog::new("List").buttons(buttons).footer(|ui, _| leading(ui)).show(ui, |ui, _| {
+                    Text::new("A line of the body that is longer than the controls of the footer beside each other, so it wraps.").show(ui);
+                });
+            } else {
+                FooterBar::buttons(buttons).show_footer_leading(ui, |ui, _| leading(ui));
+            }
+        });
+        if rtl {
+            fixture.direction(craft_ui::runtime::env::Direction::Rtl);
+        }
+        for width in [640.0, 480.0, 400.0, 360.0, 320.0, 290.0, 270.0, 240.0, 180.0] {
+            fixture.window(Vec2::new(width, 400.0)).settle();
+            fixture.advance(1.0).settle();
+            for label in labels {
+                let button = fixture.by_label(label).expect(label);
+                let shown = fixture.texts().iter().find(|run| run.text == *label).map_or(Rect::NOTHING, |run| run.clip);
+                let clear = [CHECK, LINK].iter().all(|other| {
+                    let other = fixture.by_label(other).expect(other).rect;
+                    !other.shrink(0.5).intersects(button.rect)
+                });
+                if !shown.expand(0.5).contains_rect(button.rect) || !clear {
+                    bad.push((in_dialog, labels, width, button.rect, shown));
+                }
+            }
+            let check = fixture.by_label(CHECK).expect(CHECK).rect;
+            let group = labels.iter().map(|label| fixture.by_label(label).expect(label).rect).fold(Rect::NOTHING, Rect::union);
+            let at = format!("{labels:?} at {width}, dialog {in_dialog}, rtl {rtl}: {group:?} with {check:?}");
+            if labels.len() == 2 && width < 200.0 {
+                // The two buttons do not fit one line.
+                assert!(group.top() >= check.bottom() - 0.5, "below the leading controls, {at}");
+                continue;
+            }
+            // The dialog stands in the middle of the window, so the footer's two margins are equal.
+            let (start, end) = if rtl { (width - check.right(), group.left()) } else { (check.left(), width - group.right()) };
+            assert!((end - start).abs() < 2.0, "at the end edge, {at}");
+        }
+    }
+    assert!(bad.is_empty(), "every button is whole: {bad:#?}");
+}
+
+/// A message leading a bar of actions, on one line or wrapped onto more, leaves the actions whole, in a bar given its
+/// width and in one that a dialog sizes from its content.
+#[trial]
+fn a_message_leading_a_bar_of_actions_leaves_them_whole() {
+    let long = "This shortcut is already the shortcut of Zoom at the pointer. ".repeat(5);
+    let mut heights = Vec::new();
+    for (in_dialog, message) in [(false, "Not saved."), (false, &long), (true, "Not saved."), (true, &long)] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (out, words) = (Rc::clone(&seen), message.to_owned());
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = |ui: &mut Ui| {
+                let actions = ["new_folder", "trash", "more"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+                let (output, _) = FooterBar::actions(actions).show_footer_leading(ui, |ui, _| {
+                    Notice::new(Tone::Bad, words.clone()).layout(NoticeLayout::Inline).show(ui);
+                });
+                *out.borrow_mut() = output.responses.iter().map(|response| (response.rect, response.interact_rect)).collect::<Vec<_>>();
+            };
+            if in_dialog {
+                let mut open = true;
+                Dialog::new("Bins").opened(Bind::bound(&mut open)).show(ui, |ui, _| bar(ui));
+            } else {
+                bar(ui);
+            }
+        });
+        fixture.room(Vec2::new(900.0, 400.0)).settle();
+        let text = fixture.texts().iter().find(|run| run.text == message).expect("the message is painted");
+        assert!(text.clip.expand(0.5).contains_rect(text.rect), "in a dialog {in_dialog}, {message}: the message is cut");
+        heights.push(text.rect.height());
+        let actions = seen.borrow().clone();
+        assert_eq!(actions.len(), 3);
+        for (rect, shown) in actions {
+            assert!(rect.is_positive() && shown.expand(0.5).contains_rect(rect), "in a dialog {in_dialog}, {message}: {rect:?} is cut to {shown:?}");
+        }
+    }
+    let wraps = heights.chunks(2).all(|pair| pair[1] > 1.5 * pair[0]);
+    assert!(wraps, "the long message takes more lines than the short one: {heights:?}");
 }
 
 /// Under `RowUnitCount::Asked`, a media bin's footer, three view modes and a bare thumbnail slider leading six actions,

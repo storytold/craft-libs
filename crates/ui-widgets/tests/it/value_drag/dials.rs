@@ -3,9 +3,10 @@
 //! its edges.
 
 use craft_behavior::Mixed;
-use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::contract::{Bind, ContainerProps, EditResponse, Props as _, Show as _, ShowContainer as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointMark, PointPicker, PointPickerLeast};
+use craft_ui::value_drag::{AngleDial, DialDrag, DialDragAxes, DialDragModifiers, DialTravel, PointDrag, PointMark, PointPicker, PointPickerLeast};
+use craft_ui_test_kit::body::Slab;
 use egui::{Key, Modifiers, Ui, Vec2};
 
 fn at_turn_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -18,6 +19,11 @@ fn quarter_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 fn quarter_end_wrapping(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AngleDial::new(data.bind("angle", 90.0)).range(0.0..=90.0).wrap(true).label("Angle").show(ui).into()
+}
+
+/// A pointing dial over one turn, away from the value it resets to.
+fn pointing_with_reset(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    AngleDial::new(data.bind("angle", 120.0).reset(0.0)).label("Angle").show(ui).into()
 }
 
 fn shown(show: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> Fixture {
@@ -54,6 +60,150 @@ fn a_dial_wraps_round_a_turn_and_stops_at_the_ends_of_a_narrower_range() {
     let mut wraps = focused(quarter_end_wrapping);
     key(&mut wraps, Key::ArrowRight, Modifiers::NONE);
     assert_eq!(angle(&wraps), 1.0, "a range that wraps by choice continues from its start");
+
+    key(&mut stops, Key::Home, Modifiers::NONE);
+    assert_eq!(angle(&stops), 0.0, "Home goes to the start of a range that does not wrap");
+    key(&mut stops, Key::End, Modifiers::NONE);
+    assert_eq!(angle(&stops), 90.0, "End goes to its end");
+
+    // The ends of a range that wraps are one place on the circle, so neither key has one end to go to.
+    for (mut dial, which) in [(wraps, "a range that wraps by choice"), (turn, "a one-turn dial")] {
+        let before = angle(&dial);
+        key(&mut dial, Key::Home, Modifiers::NONE);
+        assert_eq!(angle(&dial), before, "Home leaves {which} where it is");
+        key(&mut dial, Key::End, Modifiers::NONE);
+        assert_eq!(angle(&dial), before, "End leaves {which} where it is");
+    }
+}
+
+#[trial]
+fn larger_keyboard_steps_preserve_a_dials_fine_grid_and_start_at_the_current_value() {
+    let mut dial = focused(|ui, data| {
+        AngleDial::new(data.bind("angle", 3.0)).label("Tuning").range(0.0..=2400.0).step(1.0).key_step(2.3).drag(DialDrag::Relative).show(ui).into()
+    });
+    let start = angle(&dial);
+    key(&mut dial, Key::ArrowUp, Modifiers::NONE);
+    let regular = angle(&dial) - start;
+    key(&mut dial, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(angle(&dial), start, "the arrow round trip keeps an off-increment starting value");
+    key(&mut dial, Key::ArrowUp, Modifiers::ALT);
+    let fine = angle(&dial) - start;
+    assert!(fine >= 1.0 && fine < regular, "fine input must move by at least one grid step");
+    assert_eq!(fine.fract(), 0.0, "fine steps still land on a whole tuning unit");
+    let node = dial.by_label("Tuning").expect("the dial").node;
+    assert_eq!(dial.tree().numeric_of(node).and_then(|n| n.step), Some(regular));
+}
+
+#[trial]
+fn shift_can_fine_tune_a_dial_without_changing_its_page_step() {
+    let mut dial = focused(|ui, data| {
+        AngleDial::new(data.bind("angle", 603.0))
+            .label("Tuning")
+            .range(0.0..=2400.0)
+            .step(1.0)
+            .key_step(24.0)
+            .drag(DialDrag::Relative)
+            .shift_fine_arrows(true)
+            .show(ui)
+            .into()
+    });
+    let start = angle(&dial);
+    key(&mut dial, Key::ArrowUp, Modifiers::SHIFT);
+    let fine = angle(&dial) - start;
+    key(&mut dial, Key::ArrowLeft, Modifiers::ALT);
+    assert_eq!(angle(&dial), start, "Alt reverses a Shift step");
+    key(&mut dial, Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(angle(&dial) - start, fine, "Shift also fine-tunes horizontal arrows");
+    key(&mut dial, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(angle(&dial), start);
+    key(&mut dial, Key::ArrowUp, Modifiers::NONE);
+    let regular = angle(&dial) - start;
+    assert!(fine > 0.0 && fine < regular);
+    key(&mut dial, Key::ArrowDown, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(angle(&dial), start, "the two modifiers still cancel");
+    key(&mut dial, Key::PageUp, Modifiers::NONE);
+    assert!(angle(&dial) - start > regular, "Page Up still takes a large step");
+}
+
+#[trial]
+fn fine_dial_arrows_keep_home_and_end_distinct_from_large_command_steps() {
+    use craft_host::target::Os;
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        let mut dial = shown(|ui, data| {
+            AngleDial::new(data.bind("angle", 0.5))
+                .label("Pitch")
+                .range(0.0..=1.0)
+                .step(0.001)
+                .key_step(0.01)
+                .drag(DialDrag::Relative)
+                .shift_fine_arrows(true)
+                .show(ui)
+                .into()
+        });
+        dial.os(os).settle();
+        key(&mut dial, Key::Tab, Modifiers::NONE);
+        let start = angle(&dial);
+        key(&mut dial, Key::PageUp, Modifiers::NONE);
+        let page = angle(&dial);
+        assert!(page > start);
+        for (lower, raise) in [(Key::ArrowDown, Key::ArrowUp), (Key::ArrowLeft, Key::ArrowRight)] {
+            key(&mut dial, lower, Modifiers::COMMAND);
+            assert_eq!(angle(&dial), start, "{os:?} {lower:?} reverses one page");
+            key(&mut dial, raise, Modifiers::COMMAND);
+            assert_eq!(angle(&dial), page, "{os:?} {raise:?} moves one page");
+        }
+        key(&mut dial, Key::End, Modifiers::NONE);
+        assert!(angle(&dial) > page);
+        key(&mut dial, Key::Home, Modifiers::NONE);
+        assert!(angle(&dial) < start);
+    }
+}
+
+/// A fixed angular Page step sent a normalized pan dial straight to its end. Relative dials use their own
+/// coarse step across different scales, while a pointing dial still pages by an octant.
+#[trial]
+fn page_keys_follow_a_relative_dials_scale_and_a_pointing_dials_angle() {
+    for (name, min, max, step) in [("Pan", -1.0, 1.0, 0.01), ("MIDI", 0.0, 1.0, 1.0 / 127.0), ("Plugin", 0.0, 1000.0, 1.0)] {
+        let mut value = 0.0;
+        let mut fixture = Fixture::new(move |ui| {
+            AngleDial::new(Bind::bound(&mut value)).label(name).range(min..=max).step(step).drag(DialDrag::Relative).sweep(135.0).show(ui);
+        });
+        fixture.settle();
+        key(&mut fixture, Key::Tab, Modifiers::NONE);
+        let node = fixture.by_label(name).expect("the dial").node;
+        let read = |fixture: &Fixture| fixture.tree().numeric_of(node).and_then(|n| n.value).expect("the dial's value");
+        let start = read(&fixture);
+        key(&mut fixture, Key::PageUp, Modifiers::NONE);
+        let raised = read(&fixture);
+        assert!(raised > start + step && raised < max, "{name} should move several steps and leave room to turn further: {raised}");
+        key(&mut fixture, Key::PageDown, Modifiers::NONE);
+        assert_eq!(read(&fixture), start, "{name} pages back to its starting value");
+        key(&mut fixture, Key::ArrowUp, Modifiers::SHIFT);
+        assert_eq!(read(&fixture), raised, "{name} pages by its coarse step");
+    }
+
+    let mut dial = focused(quarter_end);
+    let quarter = angle(&dial);
+    key(&mut dial, Key::PageDown, Modifiers::NONE);
+    assert_eq!(angle(&dial), quarter / 2.0, "one Page step bisects a quarter turn");
+}
+
+/// A double click away from the centre resets a pointing dial: the first click points the needle, and the second is
+/// the pipeline's reset, which that click's release must not overwrite with the pointed angle. The suite's reset case
+/// clicks the centre, the dial's dead zone, where a release points nowhere and so never reaches that rule.
+#[trial]
+fn a_double_click_off_centre_resets_a_point_dial_to_its_reset_value() {
+    let mut fixture = shown(pointing_with_reset);
+    let face = fixture.by_label("Angle").expect("the dial").rect;
+    let up = face.center() - Vec2::new(0.0, face.height() * 0.3);
+    edits(&mut fixture);
+    fixture.click_at(up);
+    assert_eq!(angle(&fixture), 90.0, "one click points the needle up");
+    edits(&mut fixture);
+    fixture.click_at(up);
+    let second = edits(&mut fixture);
+    assert_eq!(second.iter().filter(|kind| **kind == EditKind::Set).count(), 1, "the second click is one edit: {second:?}");
+    assert_eq!(angle(&fixture), 0.0, "the double click ends at the reset value, not the pointed one");
 }
 
 #[trial]
@@ -166,6 +316,52 @@ fn relative_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     output.into()
 }
 
+/// Assistive actions on a mixer dial still adjust its value when the arrow keys walk the strip.
+#[trial]
+fn a_spatial_dial_leaves_arrows_to_navigation_and_honours_accessible_steps() {
+    use craft_behavior::{NavShape, Roving};
+    use craft_ui::layout_components::Row;
+    use craft_ui::testing::focus::AccessActionKind;
+    let mut fixture = focused(|ui, data| {
+        let mut shown = None;
+        Row::new().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+            shown = Some(AngleDial::new(data.bind("angle", 0.0)).label("Angle").range(0.0..=100.0).drag(DialDrag::Relative).show(ui));
+        });
+        shown.map(Into::into).unwrap_or_default()
+    });
+    let initial = angle(&fixture);
+    key(&mut fixture, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(angle(&fixture), initial);
+    let dial = fixture.by_label("Angle").expect("the dial");
+    fixture.access(AccessActionKind::Increment, &dial).settle();
+    assert!(angle(&fixture) > initial);
+    fixture.access(AccessActionKind::Decrement, &dial).settle();
+    assert_eq!(angle(&fixture), initial);
+}
+
+/// A reverse sweep starts at its clockwise end. Dragging down leaves that end, while the numeric
+/// direction of arrow steps and accessibility actions stays the same as on an ordinary slider.
+#[trial]
+fn a_reversed_sweep_inverts_drag_travel_but_keeps_the_numeric_scale() {
+    let mut fixture = focused(|ui, data| {
+        AngleDial::new(data.bind("angle", 0.0))
+            .label("Angle")
+            .range(0.0..=100.0)
+            .drag(DialDrag::Relative)
+            .sweep(135.0)
+            .reverse_sweep(true)
+            .show(ui)
+            .into()
+    });
+    let at = fixture.by_label("Angle").expect("the dial").rect.center();
+    let start = angle(&fixture);
+    fixture.drag_at(at, Vec2::new(0.0, 12.0));
+    let dragged = angle(&fixture);
+    assert!(dragged > start);
+    key(&mut fixture, Key::ArrowUp, Modifiers::NONE);
+    assert!(angle(&fixture) > dragged);
+}
+
 fn relative_dial_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AngleDial::new(data.bind("angle", 0.0)).label("Angle").range(-100.0..=100.0).drag(DialDrag::Relative).value_text("Center").show(ui).into()
 }
@@ -221,6 +417,118 @@ fn a_relative_dial_ignores_the_press_and_follows_the_drag() {
     assert!(degrees.tree().value_of(node).is_some_and(|value| value.contains('°')));
 }
 
+#[trial]
+fn vertical_dial_travel_ignores_sideways_movement_even_on_a_diagonal() {
+    for modifiers in [DialDragModifiers::Standard, DialDragModifiers::ShiftFine] {
+        let turn = |dx, dy| {
+            let mut fixture = shown(relative_dial);
+            // The starting value is between steps. A sideways drag must leave it there.
+            *fixture.data().value("angle", 0.0) = 0.25_f64;
+            fixture.root_value(DialDragAxes::Vertical).root_value(modifiers).settle();
+            let start = angle(&fixture);
+            let at = fixture.by_label("Angle").expect("the dial").rect.center();
+            fixture.drag_at(at, Vec2::new(dx, dy));
+            angle(&fixture) - start
+        };
+        let down = turn(0.0, 28.0);
+        assert!(down < 0.0);
+        assert_eq!(turn(28.0, 28.0), down);
+        assert_eq!(turn(-28.0, 28.0), down);
+        assert_eq!(turn(28.0, 0.0), 0.0);
+    }
+}
+
+#[trial]
+fn a_clamped_vertical_turn_backs_off_each_limit_without_retracing_the_overshoot() {
+    for reverse in [false, true] {
+        let mut fixture = shown(|ui, data| {
+            let reversed = *data.value("reverse", false);
+            AngleDial::new(data.bind("angle", 0.0))
+                .label("Angle")
+                .range(-100.0..=100.0)
+                .drag(DialDrag::Relative)
+                .sweep(135.0)
+                .reverse_sweep(reversed)
+                .show(ui)
+                .into()
+        });
+        *fixture.data().value("reverse", false) = reverse;
+        fixture.root_value(DialTravel::Fixed(140)).root_value(DialDragAxes::VerticalClamped).root_value(DialDragModifiers::ShiftFine).settle();
+        let at = fixture.by_label("Angle").expect("the dial").rect.center();
+        let up = Vec2::new(0.0, -100.0);
+        fixture.drag_hold_at(at, up);
+        let limit = angle(&fixture);
+        assert!(if reverse { limit < 0.0 } else { limit > 0.0 });
+        let end = at + up * 0.86;
+        fixture.hold(Modifiers::SHIFT).frame(vec![craft_ui::testing::pointer::moved(end)]);
+        let backed_off = angle(&fixture);
+        assert!(backed_off.abs() < limit.abs());
+        fixture.hold(Modifiers::NONE).release_at(end);
+        assert_eq!(angle(&fixture), backed_off);
+    }
+}
+
+#[trial]
+fn shift_fine_scales_only_the_relative_dial_travel_made_while_shift_is_down() {
+    let mut fixture = shown(relative_dial);
+    fixture.root_value(DialTravel::Fixed(140)).root_value(DialDragModifiers::ShiftFine).settle();
+    let at = fixture.by_label("Angle").expect("the dial").rect.center();
+    let motion = Vec2::new(0.0, -14.0);
+    fixture.drag_hold_at(at, motion);
+    let ordinary = angle(&fixture);
+    assert!(ordinary > 0.0);
+    let end = at + motion * 2.0;
+    fixture.hold(Modifiers::SHIFT).frame(vec![craft_ui::testing::pointer::moved(end)]);
+    let reached = angle(&fixture);
+    assert_eq!((reached - ordinary) * 10.0, ordinary, "the same motion with Shift adds a tenth as much");
+    fixture.hold(Modifiers::NONE).release_at(end);
+    assert_eq!(angle(&fixture), reached, "releasing Shift must not undo fine positioning");
+}
+
+/// A relative dial whose host counts the plain clicks it reports, as a send that connects on a click does.
+fn counted_dial(ui: &mut Ui, data: &mut StoryData) -> EditResponse<f64> {
+    let level = *data.value("level", 0.0_f64);
+    let out = AngleDial::new(Bind::given(level)).label("Send").range(0.0..=1.0).step(0.01).drag(DialDrag::Relative).show(ui);
+    if out.events.is_empty() && craft_ui::contract::clicked(&out.response) {
+        *data.value("clicks", 0_u32) += 1;
+    }
+    if let Some(value) = out.value() {
+        *data.value("level", 0.0_f64) = *value;
+    }
+    out
+}
+
+fn counted_dial_alone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    counted_dial(ui, data).into()
+}
+
+/// The dial as a member of an arena, as every component in a docked panel is: the dock's area is an arena.
+fn counted_dial_in_arena(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut shown = None;
+    Slab::new(ContainerProps::new().arena(true)).id_salt("dock").show(ui, |ui, _| shown = Some(counted_dial(ui, data)));
+    shown.map(Into::into).unwrap_or_default()
+}
+
+/// A plain click on a relative dial's face changes nothing and reports a click, so a host can act on it (a send that
+/// connects on a click), whether the dial is a root or an arena's member; a drag on the face moves the value and
+/// reports none.
+#[trial]
+fn a_plain_click_on_a_relative_dial_reports_a_click_and_a_drag_does_not() {
+    for (place, show) in [("alone", counted_dial_alone as fn(&mut Ui, &mut StoryData) -> StoryOutput), ("in an arena", counted_dial_in_arena)] {
+        let mut fixture = shown(show);
+        let at = fixture.by_label("Send").expect("the dial").rect.center();
+        fixture.click_at(at);
+        fixture.idle(2);
+        assert_eq!(*fixture.data().value("clicks", 0_u32), 1, "{place}: the click is reported once");
+        assert_eq!(*fixture.data().value("level", 0.0_f64), 0.0, "{place}: and changes nothing");
+        fixture.idle(30);
+        fixture.drag_at(at, Vec2::new(0.0, -30.0));
+        fixture.idle(2);
+        assert!(*fixture.data().value("level", 0.0_f64) > 0.0, "{place}: the drag turns the dial");
+        assert_eq!(*fixture.data().value("clicks", 0_u32), 1, "{place}: and is no click");
+    }
+}
+
 fn relative_point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let output = PointPicker::new(data.bind("point", Mixed::each([0.0, 0.0])), -100.0..=100.0, -100.0..=100.0)
         .y_up()
@@ -261,6 +569,30 @@ fn a_relative_picker_moves_by_the_drag_and_not_to_the_press() {
     assert!(edits(&mut fixture).contains(&EditKind::Commit));
 }
 
+/// A relative dial under `DialTravel::Fixed` turns by a drag's share of those points: half of them is half the range.
+/// Guards the root value reaching the drag: a dial that keeps the track's length turns by another amount.
+#[trial]
+fn a_dial_turns_by_its_share_of_the_apps_travel() {
+    fn dial<const POINTS: u16>(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_ui::value_drag::DialTravel::Fixed(POINTS));
+            },
+            |ui| relative_dial(ui, data),
+        )
+    }
+    let turned = |dial: fn(&mut Ui, &mut StoryData) -> StoryOutput| {
+        let mut fixture = shown(dial);
+        let at = fixture.by_label("Angle").expect("the dial").rect.center();
+        fixture.drag_at(at, Vec2::new(0.0, -50.0));
+        angle(&fixture)
+    };
+    let (short, long) = (turned(dial::<200>), turned(dial::<400>));
+    assert!((short - 50.0).abs() <= 1.0, "a quarter of the travel is a quarter of the 200 wide range: {short}");
+    assert!((long * 2.0 - short).abs() <= 2.0, "twice the travel turns half as far: {long}, {short}");
+}
+
 /// Under `DialSize::Small` a dial is a header action's square (`size.icon.md` with `space.pad.control` round it),
 /// smaller than the standard dial, as FilmCraft's Clip Mixer drew its pan knobs.
 #[trial]
@@ -270,6 +602,15 @@ fn a_small_dial_is_a_header_actions_square() {
     let mut fixture = Fixture::new(move |ui| {
         let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
         seen.set(tokens.size.icon.md + 2.0 * tokens.space.pad.control);
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_ui::value_drag::DialSize::Panel);
+            },
+            |ui| {
+                let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Panel").id_salt("panel").show(ui);
+            },
+        );
         let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Standard").id_salt("standard").show(ui);
         craft_ui::runtime::env::with_env(
             ui,
@@ -287,6 +628,8 @@ fn a_small_dial_is_a_header_actions_square() {
     let side = side.get();
     assert!((small.width() - side).abs() < 0.5 && (small.height() - side).abs() < 0.5, "a small dial is {side} square: {small:?}");
     assert!(small.width() < standard.width(), "smaller than the standard dial: {small:?} {standard:?}");
+    let panel = fixture.by_label("Panel").expect("the parameter dial").rect;
+    assert!(small.width() < panel.width() && panel.width() < standard.width());
 }
 
 /// The well of a picker shown in a field's row beside two number fields, in a window `width` wide, under the app's

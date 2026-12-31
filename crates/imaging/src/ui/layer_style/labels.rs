@@ -44,6 +44,8 @@ craft_ui::words! {
         new_style: "layerStyle.newStyle" = "New Style…";
         make_default: "layerStyle.makeDefault" = "Make Default";
         reset_to_default: "layerStyle.resetToDefault" = "Reset to Default";
+        /// The Pattern Overlay page's button beside the pattern that sets its origin offset to (0, 0).
+        snap_to_origin: "layerStyle.snapToOrigin" = "Snap to Origin";
         /// The button right of Gradient Overlay's Angle that puts a gradient dragged on the image back in the centre.
         reset_alignment: "layerStyle.resetAlignment" = "Reset Alignment";
         /// The colour picker's title for an effect colour.

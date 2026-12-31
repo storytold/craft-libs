@@ -44,7 +44,9 @@ fn each_bad_form_is_an_error_at_its_path() {
     assert_eq!(errors(&no_icons), [("icons".to_owned(), ErrorKind::Missing)]);
     assert!(matches!(&errors(&with("id", json!("Not An Id")))[..], [(path, ErrorKind::BadId(_))] if path == "id"));
     assert_eq!(errors(&with("id", json!("craft.lucide"))), [("id".to_owned(), ErrorKind::BadId(IdError::Reserved))]);
-    assert!(matches!(&errors(&with("schema_version", json!(2)))[..], [(path, ErrorKind::TooNew { schema_version: 2 })] if path == "schema_version"));
+    assert!(
+        matches!(&errors(&with("schema_version", json!(2)))[..], [(path, ErrorKind::TooNew { schema_version: 2, supported: 1 })] if path == "schema_version")
+    );
     assert!(matches!(&errors(&with("stroke_width", json!(0)))[..], [(path, ErrorKind::BadValue { .. })] if path == "stroke_width"));
 
     let big = "x".repeat(MAX_DRAWING_BYTES + 1);

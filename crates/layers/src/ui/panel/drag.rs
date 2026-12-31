@@ -208,9 +208,57 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     (slot != from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from, to: slot, copy: mv.copy }))
 }
 
+/// The layer drop the list's move `mv` means: [`layer_drop`], or for a copy that no other row can name a place for,
+/// [`copy_beside_itself`]. `gap` is the position in `order` of the gap the list landed the drag in. The host's rule is
+/// applied to the layer destination either names; effects and Smart Filter moves keep their existing acceptance rules.
+pub(super) fn accepted_layer_drop<T: LayerTree>(
+    tree: &T,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+    gap: usize,
+    relaxed: bool,
+) -> Option<LayerDrop<T::Id>> {
+    let drop = copy_beside_itself(tree, mv, order, gap)
+        .map(LayerDrop::Layers)
+        .or_else(|| layer_drop(mv, order, &|id| tree.parent(id), &reorderable(tree), relaxed))?;
+    match &drop {
+        LayerDrop::Layers(movement) if !tree.accepts_layer_move(movement) => None,
+        _ => Some(drop),
+    }
+}
+
+/// Where a copy of every layer the list shows lands, such as the only layer of a document: beside the dragged layer at
+/// `gap`, since [`landing`] leaves no row to name the place by, and its position is the same above and below. Never below
+/// a Background. `None` for a move and when the list shows a layer the drag does not carry.
+fn copy_beside_itself<T: LayerTree>(
+    tree: &T,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+    gap: usize,
+) -> Option<LayerMove<T::Id>> {
+    if !mv.copy || !mv.keys.iter().all(LayerRowKey::is_layer) {
+        return None;
+    }
+    let dragged = |id: &T::Id| mv.keys.iter().any(|key| key.layer() == id);
+    let inside_dragged = |id: &T::Id| std::iter::successors(tree.parent(id), |group| tree.parent(group)).any(|group| dragged(&group));
+    if !order.iter().all(|key| dragged(key.layer()) || inside_dragged(key.layer())) {
+        return None;
+    }
+    let beside = |key: &&LayerRowKey<T::Id>| key.is_layer() && !inside_dragged(key.layer());
+    let (above, below) = order.split_at(gap.min(order.len()));
+    let (target, position) = match (below.iter().find(beside), above.iter().rev().find(beside)) {
+        (Some(next), _) => (next.layer(), LayerPosition::Before),
+        (None, Some(previous)) if tree.info(previous.layer()).background => (previous.layer(), LayerPosition::Before),
+        (None, Some(previous)) => (previous.layer(), LayerPosition::After),
+        (None, None) => return None,
+    };
+    Some(LayerMove::new(mv.keys.iter().map(|key| key.layer().clone()).collect(), target.clone(), position, true))
+}
+
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
-/// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
+/// A stacking key that takes effects or Smart Filter rows from the top level to a layer's first slot also sets `over` to
+/// that layer's row. Otherwise
 /// (`over` is `None`), it may land right below the owner's row only when it has children and is open; a gap among its
 /// later effects or Smart Filter rows lands before the owner (see `host_place`). Smart Filter rows released on the
 /// top half of their own layer's row stay there: that gap would hand them to the layer above.
@@ -236,25 +284,41 @@ pub(super) fn accepts_gap<K: Clone + PartialEq>(
     })
 }
 
+/// Whether the dragged `rows` are layers that lie only at the top level. Effects and Smart Filters belong to a layer and
+/// move between layers, so the tree is not asked about them.
+pub(super) fn only_on_top<T: LayerTree>(tree: &T, rows: &[LayerRowKey<T::Id>]) -> bool {
+    rows.iter().all(LayerRowKey::is_layer) && tree.top_level_only(rows)
+}
+
+/// Whether two rows lie in the same group of the tree: layers with one parent, or sub-rows of one layer.
+pub(super) fn share_group<T: LayerTree>(tree: &T, a: &LayerRowKey<T::Id>, b: &LayerRowKey<T::Id>) -> bool {
+    if a.is_layer() && b.is_layer() { tree.parent(a.layer()) == tree.parent(b.layer()) } else { a.layer() == b.layer() }
+}
+
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
-/// asked about the layer drop `mv` means ([`layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
+/// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order`, `gap` and `relaxed`), in the
+/// group it lands in.
+/// A move `by_key` leaves rows the tree keeps off the top level in the group that holds them, also where a filter lists
+/// them without it.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
-    relaxed: bool,
+    gap: usize,
+    (relaxed, by_key): (bool, bool),
     mods: Mods,
 ) -> bool {
-    let parent_of = |id: &T::Id| tree.parent(id);
-    match layer_drop(mv, order, &parent_of, &reorderable(tree), relaxed) {
+    match accepted_layer_drop(tree, mv, order, gap, relaxed) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target),
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
             // Check the resolved parent even when a flattened view matches neighbors alone: a drop beside a top-level
-            // layer must still obey the tree's top-level restriction, as must a gap below its effects.
-            if parent.is_none() && !tree.top_level_takes(&mv.keys) {
+            // layer must still obey the tree's top-level restrictions, as must a gap below its effects.
+            let leaves_group = || mv.keys.iter().any(|row| tree.parent(row.layer()) != parent);
+            if (parent.is_none() || (by_key && leaves_group())) && !tree.top_level_takes(&mv.keys) || parent.is_some() && only_on_top(tree, &mv.keys)
+            {
                 return false;
             }
             tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)
@@ -355,24 +419,32 @@ pub(super) fn clip_cursor<T: LayerTree>(tree: &T, above: &LayerRowKey<T::Id>, be
 const CLIP_HOTSPOT: [f32; 2] = [15.0, 16.0];
 
 /// The reorder event of the list as the panel reports it: one `Set` per drop.
-pub(super) fn drop_event<K: Clone + PartialEq>(
-    edit: EditEvent<ReorderMove<LayerRowKey<K>>>,
-    order: &[LayerRowKey<K>],
-    parent_of: &dyn Fn(&K) -> Option<K>,
-    reorderable: &dyn Fn(&K, SubRowGroup) -> bool,
+pub(super) fn drop_event<T: LayerTree>(
+    tree: &T,
+    edit: EditEvent<ReorderMove<LayerRowKey<T::Id>>>,
+    order: &[LayerRowKey<T::Id>],
+    gap: usize,
     relaxed: bool,
-) -> Option<LayersEvent<K>> {
+) -> Option<LayersEvent<T::Id>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
-            let drop = layer_drop(&after, order, parent_of, reorderable, relaxed)?;
+            let drop = accepted_layer_drop(tree, &after, order, gap, relaxed)?;
             Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
         }
         _ => None,
     }
 }
 
-/// The drop a stacking command makes of the selected layers, `None` when they cannot move that way
-/// or do not share a parent. `label` names the undo step.
+/// Whether the rows shown for `id` end in its own effects or Smart Filter rows: some show, and no layer it holds
+/// shows below them.
+fn ends_in_sub_rows<T: LayerTree>(tree: &T, id: &T::Id) -> bool {
+    let shows = |group| tree.sub_rows_open(id, group) && tree.sub_rows(id, group).is_some_and(|rows| rows.header.is_some() || !rows.items.is_empty());
+    let holds_shown_layers = !tree.children(Some(id)).is_empty() && tree.is_open(id);
+    !holds_shown_layers && [SubRowGroup::SmartFilters, SubRowGroup::Effects, SubRowGroup::MaskEffects].into_iter().any(shows)
+}
+
+/// The drop a stacking command makes of the selected layers, `None` when they cannot move that way,
+/// the tree refuses the place or they do not share a parent. `label` names the undo step.
 pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommands, label: Arc<str>) -> Option<LayersEvent<T::Id>> {
     let selected = tree.selection().layers;
     let first = selected.first()?;
@@ -384,19 +456,28 @@ pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommand
     let places: Vec<usize> = siblings.iter().enumerate().filter(|(_, id)| selected.contains(id)).map(|(at, _)| at).collect();
     let (lowest, highest) = (*places.first()?, *places.last()?);
     let block = places.len();
-    let (target, position) = match command {
-        LayersPanelCommands::MoveUp if lowest > 0 => (siblings[lowest - 1].clone(), LayerPosition::Before),
-        LayersPanelCommands::MoveDown if highest + 1 < siblings.len() => (siblings[highest + 1].clone(), LayerPosition::After),
-        LayersPanelCommands::MoveToTop if !(lowest == 0 && highest + 1 == block) => (siblings[0].clone(), LayerPosition::Before),
+    let (at, position) = match command {
+        LayersPanelCommands::MoveUp if lowest > 0 => (lowest - 1, LayerPosition::Before),
+        LayersPanelCommands::MoveDown if highest + 1 < siblings.len() => (highest + 1, LayerPosition::After),
+        LayersPanelCommands::MoveToTop if !(lowest == 0 && highest + 1 == block) => (0, LayerPosition::Before),
         LayersPanelCommands::MoveToBottom if !(highest + 1 == siblings.len() && lowest + block == siblings.len()) => {
-            (siblings[siblings.len() - 1].clone(), LayerPosition::After)
+            (siblings.len() - 1, LayerPosition::After)
         }
         _ => return None,
     };
     let layers: Vec<T::Id> = places.iter().map(|&at| siblings[at].clone()).collect();
-    if layers.contains(&target) {
+    if layers.contains(&siblings[at]) {
         return None;
     }
-    let drop = LayerDrop::Layers(LayerMove::new(layers, target, position, false));
-    Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
+    // The one encoding of a place that a drag reports too ([`LayerMove`]).
+    let above = if position == LayerPosition::Before { at.checked_sub(1) } else { Some(at) };
+    let below = siblings.get(above.map_or(0, |above| above + 1));
+    let (target, position) = match (above.map(|above| &siblings[above]), below, parent) {
+        (None, _, Some(group)) => (group, LayerPosition::Into),
+        (Some(owner), _, _) if ends_in_sub_rows(tree, owner) => (owner.clone(), LayerPosition::After),
+        (_, Some(next), _) => (next.clone(), LayerPosition::Before),
+        _ => (siblings[at].clone(), position),
+    };
+    let movement = LayerMove::new(layers, target, position, false);
+    tree.accepts_layer_move(&movement).then(|| LayersEvent::Drop(EditEvent::set(Mixed::Mixed, LayerDrop::Layers(movement), label, None)))
 }

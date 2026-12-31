@@ -532,6 +532,59 @@ fn a_leaf_that_fills_inside_a_memoized_view_keeps_its_least() {
     }
 }
 
+/// A view whose content is `unsized_leaf`.
+#[derive(MemoProps)]
+struct UnsizedLeaf;
+
+fn unsized_leaf_view(_: &mut UnsizedLeaf, ui: &mut egui::Ui) {
+    unsized_leaf(ui);
+}
+
+/// The light `Stretch` of `light_and_heavy` with no sizing of its own.
+fn unsized_leaf(ui: &mut egui::Ui) {
+    LIGHT_AND_HEAVY.with(|seen| {
+        Stretch::new(&seen[0], &Asked::default()).id_salt(LEAVES[0]).show(ui);
+    });
+}
+
+/// The rects of `unsized_leaf` and of a `Stretch` 20 times heavier after it in the 400-wide row of an inspector field,
+/// the first shown directly or through a memoized view (`memo`), after the frames settle.
+fn inspector_field_row(memo: bool) -> [Rect; 2] {
+    use craft_ui::contract::{LabelScheme, SideLabel};
+
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().labels(LabelScheme::Inspector)).id_salt("inspector").show(ui, |ui, _| {
+            let field = Slab::new(ContainerProps::new().layout(BodyLayout::row()).label(SideLabel::new()));
+            field.label("Name").id_salt("field").show(ui, |ui, _| {
+                if memo {
+                    let _ = MemoView::new("view", UnsizedLeaf, unsized_leaf_view).show(ui);
+                } else {
+                    unsized_leaf(ui);
+                }
+                LIGHT_AND_HEAVY.with(|seen| {
+                    let asked = Asked::default();
+                    let heavy = Stretch::new(&seen[1], &asked).sizing(Sizing::FillWidth).fill_weight(20.0);
+                    heavy.id_salt(LEAVES[1]).show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(480.0, 100.0)).settle();
+    LIGHT_AND_HEAVY.with(|seen| [seen[0].borrow().rect, seen[1].borrow().rect])
+}
+
+/// A leaf with no sizing of its own in the row of an inspector field takes the rect it takes shown directly when a
+/// memoized view shows it, and so does the leaf that fills the rest of the row.
+#[trial]
+fn a_leaf_without_sizing_in_an_inspector_field_takes_the_same_room_in_a_memoized_view() {
+    let (direct, memo) = (inspector_field_row(false), inspector_field_row(true));
+    assert!(direct[0].width() > LEAST && direct[1].width() > LEAST, "the row has room for both leaves: {direct:?}");
+    for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
+        let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
+        assert!(close, "rect {index} (the leaf without sizing, then the heavy one) is {memo:?} in the view, {direct:?} without it");
+    }
+}
+
 /// The row and the two `Wrapping` leaves in a 400-wide row that fills its width, the leaves shown directly or through a
 /// memoized view (`memo`), after the frames settle.
 fn wrapping_row(memo: bool) -> [Rect; 3] {
@@ -912,6 +965,28 @@ fn a_reveal_of_a_rect_in_a_scroll_bodys_view_runs_no_second_pass() {
     }
 }
 
+#[trial]
+fn a_native_widget_can_reveal_itself_in_a_scroll_body() {
+    let owner = egui::Id::unique("native widget scroll owner");
+    let reveal = Cell::new(false);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+        Slab::new(props).id(owner).show(ui, |ui, body| {
+            Block::new(Vec2::new(40.0, 900.0)).show(ui);
+            let response = ui.button("Native button");
+            if reveal.get() {
+                body.reveal_widget(&response);
+            }
+        });
+    };
+    frames.idle(4, &mut show);
+    let before = craft_ui::contract::scroll_position(&frames.ctx, owner).y;
+    reveal.set(true);
+    frames.idle(4, &mut show);
+    assert!(craft_ui::contract::scroll_position(&frames.ctx, owner).y > before);
+}
+
 thread_local! {
     /// The rects of the two lists of `two_lists`, of its last block and of row 5 of each list, as their last run showed
     /// them.
@@ -989,6 +1064,81 @@ fn two_filling_lists_in_a_stack_share_its_room_and_scroll_their_own_rows() {
         let dump = format!("memo {memo}, short room: view {view:?}, lists {first:?} {second:?}, last block {last:?}");
         assert!(second.top() >= first.bottom() - 0.5 && last.top() >= second.bottom() - 0.5, "nothing overlaps: {dump}");
     }
+}
+
+/// Content that only a real run shows (what waits for a canvas's space, which a measuring run does not have) measures
+/// the same without it each time: a leaf and a list that fills, alone in a `Stack`, ask for no second pass once
+/// settled.
+#[trial]
+fn content_only_a_real_run_shows_settles_to_one_pass_a_frame() {
+    for list in [false, true] {
+        let shown = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&shown);
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+                if is_measuring(ui.ctx()) {
+                    return;
+                }
+                seen.set(if list {
+                    List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(3), &mut |_, _| ListRow::new()).response.rect
+                } else {
+                    Block::new(Vec2::new(40.0, 20.0)).show(ui).rect
+                });
+            });
+        });
+        fixture.room(Vec2::new(200.0, 200.0)).settle();
+        let passes: Vec<usize> = (0..6).map(|_| fixture.idle(1).passes()).collect();
+        assert!(shown.get().height() > 0.0, "list {list}: the content shows: {:?}", shown.get());
+        assert_eq!(passes, [1; 6], "list {list}: each settled frame runs one pass");
+    }
+}
+
+/// A list only the real runs showed, above a block that follows it, counts in the `Stack` in the first frame a
+/// measuring run shows it too, with nothing else changed: it leaves the block its room there.
+#[trial]
+fn content_only_a_real_run_showed_counts_once_a_measuring_run_shows_it() {
+    let (waits, block) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (gate, seen) = (Rc::clone(&waits), Rc::clone(&block));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+            if !(gate.get() && is_measuring(ui.ctx())) {
+                List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(40), &mut |_, _| ListRow::new());
+            }
+            seen.set(Block::new(Vec2::new(40.0, 20.0)).show(ui).rect);
+        });
+    });
+    fixture.room(Vec2::new(200.0, 200.0)).settle();
+    fixture.idle(4);
+    waits.set(false);
+    fixture.idle(1);
+    let rect = block.get();
+    assert!(rect.min.y > 100.0 && rect.max.y <= 200.5, "the list takes the room the block leaves: {rect:?}");
+}
+
+/// A list that fills, switched on above a block in a settled `Stack`, is measured in the frame it first shows in: it
+/// leaves the block its room there. The frames after it run one pass.
+#[trial]
+fn a_list_switched_on_in_a_stack_is_measured_in_its_first_frame() {
+    let (on, block) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (shows, seen) = (Rc::clone(&on), Rc::clone(&block));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+            if shows.get() {
+                List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(40), &mut |_, _| ListRow::new());
+            }
+            seen.set(Block::new(Vec2::new(40.0, 20.0)).show(ui).rect);
+        });
+    });
+    fixture.room(Vec2::new(200.0, 200.0)).settle();
+    fixture.idle(2);
+    assert!(block.get().min.y < 20.0, "the block starts the stack: {:?}", block.get());
+    on.set(true);
+    fixture.idle(1);
+    let first = block.get();
+    assert!(first.min.y > 100.0 && first.max.y <= 200.5, "the list takes the room the block leaves: {first:?}");
+    fixture.settle();
+    let passes: Vec<usize> = (0..4).map(|_| fixture.idle(1).passes()).collect();
+    assert_eq!((block.get(), passes), (first, vec![1; 4]), "nothing moves after it, in one pass a frame");
 }
 
 #[trial]

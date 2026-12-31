@@ -31,7 +31,7 @@ def read_trees(br, n=23):
     return [(br.pos,) + read_tree(br) for _ in range(n)]
 def bitstr(d, a, b): return ''.join(str((d[i >> 3] >> (i & 7)) & 1) for i in range(a, b))
 if __name__ == '__main__':
-    f = probe.parse(sys.argv[1]); pk = probe.video_packet(f, int(sys.argv[2])); start = int(sys.argv[3])
+    f = probe.parse(probe.local_path(sys.argv[1])); pk = probe.video_packet(f, int(sys.argv[2])); start = int(sys.argv[3])
     br = BR(pk, start)
     for name, (at, t, order) in zip(NAMES, read_trees(br)):
         print('%4d %-8s tree %2d %s' % (at, name, t, ' '.join('%x' % s for s in order)))

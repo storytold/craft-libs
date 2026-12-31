@@ -331,7 +331,62 @@ fn old_shape_grip_and_locator_keys_load_and_are_kept() {
     let file = parse_value(&v).unwrap();
     assert_eq!(file.theme, plain.theme, "the two keys set nothing");
     assert_eq!(crate::resolve(&file.theme, appearance, None).tokens, crate::resolve(&plain.theme, appearance, None).tokens);
+    let listed: Vec<String> = file.unknown_keys.iter().map(format::UnknownKey::path_string).collect();
+    assert!(listed.contains(&"shape.grip".to_owned()) && listed.contains(&"shape.locator".to_owned()), "{listed:?}");
     let written: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
     assert_eq!(written.pointer("/shape/grip"), v.pointer("/shape/grip"), "the grip key stays");
     assert_eq!(written.pointer("/shape/locator"), v.pointer("/shape/locator"), "the locator key stays");
+}
+
+/// Every key outside the colour maps that the format does not read is listed with its path, at each level where the
+/// format reads an object (a stale `shape.button_radius` among them); keys it reads and app ids are not.
+#[test]
+fn unknown_keys_are_listed_with_their_paths() {
+    let mut v = full();
+    v["shape"]["button_radius"] = json!(4);
+    v["shape"]["radius_offset"] = json!({ "control": 1, "x_offset": 0 });
+    v["shape"]["edge"]["x_edge"] = json!(1);
+    v["shape"]["edge"]["bevel"]["x_bevel"] = json!(1);
+    v["based_on"] = json!({ "id": "test.base", "x_base": 1 });
+    v["light"]["seeds"] = json!({ "accent": "#112233", "x_mode_seed": 1, "status": { "bad": "#FF0000", "x_mode_status": 1 } });
+    v["apps"]["photocraft"]["shape"] = json!({ "knob": "round", "x_app_shape": 1 });
+    let file = parse_value(&v).unwrap();
+    let mut listed: Vec<String> = file.unknown_keys.iter().map(format::UnknownKey::path_string).collect();
+    listed.sort();
+    let mut expected = [
+        "x_top",
+        "based_on.x_base",
+        "seeds.x_seed",
+        "seeds.status.x_status",
+        "shape.x_shape",
+        "shape.button_radius",
+        "shape.radius.x_radius",
+        "shape.radius_offset.x_offset",
+        "shape.edge.x_edge",
+        "shape.edge.bevel.x_bevel",
+        "light.seeds.x_mode_seed",
+        "light.seeds.status.x_mode_status",
+        "high_contrast.x_hc",
+        "apps.photocraft.x_app",
+        "apps.photocraft.high_contrast.x_app_hc",
+        "apps.photocraft.shape.x_app_shape",
+    ];
+    expected.sort_unstable();
+    assert_eq!(listed, expected);
+    let stale = file.unknown_keys.iter().find(|k| k.path_string() == "shape.button_radius").unwrap();
+    assert_eq!(stale.to_string(), "shape.button_radius: unknown key, ignored");
+}
+
+/// A file of another format version is refused at `schema_version` with both versions named, before any key is read,
+/// so a name the other version uses gets no error of its own.
+#[test]
+fn another_schema_version_names_both_versions() {
+    let mut v = full();
+    v["schema_version"] = json!(2);
+    v["light"]["no.such.role"] = json!("#112233");
+    assert_eq!(errors(&v), ["schema_version: schema_version 2 is newer than this build reads (1)"]);
+    let Value::Object(raw) = full() else { panic!("the full fixture is an object") };
+    let older = format::check_header(&raw, format::SCHEMA, 2).unwrap_err();
+    assert_eq!(older.to_string(), "schema_version: schema_version 1 is older than this build reads (2), and no migration reads it");
+    assert!(older.file_level().is_some());
 }

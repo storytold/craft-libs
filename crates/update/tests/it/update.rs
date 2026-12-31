@@ -21,8 +21,10 @@ fn newer() -> Release {
     Release { tag: "v9.0.0".into(), version: craft_update::parse_version("9.0.0"), ..Release::default() }
 }
 
+/// The host builder of a test app. Its jobs run inline, so an icon's raster lands in the next frame, not whenever a
+/// background thread gets to it.
 fn photocraft() -> craft_host::HostBuilder {
-    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" })
+    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" }).jobs(Arc::new(craft_host::InlineJobs))
 }
 
 /// A fixture running `dialogs` every pass for an app named PhotoCraft.
@@ -459,7 +461,7 @@ fn the_updaters_prompt_shows_the_apps_icon_and_accent() {
     let branded: &'static craft_update::app::App =
         Box::leak(Box::new(craft_update::app::App { icon_png: Some(icon), accent: Some([0xb7, 0x02, 0x28]), ..craft_update::suite::PDFCRAFT }));
     let shown = |app: &'static craft_update::app::App| {
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).jobs(Arc::new(craft_host::InlineJobs)).build();
         let (mut fixture, dialogs) = rig_for(DialogHost::new(), host);
         let mut u = Updater::new(app, "0.23.0").with_source(Arc::new(|| Ok(Some(newer())))).with_pins_path(no_pins());
         u.check_now();
@@ -494,13 +496,43 @@ fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
     dialog.set_status(Status::UpToDate);
     let mut dialogs = DialogHost::new();
     dialogs.open(dialog);
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).jobs(Arc::new(craft_host::InlineJobs)).build();
     let (mut fixture, dialogs) = rig_for(dialogs, host);
     assert!(fixture.texts().iter().any(|t| t.text == "P"), "before the updater runs: the initial");
     let mut u = Updater::new(branded, "0.23.0").with_pins_path(no_pins());
     u.run(&mut dialogs.borrow_mut(), true);
     fixture.idle(3);
     assert!(!fixture.texts().iter().any(|t| t.text == "P"), "after it runs: the updater's icon");
+}
+
+/// Compare the live button targets, including platform-specific button order.
+#[trial]
+fn both_update_dialogs_follow_the_hosts_button_spacing() {
+    use craft_update::stack_dialogs::UpdateDialogSpacing;
+
+    for offer in [false, true] {
+        let mut host = DialogHost::new();
+        let (title, first, second) = if offer {
+            host.open(UpdatePromptDialog::new(newer(), "0.1.0", false));
+            ("Update available", "Download", "Later")
+        } else {
+            let mut check = UpdateCheckDialog::new("0.1.0");
+            check.set_status(Status::UpToDate);
+            host.open(check);
+            ("Check for Updates", "OK", "Check Again")
+        };
+        let (mut fixture, _) = rig(host);
+        let distances = |f: &Fixture| {
+            let rect = |label: &str| f.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect;
+            let (dialog, a, b) = (rect(title), rect(first), rect(second));
+            let row = a.union(b);
+            (dialog.right() - row.right(), dialog.bottom() - row.bottom(), row.width() - a.width() - b.width())
+        };
+        let (right, bottom, gap) = distances(&fixture);
+        fixture.root_value(UpdateDialogSpacing::Inset).settle();
+        let (inset_right, inset_bottom, spaced) = distances(&fixture);
+        assert!(inset_right > right && inset_bottom > bottom && spaced > gap, "{title} should gain space around and between actions");
+    }
 }
 
 /// The prompt's version line and the size of the app's mark for an app with an icon under the root value `look`.

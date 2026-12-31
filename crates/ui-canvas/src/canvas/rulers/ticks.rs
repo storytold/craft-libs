@@ -28,6 +28,8 @@ const INCH_STEP_LAST: f64 = 1000.0;
 /// Ticks beyond this many in one ruler are not produced: a custom table that asks for them has no useful picture to
 /// give.
 const MAX_TICKS: i64 = 20_000;
+/// Ticks this many from the zero point are not produced: from 2^53 on, an `f64` no longer holds each whole number.
+const MAX_INDEX: f64 = 9_007_199_254_740_992.0;
 
 /// The step table of a ruler that counts a time unit (frames): the labelled step is the first of
 /// `[1, 2, 5, 10, base/2, base, 2·base, 5·base, 10·base, 15·base, 30·base, 60·base, 120·base, 300·base, 600·base,
@@ -137,7 +139,8 @@ fn centimetre_step(points_per_cm: f64) -> (f64, u32) {
 /// The ticks of one ruler over `values` (ruler units from the zero point): the one tick rule of every ruler, so a
 /// text ruler or a page view's ruler shows the same ticks as the canvas's. One labelled step beyond each end is
 /// included, since a label starts right of its tick. `zoom` is screen points per document unit along the axis, as
-/// [`RulerUnits::step`] takes it. Empty when the units are unusable or the span would need more than 20,000 ticks.
+/// [`RulerUnits::step`] takes it. Empty when the units are unusable, the span would need more than 20,000 ticks or the
+/// values are 2^53 ticks or more from the zero point.
 pub fn ticks(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: RangeInclusive<f64>) -> Vec<RulerTick> {
     let (step, subdivisions) = match rule {
         TickRule::Metric => units.step(zoom, LABEL_STEP_MIN),
@@ -152,9 +155,12 @@ pub fn ticks(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: RangeInc
     if !(minor.is_finite() && minor > 0.0 && units.per_doc.is_finite() && units.per_doc > 0.0) {
         return Vec::new();
     }
-    let (lo, hi) = (*values.start(), *values.end());
-    let subdivisions = i64::from(subdivisions);
-    let (first, last) = ((lo / minor).floor() as i64 - subdivisions, (hi / minor).ceil() as i64 + subdivisions);
+    let pad = f64::from(subdivisions);
+    let (first, last) = ((*values.start() / minor).floor() - pad, (*values.end() / minor).ceil() + pad);
+    if !(first.abs() < MAX_INDEX && last.abs() < MAX_INDEX) {
+        return Vec::new();
+    }
+    let (first, last, subdivisions) = (first as i64, last as i64, i64::from(subdivisions));
     if last - first > MAX_TICKS {
         return Vec::new();
     }

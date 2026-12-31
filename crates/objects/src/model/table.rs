@@ -30,7 +30,11 @@ use crate::wire::{is_default, is_false};
 ///
 /// A cell's text is set like an area frame of the cell's rectangle (every column and row it spans)
 /// with one column, the format's insets and vertical alignment, and the first baseline at the
-/// ascent.
+/// ascent, except for how its lines fit: a line fits when its baseline is inside the rectangle less
+/// the insets, and its descenders may reach into the bottom inset (but not past the cell's edge).
+/// Centre, bottom and justified alignment measure the lines the same way: down to the last line's
+/// descent less the bottom inset, or to its baseline when the descent is no deeper than the bottom
+/// inset. A row's `height` holds its cells' text by this rule.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Table {
     /// The column widths in points, left to right.
@@ -260,6 +264,16 @@ impl Table {
     /// text node of the cell's rectangle that shows the cell's story, with the format's insets and
     /// vertical alignment. Fills come first, then borders, then text, bottom to top.
     ///
+    /// Each text node keeps the format's top, right and left insets and has a bottom inset of 0, so
+    /// an app whose area frames hold each line's whole descent inside the insets shows the lines the
+    /// cell shows: a cell's descenders may reach into its bottom inset ([`Table`]). This holds while
+    /// the font's descent stays inside the cell; a font whose descent reaches past the cell's edge,
+    /// deeper than its letters do, can still leave the last line out. A top-aligned cell's text sits
+    /// exactly where the cell puts it, and so does any cell's when the font's descent is at least
+    /// the bottom inset. With a shallower descent, a bottom-aligned cell's text and a justified
+    /// cell's last line sit lower by the bottom inset less the descent, and a centred cell's by half
+    /// that; only the font's metrics give that difference.
+    ///
     /// `next_id` gives each new node its id. The text nodes name the cells' stories, which must
     /// list them in their frames; [`Payload::explode_tables`] does that for a whole payload. A
     /// table in a clip shape has its rectangle as its region, which these objects don't cover:
@@ -285,7 +299,7 @@ impl Table {
             }
             if let Some(story) = cell.story {
                 let mut text = Text::new(story, Frame::Area { path: vec![rect] });
-                text.insets = format.insets;
+                text.insets = Insets { bottom: 0.0, ..format.insets };
                 text.vertical_align = format.vertical_align;
                 texts.push(Node::new(next_id(), NodeKind::Text(text)));
             }
@@ -468,7 +482,8 @@ impl Payload {
     /// Replace every table among [`Payload::nodes`] by the objects [`Table::explode`] makes, for an
     /// app without tables. The table node becomes a group of them and keeps its id, name, transform,
     /// opacity, blend, visibility and lock; its fallback goes. Each cell's story lists its new text
-    /// node as its frame, and the new nodes take ids no other node has. A table in a clip shape (a
+    /// node as its frame, whose bottom inset is 0 so that the cell's lines fit as the cell fits
+    /// them ([`Table::explode`]), and the new nodes take ids no other node has. A table in a clip shape (a
     /// clipping group's first child, or inside one) is not drawn and its region is its rectangle,
     /// so it becomes a filled rectangle of its bounds instead, and its cells' stories are left with
     /// no frames. Inline tables stay: lift them out of their stories first
