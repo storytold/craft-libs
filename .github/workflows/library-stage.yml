@@ -1,0 +1,140 @@
+# Checks on each system that a group of tests reuses the libraries that another job built. One job builds every library of
+# the workspace through the example of crates/ci-root, and a second job builds and runs one group of
+# `scripts/test-groups.py plan` on them. The second job names every unit that Cargo compiled, and fails when one of them is
+# not a test binary or a program of the group (scripts/library-stage.py). Start it with
+# `gh workflow run library-stage.yml -f group=<number>`. No other workflow depends on it.
+name: Library stage
+run-name: "Library stage, test group ${{ inputs.group }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: "Number of the test group to build and run"
+        type: string
+        default: "1"
+
+permissions:
+  contents: read
+
+# Both jobs build from source and save no cache entry.
+cache-mode: read
+
+concurrency:
+  group: library-stage-${{ github.ref }}-${{ inputs.group }}
+  cancel-in-progress: true
+
+# The environment of workspace.yml's `env`, where each value has its reason, and the settings that drop a stalled git
+# download (scripts/test-git-downloads.py). Both jobs get the same values: a build script can read any of them. The tests
+# run without the test inputs of the Workspace gate, and without a print queue.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+  RUST_BACKTRACE: 1
+  CRAFT_PRINT_REQUIRE_QUEUE: "0"
+  CRAFT_HOSTILE_DIVISOR: "8"
+  PROPTEST_CASES: "64"
+  PROPTEST_RNG_SEED: "1592629887"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  libraries:
+    name: libraries (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    outputs:
+      # Each leg sets the one of its own system.
+      Linux: ${{ steps.artifact.outputs.Linux }}
+      macOS: ${{ steps.artifact.outputs.macOS }}
+      Windows: ${{ steps.artifact.outputs.Windows }}
+    steps:
+      - &harden-runner
+        name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The setup of the Workspace gate without its cache entry. `cache-workspace-crates` gives CARGO_HOME the same path
+      # on every Linux runner, and Cargo compiles the outside crates again when that path differs.
+      - &setup
+        name: Setup
+        uses: storytold/craft-common-actions/actions/gate-setup@main
+        with:
+          craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          linux-env: WGPU_BACKEND=vulkan
+          windows-env: CARGO_PROFILE_DEV_DEBUG=0
+          dev-strip: "true"
+          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+          tools: cargo-nextest@0.9.150
+          cache-job: library-stage
+          cache-workspace-crates: "true"
+          cache-save: "false"
+          cold-build: "true"
+          writes: "false"
+      - &prepare
+        name: Prepare the sources
+        uses: storytold/craft-common-actions/actions/build-stage-handover@main
+        with:
+          mode: prepare
+      - name: Build the libraries
+        run: python scripts/library-stage.py libraries
+      - name: Save the target folder
+        id: save
+        uses: storytold/craft-common-actions/actions/build-stage-handover@main
+        with:
+          mode: save
+          name: library-stage-${{ matrix.os }}
+          path: ${{ github.workspace }}/target
+      - name: Name the artifact ID after the system
+        id: artifact
+        env:
+          ARTIFACT_ID: ${{ steps.save.outputs.artifact-id }}
+        run: echo "$RUNNER_OS=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+  group:
+    name: test group (${{ matrix.os }})
+    needs: libraries
+    # A system whose libraries failed has no artifact, and its leg fails at the restore. The others still run.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - *harden-runner
+      - *checkout
+      - *setup
+      - *prepare
+      - name: Restore the target folder
+        uses: storytold/craft-common-actions/actions/build-stage-handover@main
+        with:
+          mode: restore
+          artifact-id: ${{ needs.libraries.outputs[runner.os] }}
+          path: ${{ github.workspace }}/target
+      - name: Plan the test groups
+        run: python scripts/test-groups.py plan --system "$RUNNER_OS" > "$RUNNER_TEMP/plan.json"
+      - name: Build the group on the libraries
+        env:
+          GROUP: ${{ inputs.group }}
+        run: python scripts/library-stage.py build --plan "$RUNNER_TEMP/plan.json" --group "$GROUP"
+      - name: Run the tests of the group
+        env:
+          GROUP: ${{ inputs.group }}
+        run: python scripts/library-stage.py test --plan "$RUNNER_TEMP/plan.json" --group "$GROUP"

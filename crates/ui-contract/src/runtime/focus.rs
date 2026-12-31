@@ -379,6 +379,9 @@ pub(crate) struct State {
     pub(super) enter_pane: Option<PaneMove>,
     /// The window cycle of the running pass that brought a window with no stop forward: the next pass goes on from it.
     pub(super) pane_left: Option<PaneMove>,
+    /// The stop that the rest of the last pass's window cycle landed on, with the name of its pane or window, for the
+    /// announcement at the end of the running pass.
+    pub(super) pane_reached: Option<(Id, String)>,
     /// A scope with `Initial::Control` that opened with only fields in its body, and the opener that kept the focus: the
     /// next Tab from the opener enters the scope. Dropped once the focus leaves the opener or the scope goes.
     pub(super) tab_into: Option<(Id, StopKey)>,
