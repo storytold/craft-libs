@@ -2421,9 +2421,11 @@ fn wmf_caption() -> Vec<u8> {
     wrec(0x041B, &cat(vec![h16(20), h16(20), h16(10), h16(10)]))
 }
 
-/// The records of a WMF that carries `inner` and draws the caption itself.
+/// The records of a WMF that carries `inner`, in chunks that a WMF record can state the size of, and
+/// draws the caption itself.
 fn captioned(inner: &[u8]) -> Vec<Vec<u8>> {
-    let mut recs = wmfc_chunks(inner, &[inner.len()]);
+    let sizes: Vec<usize> = inner.chunks(32_000).map(<[u8]>::len).collect();
+    let mut recs = wmfc_chunks(inner, &sizes);
     recs.push(wmf_caption());
     recs
 }
@@ -2496,8 +2498,77 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_that_is_not_whole() {
     assert_eq!(play(&[emf_caption(), erec(14, &[0; 12]), blended_icon(&dib24_bottom_up()[..40])]), own);
 }
 
+/// `n` EMF+ points of two 16-bit integers.
+fn plus_points(n: usize) -> Vec<u8> {
+    (0..n).flat_map(|i| [h16((i % 9) as i32), h16((i % 7) as i32)].concat()).collect()
+}
+
+/// An EMF+ object of type `kind` in slot 0.
+fn plus_object(kind: u16, data: &[u8]) -> Vec<u8> {
+    prec(0x4008, kind << 8, data)
+}
+
+/// An EMF+ path of `n` points: a start, then lines.
+fn plus_path(n: usize) -> Vec<u8> {
+    let types = (0..n).map(|i| u8::from(i > 0)).collect();
+    plus_object(3, &cat(vec![h32(0xDBC0_1002), h32(n as u32), h32(0x4000), plus_points(n), types]))
+}
+
+/// An EMF+ linear gradient brush of `n` stops: colors with `flags` 4, blend factors with 8.
+fn plus_linear(flags: u32, n: usize) -> Vec<u8> {
+    let positions: Vec<f32> = (0..n).map(|i| i as f32 / 1000.0).collect();
+    let value = |i: usize| if flags == 4 { h32(0xFF00_0000 | (i as u32 * 977)) } else { f32s(&[(i % 5) as f32 / 4.0]) };
+    let head = cat(vec![h32(0xDBC0_1002), h32(4), h32(flags), h32(0), f32s(&[0.0, 0.0, 9.0, 9.0]), h32(0xFFFF_0000), h32(0xFF00_00FF)]);
+    plus_object(1, &cat(vec![head, vec![0; 8], h32(n as u32), f32s(&positions), (0..n).flat_map(value).collect()]))
+}
+
+/// An EMF+ path gradient brush with `colors` colors around a boundary of `n` points, and a transform.
+fn plus_radial(colors: usize, n: usize) -> Vec<u8> {
+    let around = (0..colors).flat_map(|i| h32(0xFF00_00FF | (i as u32) << 8)).collect();
+    let boundary: Vec<f32> = (0..n).flat_map(|i| [(i % 9) as f32, (i % 7) as f32]).collect();
+    let head = cat(vec![h32(0xDBC0_1002), h32(3), h32(2), h32(0), h32(0xFFFF_0000), f32s(&[4.0, 3.0]), h32(colors as u32)]);
+    plus_object(1, &cat(vec![head, around, h32(n as u32), f32s(&boundary), f32s(&[1.0, 0.0, 0.0, 1.0, 2.0, 1.0])]))
+}
+
+/// A list longer than its limit is cut there, and what comes after it is still found: the picture is
+/// the one of a list that ends at the limit.
+#[test]
+fn an_emfplus_list_past_its_limit_does_not_move_the_fields_after_it() {
+    use crate::emfplus::{MAX_POINTS, MAX_STOPS};
+    let rect = f32s(&[0.0, 0.0, 9.0, 9.0]);
+    let filled = |brush: Vec<u8>| vec![brush, prec(0x400A, 0, &cat(vec![h32(0), h32(1), rect.clone()]))];
+    // A pen with one optional field: `flag` says which, `size` is its length in bytes.
+    let stroked = |flag: u32, count: usize, size: usize| {
+        let head = cat(vec![h32(0xDBC0_1002), h32(0), h32(flag), h32(0), f32s(&[2.0]), h32(count as u32), vec![0; size]]);
+        let pen = plus_object(2, &cat(vec![head, h32(0xDBC0_1002), h32(0), h32(0xFF12_3456)]));
+        vec![pen, prec(0x400B, 0, &cat(vec![h32(1), rect.clone()]))]
+    };
+    // An 8-bit bitmap of 2 by 2 pixels with `n` palette entries.
+    let indexed = |n: usize| {
+        let head = cat(vec![h32(0xDBC0_1002), h32(1), h32(2), h32(2), h32(4), h32(0x0003_0803), h32(0), h32(0), h32(n as u32)]);
+        let palette = (0..n).flat_map(|i| h32(0xFF00_0000 | (i as u32 * 977))).collect();
+        vec![plus_object(5, &cat(vec![head, palette, vec![1, 255, 0, 0, 2, 3, 0, 0]])), draw_image(0, [0.0, 0.0, 4.0, 4.0])]
+    };
+    let path = |n: usize| vec![plus_path(n), prec(0x4014, 0x8000, &h32(0xFF12_3456))];
+    let cases = [
+        ("path points", path(MAX_POINTS), path(MAX_POINTS + 1)),
+        ("gradient colors", filled(plus_linear(4, MAX_STOPS)), filled(plus_linear(4, MAX_STOPS + 1))),
+        ("blend factors", filled(plus_linear(8, MAX_STOPS)), filled(plus_linear(8, MAX_STOPS + 1))),
+        ("surrounding colors", filled(plus_radial(MAX_STOPS, 9)), filled(plus_radial(MAX_STOPS + 1, 9))),
+        ("boundary points", filled(plus_radial(1, MAX_POINTS)), filled(plus_radial(1, MAX_POINTS + 1))),
+        ("pen dashes", stroked(0x100, 1, 4), stroked(0x100, MAX_POINTS + 1, (MAX_POINTS + 1) * 4)),
+        ("pen cap", stroked(0x800, 4, 4), stroked(0x800, (1 << 20) + 4, (1 << 20) + 4)),
+        ("palette entries", indexed(256), indexed(257)),
+    ];
+    for (what, at_limit, past_limit) in cases {
+        let expected = plus_pic(at_limit);
+        assert_eq!((expected.items.len(), expected.dropped_images), (1, 0), "{what}");
+        assert!(plus_pic(past_limit) == expected, "{what}");
+    }
+}
+
 /// An EMF record of a known type that is not read in full may be the caption the WMF still has, so
-/// the WMF's own drawing stays. A record that is read and draws nothing changes nothing.
+/// the WMF's own drawing stays. A record that is read, and one that draws nothing, changes nothing.
 #[test]
 fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
     let icon = blended_icon(&dib24_bottom_up()[..40]);
@@ -2509,12 +2580,13 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
     // EMR_EXTTEXTOUTW of `count` characters, with room for two of them.
     let text = |count: u32, options: u32| erec_at(84, 80, &[(44, count), (48, 76), (52, options)], &[(76, b"a\0b\0")]);
     let plus = |recs: &[Vec<u8>]| plus_comment(&[&[plus_header(false)][..], recs].concat());
-    // An EMF+ image of the metafile `file`, whose metafile type is `kind`.
-    let image = |kind: u32, file: &[u8]| {
-        let object = cat(vec![h32(0xDBC0_1002), h32(2), h32(kind), h32(file.len() as u32), file.to_vec()]);
+    // An EMF+ image of the metafile `file`, whose metafile type is `kind`, that states `size` bytes.
+    let sized_image = |kind: u32, size: usize, file: &[u8]| {
+        let object = cat(vec![h32(0xDBC0_1002), h32(2), h32(kind), h32(size as u32), file.to_vec()]);
         let draw = cat(vec![h32(0), h32(2), f32s(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 9.0, 9.0])]);
         plus(&[prec(0x4008, 0x0500, &object), prec(0x401A, 0, &draw)])
     };
+    let image = |kind: u32, file: &[u8]| sized_image(kind, file.len(), file);
     let inner_emf = |rec: Vec<u8>| emf(&[emf_caption(), rec], [0; 4], [0, 0, 2500, 1250]);
     let inner_wmf = |rec: Vec<u8>| wmf(&[wmf_caption(), rec], Some([0, 0, 100, 100]));
     let nested = |rec: Vec<u8>| image(3, &inner_emf(rec));
@@ -2532,6 +2604,20 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
     let mut cut_plus = plus(&[prec(0x4003, 0, &[0; 8])]);
     let size_at = cut_plus.len() - 16;
     cut_plus[size_at..size_at + 4].copy_from_slice(&400u32.to_le_bytes());
+    // A comment that states `more` bytes than its record holds.
+    let comment = |more: i32| {
+        let mut rec = plus(&[prec(0x4003, 0, &[0; 8])]);
+        let stated = rec.len() as i32 - 12 + more;
+        rec[8..12].copy_from_slice(&stated.to_le_bytes());
+        rec
+    };
+    let polygon = |n: usize| plus(&[prec(0x400C, 0xC000, &cat(vec![h32(0xFF00_0000), h32(n as u32), plus_points(n)]))]);
+    let rects = |n: usize| plus(&[prec(0x400A, 0xC000, &cat(vec![h32(0xFF00_0000), h32(n as u32), plus_points(n * 2)]))]);
+    // A solid brush, and a piece of an object of `total` bytes.
+    let brush = cat(vec![h32(0xDBC0_1002), h32(0), h32(0xFF00_0000)]);
+    let piece = |total: u32, data: &[u8]| prec(0x4008, 0x8100, &cat(vec![h32(total), data.to_vec()]));
+    let whole_emf = inner_emf(emf_caption());
+    let (most_points, most_stops) = (crate::emfplus::MAX_POINTS, crate::emfplus::MAX_STOPS);
 
     let not_read = [
         ("a rectangle without its fields", erec(43, &[])),
@@ -2562,12 +2648,29 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
         ("a text past its record in a WMF in an EMF+ image", nested_wmf(wrec(0x0A32, &cat(vec![h16(0), h16(0), h16(9), h16(0)])))),
         ("an EMF without its end in an EMF+ image", endless),
         ("a WMF without its end in an EMF+ image", endless_wmf),
+        ("an EMF of fewer bytes than its EMF+ image states", sized_image(3, whole_emf.len() + 4, &whole_emf)),
+        ("an EMF+ header without its fields", plus_comment(&[prec(0x4001, 1, &[])])),
+        ("an EMF+ header without its second resolution", plus_comment(&[prec(0x4001, 1, &[0; 12])])),
+        ("an EMF+ comment past its record", comment(4)),
+        ("an EMF+ comment that ends inside its last record", comment(-4)),
+        ("an EMF+ polygon of too many points", polygon(most_points + 1)),
+        ("too many EMF+ rectangles", rects(most_points / 2 + 1)),
+        ("an EMF+ path of too many points", plus(&[plus_path(most_points + 1)])),
+        ("an EMF+ gradient of too many colors", plus(&[plus_linear(4, most_stops + 1)])),
+        ("an EMF+ gradient of too many blend factors", plus(&[plus_linear(8, most_stops + 1)])),
+        ("an EMF+ gradient in a boundary of too many points", plus(&[plus_radial(1, most_points + 1)])),
+        ("an EMF+ font with too long a name", plus(&[prec(0x4008, 0x0600, &font_obj(&"a".repeat(65), 9.0, 0, 0))])),
+        ("an EMF+ string format without its alignments", plus(&[plus_object(7, &[0; 8])])),
+        ("an EMF+ object without its last piece", plus(&[piece(12, &brush[..8])])),
+        ("an EMF+ object with too short a last piece", plus(&[piece(16, &brush[..8]), plus_object(1, &brush[8..])])),
+        ("an EMF+ object that another one interrupts", plus(&[piece(12, &brush[..8]), plus_object(2, &solid_pen(0xFF00_0000, 1.0))])),
+        ("an EMF+ object that the pieces of another interrupt", plus(&[piece(16, &brush[..8]), piece(12, &brush)])),
     ];
     for (what, rec) in not_read {
         assert_eq!(play(&[emf_caption(), rec]), own, "{what}");
     }
 
-    let draws_nothing = [
+    let read_in_full = [
         ("a polygon without points", erec(3, &[0; 20])),
         ("a curve without points", erec(2, &[0; 20])),
         ("a text without characters", text(0, 0)),
@@ -2577,8 +2680,15 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
         ("an EMF+ comment and a rendering hint", plus(&[prec(0x4003, 0, &[0; 8]), prec(0x401E, 0, &[])])),
         ("a rectangle in an EMF+ image", nested(emf_caption())),
         ("a rectangle in a WMF in an EMF+ image", nested_wmf(wmf_caption())),
+        ("an EMF+ comment with three bytes of padding", comment(-3)),
+        ("an EMF+ polygon of as many points as are read", polygon(most_points)),
+        ("as many EMF+ rectangles as are read", rects(most_points / 2)),
+        ("an EMF+ path of as many points as are read", plus(&[plus_path(most_points)])),
+        ("an EMF+ gradient of as many colors as are read", plus(&[plus_linear(4, most_stops)])),
+        ("an EMF+ font with the longest name that is read", plus(&[prec(0x4008, 0x0600, &font_obj(&"a".repeat(64), 9.0, 0, 0))])),
+        ("an EMF+ object in two pieces", plus(&[piece(12, &brush[..8]), plus_object(1, &brush[8..])])),
     ];
-    for (what, rec) in draws_nothing {
+    for (what, rec) in read_in_full {
         assert!(has_bitmap(&play(&[emf_caption(), rec])), "{what}");
     }
 }

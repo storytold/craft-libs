@@ -317,6 +317,11 @@ impl Plus {
         }
     }
 
+    /// Whether an object split across records still waits for its other pieces.
+    pub fn unfinished(&self) -> bool {
+        self.partial.is_some()
+    }
+
     /// World units to device pixels before the canvas's own mapping.
     fn xf(&self) -> Xform {
         mul(self.world, [self.page, 0.0, 0.0, self.page, 0.0, 0.0])
@@ -340,7 +345,8 @@ impl Plus {
             if let Some(d) = r.u32(8).map(f64::from).filter(|d| *d > 0.0 && *d < 100_000.0) {
                 self.dpi = d;
             }
-            return Some(());
+            // Version, flags and the two resolutions.
+            return (r.0.len() >= 16).then_some(());
         }
         if typ == 0x4004 {
             self.gdi = true;
@@ -378,7 +384,7 @@ impl Plus {
         match typ {
             0x400A => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
-                let list = rects(r, 8, r.u32(4)? as usize, compressed)?;
+                let list = rects(r, 8, r.u32(4)? as usize, compressed, &mut cv.unread)?;
                 let p = self.painter();
                 for rc in list {
                     if cv.full() {
@@ -390,7 +396,7 @@ impl Plus {
             }
             0x400B => {
                 let pen = self.pen(id)?;
-                let list = rects(r, 4, r.u32(0)? as usize, compressed)?;
+                let list = rects(r, 4, r.u32(0)? as usize, compressed, &mut cv.unread)?;
                 let p = self.painter();
                 for rc in list {
                     if cv.full() {
@@ -402,25 +408,25 @@ impl Plus {
             }
             0x400C => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
-                let pts = points(r, 8, r.u32(4)? as usize, compressed)?;
+                let pts = points(r, 8, r.u32(4)? as usize, compressed, &mut cv.unread)?;
                 self.painter().fill(cv, &poly_ops(&pts, true), &fill);
                 Some(())
             }
             0x400D => {
                 let pen = self.pen(id)?;
-                let pts = points(r, 4, r.u32(0)? as usize, compressed)?;
+                let pts = points(r, 4, r.u32(0)? as usize, compressed, &mut cv.unread)?;
                 self.painter().stroke(cv, &poly_ops(&pts, flags & 0x2000 != 0), pen);
                 Some(())
             }
             0x400E => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
-                let rect = *rects(r, 4, 1, compressed)?.first()?;
+                let rect = *rects(r, 4, 1, compressed, &mut cv.unread)?.first()?;
                 self.painter().fill(cv, &ellipse_ops(rect), &fill);
                 Some(())
             }
             0x400F => {
                 let pen = self.pen(id)?;
-                let rect = *rects(r, 0, 1, compressed)?.first()?;
+                let rect = *rects(r, 0, 1, compressed, &mut cv.unread)?.first()?;
                 self.painter().stroke(cv, &ellipse_ops(rect), pen);
                 Some(())
             }
@@ -451,7 +457,7 @@ impl Plus {
         match typ {
             0x4019 => {
                 let pen = self.pen(id)?;
-                let pts = points(r, 4, r.u32(0)? as usize, compressed)?;
+                let pts = points(r, 4, r.u32(0)? as usize, compressed, &mut cv.unread)?;
                 let Some((first, rest)) = pts.split_first() else { return Some(()) };
                 let mut ops = vec![Op::M(*first)];
                 ops.extend(rest.as_chunks::<3>().0.iter().map(|c| Op::C(c[0], c[1], c[2])));
@@ -462,14 +468,14 @@ impl Plus {
             0x4016 => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
                 let tension = finite(r.f32(4)?)?;
-                let pts = points(r, 12, r.u32(8)? as usize, compressed)?;
+                let pts = points(r, 12, r.u32(8)? as usize, compressed, &mut cv.unread)?;
                 self.painter().fill(cv, &curve_ops(&pts, tension, true, 0, usize::MAX), &fill);
                 Some(())
             }
             0x4017 => {
                 let pen = self.pen(id)?;
                 let tension = finite(r.f32(0)?)?;
-                let pts = points(r, 8, r.u32(4)? as usize, compressed)?;
+                let pts = points(r, 8, r.u32(4)? as usize, compressed, &mut cv.unread)?;
                 self.painter().stroke(cv, &curve_ops(&pts, tension, true, 0, usize::MAX), pen);
                 Some(())
             }
@@ -477,21 +483,21 @@ impl Plus {
                 let pen = self.pen(id)?;
                 let tension = finite(r.f32(0)?)?;
                 let (offset, segments) = (r.u32(4)? as usize, r.u32(8)? as usize);
-                let pts = points(r, 16, r.u32(12)? as usize, compressed)?;
+                let pts = points(r, 16, r.u32(12)? as usize, compressed, &mut cv.unread)?;
                 self.painter().stroke(cv, &curve_ops(&pts, tension, false, offset, segments), pen);
                 Some(())
             }
             0x4010 => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
                 let [start, sweep] = floats::<2>(r, 4)?;
-                let rect = *rects(r, 12, 1, compressed)?.first()?;
+                let rect = *rects(r, 12, 1, compressed, &mut cv.unread)?.first()?;
                 self.painter().fill(cv, &arc_ops(rect, start, sweep, true), &fill);
                 Some(())
             }
             0x4011 | 0x4012 => {
                 let pen = self.pen(id)?;
                 let [start, sweep] = floats::<2>(r, 0)?;
-                let rect = *rects(r, 8, 1, compressed)?.first()?;
+                let rect = *rects(r, 8, 1, compressed, &mut cv.unread)?.first()?;
                 self.painter().stroke(cv, &arc_ops(rect, start, sweep, typ == 0x4011), pen);
                 Some(())
             }
@@ -527,12 +533,12 @@ impl Plus {
                 self.fill_region(cv, area.clone(), &fill)
             }
             0x401A => {
-                let dst = *rects(r, 24, 1, compressed)?.first()?;
+                let dst = *rects(r, 24, 1, compressed, &mut cv.unread)?.first()?;
                 let Some(img) = self.image(cv, id, r) else { return Some(()) };
                 self.draw_image(cv, &img, r, [dst[0], dst[1], dst[2] - dst[0], dst[3] - dst[1]])
             }
             0x401B => {
-                let pts = points(r, 28, 3, compressed)?;
+                let pts = points(r, 28, 3, compressed, &mut cv.unread)?;
                 let (p0, p1, p2) = (*pts.first()?, *pts.get(1)?, *pts.get(2)?);
                 let Some(img) = self.image(cv, id, r) else { return Some(()) };
                 // The destination parallelogram's top-left, top-right and bottom-left corners; a
@@ -739,42 +745,50 @@ impl Plus {
         Some(())
     }
 
+    /// Stores an object, or keeps a piece of one until the others follow. None when a list in it is
+    /// cut to a limit, when its pieces hold less than the size they state, and when it takes the place
+    /// of an object that still waits for pieces. An object that does not parse leaves its slot empty,
+    /// so the record that uses it is the one that is not read.
     fn object(&mut self, flags: u16, r: Bytes, canvas_used: usize) -> Option<()> {
         let id = usize::from(flags & 0xFF);
         let kind = (flags >> 8) & 0x7F;
+        let mut cut = false;
         if flags & 0x8000 != 0 {
             // A continued object: the total size, then this record's share of the bytes.
-            let total = (r.u32(0)? as usize).min(MAX_OBJECT_BYTES);
+            let total = capped(r.u32(0)? as usize, MAX_OBJECT_BYTES, &mut cut);
             let chunk = r.tail(4)?.0;
-            let p = match self.partial.take() {
+            let mut p = match self.partial.take() {
                 Some(p) if p.id == id && p.kind == kind && p.total == total => p,
-                _ => Partial { id, kind, total, data: Vec::new() },
+                other => {
+                    cut |= other.is_some();
+                    Partial { id, kind, total, data: Vec::new() }
+                }
             };
-            let mut p = p;
             let room = p.total.saturating_sub(p.data.len());
             p.data.extend_from_slice(&chunk[..chunk.len().min(room)]);
             if p.data.len() >= p.total {
-                let obj = parse_object(p.kind, Bytes(&p.data), self.depth);
+                let obj = parse_object(p.kind, Bytes(&p.data), self.depth, &mut cut);
                 self.store(p.id, obj, canvas_used);
             } else {
                 self.partial = Some(p);
             }
-            return Some(());
+            return (!cut).then_some(());
         }
-        // The last piece of a continued object comes without the continue flag.
-        if let Some(mut p) = self.partial.take()
-            && p.id == id
-            && p.kind == kind
-        {
-            let room = p.total.saturating_sub(p.data.len());
-            p.data.extend_from_slice(&r.0[..r.0.len().min(room)]);
-            let obj = parse_object(kind, Bytes(&p.data), self.depth);
-            self.store(id, obj, canvas_used);
-            return Some(());
-        }
-        let obj = parse_object(kind, r, self.depth);
+        let obj = match self.partial.take() {
+            // The last piece of a continued object comes without the continue flag.
+            Some(mut p) if p.id == id && p.kind == kind => {
+                let room = p.total.saturating_sub(p.data.len());
+                p.data.extend_from_slice(&r.0[..r.0.len().min(room)]);
+                cut = p.data.len() < p.total;
+                parse_object(kind, Bytes(&p.data), self.depth, &mut cut)
+            }
+            other => {
+                cut = other.is_some();
+                parse_object(kind, r, self.depth, &mut cut)
+            }
+        };
         self.store(id, obj, canvas_used);
-        Some(())
+        (!cut).then_some(())
     }
 
     /// `canvas_used` is what the canvas and the clips already retain: objects and items share one budget.
@@ -991,7 +1005,7 @@ impl Plus {
             // fonts keep the standard Macintosh glyph order for ASCII, so those map back.
             units = glyphs_to_chars(&font.family, &units)?;
         }
-        let pos = points(r, 16 + n * 2, n, false)?;
+        let pos = points(r, 16 + n * 2, n, false, &mut cv.unread)?;
         let m = if r.u32(8)? != 0 { matrix(r, 16 + n * 10)? } else { IDENTITY };
         let lf = self.log_font(&font);
         let first = *pos.first()?;
@@ -1358,23 +1372,34 @@ fn matrix(r: Bytes, off: usize) -> Option<Xform> {
     floats::<6>(r, off)
 }
 
-fn parse_object(kind: u16, r: Bytes, depth: u8) -> Option<Obj> {
+/// The object of type `kind`. A list in it that is longer than its limit sets `cut`, and so does a
+/// string format that ends before its fields do, since a string without one is drawn all the same.
+fn parse_object(kind: u16, r: Bytes, depth: u8, cut: &mut bool) -> Option<Obj> {
     match kind {
-        1 => brush(r, 0).map(Obj::Brush).or_else(|| lost_texture(r).then_some(Obj::LostBrush)),
-        2 => pen(r),
-        3 => path(r).map(Obj::Path),
-        4 => region(r),
+        1 => brush(r, cut).map(Obj::Brush).or_else(|| lost_texture(r).then_some(Obj::LostBrush)),
+        2 => pen(r, cut),
+        3 => path(r, cut).map(Obj::Path),
+        4 => region(r, cut),
         5 => Some(image(r, depth).map_or_else(|| Obj::LostImage(bitmap_size(r)), |i| Obj::Image(Arc::new(i)))),
-        6 => font(r),
-        7 => Some(Obj::Format(Format { flags: r.u32(4)?, align: r.u32(12)?, line_align: r.u32(16)? })),
+        6 => font(r, cut),
+        7 => {
+            let format = string_format(r);
+            *cut |= format.is_none();
+            format.map(Obj::Format)
+        }
         _ => None,
     }
 }
 
-/// A brush object at `off`: version, type, then the type's data.
-fn brush(r: Bytes, off: usize) -> Option<Fill> {
-    let d = r.tail(off + 8)?;
-    match r.u32(off + 4)? {
+/// A string format object: version, flags, language, then the two alignments.
+fn string_format(r: Bytes) -> Option<Format> {
+    Some(Format { flags: r.u32(4)?, align: r.u32(12)?, line_align: r.u32(16)? })
+}
+
+/// A brush object: version, type, then the type's data.
+fn brush(r: Bytes, cut: &mut bool) -> Option<Fill> {
+    let d = r.tail(8)?;
+    match r.u32(4)? {
         0 => Some(Fill::Solid(argb(d.u32(0)?))),
         1 => Some(Fill::Hatch { style: d.u32(0)?, fg: argb(d.u32(4)?), bg: argb(d.u32(8)?) }),
         2 => {
@@ -1384,13 +1409,22 @@ fn brush(r: Bytes, off: usize) -> Option<Fill> {
             let ImageData::Bitmap(img) = image(d.tail(off)?, crate::MAX_NESTED_DEPTH)? else { return None };
             Some(Fill::Texture { img: Arc::new(img), wrap, xf })
         }
-        3 => path_gradient(d),
-        4 => linear_gradient(d),
+        3 => path_gradient(d, cut),
+        4 => linear_gradient(d, cut),
         _ => None,
     }
 }
 
-fn linear_gradient(d: Bytes) -> Option<Fill> {
+/// The positions of the gradient stops counted at `off`, at most [`MAX_STOPS`], and the data after
+/// all of them, which has one value for each.
+fn stop_positions<'a>(d: Bytes<'a>, off: usize, cut: &mut bool) -> Option<(Vec<f64>, Bytes<'a>)> {
+    let count = d.u32(off)? as usize;
+    let list = d.tail(off + 4)?;
+    let pos = (0..capped(count, MAX_STOPS, cut)).map(|i| list.f32(i * 4).map(f64::from)).collect::<Option<_>>()?;
+    Some((pos, list.tail(count.checked_mul(4)?)?))
+}
+
+fn linear_gradient(d: Bytes, cut: &mut bool) -> Option<Fill> {
     let bflags = d.u32(0)?;
     let wrap = d.u32(4)?;
     let rect = floats::<4>(d, 8)?;
@@ -1404,15 +1438,13 @@ fn linear_gradient(d: Bytes) -> Option<Fill> {
     let mut stops = vec![(0.0, c0), (1.0, c1)];
     if bflags & 0x4 != 0 {
         // Preset colours: positions, then one colour each.
-        let n = (d.u32(off)? as usize).min(MAX_STOPS);
-        let pos: Vec<f64> = (0..n).map(|i| d.f32(off + 4 + i * 4).map(f64::from)).collect::<Option<_>>()?;
-        let cols: Vec<[u8; 4]> = (0..n).map(|i| d.u32(off + 4 + n * 4 + i * 4).map(argb)).collect::<Option<_>>()?;
+        let (pos, list) = stop_positions(d, off, cut)?;
+        let cols: Vec<[u8; 4]> = (0..pos.len()).map(|i| list.u32(i * 4).map(argb)).collect::<Option<_>>()?;
         stops = pos.into_iter().zip(cols).collect();
     } else if bflags & 0x8 != 0 {
         // Blend factors: positions, then how far from the start colour to the end colour.
-        let n = (d.u32(off)? as usize).min(MAX_STOPS);
-        let pos: Vec<f64> = (0..n).map(|i| d.f32(off + 4 + i * 4).map(f64::from)).collect::<Option<_>>()?;
-        let fac: Vec<f64> = (0..n).map(|i| d.f32(off + 4 + n * 4 + i * 4).map(f64::from)).collect::<Option<_>>()?;
+        let (pos, list) = stop_positions(d, off, cut)?;
+        let fac: Vec<f64> = (0..pos.len()).map(|i| list.f32(i * 4).map(f64::from)).collect::<Option<_>>()?;
         stops = pos.into_iter().zip(fac).map(|(p, k)| (p, lerp(c0, c1, k.clamp(0.0, 1.0)))).collect();
     }
     stops.retain(|s| s.0.is_finite());
@@ -1422,22 +1454,22 @@ fn linear_gradient(d: Bytes) -> Option<Fill> {
 
 /// A path gradient: from the centre colour to the (first) surrounding colour at the boundary,
 /// taken as the ellipse in the boundary's bounding rectangle.
-fn path_gradient(d: Bytes) -> Option<Fill> {
+fn path_gradient(d: Bytes, cut: &mut bool) -> Option<Fill> {
     let bflags = d.u32(0)?;
     let center_c = argb(d.u32(8)?);
     let [cx, cy] = floats::<2>(d, 12)?;
-    let nc = (d.u32(20)? as usize).min(MAX_STOPS);
+    let nc = d.u32(20)? as usize;
     let surround = if nc > 0 { argb(d.u32(24)?) } else { center_c };
-    let mut off = 24 + nc * 4;
+    let mut off = nc.checked_mul(4)?.checked_add(24)?;
     let bbox = if bflags & 0x1 != 0 {
         let size = d.u32(off)? as usize;
-        let b = ops_bbox(&path(d.tail(off + 4)?)?)?;
-        off = off.checked_add(4 + size)?;
+        let b = ops_bbox(&path(d.tail(off + 4)?, cut)?)?;
+        off = size.checked_add(off + 4)?;
         b
     } else {
         let n = d.u32(off)? as usize;
-        let pts = points(d, off + 4, n, false)?;
-        off = off.checked_add(4 + 8 * n.min(MAX_POINTS))?;
+        let pts = points(d, off + 4, n, false, cut)?;
+        off = n.checked_mul(8)?.checked_add(off + 4)?;
         ops_bbox(&poly_ops(&pts, true))?
     };
     let xf = if bflags & 0x2 != 0 { matrix(d, off)? } else { IDENTITY };
@@ -1446,7 +1478,7 @@ fn path_gradient(d: Bytes) -> Option<Fill> {
 }
 
 /// A pen object: version, type, then pen data (flags, unit, width, optional fields), then a brush.
-fn pen(r: Bytes) -> Option<Obj> {
+fn pen(r: Bytes, cut: &mut bool) -> Option<Obj> {
     let pflags = r.u32(8)?;
     let width = f64::from(r.f32(16)?);
     let mut off = 20usize;
@@ -1457,33 +1489,37 @@ fn pen(r: Bytes) -> Option<Obj> {
     }
     for bit in [0x100, 0x200, 0x400] {
         if pflags & bit != 0 {
-            off += if bit == 0x200 { 4 } else { 4 + 4 * (r.u32(off)? as usize).min(MAX_POINTS) };
+            let list = if bit == 0x200 { 0 } else { (r.u32(off)? as usize).checked_mul(4)? };
+            off = off.checked_add(4)?.checked_add(list)?;
         }
     }
     for bit in [0x800, 0x1000] {
         if pflags & bit != 0 {
-            off += 4 + (r.u32(off)? as usize).min(1 << 20);
+            off = (r.u32(off)? as usize).checked_add(off + 4)?;
         }
     }
+    let data = r.tail(off)?;
     // A pen whose texture brush was not read is counted like a lost brush object.
-    let Some(fill) = brush(r, off) else {
-        return lost_texture(r.tail(off)?).then_some(Obj::LostBrush);
+    let Some(fill) = brush(data, cut) else {
+        return lost_texture(data).then_some(Obj::LostBrush);
     };
     let color = fill.color();
     Some(Obj::Pen { color, width: if width.is_finite() { width.clamp(0.0, 1.0e5) } else { 0.0 } })
 }
 
 /// A path object: points, then one type byte per point (start, line, Bézier; 0x80 closes).
-fn path(r: Bytes) -> Option<Vec<Op>> {
-    let n = (r.u32(4)? as usize).min(MAX_POINTS);
+fn path(r: Bytes, cut: &mut bool) -> Option<Vec<Op>> {
+    let count = r.u32(4)? as usize;
+    let n = capped(count, MAX_POINTS, cut);
     let pflags = r.u32(8)?;
     if pflags & 0x1800 != 0 {
         // Relative (0x0800) and run-length encoded (0x1000) points: not read yet.
         return None;
     }
     let compressed = pflags & 0x4000 != 0;
-    let pts = points(r, 12, n, compressed)?;
-    let toff = 12 + n * if compressed { 4 } else { 8 };
+    let pts = points(r, 12, n, compressed, cut)?;
+    // The types follow all the points the path counts, also those past the limit.
+    let toff = count.checked_mul(if compressed { 4 } else { 8 })?.checked_add(12)?;
     let types = r.slice(toff, n)?;
     let mut ops = Vec::with_capacity(n + 4);
     let mut i = 0;
@@ -1510,14 +1546,14 @@ fn path(r: Bytes) -> Option<Vec<Op>> {
 }
 
 /// A region object as an area in world units.
-fn region(r: Bytes) -> Option<Obj> {
+fn region(r: Bytes, cut: &mut bool) -> Option<Obj> {
     let mut work = 0;
-    region_node(r, 8, 0, &mut work).map(|(a, _, inexact)| Obj::Region(a, inexact))
+    region_node(r, 8, 0, &mut work, cut).map(|(a, _, inexact)| Obj::Region(a, inexact))
 }
 
 /// One region node at `off`: its area, its length in bytes, and whether the area differs from the
 /// node's (a combination that could not be worked out, see [`Area::combine`]).
-fn region_node(r: Bytes, off: usize, depth: usize, work: &mut usize) -> Option<(Area, usize, bool)> {
+fn region_node(r: Bytes, off: usize, depth: usize, work: &mut usize, cut: &mut bool) -> Option<(Area, usize, bool)> {
     *work = work.checked_add(1)?;
     if depth > MAX_REGION_DEPTH || *work > MAX_REGION_WORK {
         return None;
@@ -1538,14 +1574,14 @@ fn region_node(r: Bytes, off: usize, depth: usize, work: &mut usize) -> Option<(
             if *work > MAX_REGION_WORK {
                 return None;
             }
-            Some((Area::path(path(data)?), 8usize.checked_add(size)?, false))
+            Some((Area::path(path(data, cut)?), 8usize.checked_add(size)?, false))
         }
         0x1000_0002 => Some((Area::nothing(), 4, false)),
         0x1000_0003 => Some((Area::everything(), 4, false)),
         node => {
             let mode = Mode::read(node)?;
-            let (a, la, ia) = region_node(r, off + 4, depth + 1, work)?;
-            let (b, lb, ib) = region_node(r, off.checked_add(4 + la)?, depth + 1, work)?;
+            let (a, la, ia) = region_node(r, off + 4, depth + 1, work, cut)?;
+            let (b, lb, ib) = region_node(r, off.checked_add(4 + la)?, depth + 1, work, cut)?;
             let (out, inexact) = Area::combine((a, ia), (b, ib), mode);
             Some((out, (4 + la).checked_add(lb)?, inexact))
         }
@@ -1597,9 +1633,9 @@ fn arc_ops([l, t, r, b]: [f64; 4], start: f64, sweep: f64, pie: bool) -> Vec<Op>
 }
 
 /// A font object: em size, unit, style flags, then the family name in UTF-16.
-fn font(r: Bytes) -> Option<Obj> {
+fn font(r: Bytes, cut: &mut bool) -> Option<Obj> {
     let em = f64::from(r.f32(4)?);
-    let n = (r.u32(20)? as usize).min(64);
+    let n = capped(r.u32(20)? as usize, 64, cut);
     let units: Vec<u16> = (0..n).map(|i| r.u16(24 + i * 2)).collect::<Option<_>>()?;
     let family = String::from_utf16_lossy(&units).trim_end_matches('\0').to_string();
     em.is_finite().then_some(Obj::Font(FontObj { em, unit: r.u32(8)?, style: r.u32(12)?, family }))
@@ -1615,14 +1651,17 @@ fn image(r: Bytes, depth: u8) -> Option<ImageData> {
     }
 }
 
-/// A metafile image: type, size, then a WMF (placeable or not) or EMF file, parsed as a picture.
+/// A metafile image: type, size, then a WMF (placeable or not) or EMF file, parsed as a picture. An
+/// image that holds fewer bytes than that size is played from those, and is not read in full.
 fn metafile(r: Bytes, depth: u8) -> Option<Played> {
     let size = r.u32(12)? as usize;
-    let data = r.slice(16, size).or_else(|| r.tail(16).map(|t| t.0))?;
+    let held = r.tail(16)?.0;
     if depth >= crate::MAX_NESTED_DEPTH {
         return None;
     }
-    crate::parse_nested(data, depth + 1).ok()
+    let mut played = crate::parse_nested(held.get(..size).unwrap_or(held), depth + 1).ok()?;
+    played.unread |= size > held.len();
+    Some(played)
 }
 
 /// The size in pixels of a bitmap image object, read from its header (a compressed one's from the
@@ -1700,9 +1739,10 @@ fn bitmap(r: Bytes) -> Option<Rgba> {
     let bpp = ((format >> 8) & 0xFF) as usize;
     let (pal, pixels) = if format & 0x0001_0000 != 0 {
         // Indexed formats carry a palette first: flags, count, ARGB entries.
-        let n = (data.u32(4)? as usize).min(256);
-        let pal: Vec<[u8; 4]> = (0..n).map(|i| data.u32(8 + i * 4).map(argb)).collect::<Option<_>>()?;
-        (pal, data.tail(8 + n * 4)?)
+        // No index reaches an entry past the 256th.
+        let count = data.u32(4)? as usize;
+        let pal: Vec<[u8; 4]> = (0..count.min(256)).map(|i| data.u32(8 + i * 4).map(argb)).collect::<Option<_>>()?;
+        (pal, data.tail(count.checked_mul(4)?.checked_add(8)?)?)
     } else {
         (Vec::new(), data)
     };
@@ -1767,9 +1807,16 @@ fn bitmap(r: Bytes) -> Option<Rgba> {
     Some(img)
 }
 
-/// `n` points at `off`: 16-bit integers when compressed, else 32-bit floats.
-fn points(r: Bytes, off: usize, n: usize, compressed: bool) -> Option<Vec<P>> {
-    let n = n.min(MAX_POINTS);
+/// How much of `count` is read, at most `most`. A count that is cut sets `cut`.
+fn capped(count: usize, most: usize, cut: &mut bool) -> usize {
+    *cut |= count > most;
+    count.min(most)
+}
+
+/// `n` points at `off`: 16-bit integers when compressed, else 32-bit floats. A list of more than
+/// [`MAX_POINTS`] ends there and sets `cut`.
+fn points(r: Bytes, off: usize, n: usize, compressed: bool, cut: &mut bool) -> Option<Vec<P>> {
+    let n = capped(n, MAX_POINTS, cut);
     let mut v = Vec::with_capacity(n);
     for i in 0..n {
         v.push(if compressed {
@@ -1785,9 +1832,11 @@ fn points(r: Bytes, off: usize, n: usize, compressed: bool) -> Option<Vec<P>> {
     Some(v)
 }
 
-/// `n` rectangles (x, y, w, h) at `off`, as `[l, t, r, b]`.
-fn rects(r: Bytes, off: usize, n: usize, compressed: bool) -> Option<Vec<[f64; 4]>> {
-    let pts = points(r, off, n.min(MAX_POINTS / 2).checked_mul(2)?, compressed)?;
+/// `n` rectangles (x, y, w, h) at `off`, as `[l, t, r, b]`. Each takes two of the [`MAX_POINTS`]; a
+/// longer list ends there and sets `cut`.
+fn rects(r: Bytes, off: usize, n: usize, compressed: bool, cut: &mut bool) -> Option<Vec<[f64; 4]>> {
+    let n = capped(n, MAX_POINTS / 2, cut);
+    let pts = points(r, off, n * 2, compressed, cut)?;
     Some(pts.as_chunks::<2>().0.iter().map(|c| [c[0].0, c[0].1, c[0].0 + c[1].0, c[0].1 + c[1].1]).collect())
 }
 
@@ -2226,6 +2275,14 @@ mod cost_tests {
         rec.extend([0u8; 100]);
         plus.record(&mut cv, 0x4008, 0x8000 | (5 << 8), Bytes(&rec));
         assert_eq!(cv.held(), 100);
+    }
+
+    #[test]
+    fn a_continued_object_larger_than_the_limit_is_not_read_in_full() {
+        for (total, read) in [(MAX_OBJECT_BYTES, Some(())), (MAX_OBJECT_BYTES + 1, None)] {
+            let piece = [total as u32, 0].map(u32::to_le_bytes).concat();
+            assert_eq!(Plus::new(0).object(0x8000 | (5 << 8), Bytes(&piece), 0), read, "{total} bytes");
+        }
     }
 
     #[test]

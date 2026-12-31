@@ -109,13 +109,16 @@ pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame
             if !comment {
                 record(&mut cv, typ, Bytes(rec));
             } else if let Some(data) = Bytes(rec).tail(16) {
+                // The record holds as much data as the comment states, and up to three bytes of padding.
+                let padding = Bytes(rec).u32(8).and_then(|stated| (size - 12).checked_sub(stated as usize));
+                cv.unread |= padding.is_none_or(|bytes| bytes > 3);
                 plus.comment(&mut cv, data);
             }
         }
         parsed += 1;
         pos = next;
     }
-    cv.unread |= !whole;
+    cv.unread |= !whole || plus.unfinished();
     if parsed == 0 {
         return Err(Error::NoRecords);
     }
