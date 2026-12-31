@@ -463,31 +463,135 @@ fn each_body_para(blocks: &mut [Arc<craft_wordmodel::Block>], depth: usize, f: &
 
 /// What a run's complex size comes from: its paragraph's style, its character style, and the size
 /// and complex size it states (as bits).
-type SizeSource<'a> = (Option<&'a str>, Option<&'a str>, Option<u32>, Option<u32>);
+pub(super) type SizeSource<'a> = (Option<&'a str>, Option<&'a str>, Option<u32>, Option<u32>);
+
+/// The complex size a style sheet gives runs, by what they take it from.
+pub(super) trait ComplexSizes {
+    /// For the runs of `styles`.
+    fn of(styles: &Arc<craft_wordmodel::styles::StyleSheet>) -> Self;
+    /// The complex size of a run that takes it from `source`, as
+    /// [`craft_wordmodel::styles::StyleSheet::resolve_char`] gives it.
+    fn size_cs(&mut self, source: &SizeSource) -> f32;
+}
+
+// The styles the size pass looks up or steps through on this thread.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static SIZE_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` styles the size pass looked up or stepped through (tests check that it stays linear
+/// in the styles and runs).
+fn size_work(n: usize) {
+    #[cfg(test)]
+    SIZE_WORK.with(|w| w.set(w.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// A size and a complex size, each stated or not.
+type SizePair = (Option<f32>, Option<f32>);
+
+/// `over` laid over `base`: what it states replaces what `base` has.
+fn sizes_over(base: SizePair, over: SizePair) -> SizePair {
+    (over.0.or(base.0), over.1.or(base.1))
+}
+
+/// [`ComplexSizes`] with each style found by its id in one step and its chain followed once,
+/// however many runs are in it: a file's import doesn't grow with its styles times its runs (#13355).
+pub(super) struct StyleSizes {
+    styles: Arc<craft_wordmodel::styles::StyleSheet>,
+    /// Where each style id is first in the sheet (the style the sheet's `get` gives).
+    at: HashMap<String, usize>,
+    /// What each style's chain gives a paragraph in it, once asked for.
+    para: Vec<Option<SizePair>>,
+    /// What each style's chain gives a run in it, once asked for.
+    chr: Vec<Option<SizePair>>,
+}
+
+impl StyleSizes {
+    /// The sizes the chain of the style at `at` states, the style it ends at first, as the sheet's
+    /// `chain` follows it: 32 styles at most, ending where it comes back to a style. Only the
+    /// paragraph styles count for a paragraph (`para`); character styles too for a run.
+    fn chain_sizes(&self, at: usize, para: bool) -> SizePair {
+        use craft_wordmodel::styles::StyleKind;
+        let mut chain: Vec<usize> = Vec::new();
+        let mut cur = Some(at);
+        while let Some(i) = cur {
+            let Some(style) = self.styles.styles.get(i) else { break };
+            if chain.len() >= 32 || chain.contains(&i) {
+                break;
+            }
+            chain.push(i);
+            size_work(1);
+            cur = style.based_on.as_deref().and_then(|b| self.at.get(b).copied());
+        }
+        let mut sizes = (None, None);
+        for style in chain.iter().rev().filter_map(|i| self.styles.styles.get(*i)) {
+            if style.kind == StyleKind::Paragraph || (!para && style.kind == StyleKind::Character) {
+                sizes = sizes_over(sizes, (style.chr.size, style.chr.size_cs));
+            }
+        }
+        sizes
+    }
+
+    /// [`Self::chain_sizes`] of style `id` (none when the sheet has no such style), worked out once.
+    fn style_sizes(&mut self, id: &str, para: bool) -> SizePair {
+        size_work(1);
+        let Some(&at) = self.at.get(id) else { return (None, None) };
+        let known = if para { self.para.get(at) } else { self.chr.get(at) };
+        if let Some(Some(sizes)) = known {
+            return *sizes;
+        }
+        let sizes = self.chain_sizes(at, para);
+        if let Some(slot) = if para { self.para.get_mut(at) } else { self.chr.get_mut(at) } {
+            *slot = Some(sizes);
+        }
+        sizes
+    }
+}
+
+impl ComplexSizes for StyleSizes {
+    fn of(styles: &Arc<craft_wordmodel::styles::StyleSheet>) -> Self {
+        let mut at = HashMap::with_capacity(styles.styles.len());
+        for (i, style) in styles.styles.iter().enumerate() {
+            at.entry(style.id.clone()).or_insert(i);
+        }
+        let none = vec![None; styles.styles.len()];
+        StyleSizes { styles: Arc::clone(styles), at, para: none.clone(), chr: none }
+    }
+
+    fn size_cs(&mut self, (para, chr, size, size_cs): &SizeSource) -> f32 {
+        // A paragraph style the sheet doesn't define is Normal.
+        let para = para.filter(|id| self.at.contains_key(*id)).unwrap_or("Normal");
+        let mut sizes = (self.styles.default_chr.size, self.styles.default_chr.size_cs);
+        sizes = sizes_over(sizes, self.style_sizes(para, true));
+        if let Some(chr) = chr {
+            sizes = sizes_over(sizes, self.style_sizes(chr, false));
+        }
+        sizes = sizes_over(sizes, (size.map(f32::from_bits), size_cs.map(f32::from_bits)));
+        sizes.1.or(sizes.0).unwrap_or(craft_wordmodel::props::DEFAULT_FONT_SIZE).clamp(1.0, 1638.0)
+    }
+}
 
 /// A complex-script size the same as the text's (what WordCraft writes for every script) is no size
 /// of its own: a later change of size takes it along. The default's and the styles' go together,
 /// unless a run's complex size would change: a size stated alone, or another complex size between
 /// them, shows what's above it, so they stay as the file says. A run's goes where its stays the same.
 fn one_size_for_all_scripts(doc: &mut Document) {
+    one_size_with::<StyleSizes>(doc);
+}
+
+/// [`one_size_for_all_scripts`], the runs' complex sizes worked out by `S`.
+pub(super) fn one_size_with<S: ComplexSizes>(doc: &mut Document) {
     let mut sources = std::collections::BTreeSet::new();
     for blocks in std::iter::once(&doc.body).chain(doc.parts.values().map(|part| &part.blocks)) {
         size_sources(blocks, 0, &mut sources);
     }
-    let sizes = |styles: &craft_wordmodel::styles::StyleSheet| -> Vec<f32> {
-        let of = |(para, chr, size, size_cs): &SizeSource| {
-            let run = craft_wordmodel::props::CharProps {
-                style: chr.map(str::to_string),
-                size: size.map(f32::from_bits),
-                size_cs: size_cs.map(f32::from_bits),
-                ..Default::default()
-            };
-            styles.resolve_char(*para, &run).size_cs
-        };
-        sources.iter().map(of).collect()
-    };
+    let sizes = |by: &mut S| -> Vec<f32> { sources.iter().map(|source| by.size_cs(source)).collect() };
     let as_read = Arc::clone(&doc.styles);
-    let was = sizes(&as_read);
+    let mut by_read = S::of(&as_read);
+    let was = sizes(&mut by_read);
     let styles = Arc::make_mut(&mut doc.styles);
     let one_size = |c: &mut craft_wordmodel::props::CharProps| {
         if c.size.is_some() && c.size_cs == c.size {
@@ -496,13 +600,14 @@ fn one_size_for_all_scripts(doc: &mut Document) {
     };
     one_size(&mut styles.default_chr);
     styles.styles.iter_mut().for_each(|st| one_size(&mut st.chr));
-    if sizes(&doc.styles) != was {
+    let mut by = S::of(&doc.styles);
+    if sizes(&mut by) != was {
         doc.styles = as_read;
+        by = by_read;
     }
-    let styles = Arc::clone(&doc.styles);
     let stories = std::iter::once(&mut doc.body).chain(doc.parts.values_mut().map(|part| &mut part.blocks));
     for blocks in stories {
-        runs_one_size(blocks, 0, &styles);
+        runs_one_size(blocks, 0, &mut by);
     }
 }
 
@@ -531,22 +636,21 @@ fn size_sources<'a>(blocks: &'a [Arc<craft_wordmodel::Block>], depth: usize, out
 }
 
 /// [`one_size_for_all_scripts`] for the runs in `blocks` (and their tables, to 16 levels deep).
-fn runs_one_size(blocks: &mut [Arc<craft_wordmodel::Block>], depth: usize, styles: &craft_wordmodel::styles::StyleSheet) {
+fn runs_one_size<S: ComplexSizes>(blocks: &mut [Arc<craft_wordmodel::Block>], depth: usize, by: &mut S) {
     for b in blocks {
         match Arc::make_mut(b) {
             craft_wordmodel::Block::Para(p) => {
-                let style = p.props.style.clone();
+                let style = p.props.style.as_deref();
                 for r in &mut p.runs {
                     let Some(said) = r.props.size_cs.filter(|s| Some(*s) == r.props.size) else { continue };
-                    r.props.size_cs = None;
-                    if styles.resolve_char(style.as_deref(), &r.props).size_cs != said {
-                        r.props.size_cs = Some(said);
-                    }
+                    // Without its complex size.
+                    let source = (style, r.props.style.as_deref(), r.props.size.map(f32::to_bits), None);
+                    r.props.size_cs = (by.size_cs(&source) != said).then_some(said);
                 }
             }
             craft_wordmodel::Block::Table(t) if depth < 16 => {
                 for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                    runs_one_size(&mut cell.blocks, depth + 1, styles);
+                    runs_one_size(&mut cell.blocks, depth + 1, by);
                 }
             }
             craft_wordmodel::Block::Table(_) => {}

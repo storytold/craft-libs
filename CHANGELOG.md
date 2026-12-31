@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: an ODT with thousands of styles opens faster
+
+- `text::import` finds each style by its id in one step and follows each style's chain once when it gives every script
+  one size. Before, it searched the whole style list for every style of the chain, for each different combination of
+  styles and sizes in the text and again for every run with a size of its own, so the time grew with the styles times
+  the runs. A release build reads a text of 8,000 runs in 4,000 chained character styles in about 0.13 seconds where it
+  took about 0.3. The document read is the same.
+
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 
 - In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another
