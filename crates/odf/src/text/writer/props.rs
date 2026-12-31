@@ -211,6 +211,8 @@ pub(in crate::text) fn text_props(f: &Fmt) -> String {
         p.push_str(" style:text-line-through-style=\"solid\"");
         if extra.is_some_and(|e| e.double_strike == Some(true)) {
             p.push_str(" style:text-line-through-type=\"double\"");
+        } else if off(|x| x.double_strike) {
+            p.push_str(" style:text-line-through-type=\"single\"");
         }
     } else if off(|x| x.strike) {
         p.push_str(" style:text-line-through-style=\"none\"");

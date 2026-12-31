@@ -73,6 +73,35 @@ fn what_a_character_style_turns_off_stays_off() {
 }
 
 #[test]
+fn a_single_strike_through_over_a_double_one_stays_single() {
+    // "Once" is based on the doubly struck "Twice" and strikes once; the second paragraph is struck twice by its
+    // style, and its second run once by formatting of its own; the third is struck once by formatting of its own, and
+    // its second run twice by its style.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Twice" style:family="text"><style:text-properties style:text-line-through-style="solid" style:text-line-through-type="double"/></style:style><style:style style:name="Once" style:family="text" style:parent-style-name="Twice"><style:text-properties style:text-line-through-style="solid" style:text-line-through-type="single"/></style:style><style:style style:name="Struck" style:family="paragraph"><style:text-properties style:text-line-through-style="solid" style:text-line-through-type="double"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties style:text-line-through-style="solid" style:text-line-through-type="single"/></style:style><style:style style:name="P1" style:family="paragraph"><style:text-properties style:text-line-through-style="solid" style:text-line-through-type="single"/></style:style></office:automatic-styles><office:body><office:text><text:p><text:span text:style-name="Twice">a</text:span><text:span text:style-name="Once">b</text:span></text:p><text:p text:style-name="Struck">c<text:span text:style-name="T1">d</text:span></text:p><text:p text:style-name="P1">e<text:span text:style-name="Twice">f</text:span></text:p></office:text></office:body></office:document-content>"#
+    );
+    let struck = |d: &Document| -> Vec<(bool, bool)> {
+        let paras = d.body.iter().filter_map(|b| b.as_para());
+        paras
+            .flat_map(|p| p.runs.iter().map(|r| d.styles.resolve_char(p.props.style.as_deref(), &r.props)))
+            .map(|c| (c.strike, c.double_strike))
+            .collect()
+    };
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let read = struck(&d);
+    assert_eq!(read.iter().map(|c| c.1).collect::<Vec<_>>(), [true, false, true, false, false, true], "as read: {read:?}");
+    assert!(read[1].0 && read[3].0 && read[4].0, "still struck once: {read:?}");
+    assert_eq!(struck(&import(&export(&d).unwrap()).unwrap()), read, "after a save");
+    // A document that was never an ODT, so nothing of it is written as it was read.
+    let mut new = Document::new();
+    (new.body, new.styles) = (d.body.clone(), d.styles.clone());
+    assert_eq!(struck(&import(&export(&new).unwrap()).unwrap()), read, "after a save of a new document");
+}
+
+#[test]
 fn a_character_style_based_on_a_missing_one_keeps_its_own_look() {
     // "Orphan" names a parent the file doesn't define; "Tilted" comes after it.
     let styles = format!(

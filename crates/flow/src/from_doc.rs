@@ -242,7 +242,8 @@ fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
         strike: e.strike.filter(|b| !*b),
         underline: e.underline.filter(|u| *u != Underline::Single),
         underline_color: e.underline_color,
-        double_strike: set(e.double_strike),
+        // Struck once says so over a style that strikes twice.
+        double_strike: e.double_strike.filter(|double| *double || e.strike == Some(true)),
         caps: e.caps,
         small_caps: e.small_caps,
         hidden: set(e.hidden),
