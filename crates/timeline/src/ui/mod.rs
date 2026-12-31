@@ -59,20 +59,20 @@ pub use clips::{
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop, TimelineDropLayer, TimelineDropOutput};
 pub use graph::{
-    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphInks, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphMode, GraphRange,
-    GraphScale, HandleMove, HandleSide, auto_range, nice_step,
+    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphEditorStyle, GraphInks, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout,
+    GraphMode, GraphRange, GraphScale, GraphScaleStyle, HandleMove, HandleSide, auto_range, nice_step,
 };
 pub use keyframes::{
-    AnimationToggle, KeyGroup, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeLaneOutput, KeyframeLook, KeyframeMark, KeyframeNavigator,
-    KeyframeNavigatorOutput, KeyframeWords,
+    AnimationToggle, KeyGroup, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeLaneOutput, KeyframeLaneStyle, KeyframeLook, KeyframeMark,
+    KeyframeNavigator, KeyframeNavigatorOutput, KeyframeWords,
 };
 pub use markers::{
     MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerGestures, MarkerNames,
-    MarkerPlacement, MarkerRow, MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, RulerWithMarkers,
+    MarkerPlacement, MarkerRow, MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerStripStyle, MarkerWords, RulerWithMarkers,
 };
-pub use overview::{OverviewClip, OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
+pub use overview::{OverviewClip, OverviewRun, OverviewRuns, OverviewStyle, TimelineOverview, TimelineOverviewOutput, overview_runs};
 pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};
-pub use preview::{FrameFit, FramePreview, Letterbox, OutlineAround, frame_rect};
+pub use preview::{FrameFit, FramePreview, Letterbox, OutlineAround, PreviewStyle, frame_rect};
 pub use property_rows::{
     Cell, GateGlyph, KeyEvents, NavigatorState, PropertyRowInfo, PropertyRows, PropertyRowsOutput, PropertyRowsWords, RowEvent, RowKey, RowKind,
 };
@@ -82,33 +82,37 @@ pub use render_queue::{
 };
 pub use ruler::{
     InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, RulerSpan, SplitMarks, SweepSnap, TimeTick, TimelineRuler,
-    TimelineRulerResponse, ruler_ladder, ruler_ticks,
+    TimelineRulerResponse, TimelineRulerStyle, ruler_ladder, ruler_ticks,
 };
 pub use script::{
     LinedScript, LinedScriptOutput, LinedScriptStyle, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins,
     ScriptMarkInfo, ScriptMenu, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptTarget, ScriptView, ScriptWords,
 };
-pub use slip::{SlipFrame, SlipMonitor, SlipWords};
-pub use stack::{GroupAction, HeaderColumns, HeaderLayout, SOURCE_PATCH, SwitchFaces, TrackGroup, TrackNameRole, TrackRow, TrackStack};
+pub use slip::{SlipFrame, SlipMonitor, SlipMonitorStyle, SlipWords};
+pub use stack::{
+    GroupAction, HeaderColumns, HeaderLayout, SOURCE_PATCH, SwitchFaces, TrackGroup, TrackNameRole, TrackRow, TrackRowStyle, TrackStack,
+};
 pub use timecode::{
-    TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodeLook, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow,
-    TimecodeRowKind, TimecodeScale, TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
+    FillTime, TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodeLook, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings,
+    TimecodeReadoutStyle, TimecodeRow, TimecodeRowKind, TimecodeScale, TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
 pub use transition::{
     TransitionContent, TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput,
-    TransitionPlace, TransitionSpanEvents, TransitionSpans,
+    TransitionLaneStyle, TransitionPlace, TransitionSpanEvents, TransitionSpans,
 };
 pub use transport::{
-    MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportLook, TransportWords,
+    MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportItemsStyle, TransportLook,
+    TransportWords,
 };
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
 pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook, ValueTool, line_part_owner};
 pub use view::{
     AltWheel, DivisionLook, Overlay, PressView, TimeAxis, TimeBand, TimeBandLook, TimeKeys, TimeMark, TimeMarkLook, TimelineLook, TimelineView,
-    TimelineWords, WheelScroll, alt_wheel, time_axis, time_divisions, time_keys,
+    TimelineViewStyle, TimelineWords, WheelScroll, alt_wheel, time_axis, time_divisions, time_keys,
 };
 pub use waveform::{
-    RegionLook, WaveContent, WaveData, WaveGrip, WaveInk, WaveRegion, WaveStroke, WaveTool, WaveformStrip, WaveformStripOutput, WaveformWords,
+    RegionLook, WaveContent, WaveData, WaveGrip, WaveInk, WaveRegion, WaveStroke, WaveTool, WaveformStrip, WaveformStripOutput, WaveformStripStyle,
+    WaveformWords,
 };
 
 use craft_ui::runtime::env::{EnvValue, EnvView};

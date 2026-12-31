@@ -17,6 +17,7 @@
 |---|---|
 | `server`, `client`, `wire`, `bulk`, `auth`, `launch`, `activate`, `discovery` | transport, session, frames, focus hand-off, instance records |
 | `moniker`, `record`, `payload`, `asset`, `ids` | pure data types |
+| `picture` | pictures from the client to the server: `Client::picture_open`, `PictureClient`, and the trait `Pictures` for the server's side (`Server::start_with_pictures`) |
 | `refresh` | `Tracker` (poll, epoch bump, relink) and `write_atomic` for linked files |
 | `fetch` | `FrameFetcher`: ticket, a few `BulkClient` workers, a RAM cache keyed `FrameKey` with a byte budget and LRU eviction. `fetch` never waits past its `wait` argument. A late frame still lands in the cache |
 | `watch` | `Watcher` thread that polls `Tracker`s: shallow every second, deep every 30 seconds. `IntervalTicker` runs on real time and `ManualTicker` is for tests |

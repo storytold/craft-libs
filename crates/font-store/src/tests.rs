@@ -960,6 +960,8 @@ fn two_source_addresses_are_the_same_when_the_request_is() {
     assert!(same_source_address("https://example.com#a/b", "https://example.com/"));
     assert!(same_source_address("https://example.com?q", "https://example.com/?q"));
     assert!(same_source_address("https://[::1]:443/x", "https://[::1]/x#y"));
+    assert!(same_source_address("https://[2001:db8::1]/x", "https://[2001:0DB8:0:0:0:0:0:1]:443/x"));
+    assert!(!same_source_address("https://[2001:db8::1]/x", "https://[2001:db8::2]/x"));
     assert!(same_source_address("not an address", "not an address") && !same_source_address("not an address", "nor this"));
 }
 

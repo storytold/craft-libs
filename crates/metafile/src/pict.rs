@@ -893,7 +893,7 @@ impl Pict {
             0x70..=0x77 => self.poly(verb(op), r),
             0x80..=0x87 => self.region_shape(verb(op), r),
             0x78..=0x7F | 0x88..=0x8F => Some(()),
-            0x90 | 0x91 | 0x98..=0x9B => self.bits(op, r, Affine::IDENTITY),
+            0x90 | 0x91 | 0x98..=0x9B => self.bits(op, r, Affine::IDENTITY, None),
             0xA1 => {
                 r.skip(2)?;
                 let n = usize::from(r.u16()?);
@@ -1424,7 +1424,7 @@ impl Pict {
     }
 
     /// Draw a bitmap or pixel map opcode, its destination and mask region mapped by `place`.
-    fn bits(&mut self, op: u16, r: &mut Be, place: Affine) -> Option<()> {
+    fn bits(&mut self, op: u16, r: &mut Be, place: Affine, matte: Option<&quicktime::Matte>) -> Option<()> {
         let direct = matches!(op, 0x9A | 0x9B);
         if direct {
             r.skip(4)?;
@@ -1461,10 +1461,15 @@ impl Pict {
             self.dropped_images = self.dropped_images.saturating_add(1);
             return Some(());
         };
-        let mix = mode::apply(&mut img.px, mode, &self.inks);
-        if dst.width() <= 0.0 || dst.height() <= 0.0 || mask.as_ref().is_some_and(Vec::is_empty) {
+        // A matte is decoded beside the image, not beside its rows too.
+        drop(data);
+        let mut mix = mode::apply(&mut img.px, mode, &self.inks);
+        // Such a drawing shows nothing, so its matte is not decoded.
+        let empty = |r: Rect| r.width() <= 0.0 || r.height() <= 0.0;
+        if empty(src) || empty(dst) || mask.as_ref().is_some_and(Vec::is_empty) {
             return Some(());
         }
+        self.fade(&mut img, matte, src, &mut mix);
         let mask = mask.map(|rects| {
             let c = place.as_coeffs();
             if c[1] != 0.0 || c[2] != 0.0 {
@@ -1551,13 +1556,10 @@ impl Pict {
     fn quicktime(&mut self, r: &mut Be) -> Option<()> {
         let n = usize::try_from(r.u32()?).ok()?;
         let data = r.bytes(n)?;
-        let Some((mut img, q)) = quicktime::compressed(data).and_then(|q| Some((self.decode(&q)?, q))) else {
+        let Some((mut img, q)) = quicktime::compressed(data).and_then(|q| Some((self.decode(&q.coded, 0)?, q))) else {
             self.dropped_images = self.dropped_images.saturating_add(1);
             return Some(());
         };
-        if q.matte {
-            self.ignored_clips = self.ignored_clips.saturating_add(1);
-        }
         let mask = q.mask.and_then(|m| {
             let rects = self.read_region(&mut Be::new(m, 0));
             if rects.is_none() {
@@ -1565,24 +1567,54 @@ impl Pict {
             }
             rects
         });
-        let mix = mode::apply(&mut img.px, q.mode & !64, &self.inks);
+        let mut mix = mode::apply(&mut img.px, q.mode & !64, &self.inks);
         if mask.as_ref().is_some_and(Vec::is_empty) {
             return Some(());
         }
+        self.fade(&mut img, q.matte.as_ref(), q.src, &mut mix);
         if let Some((img, in_bounds)) = crop(img, q.src) {
             self.image_xf(img, q.xf * Affine::translate(in_bounds.origin().to_vec2()), mask, mix);
         }
         Some(())
     }
 
-    fn decode(&mut self, q: &quicktime::Compressed) -> Option<Rgba> {
-        // An image that the file's budget refuses takes nothing from the picture's.
-        let image = q.image().filter(|i| i.cost <= dib::decode_left())?;
+    /// Weigh the pixels of a decoded image inside `src` by its matte. A matte that cannot be read
+    /// or does not fit the image leaves it as it is and counts as a clip that was not applied.
+    fn fade(&mut self, img: &mut Rgba, matte: Option<&quicktime::Matte>, src: Rect, mix: &mut Mix) {
+        // An image that shows nothing leaves the budgets to the next.
+        let Some(matte) = matte.filter(|_| crop_box(img.w, img.h, src).is_some()) else {
+            return;
+        };
         let before = self.pixels_left;
-        if !self.take_pixels(image.w, image.h, 0) {
+        let faded = self.decode(&matte.coded, img.px.len()).and_then(|m| {
+            let faded = matte.fade(&m, img, src);
+            if faded.is_none() {
+                // The file's decode budget keeps the charge for the attempt.
+                self.pixels_left = before;
+            }
+            faded
+        });
+        let Some(faded) = faded else {
+            self.ignored_clips = self.ignored_clips.saturating_add(1);
+            return;
+        };
+        // The limit's color would cover the whole crop, with the pixels the matte hides.
+        let limited = mix.limit.is_some() && faded.hides;
+        if limited {
+            mix.limit = None;
+        }
+        mix.approximate |= faded.colored || limited;
+    }
+
+    /// Decode an image while the pixels of another one take `beside` bytes.
+    fn decode(&mut self, coded: &quicktime::Coded, beside: usize) -> Option<Rgba> {
+        // An image that the file's budget refuses takes nothing from the picture's.
+        let image = coded.image().filter(|i| i.cost <= dib::decode_left())?;
+        let before = self.pixels_left;
+        if !self.take_pixels(image.w, image.h, beside) {
             return None;
         }
-        let out = image.decode();
+        let out = image.decode(beside);
         if out.is_none() {
             // The file's decode budget keeps the charge for the attempt.
             self.pixels_left = before;
@@ -1598,11 +1630,9 @@ impl Pict {
             self.skipped_records = self.skipped_records.saturating_add(1);
             return Some(());
         };
-        if matte {
-            self.ignored_clips = self.ignored_clips.saturating_add(1);
-        }
         let mut b = Be::new(data, at);
-        if b.u16().filter(|op| matches!(op, 0x98..=0x9B)).and_then(|op| self.bits(op, &mut b, place)).is_none() {
+        let op = b.u16().filter(|op| matches!(op, 0x98..=0x9B));
+        if op.and_then(|op| self.bits(op, &mut b, place, matte.as_ref())).is_none() {
             self.dropped_images = self.dropped_images.saturating_add(1);
         }
         Some(())

@@ -169,17 +169,17 @@ pub fn main() -> anyhow::Result<()> {
 
     let add_one = |doc, op, x_off, y_off| {
         if args.path_bool {
-            add_path_bool_op(doc, op, &shape_a, &shape_b, x_off, y_off, stroke_width)
+            Ok(add_path_bool_op(doc, op, &shape_a, &shape_b, x_off, y_off, stroke_width))
         } else {
             add_op(doc, op, args.non_zero, &top, x_off, y_off, stroke_width)
         }
     };
 
-    document = add_one(document, Op::Union, one_width, 0.0);
-    document = add_one(document, Op::Intersection, one_width * 2.0, 0.0);
-    document = add_one(document, Op::Xor, 0.0, one_height);
-    document = add_one(document, Op::Difference, one_width, one_height);
-    document = add_one(document, Op::ReverseDifference, one_width * 2.0, one_height);
+    document = add_one(document, Op::Union, one_width, 0.0)?;
+    document = add_one(document, Op::Intersection, one_width * 2.0, 0.0)?;
+    document = add_one(document, Op::Xor, 0.0, one_height)?;
+    document = add_one(document, Op::Difference, one_width, one_height)?;
+    document = add_one(document, Op::ReverseDifference, one_width * 2.0, one_height)?;
 
     svg::save(&args.output, &document)?;
 
@@ -195,8 +195,8 @@ fn add_op(
     x_off: f64,
     y_off: f64,
     stroke_width: f64,
-) -> Document {
-    let contours = top.contours(|w| {
+) -> anyhow::Result<Document> {
+    let contours = top.try_contours(|w| {
         let inside = |winding| {
             if non_zero {
                 winding != 0
@@ -212,7 +212,7 @@ fn add_op(
             Op::Difference => inside(w.shape_a) && !inside(w.shape_b),
             Op::ReverseDifference => inside(w.shape_b) && !inside(w.shape_a),
         }
-    });
+    })?;
 
     let colors = [
         "#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03", "#AE2012",
@@ -253,7 +253,7 @@ fn add_op(
         doc = doc.add(path);
         color_idx = (color_idx + 1) % colors.len();
     }
-    doc
+    Ok(doc)
 }
 
 fn bezpath_to_path_bool(p: &BezPath) -> Vec<path_bool::PathSegment> {

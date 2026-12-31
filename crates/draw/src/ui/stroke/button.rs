@@ -27,12 +27,13 @@ const SAMPLE_ASPECT: (u16, u16) = (3, 1);
 pub struct StrokeButtonStyle {
     /// The field well.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// No padding of its own: the face carries the field's.
     #[style(metrics)]
-    metrics: craft_behavior::Metrics,
+    pub metrics: craft_behavior::Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What the popover was opened with: the target, and the value it opened with or its editor last reported. A change

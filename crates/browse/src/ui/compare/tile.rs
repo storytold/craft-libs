@@ -163,6 +163,7 @@ impl<'a> CompareTile<'a> {
 
     /// Shows the tile at `rect`.
     pub fn place(mut self, ui: &mut Ui, rect: Rect) -> CompareOutput {
+        self = self.with_changes(ui);
         let env = Env::of(ui);
         let words = env.words::<CompareWords>();
         let format = env.view().format();
@@ -233,7 +234,8 @@ impl<'a> CompareTile<'a> {
                 RenderState::Failed(message) => Some(RenderPill::failed(render_failed.clone(), Some(message.clone()).filter(|m| !m.is_empty()))),
                 RenderState::Ready | RenderState::Pending(false) => None,
             };
-            if let Some(mut pill) = pill {
+            if let Some(pill) = pill {
+                let mut pill = pill.with_changes(ui);
                 let transform = out.shown.transform;
                 let drawn = picture.map_or(well, |texture| Rect::from_center_size(well.center() + transform.offset, texture.size * transform.scale));
                 let visible = drawn.intersect(well);
