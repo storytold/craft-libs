@@ -1,6 +1,6 @@
 //! Helpers for the tests of code that builds on this crate.
 
-use crate::list_window::BuiltRows;
+use crate::list_window::{BuiltRows, PlacedRow};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
@@ -9,25 +9,45 @@ use std::ops::Range;
 /// and `after` changes of the list that the person did not make: what a collection drawn from one checks. `area` is the part
 /// of the view between the insets, from the view's top edge.
 ///
-/// Of the rows in both, the first whose top was in `area` must keep it exactly, and so must each one after it down to
-/// the first change: a row of another extent, or other rows between two of them. Leave out changes while the list follows
-/// its end, and those that bring the view to an end of the content, which may move it.
+/// The row that covered the largest part of the area, of those in both, must have kept its top; or, where its top was above
+/// the area, the fraction of it that is at the area's top edge. So must have, exactly, the rows around it as far as nothing
+/// changed: up to a row of another extent, or other rows between two of them. Leave out changes while the list stays at its
+/// start or follows its end, and those that bring the view to an end of the content, which may move it.
 pub fn moved_rows<K: Clone + Eq + Hash>(before: &BuiltRows<K>, after: &BuiltRows<K>, area: Range<f64>) -> Vec<K> {
     let now: HashMap<&K, usize> = after.rows.iter().enumerate().map(|(at, row)| (&row.key, at)).collect();
-    let mut last = None;
+    let covers = |row: &PlacedRow<K>| (row.top + f64::from(row.extent)).min(area.end) - row.top.max(area.start);
+    let mut held: Option<(f64, usize, usize)> = None;
+    for (at, row) in before.rows.iter().enumerate() {
+        let most = held.map_or(0.0, |held| held.0);
+        if covers(row) > most
+            && let Some(&new_at) = now.get(&row.key)
+        {
+            held = Some((covers(row), at, new_at));
+        }
+    }
+    let Some((_, at, new_at)) = held else { return Vec::new() };
+
     let mut moved = Vec::new();
-    for (at, row) in before.rows.iter().enumerate().filter(|(_, row)| area.contains(&row.top)) {
-        let Some((new_at, new)) = now.get(&row.key).and_then(|&new_at| Some((new_at, after.rows.get(new_at)?))) else { continue };
-        if last.is_some_and(|last| last != (at, new_at)) {
+    for (nth, (old, new)) in before.rows.iter().skip(at).zip(after.rows.iter().skip(new_at)).enumerate() {
+        let (into, new_into) = (area.start - old.top, area.start - new.top);
+        let same_part = into > 0.0 && (into / f64::from(old.extent) - new_into / f64::from(new.extent)).abs() < 1e-6;
+        if old.key != new.key {
             break;
         }
-        if new.top != row.top {
-            moved.push(row.key.clone());
+        if old.top != new.top && !(nth == 0 && same_part) {
+            moved.push(old.key.clone());
         }
-        if new.extent != row.extent {
+        if old.extent != new.extent {
             break;
         }
-        last = Some((at + 1, new_at + 1));
+    }
+    for (old, new) in before.rows.iter().take(at).rev().zip(after.rows.iter().take(new_at).rev()) {
+        if old.key != new.key || old.extent != new.extent {
+            break;
+        }
+        if old.top != new.top {
+            moved.push(old.key.clone());
+        }
     }
     moved
 }

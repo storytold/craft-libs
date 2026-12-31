@@ -14,10 +14,16 @@ const LEAST_GUESS: f32 = 1.0;
 /// that adding heights to them rounds nothing.
 const STEPS_PER_POINT: f64 = (1_u32 << 23) as f64;
 /// The most unmeasured rows a scroll may pass that are measured, so that it goes the distance asked. A longer scroll
-/// lands by the guesses.
+/// lands by the typical extent.
 const MOST_ON_THE_WAY: usize = 128;
 /// The most turns of the scroll remembered until the rows on the way are measured.
 const MOST_TURNS: usize = 32;
+/// Longer than any content: a scroll by more goes no further.
+const FARTHEST: f64 = (1_u64 << 60) as f64;
+/// The rows looked at for how long an unmeasured one is guessed.
+const GUESSES_LOOKED_AT: usize = 16;
+/// How far, in points, the content may lie from where the held thumb stands for by rounding alone.
+const THUMB_SLIP: f64 = 0.01;
 
 /// A row given to a [`ListWindow`], with its key and extent.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,8 +61,8 @@ impl Measurement {
         Self { extent, stamp, epoch: None, keep: None }
     }
 
-    /// It answers a [`MeasureWork`] of this epoch, and is refused if the row was marked or replaced since. Use it for a row
-    /// that was measured elsewhere, or later.
+    /// It answers a [`MeasureWork`] of this epoch, and is refused if the row was marked, replaced or measured anew since.
+    /// Use it for a row that was measured elsewhere, or later.
     #[must_use]
     pub fn answers(mut self, epoch: u64) -> Self {
         self.epoch = Some(epoch);
@@ -78,7 +84,7 @@ impl Measurement {
 pub enum MeasureResult {
     /// The row has the extent.
     Set,
-    /// The row was marked or replaced after the work was given out: it still has to be measured.
+    /// The row was marked, replaced or measured after the work was given out: the answer is of something else.
     Stale,
     /// No row has the key.
     Missing,
@@ -139,7 +145,8 @@ pub struct PlacedRow<K> {
     pub stamp: u64,
 }
 
-/// The rows of a [`ListWindow`] that intersect the view and its overscan, all of them measured.
+/// The rows of a [`ListWindow`] that intersect the view and its overscan, all of them measured. Where a row of the overscan
+/// is not measured, the rows end before it.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct BuiltRows<K> {
@@ -153,19 +160,33 @@ pub struct BuiltRows<K> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WindowRows<K> {
-    /// Rows to paint, at their final places.
-    Ready(BuiltRows<K>),
-    /// Not known until these rows are measured, and maybe more after them. Paint a placeholder, never one of the list's
-    /// rows: every place would be a guess.
-    NotReady(MeasureWork<K>),
+    /// Every row in view is measured.
+    #[non_exhaustive]
+    Ready {
+        /// The rows to paint, at their final places.
+        rows: BuiltRows<K>,
+        /// The rows of the overscan that are not measured nor given out, nearest first. They hold up nothing: measure them
+        /// when there is time.
+        work: MeasureWork<K>,
+    },
+    /// What is in view is not known until these rows are measured, and maybe more after them.
+    #[non_exhaustive]
+    NotReady {
+        /// The rows to measure.
+        work: MeasureWork<K>,
+        /// Whether the person moved the view since the last paint, or there was none. Then paint a placeholder: every place
+        /// of a row would be a guess. If not, as when a new width takes more than one pass to measure, the rows painted last
+        /// can stay as they are until the window is ready.
+        moved: bool,
+    },
 }
 
 impl<K> WindowRows<K> {
     /// The rows to paint, if they are known.
     pub fn ready(self) -> Option<BuiltRows<K>> {
         match self {
-            Self::Ready(built) => Some(built),
-            Self::NotReady(_) => None,
+            Self::Ready { rows, .. } => Some(rows),
+            Self::NotReady { .. } => None,
         }
     }
 }
@@ -194,53 +215,93 @@ impl<K> SavedPosition<K> {
 /// Where a row's top lies, from the top of the area between the insets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Edge {
-    /// Its top there.
-    Top(f64),
-    /// Its bottom that far below the area's bottom edge, or above it where below 0.
-    Bottom(f64),
-    /// The area's top edge `offset` into it when it is `of` long, and at the same fraction of it at another extent.
-    Part { offset: f64, of: f64 },
-    /// The area's top edge that far into it, or so far that a point of it shows.
-    Within(f64),
+    /// At `top`, when the row is `of` long. Where that is above the area, the area's top edge is at the same fraction of the
+    /// row at another extent, and never below its end.
+    Top { top: f64, of: f64 },
+    /// Where its bottom is at the area's bottom edge.
+    Bottom,
+    /// Where the fraction `part` of the row is `at` points down the area.
+    Point { part: f64, at: f64 },
     /// As `RevealAlign` says: which edge a long row shows is known once it is measured.
     Aligned(RevealAlign),
 }
 
 impl Edge {
     fn at(top: f64, extent: f32) -> Self {
-        if top >= 0.0 || extent <= 0.0 { Self::Top(top) } else { Self::Part { offset: -top, of: f64::from(extent) } }
+        Self::Top { top, of: f64::from(extent) }
     }
 
     fn top(self, extent: f32, area: f64) -> f64 {
         let extent = f64::from(extent);
         match self {
-            Self::Top(top) => top,
-            Self::Bottom(below) => area + below - extent,
-            Self::Part { offset, of } if of == extent => -offset,
-            Self::Part { offset, of } => to_step(-offset * (extent / of)),
-            Self::Within(offset) => -offset.min((extent - 1.0).max(0.0)),
+            Self::Top { top, .. } if top >= 0.0 => top,
+            Self::Top { top, of } if of == extent || of <= 0.0 => top.max(-extent),
+            Self::Top { top, of } => to_step(top.max(-of) * (extent / of)),
+            Self::Bottom => area - extent,
+            Self::Point { part, at } => to_step(at - part * extent),
             Self::Aligned(RevealAlign::End) if extent <= area => area - extent,
             Self::Aligned(RevealAlign::Center) if extent <= area => to_step((area - extent) * 0.5),
             Self::Aligned(_) => 0.0,
         }
     }
+
+    /// The row went from `old` to `new` with a change that is taken to be at its end: its top stays.
+    fn grow(&mut self, old: f32, new: f32) {
+        let now = self.top(old, 0.0);
+        if let Self::Top { top, of } = self
+            && *top < 0.0
+            && *of != f64::from(new)
+            && (old > 0.0 || *of == 0.0)
+        {
+            // While nothing scaled it the place is kept as it was, also where the row is now too short for it; so a row that
+            // folds and unfolds is back.
+            if *of != f64::from(old) {
+                *top = now;
+            }
+            *of = f64::from(new);
+        }
+    }
 }
 
-/// A position named by a row.
-#[derive(Clone, Debug, PartialEq)]
-struct RowPlace<K> {
-    key: K,
-    edge: Edge,
-    /// How far the row lies below `edge`.
-    shift: f64,
+/// Where rows in view were replaced and none is left to name the position by: the rows that came in their place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gap {
+    start: usize,
+    end: usize,
+    /// Where the first of them starts, if they are long enough.
+    top: f64,
+}
+
+impl Gap {
+    /// The gap after `count` rows replaced those at `range`, of which the ones before the gap are `above` long.
+    fn spliced(self, range: &Range<usize>, count: usize, above: f64) -> Self {
+        let removed = range.len();
+        if range.end <= self.start && range.start < self.start {
+            return Self { start: self.start - removed + count, end: self.end - removed + count, ..self };
+        }
+        if range.start > self.end {
+            return self;
+        }
+        Self { start: self.start.min(range.start), end: self.end.max(range.end) - removed + count, top: self.top - above }
+    }
+}
+
+/// A position named by rows.
+#[derive(Clone, Debug)]
+struct Spot<K> {
+    /// Rows with their places. The first that is in the list counts. The others stay for when it is removed, and it for when
+    /// it is given back.
+    rows: Vec<(K, Edge)>,
+    /// What counts when none is.
+    gap: Option<Gap>,
     /// The scrolls since, while rows on the way are not measured, one for each time they turned. A scroll that meets an end
     /// of the content stops there and the next starts from it, and where the ends are is known only by the measured rows.
     scrolls: Vec<f64>,
 }
 
-impl<K> RowPlace<K> {
-    fn new(key: K, edge: Edge) -> Self {
-        Self { key, edge, shift: 0.0, scrolls: Vec::new() }
+impl<K> Spot<K> {
+    fn of(key: K, edge: Edge) -> Self {
+        Self { rows: vec![(key, edge)], gap: None, scrolls: Vec::new() }
     }
 
     fn scroll(&mut self, delta: f64) {
@@ -253,13 +314,18 @@ impl<K> RowPlace<K> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Place<K> {
-    /// The start of the content, whatever row is there.
+/// An end of the content that a list stays at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
     Start,
-    /// The end, which the list follows.
     End,
-    Row(RowPlace<K>),
+}
+
+#[derive(Clone, Debug)]
+enum Place<K> {
+    /// An end of the content, whatever row is there.
+    Rest(Rest),
+    At(Spot<K>),
 }
 
 /// A press on the scroll bar's thumb.
@@ -270,6 +336,8 @@ struct Hold {
     size: f64,
     /// The extents at the press, with the rows that came and went since: what the way of the thumb is a scale of.
     scale: ExtentIndex,
+    /// A share and the offset it stands for, where a change of the list made that another than by the scale.
+    knot: Option<(f64, f64)>,
 }
 
 /// The scroll position of a list of rows of any height, most of them out of view and not measured, for a log, a feed or a
@@ -278,64 +346,75 @@ struct Hold {
 ///
 /// # The rule
 ///
-/// Nothing in view moves but by the person's own action. The position is a row and the place of its top in the view, never
-/// a distance from the top of the content, so a change of the rows above cannot move it.
+/// Nothing in view moves but by the person's own action. The position is a row and its place in the view, never a distance
+/// from the top of the content, so a change of the rows above cannot move it.
 ///
 /// **The person moves the view** with `scroll_by`, `reveal`, `follow_end`, `thumb_drag_to` and `restore`. All else
-/// (`set_extent`, `splice`, `rekey`, `mark_pending`, `mark_all_pending`, `set_view`) changes the list under the view:
+/// (`set_extent`, `splice`, `rekey`, `mark_pending`, `mark_all_pending`, `set_view`) changes the list under the view. What
+/// was painted last then stays by one row, the **held row**: the one that covered the largest part of the view, the first
+/// of several that covered as much.
 ///
-/// - The first row whose top is in view keeps it. The rows above, also one partly above the view, grow and shrink upward.
-/// - Where one row fills the view, the same fraction of it stays at the view's top. Two cases know better: with
-///   [`Measurement::keeping`] the place it names stays, and when the last row of a list grows without having been marked,
-///   as text that streams in, it grows at its bottom.
-/// - Where the first row whose top is in view is removed, the next one keeps its top, or else the row partly above the
-///   view. If no row in view is left, as many rows as were removed take their places, scrolled as far into the row; with
-///   more or fewer, the row now at the start of the range comes to where the removed one was.
+/// - If its top was in view, its top stays. The rows before it grow and shrink upward and those after it downward.
+/// - If its top was above the view, what is at the view's top edge stays. A row that changes without having been marked, as
+///   text that streams in or is edited, is taken to change at its end: its top stays. A row that is measured again after it
+///   was marked, as at another width, stays at the same fraction.
+///   With [`Measurement::keeping`] the place it names stays instead.
+/// - If it is removed, the row that covered the next largest part is held, where it was painted. If none in view is left,
+///   the rows that came in their place show, as far down as the removed ones were scrolled, or as far as they go; as many
+///   rows as were removed take their places one for one.
 ///
-/// A row's top is the same bit for bit from one ready window to the next while every extent that is not 0 is at least 2^-m
+/// All changes between two paints count together, from what was painted: those that add up to none leave every row where it
+/// was. A row's top is the same bit for bit from one window to the next while every extent that is not 0 is at least 2^-m
 /// point and the view with its overscan at most 2^(30-m) points long, for an m up to 17, however long the content is.
 ///
-/// Where the width or the view changes several times, the row that keeps its place is the one that was first when the
-/// person last moved the view. So what was in view returns to its exact place when the width goes back to what it was
-/// (`mark_all_pending`, then the old extents), or the view to its old length, if the person did not move it in between.
+/// While only the width or the view changes, over any number of paints, the row held is the one of before the first of these
+/// changes, as long as it shows. So what was in view returns to its exact place when the width goes back to what it was
+/// (`mark_all_pending`, then the old extents), or the view to its old length.
 ///
-/// There are three exceptions:
+/// There are two exceptions:
 ///
 /// - Where the view would show room past the end of the content or before its start, it moves to that edge. A view that
 ///   grew and moved so goes back as it shrinks again.
-/// - A list that follows its end keeps the end in place: a change moves the rows above it.
-/// - A list at its top that the person has not scrolled yet stays at the top ([`start_attached`](Self::start_attached)).
+/// - A list that stays at its start or follows its end keeps that end in place (below).
 ///
 /// # A pass
 ///
-/// [`window`](Self::window) gives the rows to paint once all rows in the view and its overscan are measured. Until then it
-/// gives the rows to measure. Measure them, hand each to [`set_extent`](Self::set_extent) and ask again, or let
-/// [`window_with`](Self::window_with) do that for as many rows as the pass has time for; when they are not enough, paint a
-/// placeholder and go on in the next pass. Every round measures a row that was not measured, so a list settles after at
-/// most as many as it has. In practice that is the rows of the view with its overscan and those a scroll passes, of which
-/// at most 128 are measured: a longer scroll lands by the guesses, as a drag of the thumb does.
+/// [`window`](Self::window) gives the rows to paint once all rows in view are measured, and until then the rows to measure.
+/// Measure them, hand each to [`set_extent`](Self::set_extent) and ask again, or let [`window_with`](Self::window_with) do
+/// that for as many rows as the pass has time for. It changes nothing, so it can be asked any number of times. Hand the rows
+/// to [`painted`](Self::painted) once they are really shown: from then on they are what stays.
+///
+/// Every round measures a row that was not measured, so a list settles after at most as many as it has. In practice that is
+/// the rows of the view and those a scroll passes, of which at most 128 are measured: a longer scroll lands by the typical
+/// extent, as a drag of the thumb does by the scroll bar.
 ///
 /// Between passes measure what [`take_measure_work`](Self::take_measure_work) gives, so that rows are measured before
 /// they come near the view.
 ///
-/// # The end
+/// # The ends
 ///
 /// The list follows its end after `follow_end`. An [`end_anchored`](Self::end_anchored) list starts so, and also follows
-/// when the person scrolls or drags toward the end and reaches it. Any move of the person away from the end stops it. No
-/// other thing starts it: not a change of the list or the view, not a reveal, even where they leave the view at the end.
+/// when the person scrolls to the end or drags the thumb to the end of its way. Any move of the person away from the end
+/// stops it, but none does while all the content is in view. No other thing starts it: not a change of the list or the
+/// view, not a reveal, even where they leave the view at the end.
+///
+/// Every other list starts at its start and stays there, showing rows added above, until the person moves away from it
+/// ([`start_attached`](Self::start_attached)). A [`start_anchored`](Self::start_anchored) list does so again when the person
+/// scrolls back to the start. A list that is painted without rows is as new.
 ///
 /// # Cost
 ///
-/// For `n` rows every operation takes O(log n) steps for each row it gives, takes or places. Only `mark_all_pending` and
-/// a `splice` of all the rows go through the whole list. A clone costs the same for any list, and a change after it copies
-/// the parts it writes.
+/// For `n` rows every operation takes O(log n) steps for each row it gives, takes or places; `mark_all_pending` takes no
+/// more than `window`. Only a `splice` of all the rows goes through the whole list. A clone costs the same for any list, and
+/// a change after it copies the parts it writes.
 #[derive(Clone, Debug)]
 pub struct ListWindow<K> {
     rows: RowOrder<K>,
     extents: ExtentIndex,
     place: Place<K>,
-    /// Where the person last left the view. Changes of the width and the view go back to it, so that they add up to none.
-    origin: Option<RowPlace<K>>,
+    /// What was painted when the person or a change of the content last moved the rows. Changes of the width and the view go
+    /// back to it, so that they add up to none.
+    origin: Option<Spot<K>>,
     /// The row to reveal at the nearer edge, which is known once the rows in view are measured.
     aim: Option<K>,
     view: f64,
@@ -344,28 +423,30 @@ pub struct ListWindow<K> {
     overscan: Overscan,
     end_anchored: bool,
     end_aligned: bool,
+    start_anchored: bool,
     start_attached: bool,
-    /// Whether the person moved the view: ever, and since the position was last named by the first row in view.
-    scrolled: bool,
+    /// Whether the person moved the view since the last paint, or there was none.
     moved: bool,
     hold: Option<Hold>,
     /// Whether the last move was toward the start.
     backward: bool,
-    /// Whether the last move was a scroll toward the end, until it lands.
-    toward_end: bool,
-    /// Whether the list followed its end before a scroll, which changes nothing if all the content is in view.
-    was_at_end: bool,
+    /// The end the last move was a scroll toward, until it arrives.
+    toward: Option<Rest>,
+    /// The end the list stayed at before the last move, until it arrives.
+    was: Option<Rest>,
+    /// The sum and number of the extents measured so far, but for those of 0.
+    measured: (f64, f64),
     /// Goes up with every change that a measurement asked for before may not know of.
     epoch: u64,
 }
 
 impl<K: Clone + Eq + Hash> ListWindow<K> {
-    /// A list without rows, in a view `view` points long, at its top.
+    /// A list without rows, in a view `view` points long, at its start.
     pub fn new(view: f64, overscan: Overscan) -> Self {
         Self {
             rows: RowOrder::default(),
             extents: ExtentIndex::default(),
-            place: Place::Start,
+            place: Place::Rest(Rest::Start),
             origin: None,
             aim: None,
             view: length(view),
@@ -373,13 +454,14 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             overscan,
             end_anchored: false,
             end_aligned: false,
+            start_anchored: false,
             start_attached: true,
-            scrolled: false,
-            moved: false,
+            moved: true,
             hold: None,
             backward: false,
-            toward_end: false,
-            was_at_end: false,
+            toward: None,
+            was: None,
+            measured: (0.0, 0.0),
             epoch: 0,
         }
     }
@@ -387,8 +469,15 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// The list starts at its end and follows it, and does so again when the person scrolls to the end.
     #[must_use]
     pub fn end_anchored(mut self) -> Self {
-        self.end_anchored = true;
-        self.place = Place::End;
+        (self.end_anchored, self.place) = (true, Place::Rest(Rest::End));
+        self
+    }
+
+    /// The list stays at its start, and does so again when the person scrolls back to it, as a feed with the newest entry
+    /// first.
+    #[must_use]
+    pub fn start_anchored(mut self) -> Self {
+        (self.start_anchored, self.place) = (true, Place::Rest(Rest::Start));
         self
     }
 
@@ -399,12 +488,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self
     }
 
-    /// Whether a list that the person has not scrolled stays at its top, so that rows added above the first show. On from
-    /// the start; when off, or once the person scrolls, the rows in view stay instead.
+    /// Whether a list at its start that the person has not moved stays there, so that rows added above the first show. On
+    /// from the start; when off, the rows in view stay instead.
     #[must_use]
     pub fn start_attached(mut self, on: bool) -> Self {
         self.start_attached = on;
-        self.settle();
         self
     }
 
@@ -446,10 +534,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// How far the content is scrolled from its start, for a scroll bar. Rows above the view that change change it,
     /// although nothing in view moves: never keep it as the position.
     pub fn offset(&self) -> f64 {
-        self.placed().map_or(0.0, |(at, top)| (self.extents.distance(0, at) - top).max(0.0))
+        self.placed().map_or(0.0, |placed| self.offset_of(placed))
     }
 
-    /// The place to come back to with [`restore`](Self::restore); `None` without rows.
+    /// The place to come back to with [`restore`](Self::restore); `None` without rows. While the window is not ready it is
+    /// where the view would be by the guesses, so save it only after a paint.
     pub fn position(&self) -> Option<SavedPosition<K>> {
         let (at, top) = self.placed()?;
         let row = self.first_in_view(at, top);
@@ -463,9 +552,10 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.placed().is_none_or(|(at, top)| top <= self.end_top(at) + AT_END)
     }
 
-    /// Whether the list follows its end: the end keeps its place while the content grows.
+    /// Whether the list follows its end: the end keeps its place while the content grows. After a scroll to the end past
+    /// rows that are not measured, this is known once it is painted.
     pub fn follows_end(&self) -> bool {
-        self.place == Place::End
+        matches!(self.place, Place::Rest(Rest::End))
     }
 
     /// The scroll bar's thumb: how far along its way it stands, from 0 to 1, and how much of the bar it takes, 1 where
@@ -484,45 +574,46 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         (share, (self.area() / self.total()).clamp(0.0, 1.0))
     }
 
-    /// The rows that intersect the view and its overscan, with their places; or, while one of them or of the rows a scroll
-    /// passed is not measured, the rows to measure. A list with rows always gives one of them.
-    ///
-    /// Call it once per pass, for what is painted: the rows it gives are the ones the next changes leave in place.
-    pub fn window(&mut self) -> WindowRows<K> {
-        let mut built = BuiltRows { range: 0..0, rows: Vec::new() };
-        let Some((at, top)) = self.placed() else { return WindowRows::Ready(built) };
-        let pending = self.pending_in(self.needed(at, top));
+    /// The rows that intersect the view and its overscan, with their places; or, while one in view or one that a scroll
+    /// passed is not measured, the rows to measure. A list with rows always gives one of them. This changes nothing: hand
+    /// what is shown to [`painted`](Self::painted).
+    pub fn window(&self) -> WindowRows<K> {
+        let Some((at, top)) = self.placed() else {
+            let (rows, work) = (BuiltRows { range: 0..0, rows: Vec::new() }, MeasureWork { keys: Vec::new(), epoch: self.epoch });
+            return WindowRows::Ready { rows, work };
+        };
+        let needed = self.needed(at, top);
+        let pending = self.pending_in(&needed);
         if !pending.is_empty() {
             let keys = pending.filter_map(|nth| self.key_at(self.rows.nth(nth, Among::Pending)?).cloned()).collect();
-            return WindowRows::NotReady(MeasureWork { keys, epoch: self.epoch });
+            return WindowRows::NotReady { work: MeasureWork { keys, epoch: self.epoch }, moved: self.moved };
         }
-        if self.is_settled() && matches!(self.place, Place::Row(_)) {
-            self.name_by_first(at, top);
+
+        let mut reach = self.reach(at, top);
+        let keys = self.work_around(&needed, &reach, usize::MAX);
+        // As far as the rows on both sides are measured.
+        let before = pending.start;
+        if let Some(row) = before.checked_sub(1).and_then(|nth| self.rows.nth(nth, Among::Pending)) {
+            reach.start = reach.start.max(row + 1);
         }
-        built.range = self.reach(at, top);
-        let mut row = built.range.start;
-        // Of rows of extent 0 only one that is alone is listed.
-        let shown = self.extents.row_from(row, 0.0);
-        if self.extents.extent(row) <= 0.0 && shown < built.range.end {
-            row = shown;
+        if let Some(row) = self.rows.nth(before, Among::Pending) {
+            reach.end = reach.end.min(row);
         }
-        let mut top = self.insets.0 + self.top_of((at, top), row);
-        while row < built.range.end {
-            let Some((key, RowState { stamp: Some(stamp), .. })) = self.rows.row(row) else { break };
-            let extent = self.extents.extent(row);
-            built.rows.push(PlacedRow { key: key.clone(), top, extent, stamp });
-            top += f64::from(extent);
-            row = self.extents.row_from(row, f64::from(extent)).max(row + 1);
-        }
-        WindowRows::Ready(built)
+        let mut rows = Vec::new();
+        self.walk((at, top), &reach, |row, top, extent| {
+            if let Some((key, RowState { stamp: Some(stamp), .. })) = self.rows.row(row) {
+                rows.push(PlacedRow { key: key.clone(), top: self.insets.0 + top, extent, stamp });
+            }
+        });
+        WindowRows::Ready { rows: BuiltRows { range: reach, rows }, work: MeasureWork { keys, epoch: self.epoch } }
     }
 
-    /// As `window`, but measures rows with `measure` until the window is ready, at most `budget` of them.
+    /// As `window`, but measures rows with `measure` until those in view are, at most `budget` of them.
     pub fn window_with(&mut self, budget: usize, mut measure: impl FnMut(&K) -> Measurement) -> WindowRows<K> {
         let mut left = budget;
         loop {
             match self.window() {
-                WindowRows::NotReady(work) if left > 0 => {
+                WindowRows::NotReady { work, .. } if left > 0 => {
                     for key in work.keys.iter().take(left) {
                         self.set_extent(key, measure(key));
                         left -= 1;
@@ -533,18 +624,45 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         }
     }
 
+    /// These rows, which `window` gave, are on screen now: what stays in place from here on is counted from them. Call it
+    /// once for each pass that is really shown, before anything else changes the list; a window that is not the present one
+    /// is ignored. A list that is never told keeps counting from the last move of the person.
+    pub fn painted(&mut self, rows: &BuiltRows<K>) {
+        if !matches!(self.window(), WindowRows::Ready { rows: now, .. } if now == *rows) {
+            return;
+        }
+        if self.is_empty() {
+            if !self.follows_end() {
+                self.place = Place::Rest(if self.end_anchored { Rest::End } else { Rest::Start });
+            }
+            (self.origin, self.aim, self.toward, self.was, self.moved) = (None, None, None, None, true);
+            return;
+        }
+        self.commit();
+        self.moved = false;
+    }
+
     /// Up to `most` rows to measure ahead of need: those `window` needs first, then outward from it, two in the direction
     /// of the last move for one in the other. A row is given once, until it is marked again or its work forgotten
     /// ([`forget_work`](Self::forget_work)).
     pub fn take_measure_work(&mut self, most: usize) -> MeasureWork<K> {
         let window = self.placed().map_or(0..0, |(at, top)| self.needed(at, top));
+        let keys = self.work_around(&window, &(0..self.len()), most);
+        for key in &keys {
+            self.set_asked(key, true);
+        }
+        MeasureWork { keys, epoch: self.epoch }
+    }
+
+    /// The rows of `limit` that are not measured nor given out: those in `window`, then outward from it.
+    fn work_around(&self, window: &Range<usize>, limit: &Range<usize>, most: usize) -> Vec<K> {
         // The wanted rows by their number: from `after` on, those at the window's start or later; before it, the earlier.
         let first = self.rows.count_before(window.start, Among::Wanted);
         let (mut before, mut after) = (first, first);
         let mut keys = Vec::new();
         while keys.len() < most {
-            let behind = before.checked_sub(1).and_then(|nth| self.rows.nth(nth, Among::Wanted));
-            let ahead = self.rows.nth(after, Among::Wanted);
+            let behind = before.checked_sub(1).and_then(|nth| self.rows.nth(nth, Among::Wanted)).filter(|at| *at >= limit.start);
+            let ahead = self.rows.nth(after, Among::Wanted).filter(|at| *at < limit.end);
             let (far_behind, far_ahead) = (behind.map(|at| window.start - at), ahead.map(|at| (at + 1).saturating_sub(window.end)));
             let take_ahead = match (far_behind, far_ahead) {
                 (_, Some(0)) | (None, Some(_)) => true,
@@ -560,10 +678,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
                 before -= 1;
             }
         }
-        for key in &keys {
-            self.set_asked(key, true);
-        }
-        MeasureWork { keys, epoch: self.epoch }
+        keys
     }
 
     /// Offers the rows that were given out and not answered again, for a caller whose measuring was given up or takes too
@@ -582,7 +697,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
 
     /// Scrolls by `delta` points, toward the end where it is above 0, up to the ends of the content. What is in view moves
     /// by that distance, however long the rows on the way turn out to be; only a scroll past more than 128 rows that are
-    /// not measured goes by their guesses.
+    /// not measured counts them as long as a measured row is on average.
     pub fn scroll_by(&mut self, delta: f64) {
         if !delta.is_finite() || delta == 0.0 || self.is_empty() {
             return;
@@ -591,75 +706,107 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         if self.aim.is_some() {
             self.take_aim();
         }
-        let at_limit = match self.place {
-            Place::Start => self.backward,
-            Place::End => !self.backward,
-            Place::Row(_) => self.backward && self.offset() <= 0.0 && self.is_settled(),
-        };
-        if at_limit {
+        // It starts from what shows now.
+        self.commit();
+        let toward = if self.backward { Rest::Start } else { Rest::End };
+        if matches!(self.place, Place::Rest(rest) if rest == toward) {
             return;
         }
-        let was_at_end = self.was_at_end || self.follows_end();
-        let Some(mut place) = self.row_place() else { return };
-        place.scroll(to_step(delta));
-        self.move_to(place, delta > 0.0);
-        self.was_at_end = was_at_end;
+        let Some(mut spot) = self.spot() else { return };
+        spot.scroll(to_step(delta.clamp(-FARTHEST, FARTHEST)));
+        self.move_to(spot, Some(toward));
         self.land_far_scroll();
-        self.settle();
+        self.commit();
     }
 
-    /// Lands by the guesses if the scroll passed too many rows that are not measured.
+    /// Lands by the typical extent if the scroll passed too many rows that are not measured.
     fn land_far_scroll(&mut self) {
+        let Place::At(spot) = &self.place else { return };
         let Some((at, top)) = self.placed() else { return };
-        let reach = self.reach(at, top);
-        if self.pending_in(self.needed(at, top)).len() - self.pending_in(reach).len() <= MOST_ON_THE_WAY {
+        let passed = self.pending_in(&self.needed(at, top)).len() - self.pending_in(&self.in_view(at, top)).len();
+        if passed <= MOST_ON_THE_WAY {
             return;
         }
-        let (row, edge) = if top <= self.end_top(at) {
-            (self.len() - 1, Edge::Bottom(0.0))
-        } else if self.offset() <= 0.0 {
-            (0, Edge::Top(0.0))
-        } else if self.backward {
-            let last = self.extents.span_from(at, -top, self.area() - top).end.saturating_sub(1);
-            (last, Edge::Bottom(self.top_of((at, top), last) + f64::from(self.extents.extent(last)) - self.area()))
-        } else {
-            let first = self.first_in_view(at, top);
-            (first, Edge::at(self.top_of((at, top), first), self.extents.extent(first)))
+        let from = Spot { scrolls: Vec::new(), ..spot.clone() };
+        let landed = self.placed_by(&from).and_then(|from| self.far_from(from, spot.scrolls.iter().sum()));
+        if let Some((key, edge)) = landed {
+            self.place = Place::At(Spot::of(key, edge));
+        }
+    }
+
+    /// The row that is at the view's top after a way of `delta` points from there, and its place, where an unmeasured row
+    /// counts as long as a measured one is on average.
+    fn far_from(&self, from: (usize, f64), delta: f64) -> Option<(K, Edge)> {
+        let (first, len) = (self.first_in_view(from.0, from.1), self.len());
+        let seen = self.rows.count_before(first, Among::Pending);
+        let guess = self.mean_guess(if delta < 0.0 { 0..seen } else { seen..self.rows.count_before(len, Among::Pending) });
+        let typical = if self.measured.1 > 0.0 { self.measured.0 / self.measured.1 } else { guess };
+        let start_of = |row: usize| {
+            let passed = self.rows.count_before(row, Among::Pending) as f64 - seen as f64;
+            self.top_of(from, row) + passed * (typical - guess)
         };
-        self.pin(row, edge);
+        let (row, edge) = if delta >= 0.0 && start_of(len) - self.area() <= delta {
+            (len.checked_sub(1)?, Edge::Bottom)
+        } else if delta < 0.0 && start_of(0) >= delta {
+            (0, Edge::at(0.0, self.extents.extent(0)))
+        } else {
+            // The last row that starts at or before the place.
+            let (mut low, mut high) = if delta < 0.0 { (0, first) } else { (first, len.checked_sub(1)?) };
+            while low < high {
+                let middle = (low + high).div_ceil(2);
+                if start_of(middle) <= delta {
+                    low = middle;
+                } else {
+                    high = middle - 1;
+                }
+            }
+            let is_pending = self.rows.row(low).is_some_and(|(_, state)| state.stamp.is_none());
+            let extent = if is_pending { typical } else { f64::from(self.extents.extent(low)) };
+            let part = if extent > 0.0 { ((delta - start_of(low)) / extent).clamp(0.0, 1.0) } else { 0.0 };
+            (low, Edge::Point { part, at: 0.0 })
+        };
+        Some((self.key_at(row)?.clone(), edge))
+    }
+
+    /// About how long the unmeasured rows with these numbers are guessed to be.
+    fn mean_guess(&self, pending: Range<usize>) -> f64 {
+        let step = pending.len().div_ceil(GUESSES_LOOKED_AT).max(1);
+        let guesses: Vec<f64> =
+            pending.step_by(step).filter_map(|nth| self.rows.nth(nth, Among::Pending)).map(|row| f64::from(self.extents.extent(row))).collect();
+        if guesses.is_empty() { 0.0 } else { guesses.iter().sum::<f64>() / guesses.len() as f64 }
     }
 
     /// Scrolls until the row `key` shows as `align` says, as far as the content allows; a row longer than the view shows
     /// its start. It lands so once the rows there are measured, whatever they were guessed to be and in any order. A list
-    /// that follows its end stops doing so, but for a `Nearest` row that shows wholly. False if it is not in the list.
+    /// that stays at an end stops doing so, unless all the content is in view or a `Nearest` row shows wholly. False if it
+    /// is not in the list.
     pub fn reveal(&mut self, key: &K, align: RevealAlign) -> bool {
         let (Some(row), Some(placed)) = (self.index_of(key), self.placed()) else { return false };
         self.backward = self.top_of(placed, row) < 0.0;
         if align == RevealAlign::Nearest {
             self.aim = Some(key.clone());
-            (self.scrolled, self.toward_end) = (true, false);
+            self.decide_aim();
         } else {
-            self.move_to(RowPlace::new(key.clone(), Edge::Aligned(align)), false);
+            self.move_to(Spot::of(key.clone(), Edge::Aligned(align)), None);
         }
-        self.settle();
+        self.commit();
         true
     }
 
     /// Scrolls to the end and follows it until the person moves away from it.
     pub fn follow_end(&mut self) {
-        (self.place, self.origin, self.aim) = (Place::End, None, None);
-        (self.scrolled, self.backward, self.toward_end, self.was_at_end) = (true, false, false, false);
+        self.backward = false;
+        self.stay(Rest::End);
     }
 
     /// Stops following the end, without moving, until the person scrolls to it again. For a row in view that the person
     /// opens while the list follows its end: the row then grows downward.
     pub fn stop_following(&mut self) {
-        if self.follows_end() {
-            (self.place, self.scrolled, self.moved) = (Place::Start, true, true);
-            if let Some(last) = self.len().checked_sub(1) {
-                self.pin(last, Edge::Bottom(0.0));
-            }
-            self.settle();
+        if self.follows_end()
+            && let Some(spot) = self.spot()
+        {
+            (self.place, self.origin) = (Place::At(spot), None);
+            self.commit();
         }
     }
 
@@ -674,24 +821,29 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             return false;
         }
         let offset = if position.offset.is_finite() { position.offset.max(0.0).min(f64::from(position.extent.max(0.0))) } else { 0.0 };
-        self.move_to(RowPlace::new(position.key.clone(), Edge::at(-offset, position.extent)), false);
-        self.settle();
+        self.move_to(Spot::of(position.key.clone(), Edge::at(-offset, position.extent)), None);
+        self.commit();
         true
     }
 
     /// The person takes hold of the scroll bar's thumb. Nothing moves.
     pub fn thumb_press(&mut self) {
         let (share, size) = self.thumb();
-        self.hold = Some(Hold { share, size, scale: self.extents.clone() });
+        self.hold = Some(Hold { share, size, scale: self.extents.clone(), knot: None });
     }
 
     /// The thumb, held by the person, is `share` of its way along the bar, from 0 to 1; without `thumb_press` before, this
     /// takes hold of it.
     ///
-    /// The bar is a scale of the list as it was at the press: a share names a row and a fraction of it by the extents of
-    /// then, and that place comes to the view's top. So a share always means the same place, whatever way the thumb came and
-    /// whatever was measured meanwhile, and a thumb that is held still moves nothing. Near the end of the bar the rows of
-    /// the last view, where they turned out longer, are spread over the rest of the way, so that 1 is the end.
+    /// The bar is a scale of the extents of the press: a share names a row and a fraction of it by them, and that place
+    /// comes as far down the view as it is down the content. So 0 is the start and 1 the end, whatever the rows turned out
+    /// to be, and all between them is spread over the bar in order. While the list does not change, a share is one place,
+    /// whatever way the thumb came.
+    ///
+    /// A thumb that is held still moves nothing. If the list changed so that the place in view is no longer the one the
+    /// share stands for, the share stands for the place in view from then on, and the rest of the bar, on both sides, for
+    /// the rest of the content: rows that came during the hold are spread over the part of the bar they came in. So a small
+    /// move of the thumb is a small move of the content.
     pub fn thumb_drag_to(&mut self, share: f64) {
         if share.is_nan() {
             return;
@@ -700,45 +852,81 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             self.thumb_press();
         }
         let share = share.clamp(0.0, 1.0);
-        let Some(hold) = self.hold.as_mut().filter(|hold| hold.share != share) else { return };
-        let from = std::mem::replace(&mut hold.share, share);
-        let Some((row, edge, shift)) = self.place_of_share(share) else { return };
+        let from = self.thumb().0;
+        if share == from {
+            return;
+        }
+        let offset = self.offset();
+        let slipped = self.offset_of_share(from).is_some_and(|by_scale| (by_scale - offset).abs() > THUMB_SLIP);
+        if let Some(hold) = &mut self.hold {
+            hold.share = share;
+            if slipped {
+                hold.knot = Some((from, offset));
+            }
+        }
+        if self.most() <= 0.0 {
+            return;
+        }
         self.backward = share < from;
         if share >= 1.0 && self.end_anchored {
-            self.follow_end();
-        } else if let Some(key) = self.key_at(row).cloned() {
-            self.move_to(RowPlace { shift, ..RowPlace::new(key, edge) }, share > from);
-            self.settle();
+            self.stay(Rest::End);
+        } else if share <= 0.0 && self.start_anchored {
+            self.stay(Rest::Start);
+        } else if let Some((row, edge)) = self.place_of_share(share)
+            && let Some(key) = self.key_at(row).cloned()
+        {
+            self.move_to(Spot::of(key, edge), None);
+            self.commit();
         }
     }
 
-    /// The row the thumb stands for at `share`, where it lies, and how far below that. `None` where the content fits.
-    fn place_of_share(&self, share: f64) -> Option<(usize, Edge, f64)> {
-        let (scale, most) = (&self.hold.as_ref()?.scale, self.most());
-        if most <= 0.0 {
+    /// The row and the fraction of it that `share` names on the scale, and how far down the content that is now. `None`
+    /// where the content fits the view.
+    fn scaled(&self, share: f64) -> Option<(usize, f64, f64)> {
+        let scale = &self.hold.as_ref()?.scale;
+        if self.most() <= 0.0 {
             return None;
         }
+        let (row, into) = scale.at(scale.total() * share).filter(|_| share < 1.0).or_else(|| {
+            let last = self.len().checked_sub(1)?;
+            Some((last, f64::from(scale.extent(last))))
+        })?;
+        let extent = f64::from(scale.extent(row));
+        let part = if extent > 0.0 { into / extent } else { 1.0 };
+        Some((row, part, self.extents.start(row) + part * f64::from(self.extents.extent(row))))
+    }
+
+    /// The offset that `share` stands for.
+    fn offset_of_share(&self, share: f64) -> Option<f64> {
+        let (most, knot) = (self.most(), self.hold.as_ref()?.knot);
+        // The place comes as far down the view as it is down the content.
+        let by_scale = |share: f64| Some(self.scaled(share)?.2 * (most / self.total()));
+        let there = by_scale(share)?;
+        let Some((knot, offset)) = knot else { return Some(there) };
+        let (middle, offset) = (by_scale(knot)?, offset.min(most));
+        Some(if share >= knot {
+            let way = if middle < most { (there - middle) / (most - middle) } else { (share - knot) / (1.0 - knot).max(f64::EPSILON) };
+            offset + (most - offset) * way.clamp(0.0, 1.0)
+        } else {
+            let way = if middle > 0.0 { there / middle } else { share / knot };
+            offset * way.clamp(0.0, 1.0)
+        })
+    }
+
+    /// The row the thumb stands for at `share`, and where it lies.
+    fn place_of_share(&self, share: f64) -> Option<(usize, Edge)> {
         if share <= 0.0 {
-            return Some((0, Edge::Top(0.0), 0.0));
+            return Some((0, Edge::at(0.0, self.extents.extent(0))));
         }
         if share >= 1.0 {
-            return Some((self.len() - 1, Edge::Bottom(0.0), 0.0));
+            return Some((self.len().checked_sub(1)?, Edge::Bottom));
         }
-        // The two indexes have the same rows, as every splice changes both.
-        let farthest = (scale.total() - self.area()).max(0.0);
-        let there = |pos: f64| scale.at(pos).map(|(row, into)| (row, Edge::at(-into, scale.extent(row))));
-        let offset_of = |(row, edge): (usize, Edge)| self.extents.start(row) - edge.top(self.extents.extent(row), self.area());
-        let (row, edge) = there(farthest * share).unwrap_or((0, Edge::Top(0.0)));
-        let short = most - there(farthest).map_or(0.0, offset_of);
-        let shift = if short > 0.0 {
-            // As much of the way as is left over, so that the last part is not a leap. All of it for a list that fitted.
-            let way = short.min(farthest);
-            let done = if way > 0.0 { ((farthest * share - (farthest - way)) / way).clamp(0.0, 1.0) } else { share };
-            -to_step(short * done)
-        } else {
-            0.0
-        };
-        Some((row, edge, shift))
+        if self.hold.as_ref()?.knot.is_none() {
+            let (row, part, down) = self.scaled(share)?;
+            return Some((row, Edge::Point { part, at: self.area() * (down / self.total()) }));
+        }
+        let (row, into) = self.extents.at(self.offset_of_share(share)?)?;
+        Some((row, Edge::Point { part: into / f64::from(self.extents.extent(row)), at: 0.0 }))
     }
 
     /// The person lets go of the thumb. Gives the share where it stood and the one that shows the position, so that a view
@@ -753,7 +941,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     pub fn set_view(&mut self, view: f64) {
         self.take_origin(false);
         self.view = length(view);
-        self.settle();
+        self.decide_aim();
     }
 
     /// The view reserves `before` points at its start and `after` at its end, for rows or bars that do not scroll. The
@@ -761,17 +949,22 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// are on screen when the insets change.
     pub fn set_insets(&mut self, before: f64, after: f64) {
         let insets = (length(before), length(after));
-        if let Place::Row(place) = &mut self.place {
-            place.shift += self.insets.0 - insets.0;
-        }
+        let shift = self.insets.0 - insets.0;
+        // By the rows that show between the new insets, as the held row may be under one now.
+        let now = match &self.place {
+            Place::At(spot) if spot.scrolls.is_empty() && self.is_settled() => self.resolve(spot),
+            _ => None,
+        };
         (self.insets, self.origin) = (insets, None);
-        self.settle();
+        if let Some((at, top, _)) = now {
+            self.place = Place::At(self.spot_at(at, top + shift));
+        }
+        self.decide_aim();
     }
 
     /// Builds rows this far past the view.
     pub fn set_overscan(&mut self, overscan: Overscan) {
         self.overscan = overscan;
-        self.settle();
     }
 
     /// The row `key` is measured.
@@ -780,70 +973,84 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         if measured.epoch.is_some_and(|epoch| epoch < state.since) {
             return MeasureResult::Stale;
         }
+        // One that answers nothing is newer than all that was asked for.
+        self.epoch += u64::from(measured.epoch.is_none());
+        let since = measured.epoch.unwrap_or(self.epoch);
         let old = self.extents.extent(at);
-        // The place that is kept is known by the rows in view, so only while they are measured, or by the row that names
-        // the position.
-        let shown = measured.keep.and(self.placed()).filter(|_| self.is_settled()).map(|placed| self.top_of(placed, at));
+        let kept = measured.keep.and_then(|(from, to)| Some(self.top_to_keep(key, at)? + from - to));
         self.extents.set(at, measured.extent);
         let new = self.extents.extent(at);
-        self.rows.set_state(key, RowState { stamp: Some(measured.stamp), asked: false, ..state });
+        self.rows.set_state(key, RowState { stamp: Some(measured.stamp), asked: false, since });
+        self.count_measured(new);
 
-        let (area, is_last) = (self.area(), at + 1 == self.len());
-        if let Place::Row(place) = &mut self.place {
-            let names_position = place.key == *key;
-            let top = if names_position && matches!(place.edge, Edge::Top(_) | Edge::Part { .. }) {
-                Some(place.edge.top(old, area))
-            } else {
-                shown.filter(|&top| top < area && top + f64::from(old) > 0.0)
-            };
-            if let (Some((from, to)), Some(top)) = (measured.keep, top) {
-                if !names_position {
-                    *place = RowPlace::new(key.clone(), Edge::Top(0.0));
-                }
-                place.edge = Edge::at(top + from - to, new);
+        if let Place::At(spot) = &mut self.place {
+            if let Some(top) = kept {
+                spot.rows.retain(|row| row.0 != *key);
+                spot.rows.insert(0, (key.clone(), Edge::at(top, new)));
                 self.origin = None;
-            } else if names_position && is_last && state.stamp.is_some() && new > old && matches!(place.edge, Edge::Part { .. }) {
-                place.edge = Edge::at(place.edge.top(old, area), new);
+            } else if state.stamp.is_some()
+                && new != old
+                && let Some((_, edge)) = spot.rows.iter_mut().find(|row| row.0 == *key)
+            {
+                edge.grow(old, new);
+                self.origin = None;
             }
         }
-        self.settle();
+        self.decide_aim();
         MeasureResult::Set
     }
 
-    /// The rows `keys` must be measured again. Each keeps its extent as the guess, or one point where that is 0. A row that
-    /// only grew at its end needs no mark: give its new extent.
+    fn count_measured(&mut self, extent: f32) {
+        if extent > 0.0 {
+            self.measured = (self.measured.0 + f64::from(extent), self.measured.1 + 1.0);
+        }
+    }
+
+    /// The top of the row `key` at `at`, if a place in it can be kept: if it names the position, or is in view and all is
+    /// known between it and the row that does.
+    fn top_to_keep(&self, key: &K, at: usize) -> Option<f64> {
+        let Place::At(spot) = &self.place else { return None };
+        let (named, top, _) = self.resolve(spot)?;
+        if named == at {
+            return spot.rows.iter().any(|(held, edge)| held == key && matches!(edge, Edge::Top { .. })).then_some(top);
+        }
+        let between = if named < at { named..at } else { at + 1..named + 1 };
+        let top = self.top_of(self.placed()?, at);
+        let shows = top < self.area() && top + f64::from(self.extents.extent(at)) > 0.0;
+        (shows && spot.scrolls.is_empty() && self.pending_in(&between).is_empty()).then_some(top)
+    }
+
+    /// The rows `keys` must be measured again. Each keeps its extent as the guess. A row that only grew at its end needs no
+    /// mark: give its new extent.
     pub fn mark_pending<'a>(&mut self, keys: impl IntoIterator<Item = &'a K>)
     where
         K: 'a,
     {
         self.epoch += 1;
         for key in keys {
-            let Some(at) = self.index_of(key) else { continue };
             self.rows.set_state(key, RowState { stamp: None, asked: false, since: self.epoch });
-            if self.extents.extent(at) <= 0.0 {
-                self.extents.set(at, LEAST_GUESS);
-            }
         }
     }
 
-    /// Every row must be measured again, as when the width of the list changed. Each keeps its extent as the guess, or one
-    /// point where that is 0.
+    /// Every row must be measured again, as when the width of the list changed. Each keeps its extent as the guess.
     pub fn mark_all_pending(&mut self) {
         self.take_origin(true);
         self.epoch += 1;
         self.rows.mark_all(self.epoch);
-        self.extents.raise_zeros(LEAST_GUESS);
     }
 
-    /// Gives the row `old` the key `new`, as when an entry that was shown early gets its lasting key. Nothing else changes.
-    /// False, and no change, if `old` is not in the list or `new` is.
+    /// Gives the row `old` the key `new`, as when an entry that was shown early gets its lasting key. Nothing else changes,
+    /// but if the row was given out to be measured, it is offered again under its new key. False, and no change, if `old` is
+    /// not in the list or `new` is.
     pub fn rekey(&mut self, old: &K, new: K) -> bool {
         if self.index_of(old).is_none() || self.index_of(&new).is_some() {
             return false;
         }
+        self.set_asked(old, false);
         self.rows.rename(old, new.clone());
-        let place = if let Place::Row(place) = &mut self.place { Some(&mut place.key) } else { None };
-        for key in [place, self.origin.as_mut().map(|origin| &mut origin.key), self.aim.as_mut()].into_iter().flatten() {
+        let spot = if let Place::At(spot) = &mut self.place { Some(spot) } else { None };
+        let named = [spot, self.origin.as_mut()].into_iter().flatten().flat_map(|spot| spot.rows.iter_mut().map(|row| &mut row.0));
+        for key in named.chain(self.aim.as_mut()) {
             if key == old {
                 *key = new.clone();
             }
@@ -859,62 +1066,67 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.epoch += 1;
         let start = range.start.min(self.len());
         let range = start..range.end.clamp(start, self.len());
-        let held = match &self.place {
-            Place::Row(place) => self.index_of(&place.key).filter(|at| range.contains(at)).zip(self.placed()),
-            _ => None,
-        };
-        // The rows of `range` that stay, by their old positions, while their places count.
-        let mut stay = Vec::new();
         let (mut given, mut added) = (HashSet::new(), Vec::new());
         for row in rows {
-            let old = self.index_of(&row.key);
-            if old.is_none_or(|at| range.contains(&at)) && given.insert(row.key.clone()) {
-                stay.extend(old.filter(|_| held.is_some()).map(|at| (at, row.key.clone())));
+            if self.index_of(&row.key).is_none_or(|at| range.contains(&at)) && given.insert(row.key.clone()) {
+                self.count_measured(if row.stamp.is_some() { row.extent } else { 0.0 });
                 added.push(row);
             }
         }
-        let staying = held.and_then(|(_, placed)| {
-            // The nearest rows around that have an extent.
-            let around = [self.extents.row_from(start, -f64::MIN_POSITIVE), self.extents.row_from(range.end, 0.0)];
-            let around = around.into_iter().filter(|at| !range.contains(at));
-            stay.extend(around.filter_map(|at| Some((at, self.key_at(at)?.clone()))));
-            self.first_to_hold(placed, stay)
-        });
+        let (count, since) = (added.len(), self.epoch);
+        let gap = self.gap_after(&range, count);
+        if self.placed().is_some_and(|placed| self.top_of(placed, range.end) >= 0.0 && self.top_of(placed, start) <= self.area()) {
+            self.origin = None;
+        }
 
         self.extents.splice(range.clone(), added.iter().map(|row| row.extent));
         if let Some(hold) = &mut self.hold {
             hold.scale.splice(range.clone(), added.iter().map(|row| row.extent));
         }
-        let (count, removed, since) = (added.len(), range.len(), self.epoch);
         self.rows.splice(range, added.into_iter().map(|row| (row.key, RowState { stamp: row.stamp, asked: false, since })).collect());
 
-        if let Some((at, placed)) = held {
-            let top = placed.1;
-            if let Some(place) = staying {
-                self.place = Place::Row(place);
-            } else if count == removed {
-                self.pin(at, if top < 0.0 { Edge::Within(-top) } else { Edge::Top(top) });
-            } else if start < self.len() {
-                self.pin(start, Edge::Top(top.clamp(0.0, self.area())));
-            } else if let Some(last) = self.len().checked_sub(1) {
-                self.pin(last, Edge::Bottom(top.clamp(0.0, self.area()) - self.area()));
-            }
+        if let Place::At(spot) = &mut self.place
+            && gap.is_some()
+        {
+            spot.gap = gap;
         }
-        self.origin = self.origin.take().filter(|origin| held.is_none() && self.index_of(&origin.key).is_some());
+        self.land_far_gap();
         self.aim = self.aim.take().filter(|key| self.index_of(key).is_some());
-        self.settle();
+        self.decide_aim();
         count
     }
 
-    /// Of the rows at the given positions that are in view, the first after the one that names the position, or else the
-    /// last before it. Rows before it came since the last paint, or lie partly above the view.
-    fn first_to_hold(&self, placed: (usize, f64), rows: Vec<(usize, K)>) -> Option<RowPlace<K>> {
-        let area = self.area();
-        rows.into_iter()
-            .map(|(at, key)| (at, self.top_of(placed, at), self.extents.extent(at), key))
-            .filter(|(_, top, extent, _)| *extent > 0.0 && *top < area && top + f64::from(*extent) > 0.0)
-            .min_by_key(|(at, ..)| (*at < placed.0, at.abs_diff(placed.0)))
-            .map(|(_, top, extent, key)| RowPlace::new(key, Edge::at(top, extent)))
+    /// Where the position is, if no row names it any more, once `count` rows replaced those at `range`. `None` for the gap
+    /// it has.
+    fn gap_after(&self, range: &Range<usize>, count: usize) -> Option<Gap> {
+        let Place::At(spot) = &self.place else { return None };
+        let (at, top, named) = self.resolve(spot)?;
+        if !named {
+            let gap = spot.gap?;
+            let above = if range.contains(&gap.start) { self.extents.distance(range.start, gap.start) } else { 0.0 };
+            return Some(gap.spliced(range, count, above));
+        }
+        if !range.contains(&at) {
+            return None;
+        }
+        Some(if count == range.len() {
+            Gap { start: at, end: at + 1, top }
+        } else {
+            Gap { start: range.start, end: range.start + count, top: top - self.extents.distance(range.start, at) }
+        })
+    }
+
+    /// Names the place in a gap by the typical extent if too many rows before it are not measured.
+    fn land_far_gap(&mut self) {
+        let Place::At(spot) = &self.place else { return };
+        let (Some((_, _, false)), Some(gap)) = (self.resolve(spot), spot.gap) else { return };
+        let there = self.extents.row_from(gap.start, -gap.top).clamp(gap.start, gap.end);
+        if self.pending_in(&(gap.start..there)).len() > MOST_ON_THE_WAY {
+            let landed = self.far_from((gap.start, 0.0), -gap.top);
+            if let Place::At(spot) = &mut self.place {
+                spot.rows.extend(landed);
+            }
+        }
     }
 
     /// The view less its insets: the room the rows scroll in, from whose top edge all tops here are measured.
@@ -930,8 +1142,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// The top of row `at` when the end of the content is at the area's bottom edge, or its start at the top edge if it
     /// fits.
     fn end_top(&self, at: usize) -> f64 {
-        let above = self.extents.distance(0, at);
-        if self.fits() && !self.end_aligned { above } else { self.area() - self.extents.distance(at, self.len()) }
+        if self.fits() && !self.end_aligned { self.extents.distance(0, at) } else { self.area() - self.extents.distance(at, self.len()) }
     }
 
     fn fits(&self) -> bool {
@@ -940,26 +1151,41 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
 
     /// A row and the place of its top, from which every other row's place follows. `None` without rows.
     fn placed(&self) -> Option<(usize, f64)> {
-        self.placed_by(match &self.place {
-            Place::Row(place) => Some(place),
-            _ => None,
-        })
+        let last = self.len().checked_sub(1)?;
+        match &self.place {
+            Place::Rest(Rest::End) => Some((last, self.end_top(last))),
+            Place::Rest(Rest::Start) => Some((0, if self.fits() { self.end_top(0) } else { 0.0 })),
+            Place::At(spot) => self.placed_by(spot),
+        }
     }
 
-    /// As `placed`, for the position `place`; without one, for the start or the end.
-    fn placed_by(&self, place: Option<&RowPlace<K>>) -> Option<(usize, f64)> {
-        let last = self.len().checked_sub(1)?;
-        let Some(place) = place else {
-            return Some(if self.follows_end() { (last, self.end_top(last)) } else { (0, if self.fits() { self.end_top(0) } else { 0.0 }) });
-        };
-        let at = self.index_of(&place.key)?;
+    /// As `placed`, for a position named by rows: within the ends of the content, which are looked at here, not kept, as
+    /// they are no more certain than the rows.
+    fn placed_by(&self, spot: &Spot<K>) -> Option<(usize, f64)> {
+        let (at, top, _) = self.resolve(spot)?;
         let (start, end) = (self.extents.distance(0, at), self.end_top(at));
         if self.fits() {
             return Some((at, end));
         }
-        let top = place.edge.top(self.extents.extent(at), self.area()) + place.shift;
         let within = |top: f64| top.min(start).max(end);
-        Some((at, place.scrolls.iter().fold(within(top), |top, delta| within(top - delta))))
+        Some((at, spot.scrolls.iter().fold(within(top), |top, delta| within(top - delta))))
+    }
+
+    /// The row that `spot` counts from, its top before any scroll, and whether it is one the spot names.
+    fn resolve(&self, spot: &Spot<K>) -> Option<(usize, f64, bool)> {
+        let last = self.len().checked_sub(1)?;
+        for (key, edge) in &spot.rows {
+            if let Some(at) = self.index_of(key) {
+                return Some((at, edge.top(self.extents.extent(at), self.area()), true));
+            }
+        }
+        let gap = spot.gap.unwrap_or(Gap { start: 0, end: 0, top: 0.0 });
+        let (start, end) = (gap.start.min(self.len()), gap.end.min(self.len()));
+        let rows = self.extents.distance(start, end.max(start));
+        // As far into the rows as it was, or as far as a point of them shows.
+        let top = if -gap.top < rows { gap.top } else { gap.top.max(-(rows - 1.0).max(0.0)) };
+        let at = start.min(last);
+        Some((at, top + self.extents.distance(start, at), false))
     }
 
     /// The top of row `row`, by the place of another.
@@ -967,75 +1193,132 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         top + self.extents.distance(at, row)
     }
 
+    fn offset_of(&self, (at, top): (usize, f64)) -> f64 {
+        (self.extents.distance(0, at) - top).max(0.0)
+    }
+
     /// The first row in view.
     fn first_in_view(&self, at: usize, top: f64) -> usize {
         self.extents.row_from(at, -top).min(self.len().saturating_sub(1))
     }
 
-    /// The rows that intersect the view and its overscan: at least one.
-    fn reach(&self, at: usize, top: f64) -> Range<usize> {
-        let from = -self.insets.0 - self.overscan.before;
-        let to = self.view - self.insets.0 + self.overscan.after;
-        let reach = self.extents.span_from(at, from - top, to - top);
-        if reach.is_empty() {
+    /// The rows that intersect `from..to` in the view: at least one, and all rows where none has an extent.
+    fn rows_in(&self, at: usize, top: f64, from: f64, to: f64) -> Range<usize> {
+        if self.total() <= 0.0 {
+            return 0..self.len();
+        }
+        let rows = self.extents.span_from(at, from - self.insets.0 - top, to - self.insets.0 - top);
+        if rows.is_empty() {
             let first = self.first_in_view(at, top);
             return first..first + 1;
         }
-        reach
+        rows
     }
 
-    /// The rows that must be measured for the places in view to be known: those in reach, and those between them and the
-    /// row that names the position.
+    fn in_view(&self, at: usize, top: f64) -> Range<usize> {
+        self.rows_in(at, top, 0.0, self.view)
+    }
+
+    /// The rows in the view and its overscan.
+    fn reach(&self, at: usize, top: f64) -> Range<usize> {
+        self.rows_in(at, top, -self.overscan.before, self.view + self.overscan.after)
+    }
+
+    /// The rows that must be measured for the places in view to be known: those in view, and those between them and the row
+    /// that names the position.
     fn needed(&self, at: usize, top: f64) -> Range<usize> {
-        let reach = self.reach(at, top);
-        reach.start.min(at)..reach.end.max(at + 1)
+        let shown = self.in_view(at, top);
+        shown.start.min(at)..shown.end.max(at + 1)
     }
 
     /// The numbers, among all the rows not measured, of those in `rows`.
-    fn pending_in(&self, rows: Range<usize>) -> Range<usize> {
+    fn pending_in(&self, rows: &Range<usize>) -> Range<usize> {
         self.rows.count_before(rows.start, Among::Pending)..self.rows.count_before(rows.end, Among::Pending)
     }
 
     /// Whether all that shows is measured.
     fn is_settled(&self) -> bool {
-        self.view > 0.0 && self.placed().is_some_and(|(at, top)| self.pending_in(self.needed(at, top)).is_empty())
+        self.view > 0.0 && self.placed().is_some_and(|(at, top)| self.pending_in(&self.needed(at, top)).is_empty())
     }
 
-    fn pin(&mut self, at: usize, edge: Edge) {
-        if let Some(key) = self.key_at(at).cloned() {
-            self.place = Place::Row(RowPlace::new(key, edge));
+    /// Gives `each` the rows at `range` with their tops and extents, but for those of extent 0; if there are no others, the
+    /// first.
+    fn walk(&self, placed: (usize, f64), range: &Range<usize>, mut each: impl FnMut(usize, f64, f32)) {
+        let mut row = range.start;
+        if self.extents.extent(row) <= 0.0 {
+            row = Some(self.extents.row_from(row, 0.0)).filter(|shown| *shown < range.end).unwrap_or(row);
+        }
+        let mut top = self.top_of(placed, row);
+        while row < range.end {
+            let extent = self.extents.extent(row);
+            each(row, top, extent);
+            top += f64::from(extent);
+            row = self.extents.row_from(row, f64::from(extent)).max(row + 1);
         }
     }
 
-    /// The position as a row's place.
-    fn row_place(&self) -> Option<RowPlace<K>> {
+    /// The position by the rows in view, those that cover more of it first.
+    fn spot_at(&self, at: usize, top: f64) -> Spot<K> {
+        let (area, mut shown) = (self.area(), Vec::new());
+        self.walk((at, top), &self.in_view(at, top), |row, top, extent| {
+            let covers = (top + f64::from(extent)).min(area) - top.max(0.0);
+            if covers > 0.0 {
+                shown.push((covers, row, Edge::at(top, extent)));
+            }
+        });
+        if shown.is_empty() {
+            shown.push((0.0, at, Edge::at(top, self.extents.extent(at))));
+        }
+        shown.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let rows = shown.into_iter().filter_map(|(_, row, edge)| Some((self.key_at(row)?.clone(), edge))).collect();
+        Spot { rows, gap: None, scrolls: Vec::new() }
+    }
+
+    /// The position as named by rows.
+    fn spot(&self) -> Option<Spot<K>> {
         let (at, edge) = match &self.place {
-            Place::Row(place) => return Some(place.clone()),
-            Place::Start => (0, Edge::Top(0.0)),
-            Place::End => (self.len().checked_sub(1)?, Edge::Bottom(0.0)),
+            Place::At(spot) => return Some(spot.clone()),
+            Place::Rest(Rest::Start) => (0, Edge::at(0.0, self.extents.extent(0))),
+            Place::Rest(Rest::End) => (self.len().checked_sub(1)?, Edge::Bottom),
         };
-        Some(RowPlace::new(self.key_at(at)?.clone(), edge))
+        Some(Spot::of(self.key_at(at)?.clone(), edge))
     }
 
-    /// The person moves the view to `place`.
-    fn move_to(&mut self, place: RowPlace<K>, toward_end: bool) {
-        (self.place, self.origin, self.aim) = (Place::Row(place), None, None);
-        (self.scrolled, self.moved, self.toward_end, self.was_at_end) = (true, true, toward_end, false);
+    /// The person moves the view to `spot`.
+    fn move_to(&mut self, spot: Spot<K>, toward: Option<Rest>) {
+        if let Place::Rest(rest) = self.place {
+            self.was = Some(rest);
+        }
+        (self.place, self.origin, self.aim) = (Place::At(spot), None, None);
+        (self.moved, self.toward) = (true, toward);
     }
 
-    /// Goes back to where the person left the view, if the rows still lie as they do from there; with `in_view`, only while
-    /// the row that names it shows, as it is the one that will stay.
-    fn take_origin(&mut self, in_view: bool) {
-        if !self.is_settled() || !matches!(self.place, Place::Row(_)) {
+    /// The person moves the view to an end of the content, where it stays.
+    fn stay(&mut self, rest: Rest) {
+        (self.place, self.origin, self.aim) = (Place::Rest(rest), None, None);
+        (self.moved, self.toward, self.was) = (true, None, None);
+    }
+
+    /// Goes back to what was painted before the width or the view changed, if the rows still lie as they do from there; at
+    /// another width only while the row held then shows, as it is the one that will stay.
+    fn take_origin(&mut self, only_shown: bool) {
+        if !self.is_settled() || !matches!(self.place, Place::At(_)) {
             return;
         }
         let Some(origin) = self.origin.take() else { return };
-        if let (Some(now), Some((at, top))) = (self.placed(), self.placed_by(Some(&origin)))
+        if let (Some(now), Some((at, top))) = (self.placed(), self.placed_by(&origin))
             && self.top_of(now, at) == top
-            && (!in_view || (top < self.area() && top + f64::from(self.extents.extent(at)) >= 0.0))
+            && (!only_shown || (top < self.area() && top + f64::from(self.extents.extent(at)) > 0.0))
         {
-            self.place = Place::Row(origin.clone());
+            self.place = Place::At(origin.clone());
             self.origin = Some(origin);
+        }
+    }
+
+    /// Knows where the row to reveal at the nearer edge goes once the rows in view are measured.
+    fn decide_aim(&mut self) {
+        if self.aim.is_some() && self.is_settled() {
+            self.take_aim();
         }
     }
 
@@ -1051,52 +1334,33 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         } else {
             return;
         };
-        self.move_to(RowPlace::new(key, Edge::Aligned(align)), false);
+        self.move_to(Spot::of(key, Edge::Aligned(align)), None);
     }
 
-    /// After every change. Until all rows that show are measured, the position keeps the row it is named by, and an edge of
-    /// the content that is reached by a guess is not kept. Once they are, what shows is final. After a move of the person
-    /// the position is then named by the first row; after another change it keeps its row until `window` shows the rows, as
-    /// the row that must not move is one that was on screen, not one that came since.
-    fn settle(&mut self) {
-        if self.is_empty() {
-            if !self.follows_end() {
-                self.place = Place::Start;
-            }
-            (self.origin, self.aim) = (None, None);
+    /// Takes what shows now for the position, if it is known: at a paint and before and after a move of the person. No other
+    /// change does, so that what several of them do in between leaves no trace.
+    fn commit(&mut self) {
+        let Some((at, top)) = self.placed().filter(|_| self.is_settled()) else { return };
+        let (toward, was) = (self.toward.take(), self.was.take());
+        let reached = match toward {
+            Some(Rest::End) if self.end_anchored && top <= self.end_top(at) => toward,
+            Some(Rest::Start) if self.start_anchored && self.offset_of((at, top)) <= 0.0 => toward,
+            _ => None,
+        };
+        if let Some(rest) = was.filter(|_| self.fits()).or(reached) {
+            (self.place, self.origin) = (Place::Rest(rest), None);
             return;
         }
-        if self.place == Place::Start && (self.scrolled || !self.start_attached) {
-            self.pin(0, Edge::Top(0.0));
+        let stays = match self.place {
+            Place::Rest(Rest::Start) => self.start_attached || self.start_anchored,
+            Place::Rest(Rest::End) => true,
+            Place::At(_) => false,
+        };
+        if !stays {
+            let spot = self.spot_at(at, top);
+            self.origin.get_or_insert_with(|| spot.clone());
+            self.place = Place::At(spot);
         }
-        if self.aim.is_some() && self.is_settled() {
-            self.take_aim();
-        }
-        let Some((at, top)) = self.placed().filter(|_| self.is_settled()) else { return };
-        let may_follow = std::mem::take(&mut self.toward_end) && self.end_anchored;
-        let may_follow = std::mem::take(&mut self.was_at_end) || may_follow;
-        if may_follow && (self.fits() || top <= self.end_top(at)) {
-            (self.place, self.origin) = (Place::End, None);
-        } else if matches!(self.place, Place::Row(_)) {
-            if std::mem::take(&mut self.moved) {
-                self.name_by_first(at, top);
-            } else {
-                self.pin(at, Edge::at(top, self.extents.extent(at)));
-            }
-            if let (None, Place::Row(place)) = (&self.origin, &self.place) {
-                self.origin = Some(place.clone());
-            }
-        }
-    }
-
-    /// Names the position by the first row whose top is in view, or the one that fills it.
-    fn name_by_first(&mut self, at: usize, top: f64) {
-        let mut row = self.first_in_view(at, top);
-        let next = self.extents.row_from(row, f64::from(self.extents.extent(row)));
-        if self.top_of((at, top), row) < 0.0 && next < self.len() && self.top_of((at, top), next) < self.area() {
-            row = next;
-        }
-        self.pin(row, Edge::at(self.top_of((at, top), row), self.extents.extent(row)));
     }
 
     /// The rows looked at since the last call.

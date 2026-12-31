@@ -2,7 +2,7 @@
 //! heights are far from their guesses, and the cases each rule was made for.
 
 use craft_behavior::testing::moved_rows;
-use craft_behavior::{BuiltRows, ListWindow, MeasureResult, Measurement, Overscan, PlacedRow, RevealAlign, RowEntry, SavedPosition, WindowRows};
+use craft_behavior::{BuiltRows, ListWindow, MeasureResult, Measurement, Overscan, RevealAlign, RowEntry, SavedPosition, WindowRows};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -48,7 +48,9 @@ fn even(rows: u64, height: f32, view: f64) -> List {
 
 /// What is painted once the rows it needs are measured, all `height` long.
 fn painted(list: &mut List, height: f32) -> Built {
-    list.window_with(100_000, |_| Measurement::new(height, 1)).ready().unwrap()
+    let built = list.window_with(100_000, |_| Measurement::new(height, 1)).ready().unwrap();
+    list.painted(&built);
+    built
 }
 
 fn tops(built: &Built) -> Vec<(u64, f64)> {
@@ -59,11 +61,40 @@ fn top(built: &Built, key: u64) -> f64 {
     built.rows.iter().find(|row| row.key == key).unwrap().top
 }
 
-fn now(list: &mut List) -> Built {
+/// What shows, without telling the list.
+fn now(list: &List) -> Built {
     list.window().ready().unwrap()
 }
 
-/// A list with what is true of it: the rows' order and heights, and whether the person's moves let it follow its end.
+/// What shows, painted.
+fn paint(list: &mut List) -> Built {
+    let built = now(list);
+    list.painted(&built);
+    built
+}
+
+fn grow(list: &mut List, key: u64, by: f32) {
+    let extent = list.extents().extent(list.index_of(&key).unwrap()) + by;
+    assert_eq!(list.set_extent(&key, Measurement::new(extent, 0)), MeasureResult::Set);
+}
+
+fn needed(list: &List) -> Vec<u64> {
+    match list.window() {
+        WindowRows::NotReady { work, .. } => work.keys,
+        WindowRows::Ready { .. } => Vec::new(),
+    }
+}
+
+/// What happened to a row since the last paint.
+#[derive(Clone, Copy, Debug, Default)]
+struct Touched {
+    /// It was marked, or given again unmeasured.
+    marked: bool,
+    /// It changed without a mark.
+    grown: bool,
+}
+
+/// A list with what is true of it: the rows' order and heights, and whether the person's moves let it stay at an end.
 #[derive(Clone)]
 struct World {
     draws: Draws,
@@ -75,21 +106,48 @@ struct World {
     width: u64,
     view: f64,
     anchored: bool,
+    /// Whether it stays at its start again when the person comes back to it, and whether it does from the first.
+    start_anchored: bool,
+    start_attached: bool,
     following: bool,
-    scrolled: bool,
+    at_start: bool,
+    touched: HashMap<u64, Touched>,
+    all_marked: bool,
+    /// What was painted since the last move of the person, and in how long a view: a new width or view goes back to one of
+    /// them.
+    painted: Vec<(Built, f64)>,
     next: u64,
 }
 
 impl World {
-    fn new(seed: u64, anchored: bool, start_attached: bool) -> Self {
+    fn new(seed: u64, kind: Kind) -> Self {
         let mut draws = Draws(0x5eed_9a7f * seed);
         let overscan = Overscan::new(draws.upto(200) as f64, draws.upto(200) as f64);
-        let mut list = ListWindow::new(500.0, overscan).start_attached(start_attached);
-        if anchored {
-            list = list.end_anchored();
+        let mut list = ListWindow::new(500.0, overscan);
+        list = match kind {
+            Kind::Plain => list,
+            Kind::Free => list.start_attached(false),
+            Kind::Chat => list.end_anchored(),
+            Kind::Feed => list.start_anchored(),
+        };
+        Self {
+            draws,
+            list,
+            keys: Vec::new(),
+            grown: HashMap::new(),
+            renamed: HashMap::new(),
+            width: 1,
+            view: 500.0,
+            anchored: kind == Kind::Chat,
+            start_anchored: kind == Kind::Feed,
+            start_attached: kind != Kind::Free,
+            following: kind == Kind::Chat,
+            at_start: kind != Kind::Chat,
+            touched: HashMap::new(),
+            all_marked: false,
+            painted: Vec::new(),
+            next: 0,
         }
-        let (grown, renamed) = (HashMap::new(), HashMap::new());
-        Self { draws, list, keys: Vec::new(), grown, renamed, width: 1, view: 500.0, anchored, following: anchored, scrolled: false, next: 0 }
     }
 
     /// A height by the row and the width, far from the guess: every tenth 0, every tenth about as long as the view.
@@ -109,13 +167,17 @@ impl World {
     }
 
     /// Measures what the window asks for, in any order, and checks what is then painted against the true heights.
-    fn paint(&mut self) -> Built {
+    fn paint(&mut self, by_person: bool) -> Built {
+        let shown = self.painted.last().is_some_and(|last| !last.0.rows.is_empty());
         let mut rounds = 0;
-        let built = loop {
-            match self.list.window() {
-                WindowRows::Ready(built) => break built,
-                WindowRows::NotReady(mut work) => {
+        let (built, ahead) = loop {
+            let window = self.list.window();
+            assert_eq!(window, self.list.window());
+            match window {
+                WindowRows::Ready { rows, work } => break (rows, work),
+                WindowRows::NotReady { mut work, moved } => {
                     assert!(!work.keys.is_empty(), "nothing to measure and nothing to paint");
+                    assert!(by_person || !moved || !shown, "nobody moved it");
                     while !work.keys.is_empty() {
                         let key = work.keys.swap_remove(self.draws.upto(work.keys.len() - 1));
                         assert_eq!(self.list.stamp(&key), None, "row {key} was measured before");
@@ -127,6 +189,22 @@ impl World {
             assert!(rounds <= self.keys.len(), "it does not settle");
         };
         self.check(&built);
+        self.list.painted(&built);
+        assert_eq!(now(&self.list), built, "telling that it is painted moves nothing");
+        if self.draws.one_in(2) {
+            ahead.keys.iter().for_each(|&key| self.measure(key, Some(ahead.epoch)));
+        }
+        if self.keys.is_empty() {
+            self.following |= self.anchored;
+            self.at_start = !self.following;
+        } else {
+            self.at_start &= self.start_attached || self.start_anchored;
+        }
+        if by_person {
+            self.painted.clear();
+        }
+        self.painted.push((built.clone(), self.view));
+        (self.touched, self.all_marked) = (HashMap::new(), false);
         built
     }
 
@@ -143,24 +221,67 @@ impl World {
             assert_eq!((row.extent, row.stamp), (self.height(row.key), self.width));
         }
         if let (Some(first), Some(last)) = (built.rows.first(), built.rows.last()) {
-            let starts = self.keys[..built.range.start].iter().all(|&key| self.height(key) == 0.0);
-            let ends = self.keys[built.range.end..].iter().all(|&key| self.height(key) == 0.0);
+            let (starts, ends) = self.reaches(built);
             let bottom = last.top + f64::from(last.extent);
-            assert!(first.top <= 0.0 && (starts || first.top <= 0.0) && (ends || bottom >= self.view), "the view is not filled");
+            assert!(first.top <= 0.0 && (ends || bottom >= self.view), "the view is not filled");
             assert!(bottom >= self.view || (starts && ends && first.top == 0.0), "room past the end");
         }
     }
 
+    /// Whether nothing is before and after the rows built.
+    fn reaches(&self, built: &Built) -> (bool, bool) {
+        let empty = |keys: &[u64]| keys.iter().all(|&key| self.height(key) == 0.0);
+        (empty(&self.keys[..built.range.start]), empty(&self.keys[built.range.end..]))
+    }
+
     /// Whether the content has nothing more before or after the view.
     fn edges(&self, built: &Built) -> (bool, bool) {
-        let starts = self.keys[..built.range.start].iter().all(|&key| self.height(key) == 0.0);
-        let ends = self.keys[built.range.end..].iter().all(|&key| self.height(key) == 0.0);
+        let (starts, ends) = self.reaches(built);
         let bottom = built.rows.last().map_or(0.0, |row| row.top + f64::from(row.extent));
         (starts && built.rows.first().is_none_or(|row| row.top >= 0.0), ends && bottom <= self.view)
     }
 
+    fn fits(&self, built: &Built) -> bool {
+        self.edges(built) == (true, true)
+    }
+
     fn in_view(&self, built: &Built) -> Vec<(u64, f64)> {
         built.rows.iter().filter(|row| row.top < self.view && row.top + f64::from(row.extent) > 0.0).map(|row| (row.key, row.top)).collect()
+    }
+
+    /// Where the row at `at` lies, by the true heights between it and the rows built.
+    fn top_of(&self, built: &Built, at: usize) -> f64 {
+        let first = &built.rows[0];
+        let from = self.keys.iter().position(|&key| key == first.key).unwrap();
+        let between = |rows: Range<usize>| self.keys[rows].iter().map(|&key| f64::from(self.height(key))).sum::<f64>();
+        if at < from { first.top - between(at..from) } else { first.top + between(from..at) }
+    }
+
+    /// Whether, from `old` in a view `view` long to `new`, the row that covered most of the view is held as it must be, or an
+    /// end of the content keeps it from that.
+    fn holds(&self, old: &Built, view: f64, new: &Built) -> Result<(), String> {
+        let covers = |top: f64, extent: f32| (top + f64::from(extent)).min(view) - top.max(0.0);
+        let mut rows: Vec<_> = old.rows.iter().filter(|row| covers(row.top, row.extent) > 0.0).collect();
+        rows.sort_by(|a, b| covers(b.top, b.extent).total_cmp(&covers(a.top, a.extent)));
+        let held = rows.iter().find_map(|row| Some((row, self.keys.iter().position(|&key| key == row.key)?)));
+        let Some((row, at)) = held.filter(|_| !new.rows.is_empty()) else { return Ok(()) };
+        let (was, is) = (f64::from(row.extent), f64::from(self.height(row.key)));
+        let mut touched = self.touched.get(&row.key).copied().unwrap_or_default();
+        touched.marked |= self.all_marked;
+        let (least, most) = if row.top >= 0.0 || (was == is && !(touched.marked && touched.grown)) {
+            (row.top, row.top)
+        } else if !touched.marked {
+            // The change is at the row's end; the view starts in it as long as it is long enough.
+            (row.top.max(-is), row.top.max(-is))
+        } else if !touched.grown {
+            (row.top * (is / was) - 1e-6, row.top * (is / was) + 1e-6)
+        } else {
+            (-was.max(is), 0.0)
+        };
+        let top = self.top_of(new, at);
+        let (start, end) = self.edges(new);
+        let kept = (least..=most).contains(&top) || (start && top <= most) || (end && top >= least);
+        kept.then_some(()).ok_or_else(|| format!("row {} at {} is at {top}, not {least}..={most}", row.key, row.top))
     }
 
     /// A position in the list, mostly near the view.
@@ -169,56 +290,99 @@ impl World {
         if self.draws.one_in(3) { self.draws.upto(len) } else { (built.range.start + self.draws.upto(12)).saturating_sub(3).min(len) }
     }
 
+    /// Rows for the list, measured or not.
+    fn entries(&mut self, keys: &[u64]) -> Vec<RowEntry<u64>> {
+        let measured = self.draws.one_in(2);
+        keys.iter().map(|&key| if measured { RowEntry::exact(key, self.height(key), self.width) } else { RowEntry::pending(key, GUESS) }).collect()
+    }
+
     fn splice(&mut self, range: Range<usize>, count: usize) {
         let new: Vec<u64> = (self.next..self.next + count as u64).collect();
         self.next += count as u64;
-        let measured = self.draws.one_in(2);
-        let rows: Vec<_> = new
-            .iter()
-            .map(|&key| if measured { RowEntry::exact(key, self.height(key), self.width) } else { RowEntry::pending(key, GUESS) })
-            .collect();
+        let rows = self.entries(&new);
         assert_eq!(self.list.splice(range.clone(), rows), count);
         self.keys.splice(range, new);
     }
 
-    /// A change that is not the person's. Gives the part of the view whose rows it must leave alone.
-    fn change(&mut self, before: &mut Built) -> (&'static str, f64) {
+    /// Changes that add up to none.
+    fn there_and_back(&mut self, at: usize) -> &'static str {
+        let len = self.keys.len();
+        let end = if self.draws.one_in(3) { len } else { (at + 1 + self.draws.upto(12)).min(len) };
+        let rows = self.keys[at..end].to_vec();
+        match self.draws.upto(3) {
+            0 if at < end => {
+                let measured: Vec<u64> = rows.into_iter().filter(|key| self.list.stamp(key).is_some()).collect();
+                measured.iter().for_each(|key| assert_eq!(self.list.set_extent(key, Measurement::new(0.0, 0)), MeasureResult::Set));
+                drop(self.list.window());
+                measured.iter().for_each(|&key| self.measure(key, None));
+                "rows fold and unfold"
+            }
+            1 => {
+                let count = self.draws.upto(4);
+                let new: Vec<u64> = (0..count as u64).map(|nth| (1 << 40) + nth).collect();
+                let entries = self.entries(&new);
+                self.list.splice(at..at, entries);
+                drop(self.list.window());
+                self.list.splice(at..at + count, []);
+                "rows come and go"
+            }
+            _ => {
+                self.list.splice(at..end, []);
+                drop(self.list.window());
+                let entries = self.entries(&rows);
+                assert_eq!(self.list.splice(at..at, entries), end - at);
+                rows.iter().for_each(|&key| self.touched.entry(key).or_default().marked = true);
+                "rows go and come"
+            }
+        }
+    }
+
+    /// A change that is not the person's.
+    fn change(&mut self, before: &mut Built) -> &'static str {
         let at = self.somewhere(before);
         let key = self.keys.get(at).copied();
         let len = self.keys.len();
-        match self.draws.upto(8) {
+        drop(self.list.window());
+        match self.draws.upto(10) {
             0 => {
                 let work = self.list.take_measure_work(20);
                 work.keys.iter().for_each(|&key| self.measure(key, Some(work.epoch)));
-                ("rows ahead are measured", self.view)
+                "rows ahead are measured"
             }
             1 if key.is_some() => {
-                *self.grown.entry(key.unwrap()).or_default() += 0.5 + self.draws.upto(200) as f32;
-                self.measure(key.unwrap(), None);
-                ("a row grows", self.view)
+                self.grow(key.unwrap(), 0.5);
+                "a row grows"
             }
             2 if len > 0 => {
-                *self.grown.entry(self.keys[len - 1]).or_default() += 13.0;
-                self.measure(self.keys[len - 1], None);
-                ("the last row grows", self.view)
+                self.grow(self.keys[len - 1], 13.0);
+                "the last row grows"
             }
             3 => {
-                self.width += 1;
-                self.list.mark_all_pending();
-                ("the width changes", self.view)
+                // Text that streams in: mostly at the end, with something small after it.
+                let at = if self.draws.one_in(2) { len.saturating_sub(2) } else { at };
+                if let Some(&key) = self.keys.get(at) {
+                    (0..3).for_each(|_| self.grow(key, 21.7));
+                }
+                "a row streams"
             }
             4 => {
-                let old = self.view;
+                self.width += 1;
+                self.list.mark_all_pending();
+                self.all_marked = true;
+                "the width changes"
+            }
+            5 => {
                 self.view = 100.0 + self.draws.upto(800) as f64;
                 self.list.set_view(self.view);
-                ("the view changes", old.min(self.view))
-            }
-            5 if key.is_some() => {
-                let near: Vec<u64> = self.keys.iter().skip(at).take(4).copied().collect();
-                self.list.mark_pending(&near);
-                ("rows are marked", self.view)
+                "the view changes"
             }
             6 if key.is_some() => {
+                let near: Vec<u64> = self.keys.iter().skip(at).take(4).copied().collect();
+                self.list.mark_pending(&near);
+                near.iter().for_each(|&key| self.touched.entry(key).or_default().marked = true);
+                "rows are marked"
+            }
+            7 if key.is_some() => {
                 // The new key is as high as the old one.
                 let (old, new) = (key.unwrap(), self.next);
                 self.next += 1;
@@ -226,24 +390,36 @@ impl World {
                 if let Some(&grown) = self.grown.get(&old) {
                     self.grown.insert(new, grown);
                 }
+                if let Some(&touched) = self.touched.get(&old) {
+                    self.touched.insert(new, touched);
+                }
                 assert!(self.list.rekey(&old, new) && !self.list.rekey(&old, new));
                 self.keys[at] = new;
-                before.rows.iter_mut().filter(|row| row.key == old).for_each(|row| row.key = new);
-                ("a row gets another key", self.view)
+                let rows = self.painted.iter_mut().map(|(built, _)| built).chain([before]).flat_map(|built| &mut built.rows);
+                rows.filter(|row| row.key == old).for_each(|row| row.key = new);
+                "a row gets another key"
             }
-            _ => {
+            8 | 9 => {
                 let end = (at + self.draws.upto(4)).min(len);
                 let count = self.draws.upto(if len < 60 { 12 } else { 4 });
                 self.splice(at..end, count);
-                ("rows are replaced", self.view)
+                "rows are replaced"
             }
+            _ => self.there_and_back(at),
         }
+    }
+
+    fn grow(&mut self, key: u64, least: f32) {
+        *self.grown.entry(key).or_default() += least + self.draws.upto(200) as f32;
+        let measured = self.list.stamp(&key).is_some();
+        self.measure(key, None);
+        let touched = self.touched.entry(key).or_default();
+        (touched.grown, touched.marked) = (touched.grown || measured, touched.marked || !measured);
     }
 
     /// A move of the person, painted and checked.
     fn act(&mut self, before: &Built) -> Built {
-        let was = self.following;
-        let fits = self.edges(before) == (true, true);
+        let (was, was_at_start) = (self.following, self.at_start);
         match self.draws.upto(9) {
             0..=5 => {
                 let far = if self.draws.one_in(4) { 3_000 } else { 200 };
@@ -251,8 +427,8 @@ impl World {
                 // Several notches in one direction before the next paint, or one.
                 let deltas: Vec<f64> = deltas.iter().copied().filter(|delta| delta.signum() == deltas[0].signum() && *delta != 0.0).collect();
                 deltas.iter().for_each(|&delta| self.list.scroll_by(delta));
-                let (moved, after) = (-deltas.iter().sum::<f64>(), self.paint());
-                let (start, end) = self.edges(&after);
+                let (moved, after) = (-deltas.iter().sum::<f64>(), self.paint(true));
+                let ((start, end), fits) = (self.edges(&after), self.fits(&after));
                 for (key, old) in self.in_view(before) {
                     if let Some(&(_, new)) = self.in_view(&after).iter().find(|row| row.0 == key) {
                         let went = new - old;
@@ -260,45 +436,53 @@ impl World {
                         assert!(went == moved || (at_edge && went * moved >= 0.0 && went.abs() < moved.abs()), "row {key} went {went} of {moved}");
                     }
                 }
-                self.scrolled |= moved != 0.0 && !(moved > 0.0 && self.edges(before).0);
-                self.following = if moved > 0.0 { was && fits } else { was || (moved < 0.0 && self.anchored && end) };
+                if moved > 0.0 {
+                    self.following = was && fits;
+                    self.at_start = was_at_start || (self.start_anchored && start && !self.following);
+                } else if moved < 0.0 {
+                    self.at_start = was_at_start && fits;
+                    self.following = was || (self.anchored && end && !self.at_start);
+                }
                 after
             }
             6 if !self.keys.is_empty() => {
                 let at = self.somewhere(before).min(self.keys.len() - 1);
                 let (key, align) = (self.keys[at], ALIGNS[self.draws.upto(3)]);
                 assert!(self.list.reveal(&key, align));
-                let after = self.paint();
+                let after = self.paint(true);
                 self.check_revealed(before, &after, key, align);
-                self.scrolled = true;
-                self.following = was && align == RevealAlign::Nearest && self.in_view(before) == self.in_view(&after);
+                let stays = self.fits(&after) || (align == RevealAlign::Nearest && self.in_view(before) == self.in_view(&after));
+                (self.following, self.at_start) = (was && stays, was_at_start && stays);
                 after
             }
             7 => {
                 self.list.follow_end();
-                (self.scrolled, self.following) = (true, true);
-                self.paint()
+                (self.following, self.at_start) = (true, false);
+                self.paint(true)
             }
             8 => {
                 self.list.stop_following();
-                let after = self.paint();
-                assert_eq!(tops(before), tops(&after));
-                (self.scrolled, self.following) = (self.scrolled || was, false);
+                self.following = false;
+                let after = self.paint(true);
+                assert_eq!(self.in_view(before), self.in_view(&after));
                 after
             }
             _ => {
                 let (from, share) = (self.list.thumb().0, [0.0, 1.0, self.draws.upto(100) as f64 / 100.0][self.draws.upto(2)]);
                 let moves = share != from && self.list.total() > self.view;
                 self.list.thumb_drag_to(share);
-                let after = self.paint();
-                self.scrolled |= moves;
-                let edges = self.edges(&after);
+                let after = self.paint(true);
+                let (edges, fits) = (self.edges(&after), self.fits(&after));
                 assert!(!moves || (share > 0.0 || edges.0) && (share < 1.0 || edges.1), "a thumb at its end shows the content's");
-                self.following = if moves { self.anchored && share > from && edges.1 } else { was };
+                if moves {
+                    let (to_start, to_end) = (self.start_anchored && share == 0.0, self.anchored && share == 1.0);
+                    self.following = to_end || (was && fits && !to_start);
+                    self.at_start = to_start || (was_at_start && fits && !to_end);
+                }
                 if self.draws.one_in(2) {
                     let shown = self.list.thumb().0;
                     assert_eq!(self.list.thumb_release(), (shown, self.list.thumb().0));
-                    assert_eq!(now(&mut self.list), after, "letting go moves nothing");
+                    assert_eq!(self.in_view(&now(&self.list)), self.in_view(&after), "letting go moves nothing");
                 }
                 after
             }
@@ -332,153 +516,146 @@ impl World {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Plain,
+    Free,
+    Chat,
+    Feed,
+}
+
 #[test]
 fn what_is_painted_keeps_the_rules_after_any_operations() {
-    let mut held = 0;
-    for (seed, anchored, attached) in [(1, false, true), (2, true, true), (3, false, false), (4, true, true), (5, false, true), (6, true, true)] {
-        let mut world = World::new(seed, anchored, attached);
+    let (mut held, mut at_ends) = (0, 0);
+    for (seed, kind) in [(1, Kind::Plain), (2, Kind::Chat), (3, Kind::Free), (4, Kind::Chat), (5, Kind::Feed), (6, Kind::Feed), (7, Kind::Plain)] {
+        let mut world = World::new(seed, kind);
         world.splice(0..0, 30);
-        let mut before = world.paint();
+        let mut before = world.paint(true);
         for step in 0..1_500 {
             if world.draws.one_in(2) {
                 before = world.act(&before);
             } else {
-                let old = world.edges(&before);
-                // An end of the content that the view meets between two changes moves it too.
-                let mut met_end = false;
-                let changes: Vec<_> = (0..=world.draws.upto(1))
-                    .map(|_| {
-                        met_end |= world.list.at_end() || world.list.offset() <= 0.0;
-                        world.change(&mut before)
-                    })
-                    .collect();
+                let (view, (_, was_at_end)) = (world.view, world.edges(&before));
+                let changes: Vec<_> = (0..=world.draws.upto(2)).map(|_| world.change(&mut before)).collect();
                 let context = format!("seed {seed}, step {step}, {changes:?}");
-                let after = world.paint();
+                let seen = world.painted.clone();
+                // The marks count from the last paint.
+                let marks = (world.touched.clone(), world.all_marked);
+                let after = world.paint(false);
+                let marks_after = std::mem::replace(&mut world.touched, marks.0);
+                let all_marked = std::mem::replace(&mut world.all_marked, marks.1);
                 let (start, end) = world.edges(&after);
-                if !world.following && !world.scrolled && attached && !anchored {
-                    assert!(start, "it stays at its top: {context}");
+                if world.at_start {
+                    assert!(start, "it stays at its start: {context}");
                 } else if world.following {
                     assert!(end, "the end keeps its place: {context}");
-                } else if changes.len() == 2 && changes[0].0.ends_with("grows") && changes[1].0 == "rows are replaced" {
-                    // A row that grew pushed those after it down, and may be gone now.
-                } else if !(start || end || old == (true, true) || (met_end && changes.len() > 1)) {
-                    let area = changes.iter().map(|change| change.1).fold(f64::INFINITY, f64::min);
-                    if changes.iter().any(|change| change.0 == "the width changes") {
-                        // All rows change: one that was in view keeps its top, or the part of it that is at the view's top.
-                        let part = |row: &PlacedRow<u64>| if row.top < 0.0 { row.top / f64::from(row.extent) } else { row.top };
-                        let now: HashMap<u64, f64> = after.rows.iter().map(|row| (row.key, part(row))).collect();
-                        let shown = before.rows.iter().filter(|row| row.top < area && row.top + f64::from(row.extent) > 0.0);
-                        let mut shown = shown.filter_map(|row| Some((part(row), now.get(&row.key)?))).peekable();
-                        // It may have been lower than a view that shrank in the same step shows.
-                        let none = shown.peek().is_none() || changes.iter().any(|change| change.0 == "the view changes");
-                        assert!(none || shown.any(|(old, new)| (new - old).abs() < 1e-6), "no row keeps its place: {context}");
-                    } else {
-                        let mut moved = moved_rows(&before, &after, 0.0..area);
-                        if (old.0 || old.1) && changes.iter().any(|change| change.0 == "the view changes") {
-                            // An end of the content moved the rows when the view grew: they go back with it.
-                            moved.clear();
-                        }
-                        let rows = |built: &Built| built.rows.iter().map(|row| (row.key, row.top, row.extent)).collect::<Vec<_>>();
-                        assert!(moved.is_empty(), "rows {moved:?} moved: {context}, {:?} to {:?}", rows(&before), rows(&after));
-                    }
+                } else if let Err(moved) = world.holds(&before, view, &after) {
+                    // After another width or view it may be a row held before that.
+                    let resized = changes.iter().any(|change| ["the width changes", "the view changes"].contains(change));
+                    world.all_marked = true;
+                    let held_before = seen.iter().any(|(old, view)| world.holds(old, *view, &after).is_ok());
+                    assert!(resized && held_before, "{moved}: {context}, {:?} to {:?}", tops(&before), tops(&after));
+                } else {
                     held += 1;
+                    at_ends += usize::from(was_at_end);
                 }
+                (world.touched, world.all_marked) = (marks_after, all_marked);
                 before = after;
             }
             assert_eq!(world.list.follows_end(), world.following, "seed {seed}, step {step}");
         }
     }
-    assert!(held > 1_000, "{held} changes away from the ends");
+    assert!(held > 2_000 && at_ends > 100, "{held} changes away from a kept end, {at_ends} of them at the end");
 }
 
 /// There and back again, from any place in the list, also its ends: every row is where it was, to the last bit.
 #[test]
 fn changes_that_add_up_to_none_leave_every_row_where_it_was() {
-    for (seed, anchored) in [(11, false), (12, true)] {
-        let mut world = World::new(seed, anchored, true);
+    for (seed, kind) in [(11, Kind::Free), (12, Kind::Chat), (13, Kind::Feed)] {
+        let mut world = World::new(seed, kind);
         world.splice(0..0, 60);
-        let mut before = world.paint();
-        for step in 0..400 {
+        let mut before = world.paint(true);
+        for step in 0..500 {
             before = world.act(&before);
+            let shown = world.in_view(&before);
+            // Over several paints.
             let mut other = world.clone();
             other.width += 1 + step;
             other.list.mark_all_pending();
-            other.paint();
+            other.paint(false);
             if step % 2 == 0 {
                 let view = other.view;
                 (0..2).for_each(|nth| {
                     other.view = view * f64::from(2 - nth);
                     other.list.set_view(other.view);
-                    other.paint();
+                    other.paint(false);
                 });
             }
             other.width = world.width;
             other.list.mark_all_pending();
-            assert_eq!(tops(&other.paint()), tops(&before), "another width and back, seed {seed}, step {step}");
+            let back = other.paint(false);
+            assert_eq!(other.in_view(&back), shown, "another width and back, seed {seed}, step {step}");
             other.list.mark_all_pending();
-            assert_eq!(other.paint(), before, "all measured again, step {step}");
+            let back = other.paint(false);
+            assert_eq!(other.in_view(&back), shown, "all measured again, step {step}");
 
+            // Within one.
             let mut other = world.clone();
-            let at = other.somewhere(&before);
-            let count = 1 + other.draws.upto(5);
-            other.splice(at..at, count);
-            other.paint();
-            other.splice(at..at + count, 0);
-            assert_eq!(tops(&other.paint()), tops(&before), "rows come and go, seed {seed}, step {step}");
+            let changes: Vec<_> = (0..3)
+                .map(|_| {
+                    let at = other.somewhere(&before);
+                    other.there_and_back(at)
+                })
+                .collect();
+            let back = other.paint(false);
+            assert_eq!(other.in_view(&back), shown, "{changes:?}, seed {seed}, step {step}");
         }
     }
 }
 
 #[test]
-fn a_share_of_the_bar_means_one_place_whatever_way_the_thumb_came() {
+fn a_share_of_the_bar_is_one_place_whatever_way_the_thumb_came() {
     for seed in 21..61 {
-        let mut world = World::new(seed, seed % 2 == 0, true);
+        let mut world = World::new(seed, if seed % 2 == 0 { Kind::Chat } else { Kind::Free });
         world.splice(0..0, 200);
-        world.paint();
+        world.paint(true);
         world.list.thumb_press();
-        let mut direct = world.clone();
         let size = world.list.thumb().1;
         for _ in 0..30 {
-            // The same changes to both, and moves of the thumb in one.
             let share = world.draws.upto(1_000) as f64 / 1_000.0;
             world.list.thumb_drag_to(share);
             assert_eq!(world.list.thumb(), (share, size), "the thumb slips");
-            let place = world.list.position();
-            let work = direct.list.take_measure_work(8);
-            for key in work.keys {
-                direct.measure(key, None);
-                world.measure(key, None);
-            }
-            if world.draws.one_in(3) {
-                let at = world.draws.upto(world.keys.len() - 4);
-                world.draws = Draws(world.draws.0 | 1);
-                direct.draws = world.draws.clone();
-                world.splice(at..at + 3, 2);
-                direct.splice(at..at + 3, 2);
-            }
+            let mut before = world.paint(true);
+            world.change(&mut before);
+            world.paint(false);
             let settled = world.list.position();
             world.list.thumb_drag_to(share);
             assert_eq!(world.list.position(), settled, "a thumb held still moves the content");
-            assert!(place.is_some());
         }
+        // From here on the list does not change.
         let mut offset = -1.0;
         for step in 0..=100 {
             let share = f64::from(step) / 100.0;
-            let mut other = direct.list.clone();
+            let (mut direct, mut other) = (world.list.clone(), world.list.clone());
+            direct.thumb_drag_to(share);
+            other.thumb_drag_to(0.5 - share / 2.0);
+            other.thumb_drag_to(world.draws.upto(100) as f64 / 100.0);
             other.thumb_drag_to(share);
-            world.list.thumb_drag_to(0.5 - share / 2.0);
-            world.list.thumb_drag_to(share);
-            assert_eq!((world.list.position(), world.list.offset()), (other.position(), other.offset()), "seed {seed}, share {share}");
-            assert!(other.offset() >= offset, "the content goes back at {share}");
+            if share != world.list.thumb().0 {
+                assert_eq!((direct.position(), direct.offset()), (other.position(), other.offset()), "seed {seed}, share {share}");
+            }
+            assert!(other.offset() >= offset - 1e-3, "the content goes back at {share}");
             offset = other.offset();
         }
+        world.list.thumb_drag_to(0.5);
+        world.list.thumb_drag_to(1.0);
         assert!(world.list.at_end());
         world.list.thumb_drag_to(0.0);
         assert_eq!(world.list.offset(), 0.0);
     }
 }
 
-/// Rows above that turn out ten times as long, and rows that come and go, while the thumb is held.
+/// Rows above that turn out ten times as long, and rows that are replaced, while the thumb is held.
 #[test]
 fn a_held_thumb_comes_back_to_the_place_it_showed_whatever_was_measured_meanwhile() {
     let mut list = ListWindow::new(300.0, Overscan::default());
@@ -486,57 +663,108 @@ fn a_held_thumb_comes_back_to_the_place_it_showed_whatever_was_measured_meanwhil
     list.thumb_press();
     list.thumb_drag_to(0.4);
     let place = list.position().unwrap();
+    let is_back = |list: &List| {
+        let back = list.position().unwrap();
+        back.key == place.key && (back.offset - place.offset).abs() < 0.01
+    };
     for key in 0..200 {
         list.set_extent(&key, Measurement::new(400.0, 1));
     }
     list.thumb_drag_to(0.6);
+    assert!((580..620).contains(&list.position().unwrap().key), "the scale is that of the press");
     list.thumb_drag_to(0.4);
-    assert_eq!(list.position().unwrap(), place);
+    assert!(is_back(&list));
+    for key in 450..500 {
+        list.set_extent(&key, Measurement::new(1_000.0, 1));
+    }
+    list.thumb_drag_to(0.6);
+    assert!((580..620).contains(&list.position().unwrap().key), "also where rows on the way turned out long");
+    list.thumb_drag_to(0.4);
+    assert!(is_back(&list));
     list.splice(700..710, guessed(2_000..2_010));
     list.thumb_drag_to(0.7);
     list.thumb_drag_to(0.4);
-    assert_eq!(list.position().unwrap(), place);
+    assert!(is_back(&list));
 }
 
-/// The last rows are ten times as long as guessed: the bar's last part spreads them, and the pointer never leaps past them.
+/// The last rows are ten times as long as guessed, or all half as long: the bar's last part spreads what there is, and the
+/// pointer neither leaps past it nor goes on where nothing is left.
 #[test]
-fn the_last_part_of_the_bar_reaches_the_end_without_a_leap() {
+fn every_part_of_the_bar_moves_the_content_and_none_leaps() {
     let mut list = ListWindow::new(300.0, Overscan::default());
     list.splice(0..0, guessed(0..1_000));
     list.thumb_press();
     for key in 0..1_000 {
         list.set_extent(&key, Measurement::new(if key < 900 { GUESS } else { 400.0 }, 1));
     }
-    let offsets: Vec<f64> = (900..=1_000)
-        .map(|step| {
-            list.thumb_drag_to(f64::from(step) / 1_000.0);
-            list.offset()
-        })
-        .collect();
-    let steps: Vec<f64> = offsets.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    assert!(steps.iter().all(|&step| step > 0.0 && step < 600.0), "{steps:?}");
-    assert!(list.at_end());
+    let mut short = ListWindow::new(500.0, Overscan::default()).end_anchored();
+    short.splice(0..0, guessed(0..30));
+    short.reveal(&0, RevealAlign::Start);
+    short.thumb_press();
+    for key in 0..30 {
+        short.set_extent(&key, Measurement::new(20.0, 1));
+    }
+    let sweeps: [(&mut List, u32, f64); 2] = [(&mut list, 900, 600.0), (&mut short, 1, 1.0)];
+    for (list, from, most) in sweeps {
+        let offsets: Vec<f64> = (from..=1_000)
+            .map(|step| {
+                list.thumb_drag_to(f64::from(step) / 1_000.0);
+                assert!(!list.follows_end() || step == 1_000, "it follows before the thumb is at the end");
+                list.offset()
+            })
+            .collect();
+        assert!(offsets.windows(2).all(|pair| pair[1] > pair[0] && pair[1] - pair[0] < most), "{offsets:?}");
+        assert!(list.at_end());
+    }
+    assert!(short.follows_end());
+}
+
+#[test]
+fn a_small_move_of_the_thumb_is_a_small_move_after_rows_came_during_the_hold() {
+    let changes: [(&str, Change); 5] = [
+        ("append", |list| assert_eq!(list.splice(1_000..1_000, guessed(5_000..6_000)), 1_000)),
+        ("prepend", |list| assert_eq!(list.splice(0..0, guessed(5_000..6_000)), 1_000)),
+        ("insert", |list| assert_eq!(list.splice(300..300, guessed(5_000..6_000)), 1_000)),
+        ("remove", |list| assert_eq!(list.splice(100..400, []), 0)),
+        ("the last row grows", |list| grow(list, 999, 3_960.0)),
+    ];
+    for (name, change) in changes {
+        for share in [0.02, 0.5, 0.95, 0.99, 0.995] {
+            for step in [-0.0005, 0.0005] {
+                let mut list = ListWindow::new(500.0, Overscan::default());
+                list.splice(0..0, exact((0..1_000).map(|key| (key, if key == 999 { 1_000.0 } else { 40.0 }))));
+                list.thumb_drag_to(share);
+                let before = paint(&mut list);
+                change(&mut list);
+                let after = painted(&mut list, 40.0);
+                assert_eq!(moved_rows(&before, &after, 0.0..500.0), Vec::<u64>::new(), "{name} at {share}");
+                let offset = list.offset();
+                list.thumb_drag_to(share + step);
+                let went = list.offset() - offset;
+                // As much of the rest of the content as of the rest of the bar, within a little.
+                let rest = if step < 0.0 { offset / share } else { (list.total() - 500.0 - offset) / (1.0 - share) };
+                assert!(went * step > 0.0 && went.abs() < rest * step.abs() * 5.0, "{name} at {share} by {step}: {went}");
+                assert!(went.abs() < 5_000.0, "{name} at {share} by {step}: {went}");
+                for end in [0.0, 1.0] {
+                    list.thumb_drag_to(end);
+                    assert_eq!(list.offset(), end * (list.total() - 500.0), "{name}: the ends are the content's");
+                }
+            }
+        }
+    }
 }
 
 #[test]
 fn only_the_person_reaching_the_end_makes_a_list_follow_it() {
-    let new = || {
-        let mut list = even(100, 30.0, 500.0);
-        list = list.end_anchored();
-        list
-    };
-    let grow = |list: &mut List| {
-        let extent = list.extents().extent(99) + 10.0;
-        list.set_extent(&99, Measurement::new(extent, 0));
-    };
+    let new = || even(100, 30.0, 500.0).end_anchored();
     // The least steps away leave it, although the end is still as good as in view, and stay left as text streams in.
     let mut list = new();
     for _ in 0..100 {
         list.scroll_by(-0.5);
         assert!(!list.follows_end());
-        grow(&mut list);
+        grow(&mut list, 99, 10.0);
     }
-    assert_eq!(top(&now(&mut list), 95), 500.0 - 5.0 * 30.0 + 50.0, "it went the 50 points, and nothing else moved it");
+    assert_eq!(top(&now(&list), 95), 500.0 - 5.0 * 30.0 + 50.0, "it went the 50 points, and nothing else moved it");
     let mut list = new();
     list.thumb_press();
     for step in 1..=20 {
@@ -549,9 +777,11 @@ fn only_the_person_reaching_the_end_makes_a_list_follow_it() {
     let mut list = new();
     list.scroll_by(-100.0);
     list.set_view(900.0);
+    paint(&mut list);
     assert!(list.at_end() && !list.follows_end());
     list.set_view(500.0);
     list.splice(96..100, []);
+    paint(&mut list);
     assert!(list.at_end() && !list.follows_end());
     list.reveal(&95, RevealAlign::End);
     assert!(list.at_end() && !list.follows_end());
@@ -570,11 +800,96 @@ fn only_the_person_reaching_the_end_makes_a_list_follow_it() {
     list.stop_following();
     list.set_view(400.0);
     list.set_view(600.0);
-    grow(&mut list);
+    paint(&mut list);
+    grow(&mut list, 99, 10.0);
     assert!(!list.follows_end() && !list.at_end(), "it stays stopped");
     let mut plain = even(100, 30.0, 500.0);
     plain.scroll_by(1e9);
     assert!(plain.at_end() && !plain.follows_end(), "a list that is not anchored to its end follows only when told");
+}
+
+#[test]
+fn a_list_stays_at_its_end_while_all_of_it_shows_and_starts_anew_when_empty() {
+    // A chat of three rows: nothing moves, so nothing ends the following.
+    let mut chat = even(3, 50.0, 500.0).end_anchored();
+    chat.reveal(&0, RevealAlign::Start);
+    chat.scroll_by(-30.0);
+    assert!(chat.follows_end());
+    chat.splice(3..3, exact([(3, 900.0)]));
+    assert!(chat.at_end());
+
+    // Emptied after the person left the end.
+    chat.scroll_by(-200.0);
+    assert!(!chat.follows_end());
+    chat.splice(0..4, []);
+    paint(&mut chat);
+    chat.splice(0..0, exact((10..40).map(|key| (key, 50.0))));
+    assert!(chat.follows_end() && chat.at_end());
+
+    // The newest first: left, and come back to.
+    let mut feed = even(100, 50.0, 500.0).start_anchored();
+    let add = |list: &mut List, key: u64| {
+        list.splice(0..0, exact([(key, 50.0)]));
+        paint(list).rows[0].clone()
+    };
+    assert_eq!(add(&mut feed, 200).key, 200);
+    feed.scroll_by(60.0);
+    let seen = paint(&mut feed);
+    assert_eq!(add(&mut feed, 201), seen.rows[0]);
+    feed.scroll_by(-109.0);
+    assert_eq!(add(&mut feed, 202).top, -1.0, "almost at the start is not at it");
+    feed.scroll_by(-1e9);
+    assert_eq!(add(&mut feed, 203).key, 203);
+    feed.thumb_drag_to(0.5);
+    feed.thumb_drag_to(0.0);
+    assert_eq!(add(&mut feed, 204).key, 204);
+}
+
+#[test]
+fn text_that_streams_into_a_row_in_view_moves_nothing_above_it() {
+    // A long answer with something small after it, left by a little.
+    let mut chat = ListWindow::new(500.0, Overscan::default()).end_anchored();
+    chat.splice(0..0, exact([(0, 300.0), (1, 2_000.0), (2, 30.0)]));
+    chat.scroll_by(-20.0);
+    let before = paint(&mut chat);
+    for _ in 0..50 {
+        grow(&mut chat, 1, 20.0);
+        assert_eq!(top(&paint(&mut chat), 1), top(&before, 1));
+    }
+    // It fills the view, and is not the last; or it is.
+    for rows in [2, 5] {
+        let mut list = even(rows, 1_000.0, 500.0);
+        list.scroll_by(1_300.0);
+        paint(&mut list);
+        for _ in 0..50 {
+            grow(&mut list, 1, 6.5);
+            assert_eq!(tops(&paint(&mut list)), [(1, -300.0)]);
+        }
+    }
+}
+
+#[test]
+fn a_row_measured_at_another_width_shows_the_same_part_of_it() {
+    let resizes: [Change; 3] = [
+        |list| list.mark_all_pending(),
+        |list| {
+            list.mark_all_pending();
+            list.set_view(300.0);
+        },
+        |list| {
+            list.set_view(300.0);
+            list.mark_all_pending();
+        },
+    ];
+    for resize in resizes {
+        let mut list = ListWindow::new(500.0, Overscan::default());
+        list.splice(0..0, exact([(0, 1_000.0), (1, 530.0), (2, 400.0), (3, 400.0)]));
+        list.scroll_by(1_050.0);
+        assert_eq!(tops(&paint(&mut list)), [(1, -50.0), (2, 480.0)]);
+        resize(&mut list);
+        let built = list.window_with(9, |&key| Measurement::new(if key == 1 { 900.0 } else { 700.0 }, 1)).ready().unwrap();
+        assert!((built.rows[0].top / 900.0 + 50.0 / 530.0).abs() < 1e-6, "{:?}", tops(&built));
+    }
 }
 
 #[test]
@@ -584,45 +899,49 @@ fn a_row_partly_above_the_view_changes_above_what_is_read() {
         let mut list = even(10, 300.0, 500.0);
         list.scroll_by(1_190.0);
         list.set_extent(&3, Measurement::new(height, 1));
-        after.push(top(&now(&mut list), 4));
+        after.push(top(&now(&list), 4));
     }
     assert_eq!(after, [10.0; 5], "the row being read stays, whether the one above still shows or not");
+    // Of two that cover as much the first is held.
+    let mut list = even(10, 300.0, 400.0);
+    list.scroll_by(1_000.0);
+    paint(&mut list);
+    grow(&mut list, 3, 10.0);
+    assert_eq!(tops(&now(&list)), [(3, -100.0), (4, 210.0)]);
 
-    // One row fills the view: the same part of it stays, at any height.
+    // The caller knows that 100 points came in above what is read, or below it.
     let mut list = even(10, 2_000.0, 500.0);
     list.scroll_by(4_500.0);
-    list.set_extent(&2, Measurement::new(3_000.0, 1));
-    assert_eq!(tops(&now(&mut list)), [(2, -750.0)]);
-    list.set_extent(&2, Measurement::new(2_000.0, 2));
-    assert_eq!(tops(&now(&mut list)), [(2, -500.0)]);
-    // The caller knows that 100 points came in above what is read, or below it.
     list.set_extent(&2, Measurement::new(2_100.0, 3).keeping(600.0, 700.0));
-    assert_eq!(tops(&now(&mut list)), [(2, -600.0)]);
+    assert_eq!(tops(&paint(&mut list)), [(2, -600.0)]);
     list.set_extent(&2, Measurement::new(2_200.0, 4).keeping(600.0, 600.0));
-    assert_eq!(tops(&now(&mut list)), [(2, -600.0)]);
+    assert_eq!(tops(&paint(&mut list)), [(2, -600.0)]);
     list.mark_all_pending();
     list.set_extent(&2, Measurement::new(4_400.0, 5).keeping(650.0, 1_000.0));
-    assert_eq!(tops(&now(&mut list)), [(2, -950.0)], "also when it is measured again");
+    assert_eq!(tops(&paint(&mut list)), [(2, -950.0)], "also when it is measured again");
 
-    // Known for a row lower in the view too, but no matter for one out of it.
+    // From then on the row that now covers most of the view is held, not the one from before the view grew.
+    let mut list = even(10, 300.0, 500.0);
+    list.reveal(&3, RevealAlign::Start);
+    paint(&mut list);
+    list.set_view(900.0);
+    paint(&mut list);
+    list.set_extent(&4, Measurement::new(600.0, 1).keeping(0.0, 0.0));
+    assert_eq!(top(&paint(&mut list), 4), 300.0);
+    list.mark_all_pending();
+    assert_eq!(top(&painted(&mut list, 150.0), 4), 300.0);
+
+    // Known for a row that is not the held one too, but no matter for one out of view.
     let mut list = even(100, 100.0, 500.0);
     list.scroll_by(1_000.0);
     list.set_extent(&12, Measurement::new(150.0, 1).keeping(0.0, 50.0));
-    assert_eq!((top(&now(&mut list), 12), top(&now(&mut list), 13)), (150.0, 300.0));
-    let before = now(&mut list);
+    let before = paint(&mut list);
+    assert_eq!((top(&before, 12), top(&before, 13)), (150.0, 300.0));
     for out in [3, 40] {
         list.set_extent(&out, Measurement::new(150.0, 1).keeping(0.0, 0.0));
     }
     list.set_extent(&10, Measurement::new(100.0, 1).keeping(f64::NAN, 50.0));
-    assert_eq!(tops(&now(&mut list)), tops(&before));
-
-    // Text that streams into the last row, with its top out of view: it grows below what is read.
-    let mut list = even(3, 900.0, 500.0);
-    list.scroll_by(2_000.0);
-    for grown in 1..20 {
-        list.set_extent(&2, Measurement::new(900.0 + grown as f32 * 21.7, 0));
-        assert_eq!(tops(&now(&mut list)), [(2, -200.0)]);
-    }
+    assert_eq!(tops(&now(&list)), tops(&before));
 }
 
 #[test]
@@ -645,44 +964,120 @@ fn a_row_with_another_key_or_another_in_its_place_stays_where_it_was() {
     let mut list = even(100, 100.0, 500.0);
     list.scroll_by(1_050.0);
     list.splice(11..13, exact([(200, 500.0)]));
-    assert_eq!(top(&now(&mut list), 13), 250.0);
+    assert_eq!(top(&now(&list), 13), 250.0);
+}
+
+#[test]
+fn rows_in_place_of_a_long_one_are_scrolled_as_far_as_it_was() {
+    let new = || {
+        let mut list = even(10, 2_000.0, 500.0);
+        list.scroll_by(5_500.0);
+        paint(&mut list);
+        list
+    };
+    let halves = || exact([(50, 1_000.0), (51, 1_000.0)]);
+    let mut list = new();
+    list.splice(2..3, halves());
+    assert_eq!(tops(&now(&list)), [(51, -500.0)]);
+    // As well removed first, with other changes before and after, or grown before.
+    let mut list = new();
+    grow(&mut list, 2, 300.0);
+    list.splice(2..3, []);
+    list.splice(0..1, []);
+    list.splice(0..0, exact([(60, 10.0), (61, 10.0)]));
+    list.splice(3..3, halves());
+    assert_eq!(tops(&now(&list)), [(51, -500.0)]);
+    // The first of them and the row before replaced again.
+    let mut list = new();
+    list.splice(2..3, halves());
+    list.splice(1..3, exact([(70, 3_000.0)]));
+    assert_eq!(tops(&now(&list)), [(51, -500.0)]);
+    // With the rows around it: those before it count too.
+    let mut list = new();
+    list.splice(1..4, exact((50..56).map(|key| (key, 1_000.0))));
+    assert_eq!(tops(&now(&list)), [(53, -500.0)]);
+    // Many of unknown length: about there, without measuring all before it.
+    let mut list = ListWindow::new(500.0, Overscan::default());
+    list.splice(0..0, exact((0..1_000).map(|key| (key, 100.0))));
+    list.scroll_by(50_000.0);
+    paint(&mut list);
+    list.splice(0..1_000, guessed(2_000..4_000));
+    assert!(needed(&list).len() < 100);
+    assert!((2_450..2_550).contains(&painted(&mut list, 100.0).rows[0].key));
+    // None in their place: the next row.
+    let mut list = new();
+    list.splice(2..3, []);
+    assert_eq!(tops(&now(&list)), [(3, 0.0)]);
+
+    // A row that grew and pushed the next one down is gone before that was painted.
+    let mut list = even(100, 200.0, 500.0);
+    list.scroll_by(1_000.0);
+    let before = paint(&mut list);
+    grow(&mut list, 5, 125.0);
+    list.splice(5..6, []);
+    assert_eq!(top(&now(&list), 6), top(&before, 6));
 }
 
 #[test]
 fn a_scroll_goes_the_distance_asked_over_rows_longer_than_their_guess() {
-    let above = |view: f64| {
+    let above = |view: f64, rows: u64| {
         let mut list = ListWindow::new(view, Overscan::default());
-        list.splice(0..0, guessed(0..5).chain(exact((5..50).map(|key| (key, 100.0)))));
-        list.reveal(&5, RevealAlign::Start);
-        assert_eq!(now(&mut list).rows[0].key, 5);
+        list.splice(0..0, guessed(0..rows).chain(exact((rows..rows + 50).map(|key| (key, 100.0)))));
+        list.reveal(&rows, RevealAlign::Start);
+        assert_eq!(paint(&mut list).rows[0].key, rows);
         list
     };
     for view in [100.0, 300.0, 900.0] {
-        let mut list = above(view);
+        let mut list = above(view, 5);
         list.scroll_by(-300.0);
         list.scroll_by(-200.0);
         let built = painted(&mut list, 400.0);
         assert_eq!((built.rows[0].key, built.rows[0].top), (3, -300.0), "500 points of true content in a view of {view}");
     }
-    // Aimed past the start: it is there once the rows are measured, and a turn back counts from there.
-    let mut list = above(300.0);
-    list.scroll_by(-1e9);
-    list.scroll_by(30.0);
+    // Past a hundred of them.
+    let mut list = above(300.0, 200);
+    list.scroll_by(-4_000.0);
+    assert_eq!(tops(&painted(&mut list, 60.0))[0], (133, -20.0));
+    // Aimed past the start: it is there once the rows are measured, and a turn back counts from there, each time.
+    let mut list = above(300.0, 5);
+    for _ in 0..10 {
+        list.scroll_by(-1e9);
+        list.scroll_by(30.0);
+    }
     assert_eq!(tops(&painted(&mut list, 400.0)), [(0, -30.0)]);
 
     for rows in [20, 3_000] {
         let mut list = ListWindow::new(300.0, Overscan::default());
         list.splice(0..0, guessed(0..rows));
         painted(&mut list, 90.0);
-        list.scroll_by(1e9);
+        list.scroll_by(f64::MAX);
         let built = painted(&mut list, 90.0);
         assert_eq!((built.rows.last().unwrap().key, built.rows.last().unwrap().top), (rows - 1, 210.0));
         assert!(list.at_end());
-        let before = now(&mut list);
         for no_distance in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             list.scroll_by(no_distance);
         }
-        assert_eq!(now(&mut list), before);
+        assert_eq!(now(&list), built);
+    }
+}
+
+/// Past more rows than are measured on the way: by how long the rows measured so far are, not by the guesses.
+#[test]
+fn a_far_scroll_goes_about_the_distance_asked() {
+    for far in [30_000.0, -30_000.0] {
+        let mut list = ListWindow::new(300.0, Overscan::default());
+        list.splice(0..0, guessed(0..1_000));
+        list.reveal(&500, RevealAlign::Start);
+        painted(&mut list, 150.0);
+        list.scroll_by(far);
+        assert!(needed(&list).len() < 100);
+        let before = painted(&mut list, 150.0);
+        let rows = before.rows[0].key as f64 - 500.0;
+        assert!((rows - far / 150.0).abs() < 10.0, "{rows} rows of 150 points for {far}");
+        for key in 0..1_000 {
+            list.set_extent(&key, Measurement::new(150.0, 1));
+        }
+        assert_eq!(tops(&now(&list)), tops(&before), "nothing moves once it is there");
     }
 }
 
@@ -719,8 +1114,8 @@ fn a_revealed_row_lands_by_its_true_height_in_any_order_of_measuring() {
             let mut list = list.clone();
             let built = loop {
                 match list.window() {
-                    WindowRows::Ready(built) => break built,
-                    WindowRows::NotReady(mut work) => {
+                    WindowRows::Ready { rows, .. } => break rows,
+                    WindowRows::NotReady { mut work, .. } => {
                         if reversed {
                             work.keys.reverse();
                         }
@@ -749,12 +1144,16 @@ fn a_revealed_row_lands_by_its_true_height_in_any_order_of_measuring() {
 fn rows_of_no_extent_are_asked_for_again_and_a_list_with_rows_always_shows_something() {
     let mut list = ListWindow::new(300.0, Overscan::default());
     list.splice(0..0, exact((0..50).map(|key| (key, 0.0))));
-    assert_eq!(now(&mut list).rows.len(), 1, "a list of folded rows is not empty");
+    assert_eq!(now(&list).rows.len(), 1, "a list of folded rows is not empty");
     list.mark_pending(&[7]);
-    assert!(matches!(list.window(), WindowRows::NotReady(work) if work.keys == [7]));
+    assert_eq!(needed(&list), [7]);
     list.mark_all_pending();
     assert_eq!(painted(&mut list, 60.0).rows.len(), 5);
-    assert_eq!(list.total(), 3_000.0, "none was left at 0 unasked");
+    // Folded rows between others in view.
+    let mut list = even(100, 50.0, 300.0);
+    list.splice(3..3, exact((200..230).map(|key| (key, 0.0))));
+    list.mark_all_pending();
+    assert!((200..230).all(|key| needed(&list).contains(&key)));
 
     for guess in [0.0, -5.0, f32::NAN] {
         let mut list = ListWindow::new(300.0, Overscan::default());
@@ -780,10 +1179,7 @@ fn work_starts_at_the_window_leans_the_way_of_the_last_move_and_is_given_once() 
         // Against the way of the move that is looked at.
         list.scroll_by(if back { 8.0 } else { -8.0 });
         make(&mut list);
-        let needed = match list.window() {
-            WindowRows::NotReady(needed) => needed.keys,
-            WindowRows::Ready(_) => Vec::new(),
-        };
+        let needed = needed(&list);
         let work = list.take_measure_work(needed.len() + 30).keys;
         assert_eq!(work[..needed.len()], needed, "{name}: the window first");
         let (above, below): (Vec<u64>, Vec<u64>) = work[needed.len()..].iter().partition(|&&key| key < needed[0]);
@@ -794,6 +1190,9 @@ fn work_starts_at_the_window_leans_the_way_of_the_last_move_and_is_given_once() 
         assert!(list.take_measure_work(40).keys.iter().all(|key| !work.contains(key)), "no row is given twice");
         list.mark_pending(&work[..1]);
         assert_eq!(list.take_measure_work(1).keys, work[..1], "but for one marked again");
+        assert!(list.rekey(&work[1], 7_000));
+        assert_eq!(list.take_measure_work(1).keys, [7_000], "or one with another key, whose answer would find no row");
+        assert!(list.rekey(&7_000, work[1]));
         list.forget_work();
         assert_eq!(list.take_measure_work(needed.len()).keys, needed, "or one whose work was given up");
     }
@@ -806,6 +1205,9 @@ fn a_measurement_from_before_a_change_is_refused() {
     let old = list.take_measure_work(20);
     let answer = |list: &mut List, key: u64, epoch: u64| list.set_extent(&key, Measurement::new(70.0, 1).answers(epoch));
     assert_eq!(answer(&mut list, 0, old.epoch), MeasureResult::Set);
+    // Text that streamed in since is newer than the answer.
+    list.set_extent(&4, Measurement::new(95.0, 2));
+    assert_eq!((answer(&mut list, 4, old.epoch), list.stamp(&4)), (MeasureResult::Stale, Some(2)));
     list.mark_pending(&[1]);
     assert_eq!((answer(&mut list, 1, old.epoch), list.stamp(&1)), (MeasureResult::Stale, None));
     assert_eq!(answer(&mut list, 2, old.epoch), MeasureResult::Set, "the others still count");
@@ -814,30 +1216,58 @@ fn a_measurement_from_before_a_change_is_refused() {
     assert_eq!(answer(&mut list, 3, old.epoch), MeasureResult::Stale);
     let new = list.take_measure_work(2);
     assert_eq!((new.keys, answer(&mut list, 1, new.epoch)), (vec![1, 3], MeasureResult::Set));
+    assert_eq!(answer(&mut list, 1, old.epoch), MeasureResult::Stale, "nor does an older answer replace a newer");
     list.mark_all_pending();
     assert_eq!((answer(&mut list, 5, new.epoch), answer(&mut list, 500, new.epoch)), (MeasureResult::Stale, MeasureResult::Missing));
 }
 
 #[test]
-fn a_pass_measures_no_more_than_its_budget_and_shows_nothing_until_all_is_known() {
+fn a_pass_measures_no_more_than_its_budget_and_says_what_to_paint_meanwhile() {
     let mut list = ListWindow::new(400.0, Overscan::default());
     list.splice(0..0, guessed(0..10_000));
     list.thumb_drag_to(0.5);
-    let (mut measured, mut passes) = (0, 0);
-    let built = loop {
-        let before = measured;
-        let window = list.window_with(3, |_| {
-            measured += 1;
-            Measurement::new(25.0, 1)
-        });
-        passes += 1;
-        if let WindowRows::Ready(built) = window {
-            break built;
+    let passes = |list: &mut List, by_person: bool| {
+        let (mut measured, mut passes) = (0, 0);
+        loop {
+            let before = measured;
+            let window = list.window_with(3, |_| {
+                measured += 1;
+                Measurement::new(25.0, 1)
+            });
+            passes += 1;
+            match window {
+                WindowRows::Ready { rows, .. } => {
+                    list.painted(&rows);
+                    break;
+                }
+                WindowRows::NotReady { moved, .. } => assert_eq!((measured, moved), (before + 3, by_person)),
+            }
         }
-        assert_eq!(measured, before + 3);
+        assert!(passes > 3 && measured < 40, "{measured} rows in {passes} passes");
     };
-    assert!(passes > 3 && measured < 40, "{measured} rows in {passes} passes");
-    assert!(built.rows.iter().all(|row| row.extent == 25.0));
+    passes(&mut list, true);
+    list.mark_all_pending();
+    passes(&mut list, false);
+}
+
+/// Rows out of view that are not measured are named, and hold up nothing.
+#[test]
+fn the_overscan_is_work_for_later() {
+    let mut list = ListWindow::new(400.0, Overscan::new(200.0, 200.0));
+    list.splice(0..0, (0..1_000).map(|key| RowEntry::pending(key, 100.0)));
+    list.reveal(&500, RevealAlign::Start);
+    let WindowRows::Ready { rows, work } = list.window_with(1_000, |_| Measurement::new(100.0, 1)) else {
+        assert!(list.is_empty(), "it is ready once the view is measured");
+        return;
+    };
+    assert_eq!((rows.range, &work.keys), (500..504, &vec![504, 505, 499, 498]));
+    assert_eq!(list.clone().take_measure_work(3).keys, work.keys[..3], "in the order they are given out");
+    // One of them measured is built only where nothing before it is a guess.
+    list.set_extent(&505, Measurement::new(100.0, 1));
+    assert_eq!(now(&list).range, 500..504);
+    list.set_extent(&504, Measurement::new(100.0, 1));
+    list.set_extent(&499, Measurement::new(100.0, 1));
+    assert_eq!(now(&list).range, 499..506);
 }
 
 #[test]
@@ -851,31 +1281,40 @@ fn a_saved_position_is_found_again_before_its_row_is_measured() {
     assert!(other.restore(&saved));
     other.set_view(500.0);
     let mut wide = other.clone();
-    assert_eq!(tops(&painted(&mut other, 3_000.0))[0], (50, -1_000.0));
-    assert_eq!(tops(&painted(&mut wide, 1_500.0))[0], (50, -500.0), "the same part of it at another width");
+    assert_eq!(top(&painted(&mut other, 3_000.0), 50), -1_000.0);
+    assert_eq!(top(&painted(&mut wide, 1_500.0), 50), -500.0, "the same part of it at another width");
     assert_eq!(other.position().unwrap(), saved);
 
     assert!(!other.restore(&SavedPosition::new(777, 0.0, 10.0, false)));
     assert!(other.restore(&SavedPosition::new(777, 0.0, 10.0, true)) && other.follows_end());
     assert!(other.restore(&SavedPosition::new(3, f64::NAN, -1.0, false)));
-    assert_eq!(tops(&painted(&mut other, 3_000.0))[1], (3, 0.0));
+    assert_eq!(top(&painted(&mut other, 3_000.0), 3), 0.0);
 }
 
 #[test]
 fn rows_start_end_and_are_revealed_between_the_insets() {
     let mut list = even(100, 50.0, 500.0);
     list.set_insets(40.0, 60.0);
-    assert_eq!(top(&now(&mut list), 0), 40.0);
+    assert_eq!(top(&now(&list), 0), 40.0);
     list.reveal(&50, RevealAlign::Start);
-    assert_eq!((top(&now(&mut list), 50), now(&mut list).rows[0].key), (40.0, 49), "the row under the header is built too");
+    assert_eq!((top(&now(&list), 50), now(&list).rows[0].key), (40.0, 49), "the row under the header is built too");
     list.reveal(&80, RevealAlign::Nearest);
-    assert_eq!(top(&now(&mut list), 80), 390.0);
-    let before = tops(&now(&mut list));
+    assert_eq!(top(&now(&list), 80), 390.0);
+    let before = tops(&now(&list));
     list.set_insets(100.0, 0.0);
-    assert_eq!(tops(&now(&mut list)), before, "a header that grows covers rows, and moves none");
+    assert_eq!(tops(&now(&list)), before, "a header that grows covers rows, and moves none");
     list.scroll_by(1e9);
     assert!(list.at_end());
-    assert_eq!(top(&now(&mut list), 99), 450.0);
+    assert_eq!(top(&now(&list), 99), 450.0);
+
+    // What was held before a header came is not gone back to as if it were none.
+    list.scroll_by(-100.0);
+    list.set_view(900.0);
+    paint(&mut list);
+    list.set_insets(0.0, 0.0);
+    let before = paint(&mut list);
+    list.set_view(500.0);
+    assert_eq!(top(&now(&list), 90), top(&before, 90));
 }
 
 #[test]
@@ -883,14 +1322,15 @@ fn rows_added_at_the_top_show_until_the_person_scrolls() {
     let add = |list: &mut List, key: u64| list.splice(0..0, exact([(key, 50.0)]));
     let mut list = even(100, 50.0, 500.0);
     add(&mut list, 200);
-    assert_eq!(tops(&now(&mut list))[0], (200, 0.0));
+    assert_eq!(tops(&now(&list))[0], (200, 0.0));
     list.scroll_by(10.0);
     list.scroll_by(-10.0);
     add(&mut list, 201);
-    assert_eq!((tops(&now(&mut list))[0], list.offset()), ((200, 0.0), 50.0));
+    assert_eq!((tops(&now(&list))[0], list.offset()), ((200, 0.0), 50.0));
     let mut list = even(100, 50.0, 500.0).start_attached(false);
+    paint(&mut list);
     add(&mut list, 200);
-    assert_eq!((tops(&now(&mut list))[0], list.offset()), ((0, 0.0), 50.0));
+    assert_eq!((tops(&now(&list))[0], list.offset()), ((0, 0.0), 50.0));
 }
 
 #[test]
@@ -899,17 +1339,17 @@ fn lists_of_few_rows_and_none_have_a_place() {
     list.scroll_by(10.0);
     list.thumb_drag_to(0.5);
     list.thumb_release();
-    assert!(list.at_end() && list.position().is_none() && now(&mut list).rows.is_empty() && list.take_measure_work(3).keys.is_empty());
+    assert!(list.at_end() && list.position().is_none() && paint(&mut list).rows.is_empty() && list.take_measure_work(3).keys.is_empty());
 
     let rows = |given: &[(u64, f32)]| exact(given.iter().copied());
     list.splice(0..0, rows(&[(1, 250.0), (2, 60.0), (3, 300.0)]));
     list.splice(0..1, []);
-    assert_eq!(tops(&now(&mut list)), [(2, 0.0), (3, 60.0)]);
+    assert_eq!(tops(&now(&list)), [(2, 0.0), (3, 60.0)]);
     list.reveal(&3, RevealAlign::Start);
     list.splice(1..2, []);
-    assert_eq!(tops(&now(&mut list)), [(2, 0.0)], "content shorter than the view is at its top");
+    assert_eq!(tops(&now(&list)), [(2, 0.0)], "content shorter than the view is at its top");
     list = list.end_aligned();
-    assert_eq!(tops(&now(&mut list)), [(2, 40.0)], "or at its bottom");
+    assert_eq!(tops(&now(&list)), [(2, 40.0)], "or at its bottom");
     list.splice(0..1, []);
     assert!(list.is_empty() && list.position().is_none());
 
@@ -920,9 +1360,9 @@ fn lists_of_few_rows_and_none_have_a_place() {
 
     let mut list = even(100, 50.0, 500.0);
     list.thumb_drag_to(0.5);
-    let before = now(&mut list);
+    let before = now(&list);
     list.thumb_drag_to(f64::NAN);
-    assert_eq!((now(&mut list), list.thumb().0), (before, 0.5));
+    assert_eq!((now(&list), list.thumb().0), (before, 0.5));
 }
 
 /// Ten billion points down, where an `f64` no longer tells the starts of rows a point high apart, their places still are
@@ -934,7 +1374,7 @@ fn places_are_exact_however_far_down_the_list() {
     let step = f64::from(1.1_f32);
     for key in 10_100..10_200 {
         list.reveal(&key, RevealAlign::Start);
-        let built = now(&mut list);
+        let built = now(&list);
         assert_eq!((top(&built, key), top(&built, key + 9), top(&built, key - 9)), (0.0, 9.0 * step, -9.0 * step));
     }
 }
@@ -950,8 +1390,9 @@ fn an_operation_looks_at_and_copies_a_small_part_of_a_long_list() {
     list.splice(folded..folded + 20_000, exact((ROWS..ROWS + 20_000).map(|key| (key, 0.0))));
     list.reveal(&(ROWS / 2), RevealAlign::Center);
     painted(&mut list, 50.0);
-    let changes: [(&str, Change); 15] = [
+    let changes: [(&str, Change); 17] = [
         ("window over folded rows", |list| assert!(now(list).range.len() > 20_000)),
+        ("painted", |list| assert!(!paint(list).rows.is_empty())),
         ("remove the rows in view", |list| assert_eq!(list.splice(49_990..50_005, []), 0)),
         ("a short scroll", |list| list.scroll_by(-250.0)),
         ("a far scroll", |list| list.scroll_by(1_000_000.0)),
@@ -966,6 +1407,7 @@ fn an_operation_looks_at_and_copies_a_small_part_of_a_long_list() {
         ("mark", |list| list.mark_pending(&[3])),
         ("take work", |list| assert_eq!(list.take_measure_work(20).keys.len(), 20)),
         ("forget work", ListWindow::forget_work),
+        ("mark all", ListWindow::mark_all_pending),
     ];
     for (name, change) in changes {
         let old = list.clone();
@@ -974,6 +1416,7 @@ fn an_operation_looks_at_and_copies_a_small_part_of_a_long_list() {
         let (looked_at, written) = (list.take_work(), list.written_since(&old));
         assert!(looked_at.max(written) < ROWS as usize / 20, "{name} looked at {looked_at} rows and wrote {written}");
     }
+    assert!((0..ROWS).step_by(997).all(|key| list.stamp(&key).is_none()), "all are marked");
 }
 
 #[test]

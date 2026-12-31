@@ -16,7 +16,8 @@ pub(crate) struct RowState {
     pub(crate) stamp: Option<u64>,
     /// Given out by `ListWindow::take_measure_work` and not answered.
     pub(crate) asked: bool,
-    /// The epoch in which the row came or was last marked: a measurement asked for before it is of something else.
+    /// The epoch in which the row came or was last marked or measured: an answer to what was asked before it is of something
+    /// else.
     pub(crate) since: u64,
 }
 
@@ -69,6 +70,20 @@ struct Node {
     right: usize,
     /// The rows of the subtree.
     tally: Tally,
+    /// The last `mark_all` that `state` and `tally` know of.
+    marked: u64,
+}
+
+impl Node {
+    /// The node once all rows were marked in the epoch `marked`.
+    fn at(self, marked: u64) -> Self {
+        if self.marked == marked {
+            return self;
+        }
+        let state = RowState { stamp: None, asked: false, since: marked };
+        let tally = Tally { rows: self.tally.rows, pending: self.tally.rows, asked: 0 };
+        Self { state, tally, marked, ..self }
+    }
 }
 
 /// The rows an operation looked at, counted in tests only.
@@ -111,6 +126,8 @@ pub(crate) struct RowOrder<K> {
     root: usize,
     /// The nodes ever used, which the priorities are made from.
     made: u64,
+    /// The epoch of the last `mark_all`.
+    marked: u64,
     pub(crate) work: WorkCount,
 }
 
@@ -123,6 +140,7 @@ impl<K> Default for RowOrder<K> {
             free: NONE,
             root: NONE,
             made: 0,
+            marked: 0,
             work: WorkCount::default(),
         }
     }
@@ -144,10 +162,10 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     /// The position of `key`.
     pub(crate) fn index_of(&self, key: &K) -> Option<usize> {
         let mut node = self.node_of(key)?;
-        let mut at = self.tally(self.nodes.get(node)?.left).rows;
-        while let Some(up) = self.nodes.get(node).map(|held| held.up).filter(|&up| up != NONE) {
+        let mut at = self.tally(self.node(node)?.left).rows;
+        while let Some(up) = self.node(node).map(|held| held.up).filter(|&up| up != NONE) {
             self.work.step();
-            let parent = self.nodes.get(up)?;
+            let parent = self.node(up)?;
             if parent.right == node {
                 at += self.tally(parent.left).rows + 1;
             }
@@ -159,35 +177,40 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     /// The key and state of the row at `at`.
     pub(crate) fn row(&self, at: usize) -> Option<(&K, RowState)> {
         let node = self.node_at(at)?;
-        Some((self.keys.get(node)?.as_ref()?, self.nodes.get(node)?.state))
+        Some((self.keys.get(node)?.as_ref()?, self.node(node)?.state))
     }
 
     pub(crate) fn state(&self, key: &K) -> Option<RowState> {
-        self.nodes.get(self.node_of(key)?).map(|node| node.state)
+        self.node(self.node_of(key)?).map(|node| node.state)
     }
 
     pub(crate) fn set_state(&mut self, key: &K, state: RowState) {
         let Some(found) = self.node_of(key) else { return };
         let mut node = found;
-        if let Some(held) = self.nodes.get_mut(node) {
+        if let Some(held) = self.node_mut(node) {
             held.state = state;
         }
         while node != NONE {
             self.work.step();
             self.count(node);
-            node = self.nodes.get(node).map_or(NONE, |held| held.up);
+            node = self.node(node).map_or(NONE, |held| held.up);
         }
     }
 
-    /// Makes every row one to measure, in the epoch `since`.
+    /// Makes every row one to measure, in the epoch `since`, later than every one before. This takes one step: a node written
+    /// before is read as marked, and one that is written is brought up to date first.
     pub(crate) fn mark_all(&mut self, since: u64) {
-        for node in 0..self.nodes.len() {
-            self.work.step();
-            if let Some(held) = self.nodes.get_mut(node) {
-                held.state = RowState { stamp: None, asked: false, since };
-                held.tally = Tally { rows: held.tally.rows, pending: held.tally.rows, asked: 0 };
-            }
-        }
+        self.marked = since;
+    }
+
+    fn node(&self, node: usize) -> Option<Node> {
+        self.nodes.get(node).map(|held| held.at(self.marked))
+    }
+
+    fn node_mut(&mut self, node: usize) -> Option<&mut Node> {
+        let held = self.nodes.get_mut(node)?;
+        *held = held.at(self.marked);
+        Some(held)
     }
 
     /// Gives the row `old` the key `new`, which no row has.
@@ -203,7 +226,7 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     /// The number of rows of the kind `among` before position `at`.
     pub(crate) fn count_before(&self, mut at: usize, among: Among) -> usize {
         let (mut node, mut count) = (self.root, 0);
-        while let Some(held) = self.nodes.get(node) {
+        while let Some(held) = self.node(node) {
             self.work.step();
             let left = self.tally(held.left);
             if at <= left.rows {
@@ -220,7 +243,7 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     /// The position of the `nth` row of the kind `among`, from 0.
     pub(crate) fn nth(&self, mut nth: usize, among: Among) -> Option<usize> {
         let (mut node, mut at) = (self.root, 0);
-        while let Some(held) = self.nodes.get(node) {
+        while let Some(held) = self.node(node) {
             self.work.step();
             let left = self.tally(held.left);
             let with_own = left.among(among) + Tally::of(held.state).among(among);
@@ -245,20 +268,20 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
         let added = self.tree(rows);
         let joined = self.merge(before, added);
         self.root = self.merge(joined, after);
-        if let Some(root) = self.nodes.get_mut(self.root) {
+        if let Some(root) = self.node_mut(self.root) {
             root.up = NONE;
         }
     }
 
     fn tally(&self, node: usize) -> Tally {
-        self.nodes.get(node).map_or(Tally::default(), |held| held.tally)
+        self.node(node).map_or(Tally::default(), |held| held.tally)
     }
 
     fn node_at(&self, mut at: usize) -> Option<usize> {
         let mut node = self.root;
         loop {
             self.work.step();
-            let held = self.nodes.get(node)?;
+            let held = self.node(node)?;
             let left = self.tally(held.left).rows;
             if at < left {
                 node = held.left;
@@ -273,9 +296,9 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
 
     /// Counts the rows under `node` from its children.
     fn count(&mut self, node: usize) {
-        let Some((left, right)) = self.nodes.get(node).map(|held| (held.left, held.right)) else { return };
+        let Some((left, right)) = self.node(node).map(|held| (held.left, held.right)) else { return };
         let under = self.tally(left).plus(self.tally(right));
-        if let Some(held) = self.nodes.get_mut(node) {
+        if let Some(held) = self.node_mut(node) {
             held.tally = under.plus(Tally::of(held.state));
         }
     }
@@ -284,12 +307,12 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     fn link(&mut self, node: usize, left: usize, right: usize) {
         for child in [left, right] {
             if child != NONE
-                && let Some(held) = self.nodes.get_mut(child)
+                && let Some(held) = self.node_mut(child)
             {
                 held.up = node;
             }
         }
-        if let Some(held) = self.nodes.get_mut(node) {
+        if let Some(held) = self.node_mut(node) {
             (held.left, held.right) = (left, right);
         }
         self.count(node);
@@ -324,12 +347,12 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
         priority = (priority ^ (priority >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         priority = (priority ^ (priority >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         priority ^= priority >> 31;
-        let node = Node { state, priority, up: NONE, left: NONE, right: NONE, tally: Tally::of(state) };
+        let node = Node { state, priority, up: NONE, left: NONE, right: NONE, tally: Tally::of(state), marked: self.marked };
         let key_hash = hash(&key);
-        let at = match self.nodes.get(self.free).map(|unused| unused.up) {
+        let at = match self.node(self.free).map(|unused| unused.up) {
             Some(next) => {
                 let at = std::mem::replace(&mut self.free, next);
-                if let Some(unused) = self.nodes.get_mut(at) {
+                if let Some(unused) = self.node_mut(at) {
                     *unused = node;
                 }
                 if let Some(unused) = self.keys.get_mut(at) {
@@ -351,14 +374,15 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     fn release(&mut self, node: usize) {
         let mut left = vec![node];
         while let Some(node) = left.pop() {
-            let Some(held) = self.nodes.get(node).copied() else { continue };
+            let Some(held) = self.node(node) else { continue };
             self.work.step();
             left.extend([held.left, held.right]);
             if let Some(key) = self.keys.get_mut(node).and_then(Option::take) {
                 self.by_key.remove(hash(&key), node);
             }
-            if let Some(unused) = self.nodes.get_mut(node) {
-                (unused.up, unused.tally) = (self.free, Tally::default());
+            let next = self.free;
+            if let Some(unused) = self.node_mut(node) {
+                (unused.up, unused.tally) = (next, Tally::default());
                 self.free = node;
             }
         }
@@ -366,7 +390,7 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
 
     /// The tree of the rows under `before` and then those under `after`.
     fn merge(&mut self, before: usize, after: usize) -> usize {
-        let (Some(first), Some(second)) = (self.nodes.get(before).copied(), self.nodes.get(after).copied()) else {
+        let (Some(first), Some(second)) = (self.node(before), self.node(after)) else {
             return if before == NONE { after } else { before };
         };
         self.work.step();
@@ -383,7 +407,7 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
 
     /// The trees of the first `at` rows under `node` and of the others.
     fn split(&mut self, node: usize, at: usize) -> (usize, usize) {
-        let Some(held) = self.nodes.get(node).copied() else { return (NONE, NONE) };
+        let Some(held) = self.node(node) else { return (NONE, NONE) };
         self.work.step();
         let before = self.tally(held.left).rows;
         if at <= before {
