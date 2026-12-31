@@ -1059,3 +1059,59 @@ fn saving_many_styles_as_read_reads_each_part_once() {
     assert!(small > 0);
     assert!(large <= 10 * small, "start tags read grew faster than the styles: {small} -> {large}");
 }
+
+/// Markup of the file's that is no start tag but may hold `<` and what reads as one: a comment,
+/// a CDATA section, a processing instruction and an attribute's value, each holding `inside`
+/// (which has no `'`, `-->`, `]]>` or `?>`).
+fn no_start_tags(inside: &str) -> [String; 4] {
+    [
+        format!("<!--{inside}-->"),
+        format!("<![CDATA[{inside}]]>"),
+        format!("<?odd {inside}?>"),
+        format!("<style:text-properties fo:font-size=\"9pt\" style:font-name='a>b {inside}'/>"),
+    ]
+}
+
+/// A file's style is kept as read, with its comments, CDATA sections, processing instructions
+/// and attribute values, where `<` may stand: saving reads the names the written part defines
+/// from its start tags alone, so they take room in proportion to the part. A name was kept for
+/// every `<` of such a run, each as long as the rest of it: the square of the run.
+#[test]
+fn names_read_from_a_saved_part_take_room_in_proportion_to_it() {
+    let n = 600;
+    // A run of `<` before a name; and tags that each read on to one long name.
+    let run = format!("{} style:name=\"Z\" ", "<".repeat(n));
+    let long = format!("{} style:name=\"{}\" ", (0..n / 4).map(|i| format!("<a{i} q=\"\" ")).collect::<String>(), "N".repeat(n));
+    for inside in [run, long] {
+        for odd in no_start_tags(&inside) {
+            let def = format!(r#"<style:style style:name="Odd" style:family="paragraph" style:class="odd">{odd}</style:style>"#);
+            let d = opened(&format!(r#"<style:style style:name="Standard" style:family="paragraph" style:class="text"/>{def}"#), &["Odd"]);
+            let saved = styles_of(&export(&d).unwrap());
+            assert_eq!(saved.matches(def.as_str()).count(), 1, "written once, as read: {saved}");
+            let read = crate::text::kept::Defined::of(&saved);
+            assert!(read.has(&def), "{odd}");
+            assert!(read.bytes() <= 2 * saved.len(), "{} bytes of names from a part of {}: {odd}", read.bytes(), saved.len());
+        }
+    }
+}
+
+/// An automatic style a kept paragraph needs is written though a comment, a CDATA section, a
+/// processing instruction or an attribute's value in the paragraph holds what reads as its
+/// definition: only a start tag defines a name.
+#[test]
+fn a_definition_only_spelled_out_in_other_markup_is_still_written() {
+    let p1 =
+        r#"<style:style style:name="P1" style:family="paragraph"><style:paragraph-properties fo:margin-left="1in" loext:odd="yes"/></style:style>"#;
+    for odd in no_start_tags(r#"<style:style style:name="P1" style:family="paragraph">"#) {
+        // In a span: text WordCraft doesn't read, so the paragraph is kept.
+        let odd = odd.replace("<style:text-properties fo:font-size=\"9pt\" style:font-name", "<text:span x:unknown");
+        let odd = if odd.starts_with("<text:span") { odd.replace("/>", ">it</text:span>") } else { odd };
+        let para = format!(r#"<text:p text:style-name="P1" x:unknown="1">Keep {odd} as it is.</text:p>"#);
+        let content = format!(
+            r#"<office:document-content {NS_T} xmlns:x="urn:example:x" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"><office:automatic-styles>{p1}</office:automatic-styles><office:body><office:text>{para}</office:text></office:body></office:document-content>"#
+        );
+        let c = content_of(&export(&import(&package(&content, None)).unwrap()).unwrap());
+        assert!(c.contains(&para), "the paragraph as read: {c}");
+        assert_eq!(c.matches(p1).count(), 1, "its style, once: {odd} in {c}");
+    }
+}

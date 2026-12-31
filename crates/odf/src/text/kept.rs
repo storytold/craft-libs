@@ -227,14 +227,51 @@ pub(super) struct Defined {
     names: std::collections::HashSet<(String, &'static str, String)>,
 }
 
+/// Markup that is no start tag, by how it opens and ends: a comment, a CDATA section and a
+/// processing instruction, which may each hold `<` and what reads as a tag, and an end tag.
+const NO_START_TAG: [(&str, &str); 4] = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("</", ">")];
+
+/// Where the tag `tag` opens ends: its first `>` outside a quoted attribute value (which may
+/// hold `>`, and in files as they are found `<`). `None` for one cut short.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    tag.bytes().position(|b| {
+        match (quote, b) {
+            (None, b'>') => return true,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), b) if b == q => quote = None,
+            _ => {}
+        }
+        false
+    })
+}
+
 impl Defined {
-    /// What `xml` defines. [`Defined::has`] then answers as [`defined`] does for `xml`.
+    /// What `xml` defines. [`Defined::has`] then answers as [`defined`] does for `xml`, but
+    /// that only a start tag defines a name: `defined` also takes for one what reads like one in
+    /// a comment, a CDATA section, a processing instruction or an attribute's value.
+    ///
+    /// The part is read as the reader reads it, each piece of markup once, so the names take
+    /// room in proportion to the part: kept definitions are in it as the file had them (hostile
+    /// input), and a name kept for every `<` of a run in a comment, each as long as the rest of
+    /// the run, takes the square of it.
     pub(super) fn of(xml: &str) -> Self {
         let mut names = std::collections::HashSet::new();
-        for (i, _) in xml.match_indices('<') {
-            // A start tag of element `el`, as `defined` finds one: `<el ` (an element's name
-            // has no `>` in it, so one before the space is another tag's end).
-            let tag = xml.get(i..).and_then(|t| t.split('>').next()).unwrap_or("");
+        let mut rest = xml;
+        while let Some(markup) = rest.find('<').and_then(|at| rest.get(at..)) {
+            if let Some((open, close)) = NO_START_TAG.into_iter().find(|(open, _)| markup.starts_with(open)) {
+                // One that doesn't end holds the rest of the part.
+                let Some(after) = markup.get(open.len()..).and_then(|m| m.split_once(close)).map(|(_, after)| after) else { break };
+                rest = after;
+                continue;
+            }
+            // A tag cut short is read to the end, as `defined` reads it.
+            let end = tag_end(markup);
+            let whole = end.and_then(|e| markup.get(..e)).unwrap_or(markup);
+            rest = end.and_then(|e| markup.get(e.saturating_add(1)..)).unwrap_or("");
+            // A start tag of element `el`, as `defined` finds one: `<el `, and read as far as
+            // `defined` reads it, to its first `>`.
+            let tag = whole.split('>').next().unwrap_or("");
             let Some(el) = tag.get(1..).and_then(|t| t.split_once(' ')).map(|(el, _)| el) else { continue };
             #[cfg(test)]
             TAGS_READ.with(|n| n.set(n.get().saturating_add(1)));
@@ -245,6 +282,12 @@ impl Defined {
             }
         }
         Defined { names }
+    }
+
+    /// The bytes the names take (tests: in proportion to the part read).
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> usize {
+        self.names.iter().map(|(el, _, name)| el.len().saturating_add(name.len())).sum()
     }
 
     /// Whether the part defines what `def` (a kept definition) does.
@@ -1159,6 +1202,25 @@ style:name="Line"/><style:stylestyle:name="Joined"/><number:date-style style:nam
             }
         }
         assert!(found >= 10, "the samples have definitions that are found, and others: {found}");
+    }
+
+    #[test]
+    fn only_a_start_tag_defines_a_name() {
+        // What reads as a definition where no start tag is; a tag whose value holds `>`.
+        let fake = r#"<style:style style:name="Fake" style:family="paragraph">"#;
+        let xml = format!(
+            r#"<office:styles><!--{fake}--><![CDATA[{fake}]]><?odd {fake}?><style:style style:name="A" style:display-name="a>b" style:class='{fake}'/></x style:name="Fake"><!---><style:style style:name="Fake" >--><style:style style:name="B"/><style:style style:name="Cut" style:class="<!--"#
+        );
+        let read = Defined::of(&xml);
+        assert!(!read.has(r#"<style:style style:name="Fake"/>"#) && !read.has(r#"<x style:name="Fake"/>"#));
+        for name in ["A", "B", "Cut"] {
+            assert!(read.has(&format!(r#"<style:style style:name="{name}"/>"#)), "{name}");
+        }
+        // Markup that never ends holds the rest.
+        for open in ["<!--", "<![CDATA[", "<?odd "] {
+            let read = Defined::of(&format!(r#"<style:style style:name="A"/>{open}<style:style style:name="Fake"/>"#));
+            assert!(read.has(r#"<style:style style:name="A"/>"#) && !read.has(r#"<style:style style:name="Fake"/>"#), "{open}");
+        }
     }
 
     #[test]

@@ -9,7 +9,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `text::export` of a document read from an ODT looks up the definitions its unedited paragraphs need in each written
   part after reading the part once. Before, it read the part again for each definition: a file with 8,000 paragraph
   styles in use took about 4.4 seconds to save in a release build, and now takes about 1 second. The file written is
-  the same, byte for byte.
+  the same, byte for byte, with one exception: a definition counts as written only where a start tag defines it.
+  Before, text that reads like its start tag in a comment, a CDATA section, a processing instruction or an attribute's
+  value of the file's kept markup counted too, and the automatic style or font face a kept paragraph needs was then
+  left out.
 - The time left still grows with the square of the number of styles in use, on a first export as well as on import:
   `StyleSheet::get` in craft-wordmodel searches the list of styles for each paragraph (storytold/craft-libs#13341).
 
