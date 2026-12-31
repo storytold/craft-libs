@@ -281,7 +281,8 @@ pub(crate) fn changed_sheet(before: &rgb::DevMode, after: &rgb::DevMode, papers:
             Some((width.map(i32::from).or(paper.map(|p| p.0))?, length.map(i32::from).or(paper.map(|p| p.1))?))
         };
         let sides_left = (old.1, old.2) == (new.1, new.2);
-        let chosen = if sides_left { listed(new.0).or_else(|| sized(new)) } else { sized(new) };
+        let from_list = if sides_left { listed(new.0) } else { None };
+        let chosen = from_list.or_else(|| sized(new));
         let same_number = old.0 == new.0;
         // A paper given by its sides alone, before or after the dialog: any other size is another
         // paper. Two numbered papers are the same to within half a millimeter, since a driver can
@@ -298,8 +299,8 @@ pub(crate) fn changed_sheet(before: &rgb::DevMode, after: &rgb::DevMode, papers:
         // A driver can also list a custom size under a number of its own, without a size.
         let without_size = papers.iter().any(|p| Some(p.number) == new.0 && (p.size.0 <= 0 || p.size.1 <= 0));
         // The settings can name a paper listed under the custom number, whose size is then the list's.
-        let from_sides = |size| (new.1.is_some() || new.2.is_some()) && sized(new) == Some(size);
-        changed.map(|size| (size, (by_sides(new.0) || without_size) && from_sides(size)))
+        let from_sides = from_list.is_none() && (new.1.is_some() || new.2.is_some());
+        changed.map(|size| (size, (by_sides(new.0) || without_size) && from_sides))
     };
     let size = changed.map(|(size, _)| size);
     let micrometers = |tenths: i32| tenths.unsigned_abs().saturating_mul(100);

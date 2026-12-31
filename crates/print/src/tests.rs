@@ -580,6 +580,9 @@ fn a_custom_paper_is_one_whose_sides_the_settings_give() {
     assert_eq!(sheet(256, None), paper((100_000, 150_000), false), "by its number alone");
     assert_eq!(sheet(256, Some(LETTER)), paper((100_000, 150_000), false), "the sides are those of the paper before it");
     assert_eq!(sheet(256, Some((1001, 1500))), paper((100_100, 150_000), true));
+    // The width stays as it was and is also that of the paper chosen from the list.
+    let width_alone = |number| sheet_settings(Some(1), Some(number), Some((1000, 0)), 0);
+    assert_eq!(crate::dev_mode::changed_sheet(&width_alone(1), &width_alone(256), papers), paper((100_000, 150_000), false), "one side left");
     // A side of zero is no side: the list gives it.
     assert_eq!(sheet(256, Some((1001, 0))), paper((100_100, 150_000), true), "a width alone");
     assert_eq!(sheet(256, Some((0, 1501))), paper((100_000, 150_100), true), "a length alone");
