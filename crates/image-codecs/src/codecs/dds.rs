@@ -44,8 +44,8 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let (width, height) = (texture.width(), texture.height());
     if texture.is_float() {
         limits.check(width, height, layout, SampleType::F32)?;
-        let pixels = texture.decode_f32_with_limit(limits.max_alloc).map_err(error)?;
-        return Image::from_f32(width, height, layout, &pixels);
+        let pixels = texture.decode_f32_ne_bytes_with_limit(limits.max_alloc).map_err(error)?;
+        return Image::from_raw(width, height, layout, SampleType::F32, pixels);
     }
     if texture.bits_per_channel() > 8 {
         limits.check(width, height, layout, SampleType::U16)?;

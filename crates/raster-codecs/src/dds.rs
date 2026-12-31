@@ -167,9 +167,9 @@ pub fn decode_levels(bytes: &[u8], limits: &Limits, cancel: &dyn Fn() -> bool) -
         let exceeded = || CodecError::LimitExceeded("DDS mip chain exceeds max_alloc".into());
         if level.is_float() {
             level_limits.check(level.width(), level.height(), layout, SampleType::F32)?;
-            let pixels = level.decode_f32_with_limit(remaining).map_err(dds_error)?;
-            remaining = remaining.checked_sub(pixels.len() as u64 * 4).ok_or_else(exceeded)?;
-            images.push(Image::from_f32(level.width(), level.height(), layout, &pixels)?);
+            let pixels = level.decode_f32_ne_bytes_with_limit(remaining).map_err(dds_error)?;
+            remaining = remaining.checked_sub(pixels.len() as u64).ok_or_else(exceeded)?;
+            images.push(Image::from_raw(level.width(), level.height(), layout, SampleType::F32, pixels)?);
         } else {
             let sample = if wide { SampleType::U16 } else { SampleType::U8 };
             level_limits.check(level.width(), level.height(), layout, sample)?;

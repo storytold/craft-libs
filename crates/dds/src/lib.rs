@@ -756,13 +756,7 @@ impl<'a> Texture<'a> {
                 unorm16_row(data.get(y * row_pitch..).unwrap_or_default(), stored, dst, T::from_u16);
             }),
             Encoding::Bc4 { .. } | Encoding::Bc5 { .. } => decode_value_blocks16(encoding, data, (w, channels), &mut pixels),
-            _ => {
-                // The limit was checked above for the 16-bit buffer, which is twice this one.
-                let narrow = self.decode_with_limit(u64::MAX)?;
-                for (d, v) in pixels.iter_mut().zip(narrow) {
-                    *d = T::from_u16(u16::from(v) * 257);
-                }
-            }
+            _ => decode_blocks(encoding, data, (w, channels), &mut pixels, |v| T::from_u16(u16::from(v) * 257)),
         }
         Ok(pixels)
     }
@@ -777,6 +771,16 @@ impl<'a> Texture<'a> {
     /// [`Texture::decode_f32`] with an explicit per-buffer output byte budget (four bytes a
     /// sample).
     pub fn decode_f32_with_limit(&self, max_bytes: u64) -> Result<Vec<f32>, DdsError> {
+        self.decode_float(max_bytes)
+    }
+
+    /// [`Texture::decode_f32_with_limit`] as the bytes of the samples in native byte order, four
+    /// a sample, for an image that stores bytes: it takes this buffer without a copy.
+    pub fn decode_f32_ne_bytes_with_limit(&self, max_bytes: u64) -> Result<Vec<u8>, DdsError> {
+        Ok(self.decode_float::<[u8; 4]>(max_bytes)?.into_flattened())
+    }
+
+    fn decode_float<T: FloatSample>(&self, max_bytes: u64) -> Result<Vec<T>, DdsError> {
         let encoding = self.encoding;
         let (data, row_pitch, total) = self.top_level(4, max_bytes)?;
         let (w, channels) = (self.width as usize, encoding.layout().channels());
@@ -786,19 +790,19 @@ impl<'a> Texture<'a> {
             Encoding::Float16 => rows(&mut pixels, row_size, |y, dst| {
                 let src_row = data.get(y * row_pitch..).unwrap_or_default();
                 for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<2>().0) {
-                    *d = bptc::half(u16::from_le_bytes(*s));
+                    *d = T::from_f32(bptc::half(u16::from_le_bytes(*s)));
                 }
             }),
             Encoding::Float32 => rows(&mut pixels, row_size, |y, dst| {
                 let src_row = data.get(y * row_pitch..).unwrap_or_default();
                 for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<4>().0) {
-                    *d = f32::from_le_bytes(*s);
+                    *d = T::from_f32(f32::from_le_bytes(*s));
                 }
             }),
             _ => {
                 let wide = self.decode16_with_limit(u64::MAX)?;
                 for (d, v) in pixels.iter_mut().zip(wide) {
-                    *d = f32::from(v) / 65535.0;
+                    *d = T::from_f32(f32::from(v) / 65535.0);
                 }
             }
         }
@@ -1105,6 +1109,23 @@ impl Wide for u16 {
 
 impl Wide for [u8; 2] {
     fn from_u16(v: u16) -> [u8; 2] {
+        v.to_ne_bytes()
+    }
+}
+
+/// How a float decode stores a sample: as a number, or as its four bytes in native order.
+trait FloatSample: Copy + Default + Send {
+    fn from_f32(v: f32) -> Self;
+}
+
+impl FloatSample for f32 {
+    fn from_f32(v: f32) -> f32 {
+        v
+    }
+}
+
+impl FloatSample for [u8; 4] {
+    fn from_f32(v: f32) -> [u8; 4] {
         v.to_ne_bytes()
     }
 }

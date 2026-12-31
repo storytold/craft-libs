@@ -39,7 +39,8 @@ rescales channel-mask fields from their own width (a 16-bit luminance field exac
 interpolates BC4 and BC5 at 16 bits, and scales BC1 to BC3 by 257. `Texture::bits_per_channel`
 gives the widest stored channel; `craft-image-codecs` reads a texture at 16 bits when it is wider
 than 8 bits. `Texture::decode16_ne_bytes_with_limit` returns the 16-bit samples as bytes in native
-order, for an image type that stores bytes.
+order, for an image type that stores bytes; `Texture::decode_f32_ne_bytes_with_limit` does the same
+for exact float samples, four bytes a sample.
 
 ```rust
 use craft_dds::{DdsCompression, DdsOptions, Layout, Texture};
