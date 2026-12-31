@@ -25,10 +25,10 @@ pub use marquee::{Constraint, MarqueeGesture, MarqueeRect, fixed_size_pixels, ma
 pub use move_gesture::{ConstrainStyle, MoveGesture, MoveValue, StrokeLock};
 pub use outside::outside_pieces;
 pub use quad::{
-    BoxAllow, BoxDrag, BoxHandles, BoxPart, BoxRules, BoxState, Homography, Parts, SKEW_LIMIT, ScaleOrigin, ScaleRule, TransformMode, drag,
+    BoxAllow, BoxDrag, BoxHandles, BoxPart, BoxRules, BoxState, Homography, Parts, Reading, SKEW_LIMIT, ScaleOrigin, ScaleRule, TransformMode, drag,
 };
 pub use selection_op::SelectionOperation;
 pub use snap::{
-    EQUAL_GAP_PX, EqualGap, SNAP_PX, SnapGesture, SnapKind, SnapKinds, SnapLine, SnapOptions, SnapSuspend, SnapTarget, SnapTargets, across_axis,
-    coordinate_across, motion_across,
+    EQUAL_GAP_PX, EqualGap, SNAP_PX, SnapAnchor, SnapGesture, SnapKind, SnapKinds, SnapLine, SnapOptions, SnapSuspend, SnapTarget, SnapTargets,
+    across_axis, coordinate_across, motion_across, snap_both,
 };

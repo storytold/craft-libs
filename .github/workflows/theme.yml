@@ -4,9 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
+    # craft-host, craft-platform, craft-quit and craft-settings have web-only code that craft-theme-editor builds on.
+    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/theme-editor/**', 'crates/atomic/**', 'crates/host/**', 'crates/platform/**', 'crates/quit/**', 'crates/settings/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
   pull_request:
-    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
+    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/theme-editor/**', 'crates/atomic/**', 'crates/host/**', 'crates/platform/**', 'crates/quit/**', 'crates/settings/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -17,16 +18,27 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
+
 jobs:
   theme:
     timeout-minutes: 15
-    name: Theme lint, tests, WASM
+    name: Theme lint, tests, docs, WASM
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           # The token isn't needed after checkout; cargo runs build scripts and proc macros from
-          # dependencies, so don't leave it in .git/config for that third-party code to read.
+          # dependencies, so don't leave it in .git/config for that third-party code to read. The
+          # same holds for the jobs below.
           persist-credentials: false
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
@@ -38,12 +50,37 @@ jobs:
       - run: cargo clippy -p craft-theme --all-targets --locked -- -D warnings
       - run: cargo test -p craft-theme --all-features --locked
       - run: cargo check -p craft-theme --all-features --locked --target wasm32-unknown-unknown
-      - run: cargo check -p craft-ui --lib --locked
-      - run: cargo fmt -p craft-theme-store --check
-      - run: cargo clippy -p craft-theme-store --all-targets --all-features --locked -- -D warnings
       - name: Docs (links and missing docs)
         run: cargo doc -p craft-theme -p craft-theme-store --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+  store:
+    timeout-minutes: 15
+    name: Theme store lint, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - run: cargo fmt -p craft-theme-store --check
+      - run: cargo clippy -p craft-theme-store --all-targets --all-features --locked -- -D warnings
       - run: cargo test -p craft-theme-store --all-features --locked
+  dependents:
+    timeout-minutes: 15
+    name: Theme store and editor WASM, UI library
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - run: cargo check -p craft-ui --lib --locked
       - run: cargo check -p craft-theme-store --all-features --locked --target wasm32-unknown-unknown
+      - run: cargo check -p craft-theme-editor --all-features --locked --target wasm32-unknown-unknown

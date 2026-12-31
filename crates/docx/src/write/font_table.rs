@@ -2,7 +2,7 @@
 //! its own: one built in code, or read from another format. It names each font the document
 //! uses with its generic family and pitch, so a reader without the font draws a like one (a sans
 //! for Arial, not its own serif default). A table read from a file is written back as it was
-//! instead ([`super::embed::EmbedWriter::font_table`]).
+//! instead, unless it isn't well-formed XML ([`super::embed::EmbedWriter::font_table`]).
 
 use std::collections::BTreeSet;
 

@@ -4,6 +4,8 @@
 //! [`NumericOperator`] provide reusable language-level VM behavior while leaving values,
 //! dictionaries, graphics state, rendering, and font policy to the host interpreter.
 
+use crate::ascii85::end_of_data;
+
 /// Maximum nesting depth for executable procedures in a source token.
 pub const MAX_PROCEDURE_DEPTH: usize = 100;
 
@@ -524,11 +526,12 @@ impl<'a> Scanner<'a> {
     pub fn skip_image_data(&mut self) {
         self.skip_ws();
         let rest = self.data.get(self.pos..).unwrap_or_default();
-        if rest.starts_with(b"<~") || self.data.get(self.pos).is_some_and(|c| (b'!'..=b'u').contains(c) && !c.is_ascii_hexdigit()) {
-            self.pos = match rest.windows(2).position(|w| w == b"~>") {
-                Some(p) => self.pos.saturating_add(p).saturating_add(2).min(self.data.len()),
-                None => self.data.len(),
-            };
+        // ASCII85: a digit, `z` (four zero bytes) or, without any data, the `~` of the end mark.
+        if rest.first().is_some_and(|c| matches!(c, b'!'..=b'u' | b'z' | b'~') && !c.is_ascii_hexdigit()) {
+            if rest.starts_with(b"<~") {
+                self.pos = self.pos.saturating_add(2);
+            }
+            self.skip_ascii85();
             return;
         }
         while self.pos < self.data.len() && (self.data[self.pos].is_ascii_hexdigit() || is_white(self.data[self.pos])) {
@@ -653,11 +656,15 @@ impl<'a> Scanner<'a> {
     fn ascii85(&mut self) -> Token {
         let start = self.pos;
         self.pos = self.pos.saturating_add(2).min(self.data.len());
-        while self.pos + 1 < self.data.len() && !(self.data[self.pos] == b'~' && self.data[self.pos + 1] == b'>') {
-            self.pos += 1;
-        }
-        self.pos = self.pos.saturating_add(2).min(self.data.len());
+        self.skip_ascii85();
         Token::Ascii85(self.data[start..self.pos].to_vec())
+    }
+
+    /// Step past the end of the ASCII85 data at the position, or to the end of the source when the
+    /// data has none.
+    fn skip_ascii85(&mut self) {
+        let len = self.data.get(self.pos..).and_then(end_of_data);
+        self.pos = len.map_or(self.data.len(), |len| self.pos.saturating_add(len));
     }
 }
 
@@ -862,6 +869,34 @@ mod tests {
     #[test]
     fn skips_dsc_binary_data_and_preserves_inline_ascii85() {
         assert_eq!(scan(b"%%BeginBinary: 4\nxxxx%%EndBinary\n<~z~>"), vec![Token::Ascii85(b"<~z~>".to_vec())]);
+    }
+
+    #[test]
+    fn ascii85_strings_end_at_an_end_mark_split_over_two_lines() {
+        assert_eq!(
+            scan(b"<~z~\r\n> pop <~!!~>"),
+            vec![Token::Ascii85(b"<~z~\r\n>".to_vec()), Token::Name("pop".into()), Token::Ascii85(b"<~!!~>".to_vec())]
+        );
+        // A string without an end runs to the end of the source.
+        assert_eq!(scan(b"<~!!~ pop"), vec![Token::Ascii85(b"<~!!~ pop".to_vec())]);
+    }
+
+    #[test]
+    fn ascii85_image_data_is_skipped_up_to_its_end_mark() {
+        // The mark on one line and on two, data starting with `<~` (then with the digit `>`), data
+        // starting with four zero bytes (`z`), and no data.
+        for data in ["!!~>", "!!~\n>", "\n!!~ \r\n>", "<~!!~\n>", "<~>!!~>", "zz~>", "z!!~\n>", "~>", "~\n>"] {
+            let source = format!("{data} Q !!~>");
+            let mut scanner = Scanner::new(source.as_bytes(), 0);
+            scanner.skip_image_data();
+            assert_eq!(scanner.pos, data.len(), "{data:?}");
+            assert_eq!(scanner.token(), Some(Token::Name("Q".into())), "{data:?}");
+        }
+        for data in ["!!~", "!!~\nQ", "<~", "z"] {
+            let mut scanner = Scanner::new(data.as_bytes(), 0);
+            scanner.skip_image_data();
+            assert_eq!(scanner.pos, data.len(), "without an end, the data is the rest of the source: {data:?}");
+        }
     }
 
     #[test]

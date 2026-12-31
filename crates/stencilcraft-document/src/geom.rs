@@ -76,8 +76,14 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
     let mut current: Option<Polyline> = None;
     let mut start = Point::ZERO;
     let mut cursor = Point::ZERO;
+    // After a close, a drawing command with no new move continues from the subpath start.
+    let mut reopen = false;
 
     for elem in path.elements() {
+        if reopen && current.is_none() && !matches!(*elem, kurbo::PathEl::MoveTo(_) | kurbo::PathEl::ClosePath) {
+            current = Some(Polyline { points: vec![start], closed: false });
+        }
+        reopen = false;
         match *elem {
             kurbo::PathEl::MoveTo(p) => {
                 if let Some(done) = current.take() {
@@ -96,7 +102,15 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
             kurbo::PathEl::ClosePath => {
                 if let Some(pl) = current.as_mut() {
                     pl.closed = true;
+                    // A closed polyline does not repeat its start point.
+                    if pl.points.len() > 2 && pl.points.first() == pl.points.last() {
+                        pl.points.pop();
+                    }
                 }
+                if let Some(done) = current.take() {
+                    out.push(done);
+                }
+                reopen = true;
                 cursor = start;
             }
             kurbo::PathEl::QuadTo(c, p) => {
@@ -106,6 +120,7 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
                         let t = i as f64 / steps as f64;
                         pl.points.push(quad.eval(t));
                     }
+                    pl.points.push(p);
                 }
                 cursor = p;
             }
@@ -116,6 +131,7 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
                         let t = i as f64 / steps as f64;
                         pl.points.push(cubic.eval(t));
                     }
+                    pl.points.push(p);
                 }
                 cursor = p;
             }
@@ -127,19 +143,13 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
     out
 }
 
-/// Signed area of a closed polyline (shoelace): positive when wound
-/// counter-clockwise with y up. An open polyline contributes 0.
+/// Signed area of the closed outline through `points` (shoelace): positive when wound
+/// counter-clockwise with y up. The last point need not repeat the first. Fewer than three points
+/// have an area of 0. Measured from the first point, so a small outline far from the origin keeps
+/// its area.
 pub fn signed_area(points: &[Point]) -> f64 {
-    if points.len() < 3 {
-        return 0.0;
-    }
-    let mut sum = 0.0;
-    for i in 0..points.len() {
-        let a = points[i];
-        let b = points[(i + 1) % points.len()];
-        sum += a.x * b.y - b.x * a.y;
-    }
-    sum / 2.0
+    let &[first, _, _, ..] = points else { return 0.0 };
+    points.windows(2).map(|pair| (pair[0] - first).cross(pair[1] - first)).sum::<f64>() / 2.0
 }
 
 /// Bounds of a set of points, or `None` when empty.
@@ -284,6 +294,14 @@ mod tests {
     }
 
     #[test]
+    fn a_small_outline_far_from_the_origin_keeps_its_area() {
+        let at = 1e9;
+        let points = [(at, at), (at + 5.0, at), (at + 5.0, at + 5.0), (at, at + 5.0)].map(Point::from);
+        assert_eq!(signed_area(&points), 25.0);
+        assert_eq!([signed_area(&points[..2]), signed_area(&[])], [0.0, 0.0]);
+    }
+
+    #[test]
     fn cubic_flattens_to_steps_per_segment() {
         let mut p = BezPath::new();
         p.move_to(Point::ZERO);
@@ -291,9 +309,40 @@ mod tests {
         p.close_path();
         let lines = path_to_polylines(&p, 8);
         assert_eq!(lines.len(), 1);
-        // The move plus 7 interior samples; the segment's endpoint is the move origin
-        // after close, so it is not repeated.
-        assert_eq!(lines[0].points.len(), 8);
+        // The move, 7 interior samples and the segment endpoint; the close does not
+        // repeat the start point because the endpoint differs from it.
+        assert_eq!(lines[0].points.len(), 9);
+        assert_eq!(lines[0].points.last(), Some(&Point::new(0.0, 20.0)));
+    }
+
+    #[test]
+    fn a_line_after_a_close_starts_a_new_subpath_at_the_start() {
+        let a = Point::new(0.0, 0.0);
+        let mut p = BezPath::new();
+        p.move_to(a);
+        p.line_to(Point::new(10.0, 0.0));
+        p.line_to(Point::new(10.0, 10.0));
+        p.line_to(a);
+        p.close_path();
+        p.line_to(Point::new(0.0, 5.0));
+        let lines = path_to_polylines(&p, 4);
+        assert_eq!(lines.len(), 2, "the close ends the first polyline");
+        assert!(lines[0].closed);
+        assert!(!lines[1].closed);
+        assert_eq!(lines[1].points.first(), Some(&a), "the next subpath starts where the closed one began");
+        assert_eq!(lines[1].points.last(), Some(&Point::new(0.0, 5.0)));
+    }
+
+    #[test]
+    fn open_path_keeps_its_endpoint() {
+        let mut p = BezPath::new();
+        p.move_to(Point::ZERO);
+        p.line_to(Point::new(10.0, 0.0));
+        p.quad_to(Point::new(15.0, 5.0), Point::new(10.0, 10.0));
+        let lines = path_to_polylines(&p, 4);
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].closed);
+        assert_eq!(lines[0].points.last(), Some(&Point::new(10.0, 10.0)), "an open path does not lose its last point");
     }
 
     #[test]

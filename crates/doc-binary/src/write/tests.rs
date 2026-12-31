@@ -319,7 +319,7 @@ fn inline_pictures_round_trip() {
             h: 72.0,
             alt: "A green bar".into(),
             float: Default::default(),
-            crop: [0.0; 4],
+            crop: [0.125, 0.0, 0.25, 0.5],
             ole: None,
             fx: Default::default(),
         },
@@ -329,8 +329,9 @@ fn inline_pictures_round_trip() {
     d.body = vec![para_block(p)];
     let r = round(&d);
     let q = r.body[0].as_para().unwrap();
-    let Some(InlineObject::Image { media, w, h, alt, .. }) = q.objects.first() else { panic!("no picture: {:?}", q.objects) };
+    let Some(InlineObject::Image { media, w, h, alt, crop, .. }) = q.objects.first() else { panic!("no picture: {:?}", q.objects) };
     assert!((w - 144.0).abs() < 0.1 && (h - 72.0).abs() < 0.1, "{w}×{h}");
+    assert_eq!(*crop, [0.125, 0.0, 0.25, 0.5]);
     assert_eq!(alt, "A green bar");
     assert_eq!(r.media.get(media).map(|m| m.as_slice()), Some(bytes.as_slice()));
 }
@@ -399,6 +400,60 @@ fn tracked_changes_round_trip() {
     assert_eq!((del.kind, del.author.as_str(), del.date.as_str()), (RevisionKind::Delete, "Grace", "2025-03-05T10:20:00Z"));
     assert_eq!(q.props_at(1).ins, None);
     assert_eq!(q.mark.ins, None);
+}
+
+/// Fixed `DTTM`s, with the day of the week in the top three bits.
+#[test]
+fn dttms_of_dates() {
+    for (iso, d) in [
+        ("2024-05-06T07:08:09Z", 0x27C5_31C8),
+        ("2024-05-06T09:08:59.5+02:00", 0x27C5_31C8),
+        ("2024-3-5", 0x47C3_2800),
+        ("2000-02-29", 0x4642_E800),
+        ("2016-12-31T23:59:60Z", 0xC74C_FDFB),
+        // The offset moves the day and the year.
+        ("2024-01-01T00:30:00+01:00", 0x07BC_FDDE),
+        // The nine bits of the year hold 1900 to 2411.
+        ("1900-01-01T00:00:00Z", 0x2001_0800),
+        ("1900-01-01T00:59:59+01:00", 0),
+        ("2411-12-31T23:59:59Z", 0xDFFC_FDFB),
+        ("2412-01-01T00:00:00Z", 0),
+        ("9999-12-31T23:59:59Z", 0),
+        ("+10000-01-01", 0),
+        ("+2147483647-12-31", 0),
+        ("-2147483648-01-01", 0),
+        ("2023-02-29T00:00:00Z", 0),
+        ("yesterday", 0),
+        ("", 0),
+    ] {
+        assert_eq!(super::dttm(iso), d, "{iso:?}");
+    }
+}
+
+/// The dates of a document and of its revisions are saved in UTC, whatever form they have.
+#[test]
+fn dates_of_a_saved_file() {
+    use craft_wordmodel::{Revision, RevisionKind};
+    for (created, modified, revised, read) in [
+        (
+            "2024-03-01T00:30:15+01:00",
+            "2024-3-5",
+            "2024-01-01T00:30:45+01:00",
+            ["2024-02-29T23:30:15Z", "2024-03-05T00:00:00Z", "2023-12-31T23:30:00Z"],
+        ),
+        ("2023-02-29", "2024-05-06T24:00:00Z", "2024-13-01", ["", "", ""]),
+        ("+10000-01-01T00:00:00Z", "1601-01-01T00:00:01Z", "2412-01-01", ["10000-01-01T00:00:00Z", "", ""]),
+    ] {
+        let mut d = Document::new();
+        d.core.created = created.into();
+        d.core.modified = modified.into();
+        d.revisions = vec![Revision::new(RevisionKind::Insert, "Ada", revised)];
+        let mut p = para("added");
+        p.format(0, 5, &|c| c.ins = Some(0)).unwrap();
+        d.body = vec![para_block(p)];
+        let r = round(&d);
+        assert_eq!([r.core.created.as_str(), r.core.modified.as_str(), r.revisions[0].date.as_str()], read, "{created}");
+    }
 }
 
 /// An inserted or deleted paragraph break (the paragraph mark's revision) round-trips too.
@@ -514,9 +569,9 @@ fn overlapping_bookmarks_keep_their_ends() {
 
 /// What the writer writes for a character's vertical position: superscript and subscript as
 /// `sprmCIss`, a raised or lowered position as `sprmCHpsPos`, character spacing as
-/// `sprmCDxaSpace`. The reader reads them once craft-libs#1799 is in.
+/// `sprmCDxaSpace`. The reader reads `sprmCIss` and `sprmCHpsPos` once craft-libs#2920 is in.
 #[test]
-#[ignore = "the reader reads sprmCIss, sprmCHpsPos and sprmCDxaSpace once craft-libs#1799 is in"]
+#[ignore = "the reader reads sprmCIss and sprmCHpsPos once craft-libs#2920 is in"]
 fn position_and_spacing_round_trip() {
     let mut p = para("sup sub up sp");
     p.format(0, 3, &|c| c.vert_align = Some(VertAlign::Superscript)).unwrap();
@@ -530,6 +585,38 @@ fn position_and_spacing_round_trip() {
     assert_eq!(q.props_at(9).position, Some(3.0));
     assert_ne!(q.props_at(9).vert_align, Some(VertAlign::Superscript));
     assert_eq!(q.props_at(12).spacing, Some(1.5));
+}
+
+/// Expanded and condensed spacing, horizontal scale and kerning survive a round trip, and
+/// kerning turned off stays off rather than becoming a threshold.
+#[test]
+fn character_spacing_scale_and_kerning_round_trip() {
+    let mut p = para("wide tight narrow kern nokern");
+    p.format(0, 4, &|c| c.spacing = Some(1.5)).unwrap();
+    p.format(5, 10, &|c| c.spacing = Some(-0.75)).unwrap();
+    p.format(11, 17, &|c| c.scale = Some(80.0)).unwrap();
+    p.format(18, 22, &|c| c.kern = Some(12.0)).unwrap();
+    p.format(23, 29, &|c| c.kern = Some(0.0)).unwrap();
+    let r = round(&doc_of(vec![p]));
+    let q = r.body[0].as_para().unwrap();
+    assert_eq!(q.props_at(1).spacing, Some(1.5));
+    assert_eq!(q.props_at(6).spacing, Some(-0.75));
+    assert_eq!(q.props_at(12).scale, Some(80.0));
+    assert_eq!(q.props_at(19).kern, Some(12.0));
+    assert_eq!(q.props_at(24).kern, Some(0.0));
+    assert_eq!(q.props_at(1).kern, None);
+}
+
+/// The heavy dash underline is Kul 0x17 (`kulDashHeavy`): the legacy writer encodes it there
+/// and the reader reads that form back at its weight.
+#[test]
+fn a_heavy_dash_underline_round_trips_at_its_weight() {
+    let mut p = para("heavy dash");
+    p.format(0, 10, &|c| c.underline = Some(Underline::DashHeavy)).unwrap();
+    let r = round(&doc_of(vec![p.clone()]));
+    let q = r.body[0].as_para().unwrap();
+    assert_eq!(q.plain_text(), p.plain_text());
+    assert_eq!(q.props_at(5).underline, Some(Underline::DashHeavy), "{:?}", q.props_at(5).underline);
 }
 
 /// Double strikethrough, emboss and the double-wave underline. The reader reads them once

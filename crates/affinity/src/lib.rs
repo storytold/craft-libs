@@ -19,14 +19,16 @@ pub mod paint;
 pub mod preview;
 mod raster;
 mod shapes;
+mod source;
 pub mod stream;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
 mod text;
 
 pub use container::{Archive, Limits, MAGIC, is_affinity};
-pub use model::{Document, read};
-pub use preview::{MAX_PREVIEW_BYTES, MAX_PREVIEW_DIMENSION, Preview, preview};
+pub use craft_media::ByteSource;
+pub use model::{Document, read, read_from};
+pub use preview::{MAX_PREVIEW_BYTES, MAX_PREVIEW_DIMENSION, OwnedPreview, Preview, preview, preview_from};
 
 /// Why a file could not be read. Messages are short reasons; callers add advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,9 @@ pub enum Error {
     Malformed(&'static str),
     Unsupported(&'static str),
     Limit(&'static str),
+    /// The [`ByteSource`] could not be read or refused memory via [`ByteSource::check_memory`],
+    /// or an allocation failed ([`std::io::ErrorKind::OutOfMemory`], including reads from a slice).
+    Io(std::io::ErrorKind),
 }
 
 impl fmt::Display for Error {
@@ -42,6 +47,7 @@ impl fmt::Display for Error {
             Self::Malformed(s) => write!(f, "damaged Affinity file: {s}"),
             Self::Unsupported(s) => write!(f, "unsupported Affinity file: {s}"),
             Self::Limit(s) => write!(f, "Affinity file exceeds a safety limit: {s}"),
+            Self::Io(kind) => write!(f, "the Affinity file could not be read: {kind}"),
         }
     }
 }

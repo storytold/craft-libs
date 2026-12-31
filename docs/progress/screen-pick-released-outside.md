@@ -1,0 +1,1 @@
+`ScreenPickGesture::released(at)` gives `ScreenPick::hold` the release of a host's own press, such as a canvas eyedropper's, so a press let go outside the window picks the color on the screen there. The screen-pick button of the color picker reports its own releases as before.

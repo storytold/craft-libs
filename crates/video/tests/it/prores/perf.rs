@@ -35,6 +35,7 @@ fn fps(frame: &[u8], threads: bool, secs: f64) -> f64 {
     let mut out = decode_frame_with(frame, &opts).unwrap();
     let t = Instant::now();
     let mut n = 0;
+    #[expect(clippy::while_float, reason = "the clock reaches `secs`")]
     while t.elapsed().as_secs_f64() < secs {
         decode_frame_into(frame, &opts, &mut out).unwrap();
         std::hint::black_box(&out);

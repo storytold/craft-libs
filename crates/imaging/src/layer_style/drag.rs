@@ -1,4 +1,5 @@
-//! The drags on the image: moving a Drop Shadow or Inner Shadow (#5701), and a Gradient Overlay's offset.
+//! The drags on the image: moving a Drop Shadow or Inner Shadow (#5701), a Gradient Overlay's offset and a Pattern
+//! Overlay's phase.
 
 use super::model::{EffectId, StyleValue};
 
@@ -20,8 +21,10 @@ impl ShadowDrag {
 
     /// The `(angle, distance)` after the pointer moved `total` document pixels since the press:
     /// the start offset plus `total`; the distance is its length rounded to a whole pixel and
-    /// clamped to 0..=30000; the angle `atan2(oy, −ox)` in whole degrees, or the start angle while
-    /// the new offset is shorter than 0.5 px. `None` when the result is not finite.
+    /// clamped to 0..=30000; the angle `atan2(oy, −ox)` with its fraction cut off, as the
+    /// reference application does (photocraft#14894: 133.6° gives 133°), or the start angle while
+    /// the pointer has not moved or the new offset is shorter than 0.5 px. An angle below 0°, which the reference was not
+    /// measured at, still rounds to the nearest degree. `None` when the result is not finite.
     pub fn moved(self, total: [f64; 2]) -> Option<(f64, f64)> {
         // pc: crates/ui-egui/src/dialogs/layer_style.rs:517-527 `drag_shadow`.
         let a = self.start_angle.to_radians();
@@ -30,7 +33,11 @@ impl ShadowDrag {
         if !d.is_finite() {
             return None;
         }
-        let angle = if d >= 0.5 { oy.atan2(-ox).to_degrees().round() } else { self.start_angle };
+        // Without movement the offset's round trip through sin/cos and atan2 can land just under the
+        // start angle (119.99999999999999 for 120°), which cutting the fraction off would turn into
+        // a degree less.
+        let still = total == [0.0, 0.0];
+        let angle = if d >= 0.5 && !still { whole_degrees(oy.atan2(-ox).to_degrees()) } else { self.start_angle };
         Some((angle, d.round().clamp(0.0, 30000.0)))
     }
 
@@ -60,6 +67,13 @@ impl ShadowDrag {
         };
         Some((angle, d.trunc().clamp(1.0, 250.0)))
     }
+}
+
+/// A dragged shadow's angle in whole degrees: the fraction cut off from 0° up, rounded below 0°.
+fn whole_degrees(degrees: f64) -> f64 {
+    // The offset comes from sin/cos, so a true whole angle can land just under it (89.999999999999986
+    // for 90°); a small tolerance keeps that from costing a degree.
+    if degrees >= 0.0 { (degrees + 1e-9).trunc() } else { degrees.round() }
 }
 
 /// The largest offset a Gradient Overlay drag writes, in layer sizes, either way.
@@ -96,7 +110,7 @@ impl GradientOffsetDrag {
 
     /// The offset a page shows for the stored `value`: its parts clamped to plus or minus 4, or
     /// `default` when it is no point or a part is not finite.
-    pub(super) fn shown(value: Option<&StyleValue>, default: [f64; 2]) -> [f64; 2] {
+    pub(crate) fn shown(value: Option<&StyleValue>, default: [f64; 2]) -> [f64; 2] {
         match value {
             Some(StyleValue::Point(p)) if p.iter().all(|x| x.is_finite()) => p.map(|x| x.clamp(-OFFSET_LIMIT, OFFSET_LIMIT)),
             _ => default,
@@ -104,6 +118,45 @@ impl GradientOffsetDrag {
     }
 
     /// The offset the drag started from.
+    pub(super) fn origin(&self) -> [f64; 2] {
+        self.origin
+    }
+
+    /// The effect instance the drag moves.
+    pub fn instance(&self) -> EffectId {
+        self.instance
+    }
+}
+
+/// A Pattern Overlay phase drag in progress: the effect instance, the phase it started from and the
+/// pointer's travel when it started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternPhaseDrag {
+    instance: EffectId,
+    origin: [f64; 2],
+    base: [f64; 2],
+}
+
+impl PatternPhaseDrag {
+    /// A drag on `instance` from the shown phase `origin`, begun when the pointer's travel since the
+    /// press was `base` (zero at the press; the travel so far when the drag moves to another instance
+    /// mid-press, so the phase does not jump).
+    pub fn begin(instance: EffectId, origin: [f64; 2], base: [f64; 2]) -> Self {
+        PatternPhaseDrag { instance, origin, base }
+    }
+
+    /// The phase after the pointer travelled `total` document pixels: the origin plus the travel
+    /// since `base`, pixel for pixel, whether or not the pattern is linked with the layer. A part
+    /// that is not finite is the origin's.
+    pub fn moved(&self, total: [f64; 2]) -> [f64; 2] {
+        let axis = |i: usize| {
+            let v = self.origin[i] + (total[i] - self.base[i]);
+            if v.is_finite() { v } else { self.origin[i] }
+        };
+        [axis(0), axis(1)]
+    }
+
+    /// The phase the drag started from.
     pub(super) fn origin(&self) -> [f64; 2] {
         self.origin
     }

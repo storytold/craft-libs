@@ -44,6 +44,8 @@ pub(crate) enum Mark {
     /// Closed outlines filled as one shape, less the closed outlines of the second list: the color is laid once where
     /// outlines overlap, so a translucent one is even.
     Solid(Vec<Outline>, Vec<Outline>, Color32),
+    /// Paint a group everywhere except the given rectangle, so later translucent marks can use that space.
+    Cutout(Art, Rect),
     /// A catalog icon in a colour, centred in a square.
     Icon(Rect, SvgIcon, Color32),
 }
@@ -69,6 +71,7 @@ impl Mark {
             Mark::Fill(p, triangles, color) => Mark::Fill(points(p), triangles, color),
             Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, line(stroke)),
             Mark::Solid(shape, cuts, color) => Mark::Solid(outlines(shape), outlines(cuts), color),
+            Mark::Cutout(art, hole) => Mark::Cutout(art.scaled(factor), rect(hole)),
             Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon.scaled(factor), color),
         }
     }
@@ -88,6 +91,7 @@ impl Mark {
             Mark::Fill(p, triangles, color) => Mark::Fill(points(p), triangles, color),
             Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, stroke),
             Mark::Solid(shape, cuts, color) => Mark::Solid(outlines(shape), outlines(cuts), color),
+            Mark::Cutout(art, hole) => Mark::Cutout(art.moved(by), hole.translate(by)),
             Mark::Icon(r, icon, color) => Mark::Icon(r.translate(by), icon, color),
         }
     }
@@ -105,10 +109,38 @@ impl Mark {
             Mark::Disc(centre, radius, _) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius)),
             Mark::Block(rect, ..) | Mark::Icon(rect, ..) => *rect,
             Mark::Fill(points, ..) => around(points, &Stroke::NONE),
-            Mark::Polygon(points, _, stroke) | Mark::Path(points, _, stroke) => around(points, stroke),
+            Mark::Polygon(points, _, stroke) => around(points, stroke).union(miter_tips(points, true, stroke.width)),
+            Mark::Path(points, closed, stroke) => around(points, stroke).union(miter_tips(points, *closed, stroke.width)),
             Mark::Solid(shape, ..) => around(&shape.concat(), &Stroke::NONE),
+            Mark::Cutout(art, _) => art.bounds().unwrap_or(Rect::NOTHING),
         }
     }
+}
+
+/// The rect of the outer points of the corners of a line `width` wide through `points`, as [`stroke_path`] draws them: a
+/// sharp corner reaches farther out than half the width, and one past the miter limit is cut flat.
+/// [`Rect::NOTHING`] for a line with no such corner.
+fn miter_tips(points: &[Vec2], closed: bool, width: f32) -> Rect {
+    // An edge with no length has no direction and makes no corner.
+    let mut corners = points.to_vec();
+    corners.dedup();
+    if closed && corners.len() > 1 && corners.first() == corners.last() {
+        corners.pop();
+    }
+    let count = corners.len();
+    let limit = tiny_skia::Stroke::default().miter_limit;
+    let inner = if closed { 0..count } else { 1..count.saturating_sub(1) };
+    let mut tips = Rect::NOTHING;
+    for at in inner.filter(|_| count > 2) {
+        let (before, corner, after) = (corners[(at + count - 1) % count], corners[at], corners[(at + 1) % count]);
+        let out = (corner - before).normalized() - (after - corner).normalized();
+        // The sine of half the angle between the two edges.
+        let half_sine = (1.0 - out.length_sq() / 4.0).max(0.0).sqrt();
+        if half_sine * limit >= 1.0 {
+            tips.extend_with((corner + out.normalized() * (width / 2.0 / half_sine)).to_pos2());
+        }
+    }
+    tips
 }
 
 /// A pointer's marks, drawn in order.
@@ -117,10 +149,22 @@ pub(crate) struct Art {
     marks: Vec<Mark>,
 }
 
+impl<const N: usize> From<[Mark; N]> for Art {
+    fn from(marks: [Mark; N]) -> Self {
+        Self { marks: Vec::from(marks) }
+    }
+}
+
 impl Art {
     /// Adds `mark` above the marks so far.
     pub(crate) fn push(&mut self, mark: Mark) {
         self.marks.push(mark);
+    }
+
+    /// The art with the marks of `above` drawn over it.
+    pub(crate) fn under(mut self, above: Art) -> Self {
+        self.marks.extend(above.marks);
+        self
     }
 
     /// The art `factor` times its size about the hotspot; the art unchanged for a factor of one.
@@ -199,6 +243,27 @@ impl Art {
                         let hotspot = Pos2::new((at.x * display_ppp).floor() + 0.5, (at.y * display_ppp).floor() + 0.5) / display_ppp;
                         mesh.translate(hotspot - RASTER_ORIGIN / ppp);
                         painter.add(mesh);
+                    }
+                }
+                Mark::Cutout(art, hole) => {
+                    let bounds = painter.clip_rect();
+                    let hole = hole.translate(at.to_vec2()).intersect(bounds);
+                    if hole.is_positive() {
+                        // Four disjoint clips keep the art outside the badge, including at its corners.
+                        let [l, t, r, b] = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y];
+                        let [x0, y0, x1, y1] = [hole.min.x, hole.min.y, hole.max.x, hole.max.y];
+                        for clip in [
+                            Rect::from_min_max(Pos2::new(l, t), Pos2::new(x0, b)),
+                            Rect::from_min_max(Pos2::new(x1, t), Pos2::new(r, b)),
+                            Rect::from_min_max(Pos2::new(x0, t), Pos2::new(x1, y0)),
+                            Rect::from_min_max(Pos2::new(x0, y1), Pos2::new(x1, b)),
+                        ] {
+                            if clip.is_positive() {
+                                art.paint(&painter.with_clip_rect(clip), at);
+                            }
+                        }
+                    } else {
+                        art.paint(painter, at);
                     }
                 }
                 Mark::Icon(rect, icon, color) => icon.paint(painter, rect.translate(at.to_vec2()), *color),
@@ -481,11 +546,38 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Trans
             let top = (origin + rect.center().y * scale - h as f32 / 2.0).round() as i64;
             composite(pixmap, mask.size, |at| mask.pixels[at].a(), [left, top], *color);
         }
+        Mark::Cutout(art, hole) => draw_cutout(pixmap, art, *hole, transform, scale, origin),
         Mark::Solid(shape, cuts, color) => {
             if let Some(coverage) = Coverage::of(shape, cuts, scale, Pos2::new(origin, origin)) {
                 composite(pixmap, coverage.size, |at| coverage.alpha[at], coverage.min, *color);
             }
         }
+    }
+}
+
+/// Draw the group to a layer, then composite it only outside the badge rectangle.
+fn draw_cutout(pixmap: &mut tiny_skia::Pixmap, art: &Art, hole: Rect, transform: tiny_skia::Transform, scale: f32, origin: f32) {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let bounds = Rect::from_min_max(Pos2::ZERO, Pos2::new(width as f32, height as f32));
+    let device = |point: Pos2| (point.to_vec2() * scale + Vec2::splat(origin)).to_pos2();
+    let hole = Rect::from_min_max(device(hole.min), device(hole.max)).intersect(bounds);
+    let (Some(outer), Some(inner)) = (rect_path(bounds), rect_path(hole)) else {
+        for mark in &art.marks {
+            draw(pixmap, mark, transform, scale, origin);
+        }
+        return;
+    };
+    let mut builder = tiny_skia::PathBuilder::new();
+    builder.push_path(&outer);
+    builder.push_path(&inner);
+    if let (Some(path), Some(mut mask), Some(mut layer)) =
+        (builder.finish(), tiny_skia::Mask::new(width, height), tiny_skia::Pixmap::new(width, height))
+    {
+        mask.fill_path(&path, tiny_skia::FillRule::EvenOdd, true, tiny_skia::Transform::identity());
+        for mark in &art.marks {
+            draw(&mut layer, mark, transform, scale, origin);
+        }
+        pixmap.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(&mask));
     }
 }
 
