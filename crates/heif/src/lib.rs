@@ -37,9 +37,6 @@ mod vui;
 mod ycc;
 
 #[cfg(feature = "decode")]
-use std::borrow::Cow;
-
-#[cfg(feature = "decode")]
 use heic_rs::context::Context;
 #[cfg(feature = "decode")]
 use heic_rs::hevc::Frame;
@@ -68,7 +65,8 @@ pub struct Info {
 pub struct Options {
     /// Refuse images with more pixels than this (checked before decoding).
     pub max_pixels: u64,
-    /// Apply the container's rotation, mirror and crop (`irot`/`imir`/`clap`).
+    /// Apply the container's rotation, mirror and crop (`irot`/`imir`/`clap`). A `clap` that is below
+    /// one pixel on a side or reaches outside the image crops nothing.
     pub apply_transforms: bool,
     /// Whose chroma upsampling to match.
     pub chroma: Chroma,
@@ -117,8 +115,62 @@ pub struct Decoded {
     /// EXIF as a TIFF structure (without HEIF's offset header). Its Orientation tag only mirrors
     /// what the container says; it is returned verbatim.
     pub exif: Option<Vec<u8>>,
-    /// The XMP packet.
+    /// The first XMP packet of the primary image that is valid UTF-8.
     pub xmp: Option<String>,
+}
+
+/// What [`decode_ne_bytes`] returns: a [`Decoded`] whose samples are bytes.
+#[cfg(feature = "decode")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DecodedNeBytes {
+    /// Pixels in a row of `data`, after any transform.
+    pub width: u32,
+    /// Rows in `data`, after any transform.
+    pub height: u32,
+    /// Four channels (RGBA) instead of three (RGB).
+    pub has_alpha: bool,
+    /// Bits per sample as coded.
+    pub bit_depth: u8,
+    /// The samples of [`Decoded::data`], each as two bytes in native order.
+    pub data: Vec<u8>,
+    /// As [`Decoded::colour`].
+    pub colour: Colour,
+    /// As [`Decoded::icc`].
+    pub icc: Option<Vec<u8>>,
+    /// As [`Decoded::exif`].
+    pub exif: Option<Vec<u8>>,
+    /// As [`Decoded::xmp`].
+    pub xmp: Option<String>,
+}
+
+/// How the pixel code stores a 16-bit sample.
+#[cfg(feature = "decode")]
+pub(crate) trait Sample: Copy + Default + Send {
+    fn from_u16(v: u16) -> Self;
+}
+
+#[cfg(feature = "decode")]
+impl Sample for u16 {
+    fn from_u16(v: u16) -> Self {
+        v
+    }
+}
+
+#[cfg(feature = "decode")]
+impl Sample for [u8; 2] {
+    fn from_u16(v: u16) -> Self {
+        v.to_ne_bytes()
+    }
+}
+
+/// `len` zero samples, or an error when there is no memory for them.
+#[cfg(feature = "decode")]
+pub(crate) fn zeroed<T: Sample>(len: usize) -> Result<Vec<T>, Error> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| Error::Limit(format!("no memory for {len} samples")))?;
+    out.resize(len, T::default());
+    Ok(out)
 }
 
 /// Why a file could not be decoded.
@@ -202,23 +254,26 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
     // heic-rs 0.1.4 caps the size of what it assembles, not the work: an item built from other
     // items (`iloc` construction method 2) is rebuilt once per extent, so a chain of such items
     // multiplies at every level while each result stays small. Count those visits from the
-    // `iloc` table before reconstructing anything: the primary item first (`heic_rs::probe` and
-    // `Context::grid` both rebuild its descriptor), then its alpha plane and, when that is a grid,
+    // `iloc` table before reconstructing anything: the primary item first (`Context::grid` and
+    // `Context::coded_size` rebuild its descriptor), then its alpha plane and, when that is a grid,
     // its tiles, then every tile reference, repeats included.
     let mut visits = 0_usize;
     item_visits(&ctx, id, 0, &mut visits)?;
     reads.item(id)?;
-    // `heic_rs::probe` reads an item without `ispe` from its parameter sets
-    check_item_parameter_sets(&ctx.props(id).map_err(err)?)?;
-    let mut coded = match ctx.grid(id).map_err(err)? {
-        Some((_, tiles)) => {
-            reads.items(&tiles)?;
-            tiles
-        }
-        None => vec![id],
-    };
+    let props = ctx.props(id).map_err(err)?;
+    // `Context::coded_size` reads an item without `ispe` from its parameter sets
+    check_item_parameter_sets(&props)?;
+    let tiles = ctx.grid(id).map_err(err)?.map(|(_, tiles)| tiles);
+    if let Some(tiles) = &tiles {
+        reads.items(tiles)?;
+    }
     reads.alpha_search(id)?;
-    let info = heic_rs::probe(bytes).map_err(open_error)?;
+    let (coded_width, coded_height) = ctx.coded_size(id, &props).map_err(err)?;
+    // `heic_rs::probe` refuses a file whose `clap` is larger than the image, so the size after the
+    // transforms is calculated here.
+    let (width, height) = orient::displayed_size(coded_width, coded_height, &props.transforms);
+    let bit_depth = coded_depth(&ctx, &props, tiles.as_deref())?;
+    let mut coded = tiles.unwrap_or_else(|| vec![id]);
     let alpha = ctx.alpha_item(id).map_err(err)?;
     if let Some(alpha) = alpha {
         item_visits(&ctx, alpha, 0, &mut visits)?;
@@ -252,14 +307,21 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
             )));
         }
     }
-    Ok(Info {
-        width: info.width,
-        height: info.height,
-        coded_width: info.coded_width,
-        coded_height: info.coded_height,
-        has_alpha: info.has_alpha,
-        bit_depth: info.bit_depth,
-    })
+    Ok(Info { width, height, coded_width, coded_height, has_alpha: alpha.is_some(), bit_depth })
+}
+
+#[cfg(feature = "decode")]
+/// The luma bit depth of an image with the properties `props`, a grid of `tiles` or a coded
+/// picture. A grid without a depth of its own takes its first tile's. An image without a codec
+/// configuration, or a grid whose first tile has no size, is an error.
+fn coded_depth(ctx: &Context<'_>, props: &ItemProps<'_>, tiles: Option<&[u32]>) -> Result<u8, Error> {
+    let first = tiles.and_then(<[u32]>::first).map(|&tile| ctx.props(tile)).transpose().map_err(err)?;
+    if first.as_ref().is_some_and(|tile| tile.ispe.is_none()) {
+        return Err(Error::Malformed("a grid tile declares no size (ispe)".into()));
+    }
+    let codec = first.as_ref().unwrap_or(props);
+    let depth = codec.hvcc.as_ref().and_then(|_| props.bit_depth().or_else(|| codec.bit_depth()));
+    depth.ok_or(heic_rs::Error::MissingBox("hvcC")).map_err(err)
 }
 
 #[cfg(feature = "decode")]
@@ -298,7 +360,8 @@ fn item_visits(ctx: &Context<'_>, id: u32, depth: u32, visits: &mut usize) -> Re
 #[cfg(feature = "decode")]
 /// The primary image's EXIF (a TIFF structure, as in [`Decoded::exif`]) and XMP packet, read
 /// from the container alone: no picture is decoded, so cataloguing a photo costs about a
-/// [`probe`]. `(None, None)` for a file that carries neither.
+/// [`probe`]. `(None, None)` for a file that carries neither. The packet is the first one that is
+/// valid UTF-8; without a valid one there is none.
 pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
     guarded(|| {
         census::cap(bytes)?;
@@ -314,7 +377,16 @@ pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), 
 #[cfg(feature = "decode")]
 /// Decodes the primary image, with its metadata.
 pub fn decode(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
-    guarded(|| decode_unguarded(bytes, options))
+    guarded(|| decode_unguarded(bytes, options).map(|(picture, data)| Decoded { data, ..picture }))
+}
+
+#[cfg(feature = "decode")]
+/// [`decode`] for a caller that keeps pictures as bytes: the samples are written as bytes, so no
+/// second buffer of the picture's size is needed to convert them.
+pub fn decode_ne_bytes(bytes: &[u8], options: &Options) -> Result<DecodedNeBytes, Error> {
+    let (picture, data) = guarded(|| decode_unguarded::<[u8; 2]>(bytes, options))?;
+    let Decoded { width, height, has_alpha, bit_depth, data: _, colour, icc, exif, xmp } = picture;
+    Ok(DecodedNeBytes { width, height, has_alpha, bit_depth, data: data.into_flattened(), colour, icc, exif, xmp })
 }
 
 #[cfg(feature = "decode")]
@@ -394,7 +466,8 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
                 item_visits(&ctx, tile, 0, &mut visits)?;
             }
         }
-        let mut decoded = decode_item(&ctx, id, options, false)?;
+        let (mut decoded, data) = decode_item(&ctx, id, options, false)?;
+        decoded.data = data;
         // `item_icc` rebuilds the primary grid's descriptor and reads properties: only when those are
         // within budgets of their own (the thumbnail path never counted them).
         if decoded.icc.is_none() && item_visits(&ctx, primary, 0, &mut 0).is_ok() {
@@ -438,21 +511,23 @@ fn item_icc(reads: &mut PropertyReads<'_, '_>, id: u32) -> Option<Vec<u8>> {
 }
 
 #[cfg(feature = "decode")]
-fn decode_unguarded(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
+/// The primary image as [`decode_item`] returns it, with its metadata.
+fn decode_unguarded<T: Sample>(bytes: &[u8], options: &Options) -> Result<(Decoded, Vec<T>), Error> {
     // Refuses sequences with a clear message before anything else is read.
     probe_unguarded(bytes)?;
     let ctx = Context::open(bytes).map_err(err)?;
-    let mut decoded = decode_item(&ctx, ctx.meta.primary, options, true)?;
+    let (mut decoded, data) = decode_item(&ctx, ctx.meta.primary, options, true)?;
     let (exif, xmp) = metadata(&ctx);
     decoded.exif = exif;
     decoded.xmp = xmp;
-    Ok(decoded)
+    Ok((decoded, data))
 }
 
 #[cfg(feature = "decode")]
 /// Decodes one image item (a coded picture or a grid of them) to RGB(A), alpha included when
-/// `with_alpha` and the item has an alpha auxiliary image.
-fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) -> Result<Decoded, Error> {
+/// `with_alpha` and the item has an alpha auxiliary image. The samples are returned apart, and
+/// [`Decoded::data`] is empty.
+fn decode_item<T: Sample>(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) -> Result<(Decoded, Vec<T>), Error> {
     let p = ctx.props(id).map_err(err)?;
     // heic-rs 0.1.4 keeps every associated transform and its [`orient::apply`] allocates the
     // full picture again for each: a file could chain the repetition and multiply decode CPU
@@ -467,7 +542,7 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
     check_item_parameter_sets(&p)?;
     let (cw, ch) = ctx.coded_size(id, &p).map_err(err)?;
     heic_rs::image::check_pixels(cw, ch, limit).map_err(err)?;
-    let (tw, th) = heic_rs::transform::transformed_size(cw, ch, &p.transforms).map_err(err)?;
+    let (tw, th) = orient::displayed_size(cw, ch, &p.transforms);
     heic_rs::image::check_pixels(tw, th, limit).map_err(err)?;
 
     let coded = Coded::decode(ctx, id, &p, limit)?;
@@ -489,11 +564,10 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
     let (dw, dh) = (cw as usize, ch as usize);
     let mode = match options.chroma {
         Chroma::Apple => ycc::Upsampling::Sited,
-        Chroma::Libheif if options.apply_transforms && orient::odd_crop(dw, dh, &p.transforms)? => ycc::Upsampling::Bilinear,
+        Chroma::Libheif if options.apply_transforms && orient::odd_crop(dw, dh, &p.transforms) => ycc::Upsampling::Bilinear,
         Chroma::Libheif => ycc::Upsampling::Nearest,
     };
-    let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)
-        .ok_or_else(|| Error::Malformed("the decoded pictures don't cover the image".into()))?;
+    let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)?;
     let bit_depth = planes.bit_depth();
     let has_alpha = alpha_id.is_some();
     let mut img = orient::Pixels { width: w, height: h, ch: if has_alpha { 4 } else { 3 }, data };
@@ -522,18 +596,19 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
     if options.apply_transforms {
         img = orient::apply(img, &p.transforms)?;
     }
-    Ok(Decoded {
+    let decoded = Decoded {
         width: u32::try_from(img.width).map_err(|_| Error::Limit("image too wide".into()))?,
         height: u32::try_from(img.height).map_err(|_| Error::Limit("image too tall".into()))?,
         has_alpha,
         bit_depth,
-        data: img.data,
+        data: Vec::new(),
         colour,
         // A grid whose own properties carry no profile takes its tiles' (as on some iPhones).
         icc: p.icc.or(coded.first_props.icc).map(<[u8]>::to_vec),
         exif: None,
         xmp: None,
-    })
+    };
+    Ok((decoded, img.data))
 }
 
 #[cfg(feature = "decode")]
@@ -982,14 +1057,72 @@ fn metadata(ctx: &Context<'_>) -> (Option<Vec<u8>>, Option<String>) {
     let id = ctx.meta.primary;
     // Metadata is best effort, so an item that would cost too much to rebuild is skipped, not an error.
     let mut visits = 0_usize;
-    let cheap = |item: Option<u32>, visits: &mut usize| item.is_none_or(|item| item_visits(ctx, item, 0, visits).is_ok());
-    let exif = if cheap(ctx.exif_item(id), &mut visits) { ctx.exif(id).ok().flatten().map(<[u8]>::to_vec) } else { None };
-    let xmp_item = ctx.xmp_item(id).filter(|&x| cheap(Some(x), &mut visits));
-    let xmp = xmp_item.and_then(|x| ctx.item_data(x).ok()).and_then(|d| match d {
-        Cow::Borrowed(b) => String::from_utf8(b.to_vec()).ok(),
-        Cow::Owned(b) => String::from_utf8(b).ok(),
-    });
-    (exif, xmp.map(|x| x.trim_end_matches('\0').to_string()))
+    let cheap = ctx.exif_item(id).is_none_or(|item| item_visits(ctx, item, 0, &mut visits).is_ok());
+    let exif = if cheap { ctx.exif(id).ok().flatten().map(<[u8]>::to_vec) } else { None };
+    (exif, xmp_packet(ctx, &mut visits, MAX_XMP_SEARCH))
+}
+
+#[cfg(feature = "decode")]
+/// The XMP search of [`metadata`] reads no further item once the items before it took this many
+/// bytes to put together ([`item_bytes`]), those that failed included.
+const MAX_XMP_SEARCH: usize = 64 << 20;
+
+#[cfg(feature = "decode")]
+/// Adds to `taken` the bytes heic-rs goes over to put item `id` together, up to the extent it fails
+/// at, and gives the item's length, or `None` when it can't be read. Only for an item that
+/// [`item_visits`] accepts, which bounds the extents and the chain of items built from items.
+fn item_bytes(ctx: &Context<'_>, id: u32, taken: &mut usize) -> Option<usize> {
+    use heic_rs::meta::iloc::Construction;
+    let loc = ctx.meta.location(id)?;
+    let mut len = 0_usize;
+    for e in &loc.extents {
+        let source = match loc.construction {
+            Construction::File => ctx.file.len(),
+            Construction::Idat => ctx.meta.idat?.len(),
+            Construction::Item => item_bytes(ctx, u32::try_from(e.index).ok().filter(|&source| source != id)?, taken)?,
+        };
+        let start = usize::try_from(loc.base_offset.checked_add(e.offset)?).ok()?;
+        let rest = source.checked_sub(start)?;
+        // A length of 0 runs to the end.
+        let part = match usize::try_from(e.length).ok()? {
+            0 => rest,
+            length => Some(length).filter(|&length| length <= rest)?,
+        };
+        len = len.saturating_add(part);
+        // heic-rs refuses an item of several extents that is larger than the file, before it adds
+        // the extent that is too much. Of another item's bytes it has made a copy by then.
+        let too_large = loc.extents.len() > 1 && len > ctx.file.len();
+        if !too_large || loc.construction == Construction::Item {
+            *taken = taken.saturating_add(part);
+        }
+        if too_large {
+            return None;
+        }
+    }
+    (!loc.extents.is_empty()).then_some(len)
+}
+
+#[cfg(feature = "decode")]
+/// The first XMP packet attached to the primary image that can be read and is valid UTF-8. The
+/// items share the limit on `visits` ([`item_visits`]), and none is read once those before it took
+/// `left` bytes ([`item_bytes`]).
+fn xmp_packet(ctx: &Context<'_>, visits: &mut usize, mut left: usize) -> Option<String> {
+    use heic_rs::meta::iref::RefKind;
+    let id = ctx.meta.primary;
+    let attached = ctx.meta.refs.iter().filter(|r| r.kind == RefKind::Cdsc && r.to.contains(&id)).map(|r| r.from);
+    let is_xmp = |item: &u32| ctx.meta.item(*item).is_some_and(|i| i.item_type == *b"mime" && heic_rs::metadata::is_xmp(i.content_type));
+    attached.filter(is_xmp).find_map(|item| {
+        if left == 0 || item_visits(ctx, item, 0, visits).is_err() {
+            return None;
+        }
+        // Counted first: an item can copy a long extent and then fail at a later one.
+        let mut taken = 0_usize;
+        let readable = item_bytes(ctx, item, &mut taken);
+        left = left.saturating_sub(taken);
+        readable?;
+        let data = ctx.item_data(item).ok()?;
+        Some(std::str::from_utf8(&data).ok()?.trim_end_matches('\0').to_owned())
+    })
 }
 
 #[cfg(test)]

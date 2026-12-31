@@ -31,12 +31,15 @@ mod commands;
 pub mod cross_window;
 pub mod native;
 
-pub use config::{DockConfig, DockMenuOrder, DockSides};
+pub use config::{DockConfig, DockMenuOrder, DockSides, DropMarks};
 #[doc(hidden)]
 pub use drop::{Arrangement, end_replaced_drags, float_follow_ups};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
-pub use group::{DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
+pub use group::{
+    BehindRows, DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows,
+    TitleTabStyle,
+};
 
 pub use floating::{FloatingGroup, FloatingGroupLook, FloatingGroupOutput, FloatingGroupStyle, WindowColumn};
 pub use panels::{DockPanels, HeaderPlace, HeaderShare, PanelSpecs, SpecSource, open_panel_menu, request_actions};
@@ -47,7 +50,7 @@ pub use root::{DockRoot, DockRootOutput, DockRootStyle};
 pub use sources::{DividerKind, DockSource, SourceKind};
 pub use spec::{DockGrid, DockHeights, FlyoutHeight, PanelDocument, PanelSpec};
 pub use splitter::{Splitter, SplitterRest, SplitterStyle};
-pub use targets::{CardInset, ColumnCards, DockSizes, DockSpot, DockTargets, GroupDrag, ZoneRule};
+pub use targets::{CardInset, ColumnBeside, ColumnCards, ColumnsBeside, DockSizes, DockSpot, DockTargets, Ground, GroupDrag, ZoneRule};
 pub use words::DockWords;
 
 pub use commands::{
@@ -73,7 +76,7 @@ pub use iconic::{
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, MemoKey, MemoProps as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, MemoKey, MemoProps as _, Meta as _,
     Name, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
 use crate::controls::disclosure::{Disclosure, DisclosureTurn};
@@ -279,16 +282,19 @@ pub struct PanelDrag {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SplitAreaStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the area lays its panes out in its whole rect")]
     metrics: Metrics,
     /// The ring around the handle that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The docking sizes: the dividers' gap, reach and key steps, and the groups' least extent and strip.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
-    /// The side of the fold button, as its disclosure face measures ([`Disclosure::side`]): a pair with a fold lays its
-    /// handle out this thick.
-    fold: f32,
+    /// The side of the fold button: a pair with a fold lays its handle out this thick. The arrow in it has the size of
+    /// its own style ([`DisclosureStyle`](crate::controls::disclosure::DisclosureStyle)), which this follows unless set.
+    pub fold: f32,
 }
 
 /// What a split area reports: the layout's edits.
@@ -481,13 +487,25 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         Some(shown)
     }
 
-    /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` in
-    /// `rect`.
+    /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` and its
+    /// split sizes in `rect`: a drag whose host takes only the commit shows sizes that no revision of the caller tells.
     fn frames_of(&self, ctx: &egui::Context, id: egui::Id, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> Arc<SplitFrames<P>> {
         if let Some(frames) = &self.frames {
             return Arc::clone(frames);
         }
-        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, folded: self.folded(), first_alone: self.first_alone };
+        let mut splits = MemoKey::new();
+        if let Some(root) = &layout.root {
+            key_splits(root, &mut splits);
+        }
+        let key = FramesKey {
+            revision: self.revision,
+            splits: splits.finish(),
+            rect,
+            sizes: *sizes,
+            rtl,
+            folded: self.folded(),
+            first_alone: self.first_alone,
+        };
         derived(ctx, id.with("frames"), &key, || self.laid_out(layout, rect, sizes, rtl))
     }
 
@@ -503,11 +521,23 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     }
 }
 
-/// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes, the
-/// direction, whether a pair's second body is folded and whether the first body may show alone.
+/// Adds the sizes of the splits from `node` down to `key`.
+fn key_splits<P>(node: &Node<P>, key: &mut MemoKey) {
+    if let Node::Split { size, first, second, .. } = node {
+        // As in `SplitArea::pair`.
+        format!("{size:?}").key(key);
+        key_splits(first, key);
+        key_splits(second, key);
+    }
+}
+
+/// What a split area's frames are built from: the caller's revision of the layout and rules, the sizes of the shown
+/// splits, the room, the sizes, the direction, whether a pair's second body is folded and whether the first body may
+/// show alone.
 #[derive(crate::contract::MemoProps)]
 struct FramesKey {
     revision: u128,
+    splits: u128,
     rect: Rect,
     sizes: DockSizes,
     rtl: bool,
@@ -757,7 +787,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn style(cx: &StyleCx<'_>, _: SplitAreaStyleKey<P>) -> SplitAreaStyle {
         // PLAN: the face cannot be measured with `cx.face` in `parts`: a body's measuring run lays the frames out in
         // `content_env` without running `parts`, so the thickness comes from the face's own size rule.
-        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold: Disclosure::side(cx.control()) }
+        let button = cx.adjusted_style(Disclosure::style(cx, Disclosure::new(Bind::given(false)).style_key()));
+        let (padding, least) = (button.metrics.padding, button.metrics.min_size);
+        // The button is square, so the wider of its paddings counts both ways.
+        let around = (padding.start + padding.end).max(padding.top + padding.bottom);
+        let fold = (button.glyph.side + around).max(least.x).max(least.y);
+        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold }
     }
 
     fn sense(&self) -> Sense {
@@ -772,6 +807,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// nothing.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.part_activated(FOLD).is_some()
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == FOLD)
     }
 
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold
@@ -818,14 +857,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let shown = alone.as_ref().unwrap_or(&layout);
         let whole = |next: Layout<P>| if alone.is_some() { with_first(&layout, next) } else { next };
         let mut edited = false;
-        for (at, (handle, _)) in frames.handles.iter().enumerate() {
+        let mut dividers = Vec::with_capacity(frames.handles.len());
+        for (at, (handle, range)) in frames.handles.iter().enumerate() {
             if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
                 self.reset = Some(handle.path.clone());
             }
-            let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
             // still move.
-            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider).filter(|_| !(folded && handle.path.is_empty()));
+            if folded && handle.path.is_empty() {
+                continue;
+            }
+            let divider = divider_of(handle, *range, rect, &sizes, rtl);
+            dividers.push((at as u64, divider));
+            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider);
             if let Some(Drag::Start(_)) = dragged {
                 cx.begin();
             }
@@ -853,15 +897,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 None => {}
             }
         }
-        let focused = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index);
-        if let Some(index) = focused
+        if let Some((index, coord)) = divider::keys(cx, HANDLE, &dividers, sizes.step, sizes.jump)
             && let Some((handle, range)) = frames.handles.get(index as usize)
-            && !(folded && handle.path.is_empty())
         {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
-            if let Some((_, coord)) = divider::keys(cx, HANDLE, &[(index, divider)], sizes.step, sizes.jump)
-                && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at)
-            {
+            if let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
                 cx.set(whole(next));
                 edited = true;
             }

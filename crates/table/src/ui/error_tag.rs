@@ -32,17 +32,20 @@ craft_ui::words! {
 #[style(variants = [Variant::SECONDARY])]
 #[non_exhaustive]
 pub struct ErrorTagStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding around the tag and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The warning diamond.
     #[style(icon)]
-    glyph: IconLook,
-    /// The tag's side. It does not follow the sheet's zoom.
-    side: f32,
+    pub glyph: IconLook,
+    /// The tag's side, at least the glyph's. It does not follow the sheet's zoom.
+    pub side: f32,
 }
 
 /// What the tag did this pass.
@@ -104,7 +107,7 @@ impl Component for ErrorTag<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        Vec2::splat(cx.style.side.max(cx.style.glyph.side))
     }
 
     fn sense(&self) -> Sense {
@@ -146,7 +149,7 @@ impl Component for ErrorTag<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let glyph = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        let glyph = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.glyph.side));
         ui.draw().icon(glyph, &IconSpec::svg(IconId::new("warning_diamond")).color(cx.resolve(&cx.style.glyph.color)));
     }
 

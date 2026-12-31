@@ -3,8 +3,8 @@
 use super::{
     Caller, Cancel, Error, FontStore, INDEX_CACHE, Index, IndexError, IndexPin, MAX_INDEX_BYTES, MAX_SETTINGS_BYTES, MAX_SOURCES_BYTES,
     MAX_USER_SOURCES, Network, PREVIEW_SERVICE_ENV, PathBuf, PreviewServiceSource, ProblemKind, SETTINGS, SOURCES_CACHE, Settings, SourceEntry,
-    SourceProblem, SourcesFile, SystemTime, UserSource, VerifyError, check_preview_service, io, is_source_url, read_limited, resolve_preview_source,
-    sha256_hex, slug,
+    SourceProblem, SourcesFile, SystemTime, UserSource, VerifyError, check_preview_service, io, is_source_address, read_limited,
+    resolve_preview_source, same_source_address, sha256_hex, slug,
 };
 
 impl FontStore {
@@ -135,7 +135,46 @@ impl FontStore {
         let _lock = self.lock()?;
         let mut settings = self.settings();
         change(&mut settings);
-        let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| io("saving the setting")(std::io::Error::other(e)))?;
+        self.write_settings(&settings)
+    }
+
+    /// The saved settings, or an error for a `settings.json` that can't be read or parsed, whose sources are unknown.
+    fn readable_settings(&self) -> Result<Settings, Error> {
+        let settings = self.settings();
+        if settings.unreadable {
+            return Err(io("reading settings.json")(std::io::Error::new(std::io::ErrorKind::InvalidData, "the settings file is unreadable")));
+        }
+        Ok(settings)
+    }
+
+    /// Saves the sources the user added as `change` leaves them; an error it returns saves nothing. The cached index of
+    /// the source at `dropped`, which `change` takes out of the list, goes under the same lock: no download of a source
+    /// added there again comes between the two. The index gets another name first, and its own again when the list
+    /// can't be saved. When it can't be renamed, the list stays as it was: a source added there later would show the
+    /// old index as its own.
+    fn change_sources(&self, dropped: Option<&str>, change: impl FnOnce(&mut Vec<UserSource>) -> Result<(), Error>) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut settings = self.readable_settings()?;
+        change(&mut settings.user_sources)?;
+        let Some(url) = dropped else { return self.write_settings(&settings) };
+        let cache = self.user_cache(url);
+        let aside = cache.with_extension("old");
+        match std::fs::rename(&cache, &aside) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.write_settings(&settings),
+            renamed => renamed.map_err(io("removing the saved index of the font source"))?,
+        }
+        let saved = self.write_settings(&settings);
+        // The next download saves an index that can't get its name back, and nothing reads one that stays aside.
+        let cleared = if saved.is_ok() { std::fs::remove_file(&aside) } else { std::fs::rename(&aside, &cache) };
+        if let Err(error) = cleared {
+            log::warn!("cannot clear the saved index of a font source at {}: {error}", aside.display());
+        }
+        saved
+    }
+
+    /// Saves `settings`; the caller holds the store's lock.
+    fn write_settings(&self, settings: &Settings) -> Result<(), Error> {
+        let bytes = serde_json::to_vec_pretty(settings).map_err(|e| io("saving the setting")(std::io::Error::other(e)))?;
         self.write_file(SETTINGS, &bytes)
     }
 
@@ -148,29 +187,78 @@ impl FontStore {
 
     /// Adds an index file at `url` as a source, from the user's own action; the next
     /// [`FontStore::fetch_indexes`] downloads it. Its families are never curated.
-    /// [`Error::NotAllowed`] for an agent.
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid HTTPS address,
+    /// [`Error::SourceListed`] for one already added ([`crate::same_source_address`]),
+    /// [`Error::TooManySources`] for a full list and [`Error::Io`] when `settings.json`, which has
+    /// the list, can't be read.
     pub fn add_user_source(&self, url: &str) -> Result<(), Error> {
+        let source = self.new_user_source(url)?;
+        self.change_sources(None, |sources| {
+            if sources.iter().any(|u| same_source_address(&u.url, &source.url)) {
+                return Err(Error::SourceListed(shown_url(&source.url)));
+            }
+            if sources.len() >= MAX_USER_SOURCES {
+                return Err(Error::TooManySources(MAX_USER_SOURCES));
+            }
+            sources.push(source);
+            Ok(())
+        })
+    }
+
+    /// Gives the source the user added at `url` the address `new_url`, from the user's own action.
+    /// If the trimmed `new_url` exactly matches the listed address, nothing changes. A different
+    /// spelling of the same request, such as a different `#fragment`, is accepted. The source keeps
+    /// its place in the list and is otherwise treated as newly added. Its old `last_sha256` is
+    /// dropped, and so is its cached index. Families installed from it stay installed.
+    ///
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid new HTTPS address,
+    /// [`Error::SourceListed`] for one that another source has ([`crate::same_source_address`]),
+    /// [`Error::SourceNotListed`] when `url` isn't in the list, and [`Error::Io`] when
+    /// `settings.json`, which has the list, can't be read or the cached index can't be removed.
+    /// The list stays as it was after each of them.
+    pub fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), Error> {
+        let source = self.new_user_source(new_url)?;
+        if source.url == url {
+            let listed = self.readable_settings()?.user_sources.iter().any(|u| u.url == url);
+            return if listed { Ok(()) } else { Err(Error::SourceNotListed(shown_url(url))) };
+        }
+        self.change_sources(Some(url), |sources| {
+            if sources.iter().any(|u| u.url != url && same_source_address(&u.url, &source.url)) {
+                return Err(Error::SourceListed(shown_url(&source.url)));
+            }
+            let Some(old) = sources.iter_mut().find(|u| u.url == url) else {
+                return Err(Error::SourceNotListed(shown_url(url)));
+            };
+            *old = source;
+            Ok(())
+        })
+    }
+
+    /// A source at `url` as added now, checked: only the user adds one, at an https address.
+    fn new_user_source(&self, url: &str) -> Result<UserSource, Error> {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
         }
         let url = url.trim();
-        if !is_source_url(url) {
-            return Err(Error::BadUrl(url.chars().take(200).collect()));
+        if !is_source_address(url) {
+            return Err(Error::BadUrl(shown_url(url)));
         }
         let added_at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.change_settings(|s| {
-            if !s.user_sources.iter().any(|u| u.url == url) && s.user_sources.len() < MAX_USER_SOURCES {
-                s.user_sources.push(UserSource { url: url.to_string(), added_at, last_sha256: None });
-            }
-        })
+        Ok(UserSource { url: url.to_string(), added_at, last_sha256: None })
     }
 
-    /// Removes a source the user added, and its cached index. Families installed from it stay
-    /// installed.
+    /// Removes a source the user added, and its cached index, from the user's own action. Families
+    /// installed from it stay installed. [`Error::NotAllowed`] for an agent, and [`Error::Io`] when
+    /// `settings.json`, which has the list, can't be read or that index can't be removed. The source
+    /// stays in the list after each of them.
     pub fn remove_user_source(&self, url: &str) -> Result<(), Error> {
-        self.change_settings(|s| s.user_sources.retain(|u| u.url != url))?;
-        let _ = std::fs::remove_file(self.user_cache(url));
-        Ok(())
+        if self.caller != Caller::User {
+            return Err(Error::NotAllowed);
+        }
+        self.change_sources(Some(url), |sources| {
+            sources.retain(|u| u.url != url);
+            Ok(())
+        })
     }
 
     fn user_cache(&self, url: &str) -> PathBuf {
@@ -264,16 +352,8 @@ impl FontStore {
             }
         }
         self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), &fetched.sources)?;
-        for user in self.user_sources() {
-            match self.fetch_user(&user, cancel) {
-                Ok(index) => parts.push(index),
-                Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => {
-                    problems.push(SourceProblem { source: user.url.clone(), name: user.url.clone(), error: e.to_string(), kind: ProblemKind::Source })
-                }
-            }
-        }
-        Ok(Index::merge(parts).with_problems(problems))
+        let (users, user_problems) = self.fetch_users(cancel)?;
+        Ok(Index::merge(parts.into_iter().chain(users)).with_problems(problems).with_problems(user_problems))
     }
 
     /// Downloads `sources.json` of `repo` at `commit` (it must have `sha256`) and the built-in
@@ -331,22 +411,62 @@ impl FontStore {
         Ok((index, bytes))
     }
 
-    pub(crate) fn fetch_user(&self, user: &UserSource, cancel: &Cancel) -> Result<Index, Error> {
-        let bytes = self.fetch(std::slice::from_ref(&user.url), 0, MAX_INDEX_BYTES as u64, &user.url, cancel, &mut |_| {}, &|_| Ok(()))?;
-        let index = user_index(&bytes, user)?;
+    /// Downloads the index of every source the user added: the indexes, and a problem for each that failed. A source
+    /// that left the list before the last download ended has neither. [`Error::Cancelled`] is the only error.
+    pub(crate) fn fetch_users(&self, cancel: &Cancel) -> Result<(Vec<Index>, Vec<SourceProblem>), Error> {
+        let mut fetched = Vec::new();
+        for user in self.user_sources() {
+            match self.fetch_user(&user, cancel) {
+                Ok(Some(index)) => fetched.push((user.url, Ok(index))),
+                Ok(None) => {}
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(e) => fetched.push((user.url, Err(e.to_string()))),
+            }
+        }
+        // Another app can change the list while a later source downloads. A list that can't be read drops nothing.
+        let settings = self.settings();
+        let (mut indexes, mut problems) = (Vec::new(), Vec::new());
+        for (url, result) in fetched {
+            if !settings.unreadable && !settings.user_sources.iter().any(|u| u.url == url) {
+                continue;
+            }
+            match result {
+                Ok(index) => indexes.push(index),
+                Err(error) => problems.push(SourceProblem { source: url.clone(), name: url, error, kind: ProblemKind::Source }),
+            }
+        }
+        Ok((indexes, problems))
+    }
+
+    /// Downloads and saves the index of the source `user`; `None` when its address left the list meanwhile.
+    pub(crate) fn fetch_user(&self, user: &UserSource, cancel: &Cancel) -> Result<Option<Index>, Error> {
+        let bytes = self.fetch(std::slice::from_ref(&user.url), 0, MAX_INDEX_BYTES as u64, &user.url, cancel, &mut |_| {}, &|_| Ok(()));
+        let fetched = bytes.and_then(|bytes| {
+            let index = user_index(&bytes, user)?;
+            Ok((bytes, index))
+        });
+        if matches!(fetched, Err(Error::Cancelled)) {
+            return Err(Error::Cancelled);
+        }
+        let _lock = self.lock_with_cancel(Some(cancel))?;
+        let mut settings = self.readable_settings()?;
+        // Skip a download whose address left the list.
+        let Some(saved) = settings.user_sources.iter_mut().find(|u| u.url == user.url) else { return Ok(None) };
+        let (bytes, index) = fetched?;
         if let Some(name) = self.user_cache(&user.url).file_name().and_then(|n| n.to_str()) {
             self.write_file(&format!("{INDEX_CACHE}/{name}"), &bytes)?;
         }
-        if user.last_sha256.is_none() {
-            let sha = sha256_hex(&bytes);
-            self.change_settings(|s| {
-                if let Some(u) = s.user_sources.iter_mut().find(|u| u.url == user.url && u.last_sha256.is_none()) {
-                    u.last_sha256 = Some(sha);
-                }
-            })?;
+        if user.last_sha256.is_none() && saved.last_sha256.is_none() {
+            saved.last_sha256 = Some(sha256_hex(&bytes));
+            self.write_settings(&settings)?;
         }
-        Ok(index)
+        Ok(Some(index))
     }
+}
+
+/// `url` as an error shows it: its first 200 characters.
+fn shown_url(url: &str) -> String {
+    url.chars().take(200).collect()
 }
 
 /// What [`FontStore::fetch_builtin_set`] downloaded.

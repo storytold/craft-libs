@@ -4,7 +4,7 @@ use super::app_values::AppValues;
 use super::values::{AltCodeKeys, AltCodePages, Scale, ScaleChoice, WheelSpeed};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::focus::{DialogFocus, TabReach};
-use crate::style::{AppIconSets, IconPacks};
+use crate::style::{AddedIcons, AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::CalendarDate;
 use craft_i18n::Direction;
@@ -27,6 +27,10 @@ pub struct RootEnv {
     pub direction: Direction,
     /// The motion choice; `System` follows the OS where it reports a preference, else full motion.
     pub motion: MotionChoice,
+    /// Optional asymmetric control feedback. Omitting it keeps the theme timings.
+    /// With a profile, reduced and off motion skip control feedback, disclosure transitions
+    /// and popup fades. Closing tabs and modal nudges still use the theme's motion policy.
+    pub control_motion: Option<&'static crate::runtime::motion::ControlMotion>,
     /// Light, dark, or the OS's mode.
     pub mode: ModeChoice,
     /// Standard, high, or the OS's contrast.
@@ -79,6 +83,8 @@ pub struct RootEnv {
     /// The library app-icon sets a theme may name, here and in every theme scope under the root. Private, so it changes
     /// only through its setter, which keeps the held `Arc` the token cache compares by.
     pub(super) app_icon_sets: Arc<AppIconSets>,
+    /// The icons the app added while it runs, drawn here and in every theme scope under the root.
+    pub(super) added_icons: Arc<AddedIcons>,
     /// Root app values.
     pub values: AppValues,
     /// Today's date in the host's time zone; the runtime reads no wall clock.
@@ -110,6 +116,7 @@ impl Default for RootEnv {
             text_size: TextSize::default(),
             direction: Direction::Ltr,
             motion: MotionChoice::Full,
+            control_motion: None,
             mode: ModeChoice::Light,
             contrast: ContrastChoice::Standard,
             density: Size::default(),
@@ -129,6 +136,7 @@ impl Default for RootEnv {
             accent: None,
             icon_packs: Arc::default(),
             app_icon_sets: Arc::default(),
+            added_icons: Arc::default(),
             values: AppValues::default(),
             today: None,
             wheel: WheelSpeed::default(),
@@ -269,6 +277,25 @@ impl RootEnv {
         if !Arc::ptr_eq(&self.app_icon_sets, sets) {
             self.app_icon_sets = Arc::clone(sets);
         }
+    }
+
+    /// Sets the icons the app added while it runs, such as those its plug-ins bring; see [`AddedIcons`]. A set with other
+    /// content resolves the tokens again, so every view that shows an icon draws the new one.
+    pub fn added_icons(mut self, icons: Arc<AddedIcons>) -> Self {
+        self.added_icons = icons;
+        self
+    }
+
+    /// Sets the added icons in place. A set of the same content costs its readers nothing.
+    pub fn set_added_icons(&mut self, icons: &Arc<AddedIcons>) {
+        if !Arc::ptr_eq(&self.added_icons, icons) {
+            self.added_icons = Arc::clone(icons);
+        }
+    }
+
+    /// The icons the app added while it runs.
+    pub fn loaded_added_icons(&self) -> &Arc<AddedIcons> {
+        &self.added_icons
     }
 
     /// The library app-icon sets a theme may name.

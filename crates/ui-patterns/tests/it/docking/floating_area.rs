@@ -10,8 +10,8 @@ use craft_ui::docking::{DockConfig, DockPanels, GroupDrag, IconicSizes, PanelSpe
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
-use craft_ui::runtime::env::ThemeScope;
-use craft_ui::style::StyleCx;
+use craft_ui::runtime::env::{ThemeScope, with_env};
+use craft_ui::style::{StyleCx, TokenAdjust};
 use craft_ui::testing::internals::flyout_records;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::snapshot::layer_rects;
@@ -1026,9 +1026,19 @@ fn a_collapsed_column_taller_than_the_room_only_in_its_area_scrolls_to_its_last_
     // Between the two heights, past the bar and the card's insets around the icons.
     let room = Vec2::new(800.0, comfortable - 4.0);
     assert!(compact + 60.0 < room.y, "the icons and the bar fit at the window's density: {compact} in {room:?}");
-    let root = Node::split(Axis::X, SplitSize::FixedFirst(60.0), Node::dock(DockEdge::Start, vec![column.clone()]), Node::tabs(vec![1], 0));
-    let mut fixture = dock_in_area(Layout::new(Some(root), Vec::new()), Size::Comfortable, Size::Compact, room);
-    let first = rect_in(&fixture, Role::BUTTON, &title(2)).expect("the column shows its first icon");
+    let mut fixture = dock_in_area(beside_a_panel(column), Size::Comfortable, Size::Compact, room);
+    scrolls_to_its_last_icon(&mut fixture, LAST, room);
+}
+
+/// A docked `column` beside a panel.
+fn beside_a_panel(column: Column<usize>) -> Layout<usize> {
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(60.0), Node::dock(DockEdge::Start, vec![column]), Node::tabs(vec![1], 0));
+    Layout::new(Some(root), Vec::new())
+}
+
+/// Scrolls the collapsed column of the panels 2 to `last` to its end, where it shows its last icon.
+fn scrolls_to_its_last_icon(fixture: &mut Fixture, last: usize, room: Vec2) {
+    let first = rect_in(fixture, Role::BUTTON, &title(2)).expect("the column shows its first icon");
     fixture.frame(vec![moved(first.center())]);
     fixture.frame(vec![Event::MouseWheel {
         unit: MouseWheelUnit::Point,
@@ -1038,8 +1048,35 @@ fn a_collapsed_column_taller_than_the_room_only_in_its_area_scrolls_to_its_last_
         source: MouseWheelSource::Wheel,
     }]);
     fixture.settle();
-    let last = rect_in(&fixture, Role::BUTTON, &title(LAST)).expect("the column shows its last icon");
+    let last = rect_in(fixture, Role::BUTTON, &title(last)).expect("the column shows its last icon");
     assert!(last.bottom() <= room.y, "the last icon {last:?} is inside {room:?} once scrolled");
+}
+
+/// Rail buttons twice as large.
+static LARGE_BUTTONS: TokenAdjust = TokenAdjust::new("test.large-buttons", |tokens, _| tokens.size.rail.button *= 2.0);
+
+/// A docked collapsed column whose icons fit at the window's tokens but not at those its area changes scrolls to its last
+/// icon.
+#[trial]
+fn a_collapsed_column_taller_than_the_room_only_by_its_areas_tokens_scrolls_to_its_last_icon() {
+    const LAST: usize = 11;
+    let mut column = Column::new(vec![Group::new((2..=LAST).collect(), 0)]);
+    column.iconic = true;
+    let plain = IconicSizes::of(Fixture::new(|_| {}).ctx()).icons_height(&column);
+    // Past the bar and the card's insets around the icons, and less than ten icons twice as large.
+    let room = Vec2::new(800.0, plain + 60.0);
+    let (mut workspace, specs) = (Arc::new(Workspace::new(beside_a_panel(column))), Tracked::new(Numbered));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust_tokens(&LARGE_BUTTONS),
+            |ui| DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, DockConfig::default()).show(ui),
+        );
+    });
+    fixture.room(room).settle();
+    let last = rect_in(&fixture, Role::BUTTON, &title(LAST)).expect("the column shows its last icon");
+    assert!(last.bottom() > room.y, "the icons do not fit in {room:?}: the last is at {last:?}");
+    scrolls_to_its_last_icon(&mut fixture, LAST, room);
 }
 
 /// The same side drag that widens a default collapsed column leaves an opted-out column unchanged.
@@ -1339,4 +1376,60 @@ fn one_workspace_in_two_areas_shows_its_window_alike_in_each() {
     let after = shown(&grips);
     alike(after, "after the move");
     assert!(near(after[0].min - before[0].min, by) && near(after[1].min - before[1].min, by), "both copies moved alike: {before:?} -> {after:?}");
+}
+
+/// Two floating windows of one panel each, side by side over the docked root.
+const LEFT_AT: Rect = Rect { min: Pos2::new(10.0, 130.0), max: Pos2::new(180.0, 280.0) };
+const RIGHT_AT: Rect = Rect { min: Pos2::new(210.0, 30.0), max: Pos2::new(390.0, 180.0) };
+
+fn two_windows() -> Layout<usize> {
+    Layout::new(
+        Some(Node::tabs(vec![DOCKED], 0)),
+        vec![Floating::single(100, vec![WINDOW], 0, LEFT_AT), Floating::single(101, vec![SECOND], 0, RIGHT_AT)],
+    )
+}
+
+/// The rect of the tab shown inside `window`.
+fn tab_inside(bed: &Bed, window: Rect) -> Rect {
+    bed.fixture.by_role(Role::TAB).iter().find(|tab| window.contains(tab.center())).expect("the window's tab shows").rect
+}
+
+/// Drags the left window's tab to `over` and releases it there.
+fn drop_left_tab(bed: &mut Bed, over: Pos2) {
+    let from = tab_inside(bed, LEFT_AT).center();
+    press_and_move(&mut bed.fixture, from, over - from);
+    bed.fixture.frame(Vec::new());
+    bed.fixture.frame(vec![release(over)]);
+    bed.fixture.settle();
+}
+
+/// A floating window's tab dropped on another floating window's tab row joins its group, and dropped on the narrow
+/// zone at the bottom of its body stacks below it, whether or not a release no spot takes floats.
+#[trial]
+fn a_floating_windows_tab_dropped_on_another_window_groups_or_stacks_with_it() {
+    for float_on_empty in [true, false] {
+        let config = DockConfig::default().float_on_empty_drop(float_on_empty);
+        let mut bed = bed_with(two_windows(), config.clone());
+        let target = tab_inside(&bed, RIGHT_AT);
+        drop_left_tab(&mut bed, Pos2::new(target.right() - 4.0, target.center().y));
+        let layout = bed.workspace.borrow().layout().clone();
+        let joined: Vec<_> = layout.floating.iter().filter(|window| window.panels().any(|panel| *panel == WINDOW)).collect();
+        assert!(
+            joined.len() == 1 && joined[0].column.groups.iter().any(|group| group.panels.contains(&WINDOW) && group.panels.contains(&SECOND)),
+            "float_on_empty {float_on_empty}: the tab joined the other window's group: {:?} {:?}",
+            layout.floating,
+            bed.actions.borrow()
+        );
+
+        let mut bed = bed_with(two_windows(), config);
+        drop_left_tab(&mut bed, Pos2::new(RIGHT_AT.center().x, RIGHT_AT.bottom() - 3.0));
+        let layout = bed.workspace.borrow().layout().clone();
+        let stacked: Vec<_> = layout.floating.iter().filter(|window| window.panels().any(|panel| *panel == WINDOW)).collect();
+        assert!(
+            stacked.len() == 1 && stacked[0].panels().any(|panel| *panel == SECOND) && stacked[0].column.groups.len() == 2,
+            "float_on_empty {float_on_empty}: the tab stacked below the other window's group: {:?} {:?}",
+            layout.floating,
+            bed.actions.borrow()
+        );
+    }
 }

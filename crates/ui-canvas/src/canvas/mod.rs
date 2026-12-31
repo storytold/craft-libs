@@ -28,12 +28,12 @@ mod tool_groups;
 mod tool_host;
 
 pub use crate::canvas_data::{Guide, GuideColor, GuideDrag, GuideKey, GuideLine, NavigatorOptions, NavigatorSettings, ProxyColor};
-pub use crate::contract::ghost::ReadoutCorner;
+pub use crate::contract::ghost::{ReadoutCorner, ReadoutLead};
 pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
 pub use display_part::CanvasBody;
 pub(crate) use march::{MARCH_SECONDS, MARCH_TICK, march_shift};
-pub use readout::{ShowReadouts, hud, readout};
+pub use readout::{ShowReadouts, hud, readout, readout_rows};
 pub use space::{CanvasSpace, RulerText, canvas_space, pixel_aligned, ruler_guide, with_canvas_space};
 pub use words::CanvasWords;
 
@@ -85,17 +85,17 @@ pub use navigate::{
     Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey,
     TurnAxis, WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
-pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
+pub use rotate::{RotateView, RotateViewOutput, RotateViewOverlay, RotateViewStyle, ViewTurn};
 pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
-    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, RulerCommands, RulerMargins, RulerNumbers, RulerPart,
-    RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, OriginSnap, RulerCommands, RulerMargins, RulerNumbers,
+    RulerPart, RulerStrip, RulerTick, Rulers, RulersOutput, RulersStyle, StepLadder, TickRule,
 };
-pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
+pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, DocumentLook, ScrollbarsStyle, ShownBars};
 
 // canvas-navigator-a
 pub(crate) mod navigator;
@@ -172,15 +172,27 @@ pub struct CanvasStyle {
     /// The canvas surface. It paints in the paint step, before the canvas reserves its picture slot, so the picture
     /// lies on the surface and under every canvas control of the body.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the view fills the canvas inside the rulers' strips")]
     metrics: Metrics,
     /// How far the rulers' strips push the view's rect in from the canvas's top-left corner, while they show.
+    #[style(closed = "the rulers lay their strips out from the same tokens; a `TokenAdjust` changes both")]
     rulers: Vec2,
     /// The middle-button autoscroll mark's fill and ink: the overlay handle colours, so it reads on any page.
-    mark: Option<(StyleColor, StyleColor)>,
+    pub mark: Option<(StyleColor, StyleColor)>,
     /// The room editor fitting leaves around the document at each side (`space.inset.fit`).
-    fit_margin: f32,
+    pub fit_margin: f32,
+}
+
+impl CanvasStyle {
+    /// The colour of a canvas at rest round its document, with the adjustments made app-wide or in a scope round `cx`, not
+    /// those of one canvas (`Props::adjust`): what a tool paints to match it.
+    pub fn ground(cx: &StyleCx<'_>) -> StyleColor {
+        let canvas = cx.adjusts::<CanvasStyle>().then(|| cx.adjusted_style(Canvas::style(cx, CanvasStyleKey)));
+        canvas.and_then(|canvas| canvas.surface).map_or_else(|| cx.color(cx.tokens.color.surface.canvas), |surface| surface.fill.off.rest)
+    }
 }
 
 /// A canvas: a pasteboard the caller's canvas controls and the active tool share.
@@ -1580,8 +1592,9 @@ impl Component for Canvas<'_> {
         self.picture = Some(ui.reserve_slot(cx.content_rect));
         self.underlay = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
+            let strips = self.padding(cx.rect, cx.style);
             let pass = self.tool_pass(cx);
-            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap)));
+            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap, strips)));
         }
     }
 
