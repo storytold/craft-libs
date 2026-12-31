@@ -643,7 +643,8 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
   on Windows and macOS. `craft-platform` exposes it as `owner_only`.
 - `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
-  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
+  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`,
+  `craft-ui-contract-tests`.
 
 Framework docs:
 

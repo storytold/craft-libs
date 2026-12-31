@@ -23,7 +23,9 @@ use syn::{
     Attribute, BinOp, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, FnArg, Item, Lit, Local, Macro, Member, Pat, Signature, Stmt, Token, UnOp,
 };
 
-use super::{Body, CLOSURES_DEEP, LocalClosure, LocalId, SHORT_LIMIT, Scope, Words, evaluated_macro_args, finding, is_drop, is_test_fn, peel};
+use super::{
+    Body, CLOSURES_DEEP, LocalClosure, LocalId, SHORT_LIMIT, Scope, StdMem, Words, evaluated_macro_args, finding, is_drop, is_test_fn, peel,
+};
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
 
@@ -82,11 +84,12 @@ pub(super) struct Declared {
     parameters: HashMap<String, Vec<bool>>,
     /// The free functions.
     functions: HashSet<String>,
+    std_mem: StdMem,
 }
 
 impl Declared {
     pub(super) fn of(tree: &syn::File) -> Self {
-        let mut declared = Self::default();
+        let mut declared = Self { std_mem: StdMem::of(tree), ..Self::default() };
         declared.visit_file(tree);
         for (name, length) in settle(std::mem::take(&mut declared.open), &|name| declared.durations.get(name).copied()) {
             declared.durations.entry(name).or_insert(length);
@@ -396,8 +399,12 @@ impl Flow<'_> {
         for (local, first) in then.outcomes {
             let second = self.outcomes.entry(local.clone()).or_default();
             if branches.has_other && !condition.has(&local.0) || branches.both_set(&local) {
-                second.limits.extend(first.limits);
-                second.error |= first.error;
+                // Only the limits of a result matter: one branch can have the error of its work, which no limit fails.
+                if first.error == second.error {
+                    second.limits.extend(first.limits);
+                } else if second.error {
+                    *second = first;
+                }
             } else if !branches.other.contains(&local) {
                 *second = first;
             }
@@ -744,7 +751,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         let Expr::Path(path) = peel(&call.func) else { return visit::visit_expr_call(self, call) };
         // `drop(clear)` calls nothing.
-        if is_drop(&path.path) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
+        if is_drop(&path.path, &self.declared.std_mem) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
             return;
         }
         call.args.iter().for_each(|arg| self.visit_expr(arg));
@@ -904,7 +911,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
 
 /// The names that a pattern binds.
 #[derive(Default)]
-struct Names(Vec<String>);
+pub(super) struct Names(pub(super) Vec<String>);
 
 impl<'ast> Visit<'ast> for Names {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
