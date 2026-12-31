@@ -1,0 +1,444 @@
+# Written by scripts/gen-ci-root.py. Do not edit: change the script and run it again.
+[package]
+name = "ci-root"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "A CI tool: selected beside other packages with --all-features, it turns on the features a build of the whole workspace has"
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+# An example and not a program, so that every command names it: `--example ci-root`. Without it in the command, Cargo
+# compiles the dependencies with other link-time optimization settings than the job that built the libraries.
+[[example]]
+name = "ci-root"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+craft = { path = "../craft", features = ["aaf", "aep", "affinity", "affinity-synth", "agent", "ai", "ai-core", "ai-local", "android-res", "anicraft-format", "artcraft-account", "artcraft-account-generate", "artcraft-ui", "asr", "asr-candle", "asr-download", "assuan", "atomic", "audio", "audio-aac-decode", "audio-aac-encode", "audio-ac3-decode", "audio-ac3-encode", "audio-adpcm", "audio-alac-decode", "audio-alac-encode", "audio-decode", "audio-decode-native", "audio-dsd", "audio-dsp", "audio-eac3-encode", "audio-encode", "audio-flac-decode", "audio-flac-encode", "audio-g722", "audio-g726", "audio-gsm", "audio-gsm-decode", "audio-gsm-encode", "audio-lossless-encode", "audio-mp3-decode", "audio-mp3-encode", "audio-mpa-decode", "audio-mpa-encode", "audio-opus-decode", "audio-opus-encode", "audio-pcm-encode", "audio-peaks", "audio-qoa", "audio-qoa-decode", "audio-qoa-encode", "audio-rayon", "audio-s302m", "audio-sbc", "audio-serde", "audio-symphonia", "audio-vmd-decode", "audio-vorbis-decode", "audio-vorbis-encode", "automation", "automation-agents", "avid-media-composer", "barcode", "ber", "browse", "captions", "captions-mov-text", "cdr", "cdr-synth", "cfb", "cloud", "cloud-local", "cloud-ui", "cloud-ui-cloud", "cloud-ui-esign", "cloud-ui-share", "cms", "cms-serde", "codepage", "color", "color-transform", "color-ui", "color-ui-drawingml", "control", "control-agents", "control-protocol", "cpio", "crop-geom", "crs", "crw", "csv", "cutout", "dav", "dds", "dds-parallel", "deckcraft-format", "designcraft-format", "develop", "develop-model", "dex", "dialogs", "doc", "doc-binary", "doc-pcraft-pixels", "docpath", "document-bundle", "docx", "dpx", "draw", "drawingml", "dwg", "dxf", "ease", "ease-serde", "ecproj-format", "elf", "elf-serde", "embroidery", "eps", "eps-paths", "epub", "esign", "evm", "ews", "exr", "exr-decode", "exr-parallel", "exr-zlib-inflate", "fcproj-format", "fig", "figcraft-format", "figma-rest", "file-formats", "file-formats-affinity", "file-formats-ase", "file-formats-avif", "file-formats-designcraft", "file-formats-heif", "file-formats-jp2", "file-formats-kra", "file-formats-office", "file-formats-ora", "file-formats-pcraft", "file-formats-pdf", "file-formats-pdn", "file-formats-plotter", "file-formats-psd", "file-formats-raster-codecs", "file-formats-raw", "file-formats-stencilcraft", "file-formats-svg", "file-formats-xcf", "file-import", "file-import-heif", "fill-blend", "flags", "flow", "font-catalog", "font-catalog-system", "font-cff2", "font-cmap", "font-color", "font-features", "font-info", "font-instructions", "font-instructions-test-support", "font-manager", "font-manager-subset", "font-marks", "font-metrics", "font-os-fontconfig", "font-os-windows", "font-os-windows-test-support", "font-source", "font-store", "font-store-bundled-index", "font-subset", "format", "frame", "gainmap", "gcode", "geom", "gif", "gif-frames", "gpu", "gpu-device", "gpu-device-native-dx12", "gpu-device-native-gles", "gpu-device-native-metal", "gpu-device-native-vulkan", "gpu-device-serde", "gpu-null", "gpu-providers", "gpu-startup", "gpu-wgpu", "gpu-wgpu-adapter-probe", "gpu-wgpu-display-device", "gpu-wgpu-gray-filters", "gpu-wgpu-native-dx12", "gpu-wgpu-native-gles", "gpu-wgpu-native-metal", "gpu-wgpu-native-vulkan", "gpu-yuv", "gridcraft-format", "gzip", "haptics", "har", "hdr", "heif", "heif-decode", "heif-metadata", "heif-test-support", "heif-testdata", "host-winit-adapter", "html", "html-flow", "html-standalone", "http-log", "http-server", "http-url", "i18n-build", "i18n-collate", "ical", "idml", "image-codecs", "image-codecs-avif", "image-codecs-avif-decode", "image-codecs-cms", "image-codecs-corpus", "image-codecs-dds", "image-codecs-dicom", "image-codecs-dpx", "image-codecs-exr", "image-codecs-fits", "image-codecs-heif", "image-codecs-iff", "image-codecs-jp2", "image-codecs-jpegls", "image-codecs-jxl", "image-codecs-jxl-encode", "image-codecs-pnm", "image-codecs-sgi", "image-codecs-sunraster", "image-codecs-tga", "image-codecs-threads", "image-codecs-tiff", "image-codecs-web-lean", "image-codecs-webp", "image-codecs-xpm", "imaging", "indd", "insv", "ipc", "ipp", "iso9660", "java-class", "jmap", "jpeg", "jpeg-parallel", "js", "jsonc", "jsonrpc", "jsonrpc-async-lines", "jxl", "jxl-container", "jxl-decode", "jxl-encode", "keymap", "keymap-egui", "keymap-global", "kiwi", "kra", "latex", "layers", "libvirt-xml", "lottie", "machine", "machine-bluetooth", "machine-serial", "machine-usb", "machine-web-bluetooth", "machine-webusb", "macho", "macho-serde", "markdown", "material-document", "material-graph", "material-nodes", "material-source", "material-source-net", "materialx", "math", "mcmat", "mcp", "mcp-server", "media", "media-avi", "media-bink", "media-bitstream", "media-catalog", "media-isobmff", "media-matroska", "media-mpegts", "media-mxf", "media-ogg", "media-serde", "media-source", "media-source-y4m", "media-vmd", "memory", "menu", "mesh", "mesh-abc", "mesh-dae", "mesh-fbx", "mesh-gltf", "mesh-obj", "mesh-ops", "mesh-ply", "mesh-stl", "mesh-threemf", "metadata", "metafile", "metafile-clip-ops", "metafile-write", "midi", "midi-serde", "mime", "mime-detect", "naming", "native-crash", "nest", "nest-voxel", "nightly", "objects", "odf", "odf-text", "ods", "ods-test-support", "offcrypto", "opc", "opc-test-support", "openpgp", "ora", "osinfo", "ovf", "pages", "palette", "pathops", "pbr", "pbr-materialx", "pbr-mesh", "pbr-parallel", "pcap", "pcraft-bundle", "pcraft-format", "pdf", "pdf-content", "pdf-cos", "pdf-crypt", "pdf-filters", "pdf-fonts", "pdf-interpret", "pdf-paths", "pdf-raster", "pdf-read", "pdf-test-support", "pdf-write", "pdf-write-pdf", "pdf-write-raster", "pdf-write-simple-text", "pdf-write-svg", "pdn", "pe", "pe-serde", "penpot", "pkcs7", "platform", "platform-appearance", "platform-apple-events", "platform-browser", "platform-clipboard", "platform-clipboard-system", "platform-diagnostics", "platform-drag-out", "platform-drag-out-system", "platform-screen", "platform-testing", "platform-trash", "platform-usage", "platform-watch-events", "plist", "plotter", "plotter-serde", "plugin-ui", "png", "png-test-support", "ppt-binary", "pptx", "prc", "prepress", "prepress-flatten", "press-print", "preview-policy", "print", "proof", "proto", "prproj", "ps", "ps-read", "ps-write", "psd", "psd-corpus", "psd-serde", "psd-test-support", "psd-testgen", "pst", "pst-test-support", "pst-test-writer", "publish", "publish-net", "qcow2", "qmp", "quit", "raster-codecs", "raster3d", "raster3d-parallel", "raster3d-ray-trace", "raw", "raw-arw", "raw-cr2", "raw-cr3", "raw-crw", "raw-dng", "raw-erf", "raw-hasselblad", "raw-jxl", "raw-kodak", "raw-line-dng", "raw-line-dng-threads", "raw-mef", "raw-mrw", "raw-nef", "raw-orf", "raw-pef", "raw-raf", "raw-rw2", "raw-srw", "review", "rfb", "rtf", "rtf-doc", "rtf-outlook", "runner", "runner-testing", "sbs", "scanner", "scanner-route-tests", "scopes", "scopes-gpu", "score", "scraft-format", "screen-testing", "settings", "settings-testing", "sf2", "sf2-test-support", "shared-vec", "shared-vec-serde", "sheet", "shx", "silhouette-studio", "sketch", "smime", "snappy", "sniff", "sourcemap", "sqlite", "ssip", "stencilcraft-document", "stencilcraft-format", "stream-codecs", "suite", "suite-account", "svg", "svg-draw", "svg-paths", "svg-tree", "svg-tree-core", "svg-tree-render", "svg-tree-render-system-fonts", "svg-tree-system-fonts", "svg-tree-text", "table", "tablet", "tablet-egui", "tablet-wayland", "tablet-web", "tablet-wintab", "tar", "tar-serde", "tcraft", "text", "text-all-languages", "text-bidi", "text-burmese", "text-find", "text-font-picker", "text-khmer", "text-lao", "text-lstm", "text-positioned", "text-segment", "text-spell", "text-thai", "texture", "texture-dds", "texture-decode", "texture-exr", "texture-hdr", "texture-parallel", "texture-png", "texture-tiff", "tga", "theme-automation", "theme-automation-mcp", "theme-editor", "theme-editor-drafts", "theme-editor-testing", "theme-store", "tiff", "tiff-plain-rgba16", "time", "timeline", "timeline-otio", "timeline-xml", "trace", "tracked", "tracked-serde", "ui", "ui-app", "ui-cloud", "ui-color_fonts", "ui-egui_fonts", "ui-esign", "ui-share", "ui-snapshot", "ui-system_fonts", "ui-testing", "update", "update-local-mirror", "update-oci_migration", "usd", "vbox", "vcard", "vdi", "vectorcraft-format", "vectordrawable", "vhd", "video", "video-apv", "video-apv-decode", "video-apv-encode", "video-av1", "video-av1-decode", "video-av1-encode", "video-av1-large-encode", "video-bink", "video-bink-decode", "video-cinepak", "video-cinepak-decode", "video-dnx", "video-dv", "video-dv-decode", "video-ffv1", "video-h264", "video-h264-decode", "video-h264-encode", "video-hap", "video-hevc", "video-hevc-decode", "video-hevc-encode", "video-mjpeg", "video-mpeg2", "video-mpeg2-decode", "video-mpeg2-encode", "video-mpeg4", "video-mpeg4-encode", "video-prores", "video-rawvideo", "video-screen-video", "video-theora", "video-theora-decode", "video-theora-encode", "video-threads", "video-vmd", "video-vmd-decode", "video-vp8", "video-vp8-decode", "video-vp8-encode", "video-vp9", "video-vp9-decode", "video-vp9-encode", "vmdk", "vmx", "vt100", "wasm", "wayland", "web-api", "web-host", "webp", "webp-frames", "webp-vp8", "window", "window-appkit", "window-wayland", "wordmodel", "wordmodel-test-support", "xcf", "xfa", "xfdf", "xfl", "xls", "xls-test-support", "xlsx", "xlsx-test-support", "xml", "y4m", "zip", "zip-lenient", "zip-lenient-bzip2", "zip-lenient-lzma", "zip-lenient-zstd", "zip-serde", "zip-test-support"], optional = true }
+craft-aaf = { path = "../aaf", optional = true }
+craft-aep = { path = "../aep", optional = true }
+craft-affinity = { path = "../affinity", features = ["synth"], optional = true }
+craft-agent = { path = "../agent", features = ["default", "ui"], optional = true }
+craft-ai = { path = "../ai", features = ["local"], optional = true }
+craft-ai-core = { path = "../ai-core", optional = true }
+craft-android-res = { path = "../android-res", optional = true }
+craft-anicraft-format = { path = "../anicraft-format", optional = true }
+craft-appkit = { path = "../appkit", optional = true }
+craft-artcraft-account = { path = "../artcraft-account", features = ["generate"], optional = true }
+craft-artcraft-ui = { path = "../artcraft-ui", features = ["screen-testing", "suite"], optional = true }
+craft-asr = { path = "../asr", features = ["candle", "default", "download"], optional = true }
+craft-assuan = { path = "../assuan", optional = true }
+craft-atomic = { path = "../atomic", optional = true }
+craft-audio = { path = "../audio", features = ["aac-decode", "aac-encode", "ac3-decode", "ac3-encode", "adpcm", "alac-decode", "alac-encode", "decode", "decode-native", "dsd", "eac3-encode", "encode", "flac-decode", "flac-encode", "g722", "g726", "gsm", "gsm-decode", "gsm-encode", "lossless-encode", "mp3-decode", "mp3-encode", "mpa-decode", "mpa-encode", "opus-decode", "opus-encode", "pcm-encode", "peaks", "qoa", "qoa-decode", "qoa-encode", "rayon", "s302m", "sbc", "screen-testing", "serde", "suite", "symphonia", "ui", "vmd-decode", "vorbis-decode", "vorbis-encode"], optional = true }
+craft-audio-dsp = { path = "../audio-dsp", optional = true }
+craft-automation = { path = "../automation", features = ["agents", "default", "screen-testing", "suite", "ui"], optional = true }
+craft-avid-media-composer = { path = "../avid-media-composer", optional = true }
+craft-barcode = { path = "../barcode", optional = true }
+craft-behavior = { path = "../behavior", optional = true }
+craft-ber = { path = "../ber", optional = true }
+craft-browse = { path = "../browse", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-captions = { path = "../captions", features = ["default", "mov-text"], optional = true }
+craft-cdr = { path = "../cdr", features = ["synth"], optional = true }
+craft-cfb = { path = "../cfb", optional = true }
+craft-cloud = { path = "../cloud", optional = true }
+craft-cloud-local = { path = "../cloud-local", optional = true }
+craft-cloud-ui = { path = "../cloud-ui", features = ["cloud", "default", "esign", "share"], optional = true }
+craft-cms = { path = "../cms", features = ["serde"], optional = true }
+craft-codepage = { path = "../codepage", optional = true }
+craft-color = { path = "../color", optional = true }
+craft-color-transform = { path = "../color-transform", optional = true }
+craft-color-ui = { path = "../color-ui", features = ["default", "drawingml", "screen-testing", "suite", "ui"], optional = true }
+craft-control = { path = "../control", features = ["agents", "default"], optional = true }
+craft-control-protocol = { path = "../control-protocol", optional = true }
+craft-cpio = { path = "../cpio", optional = true }
+craft-crop-geom = { path = "../crop-geom", optional = true }
+craft-crs = { path = "../crs", optional = true }
+craft-crw = { path = "../crw", optional = true }
+craft-csv = { path = "../csv", optional = true }
+craft-cutout = { path = "../cutout", optional = true }
+craft-dav = { path = "../dav", optional = true }
+craft-dds = { path = "../dds", features = ["default", "parallel"], optional = true }
+craft-deckcraft-format = { path = "../deckcraft-format", optional = true }
+craft-design-lint = { path = "../design-lint", optional = true }
+craft-designcraft-format = { path = "../designcraft-format", optional = true }
+craft-develop = { path = "../develop", optional = true }
+craft-develop-model = { path = "../develop-model", optional = true }
+craft-dex = { path = "../dex", optional = true }
+craft-dialogs = { path = "../dialogs", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-doc = { path = "../doc", features = ["default", "pcraft-pixels"], optional = true }
+craft-doc-binary = { path = "../doc-binary", optional = true }
+craft-docpath = { path = "../docpath", optional = true }
+craft-document-bundle = { path = "../document-bundle", optional = true }
+craft-docx = { path = "../docx", optional = true }
+craft-dpx = { path = "../dpx", optional = true }
+craft-draw = { path = "../draw", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-drawingml = { path = "../drawingml", optional = true }
+craft-dwg = { path = "../dwg", optional = true }
+craft-dxf = { path = "../dxf", optional = true }
+craft-ease = { path = "../ease", features = ["default", "serde"], optional = true }
+craft-ecproj-format = { path = "../ecproj-format", optional = true }
+craft-elf = { path = "../elf", features = ["serde"], optional = true }
+craft-embroidery = { path = "../embroidery", optional = true }
+craft-eps = { path = "../eps", features = ["default", "paths"], optional = true }
+craft-epub = { path = "../epub", optional = true }
+craft-esign = { path = "../esign", optional = true }
+craft-evm = { path = "../evm", optional = true }
+craft-ews = { path = "../ews", optional = true }
+craft-exr = { path = "../exr", features = ["decode", "parallel", "zlib-inflate"], optional = true }
+craft-fcproj-format = { path = "../fcproj-format", optional = true }
+craft-fig = { path = "../fig", optional = true }
+craft-figcraft-format = { path = "../figcraft-format", optional = true }
+craft-figma-rest = { path = "../figma-rest", optional = true }
+craft-file-formats = { path = "../file-formats", features = ["affinity", "ase", "avif", "default", "designcraft", "heif", "jp2", "kra", "office", "ora", "pcraft", "pdf", "pdn", "plotter", "psd", "raster-codecs", "raw", "stencilcraft", "svg", "xcf"], optional = true }
+craft-file-import = { path = "../file-import", features = ["default", "heif"], optional = true }
+craft-fill-blend = { path = "../fill-blend", optional = true }
+craft-flags = { path = "../flags", optional = true }
+craft-flow = { path = "../flow", optional = true }
+craft-font-catalog = { path = "../font-catalog", features = ["default", "system"], optional = true }
+craft-font-cff2 = { path = "../font-cff2", optional = true }
+craft-font-cmap = { path = "../font-cmap", optional = true }
+craft-font-color = { path = "../font-color", optional = true }
+craft-font-features = { path = "../font-features", optional = true }
+craft-font-info = { path = "../font-info", optional = true }
+craft-font-instructions = { path = "../font-instructions", features = ["test-support"], optional = true }
+craft-font-manager = { path = "../font-manager", features = ["default", "screen-testing", "subset", "suite", "ui"], optional = true }
+craft-font-marks = { path = "../font-marks", optional = true }
+craft-font-metrics = { path = "../font-metrics", optional = true }
+craft-font-os-fontconfig = { path = "../font-os-fontconfig", optional = true }
+craft-font-os-windows = { path = "../font-os-windows", features = ["test-support"], optional = true }
+craft-font-source = { path = "../font-source", optional = true }
+craft-font-store = { path = "../font-store", features = ["bundled-index", "default"], optional = true }
+craft-font-subset = { path = "../font-subset", optional = true }
+craft-fonts-build = { path = "../fonts-build", features = ["packed", "subset"], optional = true }
+craft-fonts-build-consumer = { path = "../fonts-build/tests/consumer", optional = true }
+craft-format = { path = "../format", optional = true }
+craft-frame = { path = "../frame", optional = true }
+craft-gainmap = { path = "../gainmap", optional = true }
+craft-gcode = { path = "../gcode", optional = true }
+craft-geom = { path = "../geom", optional = true }
+craft-gif = { path = "../gif", features = ["frames"], optional = true }
+craft-gpu = { path = "../gpu", features = ["default", "startup"], optional = true }
+craft-gpu-device = { path = "../gpu-device", features = ["default", "native-dx12", "native-gles", "native-metal", "native-vulkan", "serde"], optional = true }
+craft-gpu-null = { path = "../gpu-null", optional = true }
+craft-gpu-providers = { path = "../gpu-providers", optional = true }
+craft-gpu-wgpu = { path = "../gpu-wgpu", features = ["adapter-probe", "default", "display-device", "gray-filters", "native-dx12", "native-gles", "native-metal", "native-vulkan"], optional = true }
+craft-gpu-yuv = { path = "../gpu-yuv", optional = true }
+craft-gridcraft-format = { path = "../gridcraft-format", optional = true }
+craft-gzip = { path = "../gzip", optional = true }
+craft-haptics = { path = "../haptics", optional = true }
+craft-har = { path = "../har", optional = true }
+craft-hdr = { path = "../hdr", optional = true }
+craft-heif = { path = "../heif", features = ["decode", "default", "metadata", "test-support", "testdata"], optional = true }
+craft-host = { path = "../host", features = ["js", "ui", "winit-adapter"], optional = true }
+craft-html = { path = "../html", features = ["flow", "standalone"], optional = true }
+craft-http-log = { path = "../http-log", optional = true }
+craft-http-server = { path = "../http-server", optional = true }
+craft-http-url = { path = "../http-url", optional = true }
+craft-i18n = { path = "../i18n", features = ["collate", "js"], optional = true }
+craft-i18n-build = { path = "../i18n-build", optional = true }
+craft-i18n-build-consumer = { path = "../i18n-build/tests/consumer", optional = true }
+craft-ical = { path = "../ical", optional = true }
+craft-idml = { path = "../idml", optional = true }
+craft-image-codecs = { path = "../image-codecs", features = ["avif", "avif-decode", "cms", "corpus", "dds", "default", "dicom", "dpx", "exr", "fits", "heif", "iff", "jp2", "jpegls", "jxl", "jxl-encode", "pnm", "sgi", "sunraster", "tga", "threads", "tiff", "web-lean", "webp", "xpm"], optional = true }
+craft-imaging = { path = "../imaging", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-indd = { path = "../indd", optional = true }
+craft-insv = { path = "../insv", optional = true }
+craft-ipc = { path = "../ipc", optional = true }
+craft-ipp = { path = "../ipp", optional = true }
+craft-iso9660 = { path = "../iso9660", optional = true }
+craft-java-class = { path = "../java-class", optional = true }
+craft-jmap = { path = "../jmap", optional = true }
+craft-jpeg = { path = "../jpeg", features = ["default", "parallel"], optional = true }
+craft-jsonc = { path = "../jsonc", optional = true }
+craft-jsonrpc = { path = "../jsonrpc", features = ["async-lines"], optional = true }
+craft-jxl = { path = "../jxl", features = ["container", "decode", "default", "encode"], optional = true }
+craft-keymap = { path = "../keymap", features = ["egui", "global"], optional = true }
+craft-kiwi = { path = "../kiwi", optional = true }
+craft-kra = { path = "../kra", optional = true }
+craft-latex = { path = "../latex", optional = true }
+craft-layers = { path = "../layers", features = ["default", "screen-testing", "suite"], optional = true }
+craft-libvirt-xml = { path = "../libvirt-xml", optional = true }
+craft-lottie = { path = "../lottie", optional = true }
+craft-machine = { path = "../machine", features = ["bluetooth", "default", "serial", "usb", "web-bluetooth", "webusb"], optional = true }
+craft-macho = { path = "../macho", features = ["serde"], optional = true }
+craft-markdown = { path = "../markdown", optional = true }
+craft-material-document = { path = "../material-document", optional = true }
+craft-material-graph = { path = "../material-graph", optional = true }
+craft-material-nodes = { path = "../material-nodes", optional = true }
+craft-material-source = { path = "../material-source", features = ["default", "net"], optional = true }
+craft-materialx = { path = "../materialx", optional = true }
+craft-math = { path = "../math", optional = true }
+craft-mcmat = { path = "../mcmat", optional = true }
+craft-mcp = { path = "../mcp", optional = true }
+craft-mcp-server = { path = "../mcp-server", optional = true }
+craft-media = { path = "../media", features = ["avi", "bink", "bitstream", "default", "isobmff", "matroska", "mpegts", "mxf", "ogg", "serde", "vmd"], optional = true }
+craft-media-catalog = { path = "../media-catalog", optional = true }
+craft-media-source = { path = "../media-source", features = ["y4m"], optional = true }
+craft-media-testkit = { path = "../media-testkit", optional = true }
+craft-memory = { path = "../memory", optional = true }
+craft-menu = { path = "../menu", features = ["screen-testing", "suite"], optional = true }
+craft-mesh = { path = "../mesh", features = ["abc", "dae", "default", "fbx", "gltf", "obj", "ply", "stl", "threemf"], optional = true }
+craft-mesh-ops = { path = "../mesh-ops", optional = true }
+craft-metadata = { path = "../metadata", optional = true }
+craft-metafile = { path = "../metafile", features = ["clip-ops", "write"], optional = true }
+craft-midi = { path = "../midi", features = ["serde"], optional = true }
+craft-mime = { path = "../mime", features = ["detect"], optional = true }
+craft-naming = { path = "../naming", optional = true }
+craft-native-crash = { path = "../native-crash", optional = true }
+craft-nest = { path = "../nest", features = ["default", "voxel"], optional = true }
+craft-nightly = { path = "../nightly", optional = true }
+craft-objects = { path = "../objects", optional = true }
+craft-odf = { path = "../odf", features = ["text"], optional = true }
+craft-ods = { path = "../ods", features = ["test-support"], optional = true }
+craft-offcrypto = { path = "../offcrypto", optional = true }
+craft-opc = { path = "../opc", features = ["test-support"], optional = true }
+craft-openpgp = { path = "../openpgp", optional = true }
+craft-ora = { path = "../ora", optional = true }
+craft-osinfo = { path = "../osinfo", optional = true }
+craft-ovf = { path = "../ovf", optional = true }
+craft-owner-only = { path = "../owner-only", optional = true }
+craft-pages = { path = "../pages", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-palette = { path = "../palette", optional = true }
+craft-pathops = { path = "../pathops", optional = true }
+craft-pbr = { path = "../pbr", features = ["default", "materialx", "mesh", "parallel"], optional = true }
+craft-pcap = { path = "../pcap", optional = true }
+craft-pcraft-bundle = { path = "../pcraft-bundle", optional = true }
+craft-pcraft-format = { path = "../pcraft-format", optional = true }
+craft-pdf = { path = "../pdf", features = ["content", "cos", "crypt", "default", "filters", "fonts", "interpret", "paths", "raster", "read", "test-support", "write", "write-pdf", "write-raster", "write-simple-text", "write-svg"], optional = true }
+craft-pdn = { path = "../pdn", optional = true }
+craft-pe = { path = "../pe", features = ["serde"], optional = true }
+craft-penpot = { path = "../penpot", optional = true }
+craft-pkcs7 = { path = "../pkcs7", optional = true }
+craft-plate-test = { path = "../plate-test", optional = true }
+craft-platform = { path = "../platform", features = ["appearance", "apple-events", "browser", "clipboard", "clipboard-system", "default", "diagnostics", "drag-out", "drag-out-system", "js", "screen", "testing", "trash", "usage", "watch-events"], optional = true }
+craft-plist = { path = "../plist", optional = true }
+craft-plotter = { path = "../plotter", features = ["serde"], optional = true }
+craft-plugin-ui = { path = "../plugin-ui", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-png = { path = "../png", features = ["test-support"], optional = true }
+craft-ppt-binary = { path = "../ppt-binary", optional = true }
+craft-pptx = { path = "../pptx", optional = true }
+craft-prc = { path = "../prc", optional = true }
+craft-prepress = { path = "../prepress", features = ["flatten"], optional = true }
+craft-press-print = { path = "../press-print", optional = true }
+craft-preview-policy = { path = "../preview-policy", optional = true }
+craft-print = { path = "../print", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-proof = { path = "../proof", optional = true }
+craft-proto = { path = "../proto", optional = true }
+craft-prproj = { path = "../prproj", optional = true }
+craft-ps = { path = "../ps", features = ["default", "read", "write"], optional = true }
+craft-psd = { path = "../psd", features = ["corpus", "default", "serde", "test-support", "testgen"], optional = true }
+craft-pst = { path = "../pst", features = ["test-support", "test-writer"], optional = true }
+craft-publish = { path = "../publish", features = ["default", "net"], optional = true }
+craft-qcow2 = { path = "../qcow2", optional = true }
+craft-qmp = { path = "../qmp", optional = true }
+craft-quit = { path = "../quit", features = ["ui"], optional = true }
+craft-raster-codecs = { path = "../raster-codecs", optional = true }
+craft-raster3d = { path = "../raster3d", features = ["default", "parallel", "ray-trace"], optional = true }
+craft-raw = { path = "../raw", features = ["arw", "cr2", "cr3", "crw", "default", "dng", "erf", "hasselblad", "jxl", "kodak", "line-dng", "line-dng-threads", "mef", "mrw", "nef", "orf", "pef", "raf", "rw2", "srw"], optional = true }
+craft-render-parity = { path = "../render-parity", optional = true }
+craft-review = { path = "../review", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-rfb = { path = "../rfb", optional = true }
+craft-rtf = { path = "../rtf", features = ["doc", "outlook"], optional = true }
+craft-runner = { path = "../runner", features = ["testing"], optional = true }
+craft-sbs = { path = "../sbs", optional = true }
+craft-scanner = { path = "../scanner", features = ["route-tests"], optional = true }
+craft-scopes = { path = "../scopes", features = ["gpu"], optional = true }
+craft-score = { path = "../score", optional = true }
+craft-scraft-format = { path = "../scraft-format", optional = true }
+craft-settings = { path = "../settings", features = ["testing"], optional = true }
+craft-sf2 = { path = "../sf2", features = ["test-support"], optional = true }
+craft-shared-vec = { path = "../shared-vec", features = ["default", "serde"], optional = true }
+craft-sheet = { path = "../sheet", optional = true }
+craft-shx = { path = "../shx", optional = true }
+craft-silhouette-studio = { path = "../silhouette-studio", optional = true }
+craft-sketch = { path = "../sketch", optional = true }
+craft-smime = { path = "../smime", optional = true }
+craft-snappy = { path = "../snappy", optional = true }
+craft-sniff = { path = "../sniff", optional = true }
+craft-sourcemap = { path = "../sourcemap", optional = true }
+craft-sqlite = { path = "../sqlite", optional = true }
+craft-ssip = { path = "../ssip", optional = true }
+craft-stencilcraft-document = { path = "../stencilcraft-document", optional = true }
+craft-stencilcraft-format = { path = "../stencilcraft-format", optional = true }
+craft-stream-codecs = { path = "../stream-codecs", optional = true }
+craft-suite-account = { path = "../suite-account", optional = true }
+craft-svg = { path = "../svg", features = ["default", "draw", "paths", "tree", "tree-core", "tree-render", "tree-render-system-fonts", "tree-system-fonts", "tree-text"], optional = true }
+craft-svg-paths = { path = "../svg-paths", optional = true }
+craft-table = { path = "../table", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-tablet = { path = "../tablet", features = ["egui", "wayland", "web", "wintab"], optional = true }
+craft-tar = { path = "../tar", features = ["serde"], optional = true }
+craft-tcraft = { path = "../tcraft", optional = true }
+craft-testkit = { path = "../testkit", features = ["corpus", "default", "font-coverage", "geom", "image", "log", "mcp", "prop"], optional = true }
+craft-text = { path = "../text", features = ["all-languages", "bidi", "burmese", "default", "find", "font-picker", "khmer", "lao", "lstm", "positioned", "screen-testing", "segment", "spell", "suite", "thai", "ui"], optional = true }
+craft-texture = { path = "../texture", features = ["dds", "decode", "default", "exr", "hdr", "parallel", "png", "tiff"], optional = true }
+craft-tga = { path = "../tga", optional = true }
+craft-theme = { path = "../theme", optional = true }
+craft-theme-automation = { path = "../theme-automation", features = ["default", "mcp"], optional = true }
+craft-theme-cli = { path = "../theme-cli", optional = true }
+craft-theme-editor = { path = "../theme-editor", features = ["default", "drafts", "testing"], optional = true }
+craft-theme-store = { path = "../theme-store", features = ["default", "screen-testing", "suite", "ui"], optional = true }
+craft-tiff = { path = "../tiff", features = ["plain-rgba16"], optional = true }
+craft-time = { path = "../time", optional = true }
+craft-timeline = { path = "../timeline", features = ["default", "otio", "screen-testing", "suite", "ui", "xml"], optional = true }
+craft-trace = { path = "../trace", optional = true }
+craft-tracked = { path = "../tracked", features = ["serde"], optional = true }
+craft-ui = { path = "../ui", features = ["app", "cloud", "color_fonts", "default", "egui_fonts", "esign", "share", "snapshot", "suite", "system_fonts", "testing"], optional = true }
+craft-ui-bench = { path = "../ui-bench", optional = true }
+craft-ui-canvas = { path = "../ui-canvas", features = ["default", "suite", "testing"], optional = true }
+craft-ui-contract = { path = "../ui-contract", features = ["color_fonts", "default", "egui_fonts", "snapshot", "suite", "system_fonts", "testing"], optional = true }
+craft-ui-gallery = { path = "../ui-gallery", features = ["apps", "artcraft-ui", "audio", "automation", "browse", "color-ui", "default", "dialogs", "draw", "font-manager", "imaging", "layers", "menu", "pages", "plugin-ui", "print", "review", "table", "text", "timeline", "update"], optional = true }
+craft-ui-macros = { path = "../ui-macros", optional = true }
+craft-ui-panels = { path = "../ui-panels", features = ["default", "suite", "testing"], optional = true }
+craft-ui-patterns = { path = "../ui-patterns", features = ["default", "suite", "testing"], optional = true }
+craft-ui-shell = { path = "../ui-shell", features = ["app", "default", "suite", "testing"], optional = true }
+craft-ui-test-kit = { path = "../ui-test-kit", features = ["suite"], optional = true }
+craft-ui-widgets = { path = "../ui-widgets", features = ["default", "suite", "testing"], optional = true }
+craft-update = { path = "../update", features = ["default", "local-mirror", "oci_migration", "screen-testing", "suite", "ui"], optional = true }
+craft-usd = { path = "../usd", optional = true }
+craft-vbox = { path = "../vbox", optional = true }
+craft-vcard = { path = "../vcard", optional = true }
+craft-vdi = { path = "../vdi", optional = true }
+craft-vectorcraft-format = { path = "../vectorcraft-format", optional = true }
+craft-vectordrawable = { path = "../vectordrawable", optional = true }
+craft-vhd = { path = "../vhd", optional = true }
+craft-video = { path = "../video", features = ["apv", "apv-decode", "apv-encode", "av1", "av1-decode", "av1-encode", "av1-large-encode", "bink", "bink-decode", "cinepak", "cinepak-decode", "dnx", "dv", "dv-decode", "ffv1", "h264", "h264-decode", "h264-encode", "hap", "hevc", "hevc-decode", "hevc-encode", "mjpeg", "mpeg2", "mpeg2-decode", "mpeg2-encode", "mpeg4", "mpeg4-encode", "prores", "rawvideo", "screen-video", "theora", "theora-decode", "theora-encode", "threads", "vmd", "vmd-decode", "vp8", "vp8-decode", "vp8-encode", "vp9", "vp9-decode", "vp9-encode"], optional = true }
+craft-vmdk = { path = "../vmdk", optional = true }
+craft-vmx = { path = "../vmx", optional = true }
+craft-vt100 = { path = "../vt100", optional = true }
+craft-wasm = { path = "../wasm", optional = true }
+craft-wayland = { path = "../wayland", optional = true }
+craft-web-api = { path = "../web-api", optional = true }
+craft-web-host = { path = "../web-host", optional = true }
+craft-webp = { path = "../webp", features = ["frames", "vp8"], optional = true }
+craft-win32 = { path = "../win32", features = ["testing"], optional = true }
+craft-window = { path = "../window", features = ["appkit", "ui", "wayland"], optional = true }
+craft-wordmodel = { path = "../wordmodel", features = ["test-support"], optional = true }
+craft-xcf = { path = "../xcf", optional = true }
+craft-xfa = { path = "../xfa", optional = true }
+craft-xfdf = { path = "../xfdf", optional = true }
+craft-xfl = { path = "../xfl", optional = true }
+craft-xls = { path = "../xls", features = ["test-support"], optional = true }
+craft-xlsx = { path = "../xlsx", features = ["test-support"], optional = true }
+craft-xml = { path = "../xml", optional = true }
+craft-xtask = { path = "../xtask", features = ["default", "fetch", "layers", "lock", "pins", "report", "stats", "version"], optional = true }
+craft-y4m = { path = "../y4m", optional = true }
+craft-zip = { path = "../zip", features = ["lenient", "lenient-bzip2", "lenient-lzma", "lenient-zstd", "serde", "test-support"], optional = true }
+x-accesskit-0-25 = { package = "accesskit", version = "0.25", optional = true }
+x-aws-lc-rs-1 = { package = "aws-lc-rs", version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
+x-brotli-9 = { package = "brotli", version = "9", default-features = false, features = ["std"], optional = true }
+x-brotli-decompressor-6 = { package = "brotli-decompressor", version = "6", default-features = false, features = ["std"], optional = true }
+x-bytemuck-1 = { package = "bytemuck", version = "1", optional = true }
+x-cfb-0-15 = { package = "cfb", version = "0.15", optional = true }
+x-dds-0-2 = { package = "dds", version = "0.2", default-features = false, optional = true }
+x-ed25519-dalek-3 = { package = "ed25519-dalek", version = "3", default-features = false, optional = true }
+x-eframe-0-37 = { package = "eframe", version = "0.37", default-features = false, optional = true }
+x-egui-0-37 = { package = "egui", version = "0.37", default-features = false, optional = true }
+x-encoding-rs-0-8 = { package = "encoding_rs", version = "0.8", optional = true }
+x-epaint-default-fonts-0-37 = { package = "epaint_default_fonts", version = "0.37", features = ["monochrome_emoji_fonts"], optional = true }
+x-flate2-1 = { package = "flate2", version = "1", features = ["rust_backend"], optional = true }
+x-glam-0-30 = { package = "glam", version = "0.30", features = ["glam-assert"], optional = true }
+x-half-2 = { package = "half", version = "2", optional = true }
+x-hayro-cmap-0-1 = { package = "hayro-cmap", version = "0.1", optional = true }
+x-hayro-interpret-0-7 = { package = "hayro-interpret", version = "0.7", default-features = false, optional = true }
+x-hayro-syntax-0-7 = { package = "hayro-syntax", version = "0.7", optional = true }
+x-image-0-25 = { package = "image", version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tga", "tiff", "webp"], optional = true }
+x-jpeg-decoder-0-3 = { package = "jpeg-decoder", version = "0.3", optional = true }
+x-jpeg-encoder-0-6 = { package = "jpeg-encoder", version = "0.6", optional = true }
+x-jpeg-encoder-0-7 = { package = "jpeg-encoder", version = "0.7", default-features = false, features = ["std"], optional = true }
+x-jsonschema-0-49 = { package = "jsonschema", version = "0.49", default-features = false, optional = true }
+x-kurbo-0-13 = { package = "kurbo", version = "0.13", optional = true }
+x-libtest-mimic-0-8 = { package = "libtest-mimic", version = "0.8", optional = true }
+x-log-0-4 = { package = "log", version = "0.4", optional = true }
+x-miniz-oxide-0-9 = { package = "miniz_oxide", version = "0.9", optional = true }
+x-moxcms-0-8 = { package = "moxcms", version = "0.8", optional = true }
+x-naga-30 = { package = "naga", version = "30", features = ["wgsl-in"], optional = true }
+x-num-bigint-0-4 = { package = "num-bigint", version = "0.4", optional = true }
+x-png-0-18 = { package = "png", version = "0.18", optional = true }
+x-pollster-0-4 = { package = "pollster", version = "0.4", optional = true }
+x-proc-macro2-1 = { package = "proc-macro2", version = "1", optional = true }
+x-proptest-1 = { package = "proptest", version = "1", optional = true }
+x-rand-0-10 = { package = "rand", version = "0.10", default-features = false, features = ["std", "std_rng"], optional = true }
+x-rayon-1 = { package = "rayon", version = "1", optional = true }
+x-rcgen-0-14 = { package = "rcgen", version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+x-ring-0-17 = { package = "ring", version = "0.17", optional = true }
+x-rmcp-3 = { package = "rmcp", version = "3", default-features = false, features = ["client", "macros", "server", "transport-io"], optional = true }
+x-roxmltree-0-21 = { package = "roxmltree", version = "0.21", optional = true }
+x-rsa-0-10 = { package = "rsa", version = "0.10", default-features = false, optional = true }
+x-rustybuzz-0-20 = { package = "rustybuzz", version = "0.20", optional = true }
+x-serde-1 = { package = "serde", version = "1", features = ["derive"], optional = true }
+x-serde-core-1 = { package = "serde_core", version = "1", features = ["alloc", "rc", "result"], optional = true }
+x-serde-json-1 = { package = "serde_json", version = "1", optional = true }
+x-sha1-0-10 = { package = "sha1", version = "0.10", optional = true }
+x-sha1-0-11 = { package = "sha1", version = "0.11", optional = true }
+x-sha2-0-10 = { package = "sha2", version = "0.10", default-features = false, features = ["std"], optional = true }
+x-skrifa-0-44 = { package = "skrifa", version = "0.44", default-features = false, features = ["std"], optional = true }
+x-skrifa-0-47 = { package = "skrifa", version = "0.47", optional = true }
+x-syn-2 = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"], optional = true }
+x-tar-0-4 = { package = "tar", version = "0.4", default-features = false, optional = true }
+x-tempfile-3 = { package = "tempfile", version = "3", optional = true }
+x-tokio-1 = { package = "tokio", version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"], optional = true }
+x-toml-1 = { package = "toml", version = "1", features = ["parse", "serde", "std"], optional = true }
+x-ttf-parser-0-25 = { package = "ttf-parser", version = "0.25", optional = true }
+x-unicode-segmentation-1 = { package = "unicode-segmentation", version = "1", optional = true }
+x-weezl-0-2 = { package = "weezl", version = "0.2", optional = true }
+x-wgpu-30 = { package = "wgpu", version = "30", default-features = false, features = ["noop", "std", "wgsl"], optional = true }
+x-write-fonts-0-54 = { package = "write-fonts", version = "0.54", features = ["read"], optional = true }
+x-wuff-0-2 = { package = "wuff", version = "0.2", optional = true }
+x-yuv-0-8 = { package = "yuv", version = "0.8", default-features = false, features = ["professional_mode"], optional = true }
+x-zip-9 = { package = "zip", version = "9", default-features = false, features = ["deflate-flate2"], optional = true }
+x-zune-jpeg-0-5 = { package = "zune-jpeg", version = "0.5", optional = true }
+x-zune-jpegxl-0-5 = { package = "zune-jpegxl", version = "0.5", default-features = false, features = ["std"], optional = true }
+
+[build-dependencies]
+x-fastrand-2 = { package = "fastrand", version = "2", optional = true }
+x-serde-1 = { package = "serde", version = "1", features = ["alloc", "derive", "rc"], optional = true }
+x-serde-core-1 = { package = "serde_core", version = "1", features = ["alloc", "rc", "result"], optional = true }
+x-syn-2 = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"], optional = true }
+
+[target."cfg(all(unix, not(target_os = \"macos\"), not(target_arch = \"wasm32\")))".dependencies]
+x-zbus-5 = { package = "zbus", version = "5", default-features = false, features = ["async-io", "p2p"], optional = true }
+
+[target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies]
+x-yeslogic-fontconfig-sys-6 = { package = "yeslogic-fontconfig-sys", version = "6", features = ["dlopen"], optional = true }
+
+[target."cfg(not(target_arch = \"wasm32\"))".dependencies]
+x-egui-kittest-0-37 = { package = "egui_kittest", version = "0.37", features = ["wgpu"], optional = true }
+x-jxl-oxide-0-12 = { package = "jxl-oxide", version = "0.12", default-features = false, features = ["rayon"], optional = true }
+x-pollster-0-4 = { package = "pollster", version = "0.4", optional = true }
+x-proptest-1 = { package = "proptest", version = "1", optional = true }
+x-socket2-0-6 = { package = "socket2", version = "0.6", optional = true }
+x-tempfile-3 = { package = "tempfile", version = "3", optional = true }
+x-wasmi-2 = { package = "wasmi", version = "2", default-features = false, features = ["portable-dispatch", "std", "validate"], optional = true }
+x-wgpu-30 = { package = "wgpu", version = "30", default-features = false, features = ["dx12", "gles", "metal", "noop", "std", "vulkan", "wgsl"], optional = true }
+
+[target."cfg(target_arch = \"wasm32\")".dependencies]
+x-wasm-bindgen-test-0-3 = { package = "wasm-bindgen-test", version = "0.3", optional = true }
+x-web-sys-0-3 = { package = "web-sys", version = "0.3", features = ["KeyboardEventInit", "MessageEventInit", "console"], optional = true }
+
+[target."cfg(target_os = \"linux\")".dependencies]
+x-wayland-protocols-0-32 = { package = "wayland-protocols", version = "0.32", features = ["server", "staging"], optional = true }
+x-wayland-protocols-wlr-0-3 = { package = "wayland-protocols-wlr", version = "0.3", features = ["server"], optional = true }
+x-wayland-server-0-31 = { package = "wayland-server", version = "0.31", optional = true }
+
+[target."cfg(target_os = \"macos\")".dependencies]
+x-objc2-0-6 = { package = "objc2", version = "0.6", default-features = false, features = ["std"], optional = true }
+x-objc2-app-kit-0-3 = { package = "objc2-app-kit", version = "0.3", default-features = false, features = ["NSApplication", "NSCell", "NSControl", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSViewController", "objc2-core-graphics", "std"], optional = true }
+x-objc2-core-foundation-0-3 = { package = "objc2-core-foundation", version = "0.3", default-features = false, features = ["CFData", "std"], optional = true }
+x-objc2-core-graphics-0-3 = { package = "objc2-core-graphics", version = "0.3", default-features = false, features = ["CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventTypes", "CGImage", "std"], optional = true }
+x-objc2-foundation-0-3 = { package = "objc2-foundation", version = "0.3", default-features = false, features = ["NSDate", "NSEnumerator", "NSGeometry", "NSProcessInfo", "NSRunLoop", "NSString", "std"], optional = true }
+
+[target."cfg(unix)".dependencies]
+x-rustix-1 = { package = "rustix", version = "1", default-features = false, features = ["fs", "std"], optional = true }
+
+[target."cfg(windows)".dependencies]
+x-tempfile-3 = { package = "tempfile", version = "3", optional = true }
+x-winsafe-0-0-29 = { package = "winsafe", version = "0.0.29", default-features = false, features = ["gui"], optional = true }

@@ -60,6 +60,7 @@ fn a_tooltip_lists_every_shortcut_of_its_command() {
         let tooltip = fixture.by_role(Role::TOOLTIP).into_iter().next().expect("the tooltip shows");
         let expected = format!("Save ({})", shown.join(", "));
         let run = fixture.texts().iter().find(|run| run.text == expected).expect("the tooltip has the label and every shortcut");
+        assert!(!run.elided && run.clip.expand(0.5).contains_rect(run.rect), "the text is cut: {run:?}");
         assert!(tooltip.rect.expand(0.5).contains_rect(run.rect), "{:?} in {:?}", run.rect, tooltip.rect);
         assert!(tooltip.rect.right() <= 160.5, "{:?} stays in the window", tooltip.rect);
     }

@@ -592,6 +592,26 @@ fn a_let_pattern_with_fields_shadows_the_locals_it_names() {
     assert_eq!(hits(&in_test(read), false), [(4, TIME_BOUND)]);
 }
 
+/// A `let` that can fail gives its name what the value holds, and not what another local of the name held.
+#[test]
+fn a_let_pattern_of_an_option_keeps_the_reading_that_it_takes_out() {
+    for (pattern, value, found) in [
+        ("Some(took)", "Some(took)", true),
+        ("Ok(took)", "Ok(took)", true),
+        ("Ok(Some(took))", "Ok(Some(took))", true),
+        ("Some((_, took))", "Some((3, took))", true),
+        ("(Some(took), _)", "(Some(took), 3)", true),
+        ("Some(took)", "Some(3)", false),
+        ("Some((took, _))", "Some((3, took))", false),
+        ("Err(took)", "Ok(took)", false),
+        ("Report(took)", "Some(took)", false),
+    ] {
+        let body = format!("    let took = start.elapsed();\n    let {pattern} = {value} else {{ return }};\n    assert!(took < LIMIT);\n");
+        let expected = if found { vec![(5, TIME_BOUND)] } else { vec![] };
+        assert_eq!(hits(&in_test(&body), false), expected, "let {pattern} = {value}");
+    }
+}
+
 #[test]
 fn a_local_with_a_clock_type_is_read_as_a_parameter_of_that_type() {
     for (ty, found) in [("Instant", vec![4]), ("std::time::SystemTime", vec![4]), ("Stopwatch", vec![])] {

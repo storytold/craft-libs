@@ -208,7 +208,7 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
         })
         .collect();
 
-    let places = Places::new(shapes, &edges, eps);
+    let places = Places::new(shapes, &edges, eps, precision);
     Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, places })
 }
 
@@ -284,7 +284,7 @@ fn sweep_graph(
     // one vertex. A vertex's cluster stays within the limits of a stub as a whole: a run of short,
     // nearly level segments (a finely flattened or traced path) is real geometry, not one stub after
     // another, and must not collapse into one vertex.
-    let (stub_x, stub_y) = stub_limits(eps, DEFAULT_PRECISION);
+    let (stub_x, stub_y) = stub_limits(eps, precision);
     let outlines = Outlines::new(inputs, eps);
     let mut extent: Vec<kurbo::Rect> = points.iter().map(|&p| kurbo::Rect::from_points(p, p)).collect();
     // The pieces at each end of those that go out and back below, once one of them is found.
@@ -411,7 +411,8 @@ fn sweep_graph(
         edges.push(Edge { segs, ends, sources, pinned });
     }
     // Honor finer precision down to stub_y (4 * eps), the most the sweep moves a point.
-    join_turns(&mut edges, &points, inputs, stub_y, stub_x.min(precision).max(stub_y));
+    let reach = stub_limits(eps, DEFAULT_PRECISION).0.min(precision).max(stub_y);
+    join_turns(&mut edges, &points, inputs, stub_y, reach);
     Some((points, edges))
 }
 

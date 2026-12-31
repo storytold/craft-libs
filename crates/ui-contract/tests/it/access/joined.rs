@@ -108,6 +108,45 @@ fn a_pass_whose_nodes_are_not_one_tree_fails_a_test_build() {
     }
 }
 
+/// A plugin after the runtime can ask for another pass in its output hook, when the runtime has read the tree already.
+/// The pass is discarded with its fault, and a frame that keeps the fault reports it.
+#[trial]
+fn a_pass_that_a_later_output_hook_discards_is_not_reported() {
+    struct DiscardsOnce(bool);
+
+    impl Plugin for DiscardsOnce {
+        fn debug_name(&self) -> &'static str {
+            "discard one output"
+        }
+
+        fn output_hook(&mut self, _: &Context, output: &mut FullOutput) {
+            if std::mem::take(&mut self.0) {
+                output.platform_output.request_discard_reasons.push(egui::RepaintCause::new_reason(self.debug_name()));
+            }
+        }
+    }
+
+    for discards in [true, false] {
+        let mut frames = Frames::new();
+        frames.ctx.enable_accesskit();
+        frames.ctx.add_plugin(DiscardsOnce(discards));
+        let mut broken = true;
+        let run = catch_unwind(AssertUnwindSafe(|| {
+            frames.frame(vec![], |ui| {
+                drop(ui.button("Named"));
+                if std::mem::take(&mut broken) {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), Node::clear_children);
+                }
+            })
+        }));
+        let message = run.map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default());
+        match message {
+            Ok(passes) => assert_eq!((discards, passes), (true, 2)),
+            Err(message) => assert!(!discards && message.contains("not one tree"), "discards: {discards}, {message:?}"),
+        }
+    }
+}
+
 /// The next pass of the frame can bring the parent of a node, so the one egui discards is repaired and does not fail.
 #[trial]
 fn a_discarded_pass_whose_nodes_are_not_one_tree_is_not_reported() {

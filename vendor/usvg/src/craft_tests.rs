@@ -707,6 +707,7 @@ fn two_fonts_are_merged_where_both_end_a_cluster() {
             .map(|&(run, start, cluster_len)| Glyph {
                 id: crate::GlyphId(id),
                 byte_idx: ByteIndex::new(start),
+                first_char: None,
                 run,
                 cluster_len,
                 text: String::new(),
