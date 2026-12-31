@@ -89,7 +89,8 @@ pub type Input = Box<dyn FnOnce(&mut dyn Write) -> io::Result<()> + Send>;
 
 /// Runs a worker that calls [`Worker::enter`](crate::Worker::enter) and gives each line it prints to `line`.
 /// Use [`capture`] for an ordinary program that reads its input to the end. The limits are those of [`work`].
-/// An error means that the child could not be started or watched, and it does not run any more then.
+/// An error means that the child could not be started or watched, or that reading its output failed and it
+/// exited successfully. The child is no longer running when this returns an error.
 pub fn run(command: &mut Command, limits: &Limits, mut line: impl FnMut(&str)) -> io::Result<End> {
     supervise(command, limits, &|| false, Some(Box::new(|_| Ok(()))), read_lines, |text: String| line(&text))
 }
@@ -98,8 +99,8 @@ pub fn run(command: &mut Command, limits: &Limits, mut line: impl FnMut(&str)) -
 /// `input`, and each record that it gives goes to `record`.
 ///
 /// The child is measured ten times a second, and ended when it goes over a limit or when `stop` gives `true`.
-/// On Windows a job object holds the process to its memory limit too. An error is one of [`run`], an input
-/// error, or an error reading records from a worker that exits successfully.
+/// On Windows a job object holds the process to its memory limit too. Errors are reported as in [`run`].
+/// An input error is reported if the child is still running or exited successfully.
 ///
 /// The worker must not leave behind a process that keeps its standard output open. The thread that reads
 /// that output ends only when the last process holding it open closes it or exits.
@@ -208,11 +209,17 @@ fn watch<T>(
             && let Some(status) = child.try_wait()?
         {
             last(&pipes.given, take);
-            return Ok(match (status.code(), signal(status)) {
+            let end = match (status.code(), signal(status)) {
                 (Some(TOO_BIG), _) => End::TooBig(limits.process),
                 (None, Some(signal)) => End::Signal(signal),
                 (code, _) => End::Exit(code),
-            });
+            };
+            if end == End::Exit(Some(0))
+                && let Some(e) = input_error.or_else(|| pipes.input_errors.try_recv().ok())
+            {
+                return Err(e);
+            }
+            return Ok(end);
         }
         if let Some(e) = input_error {
             return Err(e);
@@ -260,11 +267,11 @@ fn over(id: u32, limits: &Limits, before: Option<Machine>) -> Option<End> {
     if let Some(bytes) = size(id).filter(|bytes| *bytes > limits.process) {
         return Some(End::TooBig(bytes));
     }
-    let (before, now) = (before?, (limits.machine)()?);
+    let now = (limits.machine)()?;
     if now.free < now.floor() {
         return Some(End::LittleFree(now.free));
     }
-    let taken = before.free.saturating_sub(now.free);
+    let taken = before?.free.saturating_sub(now.free);
     (taken > limits.computer).then_some(End::Dropped(taken))
 }
 
@@ -284,7 +291,7 @@ fn read_lines(output: impl Read, lines: &SyncSender<String>) -> io::Result<()> {
     let mut output = BufReader::new(output);
     let mut bytes = Vec::new();
     // ends with the child, whose output it reads
-    while let Ok(1..) = output.by_ref().take(LONGEST).read_until(b'\n', &mut bytes) {
+    while let 1.. = output.by_ref().take(LONGEST).read_until(b'\n', &mut bytes)? {
         let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
         bytes.clear();
         if lines.send(text).is_err() {
@@ -305,25 +312,38 @@ fn read_records(output: impl Read, records: &SyncSender<Record>) -> io::Result<(
     Ok(())
 }
 
-/// What a short helper program prints, at most 64 KB of it. `None` when it fails or takes longer than
-/// five seconds.
+/// Returns up to 64 KiB of a short helper program's output. Returns `None` if the helper fails, reading its
+/// output fails, or it takes longer than five seconds.
 pub fn capture(command: &mut Command) -> Option<String> {
-    const MOST: usize = 64 << 10;
     let limits = Limits::new(Duration::from_secs(5), 500_000_000);
     let mut text = String::new();
+    let mut more = true;
     let end = supervise(command.stderr(Stdio::null()), &limits, &|| false, None, read_lines, |line| {
-        if text.len() < MOST {
-            text.push_str(&line);
-            text.push('\n');
-        }
+        more = more && append_line(&mut text, &line);
     });
     (matches!(end, Ok(End::Exit(Some(0)))) && !text.trim().is_empty()).then(|| text.trim().to_owned())
+}
+
+/// Appends up to the capture limit. Returns whether the next line can be appended.
+fn append_line(text: &mut String, line: &str) -> bool {
+    const MOST: usize = 64 << 10;
+    let left = MOST.saturating_sub(text.len());
+    if let Some(part) = line.get(..line.floor_char_boundary(left)) {
+        text.push_str(part);
+    }
+    if line.len() >= left {
+        return false;
+    }
+    text.push('\n');
+    text.len() < MOST
 }
 
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use super::{Command, Duration, End, Instant, Limits, Pipes, capture, run, size, sync_channel, watch};
+    use std::io::{self, Read as _};
+
+    use super::{Command, Duration, End, Instant, Limits, Machine, Pipes, append_line, capture, over, read_lines, run, size, sync_channel, watch};
 
     fn limits() -> Limits {
         Limits { machine: || None, ..Limits::new(Duration::from_secs(30), u64::MAX) }
@@ -341,6 +361,61 @@ mod tests {
     fn a_helper_reads_to_the_end_of_its_input() {
         let text = capture(Command::new("sh").args(["-c", "cat; echo done"]));
         assert_eq!(text.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn a_read_error_is_reported_after_a_line() {
+        struct Fails;
+
+        impl io::Read for Fails {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::InvalidData.into())
+            }
+        }
+
+        let (lines, given) = sync_channel(1);
+        assert_eq!(read_lines(b"one\n".as_slice().chain(Fails), &lines).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(given.try_recv().unwrap(), "one");
+    }
+
+    #[test]
+    fn capture_cuts_a_line_at_a_character_boundary_within_its_limit() {
+        let most = 64 << 10;
+        let mut text = "a".repeat(most - 4);
+        assert!(append_line(&mut text, "b"));
+        assert!(!append_line(&mut text, "cé"));
+        assert_eq!(text.len(), most - 1);
+        assert!(text.ends_with("b\nc"));
+    }
+
+    #[test]
+    fn a_successful_child_reports_an_input_error() {
+        for (script, code) in [("exit 0", 0), ("exit 3", 3)] {
+            let mut child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+            child.wait().unwrap();
+            let (sender, given) = sync_channel::<()>(1);
+            drop(sender);
+            let (failed, input_errors) = sync_channel(1);
+            failed.send(io::ErrorKind::InvalidData.into()).unwrap();
+            let pipes = Pipes { given, input_errors };
+            let end = watch(&mut child, &pipes, &limits(), &|| false, None, Instant::now(), &mut |_| {});
+            if code == 0 {
+                assert_eq!(end.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            } else {
+                assert_eq!(end.unwrap(), End::Exit(Some(code)));
+            }
+        }
+    }
+
+    #[test]
+    fn little_free_memory_is_detected_without_a_starting_reading() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static READ: AtomicBool = AtomicBool::new(false);
+        let limits = Limits { machine: || READ.swap(true, Ordering::Relaxed).then_some(Machine { total: 800, free: 50 }), ..limits() };
+        let before = (limits.machine)();
+        assert_eq!(before, None);
+        assert_eq!(over(std::process::id(), &limits, before), Some(End::LittleFree(50)));
     }
 
     #[test]

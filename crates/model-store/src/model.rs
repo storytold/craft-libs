@@ -77,13 +77,14 @@ impl Model {
             && !self.files.is_empty()
             && self.files.iter().all(ModelFile::is_valid)
             && names.len() == self.files.len()
+            && self.files.iter().try_fold(0u64, |sum, file| sum.checked_add(file.bytes)).is_some()
             && serde_json::to_vec(&self.files).is_ok_and(|marker| marker.len() as u64 <= LONGEST_MARKER)
     }
 }
 
 /// Whether `name` is letters, digits, `-`, `_` and single dots inside, so it cannot lead to another folder. A
 /// name that Windows takes for a device, such as `nul.bin`, is none.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     !name.is_empty()
         && name.len() <= 64

@@ -24,12 +24,13 @@ let folder = store.installed_folder(model);
 | `parts/.<id>` | The older revision while the new one takes its place |
 
 - `Store::open` leaves out a model whose id or file name is not a plain name, whose SHA-256 is not 64 hexadecimal digits,
-  or that has no files. `Store::left_out` gives their number.
+  that has no files, or whose total file size exceeds `u64::MAX`. `Store::left_out` gives their number.
 - `Store::is_installed` compares names and sizes. A program that finds other content in a file calls `Store::forget`.
-- When the program ended while it replaced a model, the next `Store::open` puts the older revision back. If that fails,
-  the older revision stays in `parts` until a later start.
+- `Store::open` restores an older revision if it is the only copy, even if the model is no longer offered. If the move
+  fails, the older revision stays in `parts` until a later start.
 - A model stays installed when only the address of its files changes.
 - One program at a time can have the store in a folder. The caller makes sure of that.
+- The caller runs one download at a time in a store because each download checks the free space on its own.
 
 ## Downloads
 

@@ -17,12 +17,10 @@ path = "src/bin/guard-probe.rs"
 test = false
 doc = false
 
-[dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
-
 [target.'cfg(any(unix, windows))'.dependencies]
 craft-memory = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # The free space of a disk (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT).

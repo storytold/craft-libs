@@ -51,9 +51,10 @@ pub struct Downloaded<'a> {
 }
 
 impl Downloaded<'_> {
-    /// Makes an installed model of the download, in place of an older revision. After an error the older
-    /// revision is still there. It returns [`StoreError::DownloadGone`] if files are missing or have changed size,
-    /// or if a later download of the model was started.
+    /// Installs the downloaded model in place of an older revision. After an error, the older revision stays
+    /// installed or remains in `parts` for [`Store::open`] to restore if it could not be moved back at once.
+    /// It returns [`StoreError::DownloadGone`] if files are missing or have changed size, or if a later
+    /// download of the model was started.
     pub fn install(self) -> Result<(), DownloadError> {
         self.store.finish(self.model, self.number).map_err(|e| match e {
             // the files can be the ones of a later download
@@ -83,7 +84,12 @@ impl Store {
             self.discard(model)?;
             return Err(DownloadError::Stopped);
         }
-        let folder = self.prepare(model)?;
+        let folder = self.prepare(model);
+        if stop.load(Ordering::Relaxed) {
+            self.discard(model)?;
+            return Err(DownloadError::Stopped);
+        }
+        let folder = folder?;
         let total = model.bytes();
         let head = Head { https_only: how.https_only, user_agent: how.user_agent, files: model.files.clone() };
         how.worker.current_dir(folder).stderr(Stdio::null());
@@ -114,7 +120,7 @@ impl Store {
             return Err(DownloadError::Stopped);
         }
         if invalid.get() {
-            return Err(DownloadError::Crashed(end.unwrap_or(End::Stopped)));
+            return Err(DownloadError::Crashed(end.map_err(DownloadError::NotStarted)?));
         }
         match ended(end, &how.limits, error, done) {
             _ if is_full.get() => Err(full(self, model)),
@@ -151,7 +157,7 @@ fn ended(end: io::Result<End>, limits: &Limits, error: Option<String>, done: boo
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicBool, Command, Download, DownloadError, Downloaded, Duration, End, Limits, Store, StoreError, ended, io, there};
+    use super::{AtomicBool, Command, Download, DownloadError, Downloaded, Duration, End, Limits, Ordering, Store, StoreError, ended, io, there};
     use crate::store::tests::{model, open, place, plenty};
 
     #[test]
@@ -163,6 +169,22 @@ mod tests {
         let store = open(&place, &[&a], |_| Some(0));
         let how = Download::new(Command::new("unused"), "test");
         assert!(matches!(store.download(&a, how, &AtomicBool::new(true), |_| panic!("Unexpected progress.")), Err(DownloadError::Stopped)));
+        assert!(!parts.exists());
+    }
+
+    #[test]
+    fn a_download_stopped_while_preparation_fails_is_discarded() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let place = place();
+        let a = model("a", "a.bin");
+        let parts = open(&place, &[&a], plenty).prepare(&a).unwrap();
+        std::fs::write(parts.join("a.bin"), [0; 5]).unwrap();
+        let store = open(&place, &[&a], |_| {
+            STOP.store(true, Ordering::Relaxed);
+            Some(0)
+        });
+        let how = Download::new(Command::new("unused"), "test");
+        assert!(matches!(store.download(&a, how, &STOP, |_| panic!("Unexpected progress.")), Err(DownloadError::Stopped)));
         assert!(!parts.exists());
     }
 

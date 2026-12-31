@@ -72,7 +72,7 @@ impl Ledger {
     /// Notes `shape` values of `size` bytes each. Returns their number.
     pub fn spend(&self, shape: &[usize], size: usize) -> Result<usize, Refused> {
         let n = elements(shape)?;
-        let bytes = (n as u64).saturating_mul(size as u64);
+        let bytes = (n as u64).checked_mul(size as u64).ok_or_else(|| Refused(format!("a tensor of {n} values of {size} bytes is too large")))?;
         let add = |spent: u64| spent.checked_add(bytes).filter(|sum| *sum <= self.limit);
         match self.spent.try_update(Ordering::Relaxed, Ordering::Relaxed, add) {
             Ok(_) => Ok(n),
@@ -83,7 +83,7 @@ impl Ledger {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Ledger, MAX_ELEMENTS, Path, count, elements, read_text};
 
     #[test]
     fn a_shape_is_checked() {
@@ -104,6 +104,14 @@ mod tests {
         assert!(ledger.spend(&[1], 1).is_err());
         assert_eq!(ledger.holds(100), Ok(()));
         assert!(ledger.holds(101).is_err());
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_ledger_refuses_an_overflowing_size_without_spending() {
+        let ledger = Ledger::new(u64::MAX);
+        assert!(ledger.spend(&[2], usize::MAX).is_err());
+        assert_eq!(ledger.spend(&[1], usize::MAX), Ok(1));
     }
 
     #[test]

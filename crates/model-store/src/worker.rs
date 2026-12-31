@@ -190,11 +190,11 @@ fn get(agent: &ureq::Agent, file: &ModelFile, meter: &mut Meter) -> Result<(), S
         if there < file.bytes {
             return Err(CUT_OFF.to_owned());
         }
-        out.sync_all().map_err(|e| unsaved(&e))?;
     }
     if there > file.bytes {
         return wrong(out, WRONG_SIZE);
     }
+    out.sync_all().map_err(|e| unsaved(&e))?;
     if file.has_sum(sum) { Ok(()) } else { wrong(out, WRONG_SUM) }
 }
 
@@ -234,7 +234,11 @@ fn range_length(text: &str, there: u64) -> Option<Option<u64>> {
     let number = |text: &str| {
         if text.bytes().all(|byte| byte.is_ascii_digit()) { text.parse::<u64>().ok() } else { None }
     };
-    let (part, whole) = text.strip_prefix("bytes ")?.split_once('/')?;
+    let (unit, range) = text.split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (part, whole) = range.split_once('/')?;
     let (from, to) = part.split_once('-')?;
     let (from, to) = (number(from)?, number(to)?);
     if from != there || to < from {
@@ -252,6 +256,7 @@ mod tests {
         let answer = |status: u16, name: &str, value: &str| Response::builder().status(status).header(name, value).body(()).unwrap();
         let rest = answer(206, "Content-Range", "bytes 5-9/10");
         assert!(matches!(length(&rest, 5), Answer::Rest(Some(10))));
+        assert!(matches!(length(&answer(206, "Content-Range", "ByTeS 5-9/10"), 5), Answer::Rest(Some(10))));
         assert!(matches!(length(&rest, 4), Answer::Other(_)));
         assert!(matches!(length(&answer(206, "Content-Range", "bytes 5-9/*"), 5), Answer::Rest(None)));
         for range in ["bits 5-9/10", "bytes 5-/10", "bytes 5-4/10", "bytes 5-9/9", "bytes 5-9/no", "bytes 5-9/*/10", "bytes +5-9/10"] {

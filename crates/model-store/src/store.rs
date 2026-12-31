@@ -15,7 +15,7 @@ use craft_guard::read_text;
 use craft_owner_only::{create_private_dir_all_where_kept, restrict_to_owner_where_kept};
 
 use crate::error::StoreError;
-use crate::model::{Model, ModelFile};
+use crate::model::{Model, ModelFile, is_name};
 
 /// The file that names the files of a model.
 pub(crate) const MARKER: &str = "model.json";
@@ -49,8 +49,8 @@ struct Checked {
 
 /// The models of a program, in a folder of its own.
 ///
-/// One program at a time has the store in a folder. It does one thing at a time with a model: it does not
-/// download a model twice at once, and does not remove one while it is downloaded or used.
+/// One program at a time has the store in a folder. It runs one download at a time in the store because each
+/// download checks the free space on its own. It does not remove a model while it is downloaded or used.
 ///
 /// Each function that gets a model takes only one of [`Store::models`].
 #[derive(Debug)]
@@ -69,6 +69,8 @@ impl Store {
     /// The store in `folder`, which offers `models`. The folder is created when it is missing, and only this
     /// user can open the folders in it. The store tries to remove downloads of models it no longer offers.
     /// Downloads it cannot remove stay until the next start, when it tries again.
+    /// The store restores an older revision if it is the only copy, even if the model is no longer offered.
+    /// If the move fails, the older revision stays in `parts` until the next start.
     pub fn open(folder: &Path, models: Vec<Model>, options: StoreOptions) -> io::Result<Self> {
         let given = models.len();
         // two models never have one folder, also where `A` is `a`
@@ -100,15 +102,12 @@ impl Store {
         Ok(store)
     }
 
-    /// Brings a model back whose older revision is in the folder `path` with the name `name`, because the program
-    /// ended while it replaced the model. Whether it is the only copy and has to wait for the next start.
+    /// Tries to restore the older revision in `path`. Returns whether it is the only copy and the move failed.
     fn waits(&self, name: &OsStr, path: &Path) -> bool {
-        // the disk can have the name in other letters: `.A` for `.a`
-        let Some(model) = self.offered.iter().find(|model| old_name(model).eq_ignore_ascii_case(name)) else { return false };
-        let folder = self.folder(model);
-        std::fs::symlink_metadata(path).is_ok_and(|data| data.is_dir())
-            && std::fs::symlink_metadata(&folder).is_err()
-            && (self.options.rename)(path, &folder).is_err()
+        let Some(id) = name.to_str().and_then(|name| name.strip_prefix('.')).filter(|id| is_name(id)) else { return false };
+        let id = self.offered.iter().find(|model| model.id.eq_ignore_ascii_case(id)).map_or(id, |model| model.id.as_str());
+        let folder = self.models.join(id);
+        is_folder(path) && std::fs::symlink_metadata(&folder).is_err() && (self.options.rename)(path, &folder).is_err()
     }
 
     /// The models that can be installed.
@@ -233,8 +232,8 @@ impl Store {
         self.checked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Where the older revision is while the new one takes its place. No id starts with a dot, so what is left
-    /// of it is removed when the store opens.
+    /// Where the older revision is while the new one takes its place. Opening the store restores it if it is
+    /// the only copy and removes it if the model already has its folder.
     fn old(&self, model: &Model) -> PathBuf {
         self.parts.join(old_name(model))
     }
@@ -442,7 +441,10 @@ pub(crate) mod tests {
         let place = place();
         let mut no_digits = model("a", "a.bin");
         no_digits.files[0].sha256 = "x".repeat(64);
-        for wrong in [no_digits, Model::new("a", Vec::new())] {
+        let mut too_big = model("a", "a.bin");
+        too_big.files[0].bytes = u64::MAX;
+        too_big.files.extend(model("a", "b.bin").files);
+        for wrong in [no_digits, Model::new("a", Vec::new()), too_big] {
             assert_eq!(open(&place, &[&wrong], plenty).left_out(), 1, "{wrong:?}");
         }
     }
@@ -560,6 +562,26 @@ pub(crate) mod tests {
             assert!(store.is_installed(&a), "{letters}");
             assert!(!old.exists(), "{letters}");
         }
+    }
+
+    #[test]
+    fn the_only_copy_of_a_model_that_is_no_longer_offered_is_restored() {
+        let place = place();
+        let a = model("A", "a.bin");
+        let store = open(&place, &[&a], plenty);
+        install(&store, &a);
+        let (folder, old) = (store.folder(&a), store.old(&a));
+        std::fs::rename(&folder, &old).unwrap();
+
+        let refuses = StoreOptions { free_space: plenty, rename: |_, _| Err(io::ErrorKind::PermissionDenied.into()) };
+        Store::open(place.path(), Vec::new(), refuses).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(length(&old.join("a.bin")), Some(10));
+
+        open(&place, &[], plenty);
+        assert!(!old.exists());
+        assert_eq!(length(&folder.join("a.bin")), Some(10));
+        assert!(open(&place, &[&a], plenty).is_installed(&a));
     }
 
     #[test]
