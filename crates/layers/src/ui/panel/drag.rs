@@ -525,12 +525,11 @@ pub(super) fn clip_cursor<T: LayerTree>(tree: &T, above: &LayerRowKey<T::Id>, be
 /// The tip of the clip cursors' arrow in their 24-unit icon box.
 const CLIP_HOTSPOT: [f32; 2] = [15.0, 16.0];
 
-/// The reorder event of the list as the panel reports it: one `Set` per drop. `drop_of` is the drop a move of the list
-/// means ([`accepted_layer_drop`]).
-pub(super) fn drop_event<K>(
-    edit: EditEvent<ReorderMove<LayerRowKey<K>>>,
-    drop_of: &dyn Fn(&ReorderMove<LayerRowKey<K>>) -> Option<LayerDrop<K>>,
-) -> Option<LayersEvent<K>> {
+/// The drop a move of the list means ([`accepted_layer_drop`]).
+pub(super) type DropOf<'a, K> = dyn Fn(&ReorderMove<LayerRowKey<K>>) -> Option<LayerDrop<K>> + 'a;
+
+/// The reorder event of the list as the panel reports it: one `Set` per drop.
+pub(super) fn drop_event<K>(edit: EditEvent<ReorderMove<LayerRowKey<K>>>, drop_of: &DropOf<'_, K>) -> Option<LayersEvent<K>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
             let drop = drop_of(&after)?;

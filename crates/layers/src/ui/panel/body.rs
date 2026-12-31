@@ -84,13 +84,12 @@ pub(super) fn show_body<T: LayerTree>(
     // copies, so a stacking key pressed during the drag, which asks both too, leaves the copy's gap alone.
     let (asked, gap) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     let needs_key_place = std::cell::Cell::new(false);
-    // The move the list last asked about for a stacking key: it reports that move in the same pass, and a flattened view
-    // places a key's move by the moved layers' group and a pointer's by its neighbours.
+    // The accepted move of a stacking key: the list reports it in the same pass, and a flattened view places a key's move
+    // by the moved layers' group and a pointer's by its neighbours.
     let keyed = std::cell::RefCell::new(None::<ReorderMove<LayerRowKey<T::Id>>>);
-    let drop_of = |mv: &ReorderMove<LayerRowKey<T::Id>>| {
-        let by_key = keyed.borrow().as_ref() == Some(mv);
-        accepted_layer_drop(tree, mv, order, gap.get(), (relaxed, by_key)).map(|(drop, _)| drop)
-    };
+    let placed =
+        |mv: &ReorderMove<LayerRowKey<T::Id>>, by_key: bool| accepted_layer_drop(tree, mv, order, gap.get(), (relaxed, by_key)).map(|(drop, _)| drop);
+    let drop_of = |mv: &ReorderMove<LayerRowKey<T::Id>>| placed(mv, keyed.borrow().as_ref() == Some(mv));
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
     // neighbouring listed layers wherever their groups are.
     let reorder = ReorderRule::new().into_groups();
@@ -142,10 +141,11 @@ pub(super) fn show_body<T: LayerTree>(
             if by_key && needs_key_place.get() && key_place(tree, mv, order).is_none() {
                 return false;
             }
-            if by_key {
+            let accepts = accepts_drop(tree, mv, order, gap.get(), (relaxed, by_key), craft_ui::runtime::drag::drop_modifiers(&ctx));
+            if by_key && accepts {
                 keyed.replace(Some(mv.clone()));
             }
-            accepts_drop(tree, mv, order, gap.get(), (relaxed, by_key), craft_ui::runtime::drag::drop_modifiers(&ctx))
+            accepts
         })
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
         .top_level_only(|drag| only_on_top(tree, &drag.keys))
@@ -258,8 +258,9 @@ pub(super) fn show_body<T: LayerTree>(
     }
 
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
+    // Only a pointer holds a drop open, also in a pass that a key moves rows in.
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match drop_of(mv) {
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match placed(mv, false) {
             Some(LayerDrop::Layers(layers)) => Some(layers),
             _ => None,
         },

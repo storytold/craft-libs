@@ -2,15 +2,15 @@
 
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
-use craft_ui::contract::{CollectionEvent, ContextMenuRequest, LeadSource, OpenChange, ReorderMove, commit_rename, request_rename};
+use craft_ui::contract::{CollectionEvent, ContextMenuRequest, LeadSource, OpenChange, commit_rename, request_rename};
 use craft_ui::list::{ListRow, RowEvent, ThumbTarget, TrailingPart};
 use craft_ui::runtime::env::Label;
 use egui::{Rect, Ui};
 use std::sync::Arc;
 
 use super::super::context::PanelContext;
-use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event};
-use super::super::events::{ActivateOn, LayerColumn, LayerDrop, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
+use super::super::drag::{DropOf, LayersDrag, drop_event, host_drop_place, part_drop_event};
+use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
 use super::super::menu::{MenuAt, OpenMenu, shared_label};
 use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART, REMOVE_PART};
 use super::super::{CellMenu, Session};
@@ -27,7 +27,7 @@ pub(super) fn map_events<T: LayerTree>(
     cx: &PanelContext<'_, T>,
     order: &[LayerRowKey<T::Id>],
     parent_of: &dyn Fn(&T::Id) -> Option<T::Id>,
-    drop_of: &dyn Fn(&ReorderMove<LayerRowKey<T::Id>>) -> Option<LayerDrop<T::Id>>,
+    drop_of: &DropOf<'_, T::Id>,
     filtered: bool,
     lock_name: &Label,
     session: &mut Session<T::Id>,
