@@ -2180,7 +2180,8 @@ const MAX_LINKS: usize = 40;
 /// names, which is then created.
 fn resolve_links(path: &Path) -> io::Result<PathBuf> {
     let mut p = path.to_path_buf();
-    for _ in 0..MAX_LINKS {
+    // one look more than the links allowed: the last one finds the file
+    for _ in 0..=MAX_LINKS {
         match std::fs::symlink_metadata(&p) {
             Ok(m) if m.file_type().is_symlink() => {
                 let to = std::fs::read_link(&p).map_err(|e| io::Error::new(e.kind(), format!("cannot save {}: {e}", path.display())))?;
@@ -2193,6 +2194,18 @@ fn resolve_links(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Err(io::Error::new(io::ErrorKind::InvalidInput, format!("cannot save {}: too many levels of symbolic links", path.display())))
+}
+
+/// The file a write to `path` replaces, for a caller that stages a file itself: `path`, or the file
+/// at the end of the chain of symbolic links that starts there, so renaming over it keeps the link.
+/// A link to nothing is an error: the write would land wherever it points, in the empty mount point
+/// of a drive that isn't plugged in, for one.
+pub fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let target = resolve_links(path)?;
+    if target.as_path() != path && matches!(std::fs::symlink_metadata(&target), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("the symbolic link points to {}, which doesn't exist", target.display())));
+    }
+    Ok(target)
 }
 
 /// The most bytes of the target's name a temporary name keeps: with the leading `.`, the pid, the

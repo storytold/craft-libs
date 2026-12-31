@@ -145,3 +145,43 @@ fn an_unreadable_file_with_listable_attributes_is_not_replaced() -> io::Result<(
     assert!(xattr_names(&p).iter().any(|n| n == b"com.craft.t"), "and keeps its attribute");
     Ok(())
 }
+
+/// What a caller that stages its own file renames over: the file behind a link, and never the
+/// place a link to nothing points to.
+#[cfg(unix)]
+#[test]
+fn follow_links_ends_at_the_file_and_refuses_a_link_to_nothing() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("craft-atomic-follow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, link, dangling, missing) = (dir.join("file"), dir.join("link"), dir.join("dangling"), dir.join("missing"));
+    std::fs::write(&file, b"x").unwrap();
+    symlink("file", &link).unwrap();
+    symlink("nowhere", &dangling).unwrap();
+    assert_eq!(craft_atomic::follow_links(&link).unwrap(), file);
+    assert_eq!(craft_atomic::follow_links(&file).unwrap(), file);
+    assert_eq!(craft_atomic::follow_links(&missing).unwrap(), missing, "a new file");
+    assert_eq!(craft_atomic::follow_links(&dangling).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The walk allows forty links, as the system does on Linux: a chain that long is written through,
+/// and one link more is refused.
+#[cfg(unix)]
+#[test]
+fn a_chain_of_forty_links_is_followed_and_forty_one_are_refused() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("craft-atomic-chain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("0"), b"old").unwrap();
+    for n in 1..=41 {
+        symlink((n - 1).to_string(), dir.join(n.to_string())).unwrap();
+    }
+    craft_atomic::atomic_write(&dir.join("40"), b"new").unwrap();
+    assert_eq!(std::fs::read(dir.join("0")).unwrap(), b"new");
+    assert!(std::fs::symlink_metadata(dir.join("40")).unwrap().file_type().is_symlink(), "the link stays");
+    assert!(craft_atomic::atomic_write(&dir.join("41"), b"more").is_err(), "one link too many");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
