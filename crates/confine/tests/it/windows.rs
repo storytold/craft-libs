@@ -15,7 +15,7 @@ fn a_local_relative_symlink_is_readable() {
     let layout = Layout::new();
     fs::write(layout.write.join("notes.txt"), "inside").expect("inside file");
     symlink_file("notes.txt", layout.write.join("alias.txt")).expect("runner must support Windows symlinks");
-    assert!(layout.confinement().open_read("alias.txt").is_ok());
+    layout.confinement().open_read("alias.txt").expect("read through a file symlink");
 }
 
 /// Symlinks do not grant access outside configured roots.
@@ -61,7 +61,7 @@ fn alternate_spelling_uses_the_files_actual_name() {
     let layout = Layout::new();
     fs::write(layout.write.join("Notes.txt"), "inside").expect("inside file");
     let requested = layout.dir.path().join("WRITE").join("NOTES.txt");
-    assert!(layout.confinement().open_read(requested).is_ok());
+    layout.confinement().open_read(requested).expect("read with the name in another case");
 }
 
 /// An existing dangling Windows symlink cannot stand in for the requested exclusive create.

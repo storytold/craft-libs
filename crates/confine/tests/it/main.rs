@@ -253,6 +253,6 @@ fn a_read_only_configuration_uses_its_read_root_for_relative_paths() {
     let layout = Layout::new();
     fs::write(layout.read.join("notes.txt"), b"readable").expect("seed file");
     let confinement = Confinement::new(std::slice::from_ref(&layout.read), &[]).expect("read-only configuration");
-    assert!(confinement.open_read("notes.txt").is_ok());
+    confinement.open_read("notes.txt").expect("readable file");
     assert!(is_outside(refusal(confinement.open_write("notes.txt")).reason()));
 }

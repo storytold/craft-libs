@@ -132,8 +132,8 @@ fn a_local_directory_link_stays_usable() {
     fs::write(dir.join("note.txt"), "inside").expect("file");
     symlink("dir", layout.write.join("alias")).expect("relative symlink");
     let confinement = layout.confinement();
-    assert!(confinement.open_read("alias/note.txt").is_ok());
-    assert!(confinement.create("alias/new.txt").is_ok());
+    confinement.open_read("alias/note.txt").expect("read through a relative link");
+    confinement.create("alias/new.txt").expect("create through a relative link");
     assert!(dir.join("new.txt").is_file());
 }
 
