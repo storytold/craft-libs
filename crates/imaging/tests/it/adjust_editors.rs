@@ -194,28 +194,34 @@ fn an_edit_after_a_typed_one_in_the_same_frame_starts_from_the_typed_number() {
     }
 }
 
-/// A binding that refuses the typed number still holds the one before it, and the next edit starts from that.
+/// The binding's check refuses the typed 40 or takes 35 for it: the next edit starts from what the binding holds then,
+/// also when the app holds the value and writes it itself.
 #[trial]
-fn an_edit_after_a_refused_number_starts_from_the_held_one() {
-    let refuse = |value: &BrightnessContrast| {
-        if value.brightness == 40.0 { Validity::Refuse(Message::new("Not this one")) } else { Validity::Ok }
-    };
-    let state = Rc::new(RefCell::new((BrightnessContrast::default(), Vec::new())));
-    let held = Rc::clone(&state);
-    let mut fixture = Fixture::new(move |ui| {
-        let (value, events) = &mut *held.borrow_mut();
-        let edit = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(value).check(refuse)).show(ui);
-        events.extend(edit.events.iter().cloned());
-    });
-    fixture.settle();
-    let field = control(&fixture, Role::SPIN_BUTTON, "Brightness");
-    fixture.click(&field).settle();
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("40").settle();
-    fixture.frame(vec![press(Key::Enter), press(Key::ArrowUp)]).settle();
+fn an_edit_after_a_checked_number_starts_from_the_held_one() {
+    type Check = fn(&BrightnessContrast) -> Validity<BrightnessContrast>;
+    let refuse: Check = |value| if value.brightness == 40.0 { Validity::Refuse(Message::new("Not this one")) } else { Validity::Ok };
+    let fix: Check = |value| if value.brightness == 40.0 { Validity::Fix(BrightnessContrast { brightness: 35.0, ..*value }) } else { Validity::Ok };
+    for (name, check, given, held) in
+        [("refused", refuse, false, 0.0), ("refused, given", refuse, true, 0.0), ("fixed", fix, false, 35.0), ("fixed, given", fix, true, 35.0)]
+    {
+        let state = Rc::new(RefCell::new((BrightnessContrast::default(), Vec::new())));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (value, events) = &mut *shown.borrow_mut();
+            let bind = if given { Bind::given(*value) } else { Bind::bound(value) };
+            let edit = BrightnessContrastEditor::new("Brightness/Contrast", bind.check(check)).show(ui);
+            events.extend(edit.events.iter().cloned());
+        });
+        fixture.settle();
+        let field = control(&fixture, Role::SPIN_BUTTON, "Brightness");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("40").settle();
+        fixture.frame(vec![press(Key::Enter), press(Key::ArrowUp)]).settle();
 
-    let (value, events) = &*state.borrow();
-    assert_eq!(brightness_changes(events), [(0.0, 40.0), (0.0, 41.0)], "{events:?}");
-    assert_eq!(value.brightness, 41.0);
+        let (value, events) = &*state.borrow();
+        assert_eq!(brightness_changes(events), [(0.0, 40.0), (held, 41.0)], "{name}: {events:?}");
+        assert_eq!(value.brightness, if given { 0.0 } else { 41.0 }, "{name}");
+    }
 }
 
 /// The host changes the value while a slider is dragged, as an undo does: the drag ends and the host's value stays.

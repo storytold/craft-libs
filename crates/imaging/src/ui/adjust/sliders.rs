@@ -22,6 +22,7 @@ use egui::{Response, Ui};
 
 use super::{AdjustContext, AdjustWords};
 use crate::ui::curve::ToneRamp;
+use crate::ui::held::Held;
 
 /// A slider row's track.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -352,8 +353,7 @@ pub(super) struct Run<'b, 'a, V: Value> {
     bind: &'b mut Bind<'a, V>,
     context: AdjustContext,
     now: V,
-    /// What the binding holds after this pass's writes so far.
-    held: V,
+    held: Held<V>,
     began: Option<V>,
     events: EditEvents<V>,
     scaffold: Option<EditResponse<V>>,
@@ -368,7 +368,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         Run {
             bind,
             context,
-            held: now.clone(),
+            held: Held::new(now.clone()),
             now,
             began,
             events: EditEvents::new(),
@@ -401,23 +401,16 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         }
     }
 
-    /// Writes `event` to the binding and reports it. A write the binding refuses leaves the held value as it was; the
-    /// owner of a given value writes it after the pass.
+    /// Writes `event` to the binding and reports it.
     fn write(&mut self, cx: &mut BodyCx<'_>, event: EditEvent<V>) {
-        let mut bind = self.bind.reborrow();
-        let written = bind.write(cx, &event);
-        if bind.is_given() {
-            self.held = event.landed().cloned().unwrap_or_else(|| self.held.clone());
-        } else if let (true, Some(Mixed::Same(held))) = (written, bind.read(cx)) {
-            self.held = held;
-        }
+        self.held.write(cx, self.bind, &event);
         self.events.push(event);
     }
 
     /// The value the binding holds after this pass's writes so far: a part's commit earlier in the pass, or the value
     /// the pass started with.
     pub(super) fn landed(&self) -> V {
-        self.held.clone()
+        self.held.value().clone()
     }
 
     /// A one-step change the editor makes itself (a Default button): `after` as one `Set` named `label`, from the

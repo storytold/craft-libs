@@ -4867,7 +4867,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   when the drag ends. The editor put the value from before the drag back. The Input and Output fields of the curve
   editor keep it too.
 - A wheel step or an arrow key in the pass that commits a typed number starts from that number, so undoing the step
-  returns to it. It started from the value before the typing.
+  returns to it. It started from the value before the typing. The curve editor's Input and Output fields do the same; in
+  16-bit values the step itself commits the number.
 - In the Posterize dialog, a wheel step in the pass where Enter commits unreadable text as 2 leaves the 2 in place.
 
 ### craft-imaging: the Magnetic Lasso drags the selection it is pressed in

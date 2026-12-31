@@ -1,6 +1,7 @@
 //! The Curves Input and Output in another level range (`field_levels`): a 16-bit document shows and takes 0..=32768
 //! over the curve's 0..=255, in the fields, the points' accessible values and the readout (photocraft#4657).
 
+use craft_behavior::{EditEvent, Mixed};
 use craft_imaging::ui::adjust::{AdjustContext, CurvesMode, CurvesPanel, ToneChannels, ToneCurves, ToneSpace};
 use craft_imaging::ui::curve::Curve;
 use craft_theme::{Contrast, Mode};
@@ -8,7 +9,7 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::access::name;
 use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, style, trial};
-use egui::{Key, Modifiers, Pos2, Vec2, pos2, vec2};
+use egui::{Event, Key, Modifiers, Pos2, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -29,10 +30,15 @@ fn number(text: &str) -> f64 {
     digits.parse().unwrap_or_else(|_| panic!("a number in {text:?}"))
 }
 
+fn key_press(key: Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+}
+
 struct Rig {
     fixture: Fixture,
     value: Rc<RefCell<ToneCurves>>,
     selected: Rc<Cell<Option<usize>>>,
+    edits: Rc<RefCell<Vec<EditEvent<ToneCurves>>>>,
     origin: Pos2,
     scale: Vec2,
 }
@@ -45,7 +51,8 @@ impl Rig {
         curves[0] = Curve::smooth(POINTS.to_vec());
         let value = Rc::new(RefCell::new(ToneCurves::new(curves, CurvesMode::Points)));
         let selected = Rc::new(Cell::new(None));
-        let (v, s) = (value.clone(), selected.clone());
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let (v, s, e) = (value.clone(), selected.clone(), edits.clone());
         let mut fixture = Fixture::new(move |ui| {
             let mut tone = v.borrow().clone();
             let mut panel = CurvesPanel::new("Curves", Bind::bound(&mut tone), channels.clone()).context(AdjustContext::dialog(true));
@@ -54,6 +61,7 @@ impl Rig {
             }
             let out = panel.show(ui);
             s.set(out.selected);
+            e.borrow_mut().extend(out.edit.iter().cloned());
             *v.borrow_mut() = tone;
         });
         fixture.room(room());
@@ -63,7 +71,7 @@ impl Rig {
         let (p, q) = (POINTS[0], POINTS[2]);
         let scale = vec2((b.x - a.x) / (q[0] - p[0]), (b.y - a.y) / (q[1] - p[1]));
         let origin = pos2(a.x - p[0] * scale.x, a.y - p[1] * scale.y);
-        Rig { fixture, value, selected, origin, scale }
+        Rig { fixture, value, selected, edits, origin, scale }
     }
 
     fn at(&self, q: [f32; 2]) -> Pos2 {
@@ -92,6 +100,18 @@ impl Rig {
     /// The middle point of the RGB curve as the panel wrote it.
     fn middle(&self) -> [f32; 2] {
         self.value.borrow().curves[0].points().and_then(|points| points.get(1).copied()).expect("the middle point")
+    }
+
+    /// Where each finished edit took the middle point's output from, and where to.
+    fn output_changes(&self) -> Vec<(f32, f32)> {
+        let output = |curves: &ToneCurves| curves.curves[0].points().and_then(|points| points.get(1)).map(|point| point[1]);
+        let change = |event: &EditEvent<ToneCurves>| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } | EditEvent::Commit { before: Mixed::Same(before), after, .. } => {
+                output(before).zip(output(after))
+            }
+            _ => None,
+        };
+        self.edits.borrow().iter().filter_map(change).collect()
     }
 
     /// The value of the editable field named `label`.
@@ -225,4 +245,29 @@ fn a_host_change_during_a_wheel_edit_is_not_taken_back() {
     *rig.value.borrow_mut() = undone.clone();
     rig.fixture.idle(2);
     assert_eq!(*rig.value.borrow(), undone);
+}
+
+/// A step in the pass that commits a typed Output starts from the typed one, so that undoing the step returns to it.
+/// 16-bit values need no Enter for it: the step itself commits the number.
+#[trial]
+fn a_step_in_the_pass_of_a_typed_number_starts_from_the_typed_level() {
+    let (enter, up) = (key_press(Key::Enter), key_press(Key::ArrowUp));
+    let cases = [
+        ("16-bit, Up", Some(DEEP), vec![up.clone()]),
+        ("16-bit, wheel", Some(DEEP), vec![wheel_lines(1.0)]),
+        ("16-bit, Enter and Up", Some(DEEP), vec![enter.clone(), up.clone()]),
+        ("levels, Enter and Up", None, vec![enter.clone(), up]),
+        ("levels, Enter and wheel", None, vec![enter, wheel_lines(1.0)]),
+    ];
+    for (name, field_levels, then) in cases {
+        let mut rig = Rig::new(field_levels);
+        rig.select_middle();
+        let field = rig.fixture.by_label("Output").expect("the Output field");
+        rig.fixture.click(&field).settle();
+        let typed = (100.0 * field_levels.map_or(1.0, |_| PER_LEVEL)).round();
+        rig.fixture.key(Key::A, Modifiers::COMMAND).type_text(&typed.to_string()).settle();
+        rig.fixture.frame(then).settle().advance(3.0).settle();
+        assert_eq!(rig.output_changes(), [(64.0, 100.0), (100.0, 101.0)], "{name}: {:?}", rig.edits.borrow());
+        assert_eq!(rig.middle(), [128.0, 101.0], "{name}");
+    }
 }
