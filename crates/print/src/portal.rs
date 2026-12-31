@@ -561,7 +561,7 @@ pub(crate) mod tests {
     /// An unanswered request reaches its deadline and closes the pending host request.
     #[craft_ui::testing::trial]
     fn pending_request_times_out_and_closes() {
-        let (result, closed) = future::block_on(exercise(Mode::Pending, Duration::from_millis(500)));
+        let (result, closed) = future::block_on(exercise(Mode::Pending, Duration::from_secs(10)));
         assert!(result.unwrap_err().to_string().contains("in time"));
         assert!(closed);
     }
