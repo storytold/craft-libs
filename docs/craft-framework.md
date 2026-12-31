@@ -630,7 +630,7 @@ for taken in input_for_app(&out.edit.response) {
 
 - `input.draft` is the text being typed.
 - `input_for_app` lists only what the reply `App` took. To act after another reply too, note it in an `Arc<AtomicBool>` that your view makes in the same pass: a font size whose click opens its list (`Instead(Intent::Open)`) then calls `select_text`.
-- `select_text` selects a field's whole text in its next pass. It works for a control that is a text field itself, such as `NumberField` or `TextField`. A field that is gone, hidden or disabled in that pass drops the request.
+- `select_text` selects a field's whole text in its next pass. It works for a control that is a text field itself, such as `NumberField` or `TextField`. A field that is gone, hidden, disabled or takes no input in that pass drops the request.
 - A screen reader's click arrives as `Intent::Activate`, as a mouse click and the key that activates the control do. The hook can't tell them apart, so give each the same answer.
 - Menu letters and shortcuts run before any control. The hook isn't asked about them.
 
