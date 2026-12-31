@@ -1800,7 +1800,7 @@ pub(super) fn offered(state: &mut State) -> Offered {
 
 /// [`offered`] for a content read: the types are listed within the read's remaining
 /// budget, and not at all once its deadline has passed.
-fn content_offered(state: &mut State) -> Offered {
+pub(super) fn content_offered(state: &mut State) -> Offered {
     #[cfg(test)]
     if let Some(fake) = &state.fake {
         fake.listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

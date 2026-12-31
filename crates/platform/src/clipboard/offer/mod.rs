@@ -670,7 +670,8 @@ pub(super) fn read_other_bitmap(
     decode: &dyn Fn(&[u8]) -> Option<ClipboardImage>,
     limit: u64,
 ) -> Result<Option<ClipboardImage>, ClipboardError> {
-    let names = offered.get_or_insert_with(|| platform::offered(&mut offer.state)).formats.clone();
+    // Listed as a content read lists them: within the read's end, and not at all once it is past.
+    let names = offered.get_or_insert_with(|| platform::content_offered(&mut offer.state)).formats.clone();
     other_bitmap(&names, |mime| platform::encoded(&mut offer.state, mime, limit, offered), decode, limit)
 }
 

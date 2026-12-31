@@ -389,10 +389,31 @@ pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 type SharedDecode = std::sync::Arc<std::sync::Mutex<Decode>>;
 
-/// The decoder in `decode`, locked; one that panicked in another read still decodes.
+/// A bitmap read by arboard or the Wayland readers, which read PNG (the `wl_data_device` one BMP too) on Linux and
+/// the BSDs, or else the one `decoded` reads from another type on offer. A PNG or BMP those readers can't decode, or
+/// one over the limit, gives way to it too, as the decoder's own candidates do; the error stands when it finds none.
+/// Any other error ends the read.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-fn locked(decode: &Option<SharedDecode>) -> Option<std::sync::MutexGuard<'_, Decode>> {
-    decode.as_ref().map(|decode| decode.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+fn or_decoded(
+    read: Result<Option<ClipboardImage>, ClipboardError>,
+    decoded: impl FnOnce() -> Result<Option<ClipboardImage>, ClipboardError>,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
+    match read {
+        Ok(None) => decoded(),
+        Err(error @ (ClipboardError::Undecodable | ClipboardError::TooLarge { .. })) => match decoded() {
+            Ok(None) => Err(error),
+            decoded => decoded,
+        },
+        read => read,
+    }
+}
+
+/// The shared decoder as a [`Decode`] that locks it only while it decodes, so a write that decodes nothing doesn't
+/// wait for a deferred read that is decoding. One that panicked in another read still decodes.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+fn decode_when_called(decode: &Option<SharedDecode>) -> Option<Decode> {
+    let decode = decode.clone()?;
+    Some(Box::new(move |bytes| (decode.lock().unwrap_or_else(std::sync::PoisonError::into_inner))(bytes)))
 }
 
 /// The number of the process's last write that reached the system clipboard, by any `SystemClipboard`; one that was
@@ -651,12 +672,8 @@ impl SystemClipboard {
 
     /// [`ClipboardBackend::read_image`] in a read that lists the clipboard's formats in `offered` once.
     fn read_bitmap(&mut self, limit: u64, offered: &mut Option<offer::Offered>) -> Result<Option<ClipboardImage>, ClipboardError> {
-        match self.read_png_bitmap(limit, offered)? {
-            // arboard and the Wayland readers read PNG (the `wl_data_device` one BMP too) on Linux and the BSDs;
-            // another bitmap type on offer is left to the decoder.
-            None => self.read_decoded_bitmap(limit, offered),
-            image => Ok(image),
-        }
+        let read = self.read_png_bitmap(limit, offered);
+        or_decoded(read, || self.read_decoded_bitmap(limit, offered))
     }
 
     /// [`Self::read_bitmap`] without the app's decoder.
@@ -689,7 +706,7 @@ impl SystemClipboard {
     /// Replaces the clipboard's contents with `flavors` ([`ClipboardBackend::write`]), while the caller holds
     /// [`LATEST_WRITE`].
     fn write_native(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
-        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, locked(&self.decode).as_deref(), owner_token()) {
+        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, decode_when_called(&self.decode).as_ref(), owner_token()) {
             match result {
                 Err(ClipboardError::Unavailable) => {}
                 Ok(written) => {
@@ -710,7 +727,7 @@ impl SystemClipboard {
             self.open()?;
         }
         let Self { handle, offer, decode, written_image, .. } = self;
-        let written = offer::write(handle.opened(), offer, flavors, locked(decode).as_deref(), owner_token())?;
+        let written = offer::write(handle.opened(), offer, flavors, decode_when_called(decode).as_ref(), owner_token())?;
         *written_image = written.image_signature;
         Ok(written.index)
     }
@@ -999,7 +1016,12 @@ impl ClipboardBackend for SystemClipboard {
     }
 
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
-        self.read_bitmap(limit, &mut None)
+        // One end for every type the read tries, as `read` sets: an owner that answers none of several bitmap types
+        // holds the read once, not once a type.
+        self.offer.begin_read();
+        let read = self.read_bitmap(limit, &mut None);
+        self.offer.end_read();
+        read
     }
 
     // pc: apps/photocraft/src/services.rs:506 image_from_files (trailing '\r' of text/uri-list lines trimmed)
@@ -1123,6 +1145,23 @@ impl ProcessWide for SystemClipboard {
 #[cfg(all(test, feature = "clipboard-system", unix, not(target_os = "macos")))]
 mod tests {
     use super::*;
+
+    // A PNG or BMP the built-in readers can't decode or that is over the limit gives way to another type the decoder
+    // reads, and stands when the decoder finds none; an error of the clipboard itself ends the read untried.
+    #[test]
+    fn a_bitmap_the_built_in_readers_refuse_gives_way_to_the_decoder() {
+        let picture = || ClipboardImage { width: 1, height: 1, rgba: vec![7; 4] };
+        let too_large = ClipboardError::TooLarge { limit: 4 };
+        for refused in [ClipboardError::Undecodable, too_large.clone()] {
+            assert_eq!(or_decoded(Err(refused.clone()), || Ok(Some(picture()))), Ok(Some(picture())));
+            assert_eq!(or_decoded(Err(refused.clone()), || Ok(None)), Err(refused));
+        }
+        assert_eq!(or_decoded(Ok(None), || Ok(Some(picture()))), Ok(Some(picture())));
+        assert_eq!(or_decoded(Ok(Some(picture())), || panic!("decoded after a read")), Ok(Some(picture())));
+        for ended in [ClipboardError::Busy, ClipboardError::TimedOut, ClipboardError::Unavailable] {
+            assert_eq!(or_decoded(Err(ended.clone()), || panic!("decoded after {ended:?}")), Err(ended));
+        }
+    }
 
     // Only the answer of another type counts as nothing; a read that failed stays an error.
     #[test]
