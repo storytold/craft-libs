@@ -412,8 +412,6 @@ struct Moving<P> {
     id: GestureId,
     window: u64,
     rect: Rect,
-    /// The rect size reported at the start, before the first keyboard step.
-    began_size: Vec2,
     edge: Option<DockEdge>,
     /// The workspace the gesture began with.
     start: Arc<Workspace<P>>,
@@ -2166,6 +2164,24 @@ fn open_of<P: Clone + Send + Sync + 'static + PartialEq + Debug>(
     }
 }
 
+/// Whether the docks lie over the canvas in this pass, from where they lay in the `last` one and where the config wants
+/// them. A dock over the canvas shows apart from the tree, which holds the presses in a dock beside it: the docks move
+/// once no press runs, so a click or a drag that is under way in one ends there. A held press asks for no repaint; the
+/// pass that ends it does.
+fn docks_over_in_pass(ctx: &Context, last: Option<bool>, wanted: bool) -> bool {
+    if last.is_none_or(|last| last == wanted) || !crate::runtime::pointer::press_running(ctx) {
+        return wanted;
+    }
+    // Only the pass that ends the press asks for another: the release of a held button, or no button held any more while
+    // a capture outlives it. A pass of a held press needs none, since the release is an input of its own and runs a
+    // pass. Through the framework, so a memoized host view runs again in the pass that finishes the switch.
+    let state = crate::runtime::pointer::press_state(ctx);
+    if state.release.is_some() || state.buttons.is_empty() {
+        crate::runtime::frame::request_repaint(ctx);
+    }
+    !wanted
+}
+
 fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     ui: &mut Ui,
     body: &mut BodyCx<'_>,
@@ -2300,23 +2316,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let key = GeometryKey { view: scene.view, sizes, config };
     let docks = derived(ctx, id.with("geometry"), &key, || DockGeometry::of(&scene, layout));
     let body_only = shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
-    // A dock over the canvas shows apart from the tree, which holds the presses in a dock beside it: the docks move once
-    // no press runs, so a click or a drag that is under way in one ends there. A held press asks for no repaint; the
-    // pass that ends it does.
-    let docks_over = match memory.docks_over {
-        Some(last) if last != config.docks_over_canvas && crate::runtime::pointer::press_running(ctx) => {
-            // Only the pass that ends the press asks for another: the release of a held button, or no button held any
-            // more while a capture outlives it. A pass of a held press needs none, since the release is an input of its
-            // own and runs a pass. Through the framework, so a memoized host view runs again in the pass that
-            // finishes the switch.
-            let state = crate::runtime::pointer::press_state(ctx);
-            if state.release.is_some() || state.buttons.is_empty() {
-                crate::runtime::frame::request_repaint(ctx);
-            }
-            last
-        }
-        _ => config.docks_over_canvas,
-    };
+    let docks_over = docks_over_in_pass(ctx, memory.docks_over, config.docks_over_canvas);
     memory.docks_over = Some(docks_over);
     let over = body_only || docks_over;
     // Docks that lie over the canvas already (`FrameRules::docks_over`) claim no width when revealed.
@@ -2442,15 +2442,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         let sized = moved.size.clone().or_else(|| memory.moving.as_ref().and_then(|held| held.sized_in(&base)));
         let told = memory.moving.as_ref().and_then(|held| held.told_of(&moved.panel));
         // A resize can change the rect even when the lock forbids moving the window.
-        let resizes = matches!(moved.change.kind, PlacementKind::Size(_))
-            || (moved.change.kind == PlacementKind::Keyboard
-                && memory.moving.as_ref().is_some_and(|held| {
-                    base.layout().floating.iter().any(|window| window.id == held.window && window.contains(&moved.panel))
-                        && ((moved.change.rect.size() - held.began_size).abs().max_elem() > 0.5
-                            || matches!(moved.size, Some(Action::ResizeIconic { .. })))
-                }));
         let policy = |panel: &P| {
-            if model.locked && resizes { panel_specs.permissions(panel) } else { rights.get(panel).copied().unwrap_or(Permissions::ALL) }
+            if model.locked && moved.change.resizes { panel_specs.permissions(panel) } else { rights.get(panel).copied().unwrap_or(Permissions::ALL) }
         };
         let events = window_edit(ctx, &base, (&policy, model.locked), &mut memory.moving, &moved, Arc::clone(&label));
         let events: EditEvents<Arc<Workspace<P>>> = events.into_iter().filter_map(judge).collect();
@@ -5174,6 +5167,32 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
+    /// What `change` makes of the in-app window whose first panel is `anchor` and whose column shows in `shape`. The
+    /// layer host shows a window its title row moves under the pointer, so the move reaches the workspace once, when it
+    /// ends: one edit. A collapsed window keeps `edge` until then, and the move ends where its strip was dropped; a
+    /// resize keeps the edge, and one that sets no width leaves the `stored` one alone. `rect` and `size` are the rect of
+    /// the column's steps and the size the change gives the column, which the window records.
+    fn in_app_change(
+        &mut self,
+        anchor: &P,
+        mut change: PlacementChange,
+        (shape, edge, stored): (WindowColumn, DockEdge, Option<DockEdge>),
+        rect: Option<Rect>,
+        size: Option<Action<P>>,
+    ) -> WindowChange<P> {
+        let mut keeps = shape.collapsed.and_then(|_| if change.resizes && size.is_none() { stored } else { Some(edge) });
+        if change.phase == GesturePhase::Commit && !change.resizes {
+            (change.rect, keeps) = shape.dropped(change.rect, self.scene.bounds, self.scene.rtl);
+        }
+        if let Some(rect) = rect {
+            change.rect = rect;
+        }
+        if change.phase == GesturePhase::Commit {
+            self.report.events.push(DockEvent::FloatPlaced { panel: anchor.clone(), rect: change.rect });
+        }
+        WindowChange { panel: anchor.clone(), change, edge: keeps, size }
+    }
+
     /// What a floating window handed back this pass besides its layout: the files dropped on it, for the group under
     /// the drop, else its first group (a drop on the title row, or with no pointer known), from `first_group` on in the
     /// shown groups, else `active`; and the keys nothing in it took, with the modifiers held in it, as that window's
@@ -5319,6 +5338,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // An OS window's rect is in points of its own scale.
             let bounds = if opening.spec.is_some() { native::bounds_for(&ctx, scene.bounds, opening.scale) } else { scene.bounds };
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, bounds, scene.rtl));
+            // The stored edge, or the one a width that the gesture has set hangs from.
+            let stored_edge = began_edge.or_else(|| began?.sized.as_ref().map(|_| edge));
             let shape = self.window_shape(ui, &window.column, edge, width, content);
             // The host's keys of the window's move band and resize grips, resolved here: the window's body step, which
             // emits their nodes, takes them as keys.
@@ -5441,7 +5462,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // A resize of a window whose column has steps: the steps it sets, and the window's rect at them.
             let resized = output
                 .placed
-                .filter(|change| !matches!(change.kind, PlacementKind::Move))
+                .filter(|change| change.resizes)
                 .zip(shape.fitted)
                 .and_then(|(change, fitted)| self.stepped_resize(ui, body, &window.column, &anchor, &change, (fitted, chrome)));
             let (resized, steps) = resized.map_or((None, None), |(rect, steps)| (Some(rect), steps));
@@ -5473,7 +5494,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         let scale = WindowHost::of(&ctx).facts(viewport).and_then(|facts| facts.scale);
                         let bounds = native::bounds_for(&ctx, scene.bounds, scale);
                         let (rect, keeps) =
-                            if output.collapsed_width.is_some() { (rect, Some(edge)) } else { shape.dropped(rect, bounds, scene.rtl) };
+                            if change.resizes { (rect, shape.collapsed.map(|_| edge)) } else { shape.dropped(rect, bounds, scene.rtl) };
                         kept.edge = keeps.unwrap_or(kept.edge);
                         self.report.actions.push(Action::move_floating_with_edge(anchor.clone(), rect, keeps).into());
                     }
@@ -5482,24 +5503,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     let reported = native::recorded(&ctx, (window, scene.dock), viewport, kept, (opening.rect, chrome, scene.rtl), output.moving);
                     self.report.actions.extend(reported.into_iter().map(Proposed::from));
                 }
-            } else if let Some(mut change) =
+            } else if let Some(change) =
                 output.placed.filter(|change| change.kind != PlacementKind::Move || (!scene.locked && change.phase == GesturePhase::Commit))
             {
-                // The layer host shows a window its title row moves under the pointer, so the move reaches the workspace
-                // once, when it ends: one edit. A collapsed window keeps its edge until then, and the move ends where its
-                // strip was dropped.
-                let mut keeps = shape.collapsed.map(|_| edge);
-                if change.phase == GesturePhase::Commit && output.collapsed_width.is_none() {
-                    (change.rect, keeps) = shape.dropped(change.rect, scene.bounds, scene.rtl);
-                }
-                // The window records the place and the size of its steps.
-                if let Some(rect) = resized {
-                    change.rect = rect;
-                }
-                if change.phase == GesturePhase::Commit {
-                    self.report.events.push(DockEvent::FloatPlaced { panel: anchor.clone(), rect: change.rect });
-                }
-                moved = Some(WindowChange { panel: anchor.clone(), change, edge: keeps, size: size.take() });
+                moved = Some(self.in_app_change(&anchor, change, (shape, edge, stored_edge), resized, size.take()));
             }
             // A fit records the shown size of an in-app window at rest when it shows every panel it holds and every
             // panel may move.
@@ -5840,9 +5847,7 @@ fn window_edit<P: Clone + Eq + Hash>(
     if begins {
         let id = crate::runtime::edit::next_gesture_id(ctx);
         let start = Arc::clone(current);
-        let began_size = if phase == GesturePhase::Begin { moved.change.rect.size() } else { window.rect.size() };
-        *moving =
-            Some(Moving { id, window: window.id, rect: window.rect, began_size, edge: window.edge, start, sized: None, told: None, last: None });
+        *moving = Some(Moving { id, window: window.id, rect: window.rect, edge: window.edge, start, sized: None, told: None, last: None });
         events.push(EditEvent::begin(id, Mixed::Same(Arc::clone(current)), Arc::clone(&label), None));
     }
     let Some(held) = moving.as_mut().filter(|held| held.window == window.id) else {

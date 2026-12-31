@@ -864,7 +864,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let mut edited = false;
         let mut dividers = Vec::with_capacity(frames.handles.len());
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
-            if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
+            // The press can arrive in the pass that starts to hold the sizes, over the divider the last pass declared.
+            if !self.hold_sizes && cx.part(HANDLE.at(at as u64)).press.double_pressed() {
                 self.reset = Some(handle.path.clone());
             }
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers

@@ -321,9 +321,28 @@ struct RoomPress(bool);
 #[derive(Clone, Copy, Default)]
 struct RevealHeld(bool);
 
+/// The stop above a group's body that has key focus.
+#[derive(Clone, Copy, PartialEq)]
+enum HeaderFocus {
+    /// The mark that shows a hidden tab strip.
+    Mark,
+    /// The tab strip, the shown panel's title or Close button, or a part of the header.
+    Header,
+}
+
 /// The id of the tab strip in the group body `body`.
 fn strip_id(body: Id) -> Id {
     body.with("tab strip")
+}
+
+/// The id of the shown panel's title in the header of the group body `body`, the group's stop in a titled header.
+fn title_id(body: Id) -> Id {
+    body.with("shown title")
+}
+
+/// The id of the shown panel's Close button after the titles in the header of the group body `body`.
+fn title_close_id(body: Id) -> Id {
+    body.with("title close")
 }
 
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
@@ -839,6 +858,17 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         }
     }
 
+    /// Which of the group's own stops above its body has key focus now, also one that this pass no longer shows.
+    fn header_focus(&self, ctx: &egui::Context) -> Option<HeaderFocus> {
+        let stop = focus::focused_rec(ctx)?.stop;
+        if stop.id == self.id {
+            return stop.part.map(|part| if REVEAL == part.key { HeaderFocus::Mark } else { HeaderFocus::Header });
+        }
+        let body = sub(self.id, "body");
+        let shown = [strip_id(body), title_id(body), title_close_id(body)];
+        (shown.contains(&stop.id) || shown.contains(&stop.root)).then_some(HeaderFocus::Header)
+    }
+
     /// Whether the panel menu button shows: it is asked for and the group has a menu.
     fn shows_menu_button(&self) -> bool {
         self.panel_menu_shown && self.menu.is_some()
@@ -1314,16 +1344,16 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.rect = cx.rect;
         self.id = cx.core.id;
         focus::mark_pane_boundary(&cx.core.ctx, self.id);
-        // The mark goes when the strip shows again, so the key focus it had goes to the tab row.
+        // The mark goes when the strip shows again, so the key focus it still has goes to the tab row. A focus request
+        // since the last pass has moved the focus already, and keeps it.
         let held = self.tabs_hidden && cx.active_part().is_some_and(|part| REVEAL == part.key);
         let was_held = std::mem::replace(&mut cx.memory::<RevealHeld>().0, held);
-        self.take_focus |= was_held && !self.tabs_hidden;
+        self.take_focus |= was_held && !self.tabs_hidden && self.header_focus(&cx.core.ctx) == Some(HeaderFocus::Mark);
         // The header runs the group's commands. A hidden strip leaves the group none, and its keys and the palette still
         // need them.
         if self.tabs_hidden {
-            // The mark takes the key focus of the strip that this pass hides.
-            let strip = strip_id(sub(self.id, "body"));
-            self.take_focus |= focus::focused_rec(&cx.core.ctx).is_some_and(|rec| rec.stop.id == strip || rec.stop.root == strip);
+            // The mark takes the key focus of the header that this pass hides.
+            self.take_focus |= self.header_focus(&cx.core.ctx) == Some(HeaderFocus::Header);
             self.run_commands(cx);
         }
         if let Some(panel) = self.centered_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
@@ -1550,8 +1580,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // A centered heading shows the shown panel alone: its title is the group's stop (L-251), as a titled header's is,
         // the one tab of its set, and it elides with the document's label.
         let (heading_keys, heading_words) = (self.tab_keys(), cx.words::<DockWords>());
+        let (shown_id, close_id) = (title_id(cx.id), title_close_id(cx.id));
         let heading_tab = |panel: &PanelTitle| {
-            let stop = TitleStop::Shown { take_focus: self.take_focus };
+            let stop = TitleStop::Shown { id: shown_id, take_focus: self.take_focus };
             title_tab(panel, stop, SetPosition::new(0).of(1), &heading_keys, &heading_words).elide()
         };
         let heading_document =
@@ -1588,7 +1619,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     let members = self.panels.as_slice();
                     let others = || members.iter().filter(|other| other.key != panel.key).enumerate();
                     let tab = |member: &PanelTitle, at: usize| {
-                        let stop = if at == 0 { TitleStop::Shown { take_focus: self.take_focus } } else { TitleStop::Behind };
+                        let stop = if at == 0 { TitleStop::Shown { id: shown_id, take_focus: self.take_focus } } else { TitleStop::Behind };
                         title_tab(member, stop, SetPosition::new(at).of(members.len()), &heading_keys, &heading_words)
                     };
                     // A capped region reserves its share of a crowded header for tools. Cut the title cells
@@ -1701,7 +1732,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                                 .gap(Gap::Item)
                                 .show(ui, |ui, _| hook.run(ui, cx));
                             if let Some((key, name)) = &close
-                                && crate::contract::clicked(&IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name.clone()).show(ui))
+                                && crate::contract::clicked(
+                                    &IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name.clone()).id(close_id).show(ui),
+                                )
                             {
                                 sent.push(TabEvent::Closed(*key));
                             }
@@ -1798,7 +1831,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     if let Some(panel) = shown.filter(|panel| !self.centered_title && self.closable && panel.closable) {
                         let name = Label::from(close_name.fill(&[("name", panel.title.as_str())]));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::contract::clicked(&IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name).show(ui)) {
+                            if crate::contract::clicked(
+                                &IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name).id(close_id).show(ui),
+                            ) {
                                 sent.push(TabEvent::Closed(panel.key));
                             }
                         });
@@ -2093,15 +2128,19 @@ fn title_tab(panel: &PanelTitle, stop: TitleStop, position: SetPosition, keys: &
         Some((_, key)) => tab.automation_key(key.clone()),
         None => tab,
     };
-    if matches!(stop, TitleStop::Shown { take_focus: true }) { tab.request_focus(FocusRequest::Take) } else { tab }
+    match stop {
+        TitleStop::Shown { id, take_focus: true } => tab.id(id).request_focus(FocusRequest::Take),
+        TitleStop::Shown { id, .. } => tab.id(id),
+        TitleStop::Behind => tab,
+    }
 }
 
 /// Whether a title in a titled header is the group's stop.
 #[derive(Clone, Copy)]
 enum TitleStop {
-    /// The shown panel's title: the group's stop, which takes key focus in this pass when the group does
-    /// ([`DockGroup::take_focus`]).
-    Shown { take_focus: bool },
+    /// The shown panel's title: the group's stop under `id` ([`title_id`]), which takes key focus in this pass when the
+    /// group does ([`DockGroup::take_focus`]).
+    Shown { id: Id, take_focus: bool },
     /// The title of a panel behind it: a click picks it, and it is no stop.
     Behind,
 }

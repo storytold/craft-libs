@@ -2,7 +2,7 @@
 //! keep working.
 
 use super::Numbered;
-use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, SplitSize, StackEntry, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, StackEntry, Workspace};
 use craft_behavior::{Axis, EditEvent, EditPolicy, Mixed};
 use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
 use craft_ui::docking::{DockConfig, DockEvent, DockPanels, SourceKind};
@@ -326,6 +326,59 @@ fn a_lock_holding_sizes_keeps_a_keyboard_resize_and_refuses_a_keyboard_move() {
             assert!(matches!(bed.edits.borrow().last(), Some(EditEvent::Cancel { .. })));
             assert_eq!(bed.workspace.borrow().layout().floating[0].rect, start);
         }
+    }
+}
+
+/// A keyboard Move stays a move where the host changes the window's width during it: a lock that arrives with the new width
+/// refuses it.
+#[trial]
+fn a_lock_refuses_a_keyboard_move_of_a_window_whose_width_changed() {
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for (locks, holds) in [(false, false), (true, false), (true, true)] {
+        let locked = Rc::new(Cell::new(false));
+        let mut bed = bed_with_lock(Rc::clone(&locked), holds, EditPolicy::OnCommit);
+        let tab = bed.fixture.by_label(&format!("Panel {FLOATING}")).expect("the floating window's tab");
+        bed.fixture.access(AccessActionKind::Focus, &tab).settle();
+        assert!(fire(bed.fixture.ctx(), WindowCommand::Move, FireSource::Menu), "the window accepts Move");
+        bed.fixture.idle(2).key(Key::ArrowRight, Modifiers::SHIFT).settle();
+        let start = bed.workspace.borrow().layout().floating[0].rect;
+        let wider = Rect::from_min_size(start.min, start.size() + Vec2::new(60.0, 0.0));
+        let widen = Action::move_floating(FLOATING, wider);
+        Arc::make_mut(&mut *bed.workspace.borrow_mut()).apply(widen, false, |_| Permissions::ALL).unwrap();
+        locked.set(locks);
+        bed.fixture.settle();
+        bed.fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+        bed.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let ended = bed.workspace.borrow().layout().floating[0].rect;
+        assert_eq!(ended.min != start.min, !locks, "only an unlocked window moves, locks={locks}, holds={holds}");
+    }
+}
+
+/// Size mode of a collapsed window that ends without a new width leaves the window's place and edge alone, also where its
+/// strip is nearer the other edge than the one it keeps to.
+#[trial]
+fn size_mode_leaves_the_place_and_the_edge_of_a_collapsed_window() {
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for edge in [Some(DockEdge::End), None] {
+        let mut bed = bed_with_lock(Rc::new(Cell::new(true)), false, EditPolicy::OnCommit);
+        let mut layout = layout();
+        let window = &mut layout.floating[0];
+        window.column.iconic = true;
+        window.rect = Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::new(220.0, 160.0));
+        window.edge = edge;
+        *bed.workspace.borrow_mut() = Arc::new(Workspace::new(layout));
+        bed.fixture.settle();
+        let start = bed.workspace.borrow().layout().clone();
+        let icon = bed.fixture.by_label(&format!("Panel {FLOATING}")).expect("the floating window's icon");
+        bed.fixture.access(AccessActionKind::Focus, &icon).settle();
+        assert!(fire(bed.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "the window accepts Size");
+        bed.fixture.idle(2);
+        bed.placed.set(false);
+        bed.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(bed.placed.get(), "Enter ends the mode");
+        assert_eq!(*bed.workspace.borrow().layout(), start, "the window keeps its rect and its edge, {edge:?}");
     }
 }
 

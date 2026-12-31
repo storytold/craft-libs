@@ -19,6 +19,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The Size command is disabled in menus and the command palette for a layer without a free resize edge. A layer that
   loses its last free edge during Size mode keeps the size it has, and the mode ends. A drag of a layer's edge also ends
   at the size it has reached when the layer stops resizing by that edge; before, it went on until the release.
+- `PlacementChange::resizes` tells a resize of a layer from a move, also for a change by keys.
 - For a host that shows the parts of a dock itself: `DockGroup::tabs_hidden`, `Divider::held`, `Flyout::hold_size`, and
   `hold_sizes` of `SplitArea`, `DockColumn`, `IconicColumn` and `StackSections`.
 

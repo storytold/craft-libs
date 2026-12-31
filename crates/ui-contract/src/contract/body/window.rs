@@ -139,6 +139,27 @@ pub(super) fn window_instance(props: &ContainerProps, id: Id) -> Option<Id> {
     }
 }
 
+/// The instance that takes the window commands in this pass ([`window_instance`]). A layer that no longer has one drops
+/// the commands still queued for the one it held, so none of them starts a mode when the layer moves or resizes again.
+fn taking_instance(ctx: &Context, props: &ContainerProps, id: Id) -> Option<Id> {
+    let window = window_instance(props, id);
+    if window.is_none() {
+        commands::discard_for_instance(ctx, sub(id, "window"), |command| WindowCommand::from_ref(command).is_some());
+    }
+    window
+}
+
+/// The next command queued for `window` that its layer can run. Every queued one it cannot run now is dropped, also behind
+/// that command, so none starts a mode in a later pass, when the layer can.
+fn next_command(ctx: &Context, window: Id, unmovable: bool, unsizable: bool) -> Option<WindowCommand> {
+    commands::discard_for_instance(ctx, window, |command| match WindowCommand::from_ref(command) {
+        Some(WindowCommand::Move) => unmovable,
+        Some(WindowCommand::Size) => unsizable,
+        None => false,
+    });
+    commands::take_for_instance(ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command)
+}
+
 /// The keyboard mode of a floating container (16.3): arrows move or resize it until Enter or Escape.
 #[derive(Clone, Copy, PartialEq)]
 enum WindowModeKind {
@@ -481,7 +502,7 @@ impl BodyHooks<'_> {
     /// component under focus sees them. Each step is reported as a `PlacementKind::Keyboard` change.
     pub(super) fn window_keys(&mut self, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
         let (id, ctx) = (core.id, core.ctx.clone());
-        let window = window_instance(props, id);
+        let window = taking_instance(&ctx, props, id);
         let Some(overlay) = overlay_of(props) else { return };
         if window.is_none() && self.mode.kind != Some(WindowModeKind::Size) {
             return;
@@ -507,7 +528,14 @@ impl BodyHooks<'_> {
         let mode_rect = |kind, placement: &Placement| {
             if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) { rect } else { placement.rect_over(rect) }
         };
-        let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
+        let step = |mode: WindowModeKind, rect: Rect, phase: GesturePhase| PlacementChange {
+            rect,
+            phase,
+            pointer: None,
+            kind: PlacementKind::Keyboard,
+            resizes: mode == WindowModeKind::Size,
+            continued: false,
+        };
         // A layer hung from its anchor that the user cannot move keeps no moved position, so Move has nothing to do, and
         // a layer that neither moves nor resizes takes neither command.
         let fixed = overlay.resize.edges == ResizeEdges::NONE || matches!(&overlay.place, Place::Anchored { .. });
@@ -516,7 +544,7 @@ impl BodyHooks<'_> {
         let unsizable = (size_x, size_y) == (0, 0);
         // Keep the size reached even if the layer no longer has a window command scope.
         if unsizable && self.mode.kind == Some(WindowModeKind::Size) {
-            self.reports.push(step(mode_rect(WindowModeKind::Size, &current), GesturePhase::Commit));
+            self.reports.push(step(WindowModeKind::Size, mode_rect(WindowModeKind::Size, &current), GesturePhase::Commit));
             self.mode = WindowMode::default();
         }
         let Some(window) = window else { return };
@@ -525,10 +553,7 @@ impl BodyHooks<'_> {
             let chain = core.env.command_chain().pushed(WindowCommand::SCOPE, window);
             commands::publish_for(&ctx, &chain, &WindowCommand::Size.into(), CommandState::new().enabled(false));
         }
-        let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref)
-            .map(|(command, _)| command)
-            .filter(|command| !(unmovable && matches!(command, WindowCommand::Move)))
-            .filter(|command| !(unsizable && matches!(command, WindowCommand::Size)));
+        let started = next_command(&ctx, window, unmovable, unsizable);
         let mut mode = self.mode.clone();
         if let Some(command) = started {
             let kind = match command {
@@ -536,21 +561,21 @@ impl BodyHooks<'_> {
                 _ => WindowModeKind::Size,
             };
             if let Some(previous) = mode.kind {
-                self.reports.push(step(mode_rect(previous, &current), GesturePhase::Commit));
+                self.reports.push(step(previous, mode_rect(previous, &current), GesturePhase::Commit));
             }
             if mode.kind == Some(kind) {
                 mode = WindowMode::default();
             } else {
                 let began = mode_rect(kind, &current);
                 mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
-                self.reports.push(step(began, GesturePhase::Begin));
+                self.reports.push(step(kind, began, GesturePhase::Begin));
             }
         }
         // A primary press ends the mode and keeps the placement reached, like Enter.
         let pressed = || pointer::with_frame(&ctx, |frame, _| frame.is_some_and(|frame| frame.press.is_some()));
         // The stops inside name the instance of the window scope, which is not always the container.
         if let Some(kind) = mode.kind.filter(|_| !commands::focus_within(&ctx, window) || pressed()) {
-            self.reports.push(step(mode_rect(kind, &current), GesturePhase::Commit));
+            self.reports.push(step(kind, mode_rect(kind, &current), GesturePhase::Commit));
             mode = WindowMode::default();
         }
         if let Some(kind) = mode.kind {
@@ -596,7 +621,7 @@ impl BodyHooks<'_> {
                             changed = true;
                         }
                         shown_step = next;
-                        self.reports.push(step(next, GesturePhase::Update));
+                        self.reports.push(step(kind, next, GesturePhase::Update));
                     }
                 }
             }
@@ -607,9 +632,10 @@ impl BodyHooks<'_> {
                     if key == Key::Escape {
                         placement = mode.restore.clone();
                         changed = true;
-                        self.reports.push(step(mode.began.unwrap_or(rect), GesturePhase::Cancel));
+                        self.reports.push(step(kind, mode.began.unwrap_or(rect), GesturePhase::Cancel));
                     } else {
                         self.reports.push(step(
+                            kind,
                             if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) {
                                 shown_step
                             } else {
@@ -711,7 +737,7 @@ impl BodyHooks<'_> {
         };
         // A move band press another component handed over (`Overlay::continue_move`) continues that component's drag.
         let continued = grip.is_none() && start.handed;
-        let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: pos, kind, continued };
+        let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: pos, kind, resizes: grip.is_some(), continued };
         if gesture == GesturePhase::Begin {
             self.reports.push(change(began, GesturePhase::Begin));
         }
@@ -782,7 +808,7 @@ impl BodyHooks<'_> {
         let phase = |index: usize| core.results.get(&(GRIP, Some(index as u64))).map(|result| result.press.phase);
         let change = |rect: Rect, phase: GesturePhase, grip: usize| {
             let (dx, dy, _) = GRIPS[grip];
-            PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Size(edge_of(dx, dy)), continued: false }
+            PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Size(edge_of(dx, dy)), resizes: true, continued: false }
         };
         let resized = |sizing: &WindowSize, desktop: Pos2| {
             let (dx, dy, _) = GRIPS[sizing.grip];
@@ -858,7 +884,14 @@ impl BodyHooks<'_> {
         let outer = facts.outer.unwrap_or(facts.inner);
         // Where the inner area lies in the outer rect.
         let inset = facts.inner.min - outer.min;
-        let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Move, continued: false };
+        let change = |rect: Rect, phase: GesturePhase| PlacementChange {
+            rect,
+            phase,
+            pointer: None,
+            kind: PlacementKind::Move,
+            resizes: false,
+            continued: false,
+        };
         let pointer_of = |moving: &WindowMove| moving.at.min + inset + moving.grab;
         let Some(mut moving) = self.mode.moving else {
             let shell = windows::shell_of(&ctx, viewport);
@@ -1000,10 +1033,11 @@ impl BodyHooks<'_> {
         let Some(before) = before.filter(|before| *before != now) else { return };
         let kind = resized_edge(before, now).map_or(PlacementKind::Move, PlacementKind::Size);
         // The size of a window its caller sizes is the caller's own: the window reports only its moves.
-        if matches!(kind, PlacementKind::Size(_)) && overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller) {
+        let resizes = matches!(kind, PlacementKind::Size(_));
+        if resizes && overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller) {
             return;
         }
-        self.reports.push(PlacementChange { rect: now, phase: GesturePhase::Commit, pointer: None, kind, continued: false });
+        self.reports.push(PlacementChange { rect: now, phase: GesturePhase::Commit, pointer: None, kind, resizes, continued: false });
     }
 
     /// The move band and the grips (16.3). A layer's move and resize the layer; those of an OS window (`os_window`)

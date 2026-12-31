@@ -12,6 +12,7 @@ use craft_ui::menu::{GroupItem, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::commands::{self, CommandRef, FireSource};
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
@@ -256,6 +257,58 @@ fn hiding_tabs_hands_focus_to_show_tabs_only_from_that_strip() {
         } else {
             assert_eq!(fixture.tree().focused_key(), other.node);
         }
+    }
+}
+
+/// Hide Tabs from a titled header that has key focus, on its title or its Close button, hands the focus to the mark, and
+/// the mark hands it to the title.
+#[trial]
+fn hiding_a_focused_titled_header_hands_focus_to_show_tabs() {
+    for (centered, stop) in [(false, "Panel 0"), (false, "Close Panel 0"), (true, "Panel 0"), (true, "Close Panel 0")] {
+        let config = option_on().hide_tabs_item(true).titled_headers(true).centered_titled_headers(centered).tab_close_buttons(true);
+        let (mut fixture, workspace, ..) = bed(config, Specs::default(), false, false);
+        let from = fixture.by_label(stop).expect("the header's stop");
+        fixture.access(AccessActionKind::Focus, &from).settle();
+        assert_eq!(fixture.tree().focused_key(), from.node, "{stop} takes key focus, centered={centered}");
+        assert!(commands::fire(fixture.ctx(), DockCommands::HideTabs, FireSource::Key));
+        fixture.settle();
+        assert_eq!(workspace.borrow().layout().tabs_hidden(&0), Some(true));
+        let mark = fixture.by_label("Show Tabs").expect("the corner mark");
+        assert_eq!(fixture.tree().focused_key(), mark.node, "the mark takes the focus of {stop}, centered={centered}");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(workspace.borrow().layout().tabs_hidden(&0), Some(false));
+        let title = fixture.by_label("Panel 0").expect("the title is back");
+        assert_eq!(fixture.tree().focused_key(), title.node, "the title takes the focus of the mark, centered={centered}");
+    }
+}
+
+/// The tabs that show again take the key focus of the mark, but not one that a request moved elsewhere since the last pass.
+#[trial]
+fn tabs_that_show_again_leave_a_newer_focus_request_alone() {
+    for asks in [false, true] {
+        let (mut fixture, workspace, ..) = bed(option_on().hide_tabs_item(true), Specs::default(), false, false);
+        let set_hidden = |hidden: bool| {
+            Arc::make_mut(&mut *workspace.borrow_mut())
+                .apply(craft_behavior::dock::Action::set_tabs_hidden(0, hidden), false, |_| Permissions::ALL)
+                .unwrap();
+        };
+        let other = fixture.by_label("Panel 2").expect("the other group's tab");
+        fixture.access(AccessActionKind::Focus, &other).settle();
+        let (id, part) = fixture.focused_stop().expect("the other group's stop");
+        set_hidden(true);
+        fixture.settle();
+        let mark = fixture.by_label("Show Tabs").expect("the corner mark");
+        fixture.access(AccessActionKind::Focus, &mark).settle();
+        assert_eq!(fixture.tree().focused_key(), mark.node, "the mark has key focus");
+
+        set_hidden(false);
+        if asks {
+            assert!(focus::request(fixture.ctx(), part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part))));
+        }
+        fixture.settle();
+        let expected = if asks { "Panel 2" } else { "Panel 0" };
+        let expected = fixture.by_label(expected).expect("the tab with key focus");
+        assert_eq!(fixture.tree().focused_key(), expected.node, "asks={asks}");
     }
 }
 

@@ -559,6 +559,34 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
     assert_eq!(size.get(), held, "the area moves nothing; the host sets the default back");
 }
 
+/// A divider whose sizes start to be held in the pass of a double click's second press asks for no reset: the press
+/// still reaches the divider that the pass before declared.
+#[trial]
+fn a_double_click_as_the_sizes_start_to_be_held_asks_for_no_reset() {
+    for holds in [false, true] {
+        let held = Rc::new(Cell::new(false));
+        let resets = Rc::new(RefCell::new(Vec::<Vec<bool>>::new()));
+        let mut fixture = Fixture::new({
+            let (held, resets) = (held.clone(), resets.clone());
+            move |ui| {
+                let limits = |_: &usize| SizeLimits::at_least(vec2(40.0, 40.0));
+                let area = SplitArea::pair("Pair", Axis::X, (0, 1), SplitSize::FixedFirst(200.0), FrameRules::new(&limits), 0);
+                let area = area.hold_sizes(held.get()).show(ui, |_, _| ());
+                resets.borrow_mut().extend(area.output.reset);
+            }
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        let at = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").center();
+        fixture.click_at(at);
+        assert!(resets.borrow().is_empty(), "one click asks for no reset");
+        held.set(holds);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        let expected = if holds { Vec::new() } else { vec![Vec::<bool>::new()] };
+        assert_eq!(*resets.borrow(), expected, "only a pair that gives up its sizes resets, holds={holds}");
+    }
+}
+
 /// A pair whose second pane folds: the divider's fold button asks for the fold by click or Enter and starts no
 /// resize, the folded pane takes no room, and a drag on the rest of the divider still resizes.
 #[trial]
