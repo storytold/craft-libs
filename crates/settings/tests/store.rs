@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::store::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
 use crate::testing::MemoryFiles;
-use crate::{Location, OpenOptions, SaveStatus, SettingsFiles, SettingsStore};
+use crate::{Location, OpenOptions, ReadOnlyReason, SaveStatus, SettingsFiles, SettingsStore};
 use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -383,6 +383,62 @@ fn a_newer_file_another_process_writes_during_the_recovery_opens_read_only() {
     assert!(report.read_only.is_some() && report.restored_from.is_none(), "{report:?}");
     assert_eq!(store.get().general.language, "fr");
     assert_eq!(files.memory.text(&config).as_deref(), Some(text));
+}
+
+/// Memory files where a program that takes no lock replaces `config.toml` just before its third read: the one of the save
+/// that writes the values of the backup back.
+struct ReplacedBeforeSave {
+    memory: MemoryFiles,
+    text: String,
+    reads: Mutex<usize>,
+}
+
+impl SettingsFiles for ReplacedBeforeSave {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        if path.ends_with("config.toml") {
+            let mut reads = self.reads.lock().unwrap();
+            *reads += 1;
+            if *reads == 3 {
+                self.memory.put_bytes(path, self.text.as_str());
+            }
+        }
+        self.memory.read_bytes(path)
+    }
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write(path, text)
+    }
+    fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
+        self.memory.move_aside(path)
+    }
+    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write_backup(path, text)
+    }
+    fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        self.memory.check_writable(dir)
+    }
+}
+
+#[test]
+fn a_file_the_recovery_must_not_overwrite_is_named_in_the_report() {
+    let config = PathBuf::from("/m/config.toml");
+    let newer = "schema_version = 9\n[general]\nlanguage = \"fr\"\n".to_owned();
+    let oversized = "#".repeat(usize::try_from(crate::store::MAX_CONFIG_BYTES).unwrap() + 1);
+    let is_newer = |reason: &ReadOnlyReason| matches!(reason, ReadOnlyReason::NewerSchema { file: 9, app: 2 });
+    let is_oversized = |reason: &ReadOnlyReason| matches!(reason, ReadOnlyReason::Unreadable(e) if e.kind() == io::ErrorKind::FileTooLarge);
+    let expectations: [&dyn Fn(&ReadOnlyReason) -> bool; 2] = [&is_newer, &is_oversized];
+    let files = [(newer, "fr".to_owned()), (oversized, Prefs::default().general.language)];
+    for ((text, language), expected) in files.into_iter().zip(expectations) {
+        let files = Arc::new(ReplacedBeforeSave { memory: MemoryFiles::new(), text: text.clone(), reads: Mutex::new(0) });
+        files.memory.put_bytes(&config, "");
+        files.memory.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = \"it\"\n");
+        let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+        let (store, report) = SettingsStore::open_with(options);
+        assert!(store.is_read_only());
+        assert!(report.read_only.as_ref().is_some_and(expected), "the report gives the reason: {:?}", report.read_only);
+        assert_eq!(report.restored_from, None, "the values are not those of the backup");
+        assert_eq!(store.get().general.language, language);
+        assert!(files.memory.text(&config).as_deref() == Some(text.as_str()), "the file stays as the other program wrote it");
+    }
 }
 
 // With no file at all the next start would use the defaults.

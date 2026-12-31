@@ -21,16 +21,72 @@ All crates share the workspace version. See [the versioning policy](docs/version
   without one in a narrow list. The Actions panel sets it, so the name of the action that records starts where the other
   names do.
 
-### craft-ui-contract, craft-ui-widgets: a narrow form with a shared label column comes to rest
+### craft-problem-report: the text of a problem report
 
-- A field whose label takes the shared column of its `FieldGroup` reports the least width of its control in every run.
-  Before, a field above a wider control that did not fit beside its label reported it only in some runs. The group then
-  measured again and again, and the window drew without a pause while the form was open.
-- The captions of `LinkedFields` report the least widths of their fields to the group in the measure as in the paint. A
-  composite of your own does the same with `MeasureCx::label_column_with_control_min` and
-  `ColumnLead::report_control_min`.
-- The column of a group whose rows have different gaps (`LabelGap`) is no longer narrowed by the gap of one row and the
-  control of another.
+- The new crate `craft-problem-report` makes one text of a summary, sections, histories, crash entries and logs, for each
+  app's Help menu. `FinishedReport::copy_text` has at most 60,000 characters and `file_text` at most 4 MiB. The text says
+  what was left out.
+- `Masks` replaces the home folder, folder and file names, the names of the user and the computer, names that the app
+  gives, web, e-mail and network addresses, keys, text in quotes and the names of devices. Earlier logs keep source
+  locations in backtraces and built-in known words in quotes. `ReportText::masked` tells where a mask was written.
+- `Log::read` and `Log::read_earlier` keep up to the first 64 KiB of a long log and the last 1 MiB or 256 KiB, respectively.
+  `Log::from_text` takes the whole text.
+- `FinishedReport::issue` fills in a new GitHub issue for signed-in and signed-out readers. It puts the description first,
+  followed by the kind, answers and up to 900 characters of whole summary fact lines. To fit the address, it drops summary
+  lines from the end before cutting the description.
+- `write_new` writes the report file and never replaces a file.
+- In `craft` the features are `problem-report` and `problem-report-diagnostics`. An app that passes a snapshot to
+  `Section::computer` also enables `platform-diagnostics`, which has the snapshot.
+
+### craft-pathops: segments that a cut leaves whole keep their points and handles
+
+- `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut
+  from the path as it is, and an anchor between two such segments keeps its kind. Before, the handles were calculated
+  again and could differ in their last digits, or overflow when they were extremely far away, and a corner anchor whose
+  handles are in line became smooth. An end of the result still moves onto the cut point or stop beside it.
+- The Pathfinder's Outline, `divide_dashes`, slicing a parametric shape, and the step that cuts the two edges for a
+  shared-edge merge all keep the original handles on uncut segments.
+
+### craft-ui, craft-ipc, craft-platform, craft-control: the `ui-snapshot` feature builds alone, and process names on Linux need not be UTF-8
+
+- `ui-snapshot` of `craft`, and `snapshot` of `craft-ui`, compile without `suite` of `craft-ui`. Before, the build failed.
+- On Linux, a program whose name has bytes that are not UTF-8 finds its runtime folder in `craft-ipc`, continues its log
+  after a restart in `craft-platform`, and has its start time in the token file of `craft-control`. Before, `craft-ipc`
+  returned an error, the restarted program began a new log, and a token file whose process number was used again did not
+  count as stale.
+- `craft-design-lint`: `test-lint` has the new rule `file/process-text`. It reports `read_to_string` on the files `status`,
+  `stat`, `comm`, `cmdline` and `environ` of a process in `/proc`. A `// file/process-text: allow(<reason>)` marker exempts
+  a call.
+
+### craft-ui-contract: a scroll bar's thumb stays with the pointer past the end of its track
+
+- A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the
+  place where it held the thumb. Before, it moved back as soon as the pointer turned around. A view that the app moves
+  during the drag is kept, and the drag goes on from it.
+
+### craft-image-codecs: JPEG XL export writes readable files for grain beside blank areas
+
+- A picture with film grain, a photo or a hatch beside a large blank area could be exported to a JPEG XL file that did
+  not open, and the export reported success. New exports open with the pixels that were exported. A damaged file from an
+  earlier version stays damaged: export the picture again.
+- The crate pins `zune-jpegxl` 0.5.3, which needs `zune-core` 0.5.4. An app that takes this version updates both in its
+  `Cargo.lock`. No public item changes.
+
+### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
+
+- `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
+  field's own unit. With a rule that returns points for picas, `12` typed into a field in picas is 12 points and
+  `12 pica` is 12 picas. Without it a bare number is in the unit the field shows, as before.
+- A number field that draws the unit apart from its text and reads a bare number in another unit keeps its value when the
+  number it shows is typed again, also as `4.0` for `4`. Before, a space after the number changed the value.
+
+### craft-ui-patterns: the preferences search offers settings found by their keywords
+
+- In the classic `PreferencesWindow`, the suggestion list under the search field and the results panel also list the
+  labeled settings that match only in their keywords, key, help line, description or hover text, which the page filter
+  already matched. The list said "No results found" for such a search. Matching labels come first, then keywords, then
+  the other texts.
+- `patterns::preferences::suggestions` and `results` return these settings too.
 
 ### craft-automation, craft-ui-widgets: the names in the Actions panel line up at each level
 
@@ -42,11 +98,51 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A row with `in_label_column` and empty toggle columns before its label now measures its wrapped lines at the width they
   paint in. It could be too short for them.
 
+### craft-ui-contract, craft-ui-widgets: a narrow form with a shared label column comes to rest
+
+- A field whose label takes the shared column of its `FieldGroup` reports the least width of its control in every run.
+  Before, a field above a wider control that did not fit beside its label reported it only in some runs. The group then
+  measured again and again, and the window drew without a pause while the form was open.
+- The captions of `LinkedFields` report the least widths of their fields to the group in the measure as in the paint. A
+  composite of your own does the same with `MeasureCx::label_column_with_control_min` and
+  `ColumnLead::report_control_min`.
+- The column of a group whose rows have different gaps (`LabelGap`) is no longer narrowed by the gap of one row and the
+  control of another.
+
+### craft-ui-patterns: form dialogs can show a Reset button
+
+- `FormDialog::reset_button`, `ParamDialog::reset_button` and `ResetFooter::reset_button`, off by default, put a Reset
+  button in the footer, after the extra buttons of its role (`Other`). It does what holding Alt and pressing Cancel does: it sets the values of
+  `reset_to` or `reset_with`, or the values from when the dialog opened, and keeps the dialog open.
+- `FormOutput::value` and `ParamDialogOutput::values` report the restored values in the pass that picks Reset, so a
+  dialog whose bind does not write through can apply them. They are the values the bind's check accepts; a reset the
+  check refuses reports none.
+- With `close_unchanged`, the Reset button stays beside Close while nothing changed.
+
+### craft-color-ui, craft-layers: a press in a corner of the color wheel's square, and stacking keys in a filtered list
+
+- `ColorWheel` with `WheelInner::Square`: the square takes a press on its knob in a corner, where the hue ring took it
+  before and turned the hue. `ColorWheelOutput::part` names the part that a press, a key or an assistive action edits.
+- Layers panel: while a filter lists rows without their groups, a stacking key moves a row past the next listed row of
+  its own group. The key did nothing, or moved the row into the next group, when a row of another group came after that
+  place. A row that stays in its group goes past listed rows of the groups in between, and Cmd/Ctrl+Shift takes it to
+  the top or the bottom of the listed rows of its own group. A row that may lie at the top level still goes into the
+  next group from the last listed row of its own group.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
   a side or both under no paper number, the custom number, or a number that the driver lists without a size. An app can
   then keep a custom 210.1 x 297 mm sheet apart from A4, whose sides a driver can round to the same numbers.
+
+### craft-proof: which of two Language packs is read first
+
+- `packs::spelling_order` gives the order in which the spelling of a language reads Language packs, whether or not they
+  are installed. `SpellingOrder::reads_before` tells whether one pack is read before another, and
+  `SpellingOrder::looks_for` tells a pack that is looked for by name from another region's pack.
+- `packs::pack_region` is public. It gives the locale a pack stands for: `es-es` for `es` and `de-de` for `de`.
+- With both `es` and `es-es` installed (or `de` and `de-de`), hyphenation uses the patterns of the second when those of
+  the first do not load. Before, another region's pack could come first.
 
 ### craft-theme, craft-ui-panels: strong field edges in High contrast, and a name for the title bar of a floating window
 
@@ -69,6 +165,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   technology. The panels keep working. Locking with this option commits an active resize of a floating window inside
   the main window at the size reached.
   Without it a locked workspace still resizes, as before.
+- A floating window of a locked workspace that is resized in an OS window of its own keeps that size when it shows inside
+  the main window. Before, it went back to its earlier size there. The size of a maximized or full screen one is no
+  longer taken.
 - The Size command is disabled in menus and the command palette for a layer without a free resize edge. A layer that
   loses its last free edge during Size mode keeps the size it has, and the mode ends. A drag of a layer's edge also ends
   at the size it has reached when the layer stops resizing by that edge; before, it went on until the release.
@@ -93,7 +192,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Flatpak permissions, missing printing programs, the computer model, the virtual machine or container, the displays with
   their usable areas, the Linux desktop with its version, and the versions of the desktop portals.
 - `diagnostics::FactReader::folder` tells the kind of place that a file is in, its file system and free space, and whether
-  it is read-only or not downloaded. The answer holds no path.
+  it is read-only or not downloaded. The answer holds no path. A link whose target is missing gives no answer.
 - Each fact has a time limit of 2 seconds. One without an answer says so, and a question that never ends keeps one thread:
   the next question of its kind is not asked until it does.
 - The `diagnostics` feature now also uses `zbus` and `x11rb` on Linux, and AppKit and Core Graphics on macOS.
@@ -104,15 +203,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `craft-guard` is a new crate. It works out how much memory a job may use before anything is loaded, and runs work in a
   process of its own, which it ends when the process uses too much memory, gives nothing for too long or takes too much
-  time. It runs on Linux, macOS and Windows.
+  time. It runs on Linux, macOS and Windows. `work` reports a success only after the function that writes the input has
+  returned, and gives its error.
 - `craft-model-store` is a new crate. It keeps a private folder for each AI model of a program, and downloads models in a
   worker process, with the size and SHA-256 of each file checked before the model takes its place. A download that was cut
-  off goes on from where it stopped.
+  off goes on from where it stopped. A new download of a model waits while an install or a removal of it is under way.
 - `craft` has them as the features `guard` and `model-store`.
 - `craft-memory` gives the installed memory with `installed` and the memory of another process with `held_by`. On Linux it
   also reads the memory of a program whose name is not UTF-8.
 - `craft-owner-only` has `create_private_dir_where_kept`, `create_private_dir_all_where_kept` and
-  `restrict_to_owner_where_kept` on Linux and other Unix systems too.
+  `restrict_to_owner_where_kept` on Linux and other Unix systems too. They only set the mode there, so an NFSv4 entry
+  for a named user can stay, as on ZFS on FreeBSD with `aclmode=passthrough`.
 - `craft-win32` has `job::MemoryJob`, which limits the memory of a child process, and `disk::free_space`. `craft-appkit` has
   `process::memory_footprint`. `craft-naming` makes `is_device_name` public.
 
@@ -123,13 +224,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LoadReport::restored_from` names the backup that was used, and `has_problems()` is then true, so an app can show it.
   Code that builds a `LoadReport` by hand has to set the new field.
 - When the backup cannot be read, is from a newer build or cannot be migrated, the store is read-only and leaves both
-  files as they are.
+  files as they are. `LoadReport::read_only` also gives the reason when another program puts a file in place during the
+  restore that this build must not overwrite.
 - A `config.toml` that is not UTF-8, as one cut off inside a character, is handled as a damaged file. Before, the store
   was read-only.
 - A store does not move aside a good file that another process has just written in place of a damaged one.
 - `SettingsFiles::replace_damaged` keeps the damaged file in place until the new one is written, so a save that fails or is
   interrupted leaves a file that the next start restores. The default moves the file aside and then writes, as before.
-- craft-theme-editor keeps the theme drafts of a window when the settings file is found blank while the app runs.
+- craft-theme-editor keeps the theme drafts of a window when the settings file is found blank while the app runs. The last
+  draft that is discarded then does not come back from the backup at the next start.
 - craft-font-marks reads the backup of a font library file that is blank or damaged.
 
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
@@ -279,7 +382,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The crash log of a day is at most two files of 512 KiB, `crash-<day>.log` and `crash-<day>.1.log` with the entries
   before it. Cleanup runs in `logs::crash::install` and with the first entry in a day's file. It removes files more
   than a week away and cuts longer files down to their latest entries. The files of the nearest other day with an
-  entry stay at any age.
+  entry stay at any age. An entry that another process writes to a file while it is cut down stays too.
+- `logs::AppLogger::hand_over` keeps `<app>.log` when the lock that marks it as still written cannot be taken, and the new
+  instance then writes a log of its own. A start that cannot move that lock with the log leaves the log in place and
+  gives an error. Before, `log_paths` could list the log of a run that went on as an earlier one.
 - Panics that take turns are reported once a minute each, for up to 32 different panics. A panic is reported again on a
   new day.
 - The paths in a panic's message are replaced by `<path>` in the crash log, the log, `take_last` and `Panicked::message`.
@@ -288,9 +394,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   line. A test that expects a line break in a record has to change. A crash log entry has its head and message on one
   line each.
 - On native targets, `logs::AppLogger::log_paths` and `logs::crash::log_paths` give the log files of this run and of
-  earlier ones. A log that was handed over is in neither list while its run goes on.
+  earlier ones. A handed-over `<app>.log` is in neither list while its run goes on.
 - `logs::AppLogger::take_back` returns `false` also when the instance that took the lock has ended, since `<app>.log` is
-  then its log. Before, it returned `true` while the records went to `<app>.1.log`.
+  then its log. Before, it returned `true` while the records went to `<app>.1.log`. It and `hand_over` wait while another
+  instance starts or lists the logs.
 
 ### craft-platform: long file lists, x32 libraries and opened files
 
@@ -2472,6 +2579,14 @@ Each is off, or as before, unless the app sets it.
 - `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
   `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
   size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
+
+### vendor/usvg: the copies of a definition count toward the element limit
+
+- `usvg::Options::max_elements` is also the most elements that are converted. The content of a pattern, clip path, mask,
+  filter or marker counts each time it is converted or copied for a shape or a viewport. A drawing with more gives
+  `Error::ElementsLimitReached`. Before, only the elements of the drawing counted, and a small file could ask for any
+  amount of memory. A drawing with more than 1,000,000 elements in its copies was read before. To read one, set a higher
+  `max_elements`.
 
 ### vendor/usvg: an app sets how many elements a drawing may have
 
@@ -6051,6 +6166,16 @@ default, and without them everything is drawn as before.
   `org.cinnamon.desktop.interface`, through the settings portal and, for a key it has no value for, `gsettings` (on the
   host from a Flatpak). Before, they read only the user's GTK `settings.ini` files, which do not hold the desktop's
   setting.
+
+### craft-automation, craft-ui-contract: a busy window keeps an agent's request
+
+- A request to a window that is drawn but busy stays in the queue for up to `REPLY_DEADLINE` (60 seconds) and runs when the
+  window is free within that time. After it, the request is given back and never runs. The control server used to give it
+  back after 2 seconds with the message that the window isn't being drawn, for example while a first agent ran a long
+  command. A window that is not drawn still gives its requests back after 2 seconds.
+- `AgentLink::limits` serves agents under the app's own `ServerLimits`.
+- `control::undrawn_error_after` names the limit in use; the server's replies use it.
+- `WindowHost::drawing` is new: any thread may ask whether a pass runs and how many the root window has ended.
 
 ### craft-automation: the agent link reads and writes its files off the UI thread
 

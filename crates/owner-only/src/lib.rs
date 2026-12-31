@@ -28,7 +28,9 @@
 //! and no list. On FAT32 and exFAT these succeed, and the volume keeps no permissions for the file or folder.
 //!
 //! On Linux and the other Unix systems `create_private_dir_where_kept`, `create_private_dir_all_where_kept` and
-//! `restrict_to_owner_where_kept` set the mode, so a program can call these three on every desktop system.
+//! `restrict_to_owner_where_kept` set the mode, so a program can call these three on every desktop system. They edit no
+//! access list themselves: on a volume with NFSv4 access lists, such as ZFS on FreeBSD, an entry for a named user can
+//! still let that user in.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

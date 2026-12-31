@@ -111,6 +111,11 @@ pub fn run(command: &mut Command, limits: &Limits, mut line: impl FnMut(&str)) -
 /// On Windows a job object holds the process to its memory limit too. Errors are reported as in [`run`].
 /// An input error is reported if the child is still running or exited successfully.
 ///
+/// After a successful exit this waits until `input` returns, for what is left of the child's time and for two seconds
+/// at least, or until `stop` gives `true`. An `input` that has not returned by then is an error of kind
+/// [`io::ErrorKind::TimedOut`]. A worker that ends without reading all of its input is no error: an `input` that fails
+/// with [`io::ErrorKind::BrokenPipe`] counts as done, and one that has not started then is not called.
+///
 /// The worker must not leave behind a process that keeps its standard output open. After a successful exit that
 /// is an error of kind [`io::ErrorKind::TimedOut`], since records can be missing. The thread that reads that
 /// output ends only when the last process holding it open closes it or exits.
@@ -139,7 +144,7 @@ fn supervise<T: Send + 'static>(
     #[cfg(windows)]
     let _job = unless_ended(craft_win32::job::MemoryJob::around(child, limits.process), child)?;
     let (sender, given) = sync_channel(WAITING);
-    let (failed, input_errors) = sync_channel(1);
+    let (written, input_result) = sync_channel(1);
     let (bad_output, output_errors) = sync_channel(1);
     // The child's input stays open until this function returns, and a worker ends when it closes. The
     // thread waits for `_open` to go away. It has no time limit of its own: the child would end by itself
@@ -151,13 +156,11 @@ fn supervise<T: Send + 'static>(
     if let (Some(mut to), Some(input)) = (to, input) {
         std::thread::Builder::new().spawn(move || {
             let result = to.write_all(b"\n").and_then(|()| input(&mut to)).and_then(|()| to.flush());
-            if let Err(e) = result
-                && e.kind() != io::ErrorKind::BrokenPipe
-            {
-                let _ = failed.send(e);
-            }
+            let _ = written.send(result.or_else(|e| if e.kind() == io::ErrorKind::BrokenPipe { Ok(()) } else { Err(e) }));
             let _ = returned.recv();
         })?;
+    } else {
+        let _ = written.send(Ok(()));
     }
     std::thread::Builder::new().spawn(move || {
         // Report a read error before the output channel closes.
@@ -167,18 +170,16 @@ fn supervise<T: Send + 'static>(
             let _ = bad_output.send(e);
         }
     })?;
-    let end = watch(child, &Pipes { given, input_errors }, limits, stop, before, start, &mut take)?;
-    if end == End::Exit(Some(0))
-        && let Ok(e) = output_errors.try_recv()
-    {
-        return Err(e);
-    }
-    Ok(end)
+    watch(child, &Pipes { given, output_errors, input_result }, limits, stop, before, start, &mut take)
 }
 
 struct Pipes<T> {
     given: Receiver<T>,
-    input_errors: Receiver<io::Error>,
+    /// Why the output could not be read to its end. It comes before `given` closes.
+    output_errors: Receiver<io::Error>,
+    /// How the write of the child's input went, once it has ended. It closes without a result when the caller's code
+    /// panics.
+    input_result: Receiver<io::Result<()>>,
 }
 
 /// A child that is ended when this goes away, also when the caller's code panics.
@@ -227,37 +228,22 @@ fn watch<T>(
     let mut looked: Option<Instant> = None;
     let mut heard = start;
     let mut open = true;
+    let mut input: Option<io::Result<()>> = None;
     loop {
         if stop() {
             return Ok(End::Stopped);
         }
-        let input_error = pipes.input_errors.try_recv().ok();
+        input = input.or_else(|| pipes.input_result.try_recv().ok());
         let time_up = start.elapsed() > limits.time;
         let quiet = heard.elapsed() > limits.quiet;
         // a child that prints without a pause is looked at as often as a silent one
         let look = looked.is_none_or(|at| at.elapsed() >= LOOK);
-        if (look || time_up || quiet || input_error.is_some())
+        if (look || time_up || quiet || matches!(input, Some(Err(_))))
             && let Some(status) = child.try_wait()?
         {
-            let rest = last(&pipes.given, take, stop, LAST_LINES, Instant::now);
-            if rest == Rest::Stopped {
-                return Ok(End::Stopped);
-            }
-            let end = match (status.code(), signal(status)) {
-                (Some(TOO_BIG), _) => End::TooBig(limits.process),
-                (None, Some(signal)) => End::Signal(signal),
-                (code, _) => End::Exit(code),
-            };
-            if end != End::Exit(Some(0)) {
-                return Ok(end);
-            }
-            return match input_error.or_else(|| pipes.input_errors.try_recv().ok()) {
-                Some(e) => Err(e),
-                None if rest == Rest::All => Ok(end),
-                None => Err(io::Error::new(io::ErrorKind::TimedOut, "The output did not end with the process.")),
-            };
+            return ended(status, input, pipes, limits, stop, start, take);
         }
-        if let Some(e) = input_error {
+        if let Some(Err(e)) = input {
             return Err(e);
         }
         if time_up {
@@ -284,6 +270,58 @@ fn watch<T>(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => open = false,
         }
+    }
+}
+
+/// How a child ended that has the exit status `status`, after its last output was taken. A success also needs the end of
+/// the write of its input, whose result is `input` when it is known.
+fn ended<T>(
+    status: ExitStatus,
+    mut input: Option<io::Result<()>>,
+    pipes: &Pipes<T>,
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+    start: Instant,
+    take: &mut impl FnMut(T),
+) -> io::Result<End> {
+    let rest = last(&pipes.given, take, stop, LAST_LINES, Instant::now);
+    if rest == Rest::Stopped {
+        return Ok(End::Stopped);
+    }
+    let end = match (status.code(), signal(status)) {
+        (Some(TOO_BIG), _) => End::TooBig(limits.process),
+        (None, Some(signal)) => End::Signal(signal),
+        (code, _) => End::Exit(code),
+    };
+    if end != End::Exit(Some(0)) {
+        return Ok(end);
+    }
+    input = input.or_else(|| pipes.input_result.try_recv().ok());
+    // an output that failed does not wait for the input, but an input error that is there already comes first
+    let output_error = match rest {
+        Rest::Open => Some(io::Error::new(io::ErrorKind::TimedOut, "The output did not end with the process.")),
+        Rest::All | Rest::Stopped => pipes.output_errors.try_recv().ok(),
+    };
+    if let Some(e) = output_error {
+        return Err(input.and_then(Result::err).unwrap_or(e));
+    }
+    let patience = limits.time.saturating_sub(start.elapsed()).max(LAST_LINES);
+    let waits = Instant::now();
+    loop {
+        if let Some(result) = input {
+            return result.map(|()| end);
+        }
+        if stop() {
+            return Ok(End::Stopped);
+        }
+        input = match pipes.input_result.recv_timeout(LOOK) {
+            Ok(result) => Some(result),
+            Err(RecvTimeoutError::Timeout) if waits.elapsed() < patience => None,
+            Err(RecvTimeoutError::Timeout) => {
+                Some(Err(io::Error::new(io::ErrorKind::TimedOut, "The write of the input did not end with the process.")))
+            }
+            Err(RecvTimeoutError::Disconnected) => Some(Err(io::Error::other("The write of the input ended without a result."))),
+        };
     }
 }
 
@@ -429,12 +467,18 @@ mod tests {
     use std::cell::Cell;
 
     use super::{
-        Command, Duration, End, Instant, LAST_LINES, LONGEST, Limits, MOST, Machine, Pipes, Rest, capture, captured, last, over, read_lines, run,
-        size, sync_channel, unless_ended, watch,
+        Command, Duration, End, Instant, LAST_LINES, LONGEST, Limits, MOST, Machine, Pipes, Receiver, Rest, capture, captured, last, over,
+        read_lines, run, size, sync_channel, unless_ended, watch,
     };
 
     fn limits() -> Limits {
         Limits { machine: || None, ..Limits::new(Duration::from_secs(30), u64::MAX) }
+    }
+
+    /// The pipes of a child whose output can be read.
+    fn pipes(given: Receiver<()>, input_result: Receiver<io::Result<()>>) -> Pipes<()> {
+        let (_, output_errors) = sync_channel(1);
+        Pipes { given, output_errors, input_result }
     }
 
     #[test]
@@ -531,8 +575,8 @@ mod tests {
             let mut child = Command::new("sh").args(["-c", script]).spawn().unwrap();
             child.wait().unwrap();
             let (_sender, given) = sync_channel::<()>(1);
-            let (_failed, input_errors) = sync_channel(1);
-            let pipes = Pipes { given, input_errors };
+            let (_written, input_result) = sync_channel(1);
+            let pipes = pipes(given, input_result);
             let end = watch(&mut child, &pipes, &limits(), &|| false, None, Instant::now(), &mut |()| {});
             if code == 0 {
                 assert_eq!(end.unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -568,9 +612,9 @@ mod tests {
             child.wait().unwrap();
             let (sender, given) = sync_channel::<()>(1);
             drop(sender);
-            let (failed, input_errors) = sync_channel(1);
-            failed.send(io::ErrorKind::InvalidData.into()).unwrap();
-            let pipes = Pipes { given, input_errors };
+            let (written, input_result) = sync_channel(1);
+            written.send(Err(io::ErrorKind::InvalidData.into())).unwrap();
+            let pipes = pipes(given, input_result);
             let end = watch(&mut child, &pipes, &limits(), &|| false, None, Instant::now(), &mut |_| {});
             if code == 0 {
                 assert_eq!(end.unwrap_err().kind(), io::ErrorKind::InvalidData);
@@ -578,6 +622,59 @@ mod tests {
                 assert_eq!(end.unwrap(), End::Exit(Some(code)));
             }
         }
+    }
+
+    #[test]
+    fn a_successful_child_waits_for_the_end_of_its_input() {
+        let end = |result: Option<io::Result<()>>, stops: bool| {
+            let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+            child.wait().unwrap();
+            let (sender, given) = sync_channel::<()>(1);
+            drop(sender);
+            let (written, input_result) = sync_channel(1);
+            // the thread that writes the input keeps its sender after a result
+            let kept = result.is_some().then(|| written.clone());
+            // the third look at `stop` comes after those for the child and its output, so the input is what is waited for
+            let (looks, writer) = (Cell::new(0), Cell::new(Some((written, result))));
+            let stop = || {
+                looks.set(looks.get() + 1);
+                if looks.get() == 3
+                    && let Some((written, Some(result))) = writer.take()
+                {
+                    written.send(result).unwrap();
+                }
+                stops && looks.get() == 3
+            };
+            let end = watch(&mut child, &pipes(given, input_result), &limits(), &stop, None, Instant::now(), &mut |()| {});
+            assert_eq!(looks.get(), 3, "it waits for nothing more");
+            drop(kept);
+            end
+        };
+        assert_eq!(end(Some(Ok(())), false).unwrap(), End::Exit(Some(0)));
+        assert_eq!(end(Some(Err(io::ErrorKind::InvalidData.into())), false).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(end(None, false).unwrap_err().kind(), io::ErrorKind::Other, "the code that writes it panicked");
+        assert_eq!(end(None, true).unwrap(), End::Stopped);
+    }
+
+    #[test]
+    fn an_output_error_does_not_wait_for_the_input() {
+        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        child.wait().unwrap();
+        let (sender, given) = sync_channel::<()>(1);
+        drop(sender);
+        let (bad_output, output_errors) = sync_channel(1);
+        bad_output.send(io::ErrorKind::InvalidData.into()).unwrap();
+        let (_written, input_result) = sync_channel(1);
+        let looks = Cell::new(0);
+        // the third look at `stop` would be in the wait for the input
+        let stop = || {
+            looks.set(looks.get() + 1);
+            looks.get() == 3
+        };
+        let pipes = Pipes { given, output_errors, input_result };
+        let end = watch(&mut child, &pipes, &limits(), &stop, None, Instant::now(), &mut |()| {});
+        assert_eq!(end.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(looks.get(), 2);
     }
 
     #[test]
@@ -598,8 +695,8 @@ mod tests {
         child.wait().unwrap();
         let (sender, given) = sync_channel::<()>(1);
         drop(sender);
-        let (_, input_errors) = sync_channel(1);
-        let pipes = Pipes { given, input_errors };
+        let (_, input_result) = sync_channel(1);
+        let pipes = pipes(given, input_result);
         for limits in [Limits { time: Duration::ZERO, ..limits() }, Limits { quiet: Duration::ZERO, ..limits() }] {
             assert_eq!(watch(&mut child, &pipes, &limits, &|| false, None, start, &mut |_| {}).unwrap(), End::Exit(Some(3)));
         }

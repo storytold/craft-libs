@@ -5271,6 +5271,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
 The frame plugin: the per-pass and per-frame steps, with the inputs the app sets and the outputs it drains.
 
 - `craft_ui::runtime::frame::ChromeToggle`: `pub enum ChromeToggle { Panels, PanelsKeepTools, ShowPanels, Reveal(Option<super::env::RevealEdge>) }`. Which panels a window's chrome toggle hides (spec 1.8): the `window.toggle_panels` and `window.toggle_panels_keep_tools` commands.
+- `craft_ui::runtime::frame::Drawing`: `pub struct Drawing { pub in_pass: bool, pub root_passes: u64 }`. The passes as a thread that runs none of them sees them ([`WindowHost::drawing`](windows::WindowHost::drawing)).
 - `craft_ui::runtime::frame::FrameInput`: `pub struct FrameInput { pub root: RootEnv, pub commands: CommandInput, pub host: Option<Arc<Host>>, pub latched: Mods, pub app_modal: Option<ViewportId>, pub external_modal: bool, pub window_input: WindowInput, pub claimed_extensions: Vec<&'static str> }`. What the app sets before each frame.
   - `pub fn new(root: RootEnv) -> Self`. A frame with `root` and no host.
   - `pub fn claim_files(&mut self, extensions: &[&'static str])`. Adds `extensions` to the file drops the host takes itself ([`FrameInput::claimed_extensions`]).
@@ -5727,6 +5728,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn opens_windows(&self) -> bool`. Whether a viewport mount opened in the running viewport's pass shows in an OS window of its own, and not in its fallback layer: OS viewports are available and the running window is neither full screen nor, on Wayland, maximized.
   - `pub fn positions_reported(&self) -> bool`. Whether the platform reports where windows are on the desktop and moves them there; false on Wayland.
   - `pub fn visible(&self) -> bool`. Whether the running viewport's window is drawn; a minimized or covered window runs no UI pass, so this reads false only from the app's `logic`.
+  - `pub fn drawing(&self) -> crate::runtime::frame::Drawing`. Whether a pass runs now, and how many the root window has ended.
   - `pub fn is_open(&self, viewport: ViewportId) -> bool`. Whether `viewport`'s window is open this pass, measured or not.
   - `pub fn screenshot_facts(&self, viewport: ViewportId) -> Option<ScreenshotFacts>`. What a screenshot of `viewport` measures this pass; `None` when the viewport is not running.
   - `pub fn inject_move(&self, viewport: ViewportId, at: Pos2, mods: Mods, rest: f64)`. Queues a pointer move to `at` in `viewport` with `mods` held, delivered on a pass of its own; the modifiers stay held after it, and a button held by earlier injected input stays down, so the move drags.

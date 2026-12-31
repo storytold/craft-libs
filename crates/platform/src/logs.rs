@@ -55,7 +55,8 @@ pub const KEEP: usize = 2;
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Records kept in memory until the log file is attached.
 pub const MAX_PENDING: usize = 512;
-/// Held while one start rotates and prunes the logs, so two starts at once can't interleave.
+/// Held while one start rotates and prunes the logs, so two starts at once can't interleave, and while
+/// [`AppLogger::log_paths`], [`AppLogger::hand_over`] and [`AppLogger::take_back`] look at the other locks or change them.
 pub const ROTATE_LOCK: &str = "rotate.lock";
 
 /// The app's log file names, from its lower-case name: `photocraft` gives `photocraft.log`,
@@ -289,25 +290,59 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     // This start holds the owner lock (or the file system has no locks).
     let held = state.unwrap_or(false);
     for n in (1..=KEEP).rev() {
-        let writer = dir.join(names.writer_lock(n - 1));
-        match std::fs::rename(dir.join(names.numbered(n - 1)), dir.join(names.numbered(n))) {
-            Ok(()) => {
-                // The lock of a run that still writes the log goes with it.
-                let moved = dir.join(names.writer_lock(n));
-                let _ = std::fs::remove_file(&moved);
-                if is_held(&writer) {
-                    let _ = std::fs::rename(&writer, &moved);
-                }
-            }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            Err(_) => {}
-        }
-        // One left behind belongs to no log.
-        let _ = std::fs::remove_file(&writer);
+        move_log(dir, names, n)?;
     }
     let path = dir.join(names.numbered(0));
     let file = File::create(&path)?;
     Ok(LogFile { path, file, owner: held.then_some(owner), append_fallback: false })
+}
+
+/// Moves the log [`LogNames::numbered`]`(n - 1)`, when there is one, to the name of number `n`, over the log there. An
+/// error leaves both logs as they are.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_log(dir: &Path, names: LogNames, n: usize) -> std::io::Result<()> {
+    let (log, writer) = (dir.join(names.numbered(n - 1)), dir.join(names.writer_lock(n - 1)));
+    let moved = dir.join(names.writer_lock(n));
+    // The lock of a run that still writes the log goes with it, and goes first: without its lock the log would pass for
+    // that of an ended run.
+    let held = std::fs::symlink_metadata(&log).is_ok() && is_held(&writer);
+    // The run of the log that is there can still write it, so its lock is kept until that log is replaced.
+    let aside = dir.join(format!("{}.old", names.writer_lock(n)));
+    let replaced = held && std::fs::symlink_metadata(&moved).is_ok_and(|lock| lock.is_file()) && is_held(&moved);
+    if replaced {
+        std::fs::rename(&moved, &aside)?;
+    }
+    let put_back = || {
+        if replaced {
+            let _ = std::fs::rename(&aside, &moved);
+        }
+    };
+    if held {
+        std::fs::rename(&writer, &moved).inspect_err(|_| put_back())?;
+    }
+    match std::fs::rename(&log, dir.join(names.numbered(n))) {
+        Ok(()) if held => {
+            if replaced {
+                let _ = std::fs::remove_file(&aside);
+            }
+        }
+        Ok(()) => {
+            // It belongs to the log that was there.
+            let _ = std::fs::remove_file(&moved);
+        }
+        Err(e) => {
+            if held {
+                let _ = std::fs::rename(&moved, &writer);
+                put_back();
+            }
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e);
+            }
+        }
+    }
+    // One left behind belongs to no log.
+    let _ = std::fs::remove_file(&writer);
+    Ok(())
 }
 
 /// The most [`LogNames::retired_log`] names a start tries for one pid.
@@ -401,9 +436,10 @@ fn process_start() -> Option<String> {
         return (out.status.success() && !start.is_empty()).then(|| format!("ps {start}"));
     }
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    // The fields after the command name, which is in parentheses and may hold spaces; the start
-    // time is field 22 of the line, the 20th after the name.
+    // The fields after the command name, which is in parentheses and may hold spaces and bytes that
+    // are not UTF-8; the start time is field 22 of the line, the 20th after the name.
+    let stat = std::fs::read("/proc/self/stat").ok()?;
+    let stat = String::from_utf8_lossy(&stat);
     let rest = stat.get(stat.rfind(')')? + 1..)?;
     let start = rest.split_whitespace().nth(19)?;
     Some(format!("{} {start}", boot.trim()))
@@ -459,7 +495,7 @@ fn instance_runs(dir: &Path, names: LogNames, pid: u32) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn earlier_logs(dir: &Path, names: LogNames, current: Option<&Path>) -> Vec<PathBuf> {
     // A start meanwhile must not take the look at a lock for an instance that holds it.
-    let _guard = craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
+    let _guard = rotation_lock(dir);
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut ended: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
@@ -667,16 +703,23 @@ pub struct LogFile {
 /// (see [`AppLogger::hand_over`]). Otherwise it moves a non-empty file aside to
 /// `<stem>-<pid>.<n>.log` first, and appends when that move fails. While another logger in this
 /// process holds the file's lock, it returns an error with kind `WouldBlock`. Instance logs of exited instances, and the moved-aside logs, are each pruned to
-/// the newest [`KEEP`]. On a file system without locks every start rotates. [`ROTATE_LOCK`] serialises two starts at once.
+/// the newest [`KEEP`]. A handed-over log that is still written stays where it is, and this returns the error, when its
+/// `<stem>.writer.lock` cannot move with it. On a file system without locks every start rotates. [`ROTATE_LOCK`] serialises two starts at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rotate(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     // pc: apps/photocraft/src/logging.rs:177 (rotate_locked :186, prune_instance_logs :214)
     std::fs::create_dir_all(dir)?;
-    // Waits only for another start's few file operations; without locking support, go on.
-    let guard = craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
+    let guard = rotation_lock(dir);
     let log = rotate_locked(dir, names);
     drop(guard);
     log
+}
+
+/// Takes [`ROTATE_LOCK`] in `dir`. It waits only for the few file operations of another holder; `None` without locking
+/// support, and the caller goes on.
+#[cfg(not(target_arch = "wasm32"))]
+fn rotation_lock(dir: &Path) -> Option<HeldFile> {
+    craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|lock| lock.lock().is_ok()).map(HeldFile)
 }
 
 /// Where formatted lines go besides standard error: kept in memory until a file is attached,
@@ -787,7 +830,8 @@ pub struct AppLogger {
     /// The lock marking the attached file as in use (see [`rotate`]); held until exit.
     #[cfg(not(target_arch = "wasm32"))]
     owner: Mutex<Option<HeldLock>>,
-    /// Serializes [`Self::attach_dir`] and [`Self::log_paths`].
+    /// Serializes [`Self::attach_dir`], [`Self::log_paths`], [`Self::hand_over`] and [`Self::take_back`]. Taken before
+    /// [`ROTATE_LOCK`], and that one before `owner`.
     #[cfg(not(target_arch = "wasm32"))]
     attaching: Mutex<()>,
     /// The directory of the last [`Self::attach_dir`] and the file it opened there.
@@ -922,19 +966,31 @@ impl AppLogger {
         }
     }
 
+    /// [`rotation_lock`] of the directory with this run's log. [`Self::hand_over`] and [`Self::take_back`] hold it while
+    /// they change the locks: a look at a lock in [`Self::log_paths`] of any instance takes it for a moment, which must
+    /// not pass for an instance that holds it, and must not fall between two changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_rotation_lock(&self) -> Option<HeldFile> {
+        let log = self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|held| held.log.clone())?;
+        rotation_lock(log.parent()?)
+    }
+
     /// Hand the log over to a new instance of the app that this one is about to start in its
     /// place (a restart): unlock this instance's owner lock, keeping the log file open and the
     /// sink unchanged. Records keep going to the file if starting the replacement fails; call
     /// [`Self::take_back`] then. When this instance writes `<app>.log`, the new instance's
     /// [`Self::attach_dir`] renames it to `<app>.1.log`, where this instance's later records also
     /// go; `<app>.writer.lock`, renamed with it, keeps it out of [`LogPaths::earlier`] until this
-    /// instance exits. An instance writing `<app>-<pid>.log` keeps that log's lock until it exits, so no other
+    /// instance exits. When that lock cannot be taken, this instance keeps the owner lock and `<app>.log`, and the new
+    /// one writes `<app>-<pid>.log`. An instance writing `<app>-<pid>.log` keeps that log's lock until it exits, so no other
     /// start prunes the log while it is written, and leaves `<app>-<pid>.restart` beside it; a
     /// replacement with the same pid (a Unix `exec`) finds that marker and appends to the log. Any
     /// other start under that pid moves the log aside to `<app>-<pid>.<n>.log`. Call this after
     /// [`Self::attach_dir`] has returned.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn hand_over(&self) {
+        let _attaching = self.attaching.lock().unwrap_or_else(PoisonError::into_inner);
+        let _rotation = self.own_rotation_lock();
         let mut owner = self.owner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(held) = owner.as_mut() else { return };
         if held.handed_over {
@@ -943,7 +999,11 @@ impl AppLogger {
         if held.shared {
             // Before the unlock, after which a start can move the log and this lock with it.
             let writer = craft_atomic::open_lock_file(&held.log.with_file_name(self.names.writer_lock(0))).ok().map(HeldFile);
-            held.writer = writer.filter(|writer| try_hold(&writer.0).unwrap_or(false));
+            let Some(writer) = writer.filter(|writer| try_hold(&writer.0).unwrap_or(false)) else {
+                // Without it the log would pass for that of an ended run once a start has moved it.
+                return;
+            };
+            held.writer = Some(writer);
             let _ = held.file.0.unlock();
         } else if let Some(marker) = &held.restart {
             // Without the marker the replacement moves this log aside to `<app>-<pid>.<n>.log`
@@ -962,6 +1022,8 @@ impl AppLogger {
     /// then its log, and this instance's records keep going to the renamed one.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn take_back(&self) -> bool {
+        let _attaching = self.attaching.lock().unwrap_or_else(PoisonError::into_inner);
+        let _rotation = self.own_rotation_lock();
         match self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
             Some(held) if held.handed_over && !held.shared => {
                 // No replacement came: a later start under this pid must not append.

@@ -497,6 +497,70 @@ fn a_lock_that_holds_sizes_leaves_a_native_palette_resizable() {
     }
 }
 
+/// The size of a locked native palette is recorded for the app window too, so the palette has that size once it shows
+/// there. A move is not recorded, also when a resize follows it, and neither is the resize of a palette whose own panels
+/// may not move.
+#[trial]
+fn a_locked_native_palette_records_its_size_for_the_app_window_and_no_move() {
+    for os in [Os::Windows, Os::Mac] {
+        let rect_after = |locked: bool, rights: Permissions, places: &[Rect]| {
+            let mut dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
+            dock.specs = Tracked::new(Specs { rights, least: false, most: false, stepped: false, sized: false });
+            dock.holds_sizes = locked;
+            dock.frame(vec![]);
+            let start = dock.workspace.layout().floating[0].rect;
+            for &place in places {
+                dock.windows.child_info(info(true, place));
+                for _ in 0..3 {
+                    dock.frame(vec![]);
+                }
+            }
+            let palette = &dock.workspace.layout().floating[0];
+            let last = places.last().map(|place| place.size().into());
+            assert_eq!(palette.native.as_ref().map(|native| native.normal.size), last, "{os:?}: the OS window's own place");
+            (start, palette.rect)
+        };
+        let grown = Vec2::new(60.0, 40.0);
+        let wider = Rect::from_min_size(FLOAT_AT.min, FLOAT_AT.size() + grown);
+        let (start, free) = rect_after(false, Permissions::ALL, &[wider]);
+        assert_eq!(free.size(), start.size() + grown, "{os:?}: an unlocked palette records its size");
+
+        let locked = |places: &[Rect]| rect_after(true, Permissions::ALL, places).1;
+        let resized = Rect::from_min_size(start.min, start.size() + grown);
+        assert_eq!(locked(&[wider]), resized, "{os:?}: a locked one records it at its place");
+        let by_the_left_top = Rect::from_min_max(FLOAT_AT.min - grown, FLOAT_AT.max);
+        assert_eq!(locked(&[by_the_left_top]), Rect::from_min_max(start.min - grown, start.max), "{os:?}: the other corner stays");
+        let away = Vec2::new(30.0, 20.0);
+        assert_eq!(locked(&[FLOAT_AT.translate(away)]), start, "{os:?}: the lock refuses the move");
+        assert_eq!(locked(&[FLOAT_AT.translate(away), wider.translate(away)]), resized, "{os:?}: a resize brings no move along");
+
+        let mut fixed = Permissions::ALL;
+        fixed.movable = false;
+        assert_eq!(rect_after(true, fixed, &[wider]).1, start, "{os:?}: the panel's own permissions still count");
+    }
+}
+
+/// A native palette that the system maximizes or shows in full screen keeps its own size for the app window, with and
+/// without a lock.
+#[trial]
+fn the_size_of_a_maximized_native_palette_is_not_its_size_in_the_app_window() {
+    for locked in [false, true] {
+        for full_screen in [false, true] {
+            let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+            dock.holds_sizes = locked;
+            dock.frame(vec![]);
+            let start = dock.workspace.layout().floating[0].rect;
+            let filled = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0));
+            let held = ViewportInfo { maximized: Some(!full_screen), fullscreen: Some(full_screen), ..info(true, filled) };
+            dock.windows.child_info(held);
+            for _ in 0..3 {
+                dock.frame(vec![]);
+            }
+            assert_eq!(dock.workspace.layout().floating[0].rect, start, "locked: {locked}, full screen: {full_screen}");
+        }
+    }
+}
+
 /// `DockArea::raise` of a panel in a native palette focuses the palette's OS window once, in the pass it is given in;
 /// a pass without it sends nothing.
 #[trial]

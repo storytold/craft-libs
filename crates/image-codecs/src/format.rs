@@ -374,7 +374,7 @@ fn format_caps(format: Format) -> FormatCaps {
         Format::Fits => FormatCaps { depths: &[S::U8, S::U16, S::F32], layouts: &[L::Gray, L::Rgb], alpha: false, text: true, ..base },
         // `text`: the DPX header fields only (see `fidelity_warnings_with`).
         Format::Dpx => FormatCaps { depths: &[S::U8, S::U16], layouts: &[L::Gray, L::Rgb, L::Rgba], text: true, ..base },
-        // GrayA is widened to RGBA at the same depth; the 16-bit alpha header is corrected.
+        // GrayA is widened to RGBA at the same depth.
         Format::Jxl => FormatCaps {
             read: cfg!(feature = "jxl"),
             write: cfg!(feature = "jxl-encode"),
