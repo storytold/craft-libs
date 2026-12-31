@@ -50,6 +50,10 @@ pub struct Common {
     pub(crate) fill_weight: Option<f32>,
     /// `CanvasControl::canvas_layer`: where a canvas control paints among the canvas's controls.
     pub(crate) canvas_layer: super::CanvasLayer,
+    /// `Props::adjust`.
+    pub(crate) adjust: Option<crate::style::Adjustments>,
+    /// The changes of the scopes around it that ran on the component (`Change`).
+    pub(crate) taken: super::Taken,
 }
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
@@ -92,6 +96,8 @@ impl Common {
             live: Live::Idle,
             fill_weight: None,
             canvas_layer: super::CanvasLayer::Shown,
+            adjust: None,
+            taken: super::Taken::NONE,
         }
     }
 }
@@ -171,6 +177,37 @@ pub trait Props: Meta + Sized {
         self
     }
 
+    /// Changes this instance's style with `adjust`, after the app-wide adjustments and those of the scopes around it.
+    /// Several run in the order added.
+    /// It reaches the component's own style; `Overrides::adjust` also reaches the components a composite is made of.
+    fn adjust(mut self, adjust: &'static crate::style::Adjust<Self::Style>) -> Self
+    where
+        Self: super::Component,
+    {
+        self.common_mut(Internal::new()).adjust.get_or_insert_default().extend([adjust as &'static dyn crate::style::AnyAdjust]);
+        self
+    }
+
+    /// The component with the changes the scopes around `ui` make to it (`Change`), for one that is measured where its
+    /// size is needed before it shows: `Text::new(name).with_changes(ui).measure_in(ui, Proposal::Ideal)`. Each change
+    /// runs once, so a component measured this way, once or several times, and then shown is changed once. Showing a
+    /// component, and measuring one with `MeasureCx::built_child`, does this by itself.
+    fn with_changes(self, ui: &egui::Ui) -> Self
+    where
+        Self: super::Component,
+    {
+        if crate::runtime::env::Env::changing(ui.ctx()) { self.with_changes_of(&crate::runtime::env::Env::of(ui)) } else { self }
+    }
+
+    /// [`with_changes`](Self::with_changes) for a component measured in `env`, with no `Ui`
+    /// (`ShowContainer::measure_with_env`). The component is then shown in that scope or in one inside it.
+    fn with_changes_of(self, env: &crate::runtime::env::Env) -> Self
+    where
+        Self: super::Component,
+    {
+        super::changed(self, env)
+    }
+
     /// The tooltip.
     fn tooltip(mut self, tooltip: impl Into<Tooltip>) -> Self {
         self.common_mut(Internal::new()).tooltip = Some(tooltip.into());
@@ -208,9 +245,14 @@ pub trait Props: Meta + Sized {
     }
 
     /// The letter that activates the component from the keyboard, reported as its AccessKit `access_key`. The
-    /// component that owns the key handling reads the letter; the node only reports it.
+    /// component that owns the key handling reads the letter; the node only reports it. A control that shows its own
+    /// label after it (a check box, a radio button, a switch) also underlines the first character of the label that
+    /// types the letter while Alt is held, never on macOS; [`access_key_at`](Props::access_key_at) picks the character.
+    /// A later call replaces the character an earlier `access_key_at` set.
     fn access_key(mut self, key: char) -> Self {
-        self.common_mut(Internal::new()).access_key = Some(key);
+        let common = self.common_mut(Internal::new());
+        common.access_key = Some(key);
+        common.access_at = None;
         self
     }
 
@@ -321,6 +363,8 @@ pub struct Resolved<'p> {
     pub(crate) canvas_layer: super::CanvasLayer,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
+    /// `Common.adjust`.
+    pub(crate) adjust: Option<&'p crate::style::Adjustments>,
     /// The padding the shape's props add on every side, over the style's: a collection's `ContainerProps::pad`.
     pub(crate) pad: f32,
     /// `Common.description`.

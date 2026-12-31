@@ -719,10 +719,10 @@ pub(crate) fn compute_positions(
 mod tests {
     use kurbo::{
         Affine, BezPath, CubicBez, Line, ParamCurve, ParamCurveExtrema, ParamCurveNearest, PathEl,
-        PathSeg, Point, QuadBez, Shape,
+        PathSeg, Point, QuadBez,
     };
 
-    use crate::{Segments, sweep::Correctness, topology::Topology};
+    use crate::{Segments, geom::signed_area, sweep::Correctness, topology::Topology};
 
     use super::{PositionedOutputSeg, height_map, horizontal_error_weight, settled_cubic};
 
@@ -1001,7 +1001,7 @@ mod tests {
         let out = crate::binary_op_with_eps(&a, &b, fill, op, 1e-6).unwrap();
         let mut area = 0.0;
         for contour in out.contours() {
-            area += contour.path.area().abs();
+            area += signed_area(&contour.path).abs();
             let d = farthest_from(&contour.path, &inputs);
             assert!(d < 1e-5, "{d}");
         }
@@ -1030,10 +1030,10 @@ mod tests {
                     correctness,
                 )
                 .unwrap();
-                let out = top.contours(|w| w.shape_a != 0 || w.shape_b != 0);
+                let out = top.try_contours(|w| w.shape_a != 0 || w.shape_b != 0).unwrap();
                 let mut area = 0.0;
                 for contour in out.contours() {
-                    area += contour.path.area().abs();
+                    area += signed_area(&contour.path).abs();
                     let d = farthest_from(&contour.path, &inputs);
                     assert!(d < 1e-5, "{xv} {correctness:?}: {d}");
                 }

@@ -104,6 +104,48 @@ pub(super) fn mid(segs: &[Seg]) -> Option<Point> {
     segs.get(segs.len() / 2).map(|s| s.c.eval(0.5))
 }
 
+/// The middle of a run of segments, to tell whether it is a copy of another run with the same ends.
+/// On a run within `flat` of a straight line it is halfway between the ends, so that a line and a
+/// straight cubic over it have the same middle: [`mid`] is off the middle of a straight cubic whose
+/// handles have different lengths.
+pub(super) fn copy_mid(segs: &[Seg], flat: f64) -> Option<Point> {
+    // Half of the parameter is halfway for handles of the same length, as those of a drawn line are.
+    let even = matches!(segs, [s] if s.c.p1 - s.c.p0 == s.c.p3 - s.c.p2);
+    let halfway = if even { None } else { straight_mid(segs, flat) };
+    halfway.or_else(|| mid(segs))
+}
+
+/// The point of `segs` halfway between its ends, when the run stays within `flat` of the line between
+/// them and does not turn back along it.
+fn straight_mid(segs: &[Seg], flat: f64) -> Option<Point> {
+    /// A cubic that never turns back has handles at most this part of its length past its ends.
+    const PAST: f64 = 1.0 / 3.0;
+    let (start, end) = (segs.first()?.c.p0, segs.last()?.c.p3);
+    let chord = end - start;
+    let len = chord.hypot();
+    let dir = chord / len;
+    let along = |p: Point| (p - start).dot(dir);
+    let reach = -PAST * len - flat..=(1.0 + PAST) * len + flat;
+    // A run without a length has no direction, and its numbers are in no range.
+    let on_line = |p: Point| (p - start).cross(dir).abs() <= flat && reach.contains(&along(p));
+    if !segs.iter().all(|s| [s.c.p1, s.c.p2, s.c.p3].into_iter().all(on_line)) {
+        return None;
+    }
+    let half = 0.5 * len;
+    let c = segs.iter().find(|s| along(s.c.p3) >= half)?.c;
+    let (mut lo, mut hi) = (0.0, 1.0);
+    // Each turn finds one more binary digit of the parameter.
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let t = 0.5 * (lo + hi);
+        if along(c.eval(t)) < half {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    Some(c.eval(hi))
+}
+
 /// Rectangles looked up by a point inside them, when there are too many to test one by one for
 /// every point (the map asks once per edge and once per hole, so a scan of them all made it
 /// quadratic in the input, #937). A grid of cells over their bounds, each cell listing the
@@ -112,7 +154,7 @@ pub(super) fn mid(segs: &[Seg]) -> Option<Point> {
 /// covering too many cells (a long diagonal's bounds take in most of the art, so an index of the
 /// bounds alone scanned a diagonal hatch whole for every point) is filed under the cells of a
 /// smaller footprint instead ([`Self::with_footprint`]), or, failing that, scanned for every point.
-pub(super) struct RectIndex<T> {
+pub(crate) struct RectIndex<T> {
     items: Vec<(kurbo::Rect, T)>,
     /// The grid's top-left corner, cell size and column count; `cells` lists the items touching
     /// each cell, row by row.
@@ -161,7 +203,7 @@ impl<T> RectIndex<T> {
     /// lookup's tolerance of it. The bounds themselves (`new`) suit items as compact as their
     /// bounds; a long diagonal segment is better filed under the bounds of its pieces, about a
     /// cell long each, which take in the cells along it rather than every cell its bounds cover.
-    pub(super) fn with_footprint(items: Vec<(kurbo::Rect, T)>, footprint: impl Fn(&kurbo::Rect, &T, f64) -> Vec<kurbo::Rect>) -> Self {
+    pub(crate) fn with_footprint(items: Vec<(kurbo::Rect, T)>, footprint: impl Fn(&kurbo::Rect, &T, f64) -> Vec<kurbo::Rect>) -> Self {
         let n = items.len().max(1);
         let all = items.iter().map(|(r, _)| *r).filter(kurbo::Rect::is_finite).reduce(|a, b| a.union(b)).unwrap_or(kurbo::Rect::ZERO);
         // A cell's side holds one rectangle on average; a grid of collinear rectangles (zero area)
@@ -221,7 +263,7 @@ impl<T> RectIndex<T> {
 
     /// The items whose rectangle, grown by `tol`, holds `p` (and, with a footprint, one of whose
     /// footprint rectangles is within `tol` of it).
-    pub(super) fn at(&self, p: Point, tol: f64) -> impl Iterator<Item = &T> {
+    pub(crate) fn at(&self, p: Point, tol: f64) -> impl Iterator<Item = &T> {
         let mut found: Vec<usize> = self.listed(p, tol).collect();
         found.sort_unstable();
         found.dedup();
@@ -252,7 +294,7 @@ impl<T> RectIndex<T> {
 
 /// A segment's footprint in a [`RectIndex`]: the bounds of its pieces about a cell long, so a long
 /// diagonal is filed under the cells along it, not under every cell its bounds cover.
-pub(super) fn segment_footprint(bounds: &kurbo::Rect, seg: &PathSeg, cell: f64) -> Vec<kurbo::Rect> {
+pub(crate) fn segment_footprint(bounds: &kurbo::Rect, seg: &PathSeg, cell: f64) -> Vec<kurbo::Rect> {
     let pieces = (bounds.width().max(bounds.height()) / cell).ceil();
     // A count past the cap gives longer pieces, each filed under more cells.
     if pieces.is_nan() || pieces <= 1.0 {

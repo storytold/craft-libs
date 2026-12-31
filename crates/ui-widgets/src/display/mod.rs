@@ -37,7 +37,10 @@ pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
 pub use status_card::{StatusCard, StatusCardStyle, StatusCardTitleSize};
 pub use target_mark::{TargetMark, TargetMarkStyle};
 pub use target_note::{TargetNote, TargetNoteStyle};
-pub use text::{Elide, Shade, Text, TextStyle, grown_role};
+#[allow(deprecated, reason = "the old name stays until no app uses it")]
+pub use text::grown_role;
+pub(crate) use text::row_for;
+pub use text::{Elide, Shade, Text, TextStyle, grown_look};
 pub use words::DisplayWords;
 
 use crate::contract::Common;

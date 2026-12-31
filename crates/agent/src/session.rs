@@ -3,9 +3,9 @@
 //! program's own conversation on the next turn.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -351,6 +351,7 @@ impl Agent {
     pub fn save_history(&self, path: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec(&self.history()).map_err(|e| format!("can't encode the conversation: {e}"))?;
         crate::check_size(&bytes)?;
+        let _saves = lock_saves();
         if self.left_unread(path) {
             crate::set_aside(path)?;
             self.set_unread(path, false);
@@ -457,6 +458,21 @@ impl HistoryFile {
     fn is_of(&self, chat: Option<u64>) -> bool {
         chat.is_none() || self.chat == chat
     }
+}
+
+/// Held while a conversation is saved, and while the panel gives a renamed one its name back. The rename that does so
+/// can take two steps on a volume without a better one, and a conversation saved between them would be lost.
+static SAVES: Mutex<()> = Mutex::new(());
+
+/// Wait for the saves of other threads, and hold back theirs.
+pub(crate) fn lock_saves() -> MutexGuard<'static, ()> {
+    SAVES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a save has to wait now.
+#[cfg(all(test, feature = "ui"))]
+pub(crate) fn saves_are_held() -> bool {
+    matches!(SAVES.try_lock(), Err(std::sync::TryLockError::WouldBlock))
 }
 
 /// Whether nothing at `path` has to be kept from `chat`: there is no file, or one that can be read back

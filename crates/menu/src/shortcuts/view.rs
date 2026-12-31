@@ -22,7 +22,7 @@ use craft_ui::buttons::Link;
 use craft_ui::contract::{BodyCx, CollectionEvent, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft_ui::display::Icon;
 use craft_ui::layout_components::{Grid, Row, Stack};
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{IconSpec, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::motion::Animate as _;
 use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
@@ -41,6 +41,10 @@ const PANES: [ColumnWidth; 2] = [ColumnWidth::fill(TABLE_SHARE), ColumnWidth::fi
 
 /// One frame of the dialog body.
 pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
+    if !env.options.editable || env.sets.is_none() || env.options.layout == Layout::CommandLists {
+        // Drop unavailable forms so they cannot take Escape.
+        state.set_form = None;
+    }
     let now = cx.now();
     state.tick(env, now);
     if let Some(at) = state.wake() {
@@ -221,7 +225,7 @@ pub(super) fn warn_link(ui: &mut Ui, text: String, salt: &'static str, n: usize)
     let mut followed = false;
     Row::new().show(ui, |ui, _| {
         Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).show(ui);
-        followed = clicked(&Link::new(text.clone()).tone(Tone::Warn).id_salt((salt, n)).show(ui));
+        followed = clicked(&Link::new(text.clone()).tone(Tone::Warn).wrap(Wrap::Wrap).id_salt((salt, n)).show(ui));
     });
     followed
 }

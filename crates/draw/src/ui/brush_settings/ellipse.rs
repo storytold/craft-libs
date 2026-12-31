@@ -109,30 +109,34 @@ pub fn ellipse_drag(grab: TipEllipseGrab, at: Vec2, angle: TipAngle, radius: f32
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TipEllipseStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The least size: the disc's diameter. Change `surface.radius` with it, or its corners stay as round as before.
+    /// The disc fills the rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The rules through the disc's centre.
-    cross: Stateful<StyleColor>,
+    pub cross: Stateful<StyleColor>,
     /// The ellipse's outline.
-    outline: Stateful<StyleColor>,
+    pub outline: Stateful<StyleColor>,
     /// The ellipse's fill.
-    wash: Stateful<StyleColor>,
+    pub wash: Stateful<StyleColor>,
     /// The arrow and the dots' ring.
-    accent: Stateful<StyleColor>,
+    pub accent: Stateful<StyleColor>,
     /// The dots' fill.
-    dot_fill: Stateful<StyleColor>,
+    pub dot_fill: Stateful<StyleColor>,
     /// The ellipse's major radius over the disc's.
-    share: f32,
+    pub share: f32,
     /// The radius of a dot.
-    dot: f32,
+    pub dot: f32,
     /// The length and width of the arrow's head.
-    head: Vec2,
-    /// How far from a dot's centre a press still grabs it.
-    reach: f32,
+    pub head: Vec2,
+    /// How far from a dot's centre a press still grabs it: change it with `dot`.
+    pub reach: f32,
 }
 
 /// Photoshop's angle and roundness widget: a disc with cross lines, the tip's ellipse, an arrow

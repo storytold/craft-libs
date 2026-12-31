@@ -5,7 +5,7 @@ use super::scroll::scroll_of;
 use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
 use crate::contract::{
-    BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, InBar, InMenu, LeastWidth, Mount, Pad, PadEdges, PanelRules, SectionRhythm, Sizing,
+    BandFill, ContainerProps, ContainerStyle, FooterPlace, Gap, HeaderParts, InBar, InMenu, LeastWidth, Mount, Pad, PadEdges, PanelRules, Sizing,
 };
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
@@ -67,12 +67,13 @@ pub fn pad_of(tokens: &UiTokens, pad: Pad) -> f32 {
     }
 }
 
-/// A container's padding on each side along each axis: its tier on `edges`, none on the others.
-pub(super) fn pad_vec(tokens: &UiTokens, pad: Pad, edges: PadEdges) -> Vec2 {
+/// A container's padding on each side along each axis: its points or its tier on `edges`, none on the others.
+pub(super) fn pad_vec(tokens: &UiTokens, props: &ContainerProps, edges: PadEdges) -> Vec2 {
     // A message box's margins differ along the two axes; every other tier is one value.
-    let (x, y) = match pad {
-        Pad::Message => (tokens.tokens().space.pad.message_x, tokens.tokens().space.pad.message_y),
-        _ => (pad_of(tokens, pad), pad_of(tokens, pad)),
+    let (x, y) = match (props.pad_points, props.pad) {
+        (Some(points), _) => (points.x, points.y),
+        (None, Pad::Message) => (tokens.tokens().space.pad.message_x, tokens.tokens().space.pad.message_y),
+        (None, pad) => (pad_of(tokens, pad), pad_of(tokens, pad)),
     };
     match edges {
         PadEdges::All => Vec2::new(x, y),
@@ -81,19 +82,20 @@ pub(super) fn pad_vec(tokens: &UiTokens, pad: Pad, edges: PadEdges) -> Vec2 {
     }
 }
 
-/// The room the rules between a container's regions take, in points: the divider rule's width on the display for each
+/// The room the rules between a container's regions take, in points: the rule's width on the display for each
 /// rule the container draws, none for one it doesn't. Each rule lies in a band of its own, so it shares no pixel with
-/// a region's content at any scale. Under `SectionRhythm::Spaced` the rule above a header has room around it.
+/// a region's content at any scale. The rule above a header has the room around it `ContainerStyle` gives it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RuleBands {
     /// Before the rule above the header: what makes the gap the container's `Stack` leaves before it up to
-    /// `space.gap.section`.
+    /// `ContainerStyle::rule_lead`.
     pub(super) lead: f32,
     /// Above a header with `HeaderRegion::rule_above`.
     pub(super) above: f32,
-    /// Between the rule above and the header: `space.gap.row`.
+    /// Between the rule above and the header: `ContainerStyle::rule_trail`.
     pub(super) trail: f32,
-    /// Between a stacked header and its rule: `HeaderRegion::rule_gap`, none without a rule.
+    /// Between a stacked header and its rule: `ContainerStyle::header_lead`, else `HeaderRegion::rule_gap`; none
+    /// without a rule.
     pub(super) under_lead: f32,
     /// Under a stacked header with `HeaderRegion::rule`, before its gap.
     pub(super) under: f32,
@@ -105,26 +107,27 @@ pub(super) struct RuleBands {
 }
 
 impl RuleBands {
-    /// The bands of `props`' rules under `env` on a display of `pixels_per_point`, for a container whose flow start is
-    /// `start` (`layout::flow_start`). A rule above separates the container from what precedes it in flow: right after
+    /// The bands of `props`' rules under `env` and `look` on a display of `pixels_per_point`, for a container whose flow
+    /// start is `start` (`layout::flow_start`). A rule above separates the container from what precedes it in flow: right after
     /// a rule there is none, and at its flow's start nothing precedes it to stand off from.
-    pub(super) fn of(props: &ContainerProps, env: &Env, pixels_per_point: f32, start: Option<bool>) -> Self {
+    pub(super) fn of(props: &ContainerProps, env: &Env, look: &ContainerStyle, (pixels_per_point, start): (f32, Option<bool>)) -> Self {
         let tokens = &env.tokens;
-        let width = rule_look(tokens, RuleKind::Divider).width.points(pixels_per_point);
+        let width_of = |own: Option<RuleWidth>| room_of(own.unwrap_or_else(|| rule_look(tokens, RuleKind::Divider).width).points(pixels_per_point));
+        let width = width_of(look.rule.map(|rule| rule.width));
         let on = |rule: bool| if rule { width } else { 0.0 };
-        let above = on(start != Some(true) && props.header.is_some_and(|header| header.rule_above));
-        let spaced = above > 0.0 && env.get::<SectionRhythm>() == SectionRhythm::Spaced;
-        let gaps = &tokens.tokens().space.gap;
+        let has_above = start != Some(true) && props.header.is_some_and(|header| header.rule_above);
+        let above = if has_above { width_of(look.rule_above_look.map(|rule| rule.line.width)) } else { 0.0 };
         let stack_gap = env.flow_gap().unwrap_or(0.0);
         let under = on(props.header.is_some_and(|header| header.rule && !header.inline));
-        let under_lead = match props.header.and_then(|header| header.rule_gap) {
-            Some(gap) if under > 0.0 => gap_of(tokens, gap),
-            _ => 0.0,
+        let under_lead = match (look.header_lead, props.header.and_then(|header| header.rule_gap)) {
+            _ if under <= 0.0 => 0.0,
+            (Some(lead), _) => room_of(lead),
+            (None, gap) => gap.map_or(0.0, |gap| gap_of(tokens, gap)),
         };
         RuleBands {
-            lead: if spaced && start.is_none() { (gaps.section - stack_gap).max(0.0) } else { 0.0 },
+            lead: if above > 0.0 && start.is_none() { room_of(look.rule_lead - stack_gap) } else { 0.0 },
             above,
-            trail: if spaced { gaps.row } else { 0.0 },
+            trail: if above > 0.0 { room_of(look.rule_trail) } else { 0.0 },
             under_lead,
             under,
             footer: on(props.footer.is_some_and(|footer| footer.rule)),
@@ -147,20 +150,24 @@ pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
 /// Where `props`' ruled stacked header stands, so its row is centered between the top edge and the rule with its
 /// `HeaderRoom` share of the padding above and under it: the room the header takes under its row, and how far it rises
 /// into the padding above it. `pad` is the padding the container applies above its regions (`BodyHooks::pads`), none
-/// where its padding edges leave the top unpadded. None for a header with no rule or with a fill band, which starts at
-/// the top edge.
-pub(super) fn header_room_of(props: &ContainerProps, pad: f32) -> HeaderPlace {
-    let Some(header) = props.header.filter(|_| keeps_header_room(props)) else {
+/// where its padding edges leave the top unpadded. None for a header that keeps no such room (`keeps_header_room`).
+pub(super) fn header_room_of(props: &ContainerProps, look: &ContainerStyle, pad: f32) -> HeaderPlace {
+    let Some(header) = props.header.filter(|_| keeps_header_room(props, look)) else {
         return HeaderPlace::default();
     };
     let kept = pad * header.room.share();
     HeaderPlace { under: kept, rise: pad - kept, give: kept - pad * header.room.least_share() }
 }
 
-/// Whether `props`' header keeps a `HeaderRoom` share of the padding round its row: a stacked header with a rule and
-/// no fill band.
-pub(super) fn keeps_header_room(props: &ContainerProps) -> bool {
-    props.header.is_some_and(|header| header.rule && !header.inline && header.fill.is_none())
+/// Whether `props`' header keeps a `HeaderRoom` share of the padding round its row: a stacked header with a rule or
+/// the band `look` adds. A band the container asks for itself starts at the top edge with its header's row.
+pub(super) fn keeps_header_room(props: &ContainerProps, look: &ContainerStyle) -> bool {
+    adds_band(props, look) || props.header.is_some_and(|header| header.rule && !header.inline && header.fill.is_none())
+}
+
+/// Whether `look` puts a band behind `props`' stacked header, which asks for none itself.
+pub(super) fn adds_band(props: &ContainerProps, look: &ContainerStyle) -> bool {
+    look.header_fill.is_some() && props.header.is_some_and(|header| !header.inline && header.fill.is_none())
 }
 
 /// Where a ruled stacked header stands against the container's padding (`header_room_of`).
@@ -188,9 +195,31 @@ impl HeaderPlace {
     }
 }
 
-/// The space `props`' stacked header leaves before the body: its `HeaderRegion::gap`, none without one.
-pub(super) fn header_gap_of(props: &ContainerProps, tokens: &UiTokens) -> f32 {
-    props.header.and_then(|header| header.gap).map_or(0.0, |gap| gap_of(tokens, gap))
+/// The space `props`' stacked header leaves before the body: `ContainerStyle::header_gap`, else its
+/// `HeaderRegion::gap`, none without one.
+pub(super) fn header_gap_of(props: &ContainerProps, look: &ContainerStyle, tokens: &UiTokens) -> f32 {
+    let Some(header) = props.header else { return 0.0 };
+    match look.header_gap {
+        Some(gap) if !header.inline => room_of(gap),
+        _ => header.gap.map_or(0.0, |gap| gap_of(tokens, gap)),
+    }
+}
+
+/// The space above the content of `props`' footer: `ContainerStyle::footer_gap`, else its `FooterRegion::gap`, none
+/// without one.
+pub(super) fn footer_gap_of(props: &ContainerProps, look: &ContainerStyle, tokens: &UiTokens) -> f32 {
+    let Some(footer) = props.footer else { return 0.0 };
+    look.footer_gap.map_or_else(|| footer.gap.map_or(0.0, |gap| gap_of(tokens, gap)), room_of)
+}
+
+/// The space between the body and `props`' end region: `ContainerStyle::end_gap`, else its `EndRegion::gap`.
+pub(super) fn end_gap_of(props: &ContainerProps, look: &ContainerStyle, tokens: &UiTokens) -> f32 {
+    look.end_gap.map_or_else(|| gap_of(tokens, props.end.map_or(Gap::Tight, |end| end.gap)), room_of)
+}
+
+/// The room a look's `value` gives: none where it is negative or not finite, as for a scroll bar's lane.
+fn room_of(value: f32) -> f32 {
+    if value.is_finite() { value.max(0.0) } else { 0.0 }
 }
 
 impl Gap {
@@ -237,6 +266,9 @@ pub(super) fn rect_of(parts: [f32; 4]) -> Rect {
 /// The regions of a container inside its rect.
 pub(super) struct Regions {
     pub(super) header: Rect,
+    /// The band behind the header: the header's rect where the container asks for it, and for one `ContainerStyle` adds
+    /// the container's width from its top edge, or from the rule above the header, to the rule under it.
+    pub(super) band: Option<Rect>,
     pub(super) body: Rect,
     /// The end region: the line's end edge, as high as the line or, full height, from under the header to the
     /// container's bottom, less a footer placed in it.
@@ -262,8 +294,21 @@ impl Regions {
         } else {
             self.header.min.y = self.header.min.y.max(edge + band);
         }
+        if props.header.is_some_and(|header| header.fill.is_some()) {
+            self.band = Some(self.header);
+        } else if let (Some(added), [None, ..]) = (self.band.as_mut(), &self.rules) {
+            // An added band covers the room of the grip too.
+            added.min.y = edge;
+        }
         self
     }
+}
+
+/// The rules above and under a header, each in its band, and the band an app added behind it.
+struct HeaderRules {
+    above: Option<(Rect, RectSide)>,
+    under: Option<(Rect, RectSide)>,
+    behind: Option<Rect>,
 }
 
 /// The sizes of the header, footer and end region that the regions are placed from (zero or `None` for a region the
@@ -306,28 +351,37 @@ impl RegionFrame<'_> {
 }
 
 /// The divider along the inner edge of an edge pane with `edge_rule`, inside `rect`: the edge toward the window's
-/// centre (`RectSide::toward_centre`).
-pub(super) fn paint_edge_rule(ui: &mut Ui, props: &ContainerProps, env: &Env, rect: Rect) {
+/// centre (`RectSide::toward_centre`). It has the look `rule`, or the theme's.
+pub(super) fn paint_edge_rule(ui: &mut Ui, props: &ContainerProps, env: &Env, rule: Option<RuleLook>, rect: Rect) {
     let Mount::Pane(pane) = &props.mount else { return };
     let Some(side) = RectSide::toward_centre(pane.edge, env.direction.is_rtl()).filter(|_| props.edge_rule) else { return };
-    let rule = rule_look(&env.tokens, RuleKind::Divider);
+    let rule = rule.unwrap_or_else(|| rule_look(&env.tokens, RuleKind::Divider));
     ui.painter().extend(Rule::edge(&rule, rect, side, ui.ctx().pixels_per_point()));
 }
 
-/// The divider rules above and under the header, beside the footer and beside the end region, each in its band. The rule
-/// above the header separates two parts of a panel, so it has the look of the scope's [`PanelRules`], in a menu the
-/// theme's, and in a bar or a tool rail the look set for its rules ([`BarRules`]). Its glow keeps to the smaller of the
-/// rooms above and below the rule. The room above holds `flow_gap`, the gap the flow leaves before the container
+/// The rules above and under the header, beside the footer and beside the end region, each in its band, in the looks of
+/// `style`. Where it sets none, the rule above the header, which separates two parts of a panel, has the look of the
+/// scope's [`PanelRules`], in a menu the theme's, and in a bar or a tool rail the look set for its rules ([`BarRules`]),
+/// and the other rules are the theme's, or the look set for the rules of a bar or a tool rail, which `inner`, the env of
+/// the container's regions, holds for the bar or rail itself too. The glow above keeps to the smaller of the rooms above
+/// and below the rule. The room above holds `flow_gap`, the gap the flow leaves before the container
 /// (`CxCore::flow_gap`), so the glow may paint that far above the container, within `clip`, the clip of the place it is
-/// in. The other rules are the theme's, and in a bar or a tool rail the look set for its rules, which `inner`, the env of
-/// the container's regions, holds for the bar or rail itself too.
-pub(super) fn paint_rules(ui: &mut Ui, env: &Env, inner: &Env, regions: &Regions, bands: &RuleBands, flow_gap: Option<f32>, clip: Rect) {
+/// in.
+pub(super) fn paint_rules(
+    ui: &mut Ui,
+    (env, inner): (&Env, &Env),
+    style: &ContainerStyle,
+    regions: &Regions,
+    bands: &RuleBands,
+    flow_gap: Option<f32>,
+    clip: Rect,
+) {
     let bar_rules = |env: &Env| if env.get::<InMenu>().0 { BarRules::default() } else { env.get::<BarRules>() };
     let ppp = ui.ctx().pixels_per_point();
     let [above, rest @ ..] = &regions.rules;
     if let Some((band, _)) = above {
         let themed = env.get::<InBar>().0 || env.get::<InMenu>().0;
-        let look = bar_rules(env).look(&env.tokens, themed, env.get::<PanelRules>());
+        let look = style.rule_above_look.unwrap_or_else(|| bar_rules(env).look(&env.tokens, themed, env.get::<PanelRules>()));
         let room = (bands.lead + flow_gap.unwrap_or(0.0)).min(bands.trail);
         let mut painter = ui.painter().clone();
         if look.glow.is_some() {
@@ -340,7 +394,7 @@ pub(super) fn paint_rules(ui: &mut Ui, env: &Env, inner: &Env, regions: &Regions
     if rest.iter().all(Option::is_none) {
         return;
     }
-    let rule = bar_rules(inner).look(&inner.tokens, true, PanelRules::Theme).line;
+    let rule = style.rule.unwrap_or_else(|| bar_rules(inner).look(&inner.tokens, true, PanelRules::Theme).line);
     for (band, side) in rest.iter().flatten() {
         ui.painter().extend(Rule::edge(&rule, *band, *side, ppp));
     }
@@ -467,6 +521,15 @@ impl<'b> BodyHooks<'b> {
         bcx.close_requested()
     }
 
+    /// The padding on the two sides of `props`' header row, from the sides of the header's rect. That rect lies inside
+    /// the container's padding behind a band `ContainerStyle` adds, whose `header_inset` counts from the container's
+    /// sides: a tier smaller than the padding gives a negative inset.
+    pub(super) fn header_inset(&self, props: &ContainerProps, tokens: &UiTokens) -> f32 {
+        let inset = props.header.map_or(0.0, |header| pad_of(tokens, header.inset));
+        let look = self.container_look();
+        if adds_band(props, look) && look.header_inset.is_some() { inset - self.pads(props, tokens).x } else { inset }
+    }
+
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
     /// rect the header's children get, the slots, and the width the end parts take. An end edge that narrows
     /// (`HeaderParts::end_narrows`) gives up room, down to its least, until the children keep their room. The room a
@@ -550,6 +613,23 @@ impl<'b> BodyHooks<'b> {
         match (props.end, self.measured_body) {
             (Some(end), Some(body)) if end.after_body && real && cut > 0.0 => (line - cut - body.x).max(0.0),
             _ => 0.0,
+        }
+    }
+
+    /// The rules round `header`, placed inside `inner`, and the band an app added behind it. The rules round an added band
+    /// run as wide as it, over the padding of `bleed`, and the one above lies along its top edge; with no band they span
+    /// `inner`, and the header `rise`s above it.
+    fn header_rules(&self, header: Rect, inner: Rect, (bleed, rise): (Option<Vec2>, f32), inline: bool) -> HeaderRules {
+        let rules = &self.rules;
+        let (sides, above_top) = match bleed {
+            Some(bleed) => (inner.x_range().expand(bleed.x), inner.min.y - bleed.y),
+            None => (inner.x_range(), inner.min.y - rise),
+        };
+        let across = |top: f32, width: f32| (width > 0.0).then(|| (Rect::from_x_y_ranges(sides, top..=top + width), RectSide::Top));
+        HeaderRules {
+            above: across(above_top + rules.lead, rules.above),
+            under: if inline { None } else { across(header.max.y + rules.under_lead, rules.under) },
+            behind: bleed.map(|_| Rect::from_x_y_ranges(sides, above_top + rules.lead..=header.max.y + rules.under_lead)),
         }
     }
 
@@ -650,9 +730,8 @@ impl<'b> BodyHooks<'b> {
         } else {
             header
         };
-        let across = |top: f32, width: f32| (width > 0.0).then(|| (Rect::from_x_y_ranges(inner.x_range(), top..=top + width), RectSide::Top));
-        let above = across(inner.min.y + self.rules.lead - rise, self.rules.above);
-        let under = if inline { None } else { across(header.max.y + self.rules.under_lead, self.rules.under) };
+        let added = header_h > 0.0 && adds_band(props, self.container_look());
+        let HeaderRules { above, under, behind } = self.header_rules(header, inner, (added.then_some(bleed), rise), inline);
         // The end region keeps the width it measured (with a footer in it, the wider of the two) and takes the end
         // edge; the body takes the rest. Before its first measure it spans the line and the body keeps its width.
         let measured = props.end.and(sizes.end).map(|end| {
@@ -714,7 +793,16 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
-        Regions { header, body, end, footer, parts_footer, beside: width - spare - body.width(), rules: [above, under, footer_rule, end_rule] }
+        Regions {
+            header,
+            band: behind,
+            body,
+            end,
+            footer,
+            parts_footer,
+            beside: width - spare - body.width(),
+            rules: [above, under, footer_rule, end_rule],
+        }
     }
 }
 

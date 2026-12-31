@@ -1,1 +1,33 @@
 config_version = 1
+
+[[exception]]
+name = "kbd-host-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/display/kbd.rs"
+reason = "A chord takes the look a host's text shows in: the role is its style key, and `text_look` adds the weight and size."
+count = 1
+
+[[exception]]
+name = "kbd-host-look-setter"
+kind = "marker"
+rule = "style/instance-setter"
+path = "crates/ui-widgets/src/display/kbd.rs"
+reason = "`Kbd::set_in` is crate-private: a host passes the look of its own text, which its style holds, so an app's `Adjust` of the host reaches it."
+count = 1
+
+[[exception]]
+name = "status-card-title-scale"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/display/status_card.rs"
+reason = "The card's title scale applies to its title, which the `Title` role tells from the other lines; the run takes the whole look."
+count = 1
+
+[[exception]]
+name = "text-grown-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/display/text.rs"
+reason = "`grown_look` steps through the roles from the look's own; each step is measured in the whole look."
+count = 1

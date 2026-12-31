@@ -14,12 +14,13 @@ use egui::{Rect, Response, Ui};
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The style of a target note: the surface and padding come from the container.
+/// The style of a target note's box: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TargetNoteStyle {
+    /// The padding around the text, beside the surface's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// A box with a short text beside `target`, with a [`TargetMark`] around the target. Like the mark it takes no presses,

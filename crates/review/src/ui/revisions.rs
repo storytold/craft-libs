@@ -158,9 +158,10 @@ impl RevisionCard {
 /// The style of a revision card: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct RevisionCardStyle {
+pub struct RevisionCardStyle {
+    /// Padding, on top of the control padding every card has, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 impl Component for RevisionCard {
@@ -188,13 +189,18 @@ impl Container for RevisionCard {}
 /// The style of a change's bar.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct ChangeBarStyle {
+pub struct ChangeBarStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    inserted: StyleColor,
-    deleted: StyleColor,
-    changed: StyleColor,
-    size: Vec2,
+    pub metrics: Metrics,
+    /// The bar of an insertion: the good status tone.
+    pub inserted: StyleColor,
+    /// The bar of a deletion: the bad status tone.
+    pub deleted: StyleColor,
+    /// The bar of any other change: the info status tone.
+    pub changed: StyleColor,
+    /// The bar's width and height: `stroke.thick` by `size.icon.sm`.
+    pub size: Vec2,
 }
 
 /// The bar at the start of a card in the status colour of its kind, named by the kind's word.

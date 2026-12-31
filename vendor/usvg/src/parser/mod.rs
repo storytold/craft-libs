@@ -174,12 +174,14 @@ impl crate::Tree {
     /// Parses `Tree` from `roxmltree::Document`.
     pub fn from_xmltree(doc: &roxmltree::Document, opt: &Options) -> Result<Self, Error> {
         // Craft patch (limit of a drawing)
-        let doc = svgtree::Document::parse_tree(
+        let mut doc = svgtree::Document::parse_tree(
             doc,
             opt.style_sheet.as_deref(),
             opt.max_elements,
             opt.max_style_parts,
         )?;
+        // Craft patch (loops of references)
+        doc.cut_circular_references(opt);
         self::converter::convert_doc(&doc, opt)
     }
 }
