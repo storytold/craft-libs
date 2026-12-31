@@ -126,3 +126,27 @@ fn damaged_and_oversized_boxes_are_skipped_without_a_panic() {
     huge.extend_from_slice(&[0; 64]);
     assert_eq!(read(&huge), CameraData::default());
 }
+
+#[test]
+fn all_named_keys_of_a_file_share_one_budget() {
+    // two `meta` boxes that nearly fill the megabyte, then the mark: nothing is left for it
+    let long = "x".repeat(524_150);
+    let filler = keys_meta(&[("com.apple.quicktime.title", long.as_str())]);
+    let mut moov = filler.repeat(2);
+    moov.extend(keys_meta(&[("com.samsung.android.logvideo", "gamut=BT.2020")]));
+    assert_eq!(read(&file(&moov, &[])).color, None);
+}
+
+#[test]
+fn a_recording_apps_curve_is_read_without_a_phone_mark_and_listed_once() {
+    let alone = [("com.blackmagic-design.camera.video.colorTransfer", "HLG")];
+    assert_eq!(read(&file(&keys_meta(&alone), &[])).color.expect("colour").curve, "HLG");
+    let same = [("com.samsung.android.logvideo", "gamut=BT.2020"), ("com.blackmagic-design.camera.video.colorTransfer", "Samsung Log")];
+    assert!(read(&file(&keys_meta(&same), &[])).color.expect("colour").others.is_empty());
+}
+
+#[test]
+fn an_interlaced_rate_counts_fields() {
+    let rate = camera_meta::from_xml(xml("s-log3", "s-gamut3", "59.94i", "50i").as_bytes()).rate.expect("rate");
+    assert!(rate.captured < 30.0 && rate.stored < 25.5, "{rate:?}");
+}

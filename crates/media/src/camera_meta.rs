@@ -3,9 +3,10 @@
 //! them: a `meta` box with XML after `moov`, named keys in `moov/meta`, or an XML file next to the
 //! clip. [`read`] looks in the first two, [`from_xml`] reads such a side file.
 //!
-//! The input is untrusted. Only box headers and the two `meta` boxes are read, each box at most
-//! [`MAX_META_BYTES`] long, and a file that is damaged or says nothing gives an empty
-//! [`CameraData`].
+//! The input is untrusted. Only box headers and the `meta` boxes are read, each box at most
+//! [`MAX_META_BYTES`] long, and the named keys of one file are kept up to that many bytes in all.
+//! What cannot be read is left out: a damaged file gives what could still be read of it, or an
+//! empty [`CameraData`].
 
 use crate::isobmff::boxes::BoxHeader;
 use crate::isobmff::{ByteSource, Metadata};
@@ -18,6 +19,7 @@ const MAX_BOXES: usize = 100_000;
 const MAX_NAME_CHARS: usize = 40;
 
 /// The curve and gamut the camera says it recorded with, under the names people know them by.
+/// A gamut the file names without a curve is not reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CameraColor {
@@ -31,7 +33,8 @@ pub struct CameraColor {
 }
 
 /// The rate the camera captured at and the rate the file plays at. They differ in footage
-/// recorded as slow or quick motion.
+/// recorded as slow or quick motion. Both are pictures per second: an interlaced rate, which
+/// cameras give in fields, is halved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct CameraRate {
@@ -53,6 +56,7 @@ pub fn read<S: ByteSource + ?Sized>(src: &S) -> CameraData {
     let mut data = CameraData::default();
     let mut keys = Metadata::default();
     let mut left = MAX_BOXES;
+    let mut budget = MAX_META_BYTES as usize;
     for_boxes(src, 0, src.len(), &mut left, |kind, start, len, left| match kind {
         b"meta" => {
             if let Some(body) = bounded(src, start, len)
@@ -63,10 +67,10 @@ pub fn read<S: ByteSource + ?Sized>(src: &S) -> CameraData {
             }
         }
         b"moov" => for_boxes(src, start, start.saturating_add(len), left, |kind, start, len, left| match kind {
-            b"meta" => read_keys(src, start, len, &mut keys),
+            b"meta" => read_keys(src, start, len, &mut keys, &mut budget),
             b"udta" => for_boxes(src, start, start.saturating_add(len), left, |kind, start, len, _| {
                 if kind == b"meta" {
-                    read_keys(src, start, len, &mut keys);
+                    read_keys(src, start, len, &mut keys, &mut budget);
                 }
             }),
             _ => {}
@@ -79,11 +83,10 @@ pub fn read<S: ByteSource + ?Sized>(src: &S) -> CameraData {
     data
 }
 
-/// Adds the named entries of the `meta` box at `start` to `keys`.
-fn read_keys<S: ByteSource + ?Sized>(src: &S, start: u64, len: u64, keys: &mut Metadata) {
+/// Adds the named entries of the `meta` box at `start` to `keys`, as far as `budget` reaches.
+fn read_keys<S: ByteSource + ?Sized>(src: &S, start: u64, len: u64, keys: &mut Metadata, budget: &mut usize) {
     if let Some(body) = bounded(src, start, len) {
-        let mut budget = MAX_META_BYTES as usize;
-        crate::isobmff::parse_meta(&body, keys, &mut budget);
+        crate::isobmff::parse_meta(&body, keys, budget);
     }
 }
 
@@ -170,12 +173,18 @@ fn child<'a>(mut boxes: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
 
 /// The phone makers' and recording apps' own keys.
 fn from_keys(keys: &Metadata) -> Option<CameraColor> {
-    let mark = keys.get("com.samsung.android.logvideo")?;
+    // a recording app's own statement of the curve
+    let stated = keys.get("com.blackmagic-design.camera.video.colorTransfer").and_then(clean).map(|curve| curve_name(&curve));
+    let Some(mark) = keys.get("com.samsung.android.logvideo") else {
+        let (curve, log) = stated?;
+        return Some(CameraColor { curve, gamut: String::new(), log, others: Vec::new() });
+    };
     let gamut = mark.split(',').find_map(|part| part.trim().strip_prefix("gamut=")).and_then(clean).map(|g| gamut_name(&g)).unwrap_or_default();
     let mut color = CameraColor { curve: "Samsung Log".into(), gamut, log: true, others: Vec::new() };
-    // a recording app's own statement of the curve
-    if let Some(other) = keys.get("com.blackmagic-design.camera.video.colorTransfer").and_then(clean) {
-        color.others.push(curve_name(&other).0);
+    if let Some((other, _)) = stated
+        && !other.eq_ignore_ascii_case(&color.curve)
+    {
+        color.others.push(other);
     }
     Some(color)
 }
@@ -215,6 +224,11 @@ fn gamut_name(raw: &str) -> String {
 
 /// "100.00p", "25p", "59.94i".
 fn parse_fps(raw: &str) -> Option<f64> {
-    let fps: f64 = raw.trim().trim_end_matches(['p', 'i']).parse().ok()?;
+    let raw = raw.trim();
+    let fields = raw.ends_with('i');
+    let mut fps: f64 = raw.trim_end_matches(['p', 'i']).parse().ok()?;
+    if fields {
+        fps /= 2.0;
+    }
     (fps > 0.0 && fps <= 100_000.0).then_some(fps)
 }
