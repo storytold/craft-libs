@@ -790,8 +790,13 @@ fn a_drawing_may_have_as_many_elements_as_its_options_say() {
 
 /// Whether a drawing with `definitions` and `art` stays within `max_elements`.
 fn fits(definitions: &str, art: &str, max_elements: usize) -> bool {
+    content_fits(&format!("<defs>{definitions}</defs>{art}"), max_elements)
+}
+
+/// Whether a drawing with `content` in its `svg` stays within `max_elements`.
+fn content_fits(content: &str, max_elements: usize) -> bool {
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>{definitions}</defs>{art}</svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{content}</svg>"#
     );
     let options = Options {
         max_elements,
@@ -811,6 +816,30 @@ fn in_viewports(count: usize, by: &str) -> String {
             format!(r#"<svg viewBox="0 0 {size} 9"><rect width="9" height="9" {by}/></svg>"#)
         })
         .collect()
+}
+
+/// A drawing with as many elements as allowed is read when each is converted once: a definition that is not
+/// in a `defs` counts once, and text after the last element does not count.
+#[test]
+fn an_element_that_is_converted_once_counts_once() {
+    let units = "userSpaceOnUse";
+    let size = r#"x="0" y="0" width="9" height="9""#;
+    let square = format!("<rect {size}/>");
+    let definitions = [
+        format!(r#"<pattern id="p" patternUnits="{units}" {size}>{square}</pattern>"#),
+        format!(r#"<clipPath id="c">{square}</clipPath>"#),
+        format!(r#"<mask id="m" maskUnits="{units}" {size}>{square}</mask>"#),
+        format!(r#"<filter id="f" filterUnits="{units}" {size}><feFlood/></filter>"#),
+    ];
+    for (by, definition) in USES[2..].iter().zip(&definitions) {
+        // The `svg`, the definition, what is in it, and the `rect` that uses it.
+        let drawing = format!("{definition}<rect {size} {by}/>");
+        assert!(content_fits(&drawing, 4), "{definition}");
+    }
+    assert!(content_fits("<text>a</text>", 2));
+    let clip = r#"<clipPath id="c"><text>a</text></clipPath>"#;
+    let drawing = format!("<rect {size} {}/>{clip}", USES[3]);
+    assert!(content_fits(&drawing, 4));
 }
 
 /// The content of a definition counts for each size of viewport it is converted in. One that all the

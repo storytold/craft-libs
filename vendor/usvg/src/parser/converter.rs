@@ -178,10 +178,11 @@ impl Cache {
         !self.is_over_limit()
     }
 
-    /// Counts what is in the text `node`, which is converted as a whole.
-    #[cfg(feature = "text")]
-    fn count_in_text(&mut self, node: SvgNode) -> bool {
-        self.count_elements(node.descendants().skip(1).count())
+    /// Counts the elements in the text or filter `node`, which is converted as a whole. `node` itself and
+    /// runs of text do not count.
+    pub(crate) fn count_in(&mut self, node: SvgNode) -> bool {
+        let inside = node.descendants().skip(1);
+        !self.is_over_limit() && self.count_elements(inside.filter(|n| n.is_element()).count())
     }
 
     /// Counts a copy of `group`.
@@ -538,7 +539,8 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
     };
 
     let mut cache = Cache::new(
-        opt.max_elements,
+        // Craft patch (limit of a drawing): the number that the parser reads it as.
+        opt.max_elements.min(i32::MAX as usize),
         #[cfg(feature = "text")]
         opt.fontdb.clone(),
     );
@@ -808,7 +810,7 @@ fn convert_element_impl(
         EId::Text => {
             // Craft patch (limit of a drawing)
             #[cfg(feature = "text")]
-            if cache.count_in_text(node) {
+            if cache.count_in(node) {
                 super::text::convert(node, state, cache, parent);
             }
         }
@@ -885,7 +887,7 @@ fn convert_clip_path_elements_impl(
         EId::Text => {
             // Craft patch (limit of a drawing)
             #[cfg(feature = "text")]
-            if cache.count_in_text(node) {
+            if cache.count_in(node) {
                 super::text::convert(node, state, cache, parent);
             }
         }
