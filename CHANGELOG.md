@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a field's label names its sole unnamed arranged control
+
+- When a field's label has exactly one control in its scope and that control has no name of its own, the label now
+  names the control even when it sits arranged in a row inside the field, instead of labelling only the field's
+  group and leaving the control bare. A text field arranged in a labelled row therefore announces its field's name
+  to assistive technology. The field's group node is therefore unnamed in this case unless it has a name of its own,
+  an unshown label likewise now names the control by its text, and a label detail line joins the control's
+  description (as it does for a direct control). Controls that keep their own names, several-control fields, and
+  describing labels are unchanged.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer

@@ -229,7 +229,9 @@ pub(crate) struct ScopeNode {
     /// The control is disabled: a label that names only disabled controls is disabled too.
     pub disabled: bool,
     /// The control reached the scope through a node component that reports no node (an unlabelled row): it is part
-    /// of the field's arrangement, so the label names the field's group and the control keeps its own name.
+    /// of the field's arrangement, so the label names the field's group and the control keeps its own name - unless
+    /// it is the scope's only control, unnamed and not `keeps_name`, when a naming label names it instead (see
+    /// `label_patches`).
     pub arranged: bool,
     /// The node is static display (a text): it is no control of a label scope.
     pub display: bool,
@@ -770,11 +772,16 @@ pub(crate) fn label_patches(container: Id, label: &FieldLabel, nodes: &[ScopeNod
     let own = label.shown.then_some(label.id).filter(|_| named);
     let mut patches: Vec<LabelPatch> =
         own.map(|id| LabelPatch::Label { id, text: label.text.clone(), disabled: nodes.iter().all(|node| node.disabled) }).into_iter().collect();
-    // The label is about one control only when that control sits directly in the scope. One in an unlabelled row is
-    // part of the field's arrangement: the label names the group, as for several controls, and the control keeps the
-    // name its own content gives it (a link's file name, a command button's words).
+    // The label is about one control only when that control sits directly in the scope, with one exception below.
+    // One in an unlabelled row is part of the field's arrangement: the label names the group, as for several
+    // controls, and the control keeps the name its own content gives it (a link's file name, a command button's
+    // words) - unless the arranged control is the scope's only control and is unnamed by its own report (a finding
+    // is still owed for it, `unnamed`), in which case a naming label names it instead of the group: a bare text
+    // field in a row would otherwise keep no accessible name at all. Gating on the owed finding, not on the recorded
+    // name text, leaves roots named by link or hidden by design (both record no name and owe no finding) alone.
+    let sole_unnamed = matches!(nodes, [only] if only.unnamed.is_some() && !only.keeps_name) && label.role == FieldLabelRole::Names && named;
     let single = match nodes {
-        [only] if !only.arranged => Some(only),
+        [only] if !only.arranged || sole_unnamed => Some(only),
         _ => None,
     };
     match (single, own) {
