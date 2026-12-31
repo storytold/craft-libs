@@ -157,7 +157,10 @@ impl Work {
             log::warn!(".doc: the document repeats more than WordCraft copies ({MAX_WORK} bytes): {}", c.left_out());
         }
         #[cfg(test)]
-        LAST_DROPPED.with(|d| *d.borrow_mut() = dropped);
+        {
+            LAST_DROPPED.with(|d| *d.borrow_mut() = dropped);
+            LAST_WORK_LEFT.with(|n| n.set(self.left.get()));
+        }
     }
 }
 
@@ -165,6 +168,10 @@ impl Work {
 thread_local! {
     /// What the last document read on this thread left out for the work budget ([`Work::log`]).
     static LAST_DROPPED: std::cell::RefCell<Vec<Cost>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What it left of its work budget.
+    static LAST_WORK_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The characters and unreadable pieces [`para_style_ahead`] has looked at on this thread.
+    static LOOKED_AHEAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 /// `sprmCPicLocation`: the fc of a picture in the Data stream.
 const C_PIC_LOCATION: u16 = 0x6A03;
@@ -1140,17 +1147,32 @@ fn num_of(ilfo: i32) -> Option<u32> {
 
 /// The style of the paragraph `cp` is in, before `cp_end`: the style its mark's PAPX names, as the
 /// mark reads it in [`walk`]. A paragraph's characters come before its mark, and their
-/// style-relative toggles need the style. Text that can't be read is skipped a piece at a time.
+/// style-relative toggles need the style.
+///
+/// It reads no further than the walk itself still can: `cp`'s character is spent from
+/// [`WalkCtx::chars`] already, and each one after it will be, so a mark past what is left there is
+/// one the walk never reaches (the read fails first, [`DocbinError::Limit`]). It runs once a
+/// paragraph, so all the lookaheads of a document together read no more characters than that
+/// budget holds, and take nothing from it. Text that can't be read is skipped a piece at a time,
+/// each charged to the work budget, since it isn't counted as characters. `None` when the mark
+/// isn't found: it gives the paragraph its style when the walk gets there.
 fn para_style_ahead(ctx: &WalkCtx<'_>, mut cp: u32, cp_end: u32) -> Option<String> {
     let cp_end = cp_end.min(ctx.pieces.cp_end());
-    while cp < cp_end {
+    let mut chars = ctx.chars.left.get().saturating_add(1);
+    while cp < cp_end && chars > 0 {
+        #[cfg(test)]
+        LOOKED_AHEAD.with(|n| n.set(n.get() + 1));
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
             Ok(found) => found,
             Err(next) => {
+                if !ctx.work.charge(1, Cost::Formatting) {
+                    return None;
+                }
                 cp = next;
                 continue;
             }
         };
+        chars -= 1;
         if matches!(c, '\r' | '\u{7}') || (c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok()) {
             let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
             let (istd, _) = ctx.papx_bins.papx(ctx.word, fc);
@@ -1159,6 +1181,17 @@ fn para_style_ahead(ctx: &WalkCtx<'_>, mut cp: u32, cp_end: u32) -> Option<Strin
         cp = cp.saturating_add(units);
     }
     None
+}
+
+/// Gives the paragraph being built its style from its mark ahead ([`para_style_ahead`]), once,
+/// before its first character is formatted: a style-relative toggle (0x80, 0x81) reads the style's
+/// value.
+fn look_up_style(pb: &mut ParaBuild, ctx: &WalkCtx<'_>, cp: u32, cp_end: u32) {
+    if !std::mem::replace(&mut pb.style_looked_up, true)
+        && let Some(id) = para_style_ahead(ctx, cp, cp_end)
+    {
+        pb.props.style = Some(id);
+    }
 }
 
 /// Resolve the character properties for the character at `cp`: the CHPX grpprl of its FC,
@@ -1185,22 +1218,12 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
     };
     let grpprl = run.grpprl;
     let prm = span.map_or(0, |s| s.prm());
-    // The paragraph's style, from its mark's PAPX, before its first character is formatted: a
-    // style-relative toggle (0x80, 0x81) reads the style's value.
-    if !pb.style_looked_up {
-        pb.style_looked_up = true;
-        if let Some(id) = para_style_ahead(ctx, cp, st.cp_end) {
-            pb.props.style = Some(id);
-        }
-    }
+    look_up_style(pb, ctx, cp, st.cp_end);
     let style = pb.props.style.as_deref();
     let hit = st.memo.as_ref().is_some_and(|m| std::ptr::eq(m.chpx, grpprl) && m.prm == prm && m.style.as_deref() == style);
     if !hit {
-        // What the paragraph style gives, through its chain ([MS-DOC] 2.9.336 ToggleOperand: a
-        // toggle is relative to the style's value).
-        let base = style.filter(|id| ctx.sheet.get(id).is_some()).map(|id| ctx.sheet.para_style_props(id).1).unwrap_or_default();
         let piece_prm = ctx.pieces.piece_prm(cp);
-        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, &base, ctx.work, ctx.revs);
+        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, st.style_base(ctx.sheet, style), ctx.work, ctx.revs);
         st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
         st.generation += 1;
     }
@@ -1245,6 +1268,22 @@ struct FmtState<'a> {
     cp_end: u32,
     /// Counts the memo's replacements, so equal values mean the same properties.
     generation: u64,
+    /// The paragraph style last asked for ([`FmtState::style_base`]), and what it gives.
+    base_style: Option<String>,
+    base: CharProps,
+}
+
+impl FmtState<'_> {
+    /// The run formatting paragraph style `style` gives, through its chain, which style-relative
+    /// toggles are read against ([MS-DOC] 2.9.336 ToggleOperand); nothing for no style. It is
+    /// worked out again only when the style changes, not at every formatting change and mark.
+    fn style_base(&mut self, sheet: &StyleSheet, style: Option<&str>) -> &CharProps {
+        if self.base_style.as_deref() != style {
+            self.base = style.filter(|id| sheet.get(id).is_some()).map(|id| sheet.para_style_props(id).1).unwrap_or_default();
+            self.base_style = style.map(str::to_owned);
+        }
+        &self.base
+    }
 }
 
 /// The last character formatting resolved, reused while the CHPX, the piece's Prm and the

@@ -3685,6 +3685,100 @@ fn complex_script_toggles_read_the_paragraph_styles_value() {
     assert_eq!((rc.bold, rc.italic), (true, false));
 }
 
+/// Looking ahead for a paragraph's style reads no more characters, over the whole document, than
+/// the character budget lets the walk read, however often the piece table names the same bytes:
+/// in one long stretch without a paragraph mark, and in many paragraphs.
+#[test]
+fn looking_ahead_for_styles_stays_within_the_character_budget() {
+    let block = 1000u32;
+    let n = 2_000u32;
+    for last in ['a', '\r'] {
+        let mut text = vec![b'a'; block as usize - 1];
+        text.push(last as u8);
+        let cps: Vec<u32> = (0..=n).map(|i| i * block).collect();
+        let fcs = vec![(2 * TEXT_FC) | 0x4000_0000; n as usize];
+        let f = raw_piece_doc(&cps, &fcs, &text, n * block);
+        super::LOOKED_AHEAD.with(|c| c.set(0));
+        let over = read(&f);
+        assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+        let looked = super::LOOKED_AHEAD.with(std::cell::Cell::get);
+        let budget = 2 * u64::from(TEXT_FC + block);
+        assert!(looked > 0 && looked <= budget, "looked at {looked} characters ahead with a budget of {budget} (last {last:?})");
+    }
+}
+
+/// A large ordinary document keeps its style-relative formatting in every paragraph, up to a
+/// character limit that is exactly its length, and looking ahead takes nothing from the work
+/// budget that its links, alt text, floating objects and bookmarks share.
+#[test]
+fn a_large_document_keeps_its_formatting_and_its_work_budget() {
+    let (paragraphs, len) = (40usize, 50_000usize);
+    let text: &'static str = Box::leak(format!("{}\r", "a".repeat(len - 1)).repeat(paragraphs).into_boxed_str());
+    let spec = RichSpec {
+        text,
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), grpprl(&[(0x0835, &[0x01])]))],
+        fonts: vec!["Angsana New"],
+        chpx_runs: vec![(0, grpprl(&[(0x0835, &[0x81])]))],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let limits = super::Limits { max_chars: (paragraphs * len) as u64, ..super::Limits::default() };
+    let doc = super::read_with_limits(&rich_doc(&spec), None, limits).expect("opens");
+    assert_eq!(doc.body.len(), paragraphs);
+    for p in doc.body.iter().filter_map(|b| b.as_para()) {
+        let runs: Vec<_> = p.runs.iter().map(|r| (r.len, r.props.bold)).collect();
+        assert_eq!(runs, [(len - 1, Some(false))]);
+    }
+    assert!(super::LAST_DROPPED.with(|d| d.borrow().is_empty()), "nothing is reported as left out");
+    assert_eq!(super::LAST_WORK_LEFT.with(std::cell::Cell::get), super::MAX_WORK);
+}
+
+/// Pieces that can't be read are not characters, so looking ahead past them is charged to the
+/// work budget: with enough of it the style is found behind them, and once it is spent the
+/// lookahead stops there and what it leaves out is noted.
+#[test]
+fn looking_ahead_past_unreadable_pieces_is_charged_to_the_work_budget() {
+    const UNREADABLE: u32 = 1000;
+    // "a", 1,000 one-character pieces past the end of the stream, then the paragraph mark.
+    let word = b"a\r";
+    let mut clx = vec![0x02u8];
+    clx.extend_from_slice(&(4 + 12 * (UNREADABLE + 2)).to_le_bytes());
+    clx.extend((0..=UNREADABLE + 2).flat_map(u32::to_le_bytes));
+    for fc in std::iter::once(0).chain(std::iter::repeat_n(1_000_000, UNREADABLE as usize)).chain([1]) {
+        clx.extend_from_slice(&[0, 0]);
+        clx.extend_from_slice(&((2 * fc) | 0x4000_0000u32).to_le_bytes());
+        clx.extend_from_slice(&[0, 0]);
+    }
+    let pieces = crate::piece::PieceTable::parse(&clx, 0, clx.len() as u32).expect("pieces");
+    let bins = crate::fkp::Bins::parse(&[], 0, 0).expect("bins");
+    let raw_styles = [crate::stsh::RawStyle { stk: 1, istd_base: 0x0FFF, name: "Normal".into(), ..Default::default() }];
+    let look = |budget: u32| {
+        let work = super::Work::new(u64::from(budget));
+        let ctx = super::WalkCtx {
+            word,
+            data: &[],
+            pieces: &pieces,
+            chpx_bins: &bins,
+            papx_bins: &bins,
+            fonts: &[],
+            raw_styles: &raw_styles,
+            sheet: &craft_wordmodel::styles::StyleSheet::default(),
+            notes: &[],
+            marks: &[],
+            drawn: &[],
+            sect_ends: &[],
+            chars: &super::CharBudget::new(1000, 1000),
+            paragraphs: &super::ParaBudget::new(10),
+            work: &work,
+            revs: &crate::rmark::Revisions::none(),
+        };
+        super::LOOKED_AHEAD.with(|c| c.set(0));
+        let style = super::para_style_ahead(&ctx, 0, UNREADABLE + 2);
+        (style, work.left.get(), work.dropped(), super::LOOKED_AHEAD.with(std::cell::Cell::get))
+    };
+    let all = u64::from(UNREADABLE) + 2;
+    assert_eq!(look(UNREADABLE + 5), (Some("Normal".to_string()), 5, vec![], all));
+    assert_eq!(look(10), (None, 0, vec![super::Cost::Formatting], 12));
+}
 #[test]
 fn tracked_formatting_changes_keep_prior_properties_for_all_six_scopes() {
     use craft_wordmodel::RevisionKind;
