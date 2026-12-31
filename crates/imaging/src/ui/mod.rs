@@ -19,6 +19,7 @@
 //!   [`WideAngleWorkspace`], [`VanishingPointWorkspace`]), each with its session, panel and options bar.
 //! - [`raw_develop`]: the [`RawDevelopWorkspace`], the full-window editor of a raw file; its settings are
 //!   [`crate::raw::RawDevelopSettings`].
+//! - [`blur_paths`]: the [`BlurPathsOverlay`] and [`BlurPathsPanel`] of the blur that follows paths.
 //! - [`blur_pins`]: the [`BlurPinsOverlay`] and [`BlurPinsPanel`] of the blur effects.
 //! - [`channels`]: the Channels panel.
 //! - [`scopes`]: the scope panel (histogram, statistics, tone zones, vectorscope) and the
@@ -28,6 +29,7 @@
 
 pub mod adjust;
 
+pub mod blur_paths;
 pub mod blur_pins;
 pub mod channels;
 pub mod color_range;
@@ -60,6 +62,9 @@ pub use adjust::{
     ToneAutoCommands, ToneChannelCommands, ToneCurves, TonePick, TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput,
 };
 
+pub use blur_paths::{
+    BlurPath, BlurPaths, BlurPathsCommand, BlurPathsOutput, BlurPathsOverlay, BlurPathsPanel, BlurPathsPanelOutput, BlurPathsStyle, BlurPathsWords,
+};
 pub use blur_pins::{
     BlurKind, BlurPin, BlurPins, BlurPinsCommand, BlurPinsOutput, BlurPinsOverlay, BlurPinsPanel, BlurPinsPanelOutput, BlurPinsStyle, BlurPinsWords,
     IrisShape, TiltBand,

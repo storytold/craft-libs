@@ -41,6 +41,7 @@ pub(super) const SURFACES: &[(&str, &str, Surface)] = &[
     ("craft_draw", "TransformFields", Chrome),
     ("craft_draw", "TransformOverlay", Canvas),
     ("craft_draw", "VectorModeSelect", Chrome),
+    ("craft_imaging", "BlurPathsOverlay", Canvas),
     ("craft_imaging", "BlurPinsOverlay", Canvas),
     ("craft_imaging", "ClippingOverlay", Canvas),
     ("craft_imaging", "ColorRangeDialog", Own),
