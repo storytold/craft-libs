@@ -32,6 +32,17 @@ pub fn decode_frame(data: &[u8]) -> Result<Frame> {
 
 /// Stateful VC-2 stream decoder that retains the active [`SequenceHeader`] across packets and
 /// pairs interlaced fields when `picture_coding_mode == 1`.
+///
+/// # Field pairing and discontinuities
+///
+/// A first field is held, also across calls and ends of sequence, until its second field arrives.
+/// The two make a frame only if their sequence headers are equal and the second field has the next
+/// picture number. VC-2 carries nothing else that ties them together, so a field of another sequence
+/// that meets both conditions by coincidence cannot be told apart and is paired.
+///
+/// Callers that know the stream is not continuous (a seek, a splice, lost packets) must therefore
+/// call [`reset`](Self::reset) before passing the data that follows. The decoder does so itself for
+/// the discontinuities it sees: after an error no earlier field is paired with later data.
 #[derive(Debug, Default, Clone)]
 pub struct Decoder {
     seq: Option<SequenceHeader>,
@@ -43,6 +54,13 @@ impl Decoder {
         Self::default()
     }
 
+    /// Forget a held first field, before decoding data that does not continue the stream (after a
+    /// seek, a splice or lost packets). The sequence header is kept: pictures without one of their
+    /// own still decode. For an unrelated stream that may lack its header, use a new decoder.
+    pub fn reset(&mut self) {
+        self.pending_field = None;
+    }
+
     /// Active sequence header, if one has been parsed.
     pub fn sequence_header(&self) -> Option<&SequenceHeader> {
         self.seq.as_ref()
@@ -50,15 +68,29 @@ impl Decoder {
 
     /// Decode all complete frames present in `data` (which may contain one or more `BBCD` parse
     /// units: sequence headers, auxiliary/padding data, pictures, and end-of-sequence markers).
+    ///
+    /// On an error the rest of `data` is not decoded and a field held from before is dropped. Only a
+    /// first field that ends `data` and is itself intact is still held, to start the next frame.
+    ///
+    /// See [`Decoder`] for how fields are paired and when to call [`reset`](Self::reset).
     pub fn decode(&mut self, data: &[u8]) -> Result<Vec<Frame>> {
+        let mut restart = None;
+        let result = self.decode_units(data, &mut restart);
+        if result.is_err() {
+            self.pending_field = restart;
+        }
+        result
+    }
+
+    /// [`decode`](Self::decode) without the clean-up; `restart` is the field to hold after an error.
+    fn decode_units(&mut self, data: &[u8], restart: &mut Option<Frame>) -> Result<Vec<Frame>> {
         let units = split_parse_units(data)?;
         let mut out = Vec::new();
-        for u in units {
+        for (i, u) in units.iter().enumerate() {
             match u.code {
                 ParseCode::SequenceHeader => {
                     let seq = SequenceHeader::parse(u.payload)?;
                     if self.pending_field.is_some() && self.seq.as_ref() != Some(&seq) {
-                        self.pending_field = None;
                         self.seq = Some(seq);
                         return Err(Error::Invalid("VC-2 sequence header changed between the two fields of a frame"));
                     }
@@ -74,11 +106,16 @@ impl Decoder {
                         match self.pending_field.take() {
                             Some(first) if first.picture_number + 1 == number => out.push(weave_fields(seq, &first, &pic)),
                             held => {
-                                let starts_frame = number.is_multiple_of(2);
-                                self.pending_field = starts_frame.then_some(pic);
-                                if held.is_some() || !starts_frame {
+                                let first = number.is_multiple_of(2).then_some(pic);
+                                if held.is_some() || first.is_none() {
+                                    // Units after this one are lost, and its second field with them.
+                                    let last = units[i + 1..]
+                                        .iter()
+                                        .all(|u| matches!(u.code, ParseCode::EndOfSequence | ParseCode::AuxiliaryData | ParseCode::PaddingData));
+                                    *restart = first.filter(|_| last);
                                     return Err(Error::Invalid("VC-2 field without the other field of its frame"));
                                 }
+                                self.pending_field = first;
                             }
                         }
                     } else {

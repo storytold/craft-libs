@@ -635,6 +635,46 @@ fn fields_of_unrelated_sequences_with_the_same_header_are_not_paired() {
 }
 
 #[test]
+fn a_held_field_does_not_outlive_a_known_discontinuity() {
+    let f = field_sequences(4);
+    let mut damaged = f[1].clone();
+    damaged.truncate(damaged.len() / 2);
+
+    // Without a reset, field 1 completes the frame field 0 began.
+    let mut dec = Decoder::new();
+    assert!(dec.decode(&f[0]).expect("first field").is_empty());
+    let mut after_reset = dec.clone();
+    let mut after_damage = dec.clone();
+    assert_eq!(dec.decode(&f[1]).expect("second field").len(), 1);
+
+    // The caller reports the discontinuity, or the decoder meets it as an error.
+    after_reset.reset();
+    assert!(after_damage.decode(&damaged).is_err());
+    for mut dec in [after_reset, after_damage] {
+        assert!(matches!(dec.clone().decode(&f[1]), Err(Error::Invalid(_))), "field 1 completes nothing");
+        assert_eq!(dec.decode(&[&f[2][..], &f[3]].concat()).expect("next frame").len(), 1);
+    }
+
+    // Field 2 is unpaired and field 3 is lost with the rest of the call: 2 must not wait for another 3.
+    let mut dec = Decoder::new();
+    assert!(dec.decode(&[&f[0][..], &f[2], &f[3]].concat()).is_err());
+    assert!(matches!(dec.decode(&f[3]), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn a_reset_decoder_still_decodes_pictures_without_a_header() {
+    let stream = small_picture(2, "", 1, &[]);
+    let mut dec = Decoder::new();
+    let known = dec.decode(&stream).expect("with header");
+    let mut picture = Vec::new();
+    for u in split_parse_units(&stream).expect("units").iter().filter(|u| u.code == ParseCode::HighQualityPicture) {
+        push_unit(&mut picture, u.code, u.payload);
+    }
+    dec.reset();
+    assert_eq!(dec.decode(&picture).expect("without header"), known);
+}
+
+#[test]
 fn a_header_keeps_its_field_order_and_clean_area() {
     let mut cfg = EncoderConfig::new(720, 480, ChromaFormat::Yuv422, 8);
     cfg.interlaced = true;
