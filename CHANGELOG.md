@@ -25,6 +25,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An import that is refused because there are too many sets reports `Outcome::Changed` when a set had to make way for a new
   built-in one of the same name.
 
+### craft-problem-report: the text of a problem report
+
+- The new crate `craft-problem-report` makes one text of a summary, sections, histories, crash entries and logs, for each
+  app's Help menu. `FinishedReport::copy_text` has at most 60,000 characters and `file_text` at most 4 MiB. The text says
+  what was left out.
+- `Masks` replaces the home folder, folder and file names, the names of the user and the computer, names that the app
+  gives, web, e-mail and network addresses, keys, text in quotes and the names of devices. Earlier logs keep source
+  locations in backtraces and built-in known words in quotes. `ReportText::masked` tells where a mask was written.
+- `Log::read` and `Log::read_earlier` keep up to the first 64 KiB of a long log and the last 1 MiB or 256 KiB, respectively.
+  `Log::from_text` takes the whole text.
+- `FinishedReport::issue` fills in a new GitHub issue for signed-in and signed-out readers. It puts the description first,
+  followed by the kind, answers and up to 900 characters of whole summary fact lines. To fit the address, it drops summary
+  lines from the end before cutting the description.
+- `write_new` writes the report file and never replaces a file.
+- In `craft` the features are `problem-report` and `problem-report-diagnostics`. An app that passes a snapshot to
+  `Section::computer` also enables `platform-diagnostics`, which has the snapshot.
+
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
 - `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut

@@ -308,6 +308,7 @@ craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
 craft-native-crash = { workspace = true, optional = true }
+craft-problem-report = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -992,6 +993,9 @@ press-print = ["dep:craft-press-print"]
 preview-policy = ["dep:craft-preview-policy"]
 
 print = ["dep:craft-print"]
+
+problem-report = ["dep:craft-problem-report"]
+problem-report-diagnostics = ["problem-report", "craft-problem-report/diagnostics"]
 
 proof = ["dep:craft-proof"]
 
