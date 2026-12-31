@@ -582,29 +582,26 @@ impl NumberCodec {
         self
     }
 
-    /// Zoom typing that takes both `.` and `,`, whichever of them is the reader's decimal mark: "82,5" and "82.5" are
-    /// one zoom. In a number with both, the reader's own is the decimal mark and the other groups digits. Without it
-    /// the other mark is dropped as it is typed, so "82,5" becomes 825 with a decimal point.
+    /// Zoom typing that takes both `.` and `,`, whatever the reader's decimal mark: "82,5" and "82.5" are one zoom. In
+    /// a number with several marks, the reader's own is the decimal mark, or else the last one, and the others group
+    /// digits. Without it a mark that is not the reader's is dropped as it is typed, so "82,5" becomes 825 with a
+    /// decimal point.
     pub fn either_decimal_mark(mut self) -> Self {
         self.either_mark = true;
         self
     }
 
-    /// The mark of `.` and `,` that is not the reader's, when zoom typing takes both.
-    fn second_mark(&self) -> Option<char> {
-        match self.reader.decimal_separator() {
-            '.' if self.either_mark => Some(','),
-            ',' if self.either_mark => Some('.'),
-            _ => None,
-        }
-    }
-
-    /// `text` with the reader's decimal mark for the other one ([`either_decimal_mark`](Self::either_decimal_mark)),
-    /// number by number: each side of a ratio on its own.
+    /// `text` with the reader's decimal mark in place of a typed `.` or `,`
+    /// ([`either_decimal_mark`](Self::either_decimal_mark)), number by number: each side of a ratio on its own.
     fn with_own_mark<'t>(&self, text: &'t str) -> Cow<'t, str> {
-        let Some(other) = self.second_mark().filter(|other| text.contains(*other)) else { return Cow::Borrowed(text) };
+        if !self.either_mark || !text.contains(['.', ',']) {
+            return Cow::Borrowed(text);
+        }
         let own = self.reader.decimal_separator();
-        let number = |part: &str| if part.contains(own) { part.replace(other, "") } else { part.replace(other, own.encode_utf8(&mut [0; 4])) };
+        let number = |part: &str| -> String {
+            let decimal = if part.contains(own) { Some(own) } else { part.chars().rfind(|c| matches!(c, '.' | ',')) };
+            part.chars().filter(|&c| Some(c) == decimal || !matches!(c, '.' | ',')).map(|c| if Some(c) == decimal { own } else { c }).collect()
+        };
         Cow::Owned(text.split_inclusive(['/', ':']).map(number).collect())
     }
 
@@ -1040,7 +1037,7 @@ impl Codec for NumberCodec {
             || c == '/'
             || (self.colon_ratio && c == ':')
             || c == self.reader.decimal_separator()
-            || self.second_mark() == Some(c)
+            || (self.either_mark && matches!(c, '.' | ','))
     }
 
     /// A whole-percent field takes typed digits of any script the reader reads, `-`, `%`, the reader's decimal

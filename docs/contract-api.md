@@ -447,7 +447,7 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `pub fn whole_percent_typing(mut self) -> Self`. The same codec with the typing rules of a whole-percent field: only digits, `-`, `%`, the reader's decimal separator and the arithmetic signs `*`, `×`, `/`, `÷`, `(` and `)` go in as typed keys, so a typed letter or the other separator never reaches the text ("a7b" types as "7"; with a decimal comma "5.5" types as "55" and "5,5" as itself).
   - `pub fn signed_zoom(mut self) -> Self`. Allow a leading minus in zoom input so the field can reject negative values instead of discarding the sign.
   - `pub fn colon_ratio(mut self) -> Self`. Zoom typing that also takes `:` and reads the ratio `a:b` as `a/b` is read.
-  - `pub fn either_decimal_mark(mut self) -> Self`. Zoom typing that takes both `.` and `,`, whichever of them is the reader's decimal mark: "82,5" and "82.5" are one zoom.
+  - `pub fn either_decimal_mark(mut self) -> Self`. Zoom typing that takes both `.` and `,`, whatever the reader's decimal mark: "82,5" and "82.5" are one zoom.
   - `pub fn share_of_start(mut self) -> Self`. The same codec reading a lone percentage (`50%`, [`Reader::share`]) as that share of the value the edit started from, as a size field does: every pass of the edit reads the same value.
   - `pub fn at_most(mut self, decimals: usize) -> Self`. The same codec writing at most `decimals` decimal places.
   - `pub fn or_parse(self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self`. The same codec with `parse` as a second reader: it runs when the reader rejects the text, so words of the field's context ("Auto") can stand for numbers.

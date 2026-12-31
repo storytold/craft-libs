@@ -64,4 +64,8 @@ fn either_mark_is_the_decimal_mark_in_every_locale() {
             assert_eq!(reported, cut, "{entry} in {locale}: the range is reported");
         }
     }
+    // Arabic writes neither of them, but its own mark.
+    for (entry, want) in [("82.5", 82.5), ("82,5", 82.5), ("82\u{66b}5", 82.5), ("1,234.5", 1234.5)] {
+        assert_eq!(zoom_after("ar-EG", entry), (want, false), "{entry} in ar-EG");
+    }
 }
