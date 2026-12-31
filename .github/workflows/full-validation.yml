@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+# A manual run on main saves no cache entries: they would take space from those of the runs that restore them often.
+cache-mode: read
+
 concurrency:
   # An unrelated label event must not cancel an active full run.
   group: full-validation-${{ github.event.action == 'labeled' && github.event.label.name != 'full-validation' && github.run_id || github.event.pull_request.number || github.run_id }}

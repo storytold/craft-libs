@@ -688,6 +688,12 @@ fn png_metadata(data: &[u8]) -> Result<ImageMetadata, String> {
         return Err("image is too large".to_string());
     }
     let info = reader.info();
+    // Craft patch: `png` panics when it expands a palette that ends inside a color.
+    if info.color_type == ColorType::Indexed
+        && info.palette.as_ref().is_some_and(|p| p.len() % 3 != 0)
+    {
+        return Err("image palette ends inside a color".to_string());
+    }
 
     let size = (info.width, info.height);
     let (color_type, bit_depth) = reader.output_color_type();

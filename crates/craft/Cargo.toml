@@ -218,6 +218,7 @@ craft-control = { workspace = true, optional = true }
 craft-dds = { workspace = true, optional = true }
 craft-frame = { workspace = true, optional = true }
 craft-ipc = { workspace = true, optional = true }
+craft-runner = { workspace = true, optional = true }
 craft-media-source = { workspace = true, optional = true }
 craft-palette = { workspace = true, optional = true }
 craft-press-print = { workspace = true, optional = true }
@@ -270,6 +271,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-scanner = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
@@ -386,7 +388,7 @@ aep = ["dep:craft-aep"]
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
 
-agent = ["dep:craft-agent"]
+agent = ["dep:craft-agent", "atomic"]
 
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
@@ -964,6 +966,7 @@ plotter-serde = ["plotter", "craft-plotter/serde"]
 plugin-ui = ["dep:craft-plugin-ui"]
 
 png = ["dep:craft-png"]
+png-test-support = ["png", "craft-png/test-support"]
 
 ppt-binary = ["dep:craft-ppt-binary"]
 
@@ -1044,7 +1047,13 @@ rtf = ["dep:craft-rtf"]
 rtf-doc = ["rtf", "craft-rtf/doc"]
 rtf-outlook = ["rtf", "craft-rtf/outlook"]
 
+runner = ["dep:craft-runner"]
+runner-testing = ["runner", "craft-runner/testing"]
+
 sbs = ["dep:craft-sbs"]
+
+scanner = ["dep:craft-scanner"]
+scanner-route-tests = ["scanner", "craft-scanner/route-tests"]
 
 scopes = ["dep:craft-scopes"]
 scopes-gpu = ["scopes", "craft-scopes/gpu"]

@@ -16,7 +16,7 @@ mod tests;
 
 use std::cell::Cell;
 
-use craft_geom::{FillRule, PathData, SubPath};
+use craft_geom::{FillRule, PathData, SubPath, polygon_area};
 use kurbo::{BezPath, ParamCurve, PathEl, Point};
 
 use crate::{BoolOp, DEFAULT_PRECISION, PathOpsError, try_boolean, try_unite_all};
@@ -94,8 +94,7 @@ pub fn stencil_bridges(art: &[(&PathData, FillRule)], spec: BridgeSpec) -> Resul
     if too_large(art) {
         return Err(PathOpsError::TooComplex);
     }
-    let closed: Vec<PathData> =
-        art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(|sp| SubPath { closed: true, ..sp.clone() }).collect())).collect();
+    let closed: Vec<PathData> = art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(SubPath::closed_for_fill).collect())).collect();
     let refs: Vec<(&PathData, FillRule)> = closed.iter().zip(art).map(|(p, (_, r))| (p, *r)).collect();
     bridge_region(try_unite_all(&refs)?, spec)
 }
@@ -194,7 +193,7 @@ fn contours(region: &PathData, width: f64) -> Result<Vec<Contour>, PathOpsError>
         if points.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
             return Err(PathOpsError::NonFinite);
         }
-        let area = signed_area(&points).abs();
+        let area = polygon_area(&points).abs();
         let bounds = points.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, p| {
             (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y))
         });
@@ -276,11 +275,6 @@ fn follow(bp: &BezPath, tolerance: f64, room: usize) -> Result<Vec<Point>, PathO
         }
     }
     Ok(points)
-}
-
-fn signed_area(points: &[Point]) -> f64 {
-    let n = points.len();
-    (0..n).map(|i| points[i].to_vec2().cross(points[(i + 1) % n].to_vec2())).sum::<f64>() / 2.0
 }
 
 /// Whether `p` is inside contour `c` (even-odd).

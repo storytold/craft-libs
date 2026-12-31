@@ -123,8 +123,9 @@ fn scoped_overlay(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             let output = gradient(ui, at, Some(Checker::new()));
             Stack::new().surface(SurfaceKind::Brand).show_at(ui, at, |ui, body| {
                 if let Some(space) = canvas_space(&body.env) {
+                    let room = body.rect;
                     space.paint_overlay(ui, |draw, _| {
-                        draw.text(at, &TextRun::new("Preview"));
+                        draw.text(room, &TextRun::new("Preview"));
                     });
                 }
             });
