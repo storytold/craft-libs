@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use craft_keymap::import::{MAX_SUGGESTIONS, kys};
-use craft_keymap::{CommandRef, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, Overrides, Platform};
+use craft_keymap::{CommandRef, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, Overrides, Platform, Profiles};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -68,6 +68,19 @@ fn a_review_in_a_short_window_keeps_its_buttons_above_the_bars() {
     rig.click("Import");
     let after = rig.bindings("file.save");
     assert!(after != before && after.iter().any(|b| b.ends_with("Cmd+S")), "Import, pressed in the short window, gives Save {after:?}");
+}
+
+/// Escape closes a review that opened over a New Set form first, and the form and its name stay for the next one.
+#[trial]
+fn escape_closes_a_review_before_the_set_form_under_it() {
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.action("New Set…");
+    rig.review(set(&[command("Save", "Cmd+J")]), ImportOptions::default());
+    assert!(rig.has("Cancel Import"));
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(!rig.has("Cancel Import"), "the review closes");
+    assert!(rig.has_role(Role::TEXT_INPUT, "Name:"), "the form is still open");
+    assert!(rig.is_open());
 }
 
 /// Only the lines in view are drawn: a review of several hundred entries holds a few include boxes, not one per entry.

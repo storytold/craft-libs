@@ -88,6 +88,7 @@ use craft_behavior::edit_history::Step;
 use craft_keymap::{Binding, Builtins, CommandDef, CommandRef, ForeignSet, ImportOptions, Keymap, ProfileError, Profiles, Trigger};
 use craft_ui::contract::{Animate as _, Bind, NoValue, Pattern, Props as _, SaveKey, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogOutput};
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -902,11 +903,16 @@ impl<'a> ShortcutsDialog<'a> {
     }
 
     /// Opens the review of a foreign set the app read: what will change, what did not match and
-    /// why, with suggestions to pick from.
+    /// why, with suggestions to pick from. Moves the dialog to the shortcuts page when an app tab is
+    /// shown, and announces the review's heading.
     pub fn review_import(self, ui: &Ui, state: &mut DialogState, set: ForeignSet, options: ImportOptions) {
         self.with_env(&Say::of(ui), |env| {
             state.begin(env);
             state.review_import(env, set, options);
+            if let Some(review) = &state.review {
+                let heading = env.text.words().import_set.fill(&[("set", review.name.as_str())]);
+                announce(ui.ctx(), heading, Politeness::Polite);
+            }
         });
     }
 }

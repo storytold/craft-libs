@@ -45,6 +45,7 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         // Drop unavailable forms so they cannot take Escape.
         state.set_form = None;
     }
+    state.check_rename_target(env);
     let now = cx.now();
     state.tick(env, now);
     if let Some(at) = state.wake() {

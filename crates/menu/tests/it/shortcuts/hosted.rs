@@ -4,10 +4,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_keymap::{Binding, CommandRef, Overrides, Platform, Profiles};
-use craft_menu::shortcuts::HostedShortcuts;
-use craft_ui::dialog::{DialogHost, DialogResult};
+use craft_menu::shortcuts::{HostedShortcuts, ShortcutsAnswer};
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog};
 use craft_ui::testing::{Fixture, trial};
-use serde_json::json;
+use egui::{Context, Ui};
+use serde_json::{Value, json};
 
 use super::fixture::{builtins, keymap};
 
@@ -184,6 +185,72 @@ fn closing_a_hosted_dialog_after_save_answers_what_save_stored() {
         let profiles = answer.profiles.expect("the dialog has sets");
         assert_eq!(profiles.sets().get("Mine"), Some(answer.keymap.overrides()), "by the app: {by_app}");
     }
+}
+
+/// The shortcuts dialog whose own answer never reaches the host, as when its parent finishes in the same pass.
+struct Dropped {
+    dialog: HostedShortcuts,
+    answered: bool,
+}
+
+impl StackDialog for Dropped {
+    type Result = ShortcutsAnswer;
+
+    fn id(&self) -> DialogId {
+        StackDialog::id(&self.dialog)
+    }
+
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<ShortcutsAnswer>> {
+        if !self.answered {
+            self.answered = self.dialog.show(ui, stack).is_some();
+        }
+        None
+    }
+
+    fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
+        self.dialog.set_json_field(ctx, field, value)
+    }
+
+    fn answer_on_cancel(&self) -> Option<ShortcutsAnswer> {
+        self.dialog.answer_on_cancel()
+    }
+}
+
+/// Cancel after Save, in a pass whose answer the host drops and then closes the dialog, still answers what Save stored.
+#[trial]
+fn a_dropped_cancel_after_save_still_answers_what_save_stored() {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let mut profiles = Profiles::default();
+    profiles.save_as("Mine", Overrides::new(), &builtins()).expect("a new set");
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    let dialog = HostedShortcuts::new(keymap(Platform::Mac)).sets(profiles, builtins()).automation_key("shortcuts");
+    let id = host.borrow_mut().open(Dropped { dialog, answered: false });
+    fixture.settle();
+    let ctx = fixture.ctx().clone();
+    for (field, value) in [("command", json!("file.save")), ("pressed", json!("Cmd+Shift+J")), ("assign", json!(true))] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field}");
+    }
+    fixture.settle();
+    if fixture.by_label("Save").is_none() {
+        let more = fixture.by_label("More").expect("the set row's More");
+        fixture.click(&more).settle();
+    }
+    let button = fixture.by_label("Save").expect("the set row's Save");
+    fixture.click(&button).settle();
+    let cancel = keyed(&fixture, "shortcuts.cancel");
+    fixture.click(&cancel).settle();
+    assert!(host.borrow().get::<Dropped>().is_some_and(|dialog| dialog.answered), "Cancel answered");
+
+    assert!(host.borrow_mut().cancel_by_id(&ctx, id), "the host closes the dialog");
+    let answer = host.borrow_mut().take::<Dropped>();
+    let Some(DialogResult::Ok(answer)) = answer else { panic!("the saved set is answered: {answer:?}") };
+    let stored = Binding::parse("Cmd+Shift+J").expect("a chord");
+    assert!(answer.keymap.bindings(&save).contains(&stored));
+    let profiles = answer.profiles.expect("the dialog has sets");
+    assert_eq!(profiles.sets().get("Mine"), Some(answer.keymap.overrides()));
 }
 
 /// A list that assigns a shortcut and is then refused leaves the command's shortcuts as they were.

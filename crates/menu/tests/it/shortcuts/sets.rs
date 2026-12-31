@@ -1,6 +1,6 @@
 //! The set row: Cancel with sets, a delete prompt that outlives its set, export and import.
 
-use craft_keymap::{CommandDef, CommandRef, Keymap, MAX_SETS, Overrides, Platform, Profiles, Scope, Scopes};
+use craft_keymap::{CommandDef, CommandRef, Keymap, MAX_SETS, Overrides, Platform, ProfileError, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -434,6 +434,54 @@ fn a_refused_action_leaves_the_set_that_took_the_missing_name() {
         assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "{action}");
         assert!(rig.has_outcome(|o| matches!(o, Outcome::Changed)), "{action}");
     }
+}
+
+/// A Rename form whose set is gone never renames the set that takes the name, whether the first refused rename or an
+/// import gave that set the name.
+#[trial]
+fn a_rename_form_whose_set_is_gone_never_renames_the_set_that_takes_its_name() {
+    for imports in [false, true] {
+        let mut overrides = Overrides::new();
+        assert!(overrides.insert("file.save", vec!["F2".into()]));
+        let mut profiles = Profiles::default();
+        profiles.save_as("Mine", overrides, &builtins()).expect("room for Mine");
+        profiles.save_as("Mine 2", Overrides::new(), &builtins()).expect("room for Mine 2");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.action("Rename…");
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            profiles.delete("Mine 2", builtins).expect("Mine 2 exists");
+            builtins.push(("Mine", Overrides::new()));
+        }
+        let mut names = vec!["Mine 2".to_owned()];
+        if imports {
+            let file = r#"{"format":"craft-keymap","version":1,"name":"New","overrides":{}}"#;
+            assert_eq!(rig.import_json(file), Ok("New".to_owned()));
+            names.push("New".to_owned());
+        } else {
+            submit_rename(&mut rig, "Renamed");
+        }
+        assert_eq!(set_names(&rig), names, "the user's Mine made way for the built-in one: imports: {imports}");
+        submit_rename(&mut rig, "Renamed");
+        assert!(rig.has("The set was not found"), "imports: {imports}");
+        assert!(rig.has_role(Role::TEXT_INPUT, "Name:"), "the form stays open: imports: {imports}");
+        assert_eq!(set_names(&rig), names, "imports: {imports}");
+        assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "imports: {imports}");
+    }
+}
+
+/// An import refused because there is no room for another set still reports a set that made way for a new built-in.
+#[trial]
+fn an_import_refused_for_room_reports_a_set_that_made_way_for_a_new_built_in() {
+    let others: Vec<String> = (1..MAX_SETS).map(|i| format!("Set {i}")).collect();
+    let names: Vec<&str> = std::iter::once("Other").chain(others.iter().map(String::as_str)).collect();
+    let mut rig = Rig::mac_with_sets(profiles_with(&names));
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Other", Overrides::new()));
+    let file = r#"{"format":"craft-keymap","version":1,"name":"New","overrides":{}}"#;
+    assert_eq!(rig.import_json(file), Err(ProfileError::TooMany));
+    assert!(!set_names(&rig).contains(&"Other".to_owned()), "the user's Other made way for the built-in one");
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Changed)));
 }
 
 /// When the app takes the sets away or makes the dialog read-only, Escape closes the dialog.

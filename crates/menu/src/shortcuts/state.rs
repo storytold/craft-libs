@@ -414,6 +414,8 @@ pub(crate) enum SetFormKind {
     Rename {
         /// The set the form was opened for, also when the app makes another set active meanwhile.
         from: String,
+        /// That set was gone at some point since: the form renames no set, also when another one has the name now.
+        gone: bool,
     },
 }
 
@@ -1652,8 +1654,9 @@ impl DialogState {
         env.keymap.overrides().get(&command.key()).is_some()
     }
 
-    /// Reset All…: asks first.
+    /// Reset All…: asks first, on the shortcuts page when an app tab is shown.
     pub(crate) fn ask_reset_all(&mut self) {
+        self.set_tab(None);
         self.prompt = Some(Prompt::ResetAll);
     }
 
@@ -1784,6 +1787,9 @@ impl DialogState {
         let (mut undone, mut saved) = (false, false);
         if let Some(opened) = self.opened.take() {
             saved = opened.saved;
+            // The dialog host asks for the saved answer again when it drops this one, as it does when the parent closes
+            // in the same pass.
+            self.opened = saved.then(|| opened.clone());
             undone = *env.keymap.overrides() != opened.overrides;
             env.keymap.set_overrides(opened.overrides);
             if let (Some((p, _)), Some(profiles)) = (env.sets.as_mut(), opened.profiles) {
@@ -1800,7 +1806,7 @@ impl DialogState {
         self.changed = undone;
     }
 
-    /// What the open dialog's Cancel goes back to, once Save stored something.
+    /// What Cancel goes back to, once Save stored something; also after Cancel went back to it.
     pub(super) fn saved(&self) -> Option<&Opened> {
         self.opened.as_ref().filter(|opened| opened.saved)
     }
@@ -1828,8 +1834,10 @@ impl DialogState {
     }
 
     /// Escape when nothing records: closes the innermost open thing (conflict bar, prompt, import
-    /// review, the field's chord), else cancels. Rename fields and dropdowns are the view's.
+    /// review, the field's chord), else cancels. Rename fields and dropdowns are the view's. An app tab hides the set
+    /// form and the field: Escape leaves them as they are there and cancels.
     pub(crate) fn escape(&mut self, env: &mut Env) {
+        let on_app_tab = env.has_app_tab(self.tab);
         if self.recording.is_some() {
             self.stop_recording();
         } else if self.pending.is_some() {
@@ -1838,11 +1846,12 @@ impl DialogState {
             self.conflict = None;
         } else if self.prompt.is_some() {
             self.prompt = None;
-        } else if self.set_form.is_some() {
-            self.set_form = None;
         } else if self.review.is_some() {
+            // A set form under the review waits for it.
             self.review = None;
-        } else if self.field.is_some() {
+        } else if self.set_form.is_some() && !on_app_tab {
+            self.set_form = None;
+        } else if self.field.is_some() && !on_app_tab {
             self.field = None;
         } else {
             self.cancel(env);
@@ -1865,18 +1874,31 @@ impl DialogState {
     /// Gives a set that shares its name with a new built-in another name, as every change to the sets does, and reports
     /// it: called before the change, so that it is reported also when the change is refused.
     fn reconcile_sets(&mut self, env: &mut Env) {
+        self.check_rename_target(env);
         if let Some((p, b)) = env.sets.as_mut() {
             self.changed |= p.reconcile(b);
+        }
+        self.check_rename_target(env);
+    }
+
+    /// Marks an open Rename form whose set is gone, so that it never renames another set that gets the name later. Called
+    /// on each pass, and before and after every change that can give a set another name.
+    pub(crate) fn check_rename_target(&mut self, env: &Env) {
+        if let Some(SetForm { kind: SetFormKind::Rename { from, gone }, .. }) = &mut self.set_form
+            && let Some((p, _)) = env.sets.as_ref()
+        {
+            *gone |= !p.sets().contains_key(from);
         }
     }
 
     /// Stores the overrides in the active set; a built-in's edits become a new set.
     fn store(&mut self, env: &mut Env) -> Result<(), ProfileError> {
+        if !Self::is_modified(env) {
+            return Ok(());
+        }
         let custom = Self::custom_name(env);
-        if let Some((p, b)) = env.sets.as_mut()
-            && p.active_overrides(b) != env.keymap.overrides()
-        {
-            self.changed |= p.reconcile(b);
+        self.reconcile_sets(env);
+        if let Some((p, b)) = env.sets.as_mut() {
             p.store(env.keymap.overrides().clone(), b, &custom)?;
             self.changed = true;
         }
@@ -1995,15 +2017,14 @@ impl DialogState {
         p.taken(&name, b)
     }
 
-    /// Renames `from` to `to`. Refuses built-ins and missing sets.
+    /// Renames the set the open Rename form is for to `to`. Refuses a set that is gone or whose name a built-in took.
     /// If the name is unchanged, the target keeps its name. Another set that shares its name with a new built-in
     /// can still get a new name, which is reported as a change.
-    pub(crate) fn rename_set(&mut self, env: &mut Env, from: &str, to: &str) {
-        // Reconciling can give another set the name of one that is gone.
-        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(from, b).is_some());
+    pub(crate) fn rename_set(&mut self, env: &mut Env, to: &str) {
         self.reconcile_sets(env);
+        let Some(SetForm { kind: SetFormKind::Rename { from, gone }, .. }) = &self.set_form else { return };
         let result = match env.sets.as_mut() {
-            Some((p, b)) if known => p.rename(from, to, b),
+            Some((p, b)) if !gone || Profiles::is_builtin(from, b) => p.rename(from, to, b),
             _ => Err(ProfileError::NotFound),
         };
         if result.as_ref().is_ok_and(|name| name != from) {
@@ -2095,8 +2116,16 @@ impl DialogState {
     /// A craft-keymap JSON set the app read: a new set, loaded; without sets its overrides replace
     /// the keymap's as one undo step.
     pub(crate) fn import_json(&mut self, env: &mut Env, text: &str) -> Result<String, ProfileError> {
+        self.check_rename_target(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) => p.import(text, b).and_then(|name| self.load_set(env, &name).map(|()| name)),
+            Some((p, b)) => {
+                let before: Vec<String> = p.sets().keys().cloned().collect();
+                let imported = p.import(text, b);
+                // An import refused for want of room can still have given a set another name.
+                self.changed |= !p.sets().keys().eq(&before);
+                self.check_rename_target(env);
+                imported.and_then(|name| self.load_set(env, &name).map(|()| name))
+            }
             None => {
                 let mut tmp = Profiles::default();
                 let name = tmp.import(text, &[]);
@@ -2164,7 +2193,9 @@ impl DialogState {
 
     // ---- Import review ----
 
+    /// Opens the review of `set` on the shortcuts page, also when an app tab is shown.
     pub(crate) fn review_import(&mut self, env: &mut Env, set: ForeignSet, options: ImportOptions) {
+        self.set_tab(None);
         let plan = import::plan(&set, env.keymap, &options);
         let name = plan.report.set.clone().unwrap_or_else(|| word!(env, imported));
         self.stop_recording();

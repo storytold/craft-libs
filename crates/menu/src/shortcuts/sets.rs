@@ -129,7 +129,8 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
             // Save on a built-in asks for the name of a new set to hold the edits, as New Set… does; the built-in stays.
             SetCommand::Save if builtin => state.set_form = Some(new_form(true)),
             SetCommand::Rename => {
-                state.set_form = Some(SetForm { kind: SetFormKind::Rename { from: active.clone() }, name: active.clone(), focus: true });
+                let kind = SetFormKind::Rename { from: active.clone(), gone: false };
+                state.set_form = Some(SetForm { kind, name: active.clone(), focus: true });
             }
             SetCommand::Delete => state.ask_delete_set(env),
             SetCommand::Save => state.save_set(env),
@@ -233,16 +234,17 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
         state.set_form = None;
         return;
     }
+    state.set_form = Some(form.clone());
     if !submit || set_name(&form.name).is_none() {
-        state.set_form = Some(form);
         return;
     }
     state.message = None;
     match &form.kind {
         SetFormKind::New { based_on, saves } => state.new_set(env, &form.name, based_on.as_deref(), *saves),
-        SetFormKind::Rename { from } => state.rename_set(env, from, &form.name),
+        SetFormKind::Rename { .. } => state.rename_set(env, &form.name),
     }
-    // A refused name keeps the form open for another try.
-    let refused = state.message.as_ref().is_some_and(|m| m.refused);
-    state.set_form = refused.then_some(form);
+    // A refused name keeps the form open for another try, as the action left it.
+    if !state.message.as_ref().is_some_and(|m| m.refused) {
+        state.set_form = None;
+    }
 }
