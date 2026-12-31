@@ -35,6 +35,30 @@ fn replacing_the_recent_card_at_the_same_index_applies_its_settings() {
 }
 
 #[trial]
+fn reselecting_letter_after_changing_display_units_keeps_the_new_width() {
+    let options = Rc::new(RefCell::new(DocumentOptions::default()));
+    let bound = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut *bound.borrow_mut())).show(ui);
+    });
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let tab = fixture.by_label("Print").expect("the Print tab");
+    fixture.click(&tab).settle();
+    pick(&mut fixture, "Letter");
+    let original = options.borrow().size;
+    let unit = fixture.by_label("Width Unit").expect("the width units");
+    fixture.click(&unit).settle();
+    pick(&mut fixture, "Millimetres");
+    assert_eq!(options.borrow().unit, craft_ui::runtime::env::UnitKind::Millimetres);
+    let width = fixture.by_label("Width").expect("the width field");
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("120").key(Key::Tab, Modifiers::NONE).settle();
+    let edited = options.borrow().size;
+    assert_ne!(edited.width, original.width);
+    pick(&mut fixture, "Letter");
+    assert_eq!(options.borrow().size, edited);
+}
+
+#[trial]
 fn picking_the_same_card_keeps_an_edited_width() {
     let options = Rc::new(RefCell::new(DocumentOptions::default()));
     let bound = Rc::clone(&options);

@@ -444,7 +444,12 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         session.last_pick = None;
     }
     if let Some(picked) = left.picked {
-        let repeated = session.last_pick.as_ref().is_some_and(|(index, card)| *index == picked.index && card == &picked.card);
+        let repeated = session.last_pick.as_ref().is_some_and(|(index, card)| {
+            // A print preset follows the current display unit. Recent and saved rows can be replaced in place.
+            *index == picked.index
+                && (card == &picked.card
+                    || (matches!(card.source, CardSource::Preset { .. }) && card.source == picked.card.source && card.title == picked.card.title))
+        });
         if picked.activated || !repeated {
             S::apply_card(values, &picked.card, setup, &mut session.memory);
             session.card = Some(picked.index);
