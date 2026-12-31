@@ -15,7 +15,7 @@ use craft_ui::text::{NumberField, PopupSliderEscape, TextField};
 use craft_ui::value_drag::{AngleDial, DialDrag, PointPicker, RangeSlider, Slider, ThumbRow};
 use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2, vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A control that drags a value, with the rule set where it corrects drags.
@@ -565,6 +565,65 @@ fn a_step_says_the_modifiers_of_its_press() {
     let key = |pressed, modifiers| egui::Event::Key { key: Key::ArrowUp, physical_key: None, pressed, repeat: false, modifiers };
     fixture.frame(vec![key(true, Modifiers::SHIFT), key(false, Modifiers::NONE)]).settle();
     assert_eq!(asked.take(), [(Some(10.0), true)]);
+}
+
+/// A wheel turn with Shift says so, also when a plain arrow key of the same frame is read before the turn's value applies.
+#[trial]
+fn a_wheel_turn_beside_a_key_keeps_its_modifiers() {
+    let asked = Log::new();
+    let (value, heard) = (Rc::new(RefCell::new(50.0)), asked.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut now, heard) = (value.borrow_mut(), heard.clone());
+        let slider = Slider::new(Bind::bound(&mut *now), 0.0..=100.0).label("Size").before_edit(move |edit| {
+            heard.push((edit.cause, edit.mods.shift));
+            EditReply::Accept
+        });
+        slider.show(ui);
+    });
+    fixture.settle();
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the slider");
+    fixture.click(&slider).settle();
+    fixture.frame(vec![moved(slider.rect.center())]).settle();
+    asked.take();
+    let key = egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![turned(1.0, Modifiers::SHIFT), key]).settle();
+    let asked = asked.take();
+    let turns: Vec<_> = asked.iter().filter(|(cause, _)| *cause == EditCause::Wheel).collect();
+    assert!(!turns.is_empty() && turns.iter().all(|(_, shift)| *shift), "{asked:?}");
+    assert!(asked.contains(&(EditCause::Key, false)), "{asked:?}");
+}
+
+/// A rule that comes back at the end of a drag it did not see refuses it to the drag's own start, not to a value it let
+/// through in the drag before.
+#[trial]
+fn a_refused_release_keeps_no_value_of_an_earlier_drag() {
+    let (value, ruled) = (Rc::new(RefCell::new(10.0)), Rc::new(Cell::new(true)));
+    let (held, rule) = (value.clone(), ruled.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.borrow_mut();
+        let slider = Slider::new(Bind::bound(&mut *now), 0.0..=100.0).label("Size");
+        if rule.get() {
+            slider.before_edit(|edit| reply(to_forty(*edit.new))).show(ui)
+        } else {
+            slider.show(ui)
+        };
+    });
+    fixture.settle();
+    let rect = fixture.by_role(Role::SLIDER).first().expect("the slider").rect;
+    let at = |share: f32| rect.lerp_inside(vec2(share, 0.5));
+    let mut drag = |rules: bool, to: f32| {
+        ruled.set(rules);
+        fixture.frame(vec![moved(at(0.1))]).frame(vec![button(at(0.1), true)]).frame(vec![moved(at(0.2))]).frame(vec![moved(at(to))]);
+        let last = *value.borrow();
+        ruled.set(!rules);
+        fixture.frame(vec![button(at(to), false)]).settle();
+        (last, value.replace(10.0))
+    };
+    let (dragged, _) = drag(true, 0.3);
+    assert!((20.0..=40.0).contains(&dragged), "{dragged}");
+    let (dragged, released) = drag(false, 0.6);
+    assert!(dragged > 40.0, "{dragged}");
+    assert_eq!(released, 10.0);
 }
 
 fn access_text(id: egui::Id, action: Action) -> egui::Event {

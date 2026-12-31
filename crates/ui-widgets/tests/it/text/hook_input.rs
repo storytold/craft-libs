@@ -2,6 +2,7 @@
 
 use super::hooks::{Log, focused, press, shown_text, typed};
 use craft_behavior::{Granularity, Intent, MoveMods, NavMove};
+use craft_ui::choice::Rating;
 use craft_ui::contract::{Bind, EditCause, EditReply, HookProps as _, InputReply, Props as _, Role, Show as _, input_for_app};
 use craft_ui::form::SliderField;
 use craft_ui::testing::focus::AccessActionKind;
@@ -238,4 +239,27 @@ fn a_screen_readers_click_on_a_text_is_reported_once() {
     let node = fixture.by_label("Name").expect("the field");
     fixture.access(AccessActionKind::Click, &node).settle();
     assert_eq!(*taken.borrow(), [Intent::Activate]);
+}
+
+/// A click the app takes does nothing in the control, also where the control reads it from the part under the pointer.
+#[trial]
+fn a_taken_click_on_a_star_does_not_rate() {
+    for taken in [false, true] {
+        let (value, reported) = (Rc::new(Cell::new(1u8)), Log::new());
+        let (held, heard) = (value.clone(), reported.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let rating = Rating::new(Bind::bound(&mut now), 5).label("Rating");
+            let out = rating.before_input(move |_| if taken { InputReply::App } else { InputReply::Control }).show(ui);
+            for input in input_for_app(&out.response) {
+                heard.push(input);
+            }
+            held.set(now);
+        });
+        fixture.settle();
+        let rect = fixture.by_label("Rating").expect("the rating").rect;
+        fixture.click_at(rect.lerp_inside(egui::vec2(0.7, 0.5))).settle();
+        assert_eq!(value.get() == 1, taken);
+        assert_eq!(reported.take(), if taken { vec![Intent::Activate] } else { vec![] });
+    }
 }

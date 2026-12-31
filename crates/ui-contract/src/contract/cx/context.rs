@@ -169,6 +169,10 @@ pub struct CxCore<'a> {
     pub(crate) causes: Vec<(MadeBy, Option<f64>)>,
     /// The gesture whose commit in this pass ended a drag, of the component or of a control whose edit it adopted.
     pub(crate) drag_ended: Option<GestureId>,
+    /// The modifiers of the wheel turn taken in this pass. The control can take a key before it proposes the turn's value.
+    pub(crate) wheel_mods: Option<craft_keymap::Mods>,
+    /// A `before_input` hook took the pass's click, so no part reports it.
+    pub(crate) click_taken: bool,
     /// An assistive tool changed the text of the text part in this pass, which commits it.
     pub(crate) text_by_access: bool,
     /// A `before_edit` hook replaced a value applied as it was typed: the open draft stands for the replacement.
@@ -426,7 +430,7 @@ impl<C: Component> Cx<'_, C> {
             Some(FireSource::Access)
         } else if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
-        } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
+        } else if result.press.phase.is_click() && !self.core.click_taken && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
         } else {
             None

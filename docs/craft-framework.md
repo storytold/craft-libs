@@ -604,7 +604,7 @@ A component one app needs starts in that app. When a second app needs it, it mov
 
 Import `HookProps` from `craft_ui::contract` to set `before_input` and `before_edit` on any control. A hook only decides, because a pass can run twice. Your app acts on the control's response. A hook captures plain copies of what it needs, or an `Arc` of an atomic or a mutex if it must record something.
 
-**Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text nor the text of an input method. It hears the input of its own control, not that of a control inside: a hook on a `SliderField` hears nothing of what is typed in its number field. A member of a group doesn't hear what the group reads for it, such as the key that activates a `Radio` or a click on a tab: decide on the group's edit, or on what the group reports.
+**Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text, nor the text of an input method, nor a number a screen reader sets (`before_edit` does). It hears the input of its own control, not that of a control inside: a hook on a `SliderField` hears nothing of what is typed in its number field. A member of a group doesn't hear what the group reads for it, such as the key that activates a `Radio` or a click on a tab: decide on the group's edit, or on what the group reports.
 
 ```rust
 /// Up and Down step the number to the next whole one, and its text is selected, so the next digit replaces it.

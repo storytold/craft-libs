@@ -69,7 +69,10 @@ impl CxCore<'_> {
     fn made_by(&self) -> MadeBy {
         let taken = self.intents.made_by;
         // A cause noted for the edits queued now is that of the last intent taken only where the two agree.
-        let mods = taken.mods.filter(|_| self.cause.is_none_or(|cause| cause == taken.cause));
+        let mods = match self.cause {
+            Some(crate::contract::EditCause::Wheel) => self.wheel_mods,
+            cause => taken.mods.filter(|_| cause.is_none_or(|cause| cause == taken.cause)),
+        };
         MadeBy { cause: self.edit_cause(), mods }
     }
 

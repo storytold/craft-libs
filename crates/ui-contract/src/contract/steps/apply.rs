@@ -78,9 +78,9 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
     edit
 }
 
-/// The value the edit hooks left of the running gesture's last proposal.
+/// The value the edit hooks left of a gesture's last proposal, with the gesture: one can begin while no hook is set.
 #[derive(Clone)]
-struct Accepted<V>(Option<V>);
+struct Accepted<V>(Option<(GestureId, V)>);
 
 impl<V> Default for Accepted<V> {
     fn default() -> Self {
@@ -92,8 +92,8 @@ impl<V> Default for Accepted<V> {
 struct EditHooks<'p, V> {
     hooks: &'p Hooks,
     mods: Mods,
-    /// What they left of the running gesture's last proposal in an earlier pass.
-    accepted: Option<V>,
+    /// What they left of a gesture's last proposal in an earlier pass.
+    accepted: Option<(GestureId, V)>,
     /// What the hooks and the check left of the last proposal in this apply.
     proposed: Option<V>,
 }
@@ -110,12 +110,17 @@ impl<'p, V: Value> EditHooks<'p, V> {
         Some(EditHooks { hooks, mods: crate::runtime::pointer::mods(&core.ctx), accepted: core.memory.recall::<Accepted<V>>(slot).0, proposed: None })
     }
 
+    /// What the hooks left of the last proposal of gesture `id` in an earlier pass.
+    fn accepted_in(&self, id: GestureId) -> Option<&V> {
+        self.accepted.as_ref().filter(|(of, _)| *of == id).map(|(_, value)| value)
+    }
+
     /// What the refused commit `event` leaves of a drag that ends: the last value the hooks let through, if it changed
     /// anything. The release of a pointer can bring a new value with it, which is refused as it is on the way there; a
     /// typed value refused at its end still gives back the value from before the edit.
     fn kept(&self, event: &EditEvent<V>, drag_ended: Option<GestureId>) -> Option<V> {
         let EditEvent::Commit { id, before, .. } = event else { return None };
-        let last = self.proposed.as_ref().or(self.accepted.as_ref())?;
+        let last = self.proposed.as_ref().or_else(|| self.accepted_in(*id))?;
         (drag_ended == Some(*id) && *before != Mixed::Same(last.clone())).then(|| last.clone())
     }
 
@@ -123,7 +128,7 @@ impl<'p, V: Value> EditHooks<'p, V> {
     fn checked(&mut self, bind: &mut BindMut<'_, V>, core: &mut CxCore<'_>, (at, event): (usize, &mut EditEvent<V>), old: Option<&V>) -> Checked<V> {
         let (MadeBy { cause, mods }, step) = core.causes.get(at).copied().unwrap_or_default();
         // A gesture's commit of the value its last proposal left has been through the hooks.
-        let settled = matches!(&*event, EditEvent::Commit { after, .. } if self.proposed.is_none() && self.accepted.as_ref() == Some(after));
+        let settled = matches!(&*event, EditEvent::Commit { id, after, .. } if self.proposed.is_none() && self.accepted_in(*id) == Some(after));
         let mut edited =
             if settled { Edited::Keep { changed: false } } else { ask_edit(self.hooks, event, old, cause, step, mods.unwrap_or(self.mods)) };
         if matches!(edited, Edited::Cancel)
@@ -151,7 +156,7 @@ impl<'p, V: Value> EditHooks<'p, V> {
         match &*event {
             EditEvent::Update { value, .. } if !dropped => self.proposed = Some(value.clone()),
             // Another gesture begins.
-            EditEvent::Begin { .. } => (self.accepted, self.proposed) = (None, None),
+            EditEvent::Begin { .. } => self.proposed = None,
             _ => {}
         }
         checked
@@ -159,8 +164,11 @@ impl<'p, V: Value> EditHooks<'p, V> {
 
     /// Keeps the last proposal of the apply, `last_update`, for the commit of a gesture that is still open after `last`.
     fn keep(&self, core: &mut CxCore<'_>, last: Option<&EditEvent<V>>, last_update: Option<&V>) {
-        let open = matches!(last, Some(EditEvent::Begin { .. } | EditEvent::Update { .. }));
-        core.memory.shown::<Accepted<V>>(Self::slot(core)).0 = last_update.filter(|_| open).cloned();
+        let open = match last {
+            Some(EditEvent::Update { id, .. }) => last_update.map(|value| (*id, value.clone())),
+            _ => None,
+        };
+        core.memory.shown::<Accepted<V>>(Self::slot(core)).0 = open;
     }
 }
 

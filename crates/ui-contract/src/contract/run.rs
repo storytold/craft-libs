@@ -440,6 +440,8 @@ fn blank_core<'a>(
         step: None,
         causes: Vec::new(),
         drag_ended: None,
+        wheel_mods: None,
+        click_taken: false,
         text_by_access: false,
         retyped: false,
         adopted: false,

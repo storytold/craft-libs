@@ -120,8 +120,9 @@ impl Hooks {
 
 /// The hooks every control takes.
 pub trait HookProps: Component {
-    /// Asks `hook` about each key, action, click and typed text before the control reads it, in the order they came.
-    /// Pasted text and the text of an input method are not asked about. Where the system sends the composed text as typed
+    /// Asks `hook` about each key, action, click and typed text before the control reads it, in the order they came; a
+    /// mouse click comes after the keys and the text of its pass. Pasted text, the text of an input method and a number a
+    /// screen reader sets are not asked about; `before_edit` gets that number, with the cause `Assistive`. Where the system sends the composed text as typed
     /// text in the pass that ends the composition, the hook gets it as typed.
     ///
     /// The hook hears the input of this control, not that of a control it holds: one on a `SliderField` hears nothing of
@@ -318,6 +319,7 @@ pub(crate) fn ask_click(core: &mut CxCore<'_>) {
         InputReply::Around => {}
     }
     core.activation = None;
+    core.click_taken = true;
     super::text::drop_click(core);
     core.response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
 }
