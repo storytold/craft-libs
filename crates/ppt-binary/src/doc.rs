@@ -238,12 +238,23 @@ pub fn read<'a>(current_user: &[u8], stream: &'a [u8]) -> Result<Doc<'a>, PptErr
     Ok(doc)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The words `read_persist_directory` has read on this thread.
+    pub(crate) static PERSIST_WORDS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Read one persist directory into `persist`, taking each word read from `words`.
 fn read_persist_directory(b: &[u8], persist: &mut HashMap<u32, usize>, words: &mut usize) {
     let mut c = crate::record::Cursor::new(b);
     let mut next = |c: &mut crate::record::Cursor| {
         *words = words.checked_sub(1)?;
-        c.u32()
+        let word = c.u32();
+        #[cfg(test)]
+        if word.is_some() {
+            PERSIST_WORDS_READ.with(|n| n.set(n.get() + 1));
+        }
+        word
     };
     while let Some(head) = next(&mut c) {
         let first = head & 0x000F_FFFF;

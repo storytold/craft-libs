@@ -224,6 +224,25 @@ fn ascii85_round_trips() {
 }
 
 #[test]
+fn ascii85_keeps_the_end_mark_on_one_line() {
+    // Every length up to several lines of text, so the data ends at each place in a line.
+    for len in 0..400usize {
+        let data: Vec<u8> = (0..len).map(|i| (i * 37 + len * 11) as u8).collect();
+        let text = ascii85::encode(&data);
+        assert!(text.ends_with("~>\n"), "{len} bytes: {text}");
+        for line in text.lines() {
+            // Only `%`, which can't start a line, goes past the 72 characters.
+            assert!(line.bytes().skip(72).all(|b| b == b'%'), "{len} bytes: {line}");
+        }
+        assert_eq!(ascii85::decode(text.as_bytes(), len), Some(data), "{len} bytes");
+    }
+    // The end mark fills the last line, or goes on the next one when only its `~` would fit.
+    let zeros = |n: usize| ascii85::encode(&vec![0; n * 4]);
+    assert_eq!(zeros(70), format!("{}~>\n", "z".repeat(70)));
+    assert_eq!(zeros(71), format!("{}\n~>\n", "z".repeat(71)));
+}
+
+#[test]
 fn ascii85_refuses_malformed_and_oversized_text() {
     assert_eq!(ascii85::decode(b"9jqo^", 100), None, "no end");
     assert_eq!(ascii85::decode(b"9jqo^~", 100), None);
@@ -236,4 +255,160 @@ fn ascii85_refuses_malformed_and_oversized_text() {
     let bomb = [vec![b'z'; 1 << 20], b"~>".to_vec()].concat();
     assert_eq!(ascii85::decode(&bomb, 1 << 16), None);
     assert_eq!(ascii85::decode(&bomb, 4 << 20).map(|v| v.len()), Some(4 << 20));
+}
+
+#[test]
+fn ascii85_end_of_data_ignores_whitespace_inside_the_end_mark() {
+    let data = |len: usize, text: &[u8]| assert_eq!(ascii85::end_of_data(text), Some(len), "{:?}", String::from_utf8_lossy(text));
+    data(7, b"9jqo^~> Q ~>");
+    data(8, b"9jqo^~\n> Q ~>");
+    data(12, b"9jqo^~ \0\t\r\n> Q ~>");
+    data(2, b"~>");
+    // A `>` is a digit unless a `~` comes before it, and a `~` counts only for what follows it.
+    data(5, b">!!~>");
+    data(7, b"!~!>~\n>");
+    data(3, b"~~>");
+    for text in [&b""[..], b"9jqo^", b"9jqo^~", b"9jqo^~\n", b"~!>", b">~"] {
+        assert_eq!(ascii85::end_of_data(text), None, "{:?}", String::from_utf8_lossy(text));
+    }
+    // What it finds is what the decoder reads.
+    assert_eq!(ascii85::decode(b"9j\0qo^~\0\n>", 4), Some(b"Man ".to_vec()));
+}
+
+/// `text` decoded by [`ascii85::Decoder`] from reads of at most `size` bytes, into buffers of
+/// `out` bytes, and what is left of `text` after it.
+fn ascii85_streamed(text: &[u8], max: usize, size: usize, out: usize) -> (Result<Vec<u8>, std::io::Error>, Vec<u8>) {
+    use std::io::{BufReader, Read};
+    let mut d = ascii85::Decoder::new(BufReader::with_capacity(size, text), max);
+    let mut got = vec![];
+    let mut buf = vec![0; out];
+    let result = loop {
+        match d.read(&mut buf) {
+            Ok(0) => break Ok(got),
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(e) => break Err(e),
+        }
+    };
+    let mut rest = vec![];
+    d.into_inner().read_to_end(&mut rest).unwrap();
+    (result, rest)
+}
+
+#[test]
+fn ascii85_decoder_reads_across_buffer_boundaries() {
+    // Groups, a `z`, a short last group and the `~` `>` pair split at every point.
+    let text = b" 9jq\no^ z 9jqo^9j ~\n> trailing";
+    for size in 1..text.len() {
+        for out in [1, 3, 64] {
+            let (got, rest) = ascii85_streamed(text, 100, size, out);
+            assert_eq!(got.unwrap(), b"Man \0\0\0\0Man M", "reads of {size}, buffers of {out}");
+            assert_eq!(rest, b" trailing", "the reader goes on right after the end");
+        }
+    }
+    let data: Vec<u8> = (0..4000u32).flat_map(|i| (i.wrapping_mul(2_654_435_761)).to_be_bytes()).collect();
+    let text = ascii85::encode(&data);
+    for size in [1, 7, 4096] {
+        assert_eq!(ascii85_streamed(text.as_bytes(), data.len(), size, 1000).0.unwrap(), data);
+    }
+}
+
+#[test]
+fn ascii85_decoder_refuses_what_decode_refuses() {
+    use std::io::{ErrorKind, Read};
+    for (text, kind) in [
+        (&b"9jqo^"[..], ErrorKind::UnexpectedEof),
+        (b"9jqo^~", ErrorKind::UnexpectedEof),
+        (b"9~>", ErrorKind::InvalidData),
+        (b"9jzo^~>", ErrorKind::InvalidData),
+        (b"9jqov~>", ErrorKind::InvalidData),
+        (b"s8W-\"~>", ErrorKind::InvalidData),
+    ] {
+        let err = ascii85_streamed(text, 100, 2, 2).0.unwrap_err();
+        assert_eq!(err.kind(), kind, "{:?}", String::from_utf8_lossy(text));
+    }
+    // `z` that never ends: refused when the output passes the limit, having read just past it.
+    let mut zs = std::io::BufReader::with_capacity(1, std::io::repeat(b'z')).take(1 << 40);
+    let mut d = ascii85::Decoder::new(&mut zs, 1 << 16);
+    let err = std::io::copy(&mut d, &mut std::io::sink()).unwrap_err();
+    let inner = err.get_ref().and_then(|e| e.downcast_ref::<ascii85::DecodeError>());
+    assert_eq!(inner, Some(&ascii85::DecodeError::TooLarge));
+    // The error stays.
+    assert!(d.read(&mut [0; 8]).is_err());
+    assert_eq!((1u64 << 40) - zs.limit(), (1 << 14) + 1);
+}
+
+#[test]
+fn ascii85_decoder_gives_out_decoded_bytes_before_a_reader_error() {
+    use std::io::{BufReader, ErrorKind, Read};
+    /// Gives each of its answers in turn.
+    struct Answers(Vec<Result<&'static [u8], ErrorKind>>);
+    impl Read for Answers {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            match self.0.remove(0) {
+                Ok(bytes) => {
+                    out[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                Err(kind) => Err(kind.into()),
+            }
+        }
+    }
+    let reader = BufReader::new(Answers(vec![Ok(b"9jqo^"), Err(ErrorKind::WouldBlock), Ok(b"9jqo^~>")]));
+    let mut d = ascii85::Decoder::new(reader, 100);
+    let mut buf = [0u8; 64];
+    assert_eq!(d.read(&mut buf).unwrap(), 4, "the bytes decoded before the error");
+    assert_eq!(&buf[..4], b"Man ");
+    assert_eq!(d.read(&mut buf).map_err(|e| e.kind()), Err(ErrorKind::WouldBlock), "then the reader's error");
+    let mut rest = vec![];
+    d.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, b"Man ", "the next read asks the reader again");
+
+    // A read that decoded bytes from the text held returns them without asking the reader for
+    // more, which a producer waiting on those bytes would never send.
+    let reader = BufReader::new(Answers(vec![Ok(b"9jqo^"), Ok(b"9jqo^~>")]));
+    let mut d = ascii85::Decoder::new(reader, 100);
+    assert_eq!(d.read(&mut buf).unwrap(), 4);
+    assert_eq!(d.into_inner().into_inner().0.len(), 1, "the reader was asked once");
+    // The same holds for a byte kept from a group that did not fit the caller's buffer.
+    let reader = BufReader::new(Answers(vec![Ok(b"9jqo^"), Ok(b"9jqo^~>")]));
+    let mut d = ascii85::Decoder::new(reader, 100);
+    assert_eq!(d.read(&mut buf[..3]).unwrap(), 3);
+    assert_eq!(d.read(&mut buf).unwrap(), 1);
+    assert_eq!(buf[0], b' ');
+    assert_eq!(d.into_inner().into_inner().0.len(), 1, "the kept byte needed no new text");
+}
+
+proptest::proptest! {
+    #[test]
+    fn ascii85_decoders_round_trip_encoded_bytes(
+        bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..1024),
+        size in 1usize..9,
+        out in 1usize..9,
+    ) {
+        let text = ascii85::encode(&bytes);
+        let decoded = ascii85::decode(text.as_bytes(), bytes.len());
+        proptest::prop_assert_eq!(decoded.as_deref(), Some(bytes.as_slice()));
+        let (got, _) = ascii85_streamed(text.as_bytes(), bytes.len(), size, out);
+        proptest::prop_assert_eq!(got.unwrap(), bytes);
+    }
+
+    #[test]
+    fn ascii85_decoder_agrees_with_decode(
+        text in proptest::collection::vec(proptest::sample::select(&b"!9u z~>\n\t\0%vs8W-\"^jqo"[..]), 0..40),
+        max in 0usize..40,
+        size in 1usize..9,
+        out in 1usize..9,
+    ) {
+        let (got, rest) = ascii85_streamed(&text, max, size, out);
+        let want = ascii85::decode(&text, max);
+        proptest::prop_assert_eq!(got.ok(), want.clone());
+        if want.is_some() {
+            // Nothing past the `>` that ends it was read, and `end_of_data` finds the same end.
+            let end = ascii85::end_of_data(&text).unwrap();
+            proptest::prop_assert_eq!(rest, text[end..].to_vec());
+        }
+    }
 }

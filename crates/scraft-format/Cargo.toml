@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-craft-audio = { workspace = true, features = ["lossless-encode", "peaks"] }
+craft-audio = { workspace = true, features = ["lossless-encode", "peaks", "serde"] }
 craft-midi = { workspace = true, features = ["serde"] }
 craft-time.workspace = true
 craft-zip.workspace = true
@@ -20,5 +20,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 craft-audio = { workspace = true, features = ["decode", "serde"] }
 proptest.workspace = true

@@ -372,7 +372,9 @@ fn media_is_read_through_its_record_within_the_callers_budget() {
     assert_eq!(a.media(FILE, MEDIA, 10).map(|b| b.len()), Some(10));
     assert_eq!(a.media(FILE, MEDIA, 9), None, "larger than the caller allows");
     assert_eq!(a.media(FILE, SHAPE, 100), None, "no such media record");
-    assert_eq!(a.media("../..", MEDIA, 100), None);
+    let parent_folders = include_str!("testdata/parent-folders.txt").trim_end();
+    assert!(!parent_folders.is_empty());
+    assert_eq!(a.media(parent_folders, MEDIA, 100), None);
     assert_eq!(a.media(FILE, "../../manifest", 100), None);
     // A record naming an object that isn't a UUID, or a type whose file isn't there.
     let mut all = members();

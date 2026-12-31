@@ -179,6 +179,8 @@ fn deflate_roundtrips_integer_and_float() {
     raw.white = vec![1.0];
     for half in [false, true] {
         let bytes = write_dng(&raw, &DngWriteOptions { compression: DngCompression::Deflate { tile: 32, half }, ..Default::default() }).unwrap();
+        let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+        assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![1, 1, 1])));
         let back = decode(&bytes).unwrap();
         let RawData::F32(b) = &back.data else { panic!("float data expected") };
         for (a, b) in vals.iter().zip(b) {
@@ -586,7 +588,7 @@ fn non_finite_float_samples_decode_as_levels() {
     }
     raw.data = RawData::F32(vals.clone());
     raw.black = BlackLevel::uniform(0.0);
-    raw.white = vec![0.75];
+    raw.white = vec![2.0];
     for compression in [DngCompression::Uncompressed, DngCompression::Deflate { tile: 16, half: false }] {
         let bytes = write_dng(&raw, &DngWriteOptions { compression, ..Default::default() }).unwrap();
         let img = decode(&bytes).unwrap();
@@ -594,7 +596,7 @@ fn non_finite_float_samples_decode_as_levels() {
         let RawData::F32(got) = &img.data else { panic!("float data expected") };
         for (a, b) in vals.iter().zip(got) {
             let want = match *a {
-                f32::INFINITY => 0.75,
+                f32::INFINITY => 2.0,
                 v if v.is_finite() => v,
                 _ => 0.0,
             };
@@ -602,6 +604,47 @@ fn non_finite_float_samples_decode_as_levels() {
         }
         assert!(got.iter().all(|v| v.is_finite()));
     }
+}
+
+#[test]
+fn integer_fractional_white_level_is_rounded() {
+    let mut raw = synthetic(16, 12, None, 1);
+    raw.white = vec![16383.5];
+    let bytes = write_dng(&raw, &DngWriteOptions::default()).unwrap();
+    let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+    assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![16384])));
+
+    let mut rgb = synthetic(16, 12, None, 3);
+    rgb.white = vec![16383.5, 16384.4, 4095.5];
+    let bytes = write_dng(&rgb, &DngWriteOptions::default()).unwrap();
+    let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+    assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![16384, 16384, 4096])));
+}
+
+#[test]
+fn fractional_white_level_is_rejected() {
+    let mut raw = synthetic(16, 12, None, 1);
+    raw.data = RawData::F32(vec![0.5; 16 * 12]);
+    for bad in [0.75, 1.0 / 32768.0, 1.5, 0.0, -1.0, 1e-5, f32::NAN] {
+        raw.white = vec![bad];
+        let err = write_dng(&raw, &DngWriteOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, craft_raw::RawError::Unsupported(ref msg) if msg.contains("fractional white level")),
+            "failed to reject bad white: {bad}"
+        );
+    }
+}
+
+#[test]
+fn float_white_level_above_long_range_is_rejected() {
+    let mut raw = synthetic(16, 12, None, 1);
+    raw.data = RawData::F32(vec![0.5; 16 * 12]);
+    raw.white = vec![u32::MAX as f32];
+    let err = write_dng(&raw, &DngWriteOptions::default()).unwrap_err();
+    assert!(matches!(err, craft_raw::RawError::Unsupported(ref msg) if msg.contains("white level above LONG range")));
+    raw.white = vec![u32::MAX as f32 + 1000.0];
+    let err = write_dng(&raw, &DngWriteOptions::default()).unwrap_err();
+    assert!(matches!(err, craft_raw::RawError::Unsupported(ref msg) if msg.contains("white level above LONG range")));
 }
 
 #[test]
@@ -1563,4 +1606,31 @@ fn the_lossy_tile_limit_is_enforced() {
     assert!(craft_raw::decode_with(&file, &limits).is_ok());
     limits.max_lossy_tile_samples = w * h * 3 - 1;
     assert!(matches!(craft_raw::decode_with(&file, &limits), Err(craft_raw::RawError::Corrupt(m)) if m.contains("would exceed")));
+}
+
+/// Set CRAFT_RAW_YI_DNG_DIR to the directory containing the CC0 raw.pixls.us files as
+/// `<id>.dng`. Reference hashes come from independently decoding every padded tile with
+/// signed category-16 payloads, then cropping to the sensor and hashing little-endian u16s.
+#[test]
+fn category_16_dng_corpus() {
+    use sha2::{Digest, Sha256};
+
+    let Some(dir) = std::env::var_os("CRAFT_RAW_YI_DNG_DIR") else { return };
+    for (id, w, h, white, hash) in [
+        (2061, 4000, 3000, 16383.0, "c59c8987a1f3f06c421d8eb2d26e0e0b3979309fabb559713271cdb09835d3dd"),
+        (2599, 3840, 2160, 16383.0, "0db1e193e6fbe2da1ff6b81f28ff083b3820a1142df2aa57283d694aea2586d4"),
+        (3229, 4000, 3000, 65535.0, "a4cd37c6efe11826996b4ce1f66ed27de0f84b1940251dbea9446be2bfcdc25b"),
+    ] {
+        let bytes = std::fs::read(std::path::Path::new(&dir).join(format!("{id}.dng"))).unwrap();
+        let image = decode(&bytes).unwrap();
+        image.validate().unwrap();
+        assert_eq!((image.width, image.height, image.cpp), (w, h, 1));
+        assert_eq!(image.black.mean(), 0.0);
+        assert_eq!(image.white, [white]);
+        let RawData::U16(pixels) = image.data else { panic!("expected integer sensor samples") };
+        assert_eq!(pixels.len(), w * h);
+        assert_eq!(format!("{:x}", Sha256::digest(u16_bytes(&pixels, ByteOrder::Little))), hash, "file {id}");
+        #[cfg(feature = "line-dng")]
+        assert_eq!(super::dng_lines::lines(&bytes).unwrap().data, pixels);
+    }
 }

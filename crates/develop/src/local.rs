@@ -69,6 +69,23 @@ pub fn wb_matrix_for(info: &WbSource, s: &DevelopSettings) -> Option<[[f32; 3]; 
 
 /// [`wb_matrix_for`] with an optional camera-space white-balance callback (`rebalance(target_xy)`).
 pub fn wb_matrix_for_with(info: &WbSource, s: &DevelopSettings, rebalance: Option<&dyn Fn(Xy) -> Option<Mat3>>) -> Option<[[f32; 3]; 3]> {
+    wb_matrix_for_impl(info, s, rebalance, false)
+}
+
+/// White balance with the checked Bradford source white limited before a cone response reaches zero.
+///
+/// Opt in from a new rendering process so existing edits retain their white balance. Camera-space
+/// rebalancing is unchanged; only the fallback adaptation needs a cone floor.
+pub fn wb_matrix_for_with_smooth_tint(info: &WbSource, s: &DevelopSettings, rebalance: Option<&dyn Fn(Xy) -> Option<Mat3>>) -> Option<[[f32; 3]; 3]> {
+    wb_matrix_for_impl(info, s, rebalance, true)
+}
+
+fn wb_matrix_for_impl(
+    info: &WbSource,
+    s: &DevelopSettings,
+    rebalance: Option<&dyn Fn(Xy) -> Option<Mat3>>,
+    smooth_tint: bool,
+) -> Option<[[f32; 3]; 3]> {
     let (t, tint) = effective_wb(info, s);
     if (t - info.as_shot_temp).abs() < 1e-6 && (tint - info.as_shot_tint).abs() < 1e-6 {
         return None;
@@ -76,18 +93,45 @@ pub fn wb_matrix_for_with(info: &WbSource, s: &DevelopSettings, rebalance: Optio
     if let Some(m) = rebalance.filter(|_| info.raw && !info.relative_wb).and_then(|f| f(temp_tint_to_xy(t, tint))) {
         return Some(m.to_f32());
     }
-    let checked = checked_wb(s);
-    let set = if checked { wb_matrix_checked(&REC2020, effective_white(info, s)) } else { wb_matrix_legacy(&REC2020, effective_white(info, s)) };
-    let shot = if checked {
-        wb_matrix_checked(&REC2020, temp_tint_to_xy(info.as_shot_temp, info.as_shot_tint))
-    } else {
-        wb_matrix_legacy(&REC2020, temp_tint_to_xy(info.as_shot_temp, info.as_shot_tint))
+    let matrix = |white, temperature| {
+        if smooth_tint {
+            wb_matrix_checked(&REC2020, bounded_wb_white(white, temperature))
+        } else if checked_wb(s) {
+            wb_matrix_checked(&REC2020, white)
+        } else {
+            wb_matrix_legacy(&REC2020, white)
+        }
     };
+    let set = matrix(effective_white(info, s), t);
+    let shot = matrix(temp_tint_to_xy(info.as_shot_temp, info.as_shot_tint), info.as_shot_temp);
     let m = set.mul(&shot.inverse().unwrap_or(Mat3::IDENTITY));
     // Normalize so neutral luminance is preserved (WB shouldn't change exposure).
     let g = m.apply([1.0, 1.0, 1.0]);
     let y = g[0] * 0.2627 + g[1] * 0.6780 + g[2] * 0.0593;
     Some(m.mul(&Mat3::diag(1.0 / y, 1.0 / y, 1.0 / y)).to_f32())
+}
+
+/// Keep each Bradford cone response at least 5% of the Rec.2020 white's response, or at the
+/// untinted locus white's own response when it is lower. Interpolating in unit-luminance XYZ
+/// changes each cone response linearly, so the exact limit needs no numerical search.
+fn bounded_wb_white(white: Xy, temperature: f64) -> Xy {
+    let neutral = REC2020.white;
+    let locus = temp_tint_to_xy(temperature, 0.0);
+    let (Some(xyz), Some(anchor), Some(reference)) = (white.to_xyz(), locus.to_xyz(), neutral.to_xyz()) else {
+        return neutral;
+    };
+    let (requested, base, reference) = (BRADFORD.apply(xyz), BRADFORD.apply(anchor), BRADFORD.apply(reference));
+    if base.iter().any(|v| !v.is_finite() || *v <= 0.0) || requested.iter().any(|v| !v.is_finite()) {
+        return neutral;
+    }
+    let mut share = 1.0_f64;
+    for i in 0..3 {
+        let floor = (reference[i] * 0.05).min(base[i]);
+        if requested[i] < floor {
+            share = share.min((base[i] - floor) / (base[i] - requested[i]));
+        }
+    }
+    if share == 1.0 { white } else { Xy::from_xyz(std::array::from_fn(|i| anchor[i] + share * (xyz[i] - anchor[i]))).unwrap_or(neutral) }
 }
 
 fn wb_gain(img: &mut Rgb32f, info: &WbSource, s: &DevelopSettings, gain: f32) {
@@ -410,6 +454,22 @@ pub fn base_detail_radius(px_per_long: f64) -> usize {
     ((BASE_DETAIL * px_per_long).round().max(0.0) as usize).min(BASE_DETAIL_MAX)
 }
 
+/// Longest long edge, in short edges, that [`base_detail_radius_capped`] scales with (3:2).
+pub const BASE_DETAIL_ASPECT_MAX: f64 = 1.5;
+
+/// [`base_detail_radius`] for a source whose short edge is `short_over_long` of its long edge (the
+/// edge `px_per_long` counts), with the long edge counted at most [`BASE_DETAIL_ASPECT_MAX`] short
+/// edges: the detail scale follows the scene's pixel scale, so a panorama's median is as wide as a
+/// 3:2 frame's at the same pixel scale, not up to 3× wider (sky in narrow dips of a dark ridge then
+/// took the rock's base, and Highlights left light notches there). 3:2, 4:3 and square sources get
+/// [`base_detail_radius`]. Opt-in: a consumer takes it under a new rendering process, since it
+/// changes how existing wide edits render.
+pub fn base_detail_radius_capped(px_per_long: f64, short_over_long: f64) -> usize {
+    // a NaN ratio counts the whole long edge, as base_detail_radius does
+    let k = if short_over_long.is_nan() { 1.0 } else { (BASE_DETAIL_ASPECT_MAX * short_over_long).clamp(0.0, 1.0) };
+    base_detail_radius(px_per_long * k)
+}
+
 /// Median radius (px) of the highlights/shadows base of `s`'s rendering process at `px_per_long`:
 /// 0 (no median) under V1, [`base_detail_radius`] from V2 (later processes keep V2's base).
 pub fn tone_base_detail(s: &DevelopSettings, px_per_long: f64) -> usize {
@@ -508,7 +568,7 @@ pub struct NrColor {
 }
 
 /// Output pixels per pixel of the original photo for an output of `px_per_long` pixels per unit
-/// of the long edge of an original `native_long` pixels long, at most 1 ([`crate::Plan::detail_scale`]).
+/// of the long edge of an original `native_long` pixels long, at most 1 (`crate::Plan::detail_scale`).
 pub fn detail_scale(px_per_long: f64, native_long: usize) -> f32 {
     let k = (px_per_long / native_long.max(1) as f64) as f32;
     if k.is_finite() { k.clamp(0.0, 1.0) } else { 1.0 }
@@ -533,10 +593,10 @@ fn nr_radius(sigma: f32) -> (f32, f32) {
 }
 
 /// Noise-reduction parameters at `scale` output pixels per pixel of the original
-/// ([`crate::Plan::detail_scale`]; see [`denoise`]). Noise lives at the original's pixels, so the
+/// (`crate::Plan::detail_scale`; see [`denoise`]). Noise lives at the original's pixels, so the
 /// radii are the full-size radii times `scale`, and the guided filter's `eps` (the variance it
 /// treats as noise) follows the noise variance, which averaging `1/scale × 1/scale` pixels into one
-/// multiplies by `scale²`. A radius below [`NR_MIN_SIGMA`] fades instead ([`nr_radius`]): previews look like
+/// multiplies by `scale²`. A radius below `NR_MIN_SIGMA` fades instead (`nr_radius`): previews look like
 /// the full-size render scaled down (issue #960). At `scale` 1 these are the full-size parameters.
 pub fn nr_params(s: &DevelopSettings, scale: f32) -> (Option<NrLum>, Option<NrColor>) {
     let lum = (s.detail.nr_luminance / 100.0) as f32;
@@ -558,7 +618,7 @@ pub fn nr_params(s: &DevelopSettings, scale: f32) -> (Option<NrLum>, Option<NrCo
 /// Noise reduction at output resolution: luminance via an edge-aware self-guided filter on
 /// log-luminance, colour by blurring chromaticity (rgb / Y) and re-applying the original luminance.
 /// `scale`: output pixels per pixel of the original ([`nr_params`]). `colour_noise`: the whole
-/// frame's noise model for the joint colour NR ([`crate::colour_noise`]; `None`: measured on `img`).
+/// frame's noise model for the joint colour NR (`crate::colour_noise`; `None`: measured on `img`).
 pub fn denoise(img: &mut Rgb32f, s: &DevelopSettings, scale: f32, colour_noise: Option<&crate::nrc_joint::JointNoise>) {
     let (lum, col) = nr_params(s, scale);
     if col.is_some() && joint_colour_nr(s) {
@@ -628,7 +688,7 @@ pub struct NrcParams {
 }
 
 /// The new colour noise reduction's parameters at `scale` output pixels per pixel of the original
-/// ([`crate::Plan::detail_scale`]), `None` when Color is 0.
+/// (`crate::Plan::detail_scale`), `None` when Color is 0.
 pub fn nrc_params(s: &DevelopSettings, scale: f32) -> Option<NrcParams> {
     let amount = (s.detail.nr_color / 100.0) as f32;
     if amount <= 0.0 {
@@ -1163,6 +1223,27 @@ mod tests {
     }
 
     #[test]
+    fn smooth_tint_avoids_the_warm_green_bradford_jump() {
+        let info = WbSource { raw: true, as_shot_temp: 4919.0, as_shot_tint: -2.0, ..Default::default() };
+        let gains = |temp, tint, smooth| {
+            let mut s = DevelopSettings { process: craft_develop_model::ProcessVersion(10), ..Default::default() };
+            (s.wb.mode, s.wb.temp, s.wb.tint, s.wb.scale) = (WbMode::Custom, temp, tint, WbScale::Kelvin);
+            let matrix = wb_matrix_for_impl(&info, &s, None, smooth).unwrap();
+            matrix.map(|row| row.iter().sum::<f32>())
+        };
+        assert_eq!(gains(5200.0, 15.0, true), gains(5200.0, 15.0, false), "ordinary whites are unchanged");
+        for points in
+            [(0..=300).map(|i| (2000.0, f64::from(i) * 0.5)).collect::<Vec<_>>(), (0..=240).map(|i| (3300.0 + f64::from(i) * 5.0, 150.0)).collect()]
+        {
+            for w in points.windows(2) {
+                let (a, b) = (gains(w[0].0, w[0].1, true), gains(w[1].0, w[1].1, true));
+                assert!(a.into_iter().chain(b).all(|v| v.is_finite() && v > 0.0), "{w:?}: {a:?} -> {b:?}");
+                assert!(a.into_iter().zip(b).all(|(a, b)| (b / a).ln().abs() < 0.05), "{w:?}: {a:?} -> {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn process_v10_uses_checked_wb() {
         let mut s = DevelopSettings::default();
         assert!(!checked_wb(&s));
@@ -1172,8 +1253,8 @@ mod tests {
 
     #[test]
     fn a_hidden_or_empty_mask_does_not_request_the_tone_base() {
+        use craft_crop_geom::Point;
         use craft_develop_model::{Mask, MaskComponent, MaskOp, MaskShape};
-        use craft_geom::Point;
         let shape = MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(1.0, 0.0) };
         let component = MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
         let mut s = DevelopSettings::default();
@@ -1288,6 +1369,42 @@ mod fast_tests {
                 let want: Vec<u32> = (0..w * h).map(|i| clamp_between(p.data[i], fine.data[i], coarse.data[i]).to_bits()).collect();
                 let got: Vec<u32> = detail_free(&p, r).data.iter().map(|v| v.to_bits()).collect();
                 assert_eq!(got, want, "{w}×{h} r={r}");
+            }
+        }
+    }
+
+    /// A panorama's Highlights/Shadows base keeps the sky in V-shaped dips of a dark ridge, as a
+    /// 4:3 frame at the same pixel scale does: with the median radius at 0.15 % of the
+    /// panorama's long edge, dips narrower than about 45 px took the rock's base and Highlights
+    /// left light notches in the sky.
+    #[test]
+    fn a_panorama_keeps_sky_dips_in_its_tone_base() {
+        let (sky, rock) = (log_lum([0.8; 3]), log_lum([0.08; 3]));
+        let (w, h, top, depth) = (400usize, 160usize, 80usize, 15.0f64);
+        let dips = [(60.0, 20.0), (140.0, 24.0), (220.0, 28.0), (300.0, 30.0)];
+        let ridge = |x: usize| {
+            let dip = dips.iter().map(|&(c, dw)| depth * (1.0 - (x as f64 - c).abs() / (dw / 2.0))).fold(0.0, f64::max);
+            // jagged: a step of a pixel or two along the ridge
+            top as f64 + dip + ((x * 7) % 5) as f64 * 0.5
+        };
+        let l = Plane::from_fn(w, h, |x, y| if (y as f64) < ridge(x) { sky } else { rock });
+        let mut s = DevelopSettings::default();
+        s.light.highlights = -66.0;
+        // a full-size render of each source: the same scene pixels, one 3× wider frame
+        let base = |long: f64, short: f64, keeps_gaps: bool| {
+            let sigma = plane_sigmas(&s, long, long, Quality::Full).base.unwrap_or(1.0);
+            tone_base(&l, sigma, base_detail_radius_capped(long, short / long), keeps_gaps)
+        };
+        for keeps_gaps in [false, true] {
+            let (pano, frame) = (base(14400.0, 3600.0, keeps_gaps), base(4800.0, 3600.0, keeps_gaps));
+            for &(c, _) in &dips {
+                let x = c as usize;
+                let open = pano.data[40 * w + x];
+                for y in top + 1..=top + 5 {
+                    let (p, f) = (pano.data[y * w + x], frame.data[y * w + x]);
+                    assert!((p - open).abs() < 0.2, "gaps {keeps_gaps}: dip at {x},{y}: {p} EV, open sky {open} EV (rock {rock})");
+                    assert!((p - f).abs() < 0.2, "gaps {keeps_gaps}: dip at {x},{y}: panorama {p} EV, 4:3 frame {f} EV");
+                }
             }
         }
     }

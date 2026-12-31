@@ -5,11 +5,11 @@
 //!
 //! ```
 //! use craft_keymap::editor::holders;
-//! use craft_keymap::{AssignError, Bindable, Binding, Chord, EditSession, Keymap, Platform, Policy, Recorded, Recorder, Scope, Scopes};
+//! use craft_keymap::{AssignError, CommandDef, Binding, Chord, EditSession, Keymap, Platform, Policy, Recorded, Recorder, Scope, Scopes};
 //!
 //! let catalog = vec![
-//!     Bindable::new("file.save", "Save", Scope::app()).with_default(Binding::parse("Cmd+S").unwrap()),
-//!     Bindable::new("edit.copy", "Copy", Scope::app()).with_default(Binding::parse("Cmd+C").unwrap()),
+//!     CommandDef::new("file.save", "Save", Scope::app()).with_default(Binding::parse("Cmd+S").unwrap()),
+//!     CommandDef::new("edit.copy", "Copy", Scope::app()).with_default(Binding::parse("Cmd+C").unwrap()),
 //! ];
 //! let mut keymap = Keymap::new(catalog, Scopes::new(), Platform::Mac);
 //! let now = 12.5;
@@ -34,9 +34,10 @@
 
 use std::collections::VecDeque;
 
-use crate::chord::{Chord, Key, Platform, Trigger};
+use crate::chord::{Button, Chord, Click, Key, Mods, Platform, Trigger};
 use crate::command::CommandRef;
-use crate::keymap::{AssignError, Assigned, Bindable, Binding, Holder, Keymap, Overrides, Policy};
+use crate::keymap::{AssignError, Assigned, Binding, CommandDef, Holder, Keymap, Overrides, Policy};
+use crate::layout::Layout;
 
 /// Undo steps an [`EditSession`] keeps; older ones are dropped.
 pub const MAX_UNDO: usize = 500;
@@ -104,8 +105,8 @@ impl EditSession {
         new: Binding,
         policy: Policy,
     ) -> Result<Assigned, AssignError> {
-        let list: Vec<Binding> = keymap.bindings(command).into_iter().map(|b| if b == *old { new.clone() } else { b }).collect();
-        self.edit(keymap, |km| km.set_bindings(command, list, policy))
+        let bindings = replacing(keymap, command, old, &new);
+        self.edit(keymap, |km| km.set_bindings(command, bindings, policy))
     }
 
     /// Removes one binding of a command as one undo step.
@@ -156,10 +157,12 @@ impl EditSession {
         true
     }
 
+    /// Whether [`undo`](Self::undo) has an edit to revert.
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
+    /// Whether [`redo`](Self::redo) has an edit to apply again.
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
@@ -178,6 +181,16 @@ impl EditSession {
     }
 }
 
+/// Checks whether the replacement that [`EditSession::replace`] would make can be saved under `policy`.
+/// This leaves the keymap and its undo history untouched.
+pub fn check_replace(keymap: &Keymap, command: &CommandRef, old: &Binding, new: &Binding, policy: Policy) -> Result<(), AssignError> {
+    keymap.check_set_bindings(command, replacing(keymap, command, old, new), policy)
+}
+
+fn replacing(keymap: &Keymap, command: &CommandRef, old: &Binding, new: &Binding) -> Vec<Binding> {
+    keymap.bindings(command).into_iter().map(|binding| if binding == *old { new.clone() } else { binding }).collect()
+}
+
 /// The other commands whose bindings clash with `binding` given to `command`: what
 /// [`Policy::Steal`] would take and [`Policy::Keep`] would leave clashing. Tools of the command's
 /// group and twins sharing a default key are not listed. A dialog shows these while the user
@@ -189,6 +202,7 @@ pub fn holders(keymap: &Keymap, command: &CommandRef, binding: &Binding) -> Vec<
 /// What a press means to the recorder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recorded {
+    /// A single press: the chord just recorded.
     Single(Trigger),
     /// The chord just recorded, pressed again within [`DOUBLE_PRESS`]: it replaces that single.
     Double(Trigger),
@@ -203,6 +217,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
+    /// A recorder with no press recorded yet.
     pub fn new() -> Recorder {
         Recorder::default()
     }
@@ -229,12 +244,42 @@ impl Recorder {
     pub fn reset(&mut self) {
         self.last = None;
     }
+
+    /// Records a press of `button` with `mods` and the keys in `held` down, the first of them read through `layout`
+    /// ([`Click::normalized`]). `plain_binds`: whether a plain primary click is a binding here (a
+    /// [`Gesture`](crate::CommandKind::Gesture) row); elsewhere it ends recording and goes on to the control under
+    /// the pointer, so a click on another control is never taken for a shortcut.
+    pub fn click(&mut self, layout: &Layout, mods: Mods, held: &[Key], button: Button, plain_binds: bool) -> ClickRecorded {
+        self.last = None;
+        let click = Click { mods, key: held.first().copied(), button };
+        if button == Button::Primary && click.is_plain() && !plain_binds {
+            return ClickRecorded::PassOn;
+        }
+        if held.len() > 1 || !click.fits() {
+            return ClickRecorded::TooMany;
+        }
+        ClickRecorded::Click(click.normalized(layout))
+    }
+}
+
+/// What a button press means to the recorder ([`Recorder::click`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClickRecorded {
+    /// The click just recorded.
+    Click(Click),
+    /// More than [`Click::MAX_INPUTS`] inputs, or two keys held: nothing is recorded and the recorder still waits for
+    /// a button.
+    TooMany,
+    /// A plain primary click where it binds nothing: recording ends and the click goes on to the control under the
+    /// pointer.
+    PassOn,
 }
 
 /// The bindables matching `query`, in catalog order: a case-insensitive substring of the label,
 /// an alias, a menu path segment, the command id, or a binding's canonical or `platform` display
 /// text. An empty query matches everything.
-pub fn search<'a>(keymap: &'a Keymap, query: &str, platform: Platform) -> Vec<&'a Bindable> {
+pub fn search<'a>(keymap: &'a Keymap, query: &str, platform: Platform) -> Vec<&'a CommandDef> {
     let q = query.trim().to_lowercase();
     keymap
         .catalog()

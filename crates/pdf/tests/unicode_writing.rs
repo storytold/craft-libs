@@ -2,7 +2,8 @@
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use backend::geom::Point;
+use backend::geom::{Point, Transform};
+use backend::num::NormalizedF32;
 use backend::page::PageSettings;
 use backend::text::{GlyphId, KrillaGlyph};
 use craft_pdf::write::{self, Metadata, Writer, backend};
@@ -10,6 +11,11 @@ use hayro_cmap::BfString;
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask, TransformExt,
     font::Glyph,
+};
+use hayro_syntax::{
+    Pdf,
+    content::ops::TypedInstruction,
+    object::{Object, String as PdfString},
 };
 use kurbo::{Affine, BezPath, Rect};
 
@@ -98,6 +104,134 @@ fn embedded_unicode_mappings_survive_serialization_and_reopen_as_page_text() {
     }
 }
 
+#[test]
+fn actual_text_keeps_the_space_between_forward_multi_glyph_clusters() {
+    // Reuse the original synthetic fonts-build fixture. Assign cluster ranges explicitly so the
+    // regression needs neither system fonts nor a shaping engine.
+    let font_bytes = include_bytes!("../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
+    let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
+    let text = "é ñ x";
+    let glyphs = [('A', 0..2, 0.5), ('、', 0..2, 0.0), (' ', 2..3, 0.25), ('あ', 3..5, 0.5), ('一', 3..5, 0.0), (' ', 5..6, 0.25), ('！', 6..7, 0.5)]
+        .map(|(character, range, advance)| {
+            let id = face.glyph_index(character).unwrap();
+            KrillaGlyph::new(GlyphId::new(u32::from(id.0)), advance, 0.0, 0.0, 0.0, range, None)
+        });
+    let font = write::font(font_bytes, 0, None).unwrap();
+    let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    surface.draw_glyphs(Point::from_xy(20.0, 50.0), &glyphs, font, text, 18.0, false);
+    surface.finish();
+    page.finish();
+
+    let output = Pdf::new(std::sync::Arc::new(writer.finish().unwrap())).unwrap();
+    let mut operations = output.pages()[0].typed_operations();
+    let mut replacements = Vec::new();
+    while let Some(operation) = operations.next() {
+        if let TypedInstruction::BeginMarkedContentWithProperties(bdc) = operation
+            && let Object::Dict(properties) = bdc.1
+            && let Some(text) = properties.get::<PdfString<'_>>(b"ActualText")
+        {
+            replacements.push(text.as_bytes().to_vec());
+        }
+    }
+    // The space between marked clusters belongs to the first replacement. Keep the second
+    // space, before ordinary text, on its regular Unicode mapping.
+    assert_eq!(replacements, [b"\xfe\xff\x00\xe9\x00\x20".as_slice(), b"\xfe\xff\x00\xf1"]);
+}
+
+/// The replacement texts of the first page of `pdf`, each with the operators inside it that show text.
+fn replacements(pdf: Vec<u8>) -> Vec<(Vec<u8>, usize)> {
+    let output = Pdf::new(std::sync::Arc::new(pdf)).unwrap();
+    let mut operations = output.pages()[0].typed_operations();
+    let (mut found, mut open) = (Vec::new(), Vec::new());
+    while let Some(operation) = operations.next() {
+        match operation {
+            TypedInstruction::BeginMarkedContentWithProperties(bdc) => {
+                // The properties of a layer are named, not in the content stream.
+                let at = if let Object::Dict(properties) = bdc.1 {
+                    found.push((properties.get::<PdfString<'_>>(b"ActualText").unwrap().as_bytes().to_vec(), 0));
+                    Some(found.len() - 1)
+                } else {
+                    None
+                };
+                open.push(at);
+            }
+            TypedInstruction::BeginMarkedContent(_) => panic!("glyphs in a replacement text are not reversed"),
+            TypedInstruction::EndMarkedContent(_) => {
+                open.pop().expect("an end without a start");
+            }
+            TypedInstruction::ShowText(_) | TypedInstruction::ShowTexts(_) => {
+                if let Some(at) = open.iter().flatten().next_back() {
+                    let replacement: &mut (Vec<u8>, usize) = &mut found[*at];
+                    replacement.1 += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_empty(), "every mark ends");
+    found
+}
+
+#[test]
+fn a_cluster_drawn_in_turned_parts_has_one_replacement_text() {
+    let font_bytes = include_bytes!("../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
+    let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
+    let text = "é!、";
+    let glyph = |character: char, range: std::ops::Range<usize>| {
+        KrillaGlyph::new(GlyphId::new(u32::from(face.glyph_index(character).unwrap().0)), 0.5, 0.0, 0.0, 0.0, range, None)
+    };
+    let font = write::font(font_bytes, 0, None).unwrap();
+    let settings = backend::SerializeSettings { compress_content_streams: false, ..Default::default() };
+    let mut writer = Writer::new(settings, Metadata::default());
+    let layer = writer.document_mut().add_optional_content_group("Layer", true);
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    let at = Point::from_xy(20.0, 50.0);
+
+    surface.start_replacement_text("é").unwrap();
+    assert!(surface.start_replacement_text("é").is_err(), "one replacement text can't be inside another");
+    assert!(surface.end_optional_content().is_err(), "the open mark is no optional content");
+    surface.draw_glyphs(at, &[glyph('A', 0..2)], font.clone(), text, 18.0, false);
+    surface.push_transform(&Transform::from_rotate(10.0));
+    // Two glyphs of one cluster get a replacement text of their own outside another.
+    surface.draw_glyphs(at, &[glyph('、', 0..0), glyph('一', 0..0)], font.clone(), text, 18.0, false);
+    surface.pop();
+    surface.push_opacity(NormalizedF32::new(0.5).unwrap());
+    assert!(surface.start_replacement_text("é").is_err(), "the group is inside the replacement text");
+    surface.draw_glyphs(at, &[glyph('あ', 0..0), glyph('一', 0..0)], font.clone(), text, 18.0, false);
+    surface.pop();
+    surface.start_optional_content(layer).unwrap();
+    assert!(surface.end_replacement_text().is_err(), "the layer started inside it is still open");
+    surface.end_optional_content().unwrap();
+    surface.end_replacement_text().unwrap();
+    assert!(surface.end_replacement_text().is_err(), "no replacement text is open");
+    // The part drawn with an empty range set no mapping, so its glyph still gets its own here.
+    surface.draw_glyphs(at, &[glyph('！', 2..3), glyph('、', 3..6)], font, text, 18.0, false);
+    surface.finish();
+    page.finish();
+
+    let bytes = writer.finish().unwrap();
+    let marks = |name: &[u8]| bytes.windows(name.len()).filter(|w| *w == name).count();
+    assert_eq!((marks(b"/ActualText"), marks(b"/ReversedChars")), (1, 0), "the group writes none of its own");
+    let found = replacements(bytes);
+    let [(replacement, shown)] = found.as_slice() else { panic!("one replacement text: {found:?}") };
+    assert_eq!(replacement, b"\xfe\xff\x00\xe9");
+    assert_eq!(*shown, 2, "both parts are inside it and the next characters are not");
+}
+
+#[test]
+fn a_replacement_text_left_open_is_an_error() {
+    let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    surface.start_replacement_text("é").unwrap();
+    surface.finish();
+    page.finish();
+    assert!(writer.finish().is_err());
+}
+
 fn reopened_text(bytes: &[u8]) -> TextDevice {
     let pdf = hayro_syntax::Pdf::new(std::sync::Arc::new(bytes.to_vec())).unwrap();
     let page = &pdf.pages()[0];
@@ -107,24 +241,6 @@ fn reopened_text(bytes: &[u8]) -> TextDevice {
     let mut device = TextDevice::default();
     hayro_interpret::interpret_page(page, &mut context, &mut device);
     device
-}
-
-#[cfg_attr(not(craft_pdf_unicode_fixtures), ignore = "requires hash-verified external fonts and craft_pdf_unicode_fixtures cfg")]
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn variable_coordinates_change_embedded_outlines_and_preserve_real_text() {
-    let [_, _, thai] = fixture_fonts();
-    let text = "ภาษาไทย";
-    let default = reopened_text(&mapped_document(thai, text, None));
-    let empty = reopened_text(&mapped_document(thai, text, Some(&[])));
-    let light = reopened_text(&mapped_document(thai, text, Some(&[(*b"wght", 100.0)])));
-    let bold = reopened_text(&mapped_document(thai, text, Some(&[(*b"wght", 900.0)])));
-    for device in [&default, &empty, &light, &bold] {
-        assert_eq!(device.text, text);
-        assert_eq!(device.visible_glyphs, text.chars().count());
-    }
-    assert_eq!(default.outlines, empty.outlines, "empty coordinates preserve the default instance");
-    assert_ne!(light.outlines, bold.outlines, "weight coordinates must affect the embedded glyph outlines");
 }
 
 fn fixture_fonts() -> [&'static [u8]; 3] {

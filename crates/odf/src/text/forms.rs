@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use craft_wordmodel::control::{ContentControl, ControlKind, ListItem};
+use craft_wordmodel::control::{ContentControl, ControlKind, ListItem, RadioState};
 
 use super::writer::x;
 use super::xml::{Attrs, get};
@@ -80,6 +80,9 @@ fn capped(s: &str) -> String {
 pub(in crate::text) struct FormsReader {
     /// How deep inside `office:forms` the reader is (0: outside).
     depth: usize,
+    /// Form identities in document order, with their XML depths (nested forms are separate).
+    form_stack: Vec<(usize, u32)>,
+    form_sequence: u32,
     /// The control being read: its id, control, selected entries.
     open: Option<(String, ContentControl, Vec<String>)>,
     /// The controls read, by `form:id` (or `xml:id`).
@@ -141,6 +144,10 @@ impl FormsReader {
             k.open += 1;
             return true;
         }
+        if q == "form:form" && self.open.is_none() {
+            self.form_sequence = self.form_sequence.saturating_add(1);
+            self.form_stack.push((self.depth, self.form_sequence));
+        }
         let id = get(a, "form:id").or_else(|| get(a, "xml:id")).unwrap_or_default().to_string();
         // A hidden control: kept as it is, its properties with it (its id is given anew).
         if q == "form:hidden" && self.hidden.len() < MAX_CONTROLS {
@@ -168,7 +175,7 @@ impl FormsReader {
             "form:checkbox" | "form:radio" => {
                 let radio = q == "form:radio";
                 let on = if radio {
-                    get(a, "form:current-selected").or_else(|| get(a, "form:selected")) == Some("true")
+                    matches!(get(a, "form:current-selected").or_else(|| get(a, "form:selected")), Some("true" | "1"))
                 } else {
                     get(a, "form:current-state").or_else(|| get(a, "form:state")) == Some("checked")
                 };
@@ -218,6 +225,13 @@ impl FormsReader {
             && self.controls.len() < MAX_CONTROLS
         {
             let mut c = ContentControl::new(kind);
+            if q == "form:radio" {
+                c.radio = Some(RadioState {
+                    form: self.form_stack.last().map_or(0, |(_, id)| *id),
+                    group: name.clone(),
+                    default_selected: matches!(get(a, "form:selected"), Some("true" | "1")),
+                });
+            }
             c.tag = name;
             c.title = get(a, "form:label").map(capped).unwrap_or_default();
             self.open = Some((id, c, vec![text]));
@@ -249,6 +263,9 @@ impl FormsReader {
                 }
             }
             return true;
+        }
+        if q == "form:form" && self.form_stack.last().is_some_and(|(depth, _)| *depth == self.depth + 1) {
+            self.form_stack.pop();
         }
         if matches!(
             q,
@@ -302,7 +319,7 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
         let (head, rest) = (c.form_xml.get(..end)?, c.form_xml.get(end..)?);
         return Some(size((format!("{head} xml:id=\"{id}\" form:id=\"{id}\"{rest}"), 72.0, 20.0)));
     }
-    let name = if c.tag.is_empty() { format!("Control {n}") } else { c.tag.clone() };
+    let name = c.radio_state().map(|r| r.group.clone()).unwrap_or_else(|| if c.tag.is_empty() { format!("Control {n}") } else { c.tag.clone() });
     let common = format!(" form:name=\"{}\" xml:id=\"{id}\" form:id=\"{id}\"", x(&name));
     let label = if c.title.is_empty() { String::new() } else { format!(" form:label=\"{}\"", x(&c.title)) };
     let v = value(c, text);
@@ -328,8 +345,12 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
                 48.0,
             )
         }
-        ControlKind::CheckBox { checked, checked_char, .. } if *checked_char == RADIO_ON => (
-            format!("<form:radio{common}{}{label} form:current-selected=\"{checked}\" form:selected=\"{checked}\"/>", impl_("RadioButton")),
+        ControlKind::CheckBox { checked, checked_char, .. } if c.radio_state().is_some() || *checked_char == RADIO_ON => (
+            format!(
+                "<form:radio{common}{}{label} form:current-selected=\"{checked}\" form:selected=\"{}\"/>",
+                impl_("RadioButton"),
+                c.radio_state().map_or(*checked, |r| r.default_selected)
+            ),
             width(&c.title).min(18.0 + c.title.chars().count() as f32 * 6.0),
             16.0,
         ),
@@ -385,7 +406,7 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
 }
 
 /// The `office:forms` holding the controls `xml` (empty when there are none).
-pub(in crate::text) fn forms_xml(xml: &[String], hidden: &[String]) -> String {
+pub(in crate::text) fn forms_xml(xml: &[String], hidden: &[String], radio_forms: &HashMap<String, u32>) -> String {
     if xml.is_empty() && hidden.is_empty() {
         return String::new();
     }
@@ -398,10 +419,22 @@ pub(in crate::text) fn forms_xml(xml: &[String], hidden: &[String]) -> String {
             Some(format!("{} xml:id=\"hidden{i}\" form:id=\"hidden{i}\"{}", h.get(..end)?, h.get(end..)?))
         })
         .collect();
-    format!(
-        "<office:forms form:automatic-focus=\"false\" form:apply-design-mode=\"false\"><form:form form:name=\"Form\">{}{hidden}</form:form></office:forms>",
-        xml.concat()
-    )
+    let mut forms = std::collections::BTreeMap::<u32, String>::new();
+    for (i, control) in xml.iter().enumerate() {
+        let form = radio_forms.get(&format!("control{}", i + 1)).copied().unwrap_or(0);
+        forms.entry(form).or_default().push_str(control);
+    }
+    if !hidden.is_empty() {
+        forms.entry(0).or_default().push_str(&hidden);
+    }
+    let forms: String = forms
+        .into_iter()
+        .map(|(form, controls)| {
+            let name = if form == 0 { "Form".to_string() } else { format!("RadioForm{form}") };
+            format!("<form:form form:name=\"{name}\">{controls}</form:form>")
+        })
+        .collect();
+    format!("<office:forms form:automatic-focus=\"false\" form:apply-design-mode=\"false\">{forms}</office:forms>")
 }
 
 /// `Document::passthrough` key of a document's hidden form controls (their XML, one after

@@ -162,11 +162,16 @@ fn signatures_round_trip_for_every_key_type() {
     }
 }
 
+/// New digital ids are self-signed, survive a `.p12` round trip, and are written with the stronger
+/// round count for the key and the MAC. Key derivation takes the time here, so one file per key
+/// type is written and opened once: the wrong password only for the P-256 file (it stops at the
+/// MAC, which is the same code for both), and the round count read off the P-256 file.
 #[test]
 fn new_digital_ids_are_self_signed_and_survive_a_p12_round_trip() {
     let name = Name::build("Grace Hopper", "Compilers", "Navy", "grace@example.com", "us");
     let now = Time { year: 2026, month: 10, day: 2, hour: 12, minute: 0, second: 0 };
     for key in [craft_pkcs7::PrivateKey::generate_rsa(2048).unwrap(), craft_pkcs7::PrivateKey::generate_p256().unwrap()] {
+        let is_p256 = matches!(key.public_key(), PublicKey::P256(_));
         let cert = Certificate::self_signed(&name, &key, now, 5, &[0x42, 0x01]).unwrap();
         assert!(cert.is_self_signed());
         assert_eq!(cert.subject.display(), "C=US, O=Navy, OU=Compilers, CN=Grace Hopper, E=grace@example.com");
@@ -177,32 +182,23 @@ fn new_digital_ids_are_self_signed_and_survive_a_p12_round_trip() {
         let back = pkcs12::open(&p12, "s3cret").unwrap();
         assert_eq!(back.certificate, id.certificate);
         assert_eq!(back.friendly_name.as_deref(), Some("Grace Hopper"));
-        assert!(matches!(pkcs12::open(&p12, "wrong"), Err(Error::WrongPassword)));
+        if is_p256 {
+            assert!(matches!(pkcs12::open(&p12, "wrong"), Err(Error::WrongPassword)));
+            // OWASP's figure for PBKDF2-HMAC-SHA-256, spelled out so lowering the constant fails here.
+            const ROUNDS: u64 = 600_000;
+            // MacData's iteration count, the last field of the file.
+            let pfx = Tlv::parse_all(&p12).unwrap().children().unwrap();
+            let mac = pfx[2].children().unwrap();
+            assert_eq!(mac[2].u64().unwrap(), ROUNDS);
+            // The same INTEGER three times: the MAC and the PBKDF2 parameters of both encrypted parts.
+            let rounds = craft_pkcs7::der::int(ROUNDS);
+            assert_eq!(p12.windows(rounds.len()).filter(|w| *w == rounds.as_slice()).count(), 3);
+        }
         let d = DigestAlg::Sha256.digest(&[b"x"]);
         let sig = cms::sign_detached(&back.key, &back.certificate, &[], DigestAlg::Sha256, &d).unwrap();
         let sd = cms::SignedData::parse(&sig).unwrap();
         assert!(sd.verify_signature(&back.certificate, &d).unwrap());
     }
-}
-
-#[test]
-fn new_digital_ids_use_the_stronger_round_count_for_the_key_and_the_mac() {
-    let name = Name::build("Grace Hopper", "", "", "", "");
-    let now = Time { year: 2026, month: 10, day: 14, hour: 12, minute: 0, second: 0 };
-    let key = craft_pkcs7::PrivateKey::generate_p256().unwrap();
-    let certificate = Certificate::self_signed(&name, &key, now, 5, &[0x42]).unwrap();
-    let id = pkcs12::DigitalId { key, certificate, chain: Vec::new(), friendly_name: None };
-    let p12 = pkcs12::write(&id, "s3cret12").unwrap();
-    // OWASP's figure for PBKDF2-HMAC-SHA-256, spelled out so lowering the constant fails here.
-    const ROUNDS: u64 = 600_000;
-    // MacData's iteration count, the last field of the file.
-    let pfx = Tlv::parse_all(&p12).unwrap().children().unwrap();
-    let mac = pfx[2].children().unwrap();
-    assert_eq!(mac[2].u64().unwrap(), ROUNDS);
-    // The same INTEGER three times: the MAC and the PBKDF2 parameters of both encrypted parts.
-    let rounds = craft_pkcs7::der::int(ROUNDS);
-    assert_eq!(p12.windows(rounds.len()).filter(|w| *w == rounds.as_slice()).count(), 3);
-    assert_eq!(pkcs12::open(&p12, "s3cret12").unwrap().certificate, id.certificate);
 }
 
 /// A `.p12` whose MAC asks for `rounds` iterations. Its content is empty: opening it must stop
@@ -723,6 +719,36 @@ fn a_signature_made_with_a_small_rsa_key_verifies_with_the_note() {
     let other = DigestAlg::Sha256.digest(&[b"hullo"]);
     assert!(!key.verify_noting(Scheme::RsaPkcs1, DigestAlg::Sha256, &other, &sig, &mut notes).unwrap());
     assert!(!notes.contains(&weak), "{notes:?}");
+}
+
+/// A synthetic 512-bit key made for this test (`openssl genrsa 512`, e = 65537) and its
+/// PKCS #1 v1.5 SHA-256 signature of `small key`.
+const RSA_512_N: &str =
+    "bb38a685f3894d08dfb41650fbca423ec365ff3a37cc2630ecafc67a09e4b87394a3fc897be10c46ce19394d37047c395d5cb0d53f2b949ccbe2100524898cd5";
+const RSA_512_SIG: &str =
+    "13a0afb3fe3f6cb5be1cdaccdb6609025b44efc6ed89e150ee24dd2439f1836b5cab899032e70244b7fa3de41f8d8d47304bb4e77b30cf0854ab023afcd03b09";
+
+/// The size of a key: none is too small to be checked and noted, and none over 8192 bits, whose
+/// check would cost ever more, is taken.
+#[test]
+fn rsa_keys_are_checked_down_to_any_size_and_up_to_8192_bits() {
+    use craft_pkcs7::keys::Scheme;
+    let digest = DigestAlg::Sha256.digest(&[b"small key"]);
+    let small = PublicKey::Rsa { n: unhex(RSA_512_N), e: vec![1, 0, 1] };
+    let mut notes = Vec::new();
+    assert!(small.verify_noting(Scheme::RsaPkcs1, DigestAlg::Sha256, &digest, &unhex(RSA_512_SIG), &mut notes).unwrap());
+    assert_eq!(notes, [small.weakness().expect("a 512-bit key is short")]);
+    // An odd modulus of `bits` bits, and a signature value of its length.
+    let check = |bits: usize| {
+        let mut n = vec![0u8; bits.div_ceil(8)];
+        n[0] = 1 << ((bits - 1) % 8);
+        *n.last_mut().unwrap() |= 1;
+        let mut sig = vec![0u8; n.len()];
+        *sig.last_mut().unwrap() = 2;
+        PublicKey::Rsa { n, e: vec![1, 0, 1] }.verify(Scheme::RsaPkcs1, DigestAlg::Sha256, &digest, &sig)
+    };
+    assert_eq!(check(8192).ok(), Some(false), "as large as allowed");
+    assert!(check(8193).is_err(), "a bit more");
 }
 
 #[test]

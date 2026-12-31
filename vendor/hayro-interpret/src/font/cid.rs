@@ -1,8 +1,9 @@
 use crate::font::blob::{CffFontBlob, OpenTypeFontBlob, Type1FontBlob};
 use crate::font::generated::glyph_names;
-use crate::font::standard_font::select_standard_font;
+use crate::font::standard_font::{COMPOSITE_GLYPH_BASE, composed_outline, composite_id, select_standard_font};
 use crate::font::{
-    FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph, strip_subset_prefix,
+    CharCode, FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph,
+    strip_subset_prefix,
 };
 use crate::{CMapResolverFn, CacheKey, FontResolverFn};
 use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
@@ -15,8 +16,10 @@ use hayro_syntax::object::{Array, Object};
 use kurbo::{BezPath, Vec2};
 use skrifa::attribute::Style;
 use skrifa::charmap::MapVariant;
-use skrifa::raw::collections::int_set::Domain;
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::gsub::{ExtensionSubtable, Gsub, SingleSubst, SubstitutionLookup};
 use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
+use skrifa::raw::types::Tag;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -50,6 +53,9 @@ pub(crate) struct Type0Font {
     /// PdfCraft patch: whether the CIDs belong to an Adobe character collection (Japan1, GB1,
     /// CNS1, Korea1), whose glyph numbering no substitute other than a CID-keyed CFF font shares.
     adobe_collection: bool,
+    /// PdfCraft patch (107): for a substitute of a font of an Adobe collection, which CIDs are
+    /// the vertical forms of their characters, drawn with the substitute's vertical glyphs.
+    vertical_forms: Option<VerticalForms>,
     /// PdfCraft patch: `/ToUnicode /Identity-H` (a name, not a CMap stream), which CAD exporters
     /// such as WSCAD write for fonts whose two-byte codes are UTF-16 code units. Acrobat shows
     /// such text as the code's Unicode value; the identity CMap the name resolves to maps codes
@@ -60,6 +66,8 @@ pub(crate) struct Type0Font {
     /// gives glyph indexes in the author's font, which numbers its first 258 glyphs in the
     /// standard Macintosh order of the TrueType `post` table (#5889, #6449).
     mac_glyph_order: bool,
+    /// Whether a non-embedded stand-in chosen from the font name or descriptor is italic/oblique.
+    substitute_italic: bool,
 }
 
 impl Type0Font {
@@ -89,17 +97,18 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
-        let (font_type, fallback, _is_standard_fallback) = match FontType::new(&font_descriptor) {
+        let (font_type, fallback, substitute_italic) = match FontType::new(&font_descriptor) {
             Some(ft) => (ft, false, false),
             None => {
-                let (query, is_standard) =
+                let (query, substitute_italic) =
                     if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
-                        (FontQuery::Standard(standard), true)
+                        (FontQuery::Standard(standard), standard.is_italic())
                     } else {
                         // PdfCraft patch: the style comes from the descendant's descriptor.
                         let mut query =
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
+                        let is_italic = query.is_italic;
 
                         warn!(
                             "unable to load CID font {} ({:?}), attempting fallback",
@@ -107,14 +116,14 @@ impl Type0Font {
                             dict.obj_id()
                         );
 
-                        (FontQuery::Fallback(query), false)
+                        (FontQuery::Fallback(query), is_italic)
                     };
 
                 let (data, index) = font_resolver(&query)?;
                 let blob = OpenTypeFontBlob::new(data.clone(), index)
                     .map(FontType::OpenType)
                     .or_else(|| CffFontBlob::new(data).map(FontType::Cff))?;
-                (blob, true, is_standard)
+                (blob, true, substitute_italic)
             }
         };
 
@@ -164,6 +173,12 @@ impl Type0Font {
         let adobe_collection = character_collection
             .as_ref()
             .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
+        // PdfCraft patch (107): only a substitute draws a CID through its character, and so
+        // loses the vertical form the CID names; an embedded program has the CID's own glyph.
+        let vertical_forms = character_collection
+            .as_ref()
+            .filter(|_| fallback)
+            .and_then(|cc| VerticalForms::new(&cc.family, cmap_resolver));
 
         let postscript_name = dict
             .get::<Name<'_>>(BASE_FONT)
@@ -202,26 +217,20 @@ impl Type0Font {
             to_unicode_is_cid_indexed,
             ucs2,
             adobe_collection,
+            vertical_forms,
             identity_to_unicode,
             mac_glyph_order,
+            substitute_italic,
         })
     }
 
-    pub(crate) fn map_code(&self, code: u32) -> GlyphId {
+    pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
         let Some(cid) = self.code_to_cid(code) else {
             return GlyphId::NOTDEF;
         };
 
-        // UCS2 maps are indexed by CIDs, while embededd `ToUnicode` maps are
-        // indexed by character code.
-        let to_unicode_key = if self.to_unicode_is_cid_indexed {
-            cid
-        } else {
-            code
-        };
-
         if self.fallback
-            && let Some(glyph) = self.map_via_unicode(to_unicode_key)
+            && let Some(glyph) = self.map_via_unicode(code, cid)
         {
             // Yay, Unicode worked!
             return glyph;
@@ -272,25 +281,63 @@ impl Type0Font {
         }
     }
 
-    /// Map a character code (or CID) to a glyph ID
-    /// by first getting its Unicode and then looking up the codepoint in the
-    /// font's cmap.
-    fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {
+    /// The text that `/ToUnicode`, or the collection's UCS2 `CMap` in its place, gives `code`,
+    /// whose CID is `cid`.
+    fn to_unicode_text(&self, code: CharCode, cid: u32) -> Option<BfString> {
         let to_unicode = self.to_unicode.as_ref()?;
-
-        let (character, selector) = to_unicode
-            .lookup_bf_string(key)
-            .or_else(|| {
-                for len in 0..4 {
-                    if let Some(code) = to_unicode.lookup_cid_code(key, len)
-                        && let Some(code) = char::from_u32(code.to_u32())
-                    {
-                        return Some(BfString::Char(code));
-                    }
-                }
-
-                None
+        // PdfCraft patch (85): a `/ToUnicode` written as a CID CMap (`begincidrange` /
+        // `begincidchar`, whose destinations are numbers) gives the code's Unicode value as
+        // that number, as pdftotext and PDFium extract it. ISO 32000-2 §9.10.3 has
+        // `beginbfrange` / `beginbfchar` here; Word writes CID ranges, and such text extracted
+        // nothing.
+        // Craft patch (unmapped codes): only a numeric range can supply text on this path.
+        // The CID lookup's bf fallback can accept a text entry written at a different length.
+        let number = |key, len| {
+            to_unicode
+                .lookup_cid_code_in_ranges(key, len)
+                .and_then(char::from_u32)
+                .map(BfString::Char)
+        };
+        let of_any_length = |key| {
+            // A length-independent lookup also accepts the CID lookup's bf fallback.
+            to_unicode.lookup_bf_string(key).or_else(|| {
+                (1..=4).find_map(|len| {
+                    to_unicode
+                        .lookup_cid_code(key, len)
+                        .and_then(char::from_u32)
+                        .map(BfString::Char)
+                })
             })
+        };
+
+        // UCS2 maps are indexed by CIDs, while embedded `ToUnicode` maps are
+        // indexed by character code.
+        if self.to_unicode_is_cid_indexed {
+            return of_any_length(cid);
+        }
+        // Craft patch (unmapped codes): the bf entry of the code's own length first. Some files write
+        // the entries with another length than the codes have; such an entry is this code's unless
+        // a code of another length has the same value and a CID.
+        to_unicode
+            .lookup_bf_string_of_len(code.value, code.len)
+            .or_else(|| {
+                let shared = (1..=4).any(|len| {
+                    len != code.len && self.encoding.lookup_cid_code(code.value, len).is_some()
+                });
+                if shared {
+                    number(code.value, code.len)
+                } else {
+                    of_any_length(code.value)
+                }
+            })
+    }
+
+    /// Map a character code to a glyph ID
+    /// by first getting its Unicode and then looking up the codepoint in the
+    /// font's cmap. `cid` is the code's CID.
+    fn map_via_unicode(&self, code: CharCode, cid: u32) -> Option<GlyphId> {
+        let (character, selector) = self
+            .to_unicode_text(code, cid)
             .and_then(|bf| match bf {
                 BfString::Char(c) => Some((c, None)),
                 // PdfCraft patch: a character and a variation selector is that character in a
@@ -307,21 +354,32 @@ impl Type0Font {
 
         match &self.font_type {
             FontType::OpenType(t) => {
-                let charmap = t.font_ref().charmap();
+                let font = t.font_ref();
+                let charmap = font.charmap();
                 // PdfCraft patch: the face's glyph for that form when its `cmap` has one, else its
                 // glyph for the character, as when a form isn't supported (Unicode FAQ on
                 // variation sequences).
-                if let Some(selector) = selector
+                let glyph = if let Some(selector) = selector
                     && let Some(MapVariant::Variant(glyph)) = charmap.map_variant(character, selector)
                 {
-                    return Some(glyph);
-                }
-                // PdfCraft patch: a substitute may lack a spacing character (#3601; e.g.
-                // Adobe-Japan1's U+2002). Draw its ordinary space instead of .notdef;
-                // the PDF's widths and Unicode mapping still determine advance and text.
-                charmap.map(character).or_else(|| match character {
-                    '\u{00a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => charmap.map(' '),
-                    _ => None,
+                    Some(glyph)
+                } else {
+                    // PdfCraft patch: a substitute may lack a spacing character (#3601; e.g.
+                    // Adobe-Japan1's U+2002). Draw its ordinary space instead of .notdef;
+                    // the PDF's widths and Unicode mapping still determine advance and text.
+                    charmap.map(character).or_else(|| match character {
+                        '\u{00a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => charmap.map(' '),
+                        _ => None,
+                    })
+                }?;
+                // PdfCraft patch (107): a CID that is its character's vertical form (「 in a
+                // vertical column is CID 7911 in Adobe-Japan1, not 686) draws the substitute's
+                // vertical glyph for the character, not its ordinary one (#7167).
+                Some(match &self.vertical_forms {
+                    Some(forms) if forms.is_vertical_form(cid, character) => {
+                        forms.vertical_glyph(font, glyph)
+                    }
+                    _ => glyph,
                 })
             }
             FontType::Cff(c) => {
@@ -334,6 +392,14 @@ impl Type0Font {
                 // U+00AD, which ISO 32000-2 Annex D.2 calls typographically the same as the
                 // hyphen; without this the CID, taken as a glyph index, drew an unrelated glyph.
                 by_name(character).or_else(|| (character == '\u{00ad}').then(|| by_name('-')).flatten())
+                    .or_else(|| {
+                        // An explicit Latin scalar in an unembedded Arial/Times CID font can
+                        // name a letter missing from the substitute (PdfCraft #8924).
+                        if !self.mac_glyph_order || c.is_cid() || selector.is_some() {
+                            return None;
+                        }
+                        composite_id(u32::from(character), glyph_names::get_reverse(character)?, |name| c.glyph_index_by_name(name))
+                    })
             }
             FontType::Type1(_) => {
                 // We could in theory map to a glyph via AFL and then look up
@@ -367,20 +433,30 @@ impl Type0Font {
         Some(c.glyph_index_by_name(name).unwrap_or(GlyphId::NOTDEF))
     }
 
-    fn code_to_cid(&self, code: u32) -> Option<u32> {
-        for byte_len in 1..=4_u8 {
-            if let Some(cid) = self.encoding.lookup_cid_code(code, byte_len) {
-                return Some(cid);
-            }
-        }
-
-        None
+    /// The CID of a code, looked up at the code's own length (Craft patch, unmapped codes).
+    fn code_to_cid(&self, code: CharCode) -> Option<u32> {
+        self.encoding.lookup_cid_code(code.value, code.len)
     }
 
-    pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: u32) -> BezPath {
+    pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: CharCode) -> BezPath {
         let path = match &self.font_type {
             FontType::OpenType(t) => t.outline_glyph(glyph),
-            FontType::Cff(c) => c.outline_glyph(glyph),
+            FontType::Cff(c) => {
+                let italic = if self.fallback {
+                    self.substitute_italic
+                } else {
+                    self.is_italic()
+                };
+                if let Some(character) = glyph.to_u32().checked_sub(COMPOSITE_GLYPH_BASE).and_then(char::from_u32)
+                    && let Some(name) = glyph_names::get_reverse(character)
+                    && let Some(path) = composed_outline(name, italic, |part| {
+                        c.glyph_index_by_name(part).map(|g| c.outline_glyph(g))
+                    })
+                {
+                    return path;
+                }
+                c.outline_glyph(glyph)
+            }
             FontType::Type1(t) => t.outline_glyph(glyph),
         };
 
@@ -447,7 +523,7 @@ impl Type0Font {
         }
         match &self.font_type {
             FontType::OpenType(t) => t.font_ref().attributes().style != Style::Normal,
-            FontType::Cff(_) | FontType::Type1(_) => false,
+            FontType::Cff(_) | FontType::Type1(_) => self.substitute_italic,
         }
     }
 
@@ -478,7 +554,7 @@ impl Type0Font {
         }
     }
 
-    pub(crate) fn code_advance(&self, code: u32) -> Vec2 {
+    pub(crate) fn code_advance(&self, code: CharCode) -> Vec2 {
         let cid = self.code_to_cid(code).unwrap_or(0);
         if self.horizontal {
             Vec2::new(self.horizontal_width(cid) as f64, 0.0)
@@ -492,7 +568,7 @@ impl Type0Font {
     /// PdfCraft patch: the code's width w0 (its horizontal displacement, from `/W` or `/DW`)
     /// in either writing mode. In vertical writing it is the glyph's extent across the column
     /// (ISO 32000-2 §9.7.4.3).
-    pub(crate) fn code_horizontal_width(&self, code: u32) -> f32 {
+    pub(crate) fn code_horizontal_width(&self, code: CharCode) -> f32 {
         self.horizontal_width(self.code_to_cid(code).unwrap_or(0))
     }
 
@@ -504,22 +580,24 @@ impl Type0Font {
         self.horizontal
     }
 
-    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
-        let mut code = 0_u32;
-        let remaining = bytes.len() - offset;
+    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
+        let codes = || {
+            (1_u8..=4).zip(&bytes[offset..]).scan(0_u32, |value, (len, byte)| {
+                *value = (*value << 8) | u32::from(*byte);
+                Some(CharCode { value: *value, len })
+            })
+        };
 
-        for n in 0..4.min(remaining) {
-            code = (code << 8) | bytes[offset + n] as u32;
-
-            if self.encoding.lookup_cid_code(code, (n + 1) as u8).is_some() {
-                return (code, n + 1);
-            }
-        }
-
-        (0, 1)
+        // Craft patch (unmapped codes): a code of the codespace that has no CID takes all its
+        // bytes and draws .notdef (ISO 32000-2 §9.7.6.3). Read one byte on, its other bytes joined
+        // the next code, so the text after it became other characters.
+        codes()
+            .find(|code| self.code_to_cid(*code).is_some())
+            .or_else(|| codes().find(|code| self.encoding.in_codespace(code.value, code.len)))
+            .unwrap_or(CharCode { value: 0, len: 1 })
     }
 
-    pub(crate) fn origin_displacement(&self, code: u32) -> Vec2 {
+    pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
         let cid = self.code_to_cid(code).unwrap_or(0);
 
         if self.is_horizontal() {
@@ -533,36 +611,16 @@ impl Type0Font {
 
     /// The text a character code stands for, or `None` when the font gives none (or, for an
     /// identity `/ToUnicode` name, when the code is a control or a lone surrogate).
-    pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
+    pub(crate) fn char_code_to_unicode(&self, code: CharCode) -> Option<BfString> {
         if self.identity_to_unicode {
             // Controls and lone surrogates are not text. The same rule builds the editing
             // map, `identity_to_unicode` in crates/fonts/src/pdf.rs: keep both alike.
-            return char::from_u32(code)
+            return char::from_u32(code.value)
                 .filter(|c| !c.is_control())
                 .map(BfString::Char);
         }
-        if let Some(to_unicode) = &self.to_unicode {
-            let key = if self.to_unicode_is_cid_indexed {
-                self.code_to_cid(code).unwrap_or(0)
-            } else {
-                code
-            };
-            // PdfCraft patch (85): a `/ToUnicode` written as a CID CMap (`begincidrange` /
-            // `begincidchar`, whose destinations are numbers) gives the code's Unicode value as
-            // that number, as glyph lookup already reads it (`map_via_unicode`) and as pdftotext
-            // and PDFium extract it. ISO 32000-2 §9.10.3 has `beginbfrange` / `beginbfchar` here;
-            // Word writes CID ranges, and such text extracted nothing.
-            if let Some(s) = to_unicode.lookup_bf_string(key).or_else(|| {
-                (1..=4)
-                    .find_map(|len| {
-                        to_unicode
-                            .lookup_cid_code(key, len)
-                            .and_then(|cid| char::from_u32(cid.to_u32()))
-                    })
-                    .map(BfString::Char)
-            }) {
-                return Some(s);
-            }
+        if let Some(s) = self.to_unicode_text(code, self.code_to_cid(code).unwrap_or(0)) {
+            return Some(s);
         }
         // PdfCraft patch (84): then the collection's UCS2 CMap, by the code's CID.
         if let Some(ucs2) = self.ucs2.as_ref().and_then(Ucs2::cmap)
@@ -601,6 +659,280 @@ impl std::fmt::Debug for Ucs2 {
         f.debug_struct("Ucs2")
             .field("bytes", &self.data.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// The most `vert` lookups applied to one glyph: a face has one or two.
+const MAX_VERTICAL_LOOKUPS: usize = 32;
+
+/// PdfCraft patch (107): the vertical forms of an Adobe collection's characters, and a
+/// substitute's glyphs for them.
+///
+/// A collection gives some characters a CID of their own for vertical writing: 「 is CID 686 in
+/// Adobe-Japan1 and its vertical form CID 7911; 、。ー…（） and the small kana have such CIDs too.
+/// A `-V` CMap (`UniJIS-UCS2-V`) picks them for a vertical column, and older documents set them
+/// with `Identity-H` down a column (#7167). The UCS2 CMap gives both CIDs the same character,
+/// so a substitute, which draws a CID through its character, drew the horizontal form.
+///
+/// A CID is a vertical form when the collection's Unicode `-V` CMap gives it for its character
+/// and the `-H` CMap gives another: those CMaps say which CID each writing mode uses for a
+/// character, and are among the bundled ones, so no table is added. The UTF-16 CMaps are read
+/// first; the older UCS-2 ones too, for the few vertical forms only they name (Adobe-Japan1's
+/// “ ‘ 〓, CIDs 8279, 8281 and 8270, which `UniJIS-UTF16-V` gives their horizontal CIDs). Such a
+/// CID draws the substitute's glyph for the character through the substitute's OpenType `vert`
+/// substitution (`vrt2` when it has no `vert`), as a vertical line set in that face would; a
+/// face without one draws the character's ordinary glyph, as before.
+struct VerticalForms {
+    /// The UTF-16 `-H` and `-V` CMaps, when the resolver has them.
+    unicode: Option<CMapPair>,
+    /// The UCS-2 `-H` and `-V` CMaps, when the resolver has them.
+    legacy: Option<CMapPair>,
+    /// The script whose `vert` lookups apply first (`kana`, `hani` or `hang`).
+    script: Tag,
+    /// The substitute's `vert` lookups, read the first time a vertical form is drawn.
+    lookups: OnceLock<Vec<u16>>,
+}
+
+/// A horizontal and a vertical CMap of one collection, parsed the first time they are read.
+struct CMapPair {
+    horizontal: &'static [u8],
+    vertical: &'static [u8],
+    resolver: CMapResolverFn,
+    maps: OnceLock<Option<(CMap, CMap)>>,
+}
+
+impl CMapPair {
+    fn new(
+        horizontal: hayro_cmap::CMapName<'_>,
+        vertical: hayro_cmap::CMapName<'_>,
+        resolver: &CMapResolverFn,
+    ) -> Option<Self> {
+        Some(Self {
+            horizontal: resolver(horizontal)?,
+            vertical: resolver(vertical)?,
+            resolver: resolver.clone(),
+            maps: OnceLock::new(),
+        })
+    }
+
+    /// The horizontal and the vertical CMap.
+    fn maps(&self) -> Option<&(CMap, CMap)> {
+        self.maps
+            .get_or_init(|| {
+                let resolver = self.resolver.clone();
+                let horizontal = CMap::parse(self.horizontal, move |n| (resolver)(n))?;
+                let resolver = self.resolver.clone();
+                let vertical = CMap::parse(self.vertical, move |n| (resolver)(n))?;
+                Some((horizontal, vertical))
+            })
+            .as_ref()
+    }
+}
+
+impl VerticalForms {
+    /// `None` for a collection without Unicode CMaps (Identity, custom ones), and when the
+    /// resolver has neither the UTF-16 nor the UCS-2 pair.
+    fn new(family: &CidFamily, resolver: &CMapResolverFn) -> Option<Self> {
+        use hayro_cmap::CMapName;
+        let (unicode, legacy, script) = match family {
+            CidFamily::AdobeJapan1 => (
+                (CMapName::UniJisUtf16H, CMapName::UniJisUtf16V),
+                (CMapName::UniJisUcs2H, CMapName::UniJisUcs2V),
+                b"kana",
+            ),
+            CidFamily::AdobeGB1 => (
+                (CMapName::UniGbUtf16H, CMapName::UniGbUtf16V),
+                (CMapName::UniGbUcs2H, CMapName::UniGbUcs2V),
+                b"hani",
+            ),
+            CidFamily::AdobeCNS1 => (
+                (CMapName::UniCnsUtf16H, CMapName::UniCnsUtf16V),
+                (CMapName::UniCnsUcs2H, CMapName::UniCnsUcs2V),
+                b"hani",
+            ),
+            CidFamily::AdobeKorea1 => (
+                (CMapName::UniKsUtf16H, CMapName::UniKsUtf16V),
+                (CMapName::UniKsUcs2H, CMapName::UniKsUcs2V),
+                b"hang",
+            ),
+            CidFamily::AdobeIdentity | CidFamily::Custom { .. } => return None,
+        };
+        let unicode = CMapPair::new(unicode.0, unicode.1, resolver);
+        let legacy = CMapPair::new(legacy.0, legacy.1, resolver);
+        if unicode.is_none() && legacy.is_none() {
+            return None;
+        }
+        Some(Self {
+            unicode,
+            legacy,
+            script: Tag::new(script),
+            lookups: OnceLock::new(),
+        })
+    }
+
+    /// Whether `cid` is the vertical form of `character`, its character in the UCS2 CMap.
+    fn is_vertical_form(&self, cid: u32, character: char) -> bool {
+        // The UTF-16 CMaps take a character as its UTF-16 code units, one or two.
+        let mut units = [0; 2];
+        let (code, len) = match *character.encode_utf16(&mut units) {
+            [unit] => (u32::from(unit), 2),
+            [high, low] => ((u32::from(high) << 16) | u32::from(low), 4),
+            _ => return false,
+        };
+        // Either pair may be missing or fail to parse (a caller's resolver need not have both);
+        // the other still decides.
+        if let Some((horizontal, vertical)) = self.unicode.as_ref().and_then(CMapPair::maps) {
+            // The character's horizontal CID is no vertical form, and most CIDs drawn are that
+            // one: they never read the UCS-2 CMaps.
+            if horizontal.lookup_cid_code(code, len) == Some(cid) {
+                return false;
+            }
+            if vertical.lookup_cid_code(code, len) == Some(cid) {
+                return true;
+            }
+        }
+        // The UCS-2 CMaps cover the Basic Multilingual Plane, a character's one code unit.
+        len == 2
+            && self.legacy.as_ref().and_then(CMapPair::maps).is_some_and(
+                |(horizontal, vertical)| {
+                    vertical.lookup_cid_code(code, 2) == Some(cid)
+                        && horizontal.lookup_cid_code(code, 2) != Some(cid)
+                },
+            )
+    }
+
+    /// `glyph`, the face's glyph for a character, as the face's `vert` lookups substitute it.
+    fn vertical_glyph(&self, font: &FontRef<'_>, glyph: GlyphId) -> GlyphId {
+        let Ok(gsub) = font.gsub() else {
+            return glyph;
+        };
+        let lookups = self
+            .lookups
+            .get_or_init(|| vertical_lookups(&gsub, self.script));
+        // Each lookup applies to what the ones before it gave, as in a shaper.
+        lookups.iter().fold(glyph, |glyph, &index| {
+            substitute(&gsub, index, glyph).unwrap_or(glyph)
+        })
+    }
+}
+
+impl std::fmt::Debug for VerticalForms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerticalForms")
+            .field("script", &self.script)
+            .finish_non_exhaustive()
+    }
+}
+
+/// PdfCraft patch (107): the lookups of a face's `vert` feature (`vrt2` when it has no `vert`),
+/// in lookup order: the feature `script`'s default language system lists, else `DFLT`'s, else
+/// every such feature of the face. Empty when it has none.
+fn vertical_lookups(gsub: &Gsub<'_>, script: Tag) -> Vec<u16> {
+    let Ok(features) = gsub.feature_list() else {
+        return Vec::new();
+    };
+    let is_vertical = |index: u16| {
+        features
+            .feature_records()
+            .get(usize::from(index))
+            .filter(|r| [Tag::new(b"vert"), Tag::new(b"vrt2")].contains(&r.feature_tag()))
+            .and_then(|r| r.feature(features.offset_data()).ok())
+            .is_some_and(|f| !f.lookup_list_indices().is_empty())
+    };
+    let listed: Option<Vec<u16>> = gsub.script_list().ok().and_then(|scripts| {
+        [script, Tag::new(b"DFLT")].into_iter().find_map(|tag| {
+            let record = scripts
+                .script_records()
+                .iter()
+                .find(|r| r.script_tag() == tag)?;
+            let language = record
+                .script(scripts.offset_data())
+                .ok()?
+                .default_lang_sys()?
+                .ok()?;
+            // The language system's required feature (0xFFFF: none) and its other features
+            // (OpenType `LangSys`): a face may list `vert` as either.
+            let required = Some(language.required_feature_index()).filter(|&i| i != 0xFFFF);
+            let listed: Vec<u16> = required
+                .into_iter()
+                .chain(language.feature_indices().iter().map(|i| i.get()))
+                .collect();
+            // A script that lists no vertical feature leaves the choice to the next.
+            listed.iter().any(|&i| is_vertical(i)).then_some(listed)
+        })
+    });
+    for tag in [Tag::new(b"vert"), Tag::new(b"vrt2")] {
+        let mut lookups: Vec<u16> = features
+            .feature_records()
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| {
+                r.feature_tag() == tag
+                    && listed
+                        .as_ref()
+                        .is_none_or(|l| u16::try_from(*i).is_ok_and(|i| l.contains(&i)))
+            })
+            .filter_map(|(_, r)| r.feature(features.offset_data()).ok())
+            .flat_map(|f| {
+                f.lookup_list_indices()
+                    .iter()
+                    .map(|i| i.get())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if !lookups.is_empty() {
+            lookups.sort_unstable();
+            lookups.dedup();
+            lookups.truncate(MAX_VERTICAL_LOOKUPS);
+            return lookups;
+        }
+    }
+    Vec::new()
+}
+
+/// PdfCraft patch (107): what lookup `index` substitutes for `glyph`, when it is a single
+/// substitution (directly or through an extension) that covers it.
+fn substitute(gsub: &Gsub<'_>, index: u16, glyph: GlyphId) -> Option<GlyphId> {
+    let lookup = gsub
+        .lookup_list()
+        .ok()?
+        .lookups()
+        .get(usize::from(index))
+        .ok()?;
+    match lookup {
+        SubstitutionLookup::Single(lookup) => lookup
+            .subtables()
+            .iter()
+            .filter_map(Result::ok)
+            .find_map(|s| single(&s, glyph)),
+        SubstitutionLookup::Extension(lookup) => lookup
+            .subtables()
+            .iter()
+            .filter_map(Result::ok)
+            .find_map(|s| match s {
+                ExtensionSubtable::Single(s) => s.extension().ok().and_then(|s| single(&s, glyph)),
+                _ => None,
+            }),
+        _ => None,
+    }
+}
+
+/// What a single substitution subtable substitutes for `glyph`, when its coverage holds it.
+fn single(subtable: &SingleSubst<'_>, glyph: GlyphId) -> Option<GlyphId> {
+    match subtable {
+        SingleSubst::Format1(s) => {
+            s.coverage().ok()?.get(glyph)?;
+            // The delta is added modulo 65536 (OpenType GSUB lookup type 1, format 1).
+            let id = u16::try_from(glyph.to_u32()).ok()?;
+            Some(GlyphId::new(u32::from(
+                id.wrapping_add(s.delta_glyph_id() as u16),
+            )))
+        }
+        SingleSubst::Format2(s) => {
+            let index = s.coverage().ok()?.get(glyph)?;
+            let id = s.substitute_glyph_ids().get(usize::from(index))?.get();
+            Some(GlyphId::from(id))
+        }
     }
 }
 

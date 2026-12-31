@@ -15,7 +15,7 @@ impl Writer<'_> {
         if self.toc_hold_end && is_toc(instr) {
             // A TOC heading's field opens in the first entry and closes after the last (see `toc_span`).
             self.toc_hold_end = false;
-            self.toc_field = Some((instr.to_string(), locked, dirty, props.clone()));
+            self.toc_field = Some((instr.to_string(), locked, dirty, form.to_string(), props.clone()));
             return;
         }
         if let Some(e) = craft_wordmodel::eq::Enclosure::parse(instr) {
@@ -25,48 +25,43 @@ impl Writer<'_> {
             return;
         }
         let del = self.is_del(props);
-        let run = |w: &mut W, f: &dyn Fn(&mut W)| {
-            w.open("w:r", &[]);
-            rpr(w, props);
-            f(w);
-            w.close("w:r");
-        };
         self.rev_open(w, props);
-        self.field_start(w, instr, locked, dirty, form, props);
+        self.field_start(w, field, props);
         if !result.is_empty() {
-            run(w, &|w| {
-                let mut buf = String::new();
-                let flush = |w: &mut W, buf: &mut String| {
-                    if !buf.is_empty() {
-                        w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], buf);
-                        buf.clear();
-                    }
-                };
-                for c in result.chars() {
-                    match c {
-                        '\t' => {
-                            flush(w, &mut buf);
-                            w.empty("w:tab", &[]);
-                        }
-                        '\n' | '\r' => {
-                            flush(w, &mut buf);
-                            w.empty("w:br", &[]);
-                        }
-                        c if (c as u32) < 0x20 || c == craft_wordmodel::para::OBJ => {}
-                        c => buf.push(c),
-                    }
+            w.open("w:r", &[]);
+            self.rpr(w, props);
+            let mut buf = String::new();
+            let flush = |w: &mut W, buf: &mut String| {
+                if !buf.is_empty() {
+                    w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], buf);
+                    buf.clear();
                 }
-                flush(w, &mut buf);
-            });
+            };
+            for c in result.chars() {
+                match c {
+                    '\t' => {
+                        flush(w, &mut buf);
+                        w.empty("w:tab", &[]);
+                    }
+                    '\n' | '\r' => {
+                        flush(w, &mut buf);
+                        w.empty("w:br", &[]);
+                    }
+                    c if (c as u32) < 0x20 || c == craft_wordmodel::para::OBJ => {}
+                    c => buf.push(c),
+                }
+            }
+            flush(w, &mut buf);
+            w.close("w:r");
         }
-        run(w, &|w| w.empty("w:fldChar", &[("w:fldCharType", "end")]));
+        field_run(w, props, &|w| w.empty("w:fldChar", &[("w:fldCharType", "end")]));
         self.rev_close(w, props);
     }
 
     /// Enclosed characters as Word stores them: an `eq \o\ac(○,字)` field with no result, whose
     /// code is split so the symbol and the text get their own sizes: "shrink text" makes the text
     /// smaller (raised to sit in the middle), "enlarge symbol" makes the symbol bigger (lowered).
-    fn enclosure(&self, w: &mut W, e: &craft_wordmodel::eq::Enclosure, locked: bool, props: &CharProps) {
+    fn enclosure(&mut self, w: &mut W, e: &craft_wordmodel::eq::Enclosure, locked: bool, props: &CharProps) {
         use craft_wordmodel::eq::EncloseStyle;
         let del = self.is_del(props);
         let tag = if del { "w:delInstrText" } else { "w:instrText" };
@@ -89,13 +84,14 @@ impl Writer<'_> {
             f(w);
             w.close("w:r");
         };
-        run(w, props, &|w| {
-            if locked {
-                w.empty("w:fldChar", &[("w:fldCharType", "begin"), ("w:fldLock", "1")])
-            } else {
-                w.empty("w:fldChar", &[("w:fldCharType", "begin")])
-            }
-        });
+        w.open("w:r", &[]);
+        self.rpr(w, props);
+        if locked {
+            w.empty("w:fldChar", &[("w:fldCharType", "begin"), ("w:fldLock", "1")]);
+        } else {
+            w.empty("w:fldChar", &[("w:fldCharType", "begin")]);
+        }
+        w.close("w:r");
         let code = e.word_instr();
         // `eq \o\ac(` + symbol, `,`, the text, `)`.
         let open = code.find('(').map(|i| i + 1).unwrap_or(0);
@@ -109,36 +105,36 @@ impl Writer<'_> {
         run(w, props, &|w| w.empty("w:fldChar", &[("w:fldCharType", "end")]));
     }
 
-    /// A field's begin, instruction and separate runs.
-    /// A field's begin, code and separator; `form` is a legacy form field's `w:ffData`, which
-    /// belongs inside the begin.
-    pub(super) fn field_start(&self, w: &mut W, instr: &str, locked: bool, dirty: bool, form: &str, props: &CharProps) {
+    /// A field's begin, code and separator. Its legacy form data belongs inside the begin.
+    pub(super) fn field_start(&mut self, w: &mut W, field: FieldData<'_>, props: &CharProps) {
+        let FieldData { instr, result, locked, dirty, form } = field;
         let del = self.is_del(props);
-        let run = |w: &mut W, f: &dyn Fn(&mut W)| {
-            w.open("w:r", &[]);
+        w.open("w:r", &[]);
+        // A compact field with visible text writes the revision there; empty fields and
+        // range starts own their revision on the begin run.
+        if result.is_empty() {
+            self.rpr(w, props);
+        } else {
             rpr(w, props);
-            f(w);
-            w.close("w:r");
-        };
-        run(w, &|w| {
-            let mut attrs: Vec<(&str, &str)> = vec![("w:fldCharType", "begin")];
-            if locked {
-                attrs.push(("w:fldLock", "1"));
-            }
-            if dirty {
-                attrs.push(("w:dirty", "true"));
-            }
-            if form.is_empty() {
-                w.empty("w:fldChar", &attrs);
-            } else {
-                w.open("w:fldChar", &attrs);
-                w.raw(form);
-                w.close("w:fldChar");
-            }
-        });
+        }
+        let mut attrs: Vec<(&str, &str)> = vec![("w:fldCharType", "begin")];
+        if locked {
+            attrs.push(("w:fldLock", "1"));
+        }
+        if dirty {
+            attrs.push(("w:dirty", "true"));
+        }
+        if form.is_empty() {
+            w.empty("w:fldChar", &attrs);
+        } else {
+            w.open("w:fldChar", &attrs);
+            w.raw(form);
+            w.close("w:fldChar");
+        }
+        w.close("w:r");
         let instr_text = format!(" {} ", instr.trim());
-        run(w, &|w| w.leaf(if del { "w:delInstrText" } else { "w:instrText" }, &[("xml:space", "preserve")], &instr_text));
-        run(w, &|w| w.empty("w:fldChar", &[("w:fldCharType", "separate")]));
+        field_run(w, props, &|w| w.leaf(if del { "w:delInstrText" } else { "w:instrText" }, &[("xml:space", "preserve")], &instr_text));
+        field_run(w, props, &|w| w.empty("w:fldChar", &[("w:fldCharType", "separate")]));
     }
 }
 

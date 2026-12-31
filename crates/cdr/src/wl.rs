@@ -6,9 +6,10 @@
 
 use crate::bytes::{Rd, u32_at};
 use crate::geometry;
+use crate::input::Bytes;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::model::{Cap, Drawing, Flags, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Shape};
+use crate::model::{Cap, Drawing, Flags, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Shape};
 use crate::records::{self, coord, fixed};
 use crate::riff::push;
 use crate::{Error, Warning};
@@ -58,28 +59,30 @@ const CURVE: u8 = 2;
 const TEXT: u8 = 3;
 
 /// Where the settings start, and where the records start and end, when `b` has a `WL` header
-/// whose offsets fit the file.
-fn header(b: &[u8]) -> Option<(usize, usize, usize)> {
+/// whose offsets fit a file of `len` bytes.
+fn header(b: &[u8], len: usize) -> Option<(usize, usize, usize)> {
     if b.get(..2)? != b"WL" || !MARKERS.contains(b.get(2)?) || *b.get(3)? != 0 {
         return None;
     }
     let (settings, start, end) = (u32_at(b, 4)? as usize, u32_at(b, 8)? as usize, u32_at(b, 12)? as usize);
-    (settings >= HEADER && settings <= start && start <= end && end <= b.len()).then_some((settings, start, end))
+    (settings >= HEADER && settings <= start && start <= end && end <= len).then_some((settings, start, end))
 }
 
 /// Does `b` start like a drawing of version 1 or 2? The two letters alone are not enough: the
 /// marker byte, the zero after it and the record offsets must fit too.
-pub(crate) fn is_wl(b: &[u8]) -> bool {
-    header(b).is_some()
+pub(crate) fn is_wl<'a>(b: impl Into<Bytes<'a>>) -> bool {
+    let b = b.into();
+    header(&b.head(HEADER), b.len()).is_some()
 }
 
 pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
-    let (settings, start, end) = header(b).ok_or(Error::NotCdr)?;
+    let (settings, start, end) = header(b, b.len()).ok_or(Error::NotCdr)?;
     let marker = b.get(2).copied().ok_or(Error::NotCdr)?;
     let fields = Fields::of(marker);
     // Lengths are i16 in 1/1000 inch, as in version 3 (R5).
     let p = layout::for_version(layout::OLDEST_RIFF).ok_or(Error::NotCdr)?;
     let mut warn = Vec::new();
+    let mut left_out = LeftOut::default();
     let mut objects = Vec::new();
     let mut at = start;
     // Every step takes at least a group record's bytes, so the file's size bounds the steps.
@@ -95,8 +98,16 @@ pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
         }
         // A drawn object of another type than rectangle, ellipse, curve and text doesn't say its
         // length in the same way, so the records after it can't be found.
-        if b.get(at + KIND).is_none_or(|kind| *kind > TEXT) {
+        // A record cut off before its type byte is damage, not an object of another type.
+        let Some(&kind) = b.get(at + KIND).filter(|_| at + KIND < end) else {
+            push(&mut warn, Warning::Damaged);
+            at = end;
+            break;
+        };
+        if kind > TEXT {
             push(&mut warn, Warning::UnsupportedObjects);
+            // The records after it are not counted: how many objects they hold isn't known.
+            left_out.other += 1;
             at = end;
             break;
         }
@@ -112,7 +123,7 @@ pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
             at = end;
             break;
         }
-        objects.extend(object(rec, fields, &p, budget, &mut warn));
+        objects.extend(object(rec, fields, &p, budget, &mut warn, &mut left_out));
     }
     if at != end {
         push(&mut warn, Warning::Damaged);
@@ -120,7 +131,8 @@ pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
     let version = if marker == b'e' { 100 } else { 200 };
     let layer = Layer { name: String::new(), kind: LayerKind::Drawing, flags: Flags::default(), objects, guides: Vec::new() };
     let pages = vec![Page { size: None, layers: vec![layer] }];
-    Ok(Drawing { version, page_size: page_box(b, settings, &p), pages, master: Vec::new(), guides: Vec::new(), warnings: warn })
+    let page_size = page_box(b, settings, &p);
+    Ok(Drawing { version, page_size, open_curves_filled: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
 /// The page's size from its box (R41): left, top, right and bottom around the page's centre.
@@ -132,11 +144,12 @@ fn page_box(b: &[u8], settings: usize, p: &Profile) -> Option<(f64, f64)> {
 }
 
 /// One drawn object's record (R43, R44): a shape, or `None` with a warning for text, for an object
-/// of another type and for a shape that can't be read.
-fn object(rec: &[u8], fields: Fields, p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Object> {
+/// of another type and for a shape that can't be read. Text and objects of other types count in
+/// `left_out`.
+fn object(rec: &[u8], fields: Fields, p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>, left_out: &mut LeftOut) -> Option<Object> {
     // A curve left out at the coordinate limit is not damage.
     budget.coordinates_refused();
-    let read = shape(rec, fields, p, budget, warn);
+    let read = shape(rec, fields, p, budget, warn, left_out);
     if read.is_none() && !budget.coordinates_refused() {
         push(warn, Warning::Damaged);
     }
@@ -145,7 +158,7 @@ fn object(rec: &[u8], fields: Fields, p: &Profile, budget: &mut Budget, warn: &m
 
 /// The shape of a record. The outer `None` is a record that can't be read; the inner one an object
 /// the reader leaves out, with its warning.
-fn shape(rec: &[u8], fields: Fields, p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Option<Shape>> {
+fn shape(rec: &[u8], fields: Fields, p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>, left_out: &mut LeftOut) -> Option<Option<Shape>> {
     let k = p.unit();
     let mut r = Rd::at(rec, POINT);
     let (x, y) = (f64::from(r.i16()?), f64::from(r.i16()?));
@@ -163,13 +176,19 @@ fn shape(rec: &[u8], fields: Fields, p: &Profile, budget: &mut Budget, warn: &mu
             let (from, to) = (s.i16()?, s.i16()?);
             if from != to {
                 push(warn, Warning::UnsupportedObjects);
+                left_out.other += 1;
                 return Some(None);
             }
             Geometry::Ellipse { w, h }
         }
         CURVE => Geometry::Path(geometry::point_list(body, p, budget, warn)?),
-        _ => {
+        kind => {
             push(warn, Warning::UnsupportedObjects);
+            if kind == TEXT {
+                left_out.text += 1;
+            } else {
+                left_out.other += 1;
+            }
             return Some(None);
         }
     };

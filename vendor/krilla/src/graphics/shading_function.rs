@@ -343,6 +343,8 @@ fn same_color_space(a: &Color, b: &Color) -> bool {
 /// process colorants in CMYK order, then the spots in the order the colors name them.
 /// Paper (CMYK 0 0 0 0, white, tint 0) adds no colorant, so a spot to paper stays a
 /// Separation gradient.
+/// The rewritten space has no registration even when a stop's space has it, so a gradient
+/// with registration needs all of its stops in one space.
 pub(crate) fn common_color_space(colors: &[Color]) -> Option<Vec<Color>> {
     let first = colors.first()?;
     if colors.iter().all(|c| same_color_space(first, c)) {

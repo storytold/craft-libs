@@ -1,4 +1,4 @@
-//! Crystal-layer film grain, the grain of process V7 and later ([`crate::finish::GrainModel`]).
+//! Crystal-layer film grain, the grain of process V7 and later (`crate::finish::GrainModel`).
 //!
 //! After the model of Aurélien Pierre, *Stochastic photographic grain synthesis from
 //! crystallographic structure simulation* (2023), implemented from the article's description of
@@ -923,6 +923,8 @@ fn tile_in(cache: &'static Cache, look: CrystalLook, seed: u32, wait: bool) -> O
             }
             let Some((_, done)) = busy.iter().find(|(d, _)| *d == id) else { break };
             waited_for = Some(done.clone());
+            #[cfg(test)]
+            tests::WAITING.raise();
             busy = DRAWN.wait(busy).unwrap_or_else(PoisonError::into_inner);
         }
         Some(Drawing::register(&mut busy, id))
@@ -976,6 +978,8 @@ fn draw_in_background(cache: &'static Cache, key: Key, look: CrystalLook, seed: 
         }
         drop(marker);
         *DRAWING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        #[cfg(test)]
+        tests::BACKGROUND_DRAWN.raise();
     });
 }
 
@@ -1025,7 +1029,7 @@ impl CrystalGrain {
     }
 
     /// [`Self::new`] for a draft render (a drag): while its tile is drawn, the last tile drawn for
-    /// the same seed stands in for it (see [`tile`]).
+    /// the same seed stands in for it (see `tile`).
     pub fn draft(g: &Grain, px_per_long: f64) -> Option<CrystalGrain> {
         Self::with(g, px_per_long, false)
     }

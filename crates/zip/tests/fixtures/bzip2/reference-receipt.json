@@ -1,0 +1,22 @@
+[
+  {
+    "file": "full-block-1.bz2",
+    "level": 1,
+    "decoded": 100000,
+    "compressed": 100852,
+    "encoder": "Python stdlib bz2",
+    "python_version": "3.14.4",
+    "sha256": "5df8eed72f3bd1a09f2e893a03fdc3bda55bef8634cbd3b3522b1e5aa3a8d829",
+    "plaintext_sha256": "ae7021879fef9ff992d027da18dba7bf85f324e2b5162fdc72d93b98f29b9441"
+  },
+  {
+    "file": "full-block-9.bz2",
+    "level": 9,
+    "decoded": 900000,
+    "compressed": 903902,
+    "encoder": "Python stdlib bz2",
+    "python_version": "3.14.4",
+    "sha256": "6a2b00987b7f2f2bd8a38df082deeaee7fb1d9ebb0baca0996e704e5e366ada9",
+    "plaintext_sha256": "2b1ebdc05b3437499550e658cc52a3403cac1b418d6709009f66c9641a0c8c66"
+  }
+]

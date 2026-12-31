@@ -418,6 +418,18 @@ mod tests {
         let qt = QuantTables::new();
         let mf8 = mf8_i64();
         assert!(qt.mf8.iter().flatten().all(|&m| m <= 0xffff));
+        // The exhaustive inputs do not depend on QP or deadzone; retain their order while
+        // constructing them once for all 192 sweeps.
+        let exhaustive: Vec<[i32; 64]> = (0..1 << 21)
+            .step_by(64)
+            .enumerate()
+            .map(|(n, base)| {
+                std::array::from_fn(|i| {
+                    let v = base + ((i + n * 7) % 64) as i32;
+                    if (i + n) & 1 == 0 { v } else { -v }
+                })
+            })
+            .collect();
         let mut seed = 1u32;
         let mut rnd = || {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -427,11 +439,9 @@ mod tests {
         for qp in 0..=crate::h264::encode::pixel::QP_PRIME_MAX as u8 {
             for dz in DEADZONES {
                 // Every magnitude below 2^21 (8x8 residual coefficients stay below 2^20), rotated over positions.
-                for (n, base) in (0..1 << 21).step_by(64).enumerate() {
-                    let mut c: [i32; 64] = std::array::from_fn(|i| {
-                        let v = base + ((i + n * 7) % 64) as i32;
-                        if (i + n) & 1 == 0 { v } else { -v }
-                    });
+                for (n, input) in exhaustive.iter().enumerate() {
+                    let base = (n * 64) as i32;
+                    let mut c = *input;
                     let mut r = c;
                     assert_eq!(quant8(&mut c, &qt, qp, dz), quant8_i64(&mut r, &mf8, qp, dz), "qp {qp} base {base}");
                     assert_eq!(c, r, "qp {qp} base {base}");
