@@ -343,7 +343,8 @@ pub struct FloatingGroup<'a> {
     /// double arrow and the actions, for a window whose one panel shows no header of its own (`DockGroup::headless`).
     #[prop(flag)]
     titled: bool,
-    /// The window's title: painted by a [`titled`](Self::titled) title row, and the accessible name of any other.
+    /// A [`titled`](Self::titled) row paints the window's title. A row that paints no title uses it as its accessible name.
+    /// A grip-only window has no title row.
     title: Label,
     /// The script name of the title row's Menu action, which a dock area asks its host's `menu_key` for; `None` leaves
     /// it unkeyed.

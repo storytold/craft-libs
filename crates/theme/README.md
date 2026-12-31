@@ -53,8 +53,8 @@ Text, state indicators, canvas overlays and data graphics have rules: text on su
 and solid fills (4.5, high contrast 7); focus rings, accent marks and a list's drop marker on its
 halo (3, high contrast 4.5); overlay strokes on their halo and the marquee on its dashes (3, high
 contrast 4.5); and the channel colours a curve editor draws (`data.red`, `data.green`, `data.blue`,
-`data.cyan`, `data.magenta`, `data.yellow`) on `surface.sunken` (3, high contrast 4.5). Panel edges, dividers and
-the edges of fields and pop-up menus (`line.border`, `line.divider`, `line.control_edge`) have a rule in high contrast only
+`data.cyan`, `data.magenta`, `data.yellow`) on `surface.sunken` (3, high contrast 4.5). Panel edges (`line.border`),
+dividers (`line.divider`), and the edges of fields and selects (`line.control_edge`) have a rule in High contrast only
 (3). Hover, pressed, knob faces and row selection fills have none, and
 neither have guide and smart-guide colours, which are the user's choice, nor `overlay.line`, the
 bare accent line of boxes, paths and meshes on the canvas. In standard contrast an unpinned colour is moved to the minimum and

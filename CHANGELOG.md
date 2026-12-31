@@ -6,9 +6,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-theme, craft-ui-panels: strong field edges in High contrast, and a name for the title bar of a floating window
 
-- In High contrast, `line.control_edge` reaches 3:1 on the panel, raised and sunken surfaces, on the chrome and on each bar
-  that a theme sets. Fields, pop-up menus and slider grooves kept the faint edge of Standard contrast before. Colors in
-  Standard contrast do not change.
+- In High contrast, `line.control_edge` has a 3:1 minimum on the panel, raised and sunken surfaces, on the chrome and on each bar
+  that a theme sets. This strengthens the edges of fields and selects, as well as slider grooves. The new minimum does not apply in
+  Standard contrast.
+- A user's accent now preserves a theme's pinned `line.border` and `line.divider` when one of its bars uses the accent.
 - The title bar of a floating window that paints no title now has the window's name for assistive technology, and its menu
   button starts with that name. `TitleRow::spoken` sets the accessible name of a row that paints no title.
 

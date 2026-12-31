@@ -394,8 +394,8 @@ pub struct TitleRow<'a> {
     /// parts.
     #[prop]
     fill: bool,
-    /// The accessible name of the row and of its Menu action in place of the title, for a row that paints no title (the
-    /// drag bar of a floating window is named after the window). It defaults to the title.
+    /// Replaces the title as the row's accessible name and in the name of its Menu action.
+    /// Use it for a row that paints no title.
     #[prop(into)]
     spoken: Option<Label>,
     /// The accessible name of the disclosure lead, for a row whose title is empty (a column bar names its toggle by

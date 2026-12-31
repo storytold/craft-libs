@@ -805,20 +805,25 @@ fn shown_bgs(rule: &PairRule, pinned: &BTreeSet<ColorToken>) -> impl Iterator<It
     rule.bgs.iter().copied().filter(|bg| !matches!(bg, Bg::Token(t) if values::BARS.contains(t) && !pinned.contains(t)))
 }
 
-/// Every pair of `rules`, one per foreground and background token a theme with these pins shows ([`shown_bgs`]). Both
-/// halo backdrops report as one pair, with the lower ratio.
+/// Reports each visible foreground and background token pair once, in first occurrence order across `rules`.
+/// Repeated pairs, including the two halo backdrops, keep the lowest ratio and highest minimum.
 fn measure(c: &ColorTokens, rules: &[PairRule], high: bool, pinned: &BTreeSet<ColorToken>) -> Vec<ContrastCheck> {
     let mut out: Vec<ContrastCheck> = Vec::new();
+    let mut indices = BTreeMap::<_, usize>::new();
     for rule in rules {
         let minimum = minimum(rule, high);
         for &fg in rule.fgs {
-            let (f, start) = (c.get(fg), out.len());
+            let f = c.get(fg);
             for bg in shown_bgs(rule, pinned) {
                 let r = ratio(f, bg_color(c, bg));
                 let bg = bg_token(bg);
-                match out.iter_mut().skip(start).find(|m| m.bg == bg) {
-                    Some(m) => m.ratio = m.ratio.min(r),
-                    None => out.push(ContrastCheck { fg, bg, ratio: r, minimum }),
+                if let Some(&index) = indices.get(&(fg, bg)) {
+                    let check = &mut out[index];
+                    check.ratio = check.ratio.min(r);
+                    check.minimum = check.minimum.max(minimum);
+                } else {
+                    indices.insert((fg, bg), out.len());
+                    out.push(ContrastCheck { fg, bg, ratio: r, minimum });
                 }
             }
         }

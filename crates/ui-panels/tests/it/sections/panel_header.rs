@@ -73,6 +73,19 @@ fn each_header_menu_is_named_after_its_title() {
 }
 
 #[trial]
+fn a_corner_title_row_names_its_heading_and_menu_from_spoken() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::{HeaderAction, TitleActionLook, TitleRow};
+    let mut fixture = Fixture::new(|ui| {
+        TitleRow::new("").spoken("Properties").action_look(TitleActionLook::Corner).actions([HeaderAction::Menu]).show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    assert!(fixture.by_role(Role::HEADING).iter().any(|heading| tree.name_of(heading.node) == Some("Properties")));
+    assert!(fixture.by_role(Role::BUTTON).iter().any(|button| tree.name_of(button.node) == Some("Properties menu")));
+}
+
+#[trial]
 fn a_content_sized_title_row_reserves_its_actions_without_eliding() {
     use craft_ui::contract::Show as _;
     use craft_ui::sections::{HeaderAction, HeaderStrength, QuietTitleRow, TitleRow};
