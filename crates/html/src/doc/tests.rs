@@ -1112,6 +1112,22 @@ fn conflicting_mso_vmerge_declarations_last_wins() {
 }
 
 #[test]
+fn export_flow_preserves_spaces_across_page_break_runs() {
+    let mut flow = parse("<p>paragraph</p>");
+    let FBlock::Para(p) = &mut flow.blocks[0] else { panic!("expected a paragraph") };
+    p.inlines = vec![
+        inline_text("one "),
+        bookmark("before"),
+        inline_text("\u{000C}"),
+        bookmark("after"),
+        Inline::Text(" two".into(), Fmt { bold: true, ..Default::default() }),
+    ];
+    let html = export_flow(&flow, "en");
+    assert!(html.contains("one&nbsp;"), "{html}");
+    assert!(html.contains("<strong>&nbsp;two</strong>"), "{html}");
+}
+
+#[test]
 fn export_flow_keeps_page_breaks_within_formatted_text_and_list_items() {
     let mut flow = parse("<p>paragraph</p><ul><li>item</li></ul><pre>code</pre>");
     for block in &mut flow.blocks {
@@ -1119,7 +1135,7 @@ fn export_flow_keeps_page_breaks_within_formatted_text_and_list_items() {
         p.inlines = vec![Inline::Text("one &\u{000C}<two".into(), Fmt { bold: true, ..Default::default() })];
     }
     let html = export_flow(&flow, "en");
-    let run = r#"<strong>one &amp;<br style="break-before:page;page-break-before:always">&lt;two</strong>"#;
+    let run = r#"<strong>one &amp;<span style="display:block;break-before:page;page-break-before:always"></span>&lt;two</strong>"#;
     assert_eq!(html.matches(run).count(), 3, "{html}");
     assert_eq!(html.matches("<li").count(), 1);
     assert!(!html.contains('\u{000C}'));

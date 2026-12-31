@@ -188,20 +188,25 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
     render_inlines(inlines, false)
 }
 
-const PAGE_BREAK: &str = r#"<br style="break-before:page;page-break-before:always">"#;
+const PAGE_BREAK: &str = r#"<span style="display:block;break-before:page;page-break-before:always"></span>"#;
 
 fn render_inlines(inlines: &[Inline], page_breaks: bool) -> String {
     let mut o = String::new();
-    // The last inline that shows anything: text there ends the paragraph's visible content, so a
-    // trailing space needs `&nbsp;`. Finding it once keeps a paragraph that ends in many bookmarks
-    // linear, where comparing the tail at every inline would be quadratic.
-    let last = inlines.iter().rposition(shows_something);
-    // Whether a visible inline has been written: an `<a id>` shows nothing, so a space after a
-    // leading bookmark is still the paragraph's first.
-    let mut wrote_visible = false;
-    for (n, i) in inlines.iter().enumerate() {
-        let at_start = !wrote_visible;
-        let at_end = last == Some(n);
+    // Look ahead past bookmarks once, so spaces on either side of a page break survive even when
+    // the break is in a different formatting run. Each visible run advances the iterator once.
+    let visible = |i: &Inline| shows_something(i) || (page_breaks && matches!(i, Inline::Text(t, _) if t.contains('\u{000C}')));
+    let mut runs = inlines.iter().filter(|i| visible(i)).peekable();
+    let mut at_start = true;
+    for i in inlines {
+        let contributes = visible(i);
+        if contributes {
+            runs.next();
+        }
+        let at_end = match runs.peek() {
+            None => true,
+            Some(Inline::Text(t, _)) if page_breaks => t.starts_with('\u{000C}'),
+            _ => false,
+        };
         match i {
             Inline::Text(t, f) => {
                 let (open, close) = fmt_tags(f);
@@ -268,8 +273,8 @@ fn render_inlines(inlines: &[Inline], page_breaks: bool) -> String {
             // MathML, which browsers, Word and LibreOffice show as an equation (#816).
             Inline::Equation { linear, display } => o.push_str(&craft_math::mathml::linear_to_mathml(linear, *display)),
         }
-        if shows_something(i) {
-            wrote_visible = true;
+        if contributes {
+            at_start = page_breaks && matches!(i, Inline::Text(t, _) if t.ends_with('\u{000C}'));
         }
     }
     o
