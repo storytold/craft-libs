@@ -417,6 +417,25 @@ fn a_load_that_panics_leaves_its_face_unavailable_and_asks_for_no_more_passes() 
     assert!(!frames.repaint_requested(), "the row stops asking for passes");
 }
 
+#[trial]
+fn a_failed_document_face_is_rechecked_without_repainting_or_reloading() {
+    static FAILED: LazyLock<Tally> = LazyLock::new(Tally::default);
+    fn failed(_: &mut u32, ui: &mut egui::Ui) {
+        Owner { common: Common::new(), keys: vec!["panic-memo".to_owned()], tally: FAILED.clone(), in_run: true }.show(ui);
+    }
+    let (mut frames, jobs, _) = rig();
+    for _ in 0..4 {
+        frames.frame(vec![], |ui| {
+            MemoView::new("failed face", 1u32, failed).show(ui);
+        });
+        jobs.run_all();
+    }
+    assert_eq!(FAILED.state("panic-memo"), FaceState::Unavailable);
+    assert_eq!(FAILED.loads(), 1);
+    assert!(!frames.repaint_requested());
+    assert!(!last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+}
+
 /// The tally of the memoized view's owner: its `show` is a function, so it reaches the tally by name.
 static MEMOIZED: LazyLock<Tally> = LazyLock::new(Tally::default);
 

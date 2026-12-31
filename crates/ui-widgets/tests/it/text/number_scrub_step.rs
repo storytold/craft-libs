@@ -4,7 +4,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
 use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, NumberWheelSteps};
 use egui::{Key, Modifiers, Pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -132,6 +132,50 @@ fn whole_steps_give_alt_no_tenth_and_the_wheel_the_keys_landing() {
     };
     let moved = scrub(|field| field.whole_steps());
     assert!(moved == scrub(|field| field) && (moved - 32.25).abs() < 1e-9, "an Alt scrub moves a tenth per point: {moved}");
+}
+
+/// A drawing app can land wheel turns on the number's step grid without taking away the field's fine
+/// steps or changing its behavior when the field explicitly keeps offsets.
+#[trial]
+fn number_wheel_grid_lands_without_focus_and_preserves_explicit_offsets() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+
+    let turn = |landing: NumberWheelSteps, keep: bool, lines: f32, modifiers: Modifiers| {
+        let value = Rc::new(Cell::new(Some(30.25)));
+        let shown = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.wheel = Some(WheelScope::Free);
+                    overrides.values.set(landing);
+                },
+                |ui| {
+                    let field = NumberField::new("Ink", Bind::bound(&mut current)).step(1.0).max_decimals(2).range(0.0..=100.0);
+                    if keep { field.step_keeps_decimals() } else { field }.show(ui);
+                },
+            );
+            shown.set(current);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Ink").expect("the Ink number field");
+        fixture.frame(vec![moved(field.center())]);
+        let mut notch = wheel_lines(lines);
+        if let egui::Event::MouseWheel { modifiers: own, .. } = &mut notch {
+            *own = modifiers;
+        }
+        fixture.hold(modifiers).frame(vec![notch]).settle();
+        value.get().expect("a number")
+    };
+    for (lines, result) in [(1.0, 31.0), (-1.0, 30.0), (3.0, 33.0)] {
+        assert_eq!(turn(NumberWheelSteps::Grid, false, lines, Modifiers::NONE), result);
+    }
+    assert_eq!(turn(NumberWheelSteps::Grid, false, 1.0, Modifiers::ALT), 30.3);
+    // The default shown-unit offset rounds to the fine step (a tenth here).
+    let offset = turn(NumberWheelSteps::Offset, false, 1.0, Modifiers::NONE);
+    assert_eq!(offset, 31.3);
+    assert_eq!(turn(NumberWheelSteps::Grid, true, 1.0, Modifiers::NONE), offset);
 }
 
 /// A slider field passes `whole_steps` to its number field, a length one included.

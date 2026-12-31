@@ -1,13 +1,16 @@
 //! `LayersPanel` eye boxes: a hidden layer's box shows an outline (photocraft#20350); an effect row's off box stays
-//! empty; and the eye's Alt rule (`EyeAlt`).
+//! empty; a host can leave the box out (`hidden_eye_box`); the app's eye key (`visibility_key`); and the eye's Alt rule (`EyeAlt`).
 
+use craft_behavior::Mixed;
+use craft_keymap::{Chord, Mods};
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{EyeAlt, LayerColumn, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::Tracked;
+use craft_ui::contract::{Role, Tracked};
+use craft_ui::list::ToggleCell;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Color32, Modifiers, Rect, Shape, Vec2};
+use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -97,6 +100,99 @@ fn a_hidden_layers_eye_box_is_an_empty_outline_at_rest_and_hovered() {
     }
 }
 
+/// With `hidden_eye_box(false)` a hidden layer's eye cell draws nothing, at rest and under the pointer, and the visible
+/// layer keeps its eye. The cell stays a control: it keeps its name and its off state, a click reports the toggle, and a
+/// sweep that starts on it shows the hidden layers it crosses.
+#[trial]
+fn without_the_box_a_hidden_layers_eye_cell_is_blank_and_still_a_control() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    for name in ["Hidden", "Hidden Too"] {
+        let mut hidden = LayerInfo::new(name, LayerKind::Pixel);
+        hidden.visible = false;
+        tree.add(None, hidden, false);
+    }
+    let tree = Tracked::new(tree);
+    let seen: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+    let sink = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        sink.borrow_mut().extend(LayersPanel::new(&tree).hidden_eye_box(false).show(ui).events);
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    let cell = |fixture: &Fixture, row: &str| fixture.by_label(&format!("Visibility {row}")).unwrap_or_else(|| panic!("no eye cell for {row}"));
+    let (shown, hidden, below) = (cell(&fixture, "Shown"), cell(&fixture, "Hidden"), cell(&fixture, "Hidden Too"));
+
+    assert_eq!(drawn_in(&mut fixture, hidden.rect), (0, 0), "blank at rest");
+    assert!(drawn_in(&mut fixture, shown.rect).0 > 0, "the visible layer's eye is drawn");
+    fixture.frame(vec![pointer::moved(hidden.center())]).idle(2);
+    assert_eq!(drawn_in(&mut fixture, hidden.rect).0, 0, "no icon under the pointer");
+
+    assert_eq!(fixture.tree().toggled_of(hidden.node), Some(Mixed::Same(false)), "the blank cell says it is off");
+
+    let shows = |events: &[LayersEvent<u32>]| -> Vec<u32> {
+        let toggles = events.iter().filter_map(|event| match event {
+            LayersEvent::Toggle(toggle) if toggle.column == LayerColumn::Visibility && toggle.edit.value() == Some(&true) => Some(&toggle.rows),
+            _ => None,
+        });
+        let mut rows: Vec<u32> = toggles.flatten().map(|row| *row.layer()).collect();
+        rows.dedup();
+        rows
+    };
+    seen.borrow_mut().clear();
+    fixture.click(&hidden).idle(2);
+    assert_eq!(shows(&seen.borrow()), [2], "a click on the blank cell shows its layer");
+
+    fixture.advance(1.0).idle(1);
+    seen.borrow_mut().clear();
+    fixture.frame(vec![pointer::moved(hidden.center())]).frame(vec![pointer::press(hidden.center())]);
+    fixture.frame(vec![pointer::moved(below.center())]).frame(vec![pointer::release(below.center())]).idle(2);
+    let swept = shows(&seen.borrow());
+    assert!(swept.contains(&2) && swept.contains(&3), "a drag down the blank cells shows both layers: {swept:?}");
+}
+
+/// The app's eye key reports the selected layers as one event, and leaves out a spine, which has no eye cell. With the
+/// spine as the active row it still reaches the other selected layers.
+#[trial]
+fn the_visibility_key_hides_the_selected_layers_as_one_event_without_a_spine() {
+    let pressed = |lead: &str, selected: &[u32]| {
+        let mut tree = FakeLayers::default();
+        for (name, kind) in [("One", LayerKind::Pixel), ("Two", LayerKind::Pixel), ("Spine", LayerKind::Spine)] {
+            tree.add(None, LayerInfo::new(name, kind), false);
+        }
+        tree.selection = LayerSelection::new(selected.to_vec(), selected.last().copied(), LayerPart::Pixels);
+        let tree = Tracked::new(tree);
+        let seen: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let key = Chord::new(Mods::ALT, craft_keymap::Key::H);
+            sink.borrow_mut().extend(LayersPanel::new(&tree).visibility_key(key).show(ui).events);
+        });
+        fixture.room(Vec2::new(420.0, 560.0));
+        fixture.settle();
+        let row = fixture.by_label(lead).unwrap_or_else(|| panic!("no row {lead}"));
+        fixture.click(&row).idle(2);
+        seen.borrow_mut().clear();
+        fixture.key(Key::H, Modifiers::ALT).idle(2);
+        let events = seen.borrow();
+        let toggles = events.iter().filter_map(|event| match event {
+            LayersEvent::Toggle(toggle) => Some(toggle),
+            _ => None,
+        });
+        toggles
+            .map(|toggle| {
+                assert_eq!((toggle.column, toggle.edit.value()), (LayerColumn::Visibility, Some(&false)), "{toggle:?}");
+                let mut rows: Vec<u32> = toggle.rows.iter().map(|row| *row.layer()).collect();
+                rows.sort_unstable();
+                rows
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pressed("One", &[2, 3, 1]), [[1, 2]], "one event for both layers, without the spine");
+    assert_eq!(pressed("Spine", &[1, 2, 3]), [[1, 2]], "the same with the spine active");
+    assert!(pressed("Spine", &[3]).is_empty(), "a spine alone has no eye to flip");
+}
+
 /// An effect row's off box keeps today's look: nothing drawn at rest (not measured, photocraft#20350).
 #[trial]
 fn an_effect_rows_off_box_stays_empty() {
@@ -150,71 +246,57 @@ fn toggles(events: &[LayersEvent<u32>]) -> bool {
     events.iter().any(|event| matches!(event, LayersEvent::Toggle(_) | LayersEvent::ShowOnly(_)))
 }
 
-/// The tooltip a resting pointer shows on the eye of "Shown", over a panel given `tooltip` as its eyes' tooltip.
-fn eye_tooltip_shown(tooltip: Option<&'static str>) -> bool {
-    let mut tree = FakeLayers::default();
-    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
-    let tree = Tracked::new(tree);
-    let mut fixture = Fixture::new(move |ui| {
-        let panel = LayersPanel::new(&tree).eye_alt(EyeAlt::Host);
-        let panel = match tooltip {
-            Some(tooltip) => panel.eye_tooltip(tooltip),
-            None => panel,
-        };
-        let _ = panel.show(ui);
-    });
-    fixture.room(Vec2::new(420.0, 560.0));
-    fixture.settle();
-    let eye = fixture.by_label("Visibility Shown").unwrap_or_else(|| panic!("no eye box for Shown")).rect.center();
-    fixture.frame(vec![pointer::moved(eye)]).idle(1);
-    // Past the tooltip delay
-    fixture.advance(1.0).idle(2);
-    fixture.by_label(EYE_TIP).is_some()
-}
-
 const EYE_TIP: &str = "Alt+click: show only this layer";
 
-/// A host whose Alt clicks on an eye do its own thing (`EyeAlt::Host`) says so in the eye's tooltip (`eye_tooltip`),
-/// as TextureCraft's eye said "Alt+click: show only this layer" (texturecraft#1326); a panel given none shows none.
-#[trial]
-fn an_eye_shows_the_hosts_tooltip_on_hover() {
-    assert!(eye_tooltip_shown(Some(EYE_TIP)), "the host's eye tooltip shows on a resting pointer");
-    assert!(!eye_tooltip_shown(None), "no eye tooltip without one");
-}
-
-/// The text of the tooltip a resting pointer shows on the eye of "Shown", over a panel that gives its eyes
-/// `EYE_TIP` and a visibility key.
-fn eye_tooltip_with_key() -> Option<String> {
+fn eye_tooltip_text(row: &str, tooltip: Option<&'static str>, key: Option<Chord>) -> String {
     let mut tree = FakeLayers::default();
-    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    let layer_name = if row == "Stroke" { "Shown" } else { row };
+    let mut info = LayerInfo::new(layer_name, LayerKind::Pixel);
+    info.has_effects = true;
+    let layer = tree.add(None, info, false);
+    tree.layer_mut(layer).effects = Some(effects(&["Stroke"]));
+    tree.layer_mut(layer).effects_open = true;
     let tree = Tracked::new(tree);
-    let key = craft_keymap::Chord::new(craft_keymap::Mods::CMD, craft_keymap::Key::Comma);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = LayersPanel::new(&tree).eye_alt(EyeAlt::Host).visibility_key(key).eye_tooltip(EYE_TIP).show(ui);
+        let mut panel = LayersPanel::new(&tree).eye_alt(EyeAlt::Host);
+        if let Some(tooltip) = tooltip {
+            panel = panel.eye_tooltip(tooltip);
+        }
+        if let Some(key) = key {
+            panel = panel.visibility_key(key);
+        }
+        let _ = panel.show(ui);
     });
-    fixture.room(Vec2::new(420.0, 560.0));
-    fixture.settle();
-    let eye = fixture.by_label("Visibility Shown").unwrap_or_else(|| panic!("no eye box for Shown")).rect.center();
-    fixture.frame(vec![pointer::moved(eye)]).idle(1);
-    // Past the tooltip delay
+    fixture.room(Vec2::new(420.0, 560.0)).settle();
+    let name = format!("Visibility {}", row.lines().collect::<Vec<_>>().join(" "));
+    let eye = fixture.by_label(&name).expect("the eye cell");
+    let state = fixture.tree().toggled_of(eye.node);
+    fixture.frame(vec![pointer::moved(eye.center())]).idle(1);
     fixture.advance(1.0).idle(2);
     let tree = fixture.tree();
-    tree.keys().into_iter().filter_map(|key| tree.name_of(key)).find(|name| name.contains(EYE_TIP)).map(str::to_owned)
+    assert_eq!(tree.name_of(eye.node), Some(name.as_str()));
+    assert_eq!(tree.toggled_of(eye.node), state);
+    let tips = tree.with_role(Role::TOOLTIP);
+    assert_eq!(tips.len(), 1, "the tooltip must be a separate node");
+    tree.name_of(tips[0]).expect("the tooltip text").to_owned()
 }
 
-/// With a visibility key, the key's chord joins the eye's own action in its tooltip, apart from the host's Alt-click
-/// hint, which the key does not do.
+#[trial]
+fn an_eye_shows_the_hosts_tooltip_on_hover() {
+    assert_eq!(eye_tooltip_text("Shown", Some(EYE_TIP), None), EYE_TIP);
+    assert_eq!(eye_tooltip_text("Shown", None, None), "Visibility Shown");
+    assert_eq!(eye_tooltip_text("Stroke", Some(EYE_TIP), None), "Visibility Stroke");
+}
+
 #[trial]
 fn an_eye_tooltip_keeps_the_visibility_key_apart_from_the_hosts_hint() {
-    let tip = eye_tooltip_with_key().unwrap_or_else(|| panic!("the host's eye tooltip shows on a resting pointer"));
-    // The tooltip's node joins its lines into one name.
-    let (own, hint) = tip.split_once(EYE_TIP).unwrap_or_else(|| panic!("the host's hint is in the tooltip: {tip:?}"));
-    assert!(hint.trim().is_empty(), "nothing, the chord least of all, follows the host's hint: {tip:?}");
-    let own = own.trim();
-    assert!(
-        own.starts_with("Visibility Shown") && own.len() > "Visibility Shown".len(),
-        "the eye's own action, before the hint, carries the chord: {tip:?}"
-    );
+    let key = Chord::new(Mods::CMD, craft_keymap::Key::Comma);
+    let action = eye_tooltip_text("Shown", None, Some(key));
+    assert!(action.starts_with("Visibility Shown (") && action.ends_with(')'), "the eye's action and chord: {action:?}");
+    // The access tree reads a line break in a name as one space.
+    assert_eq!(eye_tooltip_text("Shown", Some(EYE_TIP), Some(key)), format!("{action} {EYE_TIP}"));
+    let action = eye_tooltip_text("First Second", None, Some(key));
+    assert_eq!(eye_tooltip_text("First\nSecond", Some(EYE_TIP), Some(key)), format!("{action} {EYE_TIP}"));
 }
 
 /// With `EyeAlt::Host`, Alt and Alt+Shift on an eye report a cell click with the modifiers held and switch no eye; with
@@ -235,4 +317,80 @@ fn with_eye_alt_host_alt_and_alt_shift_on_an_eye_report_cell_clicks_and_toggle_n
         own[0]
     );
     assert!(cell_clicks(&own[0]).is_empty(), "and reports no cell click: {:?}", own[0]);
+}
+
+/// An app's change of the eye cell in the panel's `row`.
+type EyeLook = fn(ToggleCell) -> ToggleCell;
+
+/// Each toggle's rows and new state, in order.
+type Flips = Rc<RefCell<Vec<(Vec<u32>, bool)>>>;
+
+/// The panel over "Top", "Middle" and "Bottom", all hidden, with the eye `look` of the app; a toggle flips the eyes it
+/// names. Gives the fixture and each toggle's rows and new state.
+fn looked(look: Option<EyeLook>) -> (Fixture, Flips) {
+    let mut tree = FakeLayers::default();
+    for name in ["Top", "Middle", "Bottom"] {
+        let mut info = LayerInfo::new(name, LayerKind::Pixel);
+        info.visible = false;
+        info.locks.all = true;
+        tree.add(None, info, false);
+    }
+    let (tree, flips) = (RefCell::new(Tracked::new(tree)), Rc::new(RefCell::new(Vec::new())));
+    let sink = Rc::clone(&flips);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut tree = tree.borrow_mut();
+        let panel = LayersPanel::new(&tree).lock_column(true);
+        let panel = match look {
+            Some(look) => panel.row(move |_, row| row.change_toggle(LayerColumn::Visibility.key(), look)),
+            None => panel,
+        };
+        for event in panel.show(ui).events {
+            if let LayersEvent::Toggle(toggle) = event
+                && let Some(&visible) = toggle.edit.value()
+            {
+                let rows: Vec<u32> = toggle.rows.iter().map(|row| *row.layer()).collect();
+                for id in &rows {
+                    tree.layer_mut(*id).info.visible = visible;
+                }
+                sink.borrow_mut().push((rows, visible));
+            }
+        }
+    });
+    fixture.room(Vec2::new(420.0, 560.0)).settle();
+    (fixture, flips)
+}
+
+/// An app picks how a hidden layer's eye looks in its `row`: empty in place of the panel's outline. The cell keeps its name, a click and a sweep still flip it, the lock beside it stays as it was, and the eye
+/// of a shown layer looks as in every panel.
+#[trial]
+fn an_app_changes_the_look_of_a_hidden_layers_eye_and_nothing_else() {
+    let looks: [(Option<EyeLook>, (bool, usize)); 2] = [(None, (false, 1)), (Some(ToggleCell::empty_off), (false, 0))];
+    let mut on_and_lock = Vec::new();
+    for (look, (icon, boxes)) in looks {
+        let (mut fixture, flips) = looked(look);
+        let cell = |fixture: &Fixture, name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("no cell {name:?}")).rect;
+        let [top, middle, bottom] = ["Top", "Middle", "Bottom"].map(|name| cell(&fixture, &format!("Visibility {name}")));
+        for hovered in [false, true] {
+            if hovered {
+                fixture.frame(vec![pointer::moved(top.center())]).idle(2);
+            }
+            let drawn = drawn_in(&mut fixture, top);
+            assert_eq!((drawn.0 > 0, drawn.1), (icon, boxes), "hovered {hovered}");
+        }
+
+        fixture.click_at(top.center()).settle();
+        let one_shown = |flips: &[(Vec<u32>, bool)]| !flips.is_empty() && flips.iter().all(|(rows, visible)| rows.len() == 1 && *visible);
+        assert!(one_shown(&flips.borrow()), "a click shows the layer: {:?}", flips.borrow());
+        let lock = cell(&fixture, "Lock Top");
+        on_and_lock.push((drawn_in(&mut fixture, top), drawn_in(&mut fixture, lock)));
+
+        flips.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(middle.center())]).frame(vec![pointer::press(middle.center())]);
+        fixture.frame(vec![pointer::moved(bottom.center())]).frame(vec![pointer::release(bottom.center())]).settle();
+        let mut swept: Vec<u32> = flips.borrow().iter().filter(|(_, visible)| *visible).flat_map(|(rows, _)| rows.clone()).collect();
+        swept.sort_unstable();
+        swept.dedup();
+        assert_eq!(swept.len(), 2, "a sweep shows both layers");
+    }
+    assert!(on_and_lock.iter().all(|drawn| *drawn == on_and_lock[0] && drawn.0.0 > 0 && drawn.1.0 > 0), "{on_and_lock:?}");
 }

@@ -100,18 +100,26 @@ fn with_load_cursor<'r>(row: ListRow<'r>, held: Mods, target: ThumbTarget, part:
     if held.cmd && thumb_click_replaces_select(part, held, info) { row.thumb_cursor(target, load_cursor(held)) } else { row }
 }
 
+/// `row` with the tooltip of a type layer's T thumbnail; other layers' thumbnails show none, and neither does one with
+/// the missing-font badge (photocraft#27148).
+fn with_type_tip<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
+    let plain_type = info.kind == LayerKind::Text && info.thumb_badge != Some(ThumbBadge::MissingFont);
+    if plain_type { row.thumb_tip(ThumbTarget::First, words.type_thumb_tip.clone()) } else { row }
+}
+
 /// `pattern` with `{row}` replaced by `row`.
 pub(super) fn named(pattern: &Label, row: &str) -> Label {
     Label::from(craft_i18n::fmt(pattern.as_str(), &[("row", row)]))
 }
 
-pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &LayerRowKey<T::Id>) -> ListRow<'r> {
+/// The row of `key`, with what its layer shows; `None` for a key that is no row of the tree.
+pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &LayerRowKey<T::Id>) -> (ListRow<'r>, Option<LayerInfo>) {
     match key {
         LayerRowKey::Layer(id) => layer_row(cx, id),
         LayerRowKey::Effects(id, index) => sub_row(cx, id, SubRowGroup::Effects, *index),
         LayerRowKey::Filters(id, index) => sub_row(cx, id, SubRowGroup::SmartFilters, *index),
         LayerRowKey::MaskEffects(id, index) => sub_row(cx, id, SubRowGroup::MaskEffects, *index),
-        LayerRowKey::Mask(id, _) => ListRow::new(cx.tree.info(id).name).layer(true),
+        LayerRowKey::Mask(id, _) => (ListRow::new(cx.tree.info(id).name).layer(true), None),
     }
 }
 
@@ -132,6 +140,12 @@ fn kind_icon(kind: LayerKind) -> Option<IconId> {
         LayerKind::Spine => "spline",
         LayerKind::Pixel => return None,
     }))
+}
+
+/// Whether the row of a layer showing `info` has the effects disclosure: the layer has Smart Filters, or effects while
+/// the panel shows their parts (`effects_parts`).
+pub(super) fn has_effects_disclosure(info: &LayerInfo, effects_parts: bool) -> bool {
+    info.has_smart_filters || (info.has_effects && effects_parts)
 }
 
 /// The row's description for assistive technology: its kind, its flags and its target.
@@ -385,7 +399,8 @@ fn paint_mask_marks(painter: &ContentPainterCx<'_>, rect: Rect, mask: &MaskInfo,
 
 /// `row` with the layer's eye cell, its icon by the layer's view and filled with its label colour unless the row shows
 /// a colour bar (`bar`) and in the warning tone while the layer is soloed, then its lock cell when the panel shows the
-/// lock column.
+/// lock column. The lock cell shows what the lock indicator shows without the column: Lock All as a filled lock, any
+/// other lock as an outlined one, and the app's [`LayerInfo::lock_hint`] in its name and tooltip.
 fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, row: ListRow<'r>, bar: bool) -> ListRow<'r> {
     let words = cx.words;
     let on = match info.view {
@@ -394,8 +409,9 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         LayerView::Template => "layer_template",
     };
     let face = ToggleFace::icons(IconId::new(on), IconId::new("eye_off"));
-    // A hidden layer's visibility cell shows an outline in place of the eye (photocraft#20350).
-    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).outlined_off();
+    let eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name));
+    // A hidden layer's visibility cell shows an outline in place of the eye (photocraft#20350), or nothing.
+    let mut eye = if cx.hidden_eye_box { eye.outlined_off() } else { eye.empty_off() };
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
@@ -403,19 +419,50 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         eye = eye.on_tone(Tone::Warn);
     }
     if let Some(tooltip) = cx.eye_tooltip {
-        // With a visibility key, the tooltip opens on the eye's own action, which the key's chord joins, so the chord
-        // does not read as the host's Alt-click hint below it.
+        // Keep the visibility shortcut on the action it performs.
         let tooltip = match cx.visibility_key {
-            Some(_) => Label::from(format!("{}\n{}", named(&words.visibility, &info.name).as_str(), tooltip.as_str())),
+            Some(_) => {
+                let action = named(&words.visibility, &info.name);
+                let text = action.as_str();
+                let line;
+                let text = if text.contains(['\r', '\n']) {
+                    line = text.split(['\r', '\n']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+                    line.as_str()
+                } else {
+                    text
+                };
+                Label::from(format!("{text}\n{}", tooltip.as_str()))
+            }
             None => tooltip.clone(),
         };
         eye = eye.tooltip(tooltip);
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
-        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
+        let face = ToggleFace::icons(lock_icon(info), IconId::new("lock_open"));
+        let name = lock_name(info, &words.lock_cell, &words.lock_cell_hint);
+        row = row.toggle(ToggleCell::new(LOCK, face, ToggleState::of(info.locks.any() || info.inherited_lock), name));
     }
     row
+}
+
+/// Whether the layer's row has an eye cell, and a lock cell in the lock column: every row but a spine's.
+pub(super) fn has_cells(info: &LayerInfo) -> bool {
+    info.kind != LayerKind::Spine
+}
+
+/// The lock a locked layer shows: filled for Lock All, outlined for any other lock and for an inherited one.
+fn lock_icon(info: &LayerInfo) -> IconId {
+    IconId::new(if info.locks.all { "lock_filled" } else { "lock" })
+}
+
+/// The name of a layer's lock control: `plain`, or `hinted` with the app's [`LayerInfo::lock_hint`] while the layer has a
+/// lock of its own and the hint is not empty.
+fn lock_name(info: &LayerInfo, plain: &Label, hinted: &Label) -> Label {
+    match info.lock_hint.as_deref().filter(|hint| info.locks.any() && !hint.is_empty()) {
+        Some(hint) => Label::from(craft_i18n::fmt(hinted.as_str(), &[("row", info.name.as_str()), ("hint", hint)])),
+        None => named(plain, &info.name),
+    }
 }
 
 /// `row` with its thumbnails fitted at `aspect` (`LayerTree::thumb_aspect`), as tall as the square box under Layer
@@ -455,16 +502,15 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
 /// Background's) an outlined one (photocraft#20351), both in the row's full ink (photocraft#12662); an inherited lock
 /// alone shows a dimmed one. The app's [`LayerInfo::lock_hint`] follows the indicator's "Unlock {row}" in its name and
-/// tooltip.
-fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
+/// tooltip. A row whose lock cell shows the lock ([`with_toggles`]) gets no indicator; a spine has no cells and keeps it.
+fn lock_indicator<'r, T: LayerTree>(cx: &PanelContext<'_, T>, row: ListRow<'r>, info: &LayerInfo) -> ListRow<'r> {
+    if cx.lock_column && has_cells(info) {
+        return row;
+    }
     if info.locks.any() {
-        let name = match info.lock_hint.as_deref().filter(|hint| !hint.is_empty()) {
-            Some(hint) => Label::from(craft_i18n::fmt(words.unlock_hint.as_str(), &[("row", info.name.as_str()), ("hint", hint)])),
-            None => named(&words.unlock, &info.name),
-        };
-        let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
+        let name = lock_name(info, &cx.words.unlock, &cx.words.unlock_hint);
         let part = TrailingPart::new(LOCK_PART);
-        row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)
+        row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(lock_icon(info))), name).part_on(part, true)
     } else if info.inherited_lock {
         // An inherited lock is decoration: unlocking belongs to the parent, so this adds no action or focus stop.
         row.trailing_field(Icon::new(IconSpec::svg(IconId::new("lock"))).enabled(false), |_| {})
@@ -495,7 +541,22 @@ fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bo
     row
 }
 
-fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
+/// Whether the active row says which part of its layer is targeted: where the row marks no picture (`pictures`) and
+/// the layer has nothing else to target, there is no target to tell apart. A frame always has its shape and its content.
+fn names_target(info: &LayerInfo, target: LayerPart, pictures: bool) -> bool {
+    let one_part = info.kind != LayerKind::Frame && info.masks.is_empty() && !info.has_smart_filters;
+    pictures || !one_part || target != LayerPart::Pixels
+}
+
+/// `row` with the host's tooltip over its empty part ([`LayerTree::row_tip`]), when it has one.
+fn with_row_tip(row: ListRow<'_>, tip: Option<Label>) -> ListRow<'_> {
+    match tip {
+        Some(tip) => row.room_tip(tip),
+        None => row,
+    }
+}
+
+fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> (ListRow<'r>, Option<LayerInfo>) {
     let info = cx.tree.info(id);
     let words = cx.words;
     let size = cx.options.thumbnail_size;
@@ -504,7 +565,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 
     let bar = cx.look == LayerRowLook::ColorBar;
     // A spine is a blend's guide line, not a layer of its own: it has no eye or lock and starts no drag.
-    let spine = info.kind == LayerKind::Spine;
+    let spine = !has_cells(&info);
 
     // A name too long for the row keeps its start and its end, cut in the middle.
     let mut row = ListRow::new(info.name.clone()).layer(true).elide_middle(true);
@@ -557,6 +618,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         });
         let first_name = if frame { &words.frame_thumb } else { &words.content_thumb };
         row = row.thumb_name(ThumbTarget::First, first_name.clone(), None).thumb_button(ThumbTarget::First, stack);
+        row = with_type_tip(row, words, &info);
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let (layer, stack) = (id.clone(), stack_badge(LayerPart::FrameContent));
@@ -627,8 +689,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
-    row = lock_indicator(row, words, &info);
-    if info.has_effects || info.has_smart_filters {
+    row = lock_indicator(cx, row, &info);
+    if has_effects_disclosure(&info, cx.effects_parts) {
         let open = cx.tree.sub_rows_open(id, SubRowGroup::Effects);
         let pattern = if open { &words.collapse_effects } else { &words.expand_effects };
         let name = craft_i18n::fmt(pattern.as_str(), &[("layer", info.name.as_str())]);
@@ -637,7 +699,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if info.has_smart_filters {
         row = row.trailing_icon(IconSpec::svg(IconId::new("smart_filters")), words.smart_filters.clone());
     }
-    if info.has_effects {
+    if info.has_effects && cx.effects_parts {
         // The badge drags every effect of the layer (Photoshop); a click on it is a click on the row.
         let badge = TrailingPart::new(FX_BADGE);
         row = row.trailing_part(badge, TrailingFace::Icon(IconSpec::svg(IconId::new("fx"))), words.has_effects.clone());
@@ -658,17 +720,19 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
-    let description = row_description(words, &info, active.then_some(cx.selection.target));
+    row = with_row_tip(row, cx.tree.row_tip(id));
+    let target = active.then_some(cx.selection.target).filter(|target| names_target(&info, *target, tiled && !glyph_only && !bar));
+    let description = row_description(words, &info, target);
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info, cx.trailing_fit);
     }
-    row.description(description)
+    (row.description(description), Some(info))
 }
 
-fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> ListRow<'r> {
+fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> (ListRow<'r>, Option<LayerInfo>) {
     let key = LayerRowKey::of_sub_row(id.clone(), group, index);
     // A header-less group has no header row; the display order lists none, so a stale key builds an empty row.
-    let Some(sub) = sub_row_of(cx.tree, &key) else { return ListRow::new("").layer(true) };
+    let Some(sub) = sub_row_of(cx.tree, &key) else { return (ListRow::new("").layer(true), None) };
     let words = cx.words;
     let info = cx.tree.info(id);
     let mut row = ListRow::new(sub.label.clone()).layer(true).description(sub_row_description(words, group, &info.name));
@@ -714,5 +778,5 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &key, &info, cx.trailing_fit);
     }
-    row
+    (row, Some(info))
 }

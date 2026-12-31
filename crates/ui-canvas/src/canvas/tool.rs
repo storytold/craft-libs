@@ -6,7 +6,7 @@
 
 use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
-use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip};
+use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip, style_of};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -132,8 +132,10 @@ pub enum ToolKey {
     /// Escape with no gesture running.
     Cancel,
     /// A key press the tool kept with [`ToolClaims::keyboard`]: every key without Ctrl or Cmd, so the app's chords
-    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. It carries
-    /// no release; [`ToolContext::held`] says whether the key is still down.
+    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. Under a
+    /// host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary)) Space, with or without Shift,
+    /// is also left out between presses: it stays the momentary Hand's, and arrives as `Kept` only while the tool's
+    /// own press is down. It carries no release; [`ToolContext::held`] says whether the key is still down.
     Kept(Chord),
     /// Alt (Option) pressed and let go with nothing between, while the tool claims it ([`ToolClaims::alt_tap`]).
     AltTap,
@@ -261,6 +263,8 @@ pub(crate) struct ToolRequests {
     pub(crate) rotation: Option<f64>,
     /// A valid discrete Zoom click, including a source view that is already at its limit.
     pub(crate) zoom_step: Option<super::ViewZoomStep>,
+    /// What a Zoom tool press did to the view, from [`ToolContext::zoomed`].
+    pub(crate) zoom: Option<super::ViewZoom>,
     /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`] or [`ToolContext::hud_at`].
     pub(crate) hud: Option<HudRequest>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
@@ -344,16 +348,14 @@ impl<'a> ToolContext<'a> {
     /// Without a paint context or space, paints nothing.
     pub fn paint_marquee(&self, marquee: &crate::canvas_controls::Marquee) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        marquee.paint_in(painter, &space, style, env);
+        marquee.paint_in(painter, &space, &style_of(style, marquee), env);
     }
 
     /// Paints complete guides and measurements through the control painter in the scoped style.
     /// Without a paint context or space, paints nothing.
     pub fn paint_smart_guides(&self, guides: &crate::canvas_controls::SmartGuides<'_>) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        guides.paint_in(painter, &space, style, env);
+        guides.paint_in(painter, &space, &style_of(style, guides), env);
     }
 
     /// A context over the canvas `rect`, which shows its document through `space` (`None` for a canvas without a
@@ -390,6 +392,11 @@ impl<'a> ToolContext<'a> {
     pub(crate) fn in_pass(mut self, ctx: &'a egui::Context) -> Self {
         self.ctx = Some(ctx);
         self
+    }
+
+    /// Whether the root env's [`ShowReadouts`](super::ShowReadouts) gate allows value readouts to paint.
+    pub(crate) fn readouts_shown(&self) -> bool {
+        self.ctx.is_none_or(super::readout::shown)
     }
 
     /// A waker of the canvas's window, for work the tool started that ends outside a pass (a render on a worker, a
@@ -584,6 +591,11 @@ impl<'a> ToolContext<'a> {
         self.requests.zoom_step = Some(super::ViewZoomStep { out });
     }
 
+    /// Records what a press of the built-in Zoom tool did to the view.
+    pub(crate) fn zoomed(&mut self, zoom: super::ViewZoom) {
+        self.requests.zoom = Some(zoom);
+    }
+
     /// Paints marching ants along `points` (closed when `closed`) in a paint call; it paints nothing in any other.
     /// The ants march on the runtime's pass clock, step by step, and the pass asks for its next repaint a step ahead
     /// only while some are painted; where motion is off they stand still.
@@ -603,16 +615,15 @@ impl<'a> ToolContext<'a> {
 
     /// `point`, a document point under the pointer, moved to what the canvas snaps it to (View > Snap To) with the
     /// modifiers held now; the point itself when the canvas has no snapping or the Control key suspends it
-    /// ([`Snap::apply`] decides). The tool builds no snapping of its own.
+    /// ([`Snap::apply_point`] decides). The tool builds no snapping of its own.
     pub fn snap(&self, point: Point) -> Point {
-        Point::new(self.snap_along(Axis::Y, point.x), self.snap_along(Axis::X, point.y))
+        self.snap_to(point, SnapKinds::ALL)
     }
 
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only: a drawn marquee or shape corner that leaves out
     /// other layers' edges. Unlike [`snap_of`](Self::snap_of), a target's span does not limit it, as in `snap`.
     pub fn snap_to(&self, point: Point, kinds: SnapKinds) -> Point {
-        let along = |axis, position| self.snap.map_or(position, |snap| snap.apply_of(axis, position, self.mods, kinds));
-        Point::new(along(Axis::Y, point.x), along(Axis::X, point.y))
+        self.snap.map_or(point, |snap| snap.apply_point(point, self.mods, kinds))
     }
 
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only, with no lines: a click that selects at the point
@@ -628,7 +639,7 @@ impl<'a> ToolContext<'a> {
         self.snap.is_some_and(|snap| snap.options().document_bounds && snap.reach(self.mods, false).is_some())
     }
 
-    /// The coordinate `position` across a guide that would run along `along`, snapped as [`snap`](Self::snap) does:
+    /// The coordinate `position` across a guide that would run along `along`, snapped by [`Snap::apply`]:
     /// an x coordinate is across `Axis::Y`.
     pub fn snap_along(&self, along: Axis, position: f64) -> f64 {
         self.snap.map_or(position, |snap| snap.apply(along, position, self.mods))
@@ -735,6 +746,16 @@ impl<'a> ToolContext<'a> {
         match self.env {
             Some(env) => env.tokens.size.icon.md,
             None => crate::runtime::frame::resolved_icon_side(&craft_theme::AppSizes::default()),
+        }
+    }
+
+    /// How thick a document window's scroll bars are (`CanvasScrollbars::document_chrome`), in screen points: what a tool
+    /// leaves out of the canvas along the right and bottom edges. [`icon_side`](Self::icon_side) for a context built
+    /// without an env.
+    pub fn document_bar(&self) -> f32 {
+        match (self.ctx, self.env) {
+            (Some(ctx), Some(env)) => super::scrollbars::CanvasScrollbars::strip(&StyleCx::of_env(ctx, env), true),
+            _ => self.icon_side(),
         }
     }
 
@@ -846,7 +867,10 @@ fn fallback() -> &'static (Arc<Format>, Arc<Words>) {
 pub struct ToolClaims {
     /// The canvas's plain keys: every key without Ctrl or Cmd, with Shift or not, arrives as [`ToolKey::Kept`] and the
     /// app's single-key shortcuts leave it. Enter and Escape stay `Submit` and `Cancel`; the deletes are
-    /// [`deletes`](Self::deletes).
+    /// [`deletes`](Self::deletes). Under a host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary))
+    /// Space stays the momentary Hand's between presses; while a momentary tool runs, the tool's other keys stay from the
+    /// app and its drawing stays on screen. While the held Hand runs, the keys of its scope (`canvasHand`, Photoshop's
+    /// Space+F) run their commands.
     pub keyboard: bool,
     /// The plain Delete and Backspace arrive as [`ToolKey::Delete`] (a path's selected anchor, an open outline's last
     /// point). With [`keyboard`](Self::keyboard) they are also claimed with Alt held: a polygonal lasso removes its

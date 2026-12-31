@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the Workspace gate's lint block and test steps without compiling Rust."""
+import hashlib
 import os
 import re
 import tempfile
@@ -26,14 +27,25 @@ def block(text, name):
 LINT_SOURCE = """
 if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
+  python3 scripts/test-wasm-test-targets.py
   python3 scripts/test-workspace-tests.py
+  python3 scripts/test-test-groups.py
+  python3 scripts/test-ci-root.py
+  python3 scripts/test-ci-deny-warnings.py
+  python3 scripts/test-workflow-profiles.py
+  python3 scripts/test-property-seeds.py
+  python3 scripts/test-git-downloads.py
+  python3 scripts/test-workflow-limits.py
+  python3 scripts/test-split-jobs.py
+  python3 scripts/test-fetch-test-data.py
+  python3 scripts/test-pr-tests.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
   cargo fmt --check
 fi
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --locked -- -D warnings
+python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 """
 EXPECTED_SOURCE = {"lint-command": LINT_SOURCE}
 SCRIPT = ROOT / "scripts/ci-workspace-tests.sh"
@@ -59,6 +71,11 @@ cargo() {
   if [ -n "$FAIL" ] && [ "$*" = "$FAIL" ]; then return 17; fi
 }
 python3() { :; }
+python() {
+  test "$1" = scripts/ci-deny-warnings.py || return 31
+  shift
+  "$@"
+}
 """ + LINT_SOURCE
 
 
@@ -73,10 +90,14 @@ def lint(os_name, fail="", source=None):
 
 # Stand-ins for the programs the test steps start: each prints its arguments (cargo without its
 # name, as above), and cargo fails with 17 on the command named in $FAIL. `nextest archive` writes
-# an empty file at its --archive-file path.
+# an empty file at its --archive-file path. Told to print Cargo's JSON messages, cargo prints one
+# before that line, with its arguments.
 FAKE_CARGO = """#!/usr/bin/env bash
 line="$*"
 if [ -n "${CRAFT_UI_AUDIT_REPLAY:-}" ]; then line="AUDIT $line"; fi
+case "$line" in
+  *message-format*) printf '{"reason":"compiler-artifact","args":"%s"}\\n' "$line" ;;
+esac
 printf '%s\\n' "$line"
 if [ -n "${FAIL:-}" ] && [ "$line" = "$FAIL" ]; then exit 17; fi
 if [ "${1:-} ${2:-}" = "nextest archive" ]; then
@@ -103,7 +124,7 @@ def step(name, os_name="Linux", fail="", tests="all", test_filter="all()", inspe
             ["bash", str(SCRIPT), name],
             env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RUNNER_OS": os_name, "FAIL": fail,
                  "CRAFT_TESTS": tests, "CRAFT_TEST_FILTER": test_filter, "CRAFT_IMAGE_CODECS": "true",
-                 "NEXTEST_ARCHIVE_DIR": str(archives), "NEXTEST_ARCHIVE_NAME": "a.tar.zst", **env},
+                 "CRAFT_CACHE_UNITS": "", "NEXTEST_ARCHIVE_DIR": str(archives), "NEXTEST_ARCHIVE_NAME": "a.tar.zst", **env},
             text=True, capture_output=True, check=False, cwd=ROOT,
         )
         made = sorted(p.name for p in archives.iterdir()) if archives.exists() else []
@@ -121,13 +142,13 @@ COMMON = [
 LINUX = ["run --locked -q -p craft-design-lint -- time-bounds"] + COMMON
 CONFIG = "--config .config/cargo-dev.toml --config .config/cargo-ci.toml"
 ALL = f"--workspace --all-features --locked --profile ci {CONFIG}"
-DEFAULT = f"-p craft-image-codecs -p craft-raster3d --locked --profile ci {CONFIG}"
+DEFAULT = f"-p craft-image-codecs -p craft-raster3d -p craft-zip --locked --profile ci {CONFIG}"
 NO_TIFF_FEATURES = "dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,webp,xpm"
 NO_TIFF = f"-p craft-image-codecs --no-default-features --features {NO_TIFF_FEATURES} --locked --profile ci {CONFIG}"
 TARGETS = "--lib --bins --tests"
 EXAMPLES = "--example stubicc --example h264_h264enc_bench"
-AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-widgets", "craft-ui-panels", "craft-ui-patterns",
-                  "craft-ui-shell", "craft-ui-gallery", "craft-menu")
+AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-contract-tests", "craft-ui-widgets", "craft-ui-panels",
+                  "craft-ui-patterns", "craft-ui-shell", "craft-ui-gallery", "craft-menu")
 AUDIT = " | ".join(f"package({name})" for name in AUDIT_PACKAGES)
 # The shards: two hash partitions of every test outside the audit crates, the audit crates, the
 # default-feature crates and craft-image-codecs without TIFF.
@@ -181,12 +202,41 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_one_leg_runs_one_feature_set_with_doctests_and_the_feature_off_crates(self):
-        for os_name, expected in (("Linux", run_commands()), ("macOS", run_commands()),
-                                  ("Windows", ["powershell.exe"] + run_commands())):
-            with self.subTest(os=os_name):
-                result, _ = step("run", os_name)
+        result, _ = step("run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), run_commands())
+
+    def test_macos_and_windows_build_once_and_run_everything_the_one_leg_does(self):
+        selected = "package(=craft-geom) | package(=craft-image-codecs)"
+        for test_filter in ("all()", selected):
+            with self.subTest(test_filter=test_filter):
+                result, _ = step("platform-archive", "macOS", test_filter=test_filter, NEXTEST_ARCHIVE_FILE=os.devnull)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual(result.stdout.splitlines(), [
+                    f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E {test_filter} --archive-file {os.devnull}"])
+                # The archive holds what the first two commands of `run` test; the rest is the same.
+                result, _ = step("platform-rest", "macOS", test_filter=test_filter)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), run_commands(test_filter)[2:])
+        result, _ = step("platform-rest", "macOS", test_filter=selected, CRAFT_IMAGE_CODECS="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), run_commands(selected)[2:-1])
+
+    def test_each_macos_and_windows_shard_runs_its_partition_of_the_one_archive(self):
+        run = "nextest run --archive-file /a/b.tar.zst --workspace-remap . --profile ci --no-tests=warn --partition"
+        for os_name, before in (("macOS", []), ("Windows", ["powershell.exe"])):
+            for shard in ("1", "2"):
+                with self.subTest(os=os_name, shard=shard):
+                    result, _ = step("platform-shard", os_name, GATE_SHARD=shard, GATE_SHARDS="2",
+                                     NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), [*before, f"{run} hash:{shard}/2"])
+        for shard, shards in (("3", "2"), ("0", "2"), ("01", "2"), ("", "2"), ("1x", "2"), ("1", ""), ("1", "0")):
+            with self.subTest(shard=shard, shards=shards):
+                result, _ = step("platform-shard", "Windows", GATE_SHARD=shard, GATE_SHARDS=shards,
+                                 NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
 
     def test_the_tiff_off_run_keeps_every_other_default_codec(self):
         manifest = tomllib.loads((ROOT / "crates/image-codecs/Cargo.toml").read_text(encoding="utf-8"))
@@ -196,12 +246,9 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_run_omits_tiff_off_when_codecs_are_not_selected(self):
         selected = "package(=craft-geom)"
-        for os_name in ("Linux", "macOS", "Windows"):
-            with self.subTest(os=os_name):
-                result, _ = step("run", os_name, tests="some", test_filter=selected, CRAFT_IMAGE_CODECS="false")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                expected = (["powershell.exe"] if os_name == "Windows" else []) + run_commands(selected)[:-1]
-                self.assertEqual(result.stdout.splitlines(), expected)
+        result, _ = step("run", tests="some", test_filter=selected, CRAFT_IMAGE_CODECS="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), run_commands(selected)[:-1])
 
     def test_archive_omits_tiff_off_when_codecs_are_not_selected(self):
         selected = "package(=craft-ui-widgets)"
@@ -239,8 +286,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_every_build_passes_the_profile_overrides(self):
         # A step without them would build the workspace a second time.
         lines = []
-        for name in ("run", "archive", "doctest", "full"):
-            result, _ = step(name)
+        for name in ("run", "archive", "doctest", "platform-archive", "platform-rest", "full"):
+            result, _ = step(name, NEXTEST_ARCHIVE_FILE=os.devnull)
             self.assertEqual(result.returncode, 0, result.stderr)
             lines += result.stdout.splitlines()
         for line in lines:
@@ -311,6 +358,11 @@ class WorkspaceTests(unittest.TestCase):
                 result, _ = step("run", fail=command)
                 self.assertEqual(result.returncode, 17, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), run_commands()[:index + 1])
+        for index, command in enumerate(run_commands()[2:]):
+            with self.subTest(step="platform-rest", command=command):
+                result, _ = step("platform-rest", "macOS", fail=command)
+                self.assertEqual(result.returncode, 17, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), run_commands()[2:index + 3])
         for index in range(3):
             with self.subTest(step="archive", stage=index):
                 with tempfile.TemporaryDirectory() as tmp:
@@ -318,6 +370,37 @@ class WorkspaceTests(unittest.TestCase):
                     result, _ = step("archive", fail=command, NEXTEST_ARCHIVE_DIR=tmp + "/archives")
                     self.assertEqual(result.returncode, 17, result.stderr)
                     self.assertEqual(result.stdout.splitlines(), archive_commands(tmp + "/archives")[:index + 1])
+
+    def test_a_job_that_saves_the_cache_records_the_units_of_every_build(self):
+        # The gate's cache-trim removes the units that the record does not name, and nothing without one.
+        def with_format(command):
+            option = "--cargo-message-format" if command.startswith("nextest ") else "--message-format"
+            return f"{command} {option} json-render-diagnostics"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "units.jsonl"
+            archives = f"{tmp}/archives"
+            full = [f"nextest run {ALL} --no-tests=warn {TARGETS} {EXAMPLES}"]
+            platform = f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E all() --archive-file {os.devnull}"
+            recorded = []
+            for name, commands in (("run", run_commands()), ("archive", archive_commands(archives)), ("doctest", [DOCTESTS]),
+                                   ("platform-archive", [platform]), ("platform-rest", run_commands()[2:]), ("full", full)):
+                with self.subTest(step=name):
+                    result, _ = step(name, CRAFT_CACHE_UNITS=str(record), NEXTEST_ARCHIVE_DIR=archives,
+                                     NEXTEST_ARCHIVE_FILE=os.devnull)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    # The messages go to the record, after those of the steps before; the rest is still printed.
+                    expected = [with_format(command) for command in commands]
+                    self.assertEqual(result.stdout.splitlines(), expected)
+                    recorded += [f'{{"reason":"compiler-artifact","args":"{line}"}}' for line in expected]
+                    self.assertEqual(record.read_text().splitlines(), recorded)
+
+    def test_a_failed_build_stays_fatal_while_it_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            command = f"{DOCTESTS} --message-format json-render-diagnostics"
+            result, _ = step("platform-rest", "macOS", fail=command, CRAFT_CACHE_UNITS=f"{tmp}/units.jsonl")
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [command])
 
     def test_workflow_source_is_rejected_before_starting_any_process(self):
         source = WORKFLOW.read_text()
@@ -380,10 +463,16 @@ class WorkspaceTests(unittest.TestCase):
         source = WORKFLOW.read_text()
         self.assertIn("uses: storytold/craft-common-actions/.github/workflows/gate.yml@main", source)
         self.assertIn('os: \'["ubuntu-latest"]\'', source)
-        self.assertIn('os: \'["windows-latest","macos-latest"]\'', source)
+        # One job per system, each named Workspace: a matrix would add the system to every check's name.
+        for job, os_name in (("native-windows", "windows-latest"), ("native-macos", "macos-latest")):
+            with self.subTest(job=job):
+                self.assertIn(f"  {job}:\n    name: Workspace\n    needs: platforms\n    if: ", source)
+                self.assertEqual(source.count(f"      os: '[\"{os_name}\"]'\n      lint-cache: false\n"), 1)
+        self.assertNotIn("matrix:", source)
+        self.assertIn("    if: *platforms-if\n", source)
         # The macOS and Windows legs run when the platforms job asks for them (and, on a pull
         # request, when it has the full-ci label) or when that job did not succeed.
-        self.assertIn("    if: ${{ !cancelled() && (needs.platforms.result != 'success' "
+        self.assertIn("    if: &platforms-if ${{ !cancelled() && (needs.platforms.result != 'success' "
                       "|| (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' "
                       "|| contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}\n", source)
         # Pull requests run Linux only, unless labelled full-ci or the selection job failed.
@@ -400,14 +489,22 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("      codecs: ${{ steps.audit.outputs.codecs }}\n", source)
         self.assertIn("          CRAFT_TEST_SKIP: ${{ steps.select.outputs.skip }}\n", source)
         self.assertIn("      env: *env\n", source)
-        # The macOS and Windows legs run the Linux leg's blocks and steps, not copies of them.
+        # The macOS and Windows legs run the Linux leg's lint block, not a copy of it.
         self.assertIn("      lint-command: &lint |\n", source)
-        self.assertIn("      command: &command bash scripts/ci-workspace-tests.sh run\n", source)
+        self.assertIn("      command: bash scripts/ci-workspace-tests.sh run\n", source)
         self.assertIn("      lint-command: *lint\n", source)
-        self.assertIn("      command: *command\n", source)
         self.assertNotIn("windows-command", source)
-        # Only the Linux leg splits into a build job and shards, and only for the audit.
-        self.assertEqual(source.count("test-shards:"), 1)
+        # The macOS and Windows legs always split into a build job and two shards; the Linux leg
+        # only for the audit.
+        self.assertIn("      test-shards: &platforms-shards 2\n"
+                      "      archive-command: &platforms-archive bash scripts/ci-workspace-tests.sh platform-archive\n"
+                      "      after-archive-command: &platforms-rest bash scripts/ci-workspace-tests.sh platform-rest\n"
+                      "      shard-command: &platforms-shard bash scripts/ci-workspace-tests.sh platform-shard\n", source)
+        self.assertIn("      test-shards: *platforms-shards\n"
+                      "      archive-command: *platforms-archive\n"
+                      "      after-archive-command: *platforms-rest\n"
+                      "      shard-command: *platforms-shard\n", source)
+        self.assertEqual(source.count("test-shards:"), 3)
         # The script that writes the archives and runs the shards also gives their count.
         self.assertIn("test-shards: ${{ fromJSON(needs.platforms.result == 'success' && needs.platforms.outputs.shards || '5') }}\n", source)
         # The fallback shard count is the one a full selection gives.
@@ -421,16 +518,62 @@ class WorkspaceTests(unittest.TestCase):
         # the macOS and Windows legs' dependency-only entries after the settings that reach a
         # dependency (test_profile_overrides_name_only_workspace_members).
         self.assertIn("cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}\n", source)
-        self.assertIn("      cache-version: v2-${{ needs.platforms.outputs.deps-profile }}\n", source)
+        self.assertIn("      cache-version: &platforms-cache-version v2-${{ needs.platforms.outputs.deps-profile }}\n", source)
+        self.assertIn("      cache-version: *platforms-cache-version\n", source)
         self.assertIn("      deps-profile: ${{ steps.audit.outputs.deps-profile }}\n", source)
         self.assertNotIn("      cache-version: *cache-version\n", source)
         # Only the Linux leg keeps workspace crates; the cache budget has no room for the others.
+        # The size limit keeps that entry small enough for the others to stay.
+        linux = source[source.index("\n  native:\n"):source.index("\n  native-windows:\n")]
+        self.assertRegex(linux, r"\n      cache-max-size: [\"']?[1-9]\d*[\"']?\n")
         self.assertEqual(source.count("cache-workspace-crates: true"), 1)
         self.assertIn("  msrv:", source)
         self.assertIn("  wasm:", source)
         self.assertIn("python3 scripts/test-workspace-tests.py", block(source, "lint-command"))
-        # The nightly run builds as the gate does.
-        self.assertIn("command: bash scripts/ci-workspace-tests.sh full\n", NIGHTLY.read_text())
+        # The job that deletes the replaced entry needs the token, which no job that builds may get.
+        self.assertIn("    permissions:\n      contents: read\n      actions: write\n    uses: ", linux)
+        self.assertIn("      cache-replace: true\n", linux)
+        self.assertEqual(source.count("actions: write\n"), 2)
+
+    def test_the_nightly_run_restores_the_entry_of_the_linux_leg_and_saves_none(self):
+        source, nightly = WORKFLOW.read_text(), NIGHTLY.read_text()
+        linux = source[source.index("\n  native:\n"):source.index("\n  native-windows:\n")]
+        full = nightly[nightly.index("\n  full:\n"):]
+        # What names the entry, and what a build has to share with it so that Cargo finds its crates fresh.
+        for key in ("os", "cache-workspace-crates", "dev-strip", "tools", "packages", "craft-fonts-ref", "linux-env"):
+            with self.subTest(key):
+                values = [re.findall(rf"^      {key}: (?:&[\w-]+ )?(.+)$", job, re.M) for job in (linux, full)]
+                self.assertEqual(len(values[0]), 1)
+                self.assertEqual(*values)
+        # An input that names the entry or changes the build, and that neither passes.
+        for key in ("cache-name", "toolchain", "targets", "dev-debug", "dev-codegen-units"):
+            self.assertNotRegex(linux + full, rf"(?m)^      {key}:")
+        # Both hash the profile overrides with the same command, in an assignment, so that a failure stops the step.
+        command = ('          profile=$(bash scripts/ci-workspace-tests.sh profile)\n'
+                   '          echo "profile=$profile" >> "$GITHUB_OUTPUT"\n')
+        self.assertIn(command, source)
+        self.assertIn(command, nightly)
+        # The hash reaches the gate, and without it the full tests do not start.
+        self.assertIn("    outputs:\n      profile: ${{ steps.profile.outputs.profile }}\n", nightly)
+        self.assertIn("        id: profile\n        run: |\n" + command, nightly)
+        self.assertIn("\n    needs: [seed, profile]\n    uses: ", full)
+        self.assertIn("      cache-version: v2-${{ needs.profile.outputs.profile }}\n", full)
+        self.assertIn("\ncache-mode: read\n", nightly)
+        self.assertIn("command: bash scripts/ci-workspace-tests.sh full\n", full)
+
+    def test_profile_hashes_the_profile_overrides(self):
+        names = ("cargo-dev.toml", "cargo-ci.toml")
+        text = b"".join((ROOT / ".config" / name).read_bytes() for name in names)
+        result, _ = step("profile")
+        self.assertEqual((result.returncode, result.stdout), (0, hashlib.sha256(text).hexdigest()[:12] + "\n"), result.stderr)
+        # Without one of the files there is no name.
+        for present in names:
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / ".config"
+                config.mkdir()
+                (config / present).write_bytes((ROOT / ".config" / present).read_bytes())
+                result = subprocess.run(["bash", str(SCRIPT), "profile"], cwd=directory, capture_output=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

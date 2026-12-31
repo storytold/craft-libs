@@ -93,6 +93,11 @@ pub(in crate::list) const fn lead_key(at: usize) -> (&'static str, usize) {
     ("lead", at)
 }
 
+/// The key of the hosted component at the end of the progress bar's line (`ListRow::progress_field`).
+pub(in crate::list) const fn progress_key() -> (&'static str, usize) {
+    ("progress", 0)
+}
+
 /// The key of the hosted label field.
 pub(in crate::list) const fn label_key() -> (&'static str, usize) {
     ("label", 0)
@@ -113,9 +118,10 @@ pub(in crate::list) struct Hosted<'a> {
 
 /// What a trailing item is.
 pub(in crate::list) enum TrailingItem<'a> {
-    /// A caption-role text as wide as it measures, semibold when `strong`; a short mark carries the `name` it stands
-    /// for, its tooltip.
-    Text { text: Label, name: Option<Label>, strong: bool },
+    /// A caption-role text as wide as it measures, semibold when `strong`, in the accent's text ink when `accent`; a
+    /// short mark carries the `name` it stands for, its tooltip. With a `short` icon the row shows that icon, of the
+    /// row's icon size, instead when the label would get narrower than its least width with the full text.
+    Text { text: Label, name: Option<Label>, strong: bool, short: Option<IconSpec<'static>>, accent: bool },
     /// An icon of the row's icon size, named for the screen reader and the tooltip.
     Icon { icon: IconSpec<'static>, name: Label },
     /// A pressable face of the row's icon size; a `revealed` one shows only on a hovered or selected row, while it has
@@ -132,14 +138,8 @@ pub(in crate::list) struct Trailing<'a> {
     pub optional: bool,
 }
 
-/// The run of a trailing text.
+/// The face of a trailing text. Its ink follows the row's muted cells, including on a selection.
 pub(super) fn trailing_run(text: &Label, strong: bool) -> TextRun<'_> {
-    let span = Span::new(text.as_str()).muted();
+    let span = Span::new(text.as_str());
     TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
-}
-
-/// The run of a disabled strong trailing part: `trailing_run`'s face without the muted shade, so the caller's disabled
-/// ink shows.
-pub(super) fn disabled_run(text: &Label) -> TextRun<'_> {
-    TextRun::spans(vec![Span::new(text.as_str()).strong()]).role(TypeRole::Caption)
 }

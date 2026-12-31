@@ -506,17 +506,25 @@ impl ParagraphDialog {
         let f = &self.format;
         match row {
             Row::BeforeText | Row::AfterText | Row::By => Count::Length(self.unit),
-            Row::SpaceBefore => Self::spacing_count(f.space_before_kind),
-            Row::SpaceAfter => Self::spacing_count(f.space_after_kind),
+            Row::SpaceBefore => self.spacing_count(f.space_before_kind),
+            Row::SpaceAfter => self.spacing_count(f.space_after_kind),
             Row::At if matches!(f.line_spacing, Some(LineSpacing::Multiple(_))) => Count::Lines,
-            Row::At => Count::Length(DocUnit::points()),
+            Row::At => Count::Length(self.points()),
         }
     }
 
-    fn spacing_count(kind: SpacingKind) -> Count {
+    fn spacing_count(&self, kind: SpacingKind) -> Count {
         match kind {
-            SpacingKind::Points => Count::Length(DocUnit::points()),
+            SpacingKind::Points => Count::Length(self.points()),
             SpacingKind::Lines => Count::Lines,
+        }
+    }
+
+    /// Points for the fields that always show points, with the size of the stored points the dialog's unit has.
+    fn points(&self) -> DocUnit {
+        match self.unit.stored_points_per_inch {
+            Some(points_per_inch) => DocUnit::points().stored_points(points_per_inch),
+            None => DocUnit::points(),
         }
     }
 
@@ -1008,6 +1016,19 @@ impl StackDialog for ParagraphDialog {
         self.held.clear_refusal();
         Ok(())
     }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the format and the
+    /// page as they were before the first, and with them the app's reason for refusing the held OK, when it shows one.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.format.clone(), self.tab, self.held.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.format, self.tab, self.held) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The preview's style: a sunken well holding the sample lines, the paragraph being edited in the text colour and the
@@ -1015,14 +1036,15 @@ impl StackDialog for ParagraphDialog {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ParagraphPreviewStyle {
+    /// The least size. The well fills its whole rect: a padding only makes it larger. `pad` is the room round the lines.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The edited paragraph's lines.
-    subject: StyleColor,
+    pub subject: StyleColor,
     /// The lines around it.
-    context: StyleColor,
+    pub context: StyleColor,
     /// Between the well's edge and the lines.
-    pad: f32,
+    pub pad: f32,
 }
 
 /// The paragraph preview: three sample paragraphs laid out with the format's indents, spacing and line spacing, as

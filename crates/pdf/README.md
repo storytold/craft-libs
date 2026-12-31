@@ -18,6 +18,7 @@ No feature is enabled by default.
 | `cos` | `crypt` and `filters` plus the object layer: open, edit and save PDF files (incremental and full saves). No reader or writer dependency |
 | `test-support` | `cos` plus `testing::Pdf`, a builder of small synthetic PDF files for tests |
 | `content` | `cos` plus `cos::content`: parse content streams into operators with source spans, write them back, and the matrix arithmetic. Uses hayro-syntax's tokenizer for inline images |
+| `fonts` | `fonts`: standard-14 metrics, single-byte encodings, and `indic_clusters`, which finds a font's own glyph for an Indic consonant cluster from its ToUnicode mappings |
 
 ## Export settings
 
@@ -37,8 +38,12 @@ copying. Both preserve typed password errors. Their `_with_options` variants acc
 The default input limit is 512 MiB; callers can preserve their own accepted-file policy.
 Ordinary Flate/LZW/RunLength expansion defaults to 256 MiB per stream and can be lowered,
 including during initial xref reads, object streams, repair and fallback. Known-size image
-pixels and streaming page content have separate backend budgets. These controls do not bound
-total parser memory or execution time.
+pixels and streaming page content have separate backend budgets. `DecodeLimits` can give an
+image higher byte and pixel limits when that image's own encoded data is long enough.
+`DecodeLimits` also sets how much of a file's structure opening reads: 8,388,607 objects, 256
+cross-reference sections and 100,000 page tree entries by default. Callers can lower or raise
+each. A file past one of the first two is read from its object headers, and a file past the
+third does not open. These controls do not bound total parser memory or execution time.
 
 `open_with_options_and_cancel` and `open_slice_with_options_and_cancel` additionally accept
 `&syntax::Cancellation`. It owns a `Send + Sync + 'static` callback, which runs on the opening
@@ -118,6 +123,8 @@ The Shared PDF workflow runs native and WebAssembly facade contracts, an indepen
 keeps interpreter-bearing dev-dependencies out of the shipping `read` feature graph.
 Run `bash scripts/test-pdf-backends.sh` from the repository root to test the vendored
 backends, the syntax doctest, syntax-only configuration and alternate `unsafe` codec implementation.
+Name one or more of its parts to run only those: `hayro`, `krilla`, `linesweeper`,
+`linesweeper-slow-asserts`, `linesweeper-lint` or `kurbo`. CI runs them in five jobs.
 The script uses temporary
 source copies and the complete local patch set, preserving the vendored lockfiles.
 Run `cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked` for the
@@ -133,10 +140,12 @@ incrementally (the original bytes untouched) or as a full, garbage-collected rew
 `crypt` and `filters`; the reader (`read`) and writer (`write`) are separate and do not use it.
 
 ```rust
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_full_to, write_incremental, write_linearized};
+use craft_pdf::cos::{Document, ObjRef, Object, OpenLimits, SaveOptions, write_full, write_full_to, write_incremental, write_linearized};
 
 let doc = Document::open(bytes)?;                              // Arc<Vec<u8>>
 let doc = Document::open_with_password(bytes, Some("owner"))?; // encrypted files
+let limits = OpenLimits { xref_rows: 20_000_000, ..OpenLimits::default() };
+let doc = Document::open_with_limits(bytes, None, &limits)?;   // OpenLimits, for larger files
 let obj = doc.get(ObjRef::new(12, 0));                         // loaded on first use, cached
 let data = stream.decoded()?;                                  // filters applied on demand
 doc.set(r, Object::Dict(d));                                   // edits land in the overlay
@@ -159,6 +168,11 @@ interpretation needs.
 - Reads every cross-reference form (tables, streams, hybrid `/XRefStm`) and object streams. A
   file whose cross-reference data is wrong or missing is rebuilt by scanning for object headers,
   and each repair is recorded (`repair_log`). Malformed input gives `CosError`, never a panic.
+  A save of a rebuilt file (`reconstructed`) writes it whole, so its signatures do not hold any
+  more, and an app warns before it saves a signed one. `rebuilt_at_limit` tells that the file was
+  rebuilt because it goes past `OpenLimits`: opened with higher ones, it can be appended to unless
+  other damage makes a rebuild necessary, which `reconstructed` then tells. Repairs that need no
+  rebuild are only in `repair_log`.
 - Encryption on open and save through `crypt`: revisions 2 to 6, crypt filters, `/EFF` and
   `/EncryptMetadata`. `set_encryption` and `remove_encryption` change it.
 - `write_incremental` appends the edited objects with a cross-reference section in the style of
@@ -299,6 +313,10 @@ serialization uses the same backend version as before extraction. It provides:
 - `write::svg` (feature `write-svg`): bounded SVG/SVGZ text preflight, data-only image
   resolution, and vector drawing through krilla-svg. Callers provide font and fallback options;
   the adapter enforces input, nesting, embedded-image, destination-area and filter budgets.
+  `write::svg::usvg` is `craft_svg::tree::usvg`. krilla-svg comes from `vendor/krilla-svg`
+  without an entry in your `[patch.crates-io]`. The fixes in `vendor/usvg` reach the writer with
+  the `usvg` entry that `vendor/usvg/README.craft.md` describes and the `simplecss` entry that
+  `vendor/simplecss/README.craft.md` describes.
 - `safe_url` (crate root, any feature): the same rule, for apps that open links themselves,
   such as a slide show.
 

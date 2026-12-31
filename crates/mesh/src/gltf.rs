@@ -54,8 +54,8 @@
 //! the same things. Indices into textures, meshes and images do too, unless the reader left out
 //! a texture without an image (named in a warning) or the writer leaves out a mesh without
 //! triangles or an image without bytes or a URI: the later ones then move up. Indices into
-//! accessors, buffer views and buffers are not rewritten. Animations, cameras, lights and
-//! tangents (and so the tangent offsets of morph targets) are not written.
+//! accessors, buffer views and buffers are not rewritten. Authored tangents and their morph target
+//! offsets are also written. Animations, cameras and lights are not written.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -1149,14 +1149,13 @@ impl Writer {
     /// The glTF mesh of `mesh` and the highest joint its written vertices name, or `None` when
     /// it has no triangle.
     pub(crate) fn mesh(&mut self, mesh: &Mesh) -> Result<Option<(Value, Option<u16>)>> {
-        // Parts whose corners all have normals (or UVs) and parts whose corners do not are
-        // written over separate vertices, so the first keep their normals, UVs and the morph
-        // targets' normal offsets.
+        // Parts with and without normals, UVs or authored tangents are written over separate
+        // vertices, so the first keep their attributes and corresponding morph target offsets.
         let layout = |p: &Part| {
             let all = |f: &dyn Fn(&Corner) -> bool| p.corners.iter().all(f);
-            (!mesh.normals.is_empty() && all(&|c| c.normal != NONE), !mesh.uv_sets.is_empty() && all(&|c| c.uv != NONE))
+            (!mesh.normals.is_empty() && all(&|c| c.normal != NONE), !mesh.uv_sets.is_empty() && all(&|c| c.uv != NONE), p.has_tangents)
         };
-        let keys: Vec<Option<(bool, bool)>> = mesh.parts.iter().map(|p| (!p.corners.is_empty()).then(|| layout(p))).collect();
+        let keys: Vec<Option<(bool, bool, bool)>> = mesh.parts.iter().map(|p| (!p.corners.is_empty()).then(|| layout(p))).collect();
         let mut layouts = Vec::new();
         for key in keys.iter().flatten() {
             if !layouts.contains(key) {
@@ -1178,9 +1177,10 @@ impl Writer {
                 streams.push(None);
                 continue;
             }
-            let (attrs, highest) = self.vertices(mesh, u)?;
+            let tangents = u.parts.iter().zip(&mesh.parts).any(|(triangles, part)| !triangles.is_empty() && part.has_tangents);
+            let (attrs, highest) = self.vertices(mesh, u, tangents)?;
             top = top.max(highest);
-            streams.push(Some((attrs, self.targets(mesh, u)?)));
+            streams.push(Some((attrs, self.targets(mesh, u, tangents)?)));
         }
         let mut primitives = Vec::new();
         for (k, part) in mesh.parts.iter().enumerate() {
@@ -1216,11 +1216,24 @@ impl Writer {
 
     /// The vertex attributes of `u`, the mesh's vertices for some of its parts, and the highest
     /// joint they name.
-    fn vertices(&mut self, mesh: &Mesh, u: &Unified) -> Result<(Map<String, Value>, Option<u16>)> {
+    fn vertices(&mut self, mesh: &Mesh, u: &Unified, tangents: bool) -> Result<(Map<String, Value>, Option<u16>)> {
         let mut attrs = Map::new();
         attrs.insert("POSITION".into(), json!(self.floats(u.positions.iter().map(|p| p.map(|x| x as f32)), "VEC3", true)?));
         if !u.normals.is_empty() {
             attrs.insert("NORMAL".into(), json!(self.floats(u.normals.iter().map(|n| n.map(|x| x as f32)), "VEC3", false)?));
+        }
+        if tangents {
+            // glTF clients ignore these frames if normals are absent, but they remain authored
+            // mesh data and must survive an export for further editing.
+            let rows = u.corners.iter().map(|c| mesh.tangents.get(c.position as usize).copied().unwrap_or_default().map(|x| x as f32));
+            if !rows.clone().all(|t| {
+                let length_squared: f32 = t[..3].iter().map(|x| x * x).sum();
+                // The authored direction is stored unchanged. Allow rounding in its unit length.
+                (length_squared - 1.0).abs() <= 1e-3 && (t[3] == 1.0 || t[3] == -1.0)
+            }) {
+                return Err(malformed(KIND, format!("mesh `{}` has a non-unit or non-finite tangent or invalid handedness", mesh.name)));
+            }
+            attrs.insert("TANGENT".into(), json!(self.floats(rows, "VEC4", false)?));
         }
         if !u.uvs.is_empty() {
             for (k, set) in mesh.uv_sets.iter().enumerate() {
@@ -1256,11 +1269,11 @@ impl Writer {
         Ok(self.accessors.len() - 1)
     }
 
-    /// The mesh's morph targets over the vertices of `u`: a POSITION for each, and a NORMAL
-    /// where the target moves normals and the normals are written. glTF wants at least one
+    /// The mesh's morph targets over the vertices of `u`: a POSITION for each, and NORMAL or
+    /// TANGENT where the target moves a written attribute. glTF wants at least one
     /// attribute in a target, so a target that moves nothing gets a POSITION of zeros. A mesh
     /// with more targets than [`Limits::max_morph_targets`] is [`Error::TooLarge`].
-    fn targets(&mut self, mesh: &Mesh, u: &Unified) -> Result<Vec<Value>> {
+    fn targets(&mut self, mesh: &Mesh, u: &Unified, tangents: bool) -> Result<Vec<Value>> {
         if mesh.morph_targets.len() > self.max_targets {
             return Err(too_large("GLB", format!("mesh `{}` has more than {} morph targets", mesh.name, self.max_targets)));
         }
@@ -1272,6 +1285,10 @@ impl Writer {
             if !t.normals.is_empty() && !u.normals.is_empty() {
                 let rows: Vec<[f32; 3]> = u.corners.iter().map(|c| pick(&t.normals, c.normal)).collect();
                 target.insert("NORMAL".into(), json!(self.offsets(&rows)?));
+            }
+            if !t.tangents.is_empty() && tangents {
+                let rows: Vec<[f32; 3]> = u.corners.iter().map(|c| pick(&t.tangents, c.position)).collect();
+                target.insert("TANGENT".into(), json!(self.offsets(&rows)?));
             }
             out.push(Value::Object(target));
         }
@@ -1690,7 +1707,7 @@ fn check_rigging(scene: &Scene) -> Result<()> {
         .meshes
         .iter()
         .flat_map(|m| &m.morph_targets)
-        .flat_map(|t| t.positions.iter().chain(&t.normals).flatten())
+        .flat_map(|t| t.positions.iter().chain(&t.normals).chain(&t.tangents).flatten())
         .all(|x| (*x as f32).is_finite());
     let weights = scene.meshes.iter().flat_map(|m| m.morph_weights.iter().chain(m.weights.iter().flatten()));
     let node_weights = scene.nodes.iter().flat_map(|n| &n.morph_weights);

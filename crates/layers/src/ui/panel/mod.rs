@@ -5,7 +5,7 @@
 //! question 1). It holds no document and no selection of its own.
 
 mod body;
-mod context;
+pub(super) mod context;
 mod drag;
 mod events;
 mod filter_rule;
@@ -20,6 +20,7 @@ pub use events::{
     ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, MaskMove, MenuTarget, RowTransfer,
     SubRowMove,
 };
+pub use filter_rule::FilterRuleStyle;
 pub use footer::{LayersFooterAction, LayersFooterButton};
 pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_rows};
 #[cfg(feature = "screen-testing")]
@@ -31,10 +32,10 @@ use std::cell::{Cell, RefCell};
 use craft_behavior::Mixed;
 use craft_theme::LabelColor;
 use craft_ui::contract::{
-    Bind, CommandSet as _, Commands as _, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
+    Bind, CommandSet as _, Commands as _, DragScope, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
 };
 use craft_ui::layout_components::Stack;
-use craft_ui::list::ListWords;
+use craft_ui::list::{ListRow, ListWords, ThumbSize, TreeLeaves};
 use craft_ui::menu::MenuRow;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use craft_ui::runtime::env::{Env, Label, with_env};
@@ -42,13 +43,13 @@ use craft_ui::runtime::memory::Remember as _;
 use egui::{Rect, Response, Ui};
 
 use body::{LayerRows, ToggleSweeps, commit_typed_rename, reveal_plan, show_body, start_rename};
-use context::{HostCell, HostDrop, HostDrops, PanelContext, ThumbHost, TrailingCell};
+use context::{HostCell, HostDrop, HostDrops, LayerRowAt, PanelContext, RowChange, RowHook, ThumbHost, TrailingCell};
 use footer::{FooterProps, show_footer};
 use menu::{OpenMenu, RowMenu, show_row_menus};
 use std::marker::PhantomData;
 
 use super::filter::{FilterBy, LayerFilter, LayerFilterBar, LayerFilterWords};
-use super::options::LayersSettings;
+use super::options::{LayersOptions, LayersSettings};
 use super::rows::{BlendRows, LayerPropertyEdit};
 use super::thumbs::LayerThumb;
 use super::tree::{LayerInfo, LayerProperties, LayerRowKey, LayerTree};
@@ -60,6 +61,7 @@ craft_ui::words! {
         list: "layersPanel.list" = "Layers";
         visibility: "layersPanel.visibility" = "Visibility {row}";
         lock_cell: "layersPanel.lockCell" = "Lock {row}";
+        lock_cell_hint: "layersPanel.lockCellHint" = "Lock {row}: {hint}";
         unlock: "layersPanel.unlock" = "Unlock {row}";
         unlock_hint: "layersPanel.unlockHint" = "Unlock {row}: {hint}";
         unlock_layer: "layersPanel.unlockLayer" = "Unlock Layer";
@@ -91,11 +93,11 @@ craft_ui::words! {
         locked: "layersPanel.locked" = "locked";
         fully_locked: "layersPanel.fullyLocked" = "fully locked";
         partly_locked: "layersPanel.partlyLocked" = "partly locked";
-        linked: "layersPanel.linked" = "linked";
+        linked: "layersPanel.linked" = "Linked";
         layer_mask: "layersPanel.layerMask" = "layer mask";
         vector_mask: "layersPanel.vectorMask" = "vector mask";
         disabled_mask: "layersPanel.disabledMask" = "disabled mask";
-        has_effects: "layersPanel.hasEffects" = "effects";
+        has_effects: "layersPanel.hasEffects" = "Effects";
         has_smart_filters: "layersPanel.hasSmartFilters" = "Smart Filters";
         font_missing: "layersPanel.fontMissing" = "font missing";
         hidden: "layersPanel.hidden" = "hidden";
@@ -117,6 +119,8 @@ craft_ui::words! {
         remove_row: "layersPanel.removeRow" = "Remove {row}";
         content_thumb: "layersPanel.contentThumb" = "Select the layer content ({row})";
         frame_thumb: "layersPanel.frameThumb" = "Select the frame shape ({row})";
+        /// The tooltip of a type layer's T thumbnail.
+        type_thumb_tip: "layersPanel.typeThumbTip" = "Indicates text layer";
         mask_thumb: "layersPanel.maskThumb" = "Select the mask (Alt+click: show it in the viewport, Shift+click: switch it on or off) ({row})";
         mask_on: "layersPanel.maskOn" = "Mask on";
         mask_off: "layersPanel.maskOff" = "Mask off";
@@ -133,6 +137,12 @@ pub(super) struct Session<Id> {
     /// The selection anchor the list left, with the layers of the pick that left it.
     anchor: Option<LayerRowKey<Id>>,
     produced: Vec<Id>,
+    /// The part of that pick the app kept, with the anchor in it.
+    kept: Option<Vec<Id>>,
+    /// Whether the app's answer to that pick has yet to show: it does in the next pass of the rows.
+    asked: bool,
+    /// The text the open rename field started with.
+    rename_opened: Option<String>,
     /// The menu the last context request chose.
     menu: Option<OpenMenu<Id>>,
     /// The eye or lock sweep in progress, with the look and the eye's Alt rule its claims were made for.
@@ -152,6 +162,9 @@ impl<Id> Default for Session<Id> {
         Session {
             anchor: None,
             produced: Vec::new(),
+            kept: None,
+            asked: false,
+            rename_opened: None,
             menu: None,
             sweeps: None,
             filter: LayerFilter::default(),
@@ -160,6 +173,41 @@ impl<Id> Default for Session<Id> {
             mask_pointer_in: false,
         }
     }
+}
+
+impl<Id: Clone + PartialEq> Session<Id> {
+    /// Remembers `layers` as what the list picked, with the layer a Shift range from it starts at.
+    fn picked(&mut self, layers: Vec<Id>, anchor: Option<Id>) {
+        self.anchor = anchor.map(LayerRowKey::Layer);
+        self.produced = layers;
+        self.kept = None;
+        self.asked = true;
+    }
+
+    /// Reads the app's answer to the last pick from the selection of the first pass after it. A part of the pick with the
+    /// anchor in it, which can be the selection the app had before, then stands for the pick beside the pick itself, until
+    /// the selection is neither of the two. Any later selection is the app's own, also one that is part of the pick.
+    fn settle(&mut self, selected: &[Id]) {
+        if std::mem::take(&mut self.asked) {
+            let anchored = self.anchor.as_ref().is_some_and(|anchor| selected.contains(anchor.layer()));
+            self.kept = (anchored && selected.iter().all(|id| self.produced.contains(id))).then(|| selected.to_vec());
+        } else if self.kept.as_ref().is_some_and(|kept| !same_layers(kept, selected)) && !same_layers(&self.produced, selected) {
+            self.kept = None;
+        }
+    }
+
+    /// Whether `selected` is what the last pick left: the pick, or the part of it the app kept while the anchor is one of
+    /// the rows `order` shows. A range can't start at a hidden row: the list would start it at the row clicked last, which
+    /// in a part need not be the active layer.
+    fn holds_pick(&self, selected: &[Id], order: &[LayerRowKey<Id>]) -> bool {
+        let kept = || self.kept.as_ref().is_some_and(|kept| same_layers(kept, selected));
+        same_layers(&self.produced, selected) || kept() && self.anchor.as_ref().is_some_and(|anchor| order.contains(anchor))
+    }
+}
+
+/// Whether both hold the same layers, in any order.
+fn same_layers<Id: PartialEq>(a: &[Id], b: &[Id]) -> bool {
+    a == b || a.len() == b.len() && a.iter().all(|id| b.contains(id))
 }
 
 impl<Id> Session<Id> {
@@ -210,7 +258,19 @@ pub enum EyeAlt {
     Host,
 }
 
-/// Where on a row a double click opens its name for editing ([`LayersPanel::rename_on`]).
+/// Which menu a right-click on a row's eye or lock opens ([`LayersPanel::cell_menu`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CellMenu {
+    /// The panel's own: the eye's menu with the visibility commands and the label colours, and none on the lock.
+    #[default]
+    Shared,
+    /// The row's menu, as a right-click on the name opens it: the app's [`LayersPanel::row_menu`], on object and effect
+    /// rows too. Without one no menu opens.
+    Row,
+}
+
+/// Which click on a row opens its name for editing ([`LayersPanel::rename_on`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RenameOn {
@@ -220,6 +280,9 @@ pub enum RenameOn {
     Name,
     /// Anywhere on the name column outside its parts (TextureCraft's): the row has no activation of its own there.
     Column,
+    /// No double click: a second click on the only selected row, on its name or the free space after it, opens it once
+    /// the double-click interval has passed, as a file manager does. A double click anywhere on the row activates it.
+    SlowClick,
 }
 
 /// The Layers panel over the app's [`LayerTree`].
@@ -244,10 +307,10 @@ pub enum RenameOn {
 /// - **Keys**: the rows are one Tab stop (the list's keys: arrows, Home, End and Page with Shift;
 ///   Cmd/Ctrl moves the lead alone; Left and Right close and open a group, Alt for every group;
 ///   Cmd/Ctrl+] and [ move the selected layers, Shift to the ends; Enter activates; F2 renames; the app's
-///   [`visibility_key`](Self::visibility_key) flips the selected layers' eyes). Shift+Right and Shift+Left open and
-///   close the active layer's effects, Alt for every layer ([`LayersPanelKeys`], on the panel's scope, so they work
-///   wherever focus is in the panel). The panel-menu rows and the stacking keys outside the rows are the app's
-///   commands ([`LayersPanelCommands`]).
+///   [`visibility_key`](Self::visibility_key) flips the selected layers' eyes, and its [`lock_key`](Self::lock_key)
+///   their locks in the lock column). Shift+Right and Shift+Left open and close the active layer's effects, Alt for
+///   every layer ([`LayersPanelKeys`], on the panel's scope, so they work wherever focus is in the panel). The
+///   panel-menu rows and the stacking keys outside the rows are the app's commands ([`LayersPanelCommands`]).
 /// - **Pointer**: clicks select (Cmd/Ctrl toggles, Shift extends, the empty space clears), the eye
 ///   and lock columns sweep, Alt-click on an eye shows only that layer, the eye's right-click opens
 ///   its menu (show or hide the row, show or hide the others, the label colours), a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
@@ -263,11 +326,14 @@ pub enum RenameOn {
 pub struct LayersPanel<'a, T: LayerTree> {
     tree: &'a Tracked<T>,
     settings: Option<&'a LayersSettings>,
+    thumbnail_size: Option<ThumbSize>,
     thumbnails: Option<ThumbHost<'a, T::Id>>,
     filter: Option<Bind<'a, LayerFilter>>,
     filter_switch: Option<Bind<'a, bool>>,
     lock_column: bool,
+    hidden_eye_box: bool,
     visibility_key: Option<craft_keymap::Chord>,
+    lock_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
     blend_controls_enabled: bool,
@@ -282,9 +348,23 @@ pub struct LayersPanel<'a, T: LayerTree> {
     row_menu: Option<Box<RowMenu<'a, T::Id>>>,
     trailing: Option<Box<dyn TrailingCell<T::Id> + 'a>>,
     trailing_fit: TrailingFit,
+    row: Option<Box<dyn RowChange<T::Id> + 'a>>,
+    effects_parts: bool,
     eye_alt: EyeAlt,
     eye_tooltip: Option<Label>,
     rename_on: RenameOn,
+    drag_scope: DragScope,
+    drag_copies: bool,
+    primary_picks: bool,
+    cell_menu: CellMenu,
+    type_ahead: bool,
+    select_all: bool,
+    tree_leaves: Option<TreeLeaves>,
+    rename_max_utf16_units: Option<usize>,
+    rename_first_line: bool,
+    rename_tab_selects: bool,
+    rename_ignores_down: bool,
+    rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -297,6 +377,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     footer: LayersFooter<'a>,
     deletable: bool,
     focus_rows_on_press: bool,
+    reselect_on_click: bool,
 }
 
 /// How a layer row is drawn.
@@ -307,7 +388,9 @@ pub enum LayerRowLook {
     #[default]
     EyeLabel,
     /// VectorCraft: each row shows `LayerInfo::color` as a stripe, `Heavy` on `LayerKind::Layer` rows and `Thick` on
-    /// the others; the active layer's row gets a corner mark and no target brackets, and the eye cell no label fill.
+    /// the others; the active layer's row gets a corner mark and no target brackets, the eye cell no label fill, and
+    /// empty top-level layers keep the disclosure column so their thumbnails and names line up with non-empty layers,
+    /// unless [`LayersPanel::tree_leaves`] says otherwise.
     ColorBar,
 }
 
@@ -340,6 +423,10 @@ pub struct LayersOutput<Id> {
     pub menu_anchor: Option<Rect>,
     /// Key focus is in the rows this pass.
     pub focused: bool,
+    /// The rows' list, for a focus request of the app's.
+    pub list: egui::Id,
+    /// Where the rows show this pass; empty in a pass that shows none.
+    pub list_rect: Rect,
     /// The filter switch's new state when it was turned on or off this pass ([`LayersPanel::filter_switch`]).
     pub filter_switched: Option<bool>,
     /// The pass's real run applied its one-time requests ([`start_rename`](LayersPanel::start_rename),
@@ -365,11 +452,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         Self {
             tree,
             settings: None,
+            thumbnail_size: None,
             thumbnails: None,
             filter: None,
             filter_switch: None,
             lock_column: false,
+            hidden_eye_box: true,
             visibility_key: None,
+            lock_key: None,
             blend_rows: true,
             filter_bar: true,
             blend_controls_enabled: true,
@@ -384,9 +474,23 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row_menu: None,
             trailing: None,
             trailing_fit: TrailingFit::default(),
+            row: None,
+            effects_parts: true,
             eye_alt: EyeAlt::default(),
             eye_tooltip: None,
             rename_on: RenameOn::default(),
+            drag_scope: DragScope::default(),
+            drag_copies: true,
+            primary_picks: false,
+            cell_menu: CellMenu::default(),
+            type_ahead: false,
+            select_all: false,
+            tree_leaves: None,
+            rename_max_utf16_units: None,
+            rename_first_line: false,
+            rename_tab_selects: false,
+            rename_ignores_down: false,
+            rename_plain_enter: false,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -399,6 +503,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             footer: LayersFooter::default(),
             deletable: false,
             focus_rows_on_press: true,
+            reselect_on_click: false,
         }
     }
 
@@ -415,6 +520,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// [`LayersSettings::default`].
     pub fn settings(mut self, settings: &'a LayersSettings) -> Self {
         self.settings = Some(settings);
+        self
+    }
+
+    /// The size of the rows' thumbnails whatever the settings say, [`ThumbSize::None`] for rows without them. For an app
+    /// that offers no Panel Options.
+    pub fn thumbnail_size(mut self, size: ThumbSize) -> Self {
+        self.thumbnail_size = Some(size);
         self
     }
 
@@ -442,9 +554,18 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// A lock toggle column after the eye (default off): its edits are [`LayersEvent::Toggle`] with
-    /// [`LayerColumn::Lock`].
+    /// [`LayerColumn::Lock`]. The column shows what a row's trailing lock indicator shows without it: a filled lock for
+    /// Lock All, an outlined one for any other lock, a dimmed one for an inherited lock, and [`LayerInfo::lock_hint`] in
+    /// the cell's name and tooltip. A row with a lock cell has no indicator; a spine has no cells and keeps it.
     pub fn lock_column(mut self, lock_column: bool) -> Self {
         self.lock_column = lock_column;
+        self
+    }
+
+    /// Whether a hidden layer's eye cell draws an empty box (default on). Off leaves the cell blank; it still takes
+    /// clicks and sweeps, and keeps its name and state.
+    pub fn hidden_eye_box(mut self, on: bool) -> Self {
+        self.hidden_eye_box = on;
         self
     }
 
@@ -456,10 +577,30 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// The app's key that flips the eyes of the selected layers as one gesture while the rows have focus (PhotoCraft's
-    /// Cmd+, for Hide Layers), shown in the eye's tooltip.
+    /// Whether a click without Shift or Cmd/Ctrl on the only selected row is reported (default off): as a
+    /// [`LayersEvent::Select`] that sets that row again, with the modifiers held and [`LayerSelect::click`] on, for a
+    /// host whose row click does more than select, such as an Alt+click. The second click of a double click, an access
+    /// action on the row and an Alt+click on its effects badge, which selects no row, report none.
+    pub fn reselect_on_click(mut self, on: bool) -> Self {
+        self.reselect_on_click = on;
+        self
+    }
+
+    /// The app's key that flips the eyes of the selected layers while the rows have focus, as one
+    /// [`LayersEvent::Toggle`] (PhotoCraft's Cmd+, for Hide Layers), shown in the eye's tooltip. It reaches the layers
+    /// whose rows the list shows, not a selected layer in a closed group or one the filter leaves out.
     pub fn visibility_key(mut self, key: craft_keymap::Chord) -> Self {
         self.visibility_key = Some(key);
+        self
+    }
+
+    /// The app's key that flips the locks of the selected layers in the [`lock_column`](Self::lock_column) while the rows
+    /// have focus, as one [`LayersEvent::Toggle`], shown in the lock cell's tooltip. On a row outside the selection
+    /// (Cmd/Ctrl with an arrow key) it flips that row alone. A layer with only an inherited lock is left as it is, and so
+    /// is a selected layer whose row the list does not show (in a closed group, or left out by the filter). The cells are
+    /// no focus stops, so an app without this key needs another way to unlock a layer from the keyboard.
+    pub fn lock_key(mut self, key: craft_keymap::Chord) -> Self {
+        self.lock_key = Some(key);
         self
     }
 
@@ -573,6 +714,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Shows the `fx` badge and the effects disclosure on the row of a layer with effects, and lets the effects keys
+    /// ([`LayersPanelKeys`]) act on it (default on). An app that lists no effects rows under its layers turns it off:
+    /// the row still names the effects in its description, and the filter bar still finds the layer by them. A layer with
+    /// Smart Filters keeps their badge, the disclosure and the keys.
+    pub fn effects_parts(mut self, on: bool) -> Self {
+        self.effects_parts = on;
+        self
+    }
+
     /// What Alt and Alt+Shift on an eye do: show only that layer, the default, or report a
     /// [`LayersEvent::CellClick`] for the host's own rule.
     pub fn eye_alt(mut self, alt: EyeAlt) -> Self {
@@ -580,20 +730,108 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// The tooltip of every layer row's eye, for a host whose clicks on an eye do more than show or hide its layer:
-    /// with [`EyeAlt::Host`], what its Alt and Alt+Shift clicks do (TextureCraft's "Alt+click: show only this layer").
-    /// The eyes of effect, filter and mask-effect rows keep no tooltip: the text speaks of a layer, which they are not.
-    /// Without it an eye has no tooltip; its name stays what a screen reader hears either way.
-    /// With a [`visibility_key`](Self::visibility_key) too, the tooltip opens with the eye's own action and the key's
-    /// chord, and this text follows on the next line.
+    /// Sets the host's tooltip text for layer eyes. Use it to explain the clicks that [`EyeAlt::Host`] sends to the host.
+    /// Without this text, the eye keeps its name-based hint. Its accessible name does not change.
+    /// This option does not change the hints on effect, filter, or mask-effect rows.
+    /// With a [`visibility_key`](Self::visibility_key), the first line shows the visibility action and its chord.
+    /// The host text starts on the next line.
     pub fn eye_tooltip(mut self, tooltip: impl Into<Label>) -> Self {
         self.eye_tooltip = Some(tooltip.into());
         self
     }
 
-    /// Where a double click renames a row: only on its painted name, the default, or anywhere on its name column.
+    /// Which click renames a row: a double click on its painted name, the default, one anywhere on its name column, or a
+    /// slow second click on its name or the free space after it.
     pub fn rename_on(mut self, on: RenameOn) -> Self {
         self.rename_on = on;
+        self
+    }
+
+    /// Which rows a drag carries: the selection, the default, only the grabbed row, or with [`DragScope::Siblings`] the
+    /// selected rows of the grabbed row's group, which the stacking keys pressed in the rows then move too. Delete, and
+    /// the stacking commands of [`LayersPanelCommands`], act on the selection whatever the scope.
+    pub fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.drag_scope = scope;
+        self
+    }
+
+    /// Whether Alt copies what is dragged: rows, a mask by its thumbnail and all effects by the `fx` badge (default on). An
+    /// app whose layers can't be copied by a drag turns it off: a drop that would copy then moves and copies nothing. A mask
+    /// released so on another layer's row reports [`LayersEvent::MaskReleased`], as over any row that takes no mask.
+    pub fn drag_copies(mut self, on: bool) -> Self {
+        self.drag_copies = on;
+        self
+    }
+
+    /// Whether only a primary press selects a row (default off). On, a right-click opens the menu for its row and
+    /// leaves the selection as it is, also for Delete and the stacking keys pressed after the menu closes. A middle click
+    /// leaves it too.
+    pub fn primary_picks(mut self, on: bool) -> Self {
+        self.primary_picks = on;
+        self
+    }
+
+    /// Which menu a right-click on an eye or a lock opens: the panel's own, the default, or the row's.
+    pub fn cell_menu(mut self, menu: CellMenu) -> Self {
+        self.cell_menu = menu;
+        self
+    }
+
+    /// Typed letters move to the row whose name they start while the rows have focus (default off, so the app's letter
+    /// keys keep working).
+    pub fn type_ahead(mut self, on: bool) -> Self {
+        self.type_ahead = on;
+        self
+    }
+
+    /// Cmd/Ctrl+A selects every shown row while the rows have focus (default off, so the app's Select All keeps the key).
+    pub fn select_all(mut self, on: bool) -> Self {
+        self.select_all = on;
+        self
+    }
+
+    /// How a top-level layer without rows under it lines up with the ones that have some: its name starts where their
+    /// disclosure does, or lines up with their names. By default the first, and the second under
+    /// [`LayerRowLook::ColorBar`]. For an app whose top level holds only layers.
+    pub fn tree_leaves(mut self, leaves: TreeLeaves) -> Self {
+        self.tree_leaves = Some(leaves);
+        self
+    }
+
+    /// The name field takes text up to `units` UTF-16 units, cut at whole characters and without a message; no limit
+    /// without it. A name that is longer already opens and commits whole.
+    pub fn rename_max_utf16_units(mut self, units: usize) -> Self {
+        self.rename_max_utf16_units = Some(units);
+        self
+    }
+
+    /// The name field keeps only the first line of typed, pasted or dictated text, and text that starts with a line break
+    /// gets spaces for its breaks. A name that holds a break already opens with it. Off, a pasted line break becomes a
+    /// space.
+    pub fn rename_first_line(mut self, on: bool) -> Self {
+        self.rename_first_line = on;
+        self
+    }
+
+    /// Tab and Shift+Tab in a layer's name field commit, select the next layer below or above and open its field. They
+    /// pass hidden layers. The Background is selected without a field, and Shift+Tab on the top layer goes to it. Off,
+    /// the default, they open the field of the next renamable row and keep the selection.
+    pub fn rename_tab_selects(mut self, on: bool) -> Self {
+        self.rename_tab_selects = on;
+        self
+    }
+
+    /// The plain Down arrow does nothing in the name field, which stays open with the typed text. Off, the default, it
+    /// commits the name and selects the next row.
+    pub fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
+        self
+    }
+
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field, which stays open with the typed text; Enter and
+    /// Alt+Enter still commit it. Off, all of them commit, and Shift+Enter goes on renaming.
+    pub fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
         self
     }
 
@@ -628,6 +866,49 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         output: impl FnMut(&LayerRowKey<T::Id>, C::Output) + 'a,
     ) -> Self {
         self.trailing = Some(Box::new(HostCell { build, output: RefCell::new(output), component: PhantomData }));
+        self
+    }
+
+    /// Changes the default row of each layer and sub-row: `change` gets which row it is and the row as the panel built it,
+    /// with every other option applied, and returns the row to show. Change that row and return it: a new [`ListRow`] has
+    /// none of what the panel gave the row, such as its cells, its selected look and its place in the tree.
+    ///
+    /// It runs at least once for each row in view in every pass the panel runs, and often twice, because the list also
+    /// builds a row to measure it. So it should ask the app for nothing slow and change nothing outside the row.
+    ///
+    /// **In a memoized view.** When the app wraps the panel in a [`MemoView`], everything `change` reads must be in that
+    /// view's props, best as a [`Tracked`] value. The view does not run while its props stay the same, so a change of
+    /// anything else `change` reads shows only once some prop changes too.
+    ///
+    /// **Something to click.** Add a component with [`ListRow::trailing_field`], which hands its output to a closure of
+    /// the app. The panel numbers its own [`ListRow::trailing_part`]s and reports no click on another one, so a row
+    /// takes none from the app.
+    ///
+    /// **The eye and the lock.** [`ListRow::change_toggle`] changes the row's cell in the column [`LayerColumn::key`]
+    /// names. Change the cell it gets and return it: its name and state go with it. What a press or a sweep does stays the
+    /// panel's.
+    ///
+    /// **What a screen reader says.** The row comes with the panel's description of the layer in place: its kind, state and
+    /// locks, with the app's [`LayerInfo::description`]. `ListRow::description` replaces all of it, so add words through
+    /// [`LayerInfo::description`].
+    ///
+    /// Experimental: it may change in any release.
+    ///
+    /// ```ignore
+    /// // A square at the row's end selects what is on the layer.
+    /// let clicked = RefCell::new(None);
+    /// let clicks = &clicked;
+    /// LayersPanel::new(&tree).row(|at, row| {
+    ///     let id = at.key.layer().clone();
+    ///     row.trailing_field(square(at.info), move |response: Response| {
+    ///         if response.clicked() {
+    ///             *clicks.borrow_mut() = Some(id);
+    ///         }
+    ///     })
+    /// })
+    /// ```
+    pub fn row(mut self, change: impl for<'k, 'r> Fn(LayerRowAt<'k, 'r, 'a, T::Id>, ListRow<'r>) -> ListRow<'r> + 'a) -> Self {
+        self.row = Some(Box::new(RowHook { change, lends: PhantomData }));
         self
     }
 
@@ -669,11 +950,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let LayersPanel {
             tree: tracked,
             settings,
+            thumbnail_size,
             thumbnails,
             mut filter,
             mut filter_switch,
             lock_column,
+            hidden_eye_box,
             visibility_key,
+            lock_key,
             blend_rows,
             filter_bar,
             blend_controls_enabled,
@@ -688,9 +972,23 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row_menu,
             trailing,
             trailing_fit,
+            row,
+            effects_parts,
             eye_alt,
             eye_tooltip,
             rename_on,
+            drag_scope,
+            drag_copies,
+            primary_picks,
+            cell_menu,
+            type_ahead,
+            select_all,
+            tree_leaves,
+            rename_max_utf16_units,
+            rename_first_line,
+            rename_tab_selects,
+            rename_ignores_down,
+            rename_plain_enter,
             label_colors,
             reveal,
             rename,
@@ -703,15 +1001,17 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             mut footer,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
         let words = env.words::<LayersPanelWords>();
         let list_words = env.words::<ListWords>();
-        // Resolved here, so a row can put the eye's own action on a line before it (row.rs `with_toggles`).
+        // Resolve the host text once before the rows add their visibility action.
         let eye_tooltip = eye_tooltip.map(|tooltip| env.view().resolve(&tooltip));
         let fallback = LayersSettings::default();
         let settings = settings.unwrap_or(&fallback);
+        let sized = thumbnail_size.map(|thumbnail_size| LayersOptions { thumbnail_size, ..settings.options.clone() });
         let list = match document {
             Some(document) => ui.scope_id().with(("layers-rows", document)),
             None => ui.scope_id().with("layers-rows"),
@@ -721,17 +1021,33 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             document,
             tree,
             selection: tree.selection(),
-            options: &settings.options,
+            options: sized.as_ref().unwrap_or(&settings.options),
             thumbs: thumbnails,
             words: &words,
             list_words: &list_words,
             lock_column,
+            hidden_eye_box,
             visibility_key,
+            lock_key,
             trailing: trailing.as_deref(),
             trailing_fit,
+            row: row.as_deref(),
+            effects_parts,
             eye_alt,
             eye_tooltip: eye_tooltip.as_ref(),
             rename_on,
+            drag_scope,
+            drag_copies,
+            primary_picks,
+            cell_menu,
+            type_ahead,
+            select_all,
+            tree_leaves,
+            rename_max_utf16_units,
+            rename_first_line,
+            rename_tab_selects,
+            rename_ignores_down,
+            rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
@@ -739,6 +1055,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             selected_tint,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
@@ -758,7 +1075,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 switch.as_mut().and_then(|on| on.reborrow().read(stack)).and_then(|on| on.same().copied())
             };
             if filter_bar && settings.show_filters && !filter_types.is_empty() {
-                let modes = tree.blend_modes(false, before.same().map_or("normal", |filter| &filter.mode));
+                let modes = tree.filter_blend_modes(before.same().map_or("normal", |filter| &filter.mode));
                 let mut filter_edits = Vec::new();
                 let mut switch_edits = Vec::new();
                 let props = FilterProps {
@@ -829,18 +1146,17 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             if blend_rows {
                 let properties = tree.properties();
                 let modes = tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                let active = cx.selection.active.as_ref();
+                let background = properties.as_ref().is_some_and(|p| !p.editable) && active.is_some_and(|active| tree.info(active).background);
                 // A lone Background layer's percents explain themselves on hover and stay out of the keyboard path.
-                let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
-                    && cx
-                        .selection
-                        .active
-                        .as_ref()
-                        .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
+                let background_percent_hover_only =
+                    background && active.is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active));
                 let mut edits = Vec::new();
                 let props = BlendProps {
                     properties: properties.as_ref(),
                     modes: &modes,
                     background_percent_hover_only,
+                    background,
                     enabled: blend_controls_enabled,
                     fill_enabled,
                     lock_buttons_enabled,
@@ -886,14 +1202,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             let mut reported = body.events;
             reported.extend(menus.events);
             while let Some((key, _)) = stack.take_command::<LayersPanelKeys>() {
-                reported.extend(key.event(tree));
+                reported.extend(key.event(tree, cx.effects_parts));
             }
-            (reported, body.drop_preview, body.hovered, focused, menus.anchor)
+            (reported, body.drop_preview, body.hovered, focused, menus.anchor, Some(body.response.rect))
         });
         let requests_taken = shown.settle(|_, _| ()).is_some();
         // Only the real run's result comes back, so the reveal's opens and the list's events are reported once.
         let mut events = events.into_inner();
-        let (body, drop_preview, hovered, focused, menu_anchor) = shown.inner.unwrap_or_default();
+        let (body, drop_preview, hovered, focused, menu_anchor, list_rect) = shown.inner.unwrap_or_default();
         events.extend(body);
         LayersOutput {
             events,
@@ -901,6 +1217,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             hovered,
             menu_anchor,
             focused,
+            list,
+            list_rect: list_rect.unwrap_or(Rect::NOTHING),
             filter_switched: filter_switched.get(),
             requests_taken,
             response: shown.output,
@@ -975,6 +1293,7 @@ struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
     background_percent_hover_only: bool,
+    background: bool,
     enabled: bool,
     fill_enabled: bool,
     lock_buttons_enabled: bool,
@@ -984,6 +1303,7 @@ struct BlendProps<'a> {
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
     let rows = BlendRows::new(props.properties, props.modes)
         .background_percent_hover_only(props.background_percent_hover_only)
+        .background(props.background)
         .enabled(props.enabled)
         .fill_enabled(props.fill_enabled)
         .lock_buttons_enabled(props.lock_buttons_enabled);

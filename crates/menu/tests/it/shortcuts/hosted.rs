@@ -3,13 +3,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_keymap::{Binding, CommandRef, Platform};
+use craft_keymap::{Binding, CommandRef, Overrides, Platform, Profiles};
 use craft_menu::shortcuts::HostedShortcuts;
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::{Fixture, trial};
 use serde_json::json;
 
-use super::fixture::keymap;
+use super::fixture::{builtins, keymap};
 
 /// A keyed dialog keys a command's shortcut cell `<key>.cell.<command key>`: a click on it records, and the recording
 /// field, which holds key focus, carries the cell's key, so one key names the cell before and while it records.
@@ -43,6 +43,30 @@ fn a_shortcut_cell_is_keyed_and_its_recording_field_keeps_the_key() {
     fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &none).settle();
     let recording = keyed(&fixture, "shortcuts.cell.object.front");
     assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field took the focus from the search field");
+}
+
+/// A command's row, its shortcut cell and the search field each show a hint under the pointer (LoopCraft's shortcut
+/// cells said how to record one).
+#[trial]
+fn a_commands_row_its_cell_and_the_search_show_hints() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let seen: Rc<RefCell<Option<std::sync::Arc<str>>>> = Rc::new(RefCell::new(None));
+    let read = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        *read.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+    });
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    fixture.settle();
+    for key in ["shortcuts.row.file.save", "shortcuts.cell.file.save", "shortcuts.search"] {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        let at = fixture.target(*node).expect("the node is on screen").center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).idle(1);
+        assert!(seen.borrow().as_deref().is_some_and(|hint| !hint.is_empty()), "{key} shows a hint");
+    }
 }
 
 /// A keyed dialog keys its footer buttons under its key, also while a cell records: a script presses OK as `<key>.ok`,
@@ -107,6 +131,77 @@ fn a_hosted_shortcuts_dialog_edits_its_own_keymap_and_hands_it_back_on_ok() {
     let answer = host.borrow_mut().take::<HostedShortcuts>();
     let Some(DialogResult::Ok(answer)) = answer else { panic!("OK hands the keymap back: {answer:?}") };
     assert!(answer.keymap.bindings(&save).contains(&chord), "the answer's keymap has the new key");
+}
+
+/// After Save stored a shortcut in a set, the dialog's Cancel button and the app closing it both answer the keymap and
+/// the sets as that Save left them, without the shortcut assigned later. Without a Save both answer Cancel.
+#[trial]
+fn closing_a_hosted_dialog_after_save_answers_what_save_stored() {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let (stored, later) = ("Cmd+Shift+J", "Cmd+Shift+K");
+    for (saves, by_app) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut profiles = Profiles::default();
+        profiles.save_as("Mine", Overrides::new(), &builtins()).expect("a new set");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::vec2(1000.0, 700.0));
+        let dialog = HostedShortcuts::new(keymap(Platform::Mac)).sets(profiles, builtins()).automation_key("shortcuts");
+        let id = host.borrow_mut().open(dialog);
+        fixture.settle();
+        let ctx = fixture.ctx().clone();
+        let assign = |fixture: &mut Fixture, chord: &str| {
+            for (field, value) in [("command", json!("file.save")), ("pressed", json!(chord)), ("assign", json!(true))] {
+                assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field}");
+            }
+            fixture.settle();
+        };
+        assign(&mut fixture, stored);
+        if saves {
+            if fixture.by_label("Save").is_none() {
+                let more = fixture.by_label("More").expect("the set row's More");
+                fixture.click(&more).settle();
+            }
+            let button = fixture.by_label("Save").expect("the set row's Save");
+            fixture.click(&button).settle();
+        }
+        assign(&mut fixture, later);
+        if by_app {
+            assert!(host.borrow_mut().cancel_by_id(&ctx, id), "the app closes the dialog");
+        } else {
+            let cancel = keyed(&fixture, "shortcuts.cancel");
+            fixture.click(&cancel).settle();
+        }
+        let answer = host.borrow_mut().take::<HostedShortcuts>();
+        if !saves {
+            assert!(matches!(answer, Some(DialogResult::Cancel)), "by the app: {by_app}: {answer:?}");
+            continue;
+        }
+        let Some(DialogResult::Ok(answer)) = answer else { panic!("by the app: {by_app}: {answer:?}") };
+        let bindings = answer.keymap.bindings(&save).to_vec();
+        assert!(bindings.contains(&Binding::parse(stored).expect("a chord")), "by the app: {by_app}: {bindings:?}");
+        assert!(!bindings.contains(&Binding::parse(later).expect("a chord")), "by the app: {by_app}: {bindings:?}");
+        let profiles = answer.profiles.expect("the dialog has sets");
+        assert_eq!(profiles.sets().get("Mine"), Some(answer.keymap.overrides()), "by the app: {by_app}");
+    }
+}
+
+/// A list that assigns a shortcut and is then refused leaves the command's shortcuts as they were.
+#[trial]
+fn a_refused_list_leaves_the_shortcuts() {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let chord = Binding::parse("Cmd+Shift+J").expect("a chord");
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    let assigned = |host: &DialogHost| host.get::<HostedShortcuts>().expect("the dialog is open").keymap().bindings(&save).contains(&chord);
+    let list = [("command", json!("file.save")), ("pressed", json!("Cmd+Shift+J")), ("assign", json!(true)), ("noSuchField", json!(1))]
+        .map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert!(!assigned(&host), "the shortcut is not assigned");
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..3]), Ok(()));
+    assert!(assigned(&host), "the list without the refused field assigns it");
 }
 
 /// The shortcuts dialog on a host shown each pass, opened with the fixture catalog for the Mac under the key

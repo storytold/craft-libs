@@ -1,7 +1,7 @@
 //! The Keyboard Shortcuts dialog: a table of the catalog with recording, conflicts, undo, named
 //! sets, import review and a summary, over a [`Keymap`] and optionally [`Profiles`]. It edits the
 //! keymap in place, so menus show new keys at once, and Cancel puts everything back as it was when
-//! the dialog opened.
+//! the dialog opened, or as the last Save left it.
 //!
 //! Adopt it in three steps:
 //!
@@ -46,7 +46,7 @@
 //!
 //! | Outcome | The app |
 //! |---|---|
-//! | `Ok` | Saves `Profiles` (with sets) or `keymap.overrides()`. |
+//! | `Ok` | Saves `Profiles` (with sets) or `keymap.overrides()`. Cancel reports it too after the user saved a set with Save: the keymap and the sets are then as that Save left them. |
 //! | `Ok` in [`Layout::CommandLists`] | Close: there is no Cancel, each edit is applied at once and reported as `Changed`, so closing keeps them. |
 //! | `Cancel` | Nothing to save: the keymap and the sets are as they were at open. When Cancel undid edits, `Changed` follows. |
 //! | `Changed` | Updates its menus, or saves at once if it saves live. It comes after each edit and after a Cancel that undid edits. When a pass also has another outcome, `Changed` comes on the next pass; `is_open()` stays true until it has. |
@@ -69,7 +69,8 @@
 //! interface mirrors the layout and moves the text around a chord to the other side. Command
 //! labels and tooltips come from the Host's `Commands`: install a `Host` whose commands are
 //! `KeymapCommands::new(i18n, lang)`, or the `CommandDef` labels show as written. Menu path parts
-//! and scope names are looked up in the Host's catalog.
+//! and scope names are looked up in the Host's catalog, except the parts [`CommandDef::own_names`]
+//! marks, which show as written.
 //!
 //! [`Options`] sets the conflict mode, double-press recording, area tabs, the on-screen keyboard,
 //! read-only rows for keys outside the catalog, the app's import and export formats, an `accept`
@@ -110,6 +111,7 @@ mod codec;
 mod hosted;
 mod import_offer;
 pub(crate) mod keyboard;
+pub(crate) mod page;
 mod pages;
 pub(crate) mod recorder;
 mod review;
@@ -125,9 +127,12 @@ mod words;
 pub use codec::ChordCodec;
 pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
+pub use keyboard::KeyboardPaneStyle;
+pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
-pub use recorder::{ChordRecorder, RecorderOutput};
+pub use recorder::{ChordRecorder, ChordRecorderStyle, RecorderOutput};
 pub use state::DialogState;
+pub use view::table::{ChordChipStyle, CommandRowStyle, ShortcutTableStyle};
 pub use words::{ShortcutWords, kys_error_text, trigger_text};
 
 use state::Env;
@@ -137,7 +142,8 @@ use words::Say;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Outcome {
-    /// Closed with OK: save `Profiles` (with sets) or `keymap.overrides()`.
+    /// Closed with OK: save `Profiles` (with sets) or `keymap.overrides()`. Also closed with Cancel after Save stored a
+    /// set: the keymap and profiles are as that Save left them.
     Ok,
     /// Closed with Cancel: the keymap and profiles are back as they were when it opened. When that
     /// undid edits, `Changed` follows on the next frame.
@@ -265,6 +271,18 @@ pub struct Area {
     pub heading: Option<&'static str>,
     /// The search field's placeholder while this entry is shown. `None`: no placeholder.
     pub search_hint: Option<&'static str>,
+    /// The entry lists its commands as their menus' tree: each top-level menu and each submenu is a row that opens and
+    /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
+    /// indented one step more, and a search opens the parents of every hit.
+    pub tree: bool,
+    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out, or one the user
+    /// named ([`CommandDef::own_names`]), follows them in catalog order. Empty: catalog order.
+    pub tree_order: &'static [&'static str],
+    /// A command's place in the app's menus, smaller first: a tree lists its commands in this order, each menu where
+    /// its first command comes, so menus and commands read as the menu bar shows them. `None`: catalog order.
+    pub tree_rank: Option<fn(&CommandDef) -> usize>,
+    /// A command's second and later shortcuts show on rows of their own below its row, with an empty command cell.
+    pub key_rows: bool,
     /// Optional display rank for this area's rows. Unranked rows follow ranked rows in catalog order.
     pub order: Option<fn(&CommandDef) -> Option<usize>>,
     /// Whether command icons are shown beside labels in this area.
@@ -274,7 +292,19 @@ pub struct Area {
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows, heading: None, search_hint: None, order: None, show_icons: false }
+        Area {
+            id,
+            label,
+            rows,
+            heading: None,
+            search_hint: None,
+            tree: false,
+            tree_order: &[],
+            tree_rank: None,
+            key_rows: false,
+            order: None,
+            show_icons: false,
+        }
     }
 
     /// Show the catalog's optional command icons beside labels in this area.
@@ -303,6 +333,36 @@ impl Area {
     #[must_use]
     pub const fn search_hint(mut self, hint: &'static str) -> Self {
         self.search_hint = Some(hint);
+        self
+    }
+
+    /// The entry listed as its menus' tree ([`Area::tree`]).
+    #[must_use]
+    pub const fn tree(mut self) -> Self {
+        self.tree = true;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its top-level menus in the order `menus` gives ([`Area::tree_order`]).
+    #[must_use]
+    pub const fn tree_order(mut self, menus: &'static [&'static str]) -> Self {
+        self.tree = true;
+        self.tree_order = menus;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its commands in the order `rank` gives ([`Area::tree_rank`]).
+    #[must_use]
+    pub const fn tree_rank(mut self, rank: fn(&CommandDef) -> usize) -> Self {
+        self.tree = true;
+        self.tree_rank = Some(rank);
+        self
+    }
+
+    /// The entry with each shortcut after a command's first on a row of its own ([`Area::key_rows`]).
+    #[must_use]
+    pub const fn key_rows(mut self) -> Self {
+        self.key_rows = true;
         self
     }
 }
@@ -435,6 +495,9 @@ pub struct Options {
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
     pub custom_set_name: Option<String>,
+    /// Display labels for built-in shortcut sets, keyed by their stored names. Unlisted built-ins and
+    /// user-created sets are displayed by name. The labels do not change profile keys or exports.
+    pub builtin_set_labels: BTreeMap<String, String>,
     /// Ask.
     pub conflicts: ConflictMode,
     /// true: Keep Both is offered.
@@ -469,7 +532,8 @@ pub struct Options {
     pub scope_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count
-    /// in conflicts.
+    /// in conflicts. The dialog asks it, and the rules of [`areas`](Self::areas), again on each pass, so
+    /// a rule that reads the app's own state shows its new answer at once.
     pub visible: Option<fn(&CommandDef) -> bool>,
     /// false: the on-screen keyboard pane.
     pub keyboard: bool,
@@ -534,6 +598,7 @@ impl Default for Options {
             size: None,
             editable: true,
             custom_set_name: None,
+            builtin_set_labels: BTreeMap::new(),
             conflicts: ConflictMode::Ask,
             allow_keep: true,
             double_press: false,
@@ -949,7 +1014,7 @@ struct Session<'s, 'e> {
 
 /// One pass: take the keys the body does not, show the dialog, close it as the user asked, report.
 fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<std::sync::Arc<str>>) -> ShortcutsOutput {
-    state.begin(env);
+    state.begin_shown(env);
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }

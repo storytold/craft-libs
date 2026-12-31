@@ -130,6 +130,31 @@ fn a_blurred_rectangle_keeps_square_corners_and_four_anchors() {
 }
 
 #[test]
+fn logo_trace_reports_preparation_and_layer_progress_and_honors_cancellation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let img = render(90, 48, 0.8, |x, y| ((10.4..=77.9).contains(&x) && (8.7..=38.2).contains(&y)).then_some(BLUE));
+    let params = logo_params();
+    let stages = AtomicUsize::new(0);
+    let cancelled = crate::trace_watched(&img, &params, 100_000, &|_, _| stages.fetch_add(1, Ordering::Relaxed) == 0);
+    assert!(matches!(cancelled, Err(TraceError::Cancelled)));
+
+    let cancelled = crate::trace_watched(&img, &params, 100_000, &|done, _| done == 0);
+    assert!(matches!(cancelled, Err(TraceError::Cancelled)));
+
+    let progress = std::sync::Mutex::new(Vec::new());
+    let watched = crate::trace_watched(&img, &params, 100_000, &|done, total| {
+        progress.lock().unwrap().push((done, total));
+        true
+    });
+    assert_eq!(watched.unwrap(), trace(&img, &params));
+    let progress = progress.into_inner().unwrap();
+    assert!(progress.iter().filter(|(_, total)| *total == 0).count() > 1);
+    let &(done, total) = progress.last().unwrap();
+    assert!(total > 0 && done == total);
+}
+
+#[test]
 fn touching_colours_leave_no_gap_between_them() {
     let edge = 40.35;
     let img = render(80, 50, 0.7, |x, y| {

@@ -122,13 +122,17 @@ pub enum ActiveLook {
     /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
     /// button's look: FilmCraft's current tool, a filled accent square with a white glyph. A labelled
     /// [`ToggleButton`] that asks for it is a tile, as tight as a small control with its label centred: a track's
-    /// name on its targeting switch.
+    /// name on its targeting switch. An icon-only switch with a status tone uses that tone for
+    /// its glyph at rest and its tile while on.
     Solid,
     /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
     /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
     /// A labelled toggle with a [`SwitchMeaning`] lit in its tone (`SwitchTones::Status`) keeps its face and its
     /// label's colour and lights only its glyph in the tone (a labelled Record pill's dot).
     Ink,
+    /// Keep the button's own fill and edge while lighting its glyph with the theme's accent indicator.
+    /// A segment uses its pressed fill so it remains distinguishable.
+    Indicator,
     /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
     /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
     Bare,
@@ -145,20 +149,31 @@ pub struct TextToggleLook {
     /// The labelled toggles' own on look; none takes the scope's [`ActiveLook`].
     pub look: Option<ActiveLook>,
     /// The labelled toggles are flat while off, their label alone with no plate or edge until the pointer is over them,
-    /// as a ribbon's are (FilmCraft's); they are secondary buttons otherwise.
+    /// as a ribbon's are. The default face uses the secondary button outline.
     pub flat: bool,
+    /// Use a filled neutral face at rest in standard contrast.
+    filled: bool,
 }
 
 impl TextToggleLook {
     /// Labelled toggles that show on as `look`.
     pub const fn new(look: ActiveLook) -> Self {
-        TextToggleLook { look: Some(look), flat: false }
+        TextToggleLook { look: Some(look), flat: false, filled: false }
     }
 
     /// The same look, flat while off.
     #[must_use]
     pub const fn flat(mut self) -> Self {
         self.flat = true;
+        self.filled = false;
+        self
+    }
+
+    /// Separate adjacent labels by a neutral fill in place of a resting outline.
+    #[must_use]
+    pub const fn filled(mut self) -> Self {
+        self.flat = false;
+        self.filled = true;
         self
     }
 }
@@ -204,6 +219,8 @@ pub enum SwitchTones {
     /// The face still shows the state in its access
     /// state and, for a transport's Record, its own glyph, so the colour is not the only signal.
     Status,
+    /// Reserve the recording tone for record switches alone. Mute and solo keep the usual on plate.
+    RecordOnly,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);
@@ -232,6 +249,23 @@ pub enum ButtonFrame {
     /// and edge, the hover fill under the pointer, and the field's text ink. A button that asks for another variant
     /// (primary, ghost, danger) keeps that variant's face.
     Dropdown,
+}
+
+/// When a push button shows the default ring (`line.default_edge`), the mark of the button Enter presses now. A dialog
+/// footer sets it on its buttons from the focus; every other button keeps `WhileFocused`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DefaultRing {
+    /// While the button has the focus, which takes Enter. Only a push face in the standard place (`ButtonFrame::Face`,
+    /// `ControlPlace::Standard`) shows it: a dropdown's box, a ribbon's or a page's buttons and a side menu's rows are
+    /// no dialog push buttons.
+    #[default]
+    WhileFocused,
+    /// Always: the dialog's default button while the focused part leaves Enter untaken, in the disabled ink while
+    /// disabled.
+    Always,
+    /// Never: Enter presses no button of the dialog, the focused one included (a question that holds Enter).
+    Never,
 }
 
 /// The least size of a dialog's footer buttons, in points, over the size set's (`size.dialog.button` across and
@@ -270,7 +304,7 @@ impl std::hash::Hash for DialogButtonSize {
 /// rest.
 pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme::Emphasis::Filled, craft_theme::variant::Tone::Neutral);
 
-/// A message box's accepting button (`DialogButtonLook::Pill`): the solid accent with fully round ends.
+/// A message box's accepting button (`DialogButtonLook::Pill`): the primary look with fully round ends.
 pub const PILL_ACCEPT: craft_theme::Variant =
     craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-accept", pill_accept_look));
 
@@ -279,7 +313,7 @@ pub const PILL_OUTLINE: craft_theme::Variant =
     craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-outline", pill_outline_look));
 
 fn pill_accept_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
-    craft_theme::VariantLook::of(craft_theme::Emphasis::Solid, craft_theme::variant::Tone::Accent, tokens).radius(craft_theme::RadiusStep::Full)
+    craft_theme::VariantLook::of(craft_theme::Emphasis::Primary, craft_theme::variant::Tone::Accent, tokens).radius(craft_theme::RadiusStep::Full)
 }
 
 fn pill_outline_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
@@ -305,20 +339,20 @@ pub(crate) fn placed<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleC
 }
 
 /// The style context a control draws in over a picture (`ControlPlace::OverPicture`): the secondary and ghost
-/// variants become the flat over-picture look, whose label and glyph take the on-strong ink of the picture's scrim
+/// variants become the flat over-picture look, whose label and glyph take the `text.on_picture` ink of the picture's scrim
 /// where the ghost's would take the panel's.
 pub(crate) fn over_picture<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleCx<'a> {
     let neutral = cx.variant == craft_theme::Variant::SECONDARY || cx.variant == craft_theme::Variant::GHOST;
     if neutral && cx.env::<ControlPlace>() == ControlPlace::OverPicture { cx.with_variant(OVER_PICTURE_FLAT) } else { *cx }
 }
 
-/// The flat look of a control over a picture: the ghost's fills and shape, with the label and glyph in `text.on_strong`.
+/// The flat look of a control over a picture: the ghost's fills and shape, with the label and glyph in `text.on_picture`.
 const OVER_PICTURE_FLAT: craft_theme::Variant =
     craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<ControlPlace>("craft_ui.over-picture-flat", over_picture_flat));
 
 fn over_picture_flat(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
     let mut look = craft_theme::VariantLook::of(craft_theme::variant::Emphasis::Ghost, craft_theme::variant::Tone::Neutral, tokens);
-    let ink = tokens.color.text.on_strong;
+    let ink = tokens.color.text.on_picture;
     let text = craft_theme::States::new(ink, ink, ink, look.text.disabled);
     (look.text, look.muted) = (text, text);
     look

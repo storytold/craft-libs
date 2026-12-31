@@ -6,6 +6,8 @@ pub(crate) mod hosted;
 pub(crate) mod import_offer;
 pub(crate) mod keyboard;
 pub(crate) mod lists;
+pub(crate) mod live_options;
+pub(crate) mod page;
 pub(crate) mod pending;
 pub(crate) mod recorder;
 pub(crate) mod review;
@@ -13,6 +15,7 @@ pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
 pub(crate) mod tool_presentation;
+pub(crate) mod tree;
 pub(crate) mod undo_toggle;
 
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes, Trigger};

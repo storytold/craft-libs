@@ -258,26 +258,30 @@ pub(crate) fn search_dirs(ld_library_path: Option<&std::ffi::OsStr>, origin: Opt
         Some(list) if !list.is_empty() => list.as_bytes().split(|b| *b == b':' || *b == b';').filter_map(entry).collect(),
         _ => Vec::new(),
     };
-    let triplet = if cfg!(target_arch = "x86_64") {
-        Some("x86_64-linux-gnu")
-    } else if cfg!(target_arch = "aarch64") {
-        Some("aarch64-linux-gnu")
-    } else if cfg!(target_arch = "x86") {
-        Some("i386-linux-gnu")
-    } else if cfg!(target_arch = "arm") {
-        Some("arm-linux-gnueabihf")
-    } else if cfg!(target_arch = "riscv64") {
-        Some("riscv64-linux-gnu")
-    } else {
-        None
+    dirs.extend(system_dirs(std::env::consts::ARCH, usize::BITS));
+    dirs
+}
+
+/// The Flatpak and system library directories of a build for `arch` (`std::env::consts::ARCH`) whose
+/// pointers are `pointer_bits` wide. An x86-64 build with 32-bit pointers (the x32 ABI) loads the
+/// libraries of its own triplet and of the `libx32` directories.
+#[cfg(target_os = "linux")]
+pub(crate) fn system_dirs(arch: &str, pointer_bits: u32) -> Vec<PathBuf> {
+    let (triplet, wide) = match (arch, pointer_bits) {
+        ("x86_64", 32) => (Some("x86_64-linux-gnux32"), Some("libx32")),
+        ("x86_64", _) => (Some("x86_64-linux-gnu"), Some("lib64")),
+        ("aarch64", _) => (Some("aarch64-linux-gnu"), Some("lib64")),
+        ("x86", _) => (Some("i386-linux-gnu"), None),
+        ("arm", _) => (Some("arm-linux-gnueabihf"), None),
+        ("riscv64", _) => (Some("riscv64-linux-gnu"), Some("lib64")),
+        (_, bits) => (None, (bits == 64).then_some("lib64")),
     };
-    dirs.push(PathBuf::from("/app/lib"));
+    let mut dirs = vec![PathBuf::from("/app/lib")];
     if let Some(triplet) = triplet {
-        dirs.push(Path::new("/usr/lib").join(triplet));
-        dirs.push(Path::new("/lib").join(triplet));
+        dirs.extend(["/usr/lib", "/lib"].map(|base| Path::new(base).join(triplet)));
     }
-    if cfg!(target_pointer_width = "64") {
-        dirs.extend(["/usr/lib64", "/lib64"].map(PathBuf::from));
+    if let Some(wide) = wide {
+        dirs.extend(["/usr", "/"].map(|base| Path::new(base).join(wide)));
     }
     dirs.extend(["/usr/lib", "/lib"].map(PathBuf::from));
     dirs
