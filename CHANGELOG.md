@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a swatch pair can have a second small button
+
+- `SwatchPair::preset_button(label, colors)` adds a button after the Default one, for a fixed pair of colors beside the
+  document's own defaults, such as a white fill and a black stroke. Its glyph shows the colors, and
+  `SwatchPairOutput::preset` reports a press. A pair has no such button by default, and the wells keep their place with
+  it. Where the row is too narrow for all the buttons, they share its width.
+- `ColorPanel::preset_button` shows the same button in the `FillStroke` layout.
+
 ### craft-ipc, craft-win32: a closed connection is noticed on Windows
 
 - On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,

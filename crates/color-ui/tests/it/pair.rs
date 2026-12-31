@@ -188,6 +188,74 @@ fn the_default_button_shows_the_hosts_colors_and_still_activates() {
     assert!(activated.get(), "the default button still reports its command");
 }
 
+/// A pair with a preset button, in a room `width` wide. `clicked` gets the default and preset presses reported.
+fn preset_pair(width: f32, with_default: bool, with_preset: bool, clicked: &Rc<Cell<[bool; 2]>>) -> Fixture {
+    let clicked = Rc::clone(clicked);
+    Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(0.2, 0.6, 0.4))];
+        ui.allocate_ui(vec2(width, 200.0), |ui| {
+            let mut pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).swap_button("Swap");
+            if with_default {
+                pair = pair.default_button("Default").default_button_colors([None, Some(Srgba::rgb(0.9, 0.1, 0.3))]);
+            }
+            if with_preset {
+                pair = pair.preset_button("Plain", [Some(Srgba::WHITE), Some(Srgba::BLACK)]);
+            }
+            // `drags` makes a pair of another type, which keeps the button.
+            let out = pair.drags([Some(1u8), None]).popover(false).fill_width(true).show(ui);
+            let [defaults, preset] = clicked.get();
+            clicked.set([defaults || out.defaults, preset || out.preset]);
+        });
+    })
+}
+
+/// The preset button stands between the default and swap buttons, shows its own colors and reports its own press. The
+/// wells and the pair's size are as without it, in a narrow, a full-size and a wide room.
+#[trial]
+fn a_preset_button_stands_after_the_default_one_and_moves_no_well() {
+    let full = pair_in(200.0, 1.0).0.width();
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for width in [full * 0.6, full, full * 2.0] {
+            let shown = |with_preset: bool, clicked: &Rc<Cell<[bool; 2]>>| {
+                let mut fixture = preset_pair(width, true, with_preset, clicked);
+                fixture.direction(direction).room(vec2(200.0, 200.0)).settle();
+                fixture
+            };
+            let clicked = Rc::default();
+            let without = shown(false, &clicked);
+            assert!(without.by_label("Plain").is_none(), "no preset button unless the host asks for one");
+            let mut fixture = shown(true, &clicked);
+            let ((pair, [fill, stroke, default, swap]), (alone, [alone_fill, alone_stroke, ..])) = (pair_rects(&fixture), pair_rects(&without));
+            assert_eq!((pair, fill, stroke), (alone, alone_fill, alone_stroke), "{direction:?} at {width}: the wells stay");
+
+            let preset = fixture.by_label("Plain").expect("the preset button").rect;
+            let row = if direction == Direction::Rtl { [swap, preset, default] } else { [default, preset, swap] };
+            assert!(row[0].right() <= row[1].left() + 0.01 && row[1].right() <= row[2].left() + 0.01, "{direction:?} at {width}: {row:?}");
+            for button in row {
+                assert!(button.is_positive() && pair.expand(0.01).contains_rect(button), "{direction:?} at {width}: {button:?} is in {pair:?}");
+            }
+
+            let white = fixture.frame_clipped_shapes().iter().any(|(_, shape)| match shape {
+                egui::Shape::Rect(rect) => rect.fill == egui::Color32::WHITE && preset.contains_rect(rect.rect),
+                _ => false,
+            });
+            assert!(white, "{direction:?} at {width}: the preset's front color is drawn inside its button");
+            fixture.click_at(preset.center()).settle();
+            assert_eq!(clicked.get(), [false, true], "{direction:?} at {width}: a press on the preset is the preset's only");
+        }
+    }
+}
+
+/// Without a default button the preset button stands at the start of the row, in the default one's place.
+#[trial]
+fn a_preset_button_alone_stands_at_the_start() {
+    let clicked = Rc::default();
+    let mut fixture = preset_pair(60.0, false, true, &clicked);
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    assert_eq!(rect("Plain").left(), rect("Fill and Stroke").left(), "the preset is at the pair's start");
+}
+
 #[trial]
 fn the_default_buttons_no_color_diagonal_mirrors_with_the_wells() {
     for direction in [Direction::Ltr, Direction::Rtl] {
