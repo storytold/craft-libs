@@ -11,6 +11,8 @@ use super::relaunch::*;
 #[allow(clippy::wildcard_imports, reason = "each platform's tests use a different part of these modules")]
 use super::replace::*;
 use super::*;
+#[cfg(unix)]
+use crate::install::tests::checked;
 use craft_ui::testing::trial;
 
 /// The helper reads back exactly what the launcher passed it, paths with spaces and
@@ -18,29 +20,61 @@ use craft_ui::testing::trial;
 #[trial]
 fn the_update_helper_reads_back_its_arguments() {
     let exe = Path::new(r"C:\Users\O'Brien\AppData\Local\Programs\ArtCraft Launcher\artcraft-launcher.exe");
-    let msi = Finish::Msi(PathBuf::from(r"C:\Users\O'Brien\AppData\Local\ArtCraft Launcher\cache\artcraft-launcher-0.7.0-windows-x64.msi"));
-    let portable =
-        Finish::Portable { zip: PathBuf::from(r"D:\Tools\x 1.zip"), tmp: PathBuf::from(r"D:\Tools\ArtCraftLauncherData\cache\launcher-update") };
-    let quiet = Finish::QuietMsi(PathBuf::from(r"C:\Updates\a b.msi"));
-    for finish in [msi, quiet, portable] {
+    let msi = |path: &str, quiet| Finish::Msi { msi: path.into(), sha256: "a1".repeat(32), quiet };
+    let visible = msi(r"C:\Users\O'Brien\AppData\Local\ArtCraft Launcher\cache\artcraft-launcher-0.7.0-windows-x64.msi", false);
+    let portable = Finish::Portable {
+        zip: PathBuf::from(r"D:\Tools\x 1.zip"),
+        sha256: "b2".repeat(32),
+        tmp: PathBuf::from(r"D:\Tools\ArtCraftLauncherData\cache\launcher-update"),
+    };
+    let quiet = msi(r"C:\Updates\a b.msi", true);
+    for finish in [visible, quiet, portable] {
         let args = helper_args(4242, exe, &finish);
         assert_eq!(args.first().map(OsString::as_os_str), Some(std::ffi::OsStr::new(FINISH_FLAG)));
         assert_eq!(parse_helper_args(&args), Some((4242, exe.to_path_buf(), finish)));
     }
     let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+    let sha256 = &"a1".repeat(32);
     for bad in [
         os(&[]),
         os(&["--hidden"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "msi"]),
-        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", "extra"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi-quiet", "a.msi"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", "not a checksum"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", sha256, "extra"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip"]),
-        os(&[FINISH_FLAG, "not a pid", "launcher.exe", "msi", "a.msi"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip", "staging"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip", "a1", "staging"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip", &"g1".repeat(32), "staging"]),
+        os(&[FINISH_FLAG, "not a pid", "launcher.exe", "msi", "a.msi", sha256]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "script", "Remove-Item C:\\"]),
-        os(&["--finish", "4242", "launcher.exe", "msi", "a.msi"]),
+        os(&["--finish", "4242", "launcher.exe", "msi", "a.msi", sha256]),
     ] {
         assert_eq!(parse_helper_args(&bad), None, "{bad:?}");
     }
+}
+
+/// The helper gets the checksum the download passed, not one read from the file again.
+#[trial]
+fn the_update_helper_gets_the_published_checksum() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("update.msi");
+    let download = install::Checked { file: file.clone(), sha256: "a1".repeat(32), size: 7 };
+    assert!(msi_finish(&download, false).is_err(), "the file is missing");
+    std::fs::write(&file, "changed").unwrap();
+    let msi = install::msi_path(&file).unwrap();
+    assert_eq!(msi_finish(&download, true), Ok(Finish::Msi { msi, sha256: download.sha256.clone(), quiet: true }));
+    let paths = Paths::under(dir.path());
+    let tmp = paths.cache.join(PORTABLE_STAGING);
+    assert_eq!(portable_finish(&download, &paths), Finish::Portable { zip: file, sha256: download.sha256, tmp });
+}
+
+/// The step for the portable zip at `zip` as it is now, unpacked into `tmp`.
+#[cfg(windows)]
+fn portable_step(zip: &Path, tmp: &Path) -> Finish {
+    Finish::Portable { zip: zip.to_path_buf(), sha256: crate::http::sha256_file(zip).unwrap(), tmp: tmp.to_path_buf() }
 }
 
 /// The helper finishes only the launcher's own update: its own installation, with the
@@ -71,7 +105,8 @@ fn the_update_helper_refuses_anything_but_the_launchers_own_update() {
     let other_app = folder.join(format!("{}.exe", crate::suite::PHOTOCRAFT.id));
     std::fs::write(&other_app, "another Craft app").unwrap();
     let staging = cache.join(PORTABLE_STAGING);
-    let portable = |zip: &Path, tmp: &Path| Finish::Portable { zip: zip.to_path_buf(), tmp: tmp.to_path_buf() };
+    let portable = portable_step;
+    let msi = Finish::Msi { msi: zip.clone(), sha256: crate::http::sha256_file(&zip).unwrap(), quiet: false };
 
     assert_eq!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &staging)), Ok(()));
     // A helper that isn't in the installation's cache.
@@ -88,14 +123,14 @@ fn the_update_helper_refuses_anything_but_the_launchers_own_update() {
     assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &dir.path().join(PORTABLE_STAGING))).is_err());
     assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &paths.downloads())).is_err());
     // An MSI for a portable installation.
-    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &Finish::Msi(zip.clone())).is_err());
+    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &msi).is_err());
     // Without portable.txt it is a standalone executable, which updates from the same zip.
     std::fs::remove_file(folder.join("portable.txt")).unwrap();
     assert_eq!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &staging)), Ok(()));
     // A foreign executable is not a standalone launcher either.
     assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &other_in_folder, &portable(&zip, &staging)).is_err());
     // An MSI is for an MSI installation only.
-    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &Finish::Msi(zip.clone())).is_err());
+    assert!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &msi).is_err());
 }
 
 #[cfg(windows)]
@@ -136,6 +171,31 @@ fn exited_pid() -> u32 {
     gone.id()
 }
 
+/// The helper runs an MSI only when it is still the file the app checked, and signed by the app's publisher.
+#[cfg(windows)]
+#[trial]
+fn an_msi_update_requires_the_checked_file_and_a_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let msi = dir.path().join("update.msi");
+    let update = |content: &str| {
+        std::fs::write(&msi, content).unwrap();
+        let step = Finish::Msi { msi: msi.clone(), sha256: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest("checked")), quiet: true };
+        let exe = dir.path().join("artcraft-launcher.exe");
+        let wait = std::time::Duration::from_secs(5);
+        let error = run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, wait).unwrap_err();
+        assert!(!msi.exists(), "the download goes either way");
+        error
+    };
+    assert_eq!(update("changed"), install::CHANGED_ERROR);
+    let unsigned = update("checked");
+    assert!(unsigned.contains("update.msi isn't signed"), "{unsigned}");
+    // A signature can be read while the file is held.
+    let signed = system_program("cmd.exe");
+    std::fs::copy(&signed, &msi).unwrap();
+    let held = install::windows::HeldMsi::open(&msi, &crate::http::sha256_file(&msi).unwrap()).unwrap();
+    assert_eq!(signed_like(&crate::suite::LAUNCHER, &signed, held.path()), Ok(()));
+}
+
 /// A missing or malformed executable must be rejected before any installed file is changed.
 #[cfg(windows)]
 #[trial]
@@ -159,7 +219,7 @@ fn a_portable_update_requires_a_signed_launcher_even_without_an_mz_header() {
         }
         writer.finish().unwrap();
         let tmp = dir.path().join(PORTABLE_STAGING);
-        let step = Finish::Portable { zip: zip.clone(), tmp: tmp.clone() };
+        let step = portable_step(&zip, &tmp);
         let error =
             run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, std::time::Duration::from_secs(5)).unwrap_err();
         assert!(error.contains(if launcher.is_some() { "isn't signed" } else { "doesn't contain" }), "{error}");
@@ -195,7 +255,7 @@ fn a_portable_update_that_fails_part_way_puts_the_old_files_back() {
     }
     writer.finish().unwrap();
     let tmp = dir.path().join("cache").join(PORTABLE_STAGING);
-    let step = Finish::Portable { zip: zip.clone(), tmp: tmp.clone() };
+    let step = portable_step(&zip, &tmp);
     let error =
         run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, std::time::Duration::from_secs(5)).unwrap_err();
     assert!(error.contains("NOTICE"), "{error}");
@@ -689,6 +749,20 @@ fn a_record_that_is_a_link_is_not_read() {
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "v0.2.0");
 }
 
+#[cfg(unix)]
+#[trial]
+fn a_named_pipe_in_place_of_the_update_record_names_no_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let release = Release { tag: "v0.2.0".into(), version: version::parse("0.2.0"), ..Release::default() };
+    mark_installed(&paths, &release);
+    assert!(just_updated_to(&paths, &release));
+    let record = marker(&paths);
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::remove_file(&record).unwrap();
+    assert!(!crate::paths::tests::with_pipe(&record, &text, || just_updated_to(&paths, &release)));
+}
+
 /// A release whose tag is not its version (an app may build its own `Release`) is recorded
 /// by its version, so the new version's first start still reports the update.
 #[trial]
@@ -915,6 +989,34 @@ fn a_new_release_removes_the_kept_and_partial_download() {
     assert_eq!(std::fs::read_to_string(kept_download_record(&paths)).unwrap(), format!("{}\n200\n", new.name));
 }
 
+#[cfg(not(windows))]
+#[trial]
+fn a_failed_install_keeps_only_a_recorded_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let downloads = paths.downloads();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let asset = update_asset("artcraft-launcher-0.3.0-macos-universal.dmg", 5);
+    let file = downloads.join(&asset.name);
+    let record = kept_download_record(&paths);
+    std::fs::write(&file, b"image").unwrap();
+    let recorded = keep_download(&paths, &asset);
+    assert!(recorded);
+
+    let error: Result<(), String> = Err("couldn't open the disk image: Resource busy".into());
+    after_install(&paths, &file, recorded, &error);
+    assert!(file.exists());
+    assert!(record.exists());
+
+    after_install(&paths, &file, recorded, &Ok(()));
+    assert!(!file.exists());
+    assert!(!record.exists());
+
+    std::fs::write(&file, b"image").unwrap();
+    after_install(&paths, &file, false, &error);
+    assert!(!file.exists());
+}
+
 /// The record names a file in the download folder only: a name with a path in it removes
 /// nothing, and a kept file the user already deleted is no error.
 #[cfg(not(windows))]
@@ -1043,7 +1145,7 @@ fn the_helper_starts_nothing_while_the_old_app_runs() {
     std::fs::write(&exe, "0.1.0").unwrap();
     let zip = dir.path().join("artcraft-launcher-0.2.0-windows-x64-portable.zip");
     std::fs::write(&zip, "zip").unwrap();
-    let step = Finish::Portable { zip: zip.clone(), tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let started = std::sync::Mutex::new(Vec::<PathBuf>::new());
     let start = |exe: &Path| {
         started.lock().unwrap().push(exe.to_path_buf());
@@ -1070,7 +1172,7 @@ fn the_helper_starts_the_old_app_after_a_failed_step() {
     // Not a zip, so the step fails.
     let zip = dir.path().join("artcraft-launcher-0.2.0-windows-x64-portable.zip");
     std::fs::write(&zip, "not a zip").unwrap();
-    let step = Finish::Portable { zip, tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let started = std::sync::Mutex::new(Vec::<PathBuf>::new());
     let start = |exe: &Path| {
         started.lock().unwrap().push(exe.to_path_buf());
@@ -1099,7 +1201,7 @@ fn the_helper_starts_the_new_app_after_the_update() {
     writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/artcraft-launcher.exe", zip::write::SimpleFileOptions::default()).unwrap();
     writer.write_all(&signed_exe).unwrap();
     writer.finish().unwrap();
-    let step = Finish::Portable { zip, tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let started = std::sync::Mutex::new(Vec::<(PathBuf, Vec<u8>)>::new());
     let start = |exe: &Path| {
         started.lock().unwrap().push((exe.to_path_buf(), std::fs::read(exe).unwrap()));
@@ -1131,7 +1233,7 @@ fn a_standalone_copy_that_becomes_portable_finds_the_outcome_beside_it() {
     writer.write_all(&std::fs::read(system_program("cmd.exe")).unwrap()).unwrap();
     writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/portable.txt", zip::write::SimpleFileOptions::default()).unwrap();
     writer.finish().unwrap();
-    let step = Finish::Portable { zip, tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let release = Release { tag: "v0.2.0".into(), version: version::parse("0.2.0"), ..Release::default() };
     mark_installed(&paths, &release);
     let exited = |_pid| true;
@@ -1146,14 +1248,8 @@ fn a_standalone_copy_that_becomes_portable_finds_the_outcome_beside_it() {
     // A new app that cannot start is reported there too.
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::under(&dir.path().join("per-user"));
-    let (exe, step) = portable_update(dir.path());
-    if let Finish::Portable { zip, .. } = &step {
-        let mut writer = zip::ZipWriter::new(std::fs::File::create(zip).unwrap());
-        writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/artcraft-launcher.exe", zip::write::SimpleFileOptions::default()).unwrap();
-        writer.write_all(&std::fs::read(system_program("cmd.exe")).unwrap()).unwrap();
-        writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/portable.txt", zip::write::SimpleFileOptions::default()).unwrap();
-        writer.finish().unwrap();
-    }
+    let (exe, zip) = portable_update(dir.path());
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     mark_installed(&paths, &release);
     let denied = |_: &Path| Err("couldn't start the launcher (denied)".to_owned());
     assert!(finish_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), &paths, 4242, exe.clone(), &step, false, &exited, &denied).is_err());
@@ -1161,9 +1257,26 @@ fn a_standalone_copy_that_becomes_portable_finds_the_outcome_beside_it() {
     assert_eq!(take_outcome(&after, "0.2.0"), Some(Outcome::Failed("couldn't start the launcher (denied)".into())));
 }
 
-/// A portable update of the launcher to 0.2.0 in `dir`: its exe and the step.
+/// The helper unpacks a portable zip only when it is still the file the app checked, also when every
+/// program in the other file is signed.
 #[cfg(windows)]
-fn portable_update(dir: &Path) -> (PathBuf, Finish) {
+#[trial]
+fn a_portable_update_requires_the_checked_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, zip) = portable_update(dir.path());
+    let tmp = dir.path().join(PORTABLE_STAGING);
+    let step = Finish::Portable { zip: zip.clone(), sha256: "a1".repeat(32), tmp: tmp.clone() };
+    let wait = std::time::Duration::from_secs(5);
+    let error = run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, wait).unwrap_err();
+    assert_eq!(error, install::CHANGED_ERROR);
+    assert_eq!(std::fs::read(&exe).unwrap(), b"0.1.0");
+    assert!(!has_portable_marker(&exe));
+    assert!(!zip.exists() && !tmp.exists());
+}
+
+/// A portable update of the launcher to 0.2.0 in `dir`, with `portable.txt`: its exe and the zip.
+#[cfg(windows)]
+fn portable_update(dir: &Path) -> (PathBuf, PathBuf) {
     use std::io::Write;
     let folder = dir.join("ArtCraft Launcher");
     std::fs::create_dir_all(&folder).unwrap();
@@ -1173,8 +1286,9 @@ fn portable_update(dir: &Path) -> (PathBuf, Finish) {
     let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
     writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/artcraft-launcher.exe", zip::write::SimpleFileOptions::default()).unwrap();
     writer.write_all(&std::fs::read(system_program("cmd.exe")).unwrap()).unwrap();
+    writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/portable.txt", zip::write::SimpleFileOptions::default()).unwrap();
     writer.finish().unwrap();
-    (exe, Finish::Portable { zip, tmp: dir.join(PORTABLE_STAGING) })
+    (exe, zip)
 }
 
 /// Only `/usr/bin/<id>` is checked against the package databases, as before the launcher's
@@ -1234,8 +1348,14 @@ fn update_refuses_a_link_that_is_not_its_releases_own() {
     let install = Install::AppImage(dir.path().join("launcher.AppImage"));
     use crate::{Arch, Os};
     let platform = Platform { os: Os::Linux, arch: Arch::X64 };
-    let result = update(&crate::suite::LAUNCHER, &install, &release, platform, &http, &paths, &stop, &mut phase, &last, Some("0.2.0"));
-    assert!(result.unwrap_err().contains("isn't the one its release publishes"));
+    let mut refusal = |running: &str| {
+        update(&crate::suite::LAUNCHER, &install, &release, platform, &http, &paths, &stop, &mut phase, &last, Some(running)).unwrap_err()
+    };
+    assert!(refusal("0.2.0").contains("isn't the one its release publishes"));
+    // A development build of 0.3.0 gets past the version check to the link check; a build that
+    // already holds 0.3.0 does not.
+    assert!(refusal("0.3.0-dev").contains("isn't the one its release publishes"));
+    assert!(refusal("0.3.0-integration.20261120.a20dfd16").contains("is not newer than"));
 }
 
 /// [`release_tarball`], with entries that `more` appends after the files.
@@ -1297,7 +1417,7 @@ fn an_unreadable_folder_in_the_release_stops_the_update_before_anything_changes(
         b.append_data(&mut h, "pdfcraft-9.9.9-linux-x86_64/share/pdfcraft/models/", &[][..]).unwrap();
     });
     let paths = Paths::under(&dir.path().join("data"));
-    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap_err();
+    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap_err();
     assert!(
         error.starts_with("couldn't read ") && error.contains("pdfcraft-9.9.9-linux-x86_64/share/pdfcraft/models ("),
         "the error names the folder: {error}"
@@ -1325,9 +1445,43 @@ fn a_release_without_shared_files_still_updates_a_prefix() {
     let tarball = dir.path().join("new.tar.gz");
     release_tarball(&tarball, &[("bin/pdfcraft", b"new app")]);
     let paths = Paths::under(&dir.path().join("data"));
-    replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap();
+    replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap();
     assert_eq!(std::fs::read(&exe).unwrap(), b"new app");
     assert_eq!(std::fs::read(prefix.join("share/pdfcraft/a.txt")).unwrap(), b"old data");
+}
+
+#[cfg(unix)]
+#[trial]
+fn a_release_changed_after_its_check_does_not_replace_a_standalone_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("pdfcraft");
+    std::fs::write(&exe, b"old app").unwrap();
+    let tarball = dir.path().join("new.tar.gz");
+    release_tarball(&tarball, &[("bin/pdfcraft", b"checked app")]);
+    let download = checked(tarball.clone());
+    release_tarball(&tarball, &[("bin/pdfcraft", b"another app")]);
+    let paths = Paths::under(&dir.path().join("data"));
+    let result = replace_standalone(&crate::suite::PDFCRAFT, &paths, &download, &exe);
+    assert_eq!(result, Err(install::CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read(&exe).unwrap(), b"old app");
+    assert_eq!(std::fs::read_dir(&paths.cache).unwrap().count(), 0, "nothing stays in the cache");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_appimage_changed_after_its_check_does_not_replace_the_running_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (new, running) = (dir.path().join("new"), dir.path().join("app.AppImage"));
+    std::fs::write(&new, b"checked").unwrap();
+    std::fs::write(&running, b"old").unwrap();
+    let download = checked(new.clone());
+    std::fs::write(&new, b"changed").unwrap();
+    assert_eq!(replace_appimage(&download, &running), Err(install::CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read(&running).unwrap(), b"old");
+    assert_eq!(walk(dir.path()).len(), 2, "the partial copy is removed");
+    std::fs::write(&new, b"checked").unwrap();
+    replace_appimage(&download, &running).unwrap();
+    assert_eq!(std::fs::read(&running).unwrap(), b"checked");
 }
 
 #[cfg(unix)]
@@ -1346,7 +1500,7 @@ fn a_release_with_a_link_for_its_shared_files_stops_the_update() {
     let outside = dir.path().join("outside");
     release_tarball_with(&tarball, &[("bin/pdfcraft", b"new app")], |b| append_release_link(b, "share", &outside));
     let paths = Paths::under(&dir.path().join("data"));
-    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap_err();
+    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap_err();
     assert!(error.ends_with("pdfcraft-9.9.9-linux-x86_64/share isn't a folder"), "{error}");
     assert_eq!(std::fs::read(&exe).unwrap(), b"old app");
     assert!(!prefix.join("share/pdfcraft/a.txt").exists(), "nothing is copied in through the link");
@@ -1368,7 +1522,7 @@ fn a_release_with_a_link_for_its_programs_stops_the_update() {
     let tarball = dir.path().join("new.tar.gz");
     release_tarball_with(&tarball, &[("share/pdfcraft/a.txt", b"new data")], |b| append_release_link(b, "bin", &outside));
     let paths = Paths::under(&dir.path().join("data"));
-    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap_err();
+    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap_err();
     assert!(error.ends_with("pdfcraft-9.9.9-linux-x86_64/bin isn't a folder"), "{error}");
     assert_eq!(std::fs::read(&exe).unwrap(), b"old app");
     assert_eq!(std::fs::read(prefix.join("bin/pdfcraft-cli")).unwrap(), b"old cli");

@@ -31,7 +31,7 @@ pub use emit::sub_node_id;
 pub(crate) use emit::{FaceFacts, Own, PopupShown, hide_exiting_content, report, report_layer, report_modal};
 pub use live::announce;
 pub use live::announce_focus_entry;
-pub(crate) use live::{begin_pass as begin_live_pass, end_pass as end_live_pass};
+pub(crate) use live::{begin_pass as begin_live_pass, end_focus as end_live_focus, end_pass as end_live_pass};
 pub use scope::{FieldLabel, FieldLabelRole};
 
 /// Makes `parent` the node `id` attaches to. Call it before the node of `id` is created.
@@ -60,6 +60,13 @@ pub(crate) fn hide(ctx: &egui::Context, id: Id) {
 /// gives it among the group's members of the pass.
 pub(crate) fn write_set_position(ctx: &egui::Context, id: Id, position: SetPosition) {
     adapter::write_set_position(ctx, id, position.index, position.size);
+}
+
+/// Reports `key` as the access key of the node of the component `id`, which reported itself in this pass: a host whose
+/// controls do not know their key (a form row's, which a request for the row's stop reaches) tells assistive
+/// technology the key after the control showed. A component with no node this pass is left as it is.
+pub fn report_access_key(ctx: &egui::Context, id: Id, key: char) {
+    adapter::write_access_key(ctx, id, key);
 }
 
 /// Takes the node of `id` out of what assistive technology reports and keeps its children in their place: a
@@ -145,7 +152,7 @@ impl Name {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Numeric {
-    /// The value, `None` while it has none (a mixed selection).
+    /// The value, `None` while it has none (a mixed selection). NaN and infinity reach assistive technology as no value.
     pub value: Option<f64>,
     /// The range; a slider needs a finite one.
     pub range: RangeInclusive<f64>,
@@ -156,17 +163,32 @@ pub struct Numeric {
     pub wraps: bool,
     /// The value as the component words it ("40.0", "50 %"); assistive technology reads it in place of the number.
     pub text: Option<String>,
+    /// Whether assistive technology may set the value: an enabled node that is not read-only declares `SetValue`. Clear
+    /// it for a number that is only shown (a meter, a progress bar).
+    pub settable: bool,
 }
 
 impl Numeric {
-    /// A value in a range.
+    /// A value in a range, which assistive technology may set.
     pub fn new(value: f64, range: RangeInclusive<f64>) -> Self {
-        Numeric { value: Some(value), range, step: None, wraps: false, text: None }
+        Numeric { value: Some(value), range, step: None, wraps: false, text: None, settable: true }
     }
 
-    /// A range with no value.
+    /// A range with no value, which assistive technology may set.
     pub fn empty(range: RangeInclusive<f64>) -> Self {
-        Numeric { value: None, range, step: None, wraps: false, text: None }
+        Numeric { value: None, range, step: None, wraps: false, text: None, settable: true }
+    }
+
+    /// Whether assistive technology may set the value. With `false` the node declares no `SetValue`.
+    #[must_use]
+    pub fn settable(mut self, settable: bool) -> Self {
+        self.settable = settable;
+        self
+    }
+
+    /// The value assistive technology gets: `None` also for NaN and infinity.
+    pub(crate) fn reported_value(&self) -> Option<f64> {
+        self.value.filter(|value| value.is_finite())
     }
 
     /// The step of an increment or decrement.
@@ -191,16 +213,38 @@ impl Numeric {
     }
 }
 
+/// The level of a heading, a list item or a tree item. AccessKit counts levels from zero and a screen reader says them
+/// from one, so a level is made by the constructor that names the count its number is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OutlineLevel(usize);
+
+impl OutlineLevel {
+    /// The level a screen reader calls `level`: the top one is 1, and 0 is read as 1.
+    pub const fn from_one(level: usize) -> Self {
+        OutlineLevel(level.saturating_sub(1))
+    }
+
+    /// The level `depth` steps below the top one, which is 0: the depth of a tree's row.
+    pub const fn from_zero(depth: usize) -> Self {
+        OutlineLevel(depth)
+    }
+
+    /// The steps below the top level, as AccessKit counts: 0 for the top one.
+    pub const fn depth(self) -> usize {
+        self.0
+    }
+}
+
 /// A node's place in its set, on the closed list of items it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SetPosition {
     /// The zero-based index.
     pub index: usize,
-    /// The number of items, when known.
+    /// The number of items, when known. The finished tree has it on the node that holds the items.
     pub size: Option<usize>,
     /// The depth in a tree.
-    pub level: Option<usize>,
+    pub level: Option<OutlineLevel>,
     /// The number of columns, when the item is a row of a grid.
     pub columns: Option<usize>,
 }
@@ -227,7 +271,7 @@ impl SetPosition {
 
     /// At depth `level`.
     #[must_use]
-    pub const fn level(mut self, level: usize) -> Self {
+    pub const fn level(mut self, level: OutlineLevel) -> Self {
         self.level = Some(level);
         self
     }
@@ -320,7 +364,7 @@ pub struct Access {
     pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
     pub(crate) has_popup: Option<PopupKind>,
-    pub(crate) level: Option<usize>,
+    pub(crate) level: Option<OutlineLevel>,
     pub(crate) position: Option<SetPosition>,
     pub(crate) grid: GridPlace,
     pub(crate) required: bool,
@@ -344,9 +388,19 @@ pub struct Access {
     pub(crate) keeps_name: bool,
     /// The tooltip does not describe the node.
     pub(crate) untipped: bool,
+    /// The own node declares no `Click` though the component senses a click.
+    pub(crate) no_click: bool,
 }
 
 impl Access {
+    /// The component's own node declares no `Click`, for a component whose press acts on the part under the pointer
+    /// (a lane of steps): a click on the whole would name none of them. The parts declare theirs
+    /// ([`SubNode::click`]).
+    pub fn no_click(&mut self) -> &mut Self {
+        self.no_click = true;
+        self
+    }
+
     /// The component's own node reports no automation key, because the component gave its key to one of its parts
     /// or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
     pub fn key_moved(&mut self) -> &mut Self {
@@ -437,7 +491,7 @@ impl Access {
     }
 
     /// The heading level or tree depth.
-    pub fn level(&mut self, level: usize) -> &mut Self {
+    pub fn level(&mut self, level: OutlineLevel) -> &mut Self {
         self.level = Some(level);
         self
     }
@@ -619,7 +673,7 @@ pub struct SubNode {
     /// A description.
     pub description: Option<String>,
     /// A numeric value: the value, its range and, with a step, the Increment and Decrement actions; SetValue is
-    /// declared with any numeric value. Increment and Decrement arrive as `take_access` requests naming the part,
+    /// declared with any numeric value that is [`settable`](Numeric::settable). Increment and Decrement arrive as `take_access` requests naming the part,
     /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
     /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
     pub numeric: Option<Numeric>,
@@ -631,12 +685,15 @@ pub struct SubNode {
     pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
+    /// Whether the part is selected (a picked key of a line), written as a component node's selected state is; `None`
+    /// says nothing.
+    pub selected: Option<bool>,
     /// The place in a closed set.
     pub position: Option<SetPosition>,
     /// The indexes of a cell.
     pub grid: GridPlace,
     /// The heading level or tree depth.
-    pub level: Option<usize>,
+    pub level: Option<OutlineLevel>,
     pub(crate) sort: Option<bool>,
     /// The column header sorts when activated: the node declares a sort direction even while the column is unsorted.
     pub(crate) sortable: bool,
@@ -654,6 +711,13 @@ pub struct SubNode {
     pub flags: Flags,
     pub(crate) custom_actions: Vec<(i32, Label)>,
     pub(crate) steps: bool,
+    /// The node declares `Click` though its part senses none.
+    pub(crate) click: bool,
+    /// Expand and Collapse on the node of a part with no focus stop are a click on the part.
+    pub(crate) expands_by_click: bool,
+    /// The component is read-only and refuses the activation or click that Expand and Collapse on this node become,
+    /// so the node offers neither. The report step fills it.
+    pub(crate) refuses_expand: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
     /// The part name `automation_key` recorded, composed with the owner's key at report time.
@@ -661,7 +725,8 @@ pub struct SubNode {
     /// The whole key the node reports as its author id.
     pub(crate) key: Option<std::sync::Arc<str>>,
     /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
-    /// body is document content (`Collection::body_is_document`).
+    /// body is document content (`Collection::body_is_document`), or a member or a part's face
+    /// that declares `Props::ltr_axis`.
     pub(crate) ltr_axis: bool,
 }
 
@@ -682,6 +747,7 @@ impl SubNode {
             color: None,
             orientation: None,
             expanded: None,
+            selected: None,
             position: None,
             grid: GridPlace::default(),
             level: None,
@@ -699,6 +765,9 @@ impl SubNode {
             flags: Flags::empty(),
             custom_actions: Vec::new(),
             steps: false,
+            click: false,
+            expands_by_click: false,
+            refuses_expand: false,
             bounds: None,
             run: None,
             key_part: None,
@@ -754,8 +823,15 @@ impl SubNode {
         self
     }
 
+    /// Declares `Click` on the node of a focusable part whose press the whole component takes (a step of a lane): the
+    /// click moves the focus to the part and activates it, as Enter on it does.
+    pub fn click(&mut self) -> &mut Self {
+        self.click = true;
+        self
+    }
+
     /// The heading level or tree depth.
-    pub fn level(&mut self, level: usize) -> &mut Self {
+    pub fn level(&mut self, level: OutlineLevel) -> &mut Self {
         self.level = Some(level);
         self
     }
@@ -803,6 +879,17 @@ impl SubNode {
     /// Whether the sub-node's popup or region is open.
     pub fn expanded(&mut self, on: bool) -> &mut Self {
         self.expanded = Some(on);
+        self
+    }
+
+    /// Makes Expand and Collapse on the node of a part with no focus stop a click on the part, for a part whose click
+    /// opens and closes what [`expanded`](Self::expanded) reports: a later row of a link that wraps. The component
+    /// reads it as it reads AccessKit's Click on the part, and a read-only component offers neither action there.
+    /// Where the app opens and closes it, `Component::part_expanded` says which it is when the request arrives.
+    /// Without this the part gets the request itself (`Intents::take_access_where`). A part with a focus stop takes
+    /// both as its activation, with or without this.
+    pub fn expands_by_click(&mut self) -> &mut Self {
+        self.expands_by_click = true;
         self
     }
 

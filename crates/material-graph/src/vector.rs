@@ -259,9 +259,9 @@ pub fn stroke(polys: &[Poly], width: f32) -> Vec<Poly> {
                 continue;
             }
             let (nx, ny) = (-dy / l * hw, dx / l * hw);
-            // quad wound the same way as the discs (counter-clockwise in y-down screen terms)
+            // Start on the minus-normal side so the quad winds the same way as the discs.
             out.push(Poly {
-                pts: vec![[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [b[0] - nx, b[1] - ny], [a[0] - nx, a[1] - ny]],
+                pts: vec![[a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny], [b[0] + nx, b[1] + ny], [a[0] + nx, a[1] + ny]],
                 closed: true,
             });
         }
@@ -273,16 +273,6 @@ pub fn stroke(polys: &[Poly], width: f32) -> Vec<Poly> {
         }
         if let [q] = *p.pts.as_slice() {
             disc(q, &mut out);
-        }
-    }
-    // normalise winding so overlapping pieces add up instead of cancelling
-    for q in out.iter_mut() {
-        let mut area = 0.0;
-        for (a, b) in q.pts.iter().zip(q.pts.iter().cycle().skip(1)) {
-            area += a[0] * b[1] - b[0] * a[1];
-        }
-        if area < 0.0 {
-            q.pts.reverse();
         }
     }
     out

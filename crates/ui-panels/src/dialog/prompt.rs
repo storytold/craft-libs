@@ -90,21 +90,10 @@ pub(super) fn buttons(env: &Env, replies: Vec<Reply>) -> Vec<FooterButton> {
         .collect()
 }
 
-/// Adds the "Apply to All" box (`label`) under `prompt`'s message while `remaining`, the documents still asked about
-/// this one included, is above one. `hosted` is the dialog's own field on the dialog host; without one the box keeps
-/// its state in memory. `ticked` starts at the hosted state and holds the box's state once the prompt is shown.
-/// `enabled` is off while the prompt's answers wait, so the box cannot change an answer already given.
-pub(super) fn apply_to_all<'a>(
-    prompt: Prompt<'a>,
-    label: Label,
-    remaining: usize,
-    hosted: Option<&'a mut bool>,
-    ticked: &'a mut bool,
-    enabled: bool,
-) -> Prompt<'a> {
-    if remaining <= 1 {
-        return prompt;
-    }
+/// Adds the "Apply to All" box (`label`) under `prompt`'s message. `hosted` is the dialog's own field on the dialog host;
+/// without one the box keeps its state in memory. `ticked` starts at the hosted state and holds the box's state once the
+/// prompt is shown. `enabled` is off while the prompt's answers wait, so the box cannot change an answer already given.
+pub(super) fn apply_to_all<'a>(prompt: Prompt<'a>, label: Label, hosted: Option<&'a mut bool>, ticked: &'a mut bool, enabled: bool) -> Prompt<'a> {
     let mut hosted = hosted;
     prompt.extras(move |ui| {
         let bind = hosted.as_mut().map_or_else(Bind::kept, |value| Bind::bound(&mut **value));
@@ -229,8 +218,8 @@ pub enum PromptLook {
     Message,
 }
 
-/// A question with answers: a dialog on the modal preset, centred and not movable, with a message, optional extras
-/// and one footer button per answer. [`PromptLook`] sets its layout.
+/// A modal question with a message, optional extras and one footer button per answer. It opens centred and
+/// moves by its title band. [`PromptLook`] sets its layout.
 ///
 /// - Answers: `FooterButton`s with a `DialogRole` each, placed in the platform's order. A bare letter given with
 ///   `FooterButton::letter` answers while the focus is inside the prompt and no text part owns keys; on Windows and

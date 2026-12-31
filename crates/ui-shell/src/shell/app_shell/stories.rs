@@ -1,12 +1,14 @@
 //! Stories of `AppShell` and `ShellRegion`.
 
 use super::{AppShell, PageKind, ShellRegion};
+use crate::bars::{Bar, BarKind};
 use crate::buttons::Button;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::Dialog;
 use crate::display::Text;
 use crate::layout_components::Grid;
+use crate::layout_components::Row;
 use crate::runtime::commands::CommandScope;
 use crate::runtime::env::WindowKey;
 use crate::shell::{BarGrip, CanvasPanel, OptionsBarPlace, ScreenMode, ScreenModeButton, ScreenModeSet, Slot};
@@ -43,6 +45,79 @@ fn app_shell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             |_| Some(0),
             |ui, _, _| {
                 Text::new("Tools").show(ui);
+            },
+        )
+        .body(|ui, _, _| {
+            Text::new("Document").show(ui);
+        })
+        .show_at(ui, room, &mut ())
+        .into()
+}
+
+/// A title slot as tall as its content holding a title bar whose content is a tool bar of two rows (a desk bar): the
+/// slot takes both rows' height and the body starts under the second.
+#[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
+fn app_shell_two_row_title(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let room = stage(ui);
+    let two = std::num::NonZeroU8::MIN.saturating_add(1);
+    AppShell::new(WindowKey::main())
+        .title(
+            Slot::new(crate::shell::slots::TITLE).size(crate::shell::SlotSize::Content),
+            |_| None,
+            move |ui, _, _| {
+                let captions = vec![crate::shell::Caption::Minimize, crate::shell::Caption::Maximize, crate::shell::Caption::Close];
+                let layout = craft_window::Layout { left: Vec::new(), right: captions };
+                let frame = crate::shell::Frame::Integrated(crate::shell::Captions { family: crate::shell::CaptionFamily::Windows, layout });
+                crate::shell::TitleBar::new().frame(frame).show_fitted(
+                    ui,
+                    |ui, _| {
+                        Bar::new("Desk", BarKind::Tool).rows(two).show(ui, |ui, _| {
+                            Row::new().fill_width().show(ui, |ui, _| {
+                                for label in ["Play", "Stop", "Record"] {
+                                    Button::new(label).show(ui);
+                                }
+                                Text::new("1:01:00").show(ui);
+                            });
+                            Row::new().fill_width().show(ui, |ui, _| {
+                                Text::new("File  Edit  Add  Patterns  View").show(ui);
+                                Button::new("Line").show(ui);
+                            });
+                        });
+                    },
+                    |_, _| {},
+                );
+            },
+        )
+        .body(|ui, _, _| {
+            Text::new("Document").show(ui);
+        })
+        .show_at(ui, room, &mut ())
+        .into()
+}
+
+/// The same desk bar of two rows in a top slot as tall as its content, under a frame the OS draws: the slot takes both
+/// rows' height.
+#[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
+fn app_shell_two_row_top(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let room = stage(ui);
+    let two = std::num::NonZeroU8::MIN.saturating_add(1);
+    AppShell::new(WindowKey::main())
+        .top(
+            Slot::new("options").reveal().label("Options").size(crate::shell::SlotSize::Content),
+            |_| None,
+            move |ui, _, _| {
+                Bar::new("Desk", BarKind::Tool).rows(two).show(ui, |ui, _| {
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        for label in ["Play", "Stop", "Record"] {
+                            Button::new(label).show(ui);
+                        }
+                        Text::new("1:01:00").show(ui);
+                    });
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        Text::new("File  Edit  Add  Patterns  View").show(ui);
+                        Button::new("Line").show(ui);
+                    });
+                });
             },
         )
         .body(|ui, _, _| {

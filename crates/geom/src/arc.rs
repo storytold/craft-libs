@@ -25,7 +25,7 @@ impl ArcPath {
     pub fn new(path: &PathData) -> Self {
         let mut segs = Vec::new();
         let mut cum = 0.0;
-        for s in path.to_bezpath().segments() {
+        for s in path.path_segments() {
             let l = crate::path::measured_arclen(&s, ACCURACY);
             if l.is_finite() && l > 1e-9 {
                 segs.push((s, cum, l));
