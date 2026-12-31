@@ -29,6 +29,8 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32 + 1;
 
 /// Oldest schema this build can still upgrade.
 pub const OLDEST_SCHEMA: u32 = 1;
+/// The oldest version an envelope can be stamped with: a schema 1 file is the bare project, without one.
+const OLDEST_ENVELOPE: u32 = 2;
 
 /// Documents from this schema on have the current shape and only lack what was added since, so
 /// they are read as they are.
@@ -197,11 +199,11 @@ pub fn encode<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generat
     encode_at(project, view, generator, pretty, SCHEMA_VERSION)
 }
 
-/// [`encode`], stamped `schema_version` (at most [`SCHEMA_VERSION`]). For a project that uses
+/// [`encode`], stamped `schema_version` (at least 2, at most [`SCHEMA_VERSION`]). For a project that uses
 /// nothing a later schema added: builds that read up to that version still open its file. The
 /// caller says so; the project is not looked at.
 pub fn encode_at<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generator: String, pretty: bool, schema_version: u32) -> Vec<u8> {
-    let schema_version = schema_version.clamp(OLDEST_SCHEMA, SCHEMA_VERSION);
+    let schema_version = schema_version.clamp(OLDEST_ENVELOPE, SCHEMA_VERSION);
     let envelope = EnvelopeOut { format: FORMAT_ID, schema_version, generator, project, view };
     let result = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
     result.unwrap_or_default()
@@ -231,7 +233,7 @@ pub fn encode_with_thumbnail_at<P: Serialize, V: Serialize>(
     pretty: bool,
     schema_version: u32,
 ) -> Vec<u8> {
-    let schema_version = schema_version.clamp(OLDEST_SCHEMA, SCHEMA_VERSION);
+    let schema_version = schema_version.clamp(OLDEST_ENVELOPE, SCHEMA_VERSION);
     let envelope =
         EnvelopeWithThumbnail { format: FORMAT_ID, schema_version, thumbnail: thumbnail.map(Thumbnail::to_json), generator, project, view };
     let result = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
@@ -528,6 +530,21 @@ mod tests {
         let (env, found) = decode::<Value>(&with(SCHEMA_VERSION - 1)).unwrap();
         assert_eq!((found, env.thumbnail), (SCHEMA_VERSION - 1, Some(thumb.clone())));
         assert_eq!(detect_bytes(&with(SCHEMA_VERSION + 5)).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_file_is_never_stamped_older_than_the_envelope() {
+        // schema 1 is the bare project: an envelope stamped 1 would be wrapped a second time on reading
+        let project = json!({"items": {}, "root": {}});
+        let thumb = Thumbnail::from_rgba8(2, 2, &[200u8; 2 * 2 * 4]).unwrap();
+        for version in [0, 1, 2] {
+            let plain = encode_at(&project, None::<&Value>, "test".into(), false, version);
+            let with = encode_with_thumbnail_at(&project, None::<&Value>, Some(&thumb), "test".into(), false, version);
+            for bytes in [plain, with] {
+                let (env, found) = decode::<Value>(&bytes).unwrap();
+                assert_eq!((found, env.project), (2, project.clone()), "asked for {version}");
+            }
+        }
     }
 
     #[test]
