@@ -95,16 +95,19 @@ impl<'a> StripImage<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BrushStrokeStripStyle {
+    /// The surface under the picture, which covers it but where the picture is transparent.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The least size: the band's height. The picture fills the strip's rect: padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The stroke preview strip: the app's rendering of the test stroke, kept as a texture by its [`Revision`]. The
 /// render closure runs only when the revision or the strip's size in pixels changes.
 ///
-/// - **Look.** The field well, the full width it is offered and the large thumbnail side high; the image fills it.
+/// - **Look.** The field well, the full width it is offered and the preview band's height (`size.thumb.band`); the
+///   image fills it.
 /// - **AccessKit.** An image named by the label.
 #[derive(Clone, craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
@@ -130,7 +133,7 @@ impl Component for BrushStrokeStrip<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: BrushStrokeStripStyleKey) -> BrushStrokeStripStyle {
-        BrushStrokeStripStyle { surface: cx.text_well(), metrics: Metrics::new().min_size(Vec2::new(0.0, cx.tokens.size.thumb.lg)) }
+        BrushStrokeStripStyle { surface: cx.text_well(), metrics: Metrics::new().min_size(Vec2::new(0.0, cx.tokens.size.thumb.band)) }
     }
 
     fn fills(&self) -> Option<Axis> {

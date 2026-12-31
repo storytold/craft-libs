@@ -5,20 +5,22 @@ use std::collections::HashMap;
 
 use craft_color_ui::gradient::GradientStops;
 use craft_theme::{Srgba, TypeRole};
-use craft_ui::contract::{CommandSet as _, Entry, NoValue, Outcome, Pages, Pattern, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CommandSet as _, Entry, NoValue, Outcome, Pages, Pattern, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Text};
+use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetFns, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::text::RangeAlert;
+use craft_ui::text::{RangeAlert, TextField};
 use egui::{Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
 use super::contour::{ContourAction, ContourRequest, ContourSampler};
+use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use super::list::{LayerStyleCommand, ListAction, effect_list};
-use super::page::{PageInput, effect_page, push_edit};
+use super::page::{PageInput, PatternPickerFn, effect_page, push_edit};
 use super::styles::styles_page;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 
@@ -60,6 +62,12 @@ pub struct LayerStyleOutput {
     /// over the request as a child of the Layer Style dialog, previews from its current contour and answers with
     /// [`LayerStyleDialog::set_contour`].
     pub edit_contour: Option<ContourRequest>,
+    /// A gradient field's thumbnail was clicked (with [`LayerStyleDialog::gradient_dialog`]): the host opens its
+    /// Gradient Editor over the request as a child of the Layer Style dialog and answers with
+    /// [`LayerStyleDialog::set_gradient`] (OK), or leaves the gradient as it was (Cancel).
+    pub edit_gradient: Option<GradientRequest>,
+    /// A request for the host's gradient presets from a gradient field's gear menu or New button.
+    pub gradient_action: Option<GradientAction>,
     /// A parameter value the page shows from a default the draft lacks (a Pattern Overlay with no pattern shows the
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
@@ -68,6 +76,10 @@ pub struct LayerStyleOutput {
     pub range_alert: Option<(RangeAlert, egui::Id)>,
     /// The Opacity field was emptied and keeps its previous value, with the editing stop the alert should return to.
     pub invalid_entry: Option<(RangeAlert, egui::Id)>,
+    /// The Name field's text after this pass, when it differs from [`LayerStyleDraft::name`]: what was typed, or the
+    /// name from before the typing after an Escape. It is no style edit, so it never reaches the history;
+    /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft.
+    pub name: Option<String>,
 }
 
 impl Outcome for LayerStyleOutput {
@@ -79,13 +91,18 @@ impl Outcome for LayerStyleOutput {
 }
 
 impl LayerStyleOutput {
-    /// Writes the view state this pass reported (page, Blend If channel) and the
+    /// Writes the view state this pass reported (page, Blend If channel), the Name field's text and the
     /// [`fill_default`](LayerStyleOutput::fill_default) into `draft`. The style edit is the host's, as its history rules
     /// apply it.
     pub fn apply_view(&self, draft: &mut LayerStyleDraft) {
+        if let Some(name) = &self.name {
+            draft.name = Some(name.clone());
+        }
         if let Some(page) = self.page {
             draft.page = page;
         }
+        // List actions ran on the pass's copy of the draft. Deleting the dragged instance moves the page off it.
+        draft.end_left_pattern_drag();
         if let Some(channel) = self.blend_if_channel {
             draft.blend_if_channel = channel;
         }
@@ -99,6 +116,8 @@ impl LayerStyleOutput {
 /// between. The host owns the frame (a dialog with OK, Cancel and Alt+Cancel Reset), the draft, the engine and the
 /// preview.
 ///
+/// - The Name field, above the list on every page, while the draft has a [`LayerStyleDraft::name`]: its text is
+///   reported in [`LayerStyleOutput::name`]. It leaves Enter to the host's OK and Escape to the host's Cancel.
 /// - The list ([`LayerStyleCommand`] holds its `+` and `−` keys): Styles, Blending Options, the effects, with muted
 ///   names for effects that are off and dimmed rows for absent ones. Under it its bar adds an effect through the fx
 ///   menu, moves the effect the page shows among those of its kind and deletes it; [`LayerStyleOutput::edit`] carries
@@ -126,40 +145,103 @@ pub struct LayerStyleDialog<'a> {
     label: Label,
     draft: &'a LayerStyleDraft,
     channel_names: &'a [String],
+    blend_if_names: Option<&'a [String]>,
+    blend_if_entries: Option<&'a [Entry<usize>]>,
     specs: Option<&'a [EffectSpec]>,
     blend_keys: Option<&'a HashMap<String, String>>,
     blend_modes: &'a [Entry<String>],
     blending_options_modes: Option<&'a [Entry<String>]>,
     patterns: Option<&'a PresetSource<'a, String>>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
     gradient_presets: &'a [(String, GradientStops)],
+    gradient_groups: &'a [GradientPresetGroup],
+    gradient_dialog: bool,
+    blend_if_ramp_ends: &'a [Srgba],
 }
 
 impl<'a> LayerStyleDialog<'a> {
     /// The body named `label` over `draft`; `channel_names` are the document's colour channels ("R", "G", "B"; "C", "M",
-    /// "Y", "K"; "L", "a", "b"; "Gray") for the Channels checks and Blend If.
+    /// "Y", "K"; "L", "a", "b"; "Gray") for the Channels checks, one check each, and for Blend If without
+    /// [`blend_if_names`](Self::blend_if_names) and [`blend_if_entries`](Self::blend_if_entries). An empty list draws
+    /// the "Channels:" label with no check.
     pub fn new(label: impl Into<Label>, draft: &'a LayerStyleDraft, channel_names: &'a [String]) -> Self {
         LayerStyleDialog {
             label: label.into(),
             draft,
             channel_names,
+            blend_if_names: None,
+            blend_if_entries: None,
             specs: None,
             blend_keys: None,
             blend_modes: &[],
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: &[],
             sampler: None,
             style_presets: None,
             gradient_presets: &[],
+            gradient_groups: &[],
+            gradient_dialog: false,
+            blend_if_ramp_ends: &[],
         }
+    }
+
+    /// The names of the Blend If entries, one per entry of
+    /// [`Blending::blend_if`](crate::layer_style::Blending::blend_if) in order ("Gray", "Red", "Green",
+    /// "Blue"; "Lightness", "a", "b"), used as given. Without them the entries take the channel names, with Gray first
+    /// when the style has one entry more than names. The Channels checks keep the channel names, so an empty list
+    /// there draws the Channels label with no check box.
+    pub fn blend_if_names(mut self, names: &'a [String]) -> Self {
+        self.blend_if_names = Some(names);
+        self
+    }
+
+    /// The Blend If entries the select lists, in this order and shown as given: each [`Entry`]'s value is the
+    /// [`BlendIf::channel`](crate::layer_style::BlendIf::channel) it stands for (`Entry::new(0, "Gray")`,
+    /// `Entry::new(1, "Red")`, …; for Lab `Entry::new(1, "Lightness")`, `Entry::new(2, "a")`, `Entry::new(3, "b")`).
+    /// An entry of the style that none of them names is not listed and keeps its ranges; an entry whose channel the
+    /// style lacks is skipped, and of several with one channel only the first is listed. When
+    /// [`LayerStyleDraft::blend_if_channel`] is not a listed entry, the page shows the first listed one. Without this
+    /// the select lists every entry, named from the channel names with Gray first unless there are as many entries as
+    /// names, or by [`blend_if_names`](Self::blend_if_names) when given; these entries take its place. The Channels
+    /// checks keep the channel names either way.
+    pub fn blend_if_entries(mut self, entries: &'a [Entry<usize>]) -> Self {
+        self.blend_if_entries = Some(entries);
+        self
+    }
+
+    /// The colour each Blend If entry's bars ramp to from black, by the entry's position in the style's Blend If
+    /// list (white, red, green, blue for Gray, Red, Green, Blue in an RGB document). An entry past the end of `colors`
+    /// ramps to white, as every entry does by default.
+    pub fn blend_if_ramp_ends(mut self, colors: &'a [Srgba]) -> Self {
+        self.blend_if_ramp_ends = colors;
+        self
     }
 
     /// The gradient presets a Gradient field's select offers, by name. Without presets the field shows only the editor.
     pub fn gradient_presets(mut self, presets: &'a [(String, GradientStops)]) -> Self {
         self.gradient_presets = presets;
+        self
+    }
+
+    /// The gradient presets in folders, for the popup of a gradient field ([`gradient_dialog`](Self::gradient_dialog));
+    /// without folders the popup lists [`gradient_presets`](Self::gradient_presets) at its top level.
+    pub fn gradient_groups(mut self, groups: &'a [GradientPresetGroup]) -> Self {
+        self.gradient_groups = groups;
+        self
+    }
+
+    /// The host opens a Gradient Editor dialog for [`LayerStyleOutput::edit_gradient`]: each Gradient field shows as a
+    /// [`GradientField`](super::GradientField), a thumbnail with the arrow to the presets and the Check field that
+    /// follows it in the spec (Gradient Overlay's Reverse) beside it, instead of the preset select over the stop bar.
+    pub fn gradient_dialog(mut self, on: bool) -> Self {
+        self.gradient_dialog = on;
         self
     }
 
@@ -196,6 +278,20 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// The host's settings for the picker of every Pattern field ([`PatternPickerFn`]): a gear menu, the field's
+    /// thumbnail size, groups closed until the user opens one. Without them the picker keeps its defaults.
+    pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn<'a>) -> Self {
+        self.pattern_picker = Some(adjust);
+        self
+    }
+
+    /// The title of an effect page's group by effect, in place of the effect's name that heads the page above it
+    /// (Pattern Overlay's group titled "Pattern"); an effect without one keeps its name.
+    pub fn group_titles(mut self, titles: &'a HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
+        self
+    }
+
     /// The host's contour library, after the built-in presets in every contour picker.
     pub fn user_contours(mut self, contours: &'a [Contour]) -> Self {
         self.user_contours = contours;
@@ -223,15 +319,22 @@ impl<'a> LayerStyleDialog<'a> {
             label,
             draft,
             channel_names,
+            blend_if_names,
+            blend_if_entries,
             specs,
             blend_keys,
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             style_presets,
             gradient_presets,
+            gradient_groups,
+            gradient_dialog,
+            blend_if_ramp_ends,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<LayerStyleWords>();
@@ -253,8 +356,27 @@ impl<'a> LayerStyleDialog<'a> {
         let mut work = Work { next: draft.clone(), edit: EditEvents::new(), extras: Extras::default() };
         let title = page_title(draft.page, draft, &words);
         let name = label.as_str().to_owned();
+        let mut renamed = None;
         let shown = Row::new().label(label.clone()).show(ui, |ui, _| {
-            let list = Stack::new().command_scope(LayerStyleCommand::SCOPE).show(ui, |ui, cx| effect_list(ui, cx, draft, specs, &words, &units));
+            let list_column = |ui: &mut Ui, sizing: Sizing| {
+                let column = Stack::new().command_scope(LayerStyleCommand::SCOPE);
+                let column = if sizing.fills_width() { column.fill_width() } else { column };
+                column.show(ui, |ui, cx| effect_list(ui, cx, draft, specs, &words, &units, sizing)).inner
+            };
+            // The Name field stands above the list, outside the list's command scope, so the list's keys never take what
+            // is typed in it. The field can be wider than the list's content, so under it the list fills the column.
+            let list = match draft.name.as_deref() {
+                Some(text) => Stack::new()
+                    .show(ui, |ui, _| {
+                        if let Some(typed) = name_field(ui, text, &words) {
+                            renamed = Some(typed);
+                        }
+                        list_column(ui, Sizing::FillWidth)
+                    })
+                    .inner
+                    .flatten(),
+                None => list_column(ui, Sizing::Content),
+            };
             Divider::vertical().show(ui);
             Stack::new().label(title.clone()).show(ui, |ui, _| {
                 let page = PageEnv {
@@ -263,10 +385,17 @@ impl<'a> LayerStyleDialog<'a> {
                     blend_modes,
                     blending_options_modes: blending_options_modes.unwrap_or(blend_modes),
                     patterns,
+                    pattern_picker,
+                    group_titles,
                     user_contours,
                     sampler,
                     gradient_presets,
+                    gradient_groups,
+                    gradient_dialog,
                     channel_names,
+                    blend_if_names,
+                    blend_if_entries,
+                    blend_if_ramp_ends,
                     words: &words,
                     units: &units,
                 };
@@ -293,7 +422,7 @@ impl<'a> LayerStyleDialog<'a> {
                     PageKey(hidden, true) => spare.page(ui, &fresh_env, style_presets, hidden),
                 });
             });
-            if let Some(actions) = list.inner {
+            if let Some(actions) = list {
                 work.list_actions(actions, specs, &name);
             }
         });
@@ -309,9 +438,12 @@ impl<'a> LayerStyleDialog<'a> {
             reset_to_default: extras.reset_to_default,
             contour_action: extras.contour_action,
             edit_contour: extras.edit_contour,
+            edit_gradient: extras.edit_gradient,
+            gradient_action: extras.gradient_action,
             fill_default: extras.fill_default,
             range_alert: extras.range_alert,
             invalid_entry: extras.invalid_entry,
+            name: renamed,
         }
     }
 
@@ -351,6 +483,12 @@ impl<'a> LayerStyleDialog<'a> {
         Self::set_param_by_key(draft, key, StyleValue::Contour(contour))
     }
 
+    /// Answers a [`GradientRequest`] the dialog made: sets the gradient parameter its key names to `stops`. Returns
+    /// false, changing nothing, for a key that names no instance of `draft`.
+    pub fn set_gradient(draft: &mut LayerStyleDraft, key: &str, stops: GradientStops) -> bool {
+        Self::set_param_by_key(draft, key, StyleValue::Gradient(stops))
+    }
+
     fn set_param_by_key(draft: &mut LayerStyleDraft, key: &str, value: StyleValue) -> bool {
         let Some((id, field)) = key.split_once('/') else { return false };
         let Some(id) = EffectId::from_key(id).filter(|id| draft.style.effect(*id).is_some()) else { return false };
@@ -374,10 +512,17 @@ struct PageEnv<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
+    gradient_groups: &'a [GradientPresetGroup],
+    gradient_dialog: bool,
     channel_names: &'a [String],
+    blend_if_names: Option<&'a [String]>,
+    blend_if_entries: Option<&'a [Entry<usize>]>,
+    blend_if_ramp_ends: &'a [Srgba],
     words: &'a LayerStyleWords,
     units: &'a craft_ui::runtime::env::Units,
 }
@@ -391,6 +536,8 @@ struct Extras {
     reset_to_default: Option<EffectId>,
     contour_action: Option<ContourAction>,
     edit_contour: Option<ContourRequest>,
+    edit_gradient: Option<GradientRequest>,
+    gradient_action: Option<GradientAction>,
     fill_default: Option<(EffectId, String, StyleValue)>,
     range_alert: Option<(RangeAlert, egui::Id)>,
     invalid_entry: Option<(RangeAlert, egui::Id)>,
@@ -413,7 +560,16 @@ impl Work {
             self.next.style = style.clone();
         }
         let before = self.next.style.clone();
-        let defaults = |kind| specs.iter().find(|spec| spec.kind == kind).map(|spec| spec.defaults.clone()).unwrap_or_default();
+        // The dialog's add: the spec's defaults, refused at its `max_instances`; a kind without a spec adds with no
+        // defaults and no limit.
+        let add = |draft: &mut LayerStyleDraft, kind: EffectKind| match specs.iter().find(|spec| spec.kind == kind) {
+            Some(spec) => {
+                draft.try_add_instance(spec);
+            }
+            None => {
+                draft.add_instance(kind, &StyleParams::default());
+            }
+        };
         for action in actions {
             match action {
                 ListAction::Select(page) => self.next.page = page,
@@ -426,17 +582,27 @@ impl Work {
                     let present = self.next.style.instances(kind).next();
                     match (present, on) {
                         (None, true) => {
-                            self.next.add_instance(kind, &defaults(kind));
+                            add(&mut self.next, kind);
                         }
                         (Some(id), false) => self.next.remove_instance(id),
                         _ => {}
                     }
                 }
-                ListAction::Add(kind) => {
-                    self.next.add_instance(kind, &defaults(kind));
+                ListAction::Add(kind) => add(&mut self.next, kind),
+                ListAction::Copy(id) => {
+                    // A copy is one more instance of its kind, so it stops at the spec's `max_instances` too.
+                    let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
+                    if spec.is_none_or(|spec| self.next.can_add(spec)) {
+                        self.next.copy_instance(id);
+                    }
                 }
-                ListAction::Copy(id) => self.next.copy_instance(id),
-                ListAction::AddCopy(id) => self.next.add_copy(id),
+                ListAction::AddCopy(id) => {
+                    // The same limit for a copy the `+` on a selected Drop Shadow adds.
+                    let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
+                    if spec.is_none_or(|spec| self.next.can_add(spec)) {
+                        self.next.add_copy(id);
+                    }
+                }
                 ListAction::Remove(id) => self.next.remove_instance(id),
                 ListAction::Move(id, by) => {
                     self.next.move_instance(id, by);
@@ -463,7 +629,10 @@ impl Work {
                     style: &draft.style,
                     blend_if_channel: self.next.blend_if_channel,
                     channel_names: env.channel_names,
+                    blend_if_names: env.blend_if_names,
+                    blend_if_entries: env.blend_if_entries,
                     blend_modes: env.blending_options_modes,
+                    blend_if_ramp_ends: env.blend_if_ramp_ends,
                 };
                 let out = blending_page(ui, &input);
                 push_edit(&mut self.edit, out.edit);
@@ -482,9 +651,13 @@ impl Work {
                     style: &draft.style,
                     blend_modes: env.blend_modes,
                     patterns: env.patterns,
+                    pattern_picker: env.pattern_picker,
+                    group_title: env.group_titles.and_then(|titles| titles.get(&instance.kind)),
                     user_contours: env.user_contours,
                     sampler: env.sampler,
                     gradient_presets: env.gradient_presets,
+                    gradient_groups: env.gradient_groups,
+                    gradient_dialog: env.gradient_dialog,
                     words,
                     units: env.units,
                 };
@@ -493,6 +666,8 @@ impl Work {
                 self.extras.pick_color = out.pick_color;
                 self.extras.contour_action = out.contour_action;
                 self.extras.edit_contour = out.edit_contour;
+                self.extras.edit_gradient = out.edit_gradient;
+                self.extras.gradient_action = out.gradient_action;
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
@@ -507,6 +682,18 @@ impl Work {
             }
         }
     }
+}
+
+/// The Name field over `text`: the text the field holds after this pass when it differs from `text`, the typed name or,
+/// after an Escape, the name from before the typing. A plain field leaves Enter to the dialog's OK and Escape to its
+/// Cancel.
+fn name_field(ui: &mut Ui, text: &str, words: &LayerStyleWords) -> Option<String> {
+    let label = words.name.clone();
+    let shown = Field::new(label.clone())
+        .id_salt("layer-style-name")
+        .sizing(Sizing::Content)
+        .show(ui, |ui, _| TextField::new(label.clone(), Bind::given(text.to_owned())).limit(None).id_salt("layer-style-name-text").show(ui));
+    shown.inner.and_then(|field| field.events.landed().cloned()).filter(|typed| typed != text)
 }
 
 /// The title of `page` of `draft`, for the page's AccessKit group.

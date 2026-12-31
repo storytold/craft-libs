@@ -136,6 +136,9 @@ pub struct ShownRow<K> {
     pub id: egui::Id,
     /// The row's rect.
     pub rect: egui::Rect,
+    /// The part of the row exposed inside its viewport, clear of frozen rows and a docked
+    /// scroll bar. Use this for hit testing. Keep `rect` for the layout of the whole row.
+    pub visible_rect: egui::Rect,
     /// The rect of each cell, by column key; empty for a collection with no columns.
     pub cells: Vec<(ColumnKey, egui::Rect)>,
     /// The openers the row's item asked for (`ItemCx::part_opener`), each with the part's response this pass.
@@ -145,8 +148,8 @@ pub struct ShownRow<K> {
 }
 
 impl<K> ShownRow<K> {
-    pub(crate) fn new(key: K, id: egui::Id, rect: egui::Rect, cells: Vec<(ColumnKey, egui::Rect)>) -> Self {
-        ShownRow { key, id, rect, cells, openers: Vec::new(), hovered: false }
+    pub(crate) fn new(key: K, id: egui::Id, rect: egui::Rect, clip: egui::Rect, cells: Vec<(ColumnKey, egui::Rect)>) -> Self {
+        ShownRow { key, id, rect, visible_rect: rect.intersect(clip), cells, openers: Vec::new(), hovered: false }
     }
 
     /// The row with its hover fact set.

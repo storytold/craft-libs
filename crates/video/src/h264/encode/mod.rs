@@ -694,7 +694,7 @@ impl<P: Pixel> Core<P> {
         #[cfg(not(feature = "threads"))]
         let pool = Pool {};
         let record_pass1 = cfg.pass == Pass::First;
-        let mut rc = ratecontrol::RateControl::new(rc_kind, fps, vbv.0, vbv.1);
+        let mut rc = ratecontrol::RateControl::new(rc_kind, fps, vbv.0, vbv.1, cfg.keyint, cfg.bframes);
         rc.qp_min = f64::from(qp_min);
         Ok(Core {
             params,

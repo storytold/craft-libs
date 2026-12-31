@@ -37,8 +37,9 @@ so a smooth height or normal map has less error than when its 8-bit rounding is 
 `Texture::decode` rounds 16-bit formats to 8 bits; `Texture::decode16` returns them exactly,
 rescales channel-mask fields from their own width (a 16-bit luminance field exactly),
 interpolates BC4 and BC5 at 16 bits, and scales BC1 to BC3 by 257. `Texture::bits_per_channel`
-gives the widest stored channel; `craft-image-codecs` reads a texture through `decode16` when it
-is wider than 8 bits.
+gives the widest stored channel; `craft-image-codecs` reads a texture at 16 bits when it is wider
+than 8 bits. `Texture::decode16_ne_bytes_with_limit` returns the 16-bit samples as bytes in native
+order, for an image type that stores bytes.
 
 ```rust
 use craft_dds::{DdsCompression, DdsOptions, Layout, Texture};

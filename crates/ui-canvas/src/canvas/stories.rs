@@ -1,12 +1,14 @@
 //! Stories of the canvas family.
 
 use super::{
-    BACKGROUND, Canvas, CanvasSpace, CanvasTool, ContextSource, CropOverlay, MiddleButton, NavigationOptions, NoTool, RasterDisplay, ScrollBounds,
-    ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewFit, ViewTarget, WheelScheme, canvas_space, tool_pass, with_canvas_space,
+    BACKGROUND, Canvas, CanvasSpace, CanvasTool, ContextSource, CropOverlay, MiddleButton, MiddlePress, NavigationOptions, NoTool, RasterDisplay,
+    ScrollBounds, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewFit, ViewTarget, WheelScheme, canvas_space, tool_pass,
+    with_canvas_space,
 };
 use crate::buttons::Button;
 use crate::canvas::testing::canvas_story::{StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document};
 use crate::canvas_controls::CanvasGrid;
+use crate::canvas_controls::brush::SourceMarker;
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, Gap, Props as _, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _, clicked, tooltip,
 };
@@ -19,7 +21,7 @@ use crate::runtime::access::Role;
 use crate::runtime::env::Env;
 use crate::testing::{Drive, Fixture, Grip, StoryData, StoryOutput, pointer, stage, story};
 use craft_behavior::geometry::CropBox;
-use craft_behavior::kurbo::{Affine, Point, Rect as DocRect, Shape as _, Size, Vec2 as DocVec};
+use craft_behavior::kurbo::{Affine, Circle, Point, Rect as DocRect, Shape as _, Size, Vec2 as DocVec};
 use craft_behavior::{CancelReason, CanvasView, EditorInput, TextPos, Wheel, keyed};
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Ui, Vec2, pos2, vec2};
 
@@ -255,8 +257,13 @@ fn show_marker(ui: &mut Ui, at: Rect, tool: &TurnTool) {
     });
 }
 
+/// The radius of the surface story's disc, in points.
+const DISC_RADIUS: f64 = 48.0;
+
 /// A canvas without a view, as a 3D view uses one: no pan and no zoom of its own, so a drag reaches the tool, which
-/// turns the marker, and the wheel reaches the tool, which scales it ([`CanvasTool::wheel`]).
+/// turns the marker, and the wheel reaches the tool, which scales it ([`CanvasTool::wheel`]). The canvas still
+/// publishes a space, the identity of its screen points: a disc in its picture slot, painted at the body's centre in
+/// document units, lies under a source marker placed at the same document point.
 #[story(Canvas, covers = [Default], drive = Drive::Drag(Grip::new(BACKGROUND)))]
 fn a_surface_without_a_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let room = stage(ui);
@@ -266,11 +273,21 @@ fn a_surface_without_a_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         last: *data.value::<Option<Point>>("last", None),
         pressed_turn: *data.value("pressed turn", 0.0),
     };
+    let disc_ink = accent(ui, 0.35);
     let shown = Canvas::new("Surface").show_at(ui, room, |ui, body| {
         if let Some(pass) = tool_pass(&body.env) {
             let _ = ToolHost::new().run(ui, &pass, &mut tool);
         }
+        let centre = Point::new(f64::from(body.rect.center().x), f64::from(body.rect.center().y));
+        // A picture lies from the document origin, here the screen's, so it must reach the body's far corner for the
+        // disc to be painted at its own document point.
+        let (width, height) = (body.rect.max.x.ceil().max(1.0) as u32, body.rect.max.y.ceil().max(1.0) as u32);
+        let disc = [StoryShape::filled(&Circle::new(centre, DISC_RADIUS), disc_ink)];
+        let revision = ((u64::from(width) << 32) | u64::from(height)) ^ centre.x.to_bits() ^ centre.y.to_bits().rotate_left(29);
+        let picture = StoryPicture::new(width, height, |p| paint_shapes(&disc, Color32::TRANSPARENT, p)).revision(revision.max(1));
+        let _ = RasterDisplay::new("Disc", &picture).picture().show_at(ui, body.rect);
         show_marker(ui, body.rect, &tool);
+        let _ = SourceMarker::new("Disc centre", centre).show_at(ui, body.rect);
     });
     *data.value("turn", 0.0) = tool.turn;
     *data.value("scale", 1.0) = tool.scale;
@@ -394,6 +411,87 @@ fn middle_autoscroll(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .view(view_at.bind(&mut *view))
         .show_at(ui, room, |ui, body| show_document(ui, body.rect, &StoryDocument::STANDARD));
     shown.output.into()
+}
+
+/// How far each of the four moves of the story's middle drag carries the pointer to the right, in points.
+const MIDDLE_DRAG_STEP: f32 = 20.0;
+
+/// Middle-drags from the canvas's centre to the right.
+fn middle_drag_centre(fixture: &mut Fixture) {
+    let Some(at) = canvas_centre(fixture) else { return };
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::middle(at, true)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(at + vec2(MIDDLE_DRAG_STEP * step as f32, 0.0))]);
+    }
+    fixture.frame(vec![pointer::middle(at + vec2(MIDDLE_DRAG_STEP * 4.0, 0.0), false)]);
+}
+
+/// The story's tool for a canvas that leaves the middle button to its tool: a middle drag zooms the view about its
+/// centre, in by a drag to the right and out by one to the left.
+#[derive(Clone, Copy, Debug, Default)]
+struct MiddleZoom {
+    last: Option<Pos2>,
+}
+
+impl CanvasTool for MiddleZoom {
+    fn press(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.last = Some(pointer.pos);
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let (Some(last), Some(space)) = (self.last.replace(pointer.pos), cx.space()) else { return };
+        let mut view = space.target();
+        view.zoom *= (f64::from(pointer.pos.x - last.x) * 0.01).exp();
+        cx.set_view(view);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.last = None;
+    }
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
+        self.last = None;
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn takes(&self, button: craft_behavior::PointerButton, _: craft_keymap::Mods) -> bool {
+        button == craft_behavior::PointerButton::Middle
+    }
+
+    fn view_only(&self) -> bool {
+        true
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the view's zoom commands")
+    }
+}
+
+/// A canvas whose navigation leaves the middle button to its tool (`MiddlePress::Tool`): the middle drag is the tool's
+/// (here a zoom, as TextureCraft's 2D view zooms on a macOS middle drag) and does not pan; the wheel is still the view's.
+#[story(Canvas, covers = [], drive = Drive::Custom(middle_drag_centre))]
+fn middle_button_to_the_tool(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let room = stage(ui);
+    let navigation = NavigationOptions { middle_press: MiddlePress::Tool, ..NavigationOptions::default() };
+    let mut tool = MiddleZoom { last: data.value::<Option<Point>>("last", None).map(|at| pos2(at.x as f32, at.y as f32)) };
+    let mut moved = None;
+    let (view, view_at) = data.value_at("view", scrolled_view(room, ui.pixels_per_point()));
+    let shown = Canvas::new("Document").navigation(navigation).view(view_at.bind(&mut *view)).show_at(ui, room, |ui, body| {
+        show_document(ui, body.rect, &StoryDocument::STANDARD);
+        if let Some(pass) = tool_pass(&body.env) {
+            moved = ToolHost::new().run(ui, &pass, &mut tool).view;
+        }
+    });
+    let output: StoryOutput = shown.output.into();
+    *data.value::<Option<Point>>("last", None) = tool.last.map(|at| Point::new(f64::from(at.x), f64::from(at.y)));
+    // The tool's zoom is the view the host hands back; the app keeps it, as it keeps the canvas's own.
+    if let Some(moved) = moved {
+        *data.value("view", moved) = moved;
+    }
+    output
 }
 
 /// A canvas with an editor part: a press on it gives the part key focus and the input method, the body reads the typed

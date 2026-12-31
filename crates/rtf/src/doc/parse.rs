@@ -234,6 +234,7 @@ fn finalize(mut r: Reader) -> Parsed {
     r.end_sub();
     r.end_shape_text();
     r.end_header_footer();
+    r.attach_trailing_bookmark_ends();
     if r.para_has || !r.para.inlines.is_empty() {
         r.end_para(false);
     }

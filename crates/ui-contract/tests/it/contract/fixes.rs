@@ -1,21 +1,53 @@
 //! Rules of the pipeline's steps: the order the hooks run in, sizing passes, `measure_in`, activation, ids, focus
 //! on a part that goes away, the body size and the ink and app values a body hands down.
 
-use craft_behavior::Sense;
+use craft_behavior::{Proposal, Sense};
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, MeasureCx, OverlayUi, PaintUi, PartsCx, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Common, Component, Container, ContainerProps, Cx, FieldLayout, GlyphLabel, IdSource, LabelKind, MeasureCx, OverlayUi, Overlays as _, PaintUi,
+    PartsCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel, Sizing,
 };
+use craft_ui::runtime::commands::{CommandRef, CommandState};
 use craft_ui::runtime::env::{AppValues, EnvValue};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::contract::{findings, steps};
 use craft_ui::testing::focus::named_id;
 use craft_ui::testing::memory::scoped;
-use craft_ui::testing::{Frames, is_measuring, trial};
+use craft_ui::testing::{Fixture, Frames, is_measuring, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Rect, Response, UiBuilder, Vec2};
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 type Log = RefCell<Vec<&'static str>>;
+
+#[trial]
+fn hiding_one_pattern_keeps_other_patterns_automatic_ids() {
+    struct FirstPattern;
+    struct SecondPattern;
+
+    let first = IdSource::AutoFor(TypeId::of::<FirstPattern>());
+    let second = IdSource::AutoFor(TypeId::of::<SecondPattern>());
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Seen::default());
+    let mut previous = None;
+    for show_first in [true, false] {
+        frames.frame(vec![], |ui| {
+            if show_first {
+                Probe::new(&seen).id_source(first).show(ui);
+                ui.scope_builder(UiBuilder::new().id_salt(TypeId::of::<SecondPattern>()), |ui| Probe::new(&seen).show(ui));
+            }
+            let a = Probe::new(&seen).id_source(second).show(ui).id;
+            let b = Probe::new(&seen).id_source(second).show(ui).id;
+            let bare = Probe::new(&seen).show(ui).id;
+            assert!(a != b && a != bare && b != bare);
+            let current = (a, b, bare);
+            if let Some(previous) = previous.replace(current) {
+                assert_eq!(current, previous);
+            }
+        });
+    }
+}
 
 /// A style-affecting app value the body hands to its children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, EnvValue, craft_ui::contract::MemoProps)]
@@ -252,8 +284,6 @@ fn an_inert_bar_member_preserves_the_clip_and_the_next_siblings_visibility() {
 
 #[trial]
 fn an_inert_leaf_does_not_change_side_label_alignment_or_wrapping() {
-    use craft_ui::contract::SideLabel;
-
     for width in [100.0, 300.0, 600.0] {
         let layout = |inert: bool| {
             let mut frames = Frames::new();
@@ -284,6 +314,261 @@ fn an_inert_leaf_does_not_change_side_label_alignment_or_wrapping() {
         }
         assert_eq!(layout(true), without, "width: {width}");
     }
+}
+
+/// A composite that paints an `InertPointer` with a side label.
+#[derive(Component)]
+struct LabelledPainter {
+    #[common]
+    common: Common,
+    inert: bool,
+}
+
+impl Component for LabelledPainter {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: LabelledPainterStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(300.0, 40.0))
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let side = SideLabel::new();
+        ui.labelled("child", cx.rect, "Painted label".into(), side, InertPointer { common: Common::new(), inert: self.inert });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn an_inert_labelled_child_shows_no_label_in_a_body_and_in_a_composite() {
+    let shown = |inert: bool| {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let mut advance = Vec2::ZERO;
+        frames.idle(3, |ui| {
+            Hooked::new(&log).show(ui, |ui, cx| {
+                let start = ui.cursor().min;
+                let child = || InertPointer { common: Common::new(), inert };
+                cx.labelled(ui, "plain", "Body label".into(), SideLabel::new(), child());
+                let sample = InertPointer { common: Common::new(), inert: false };
+                cx.labelled_with(ui, "sample", "Sample label".into(), SideLabel::new(), child(), sample);
+                advance = ui.cursor().min - start;
+            });
+            LabelledPainter { common: Common::new(), inert }.show(ui);
+        });
+        let painted: Vec<String> = frames.texts().iter().map(|text| text.text.clone()).collect();
+        (advance.y > 0.0, ["Body label", "Sample label", "Painted label"].map(|label| painted.iter().any(|text| text.starts_with(label))))
+    };
+    assert_eq!(shown(false), (true, [true; 3]), "live children take room and show their labels");
+    assert_eq!(shown(true), (false, [false; 3]), "inert children take no room and show no label");
+}
+
+/// An app's change can make a labelled child inert: its label goes with it, as for a child its owner built inert.
+#[trial]
+fn a_labelled_child_that_a_change_makes_inert_shows_no_label() {
+    use craft_ui::contract::Change;
+
+    static INERT: Change<InertPointer> = InertPointer::change("test.inert", |mut child, _| {
+        child.inert = true;
+        child
+    });
+    let shown = |changed: bool| {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let mut advance = Vec2::ZERO;
+        frames.idle(3, |ui| {
+            let content = |ui: &mut egui::Ui| {
+                Hooked::new(&log).show(ui, |ui, cx| {
+                    let start = ui.cursor().min;
+                    let child = InertPointer { common: Common::new(), inert: false };
+                    cx.labelled(ui, "plain", "Body label".into(), SideLabel::new(), child);
+                    advance = ui.cursor().min - start;
+                });
+                LabelledPainter { common: Common::new(), inert: false }.show(ui);
+            };
+            craft_ui::runtime::env::with_env(
+                ui,
+                |scope| {
+                    if changed {
+                        scope.change(&INERT);
+                    }
+                },
+                content,
+            );
+        });
+        let painted: Vec<String> = frames.texts().iter().map(|text| text.text.clone()).collect();
+        (advance.y > 0.0, ["Body label", "Painted label"].map(|label| painted.iter().any(|text| text.starts_with(label))))
+    };
+    assert_eq!(shown(false), (true, [true; 2]), "without the change the children show");
+    assert_eq!(shown(true), (false, [false; 2]), "the changed children take no room and show no label");
+}
+
+/// The width of a [`Grip`] whose inside label scrubs, and of one whose label does not.
+const GRIP_WIDTHS: [f32; 2] = [30.0, 10.0];
+
+/// A control bound to a command that is wider while its inside label scrubs.
+#[derive(Component)]
+struct Grip {
+    #[common]
+    common: Common,
+    painted: Rc<Cell<Option<bool>>>,
+}
+
+impl Component for Grip {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: GripStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let scrubs = cx.env.inside_label().is_some_and(|inside| inside.scrubs());
+        Vec2::new(if scrubs { GRIP_WIDTHS[0] } else { GRIP_WIDTHS[1] }, 20.0)
+    }
+
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.painted.set(cx.env.inside_label().map(|inside| inside.scrubs()));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A composite that measures and paints a [`Grip`] with a scrubbing label inside it.
+#[derive(Component)]
+struct GripPainter {
+    #[common]
+    common: Common,
+    measured: Rc<Cell<f32>>,
+    painted: Rc<Cell<Option<bool>>>,
+}
+
+impl GripPainter {
+    fn side() -> SideLabel {
+        SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("W"))).layout(FieldLayout::Inside).scrub(true)
+    }
+
+    fn grip(&self) -> Grip {
+        Grip { common: Common::new(), painted: Rc::clone(&self.painted) }.command(grip_command())
+    }
+}
+
+/// The command a [`Grip`] is bound to.
+fn grip_command() -> CommandRef {
+    CommandRef::new("insideLabelTrial.grip")
+}
+
+impl Component for GripPainter {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: GripPainterStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let size = cx.built_labelled("grip", &Self::side(), self.grip(), Proposal::Ideal);
+        self.measured.set(size.x);
+        size
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.labelled("grip", cx.rect, "Width".into(), Self::side(), self.grip());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A composite measures a labelled child with the inside label it paints: one that scrubs only while the child's command
+/// is enabled.
+#[trial]
+fn a_labelled_child_is_measured_with_the_inside_label_it_paints() {
+    for enabled in [true, false] {
+        let (measured, painted) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(None)));
+        let (width, scrubs) = (Rc::clone(&measured), Rc::clone(&painted));
+        let mut fixture = Fixture::new(move |ui| {
+            GripPainter { common: Common::new(), measured: Rc::clone(&width), painted: Rc::clone(&scrubs) }.label("Painter").show(ui);
+        });
+        fixture.command_state(grip_command(), CommandState::new().enabled(enabled));
+        fixture.settle();
+        assert_eq!(painted.get(), Some(enabled), "the painted label scrubs while the command is enabled: {enabled}");
+        let expected = GRIP_WIDTHS[usize::from(!enabled)];
+        assert!((measured.get() - expected).abs() < 0.01, "command enabled {enabled}: measured {}, expected {expected}", measured.get());
+    }
+}
+
+/// A control with a popup of its own, which opens when `ask` is set.
+#[derive(Component)]
+#[component(overlay)]
+struct PopupOwner<'a> {
+    #[common]
+    common: Common,
+    ask: &'a Cell<bool>,
+    runs: &'a Cell<usize>,
+}
+
+impl Component for PopupOwner<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PopupOwnerStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(40.0, 20.0))
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let menu = cx.popup("menu");
+        if self.ask.take() {
+            menu.open(cx);
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        ui.show(cx.popup("menu"), craft_ui::contract::Overlay::menu(), |_, _| self.runs.set(self.runs.get() + 1));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// An open layer that turns inert leaves the screen, so the popups opened from inside it close with it: they are not
+/// open when the layer is live again.
+#[trial]
+fn an_open_layer_that_turns_inert_closes_the_popups_opened_from_it() {
+    use craft_ui::contract::{Mount, Overlay};
+
+    let mut frames = Frames::new();
+    let log = Log::default();
+    let (ask, runs, inert) = (Cell::new(false), Cell::new(0), Cell::new(false));
+    let mut show = |ui: &mut egui::Ui| {
+        let mut modal = Hooked::new(&log).label("Modal").id(egui::Id::unique("modal"));
+        modal.inert = inert.get();
+        modal.props = modal.props.mount(Mount::Layer(Overlay::modal()));
+        modal.show(ui, |ui, _| PopupOwner { common: Common::new(), ask: &ask, runs: &runs }.show(ui));
+    };
+    frames.idle(3, &mut show);
+    ask.set(true);
+    frames.idle(20, &mut show);
+    assert!(runs.replace(0) > 0, "the popup shows over the live layer");
+    inert.set(true);
+    frames.idle(3, &mut show);
+    inert.set(false);
+    // The popup takes the close in the first pass of its owner and may fade out after it.
+    frames.idle(20, &mut show);
+    runs.set(0);
+    frames.idle(3, &mut show);
+    assert_eq!(runs.get(), 0, "the popup is closed when the layer is live again");
 }
 
 #[trial]

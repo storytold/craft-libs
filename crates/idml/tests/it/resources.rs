@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use craft_idml::model::{
-    ColorSpace, GradientStop, StrokeStyleKind, StyleGroup, StyleKind, StyleNode, SwatchKind, color_groups, named, preference, stroke_styles,
-    style_groups, swatches,
+    ColorSpace, GradientStop, GraphicPart, InkDefinition, StrokeStyleKind, StyleGroup, StyleKind, StyleNode, SwatchKind, color_groups, named,
+    preference, stroke_styles, style_groups, swatches,
 };
 use craft_idml::{El, parse_part, part_root, part_xml};
 
@@ -176,4 +176,24 @@ fn deeply_nested_style_groups_are_read() {
     let g = StyleGroup::from_el(&parse_part(xml.as_bytes()).unwrap()).unwrap();
     let styles = g.styles();
     assert_eq!((styles.len(), styles[0].0.len(), styles[0].1.values.name()), (1, depth, Some("deep")));
+}
+
+/// Only the inks the caller lists as not printing are written with `PrintInk="false"`.
+#[test]
+fn inks_listed_as_not_printing_are_written_so() {
+    let ink = |id: &str| InkDefinition {
+        self_id: format!("Ink/{id}"),
+        name: id.into(),
+        alias: None,
+        angle: "45".into(),
+        convert_to_process: false,
+        frequency: "70".into(),
+        neutral_density: "0.5".into(),
+        trap_order: 1,
+        ink_type: "Normal".into(),
+    };
+    let part = GraphicPart { inks: vec![ink("Gold"), ink("Navy")], non_printing_inks: ["Ink/Navy".to_string()].into(), ..Default::default() };
+    let el = part.to_el();
+    let print: Vec<_> = el.children("Ink").map(|i| (i.attr("Name"), i.attr("PrintInk"))).collect();
+    assert_eq!(print, [(Some("Gold"), Some("true")), (Some("Navy"), Some("false"))]);
 }

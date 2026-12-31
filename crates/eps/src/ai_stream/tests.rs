@@ -72,6 +72,9 @@ const CASES: &[&[u8]] = &[
     b"%_[1 0 0 1 0 0] XI\r%_%%BeginData: 7\rXI\n(U)A%%EndData\r%_XH\ru\r",
     b"%%BeginData: 9 Hex Bytes\r\n%00FF\r\n%%EndData\r\n1\r\n",
     b"%_XI\r%_%%BeginData: 4\r%_XI\r(\x00\x00\x00%_%%EndData\r%_XH\r1\r",
+    b"%AI5_BeginRaster\n() 1 XG\n%%BeginData: 5\nXI\n(%%%EndData\nXH\n%AI5_EndRaster\nN\nu\n",
+    b"%_%AI5_BeginRaster\n%_() 1 XG\n%_%%BeginData: 5\nXI\n(%%_%%EndData\n%_XH\n%_%AI5_EndRaster\n%_N\nu\n",
+    b"1 %AI5_BeginRaster\n2 %_%AI5_BeginRaster\n%_ %AI5_EndRaster\n%_%AI5_File:\n3\n",
     b"%AI26_BeginPlacedObjectPreview\r\n2 1 (\x00\xff\r\n%AI26_EndPlacedObjectPreview\r\nN\r\n",
     b"%%BeginDocument: a.eps\n(\x00 frobnicate\n%%EndDocument\nN\n",
     b"%AI26_BeginPlacedObjectPreview\r1 (",
@@ -109,6 +112,264 @@ fn an_alpha_images_operands_are_found_after_older_bytes_are_dropped() {
     let toks = from_slice(&src);
     assert!(toks.iter().any(|(t, _)| t.tok == Tok::Data(b"abc%%EndData\r\nXH\r\n.".to_vec())), "{:?}", toks.last());
     assert_agree(&src);
+}
+
+/// A line, then an image of `XI` operands `operands` after its matrix whose `%%BeginData:` gives
+/// `count`, then a number; the image is on `%_` lines when `hidden`.
+fn counted_image(operands: &str, count: usize, samples: &[u8], hidden: bool) -> Vec<u8> {
+    let p = if hidden { "%_" } else { "" };
+    let mut src = format!("0 g\n{p}[ 2 0 0 2 20 80 ] 0 0 {operands}\n{p}%%BeginData: {count}\n{p}XI\n").into_bytes();
+    src.extend_from_slice(samples);
+    src.extend_from_slice(format!("{p}%%EndData\n{p}XH\n7\n").as_bytes());
+    src
+}
+
+/// The samples of `src`'s images, which both lexers agree on.
+fn samples_of(src: &[u8]) -> Vec<Vec<u8>> {
+    assert_agree(src);
+    from_slice(src).into_iter().filter_map(|(t, _)| if let Tok::Data(d) = t.tok { Some(d) } else { None }).collect()
+}
+
+#[test]
+fn a_count_too_small_for_the_samples_is_replaced_by_the_images_size() {
+    // Binary samples that read as operators, strings and comments when they are taken for tokens.
+    let binary = |n: usize| -> Vec<u8> { b"\xf0(\xff\x00%U<\x33".iter().copied().cycle().take(n).collect() };
+    for (operands, size, alpha) in [
+        // A 1-bit mask: 16 rows of 8 bytes.
+        ("64 16 64 16 1 1 0 0 1 1", 128, 0),
+        // Rows padded to a whole byte: 65 bits in 9 bytes, 3 channels of 3 pixels in 2.
+        ("65 16 65 16 1 1 0 0 1 1", 144, 0),
+        ("3 50 3 50 1 3 0 0 1 0", 100, 0),
+        ("9 50 9 50 2 1 0 0 1 0", 150, 0),
+        ("9 30 9 30 4 1 0 0 1 0", 150, 0),
+        ("10 5 10 5 8 3 0 0 1 0", 150, 0),
+        ("10 5 10 5 8 4 0 0 1 0", 200, 0),
+        ("10 6 10 6 16 1 0 0 1 0", 120, 0),
+        // An alpha channel after the samples, a byte a pixel, which the count leaves out.
+        ("10 10 10 10 8 1 1 0 1 0", 100, 100),
+    ] {
+        let samples = binary(size + alpha);
+        for hidden in [false, true] {
+            let xi = if hidden { b"%_XI\n".len() } else { b"XI\n".len() };
+            // `XI` and its line end only, a part of the samples, and the right count.
+            for count in [xi, xi + size / 4, xi + size] {
+                let src = counted_image(operands, count, &samples, hidden);
+                assert_eq!(samples_of(&src), std::slice::from_ref(&samples), "{operands}, count {count}, hidden {hidden}");
+                assert_eq!(from_slice(&src).last().map(|(t, _)| t.clone()), Some(Token { tok: Tok::Num(7.0), hidden: false }));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_marker_in_the_samples_of_a_small_count_does_not_end_them() {
+    let mut samples = b"ab%%EndData\nXH\n".to_vec();
+    samples.resize(128, b'x');
+    let mut src = counted_image("64 16 64 16 1 1 0 0 1 1", 3, &samples, false);
+    assert_eq!(samples_of(&src), std::slice::from_ref(&samples));
+    // The same with a limit right after the line end of the marker that ends them, counted from the
+    // `%%BeginData:`.
+    let token = src.len() - b"XH\n7\n".len() - ai_lex::find(&src, b"%%BeginData").expect("a data section");
+    src.extend_from_slice(&b"1 ".repeat(100));
+    let toks: Vec<_> = Lexer::with_limit(&src[..], token).map(|t| t.map(|t| t.tok)).collect::<Result<_, _>>().expect("within the limit");
+    assert!(toks.contains(&Tok::Data(samples)), "{toks:?}");
+}
+
+#[test]
+fn a_size_no_marker_follows_leaves_the_count_in_charge() {
+    // The operands claim more than the data holds, or more than a `usize` counts.
+    for operands in ["64 16 64 16 1 1 0 0 1 1", "4294967296 4294967296 4294967296 4294967296 8 4 1 0 1 0"] {
+        assert_eq!(samples_of(&counted_image(operands, 6, b"abc", false)), [b"abc"], "{operands}");
+    }
+    // Operands that give no size: an unknown type or depth, a part of a pixel, no alpha count. The
+    // data has the bytes a looser reading of them would give.
+    for (operands, size) in
+        [("10 10 10 10 8 2 0 0 1 0", 200), ("10 10 10 10 7 1 0 0 1 0", 90), ("10.5 10 10.5 10 8 1 0 0 1 0", 100), ("10 10 10 10 8 1", 100)]
+    {
+        assert_eq!(samples_of(&counted_image(operands, 3, &vec![b'x'; size], false)), [b""], "{operands}");
+    }
+    // A stream cut short inside the samples ends where the count does, as without the operands.
+    let whole = counted_image("64 16 64 16 1 1 0 0 1 1", 3, &[b'x'; 128], false);
+    let cut = &whole[..whole.len() - 60];
+    assert_eq!(samples_of(cut), [b""]);
+}
+
+#[test]
+fn a_marker_that_does_not_follow_the_images_size_is_not_its_end() {
+    // The operands give 14 bytes, which end inside the first `XH`; the next marker is further on.
+    let mut src = counted_image("14 1 14 1 8 1 0 0 1 0", 3, b"abc", false);
+    let at = src.len() - b"7\n".len();
+    src.splice(at..at, *b"%%EndData\nXH\n");
+    assert_eq!(samples_of(&src), [b"abc"]);
+}
+
+#[test]
+fn a_hidden_images_size_keeps_a_percent_underscore_that_is_in_its_samples() {
+    // The marker has no `%_` of its own: the one before it is the last two of the 128 bytes.
+    let mut samples = vec![b'x'; 126];
+    samples.extend_from_slice(b"%_");
+    let mut src = counted_image("64 16 64 16 1 1 0 0 1 1", 5, &samples, true);
+    let at = ai_lex::find(&src, b"%_%_%%EndData").expect("the end of the samples");
+    src.drain(at..at + 2);
+    assert_eq!(samples_of(&src), [samples]);
+}
+
+/// The samples of a [`counted_image`] whose operand, `%%BeginData` and `XH` lines start with
+/// `prefix`, whose `xi` line and `end`, what is before its `%%EndData`, are given, and whose
+/// `counted` bytes of samples the count takes in. Checks that `XH` and the number after the image
+/// are read too.
+fn image_samples(prefix: &str, xi: &str, operands: &str, counted: usize, samples: &[u8], end: &str) -> Vec<u8> {
+    let count = xi.len() + counted;
+    let mut src = format!("0 g\n{prefix}[ 2 0 0 2 20 80 ] 0 0 {operands}\n{prefix}%%BeginData: {count}\n{xi}").into_bytes();
+    src.extend_from_slice(samples);
+    src.extend_from_slice(format!("{end}%%EndData\n{prefix}XH\n7\n").as_bytes());
+    assert_agree(&src);
+    let toks: Vec<_> = from_slice(&src).into_iter().map(|(t, _)| t).collect();
+    let [.., data, xh, last] = &toks[..] else { panic!("{toks:?}") };
+    assert_eq!(*xh, Token { tok: Tok::Word(b"XH".to_vec()), hidden: prefix == "%_" });
+    assert_eq!(*last, Token { tok: Tok::Num(7.0), hidden: false });
+    let Tok::Data(d) = &data.tok else { panic!("{toks:?}") };
+    d.clone()
+}
+
+#[test]
+fn a_hidden_images_samples_leave_out_the_markers_percent_underscore_only() {
+    for (prefix, xi) in [("%_", "XI\n"), ("%_", "%_XI\n"), ("", "%_XI\n")] {
+        // Without and with an alpha channel, whose 100 bytes the count leaves out.
+        for (operands, size, alpha) in [("10 5 10 5 8 3 0 0 1 0", 150, 0), ("10 10 10 10 8 1 1 0 1 0", 100, 100)] {
+            let plain = vec![b'x'; size + alpha];
+            // Samples that end in `%_` keep it.
+            let mut percent = plain.clone();
+            percent.splice(size + alpha - 2.., *b"%_");
+            for samples in [plain, percent] {
+                // The right count, and one that covers `XI` and its line end only.
+                for counted in [size, 0] {
+                    for end in ["%_", ""] {
+                        let got = image_samples(prefix, xi, operands, counted, &samples, end);
+                        assert_eq!(got, samples, "{prefix:?}, {xi:?}, {operands}, {counted} counted, {end:?} before the marker");
+                    }
+                }
+            }
+        }
+        // Operands that give no size: a `%_` is the marker's only when the count covers neither byte.
+        for (counted, want) in [(3, &b"abc"[..]), (4, b"abc%_"), (5, b"abc%_")] {
+            assert_eq!(image_samples(prefix, xi, "10 10 10 10 8 1", counted, b"abc%_", ""), want, "{prefix:?}, {xi:?}, {counted} counted");
+        }
+    }
+    // A visible image keeps an uncounted `%_` even when the operands give no size.
+    assert_eq!(image_samples("", "XI\n", "10 10 10 10 8 1", 3, b"abc%_", ""), b"abc%_");
+}
+
+#[test]
+fn a_size_past_the_limit_does_not_refuse_the_samples_the_count_gives() {
+    // The operands give 128 bytes, past the limit, but the marker is where the count puts it.
+    let mut src = counted_image("64 16 64 16 1 1 0 0 1 1", 6, b"abc", false);
+    src.extend_from_slice(&b"1 ".repeat(200));
+    let toks: Vec<_> = Lexer::with_limit(&src[..], 100).map(|t| t.map(|t| t.tok)).collect::<Result<_, _>>().expect("within the limit");
+    let want: Vec<_> = from_slice(&src).into_iter().map(|(t, _)| t.tok).collect();
+    assert_eq!(toks, want);
+    assert!(toks.contains(&Tok::Data(b"abc".to_vec())));
+}
+
+#[test]
+fn a_size_past_the_limit_uses_the_count_before_reading_to_the_limit() {
+    let mut src = counted_image("64 128 64 128 1 1 0 0 1 1", 6, b"abc", false);
+    src.extend_from_slice(&b"1 ".repeat(3000));
+    let limit = 1000;
+    let read = Rc::new(Cell::new(0));
+    let reader = Counting { inner: &src[..], read: read.clone() };
+    let mut lexer = Lexer::with_limit(reader, limit);
+    lexer.chunk = 16;
+    let samples = lexer.find_map(|token| match token.expect("within the limit").tok {
+        Tok::Data(samples) => Some(samples),
+        _ => None,
+    });
+    assert_eq!(samples.as_deref(), Some(&b"abc"[..]));
+    assert!(read.get() < limit, "read {} bytes before returning the samples", read.get());
+}
+
+#[test]
+fn images_whose_size_is_far_past_their_samples_take_linear_work() {
+    // Each image is looked past by the 5000 bytes its operands give, and ends where its count does.
+    let src = counted_image("5000 1 5000 1 8 1 0 0 1 0", 6, b"abc", false).repeat(400);
+    let mut l = Lexer::new(&src[..]);
+    l.chunk = 16;
+    let (mut images, mut base, mut moved) = (0, 0, 0);
+    while let Some(token) = l.next_token().expect("within the limit") {
+        images += usize::from(token.tok == Tok::Data(b"abc".to_vec()));
+        // Dropping older bytes moves the ones still held.
+        if l.base != base {
+            base = l.base;
+            moved += l.filled;
+        }
+    }
+    assert_eq!(images, 400);
+    assert!(moved <= 2 * src.len(), "{moved} bytes moved for {} read", src.len());
+}
+
+#[test]
+fn samples_past_the_limit_of_a_small_count_are_refused() {
+    // Samples that read as tokens within the limit; the second size is past what a `usize` counts.
+    for operands in ["64 16 64 16 1 1 0 0 1 1", "4294967296 4294967296 4294967296 4294967296 8 4 0 0 1 0"] {
+        let src = counted_image(operands, 3, &b"x ".repeat(64), false);
+        let last = Lexer::with_limit(&src[..], 100).last();
+        assert!(matches!(last, Some(Err(Error::TooLarge { limit: 100 }))), "{operands}: {last:?}");
+    }
+}
+
+#[test]
+fn a_reader_that_fails_before_the_images_size_ends_with_its_error() {
+    struct Unplugged;
+    impl Read for Unplugged {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("unplugged"))
+        }
+    }
+    let src = counted_image("64 16 64 16 1 1 0 0 1 1", 3, &[b'x'; 128], false);
+    // The bytes before the failure are more than the count's window, and fewer than the size.
+    let toks: Vec<_> = Lexer::new(src[..160].chain(Unplugged)).collect();
+    assert!(matches!(toks.last(), Some(Err(Error::Io(e))) if e.to_string() == "unplugged"), "{toks:?}");
+    assert!(!toks.iter().flatten().any(|t| matches!(t.tok, Tok::Data(_))), "{toks:?}");
+}
+
+#[test]
+fn a_reader_that_fails_past_the_counted_samples_gives_them_before_its_error() {
+    /// Fails once, then gives `after`.
+    struct FailsOnce<'a> {
+        failed: bool,
+        after: &'a [u8],
+    }
+    impl Read for FailsOnce<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if !std::mem::replace(&mut self.failed, true) {
+                return Err(io::Error::other("unplugged"));
+            }
+            self.after.read(out)
+        }
+    }
+    let unplugged = |e: &Error| matches!(e, Error::Io(e) if e.to_string() == "unplugged");
+    // The operands give more bytes than come before the failure, and the count gives `abc`.
+    let src = counted_image("64 16 64 16 1 1 0 0 1 1", 6, b"abc", false);
+    let lexer = |src| Lexer::new(Read::chain(src, FailsOnce { failed: false, after: b"%%EndData\nXH\n9\n" }));
+
+    let mut toks: Vec<_> = lexer(&src[..]).collect();
+    let last = toks.pop();
+    assert!(matches!(&last, Some(Err(e)) if unplugged(e)), "{last:?}");
+    let toks: Vec<_> = toks.into_iter().map(|t| t.expect("a token before the failure")).collect();
+    assert_eq!(toks, from_slice(&src).into_iter().map(|(t, _)| t).collect::<Vec<_>>());
+
+    // Bytes read directly after the samples end with the same error.
+    let mut l = lexer(&src[..]);
+    assert!(l.by_ref().flatten().any(|t| t.tok == Tok::Data(b"abc".to_vec())));
+    let mut rest = vec![];
+    let e = l.raw().read_to_end(&mut rest).expect_err("the reader's error");
+    assert_eq!((e.to_string().as_str(), &rest[..]), ("unplugged", &b"%%EndData\nXH\n7\n"[..]));
+
+    // A marker cut short by the failure doesn't end the samples, whatever the reader gives later.
+    let cut = src.len() - b"ta\nXH\n7\n".len();
+    let toks: Vec<_> = lexer(&src[..cut]).collect();
+    assert!(matches!(toks.last(), Some(Err(e)) if unplugged(e)), "{toks:?}");
+    assert!(!toks.iter().flatten().any(|t| matches!(t.tok, Tok::Data(_))), "{toks:?}");
 }
 
 #[test]
@@ -191,6 +452,12 @@ fn piece() -> impl Strategy<Value = Vec<u8>> {
         b"%%BeginData: 2 Lines\n",
         b"[1 0 0 1 0 0] 0 0 2 2 2 2 8 3 1 XI\r\n",
         b"%_[1 0 0 1 0 0] 0 0 1 3 1 3 8 1 1 XI\r",
+        // A count smaller than the 4 bytes of samples, and than the 2 with 2 of alpha.
+        b"\n[1 0 0 1 0 0] 0 0 9 2 9 2 1 1 0\n%%BeginData: 3\nXI\n(\xff%U%%EndData\nXH\n",
+        b"\r%_[1 0 0 1 0 0] 0 0 1 2 1 2 8 1 1\r%_%%BeginData: 0\r%_XI\r(\xff%U%_%%EndData\r%_XH\r",
+        b"\r%_[1 0 0 1 0 0] 0 0 1 2 1 2 8 1 1\r%_%%BeginData: 0\rXI\r(\xff%U%_%%EndData\r%_XH\r",
+        // A hidden image's markers, its `XI` without `%_`, and the right count.
+        b"\n%_%AI5_BeginRaster\n%_[1 0 0 1 0 0] 0 0 2 1 2 1 8 1 0\n%_%%BeginData: 5\nXI\n(%%_%%EndData\n%_XH\n%_%AI5_EndRaster\n",
     ];
     prop_oneof![
         8 => proptest::sample::select(fixed).prop_map(<[u8]>::to_vec),

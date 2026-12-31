@@ -25,6 +25,8 @@ craft_ui::words! {
         count: count "presetFooter.count" = "{n} preset" | "{n} presets";
         empty: "presetBrowser.empty" = "No presets";
         no_match: "presetBrowser.noMatch" = "No presets match";
+        selection_restored: template "presetBrowser.selectionRestored" = "{name} selected";
+        selection_restored_count: count "presetBrowser.selectionRestoredCount" = "{n} preset selected" | "{n} presets selected";
         group_count: count "presetBrowser.groupCount" = "{n} preset" | "{n} presets";
         loaded: template "presetFiles.loaded" = "Loaded {file}";
         saved: template "presetFiles.saved" = "Saved {file}";
@@ -37,6 +39,8 @@ craft_ui::words! {
 
         custom: "presetPicker.custom" = "Custom";
         mixed: "presetPicker.mixed" = "Mixed";
+        edit: "presetPicker.edit" = "Edit";
+        edit_named: template "presetPicker.editNamed" = "Edit {name}";
         built_in: template "namedPresetRow.builtIn" = "{name} (built-in)";
         name_taken: "namedPresetRow.nameTaken" = "A preset with this name already exists.";
         name_invalid: "namedPresetRow.nameInvalid" = "This name can't be used.";

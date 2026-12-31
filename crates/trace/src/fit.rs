@@ -1,5 +1,7 @@
 //! Loop → Bézier curves, and the pieces of that which centre lines use too.
 
+use std::borrow::Cow;
+
 use craft_geom::{Anchor, AnchorKind, Point, SubPath};
 use kurbo::ParamCurveArea;
 
@@ -133,20 +135,25 @@ pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     let n = pts.len();
     let area2: f64 = (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum();
     let flip = area2 < 0.0;
-    let mut pts = pts.to_vec();
+    let mut canonical = Cow::Borrowed(pts);
     if flip {
-        pts.reverse();
+        canonical.to_mut().reverse();
     }
-    let start = (0..n).min_by(|&i, &j| before(pts[i], pts[j])).unwrap_or(0);
-    pts.rotate_left(start);
+    let start = (0..n).min_by(|&i, &j| before(canonical[i], canonical[j])).unwrap_or(0);
+    if start != 0 {
+        canonical.to_mut().rotate_left(start);
+    }
+    let pts = canonical.as_ref();
     let mut stats = Stats::default();
-    let mut segs = fit_outline(&pts, style, &mut stats)?;
+    let mut segs = fit_outline(pts, style, &mut stats)?;
     // A fit that strayed was replaced by a plain one that nothing has checked: one that strays too
     // (a wild handle on a tiny or ragged loop) gives way to the outline's own points.
-    let followed =
-        resample_closed(&pts, 0.5).map_or_else(|| pts.clone(), |(p, step)| if style.contour { smooth_closed(&p, style.sigma / step) } else { p });
-    if stats.reverted > 0 && !all_within(&sample_cubics(&segs, 0.25), &followed, 1.5) {
-        segs = polygon(&pts, style.tol);
+    if stats.reverted > 0 {
+        let followed =
+            resample_closed(pts, 0.5).map_or_else(|| pts.to_vec(), |(p, step)| if style.contour { smooth_closed(&p, style.sigma / step) } else { p });
+        if !all_within(&sample_cubics(&segs, 0.25), &followed, 1.5) {
+            segs = polygon(pts, style.tol);
+        }
     }
     // A coarse fit of a tiny loop can be a single cubic. A closed editable
     // subpath needs at least two anchors, so that fit would silently discard
@@ -155,7 +162,7 @@ pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     if segs.len() < 2 {
         // Try the fewest segments that keep the loop first (see `collapsed_loop`): the whole
         // positioned outline made a looser Paths give more segments than a tighter one.
-        segs = collapsed_loop(&pts, style).unwrap_or_else(|| polygon(&pts, 0.0));
+        segs = collapsed_loop(pts, style).unwrap_or_else(|| polygon(pts, 0.0));
     }
     if style.upright {
         snap_upright(&mut segs, true, false);
@@ -173,7 +180,7 @@ pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
         })
         .sum();
     if area2.abs() > 1e-8 && fitted_area.abs() < 1e-8 {
-        segs = polygon(&pts, 0.0);
+        segs = polygon(pts, 0.0);
     }
     Some(if flip { reversed(segs) } else { segs })
 }
@@ -206,7 +213,7 @@ fn collapsed_loop(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     let tol = style.tol;
     let first = *pts.first()?;
     let dist = |i: usize| pts.get(i).map_or(0.0, |p| p.distance_squared(first));
-    let far = (1..pts.len()).max_by(|&i, &j| dist(i).total_cmp(&dist(j)).then(j.cmp(&i)))?;
+    let (far, _) = (1..pts.len()).map(|i| (i, dist(i))).max_by(|(i, a), (j, b)| a.total_cmp(b).then(j.cmp(i)))?;
     let reach = tol.max(0.5) * 1.5;
     let mut t = tol;
     for _ in 0..3 {
@@ -218,12 +225,14 @@ fn collapsed_loop(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
         }
     }
     let mut halves = vec![];
-    for half in [pts.get(..=far)?.to_vec(), pts.get(far..)?.iter().copied().chain(std::iter::once(first)).collect::<Vec<_>>()] {
+    let first_half = pts.get(..=far)?;
+    let second_half: Vec<_> = pts.get(far..)?.iter().copied().chain(std::iter::once(first)).collect();
+    for half in [first_half, second_half.as_slice()] {
         if half.len() < 2 {
             return None;
         }
         let k = (half.len() / 4).max(1);
-        halves.extend(fit_cubics(&half, tangent(&half, 0, k, 1), tangent(&half, half.len() - 1, k, -1), f64::INFINITY));
+        halves.extend(fit_cubics(half, tangent(half, 0, k, 1), tangent(half, half.len() - 1, k, -1), f64::INFINITY));
     }
     if keeps_loop(&halves, pts, reach) {
         return Some(halves);
@@ -250,18 +259,16 @@ pub(crate) fn fit_piece(pts: &[Point], style: &Style, fixed_ends: bool) -> Vec<C
         std::cmp::Ordering::Equal => n > 3 && before(pts[1], pts[n - 2]).is_gt(),
         order => order.is_gt(),
     };
-    let mut pts = pts.to_vec();
-    if flip {
-        pts.reverse();
-    }
-    let mut segs = fit_open(&pts, style, &mut Stats::default());
+    let reversed_pts = flip.then(|| pts.iter().rev().copied().collect::<Vec<_>>());
+    let pts = reversed_pts.as_deref().unwrap_or(pts);
+    let mut segs = fit_open(pts, style, &mut Stats::default());
     // Nothing else checks this fit: one that strays from the points it follows (the contour of a
     // smooth area follows them smoothed) gives way to the piece's own points.
-    let followed =
-        resample_open(&pts, 0.5).map_or_else(|| pts.clone(), |(p, step)| if style.contour { smooth_pinned(&p, style.sigma / step) } else { p });
-    if !all_within(&sample_cubics(&segs, 0.25), &followed, 1.5) {
+    let resampled = resample_open(pts, 0.5).map(|(p, step)| if style.contour { smooth_pinned(&p, style.sigma / step) } else { p });
+    let followed = resampled.as_deref().unwrap_or(pts);
+    if !all_within(&sample_cubics(&segs, 0.25), followed, 1.5) {
         let mut keep = vec![false; n];
-        rdp(&pts, 0, n - 1, style.tol, &mut keep);
+        rdp(pts, 0, n - 1, style.tol, &mut keep);
         keep[0] = true;
         keep[n - 1] = true;
         let kept: Vec<Point> = (0..n).filter(|&i| keep[i]).map(|i| pts[i]).collect();
@@ -284,8 +291,8 @@ pub(crate) fn fit_piece(pts: &[Point], style: &Style, fixed_ends: bool) -> Vec<C
             let mut found = None;
             for _ in 0..3 {
                 t /= 1.5;
-                let c = fit_open(&pts, &tighter(style, t), &mut Stats::default());
-                if keeps_loop(&c, &pts, reach) {
+                let c = fit_open(pts, &tighter(style, t), &mut Stats::default());
+                if keeps_loop(&c, pts, reach) {
                     found = Some(c);
                     break;
                 }
@@ -378,7 +385,7 @@ pub(crate) fn subpath(segs: &[Cubic], closed: bool) -> Option<SubPath> {
 fn polygon(pts: &[Point], tol: f64) -> Vec<Cubic> {
     let n = pts.len();
     let Some(&first) = pts.first() else { return vec![] };
-    let far = (1..n).max_by(|&i, &j| pts[i].distance_squared(first).total_cmp(&pts[j].distance_squared(first))).unwrap_or(0);
+    let far = (1..n).map(|i| (i, pts[i].distance_squared(first))).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(i, _)| i);
     let mut ext = pts.to_vec();
     ext.push(first);
     let mut keep = vec![false; n + 1];

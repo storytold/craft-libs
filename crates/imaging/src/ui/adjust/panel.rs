@@ -3,11 +3,11 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Metrics, NavShape, Roving, Sense};
-use craft_ui::buttons::IconButton;
+use craft_behavior::{Metrics, NavShape, Proposal, Roving, Sense};
+use craft_ui::buttons::{IconButton, IconButtonStyle};
 use craft_ui::contract::{
-    BodyLayout, Common, Component, Container, ContainerProps, Cx, Gap, NoValue, Outcome, Pad, Pattern, Props as _, Role, Show as _,
-    ShowContainer as _, Sizing, clicked,
+    BodyLayout, Common, Component, Container, ContainerProps, Cx, Gap, Meta as _, NoValue, Outcome, Pad, Pattern, Props as _, Role, Show as _,
+    ShowContainer as _, Sizing, TooltipSpec, clicked,
 };
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx};
@@ -48,18 +48,27 @@ impl Outcome for AdjustmentsPanelOutput {
 pub struct AdjustmentsPanel<'a> {
     label: Label,
     kinds: &'a [AdjustmentKind],
+    disabled: &'a [(AdjustmentKind, Option<Label>)],
     glyphs: Option<GlyphRole>,
 }
 
 impl<'a> AdjustmentsPanel<'a> {
     /// A panel named `label` offering every kind.
     pub fn new(label: impl Into<Label>) -> Self {
-        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL, glyphs: None }
+        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL, disabled: &[], glyphs: None }
     }
 
     /// Offers only `kinds`, in that order.
     pub fn kinds(mut self, kinds: &'a [AdjustmentKind]) -> Self {
         self.kinds = kinds;
+        self
+    }
+
+    /// Disables the buttons of these kinds, each with the reason it can't be used now, when there is one. A disabled
+    /// button keeps its place and is not picked; with a reason it stays in the arrow keys' order, its tooltip shows its
+    /// name and the reason ([`AdjustWords::disabled_reason`]), and the reason is its accessible description.
+    pub fn disabled(mut self, kinds: &'a [(AdjustmentKind, Option<Label>)]) -> Self {
+        self.disabled = kinds;
         self
     }
 
@@ -71,17 +80,34 @@ impl<'a> AdjustmentsPanel<'a> {
 
     /// Draws the grid and reports the picked kind.
     pub fn show(self, ui: &mut Ui) -> AdjustmentsPanelOutput {
-        let AdjustmentsPanel { label, kinds, glyphs } = self;
+        let AdjustmentsPanel { label, kinds, disabled, glyphs } = self;
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
         let gap = BUTTON_GAP.points(ui);
-        let columns = ButtonGrid::columns(&StyleCx::of_env(ui.ctx(), &env), ui.available_width(), gap, kinds.len());
+        let button = || {
+            let one = IconButton::new(AdjustmentKind::Curves.icon());
+            let one = match glyphs {
+                Some(role) => one.glyphs(role),
+                None => one,
+            };
+            one.with_changes(ui).measure_in(ui, Proposal::Ideal).x
+        };
+        let columns = ButtonGrid::columns(&StyleCx::of_env(ui.ctx(), &env), ui.available_width(), gap, kinds.len(), button);
         let mut picked = None;
         let shown = ButtonGrid::new(label, columns, glyphs).show(ui, |ui, _| {
             for &kind in kinds {
                 let name = kind.label(&words);
-                let button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone()).tooltip(name).show(ui);
-                if clicked(&button) {
+                let mut button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone());
+                let mut tooltip = TooltipSpec::new(name.clone());
+                if let Some((_, reason)) = disabled.iter().find(|(refused, _)| *refused == kind) {
+                    button = button.enabled(false);
+                    if let Some(reason) = reason {
+                        let (name, reason) = (env.view().resolve(&name), env.view().resolve(reason));
+                        tooltip = tooltip.disabled_text(words.disabled_reason.fill(&[("name", name.as_str()), ("reason", reason.as_str())]));
+                        button = button.description(reason.as_str());
+                    }
+                }
+                if clicked(&button.tooltip(tooltip).show(ui)) {
                     picked = Some(kind);
                 }
             }
@@ -92,6 +118,7 @@ impl<'a> AdjustmentsPanel<'a> {
 
 /// The style of the button grid: it paints nothing of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a plain wrapper; its columns are counted from the full width, which a padding would narrow")]
 #[non_exhaustive]
 struct ButtonGridStyle {
     #[style(metrics)]
@@ -111,9 +138,13 @@ struct ButtonGrid {
 
 impl ButtonGrid {
     /// How many of `count` buttons fit across `width` with `gap` between them. An icon button is square at the
-    /// control height.
-    fn columns(cx: &StyleCx<'_>, width: f32, gap: f32, count: usize) -> usize {
-        let side = cx.tokens.size.control.md;
+    /// control height, unless an app changed it: then `button` measures one.
+    fn columns(cx: &StyleCx<'_>, width: f32, gap: f32, count: usize, button: impl FnOnce() -> f32) -> usize {
+        let changed = cx.adjusts::<IconButtonStyle>() && {
+            let own = IconButton::style(cx, IconButton::new(AdjustmentKind::Curves.icon()).style_key());
+            cx.adjusted_style(own.clone()) != own
+        };
+        let side = if changed { button() } else { cx.tokens.size.control.md };
         (((width + gap) / (side + gap)).floor() as usize).clamp(1, count.max(1))
     }
 

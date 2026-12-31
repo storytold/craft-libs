@@ -365,6 +365,7 @@ fn preset_title(preset: &DocumentPreset, setup: &RasterSetup, words: &NewDocumen
 pub(super) fn raster_preset_card(preset: &DocumentPreset, cx: &CardCx<'_, DocumentOptions>) -> DocumentCard<DocumentOptions> {
     let preset = cx.orientation.map_or_else(|| preset.clone(), |orientation| preset.turned(orientation));
     let mut settings = preset.options(cx.setup.print_ppi, cx.setup.screen_ppi);
+    settings.resolution_unit = if preset.is_print() { cx.setup.print_resolution_unit } else { cx.setup.screen_resolution_unit };
     if preset.in_inches() && !matches!(cx.values.unit, UnitKind::Pixels | UnitKind::Percent) {
         settings.unit = cx.values.unit;
     }
@@ -393,7 +394,13 @@ pub(super) fn raster_recent_cards(cx: &CardCx<'_, DocumentOptions>) -> Vec<Docum
     let (setup, words, units) = (cx.setup, cx.words, cx.units);
     let mut cards = Vec::new();
     if let Some(size) = setup.clipboard {
-        let settings = DocumentOptions { size, pixels_per_inch: setup.screen_ppi, unit: UnitKind::Pixels, ..DocumentOptions::default() };
+        let settings = DocumentOptions {
+            size,
+            pixels_per_inch: setup.screen_ppi,
+            unit: UnitKind::Pixels,
+            resolution_unit: setup.screen_resolution_unit,
+            ..DocumentOptions::default()
+        };
         cards.push(DocumentCard::new(words.clipboard.clone(), size_line(&settings, words, units), settings, CardSource::Clipboard));
     }
     for recent in cx.recents {

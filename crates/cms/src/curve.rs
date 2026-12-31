@@ -37,7 +37,8 @@ impl Curve {
         if (g - 1.0).abs() < 1e-6 { Ok(Curve::Identity) } else { Ok(Curve::Gamma(g)) }
     }
 
-    /// Creates an ICC parametric curve (types 0 to 4).
+    /// Creates an ICC parametric curve (types 0 to 4), whose gamma `p[0]` must be
+    /// positive, also once rounded to ICC fixed point.
     pub fn parametric(kind: u16, p: [f64; 7]) -> Result<Self, crate::CmsError> {
         if kind > 4 {
             return Err(crate::CmsError::InvalidArgument(format!("parametric curve kind {kind} must be <= 4")));
@@ -46,6 +47,8 @@ impl Curve {
         if !p.iter().take(count).all(|&v| crate::math::fits_s15f16(v)) {
             return Err(crate::CmsError::InvalidArgument("parametric curve parameters must be representable in ICC fixed point".into()));
         }
+        // Every type raises to the power `p[0]`.
+        Self::gamma(p[0])?;
         Ok(Curve::Parametric { kind, p })
     }
 

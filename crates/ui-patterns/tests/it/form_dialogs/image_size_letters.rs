@@ -1,0 +1,89 @@
+//! photocraft#19862: Image Size's Width, Height and Resolution refuse a typed letter that no unit spells, as the
+//! reference application does, and keep taking digits and unit text. Canvas Size keeps taking every character.
+
+use craft_behavior::PixelSize;
+use craft_ui::dialog::{DialogHost, DialogResult};
+use craft_ui::patterns::form_dialogs::{
+    CanvasSize, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues,
+};
+use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const SIZE: PixelSize = PixelSize::new(1200, 900);
+
+fn open_fixture(host: &Rc<RefCell<DialogHost>>) -> Fixture {
+    let host = Rc::clone(host);
+    let mut fixture = Fixture::new(move |ui| host.borrow_mut().run(ui));
+    fixture.room(vec2(1400.0, 1000.0)).idle(10);
+    fixture
+}
+
+fn image_host() -> Rc<RefCell<DialogHost>> {
+    let mut host = DialogHost::new();
+    #[allow(clippy::redundant_closure, reason = "the builder must be generic over the bind's lifetime")]
+    let dialog = HostedImageSize::new(ImageSizeValues::new(SIZE).pixels_per_inch(100.0).unit(UnitKind::Pixels), |values| ImageSize::new(values));
+    host.open(dialog);
+    Rc::new(RefCell::new(host))
+}
+
+/// Clicks into the field named `name`, selects its text and types `typed`.
+fn type_over(fixture: &mut Fixture, name: &str, typed: &str) {
+    let field = fixture.by_label(name).expect("the number field");
+    fixture.click(&field).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).idle(2);
+}
+
+fn painted(fixture: &Fixture, c: char) -> bool {
+    fixture.texts().iter().any(|run| run.text.contains(c))
+}
+
+fn confirm(fixture: &mut Fixture, host: &Rc<RefCell<DialogHost>>) -> ImageSizeResult {
+    fixture.key(Key::Tab, Modifiers::NONE).idle(3);
+    let ok = fixture.by_label("OK").expect("the confirmation");
+    fixture.access(AccessActionKind::Click, &ok).idle(4);
+    host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).expect("Image Size answers")
+}
+
+#[trial]
+fn image_size_fields_refuse_a_letter_no_unit_spells() {
+    for name in ["Width", "Height", "Resolution"] {
+        let host = image_host();
+        let mut fixture = open_fixture(&host);
+        type_over(&mut fixture, name, "q");
+        assert!(!painted(&fixture, 'q'), "no q in {name}");
+    }
+
+    let host = image_host();
+    let mut fixture = open_fixture(&host);
+    type_over(&mut fixture, "Width", "6q00");
+    assert_eq!(confirm(&mut fixture, &host).size.width, 600, "6q00 in Width reads 600");
+
+    let host = image_host();
+    let mut fixture = open_fixture(&host);
+    type_over(&mut fixture, "Resolution", "1q50");
+    assert_eq!(confirm(&mut fixture, &host).pixels_per_inch, 150.0, "1q50 in Resolution reads 150");
+
+    // Unit text the field reads still types.
+    let host = image_host();
+    let mut fixture = open_fixture(&host);
+    type_over(&mut fixture, "Width", "600 px");
+    assert!(fixture.texts().iter().any(|run| run.text.contains("600 px")), "the unit text stays in the field");
+    assert_eq!(confirm(&mut fixture, &host).size.width, 600, "600 px in Width reads 600");
+}
+
+/// Canvas Size was not measured: it keeps taking every character.
+#[trial]
+fn canvas_size_keeps_taking_letters() {
+    let mut host = DialogHost::new();
+    #[allow(clippy::redundant_closure, reason = "the builder must be generic over the bind's lifetime")]
+    let dialog = HostedCanvasSize::new(CanvasSizeValues::new(SIZE), |values| CanvasSize::new(values));
+    host.open(dialog);
+    let host = Rc::new(RefCell::new(host));
+    let mut fixture = open_fixture(&host);
+    type_over(&mut fixture, "Width", "q");
+    assert!(painted(&fixture, 'q'), "Canvas Size Width still shows a typed q");
+}

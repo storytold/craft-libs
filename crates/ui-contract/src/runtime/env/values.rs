@@ -2,6 +2,7 @@
 
 use super::EnvValue;
 use craft_behavior::{ColumnKey, MotionMode};
+use craft_platform::appearance::CaretBlink;
 use craft_theme::MotionTokens;
 use egui::Id;
 use std::hash::Hash;
@@ -22,6 +23,21 @@ impl Default for Scale {
     fn default() -> Self {
         Scale(1.0)
     }
+}
+
+/// Where the root's interface scale comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ScaleChoice {
+    /// The root's `scale` over the display's own scale: a text size the window's scale carries is taken out of it.
+    #[default]
+    Set,
+    /// The root's `scale` over the window's own scale as it is, with any text size it carries: a scale of 1 draws at
+    /// the window's native pixels per point.
+    OverWindow,
+    /// The OS's text scale ([`system_text_scale`](super::system_text_scale)) within 50–250%, else 100%: the interface
+    /// follows the desktop's text size, as contrast and motion follow the OS under their `System` choices.
+    System,
 }
 
 /// The user's wheel multipliers: `line` for notches, `point` for touchpad deltas. Distinct from
@@ -92,12 +108,17 @@ pub struct MotionPolicy {
     pub mode: MotionMode,
     /// The durations and curves of the theme's motions; reduced motion keeps them.
     pub tokens: MotionTokens,
+    /// How a text caret blinks where `mode` lets it: the system's setting, or [`CaretBlink::DEFAULT`] where the system
+    /// gives none. Read through `Driver::blink` only, which notes the read (`Input::Caret`).
+    pub(crate) caret: CaretBlink,
+    /// Optional control feedback supplied by the host.
+    pub controls: Option<&'static crate::runtime::motion::ControlMotion>,
 }
 
 impl MotionPolicy {
-    /// The policy that runs animations at `mode` with `tokens`.
+    /// The policy that runs animations at `mode` with `tokens`, and blinks a caret at [`CaretBlink::DEFAULT`].
     pub const fn new(mode: MotionMode, tokens: MotionTokens) -> Self {
-        Self { mode, tokens }
+        Self { mode, tokens, caret: CaretBlink::DEFAULT, controls: None }
     }
 }
 
@@ -141,8 +162,8 @@ pub enum RowPressed {
 
 /// Set by a bar for its body: its fields put `space.gap.item` between a caption and the control, a vertical divider
 /// takes a box wider than its line, a select fits its widest entry up to a field length, a rule shows only with the
-/// member after it, and a row too long for its room narrows its last units first. A layer or pane opened from the bar
-/// starts without it.
+/// member after it, and a row too long for its room narrows its last units first. The look of the bar's rules is in
+/// `BarRules`. A layer or pane opened from the bar starts without it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[doc(hidden)]
 pub struct InBar(pub bool);
@@ -163,6 +184,82 @@ impl EnvValue for InBar {
 }
 
 impl super::StyleValue for InBar {}
+
+/// Set by a dialog's footer for the content at its start edge, which stands in the row of the dialog's buttons: a push
+/// button in one line there is as high as they are, and its width stays its own. A layer opened from the footer starts
+/// without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[doc(hidden)]
+pub struct InDialogButtonRow(pub bool);
+
+impl EnvValue for InDialogButtonRow {
+    const AFFECTS_STYLE: bool = true;
+
+    fn root() -> Self {
+        InDialogButtonRow(false)
+    }
+
+    fn style_hash(&self) -> Option<u64> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+}
+
+impl super::StyleValue for InDialogButtonRow {}
+
+/// Set for a region whose controls act on something else that holds the keyboard: a pointer press on one of them
+/// leaves key focus where it is, so the keys go on reaching what the control acted on, and a menu or list it opens
+/// gives the focus back there. A panel group's header tools, whose commands work on the panel's body. A control that
+/// takes typed letters still takes focus, as does a component whose keys work on itself (`PRESS_TAKES_FOCUS`: a menu
+/// bar in a tool bar). Tab and a keyboard press reach the controls as before. A layer opened from
+/// the region starts without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PressKeepsFocus(pub bool);
+
+impl PressKeepsFocus {
+    /// The region's presses keep the focus where it is when `keeps` is true.
+    pub const fn new(keeps: bool) -> Self {
+        PressKeepsFocus(keeps)
+    }
+}
+
+/// Set for a region whose Enter belongs to the dialog around it: Enter after a click on one of its controls presses the
+/// dialog's default button. A pointer press on a control that leaves Enter alone (a checkbox) moves key focus to it, so
+/// a text field that takes Enter for itself (a search field that drives a list) does not keep the keys. A closed
+/// dropdown leaves Enter to the dialog; Space and Alt+Down still open it, and Enter in its open list still picks. A
+/// button keeps its own Enter. A layer opened from the region starts without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct EnterConfirms(pub bool);
+
+impl EnterConfirms {
+    /// The region leaves Enter to its dialog when `confirms` is true.
+    pub const fn new(confirms: bool) -> Self {
+        EnterConfirms(confirms)
+    }
+}
+
+/// Feedback for list items, tree items and rows in a scope with a control motion profile. Menu items and
+/// listbox options always respond immediately, even inside an animated collection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ListItemMotion {
+    /// Show the current hover and selection without a transition.
+    #[default]
+    Immediate,
+    /// Follow the control profile, including the user's reduced motion preference.
+    Control,
+}
+
+impl ListItemMotion {
+    pub(crate) fn applies_to(role: crate::runtime::access::Role) -> bool {
+        use crate::runtime::access::Role;
+        matches!(role, Role::LIST_ITEM | Role::TREE_ITEM | Role::ROW)
+    }
+}
 
 /// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree
 /// (`Overrides::values`); every window, layer and popup opened inside takes the scope's. A component with variants
@@ -216,6 +313,8 @@ impl PopupRegion {
 }
 
 impl crate::runtime::env::EnvValue for PopupRegion {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         PopupRegion(None)
     }

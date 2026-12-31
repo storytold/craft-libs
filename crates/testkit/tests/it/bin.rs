@@ -183,6 +183,41 @@ fn hyphen_and_underscore_binaries_resolve_to_their_own_files() {
     assert_eq!(resolve_binary_in("cli_tool", None, lookup(&cargo)).unwrap().into_os_string(), underscore);
 }
 
+/// Only the underscore variable is set, and it names the file of another binary with the same
+/// underscore form.
+#[test]
+fn the_underscore_variable_of_another_binary_is_not_used() {
+    let dir = scratch("the_underscore_variable_of_another_binary_is_not_used");
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let built_dir = dir.join("built");
+    std::fs::create_dir(&built_dir).unwrap();
+    for (binary, other, variable) in
+        [("cli-tool", "cli_tool", "NEXTEST_BIN_EXE_cli_tool"), ("one-two_three", "one_two-three", "NEXTEST_BIN_EXE_one_two_three")]
+    {
+        let other = file(&dir, &exe(other)).into_os_string();
+        let error = resolve_binary_in(binary, None, lookup(&[(variable, &other)])).unwrap_err();
+        assert_eq!(candidates(error)[2], (Source::NextestUnderscore, variable.to_owned(), Rejection::OtherBinary));
+        // The compile-time path is read next.
+        let built = file(&built_dir, &exe(binary));
+        assert_eq!(resolve_binary_in(binary, built.to_str(), lookup(&[(variable, &other)])), Ok(built));
+        // In an extracted archive the binary's own file lies beside the other one.
+        let own = file(&dir, &exe(binary));
+        assert_eq!(resolve_binary_in(binary, None, lookup(&[(variable, &other)])), Ok(own));
+    }
+}
+
+/// Outside Windows, `CLI_TOOL` has a variable of its own, so a file with that name is not taken for
+/// another binary's.
+#[cfg(not(windows))]
+#[test]
+fn a_file_name_in_another_case_is_used_as_it_is() {
+    let dir = scratch("a_file_name_in_another_case_is_used_as_it_is");
+    let upper = file(&dir, "CLI_TOOL");
+    file(&dir, "cli-tool");
+    let value = upper.clone().into_os_string();
+    assert_eq!(resolve_binary_in("cli-tool", None, lookup(&[("NEXTEST_BIN_EXE_cli_tool", &value)])), Ok(upper));
+}
+
 #[test]
 fn nextest_hyphen_fallback() {
     let dir = scratch("nextest_hyphen_fallback");

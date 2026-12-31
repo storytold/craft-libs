@@ -149,7 +149,9 @@ impl<'a> Archive<'a> {
         Ok(Some(file.size()))
     }
 
-    /// Whether the entry at `index` is a directory according to ZIP filename conventions.
+    /// Whether the entry at `index` is a directory: a name ending in `/` or `\`, a Unix directory
+    /// mode from a Unix or macOS host, or the MS-DOS directory bit from an MS-DOS, NTFS or VFAT
+    /// host. For any other host only the name counts.
     pub fn entry_is_dir(&mut self, index: usize) -> Result<Option<bool>, Error> {
         if index >= self.zip.len() {
             return Ok(None);
@@ -158,7 +160,7 @@ impl<'a> Archive<'a> {
         if crate::entry::has_traversal_component_bytes(file.name_raw()) {
             return Ok(None);
         }
-        Ok(Some(file.is_dir()))
+        Ok(Some(crate::entry::zip_file_is_dir(&file)))
     }
 
     /// Whether the entry at `index` is a symbolic link according to its Unix mode bits.
@@ -399,6 +401,15 @@ mod ownership_tests {
         assert_eq!(archive.entry_is_symlink(0).unwrap(), Some(true));
         assert_eq!(archive.entry_is_symlink(1).unwrap(), Some(false));
         assert_eq!(archive.entry_is_symlink(2).unwrap(), None);
+    }
+
+    #[test]
+    fn entry_is_dir_reads_directory_attributes_without_a_trailing_slash() {
+        for (host, attributes, directory) in [(3, 0o040755 << 16, true), (0, 0x10, true), (3, 0o100644 << 16, false), (42, 0x10, false)] {
+            let bytes = crate::entry::single_entry_with_attributes("x.wasm", host, attributes);
+            let mut archive = Archive::open(&bytes, Limits { max_entries: 1, max_total_bytes: 1 }).unwrap();
+            assert_eq!(archive.entry_is_dir(0).unwrap(), Some(directory), "host {host}, attributes {attributes:#x}");
+        }
     }
 
     #[test]

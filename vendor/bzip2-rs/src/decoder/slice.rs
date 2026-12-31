@@ -19,10 +19,18 @@ pub struct SliceDecoderReader<'a> {
 impl<'a> SliceDecoderReader<'a> {
     /// Read a validated bzip2 header and borrow the remaining compressed input.
     pub fn new(input: &'a [u8]) -> io::Result<Self> {
-        let header = input.get(..4).ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        let header = input
+            .get(..4)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         let header = Header::parse([header[0], header[1], header[2], header[3]])?;
-        let rest = input.get(4..).ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        Ok(Self { bits: BitReader::new(rest), block: Block::new(header), done: false })
+        let rest = input
+            .get(4..)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        Ok(Self {
+            bits: BitReader::new(rest),
+            block: Block::new(header),
+            done: false,
+        })
     }
 }
 

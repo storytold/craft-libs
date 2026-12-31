@@ -2,7 +2,7 @@
 //! ten effect tables ([`EffectSpec::photoshop`]) with their defaults, the Blending Options
 //! ([`Blending`], [`BlendIf`]), contours ([`Contour`]), and the dialog's draft logic
 //! ([`LayerStyleDraft`]: the page, adding and removing instances, the shared light angle, the
-//! shadow drag and the Gradient Overlay offset drag).
+//! shadow drag, the Gradient Overlay offset drag and the Pattern Overlay phase drag).
 //!
 //! Everything here is plain data and pure functions, testable without a window. The dialog that
 //! edits a draft is `craft_imaging::ui::layer_style` (the `ui` feature); the engine that renders
@@ -34,8 +34,8 @@ pub(crate) mod tests;
 
 pub use contour::{Contour, ContourPoint};
 pub use draft::LayerStyleDraft;
-pub use drag::{GradientOffsetDrag, ShadowDrag};
+pub use drag::{GradientOffsetDrag, PatternPhaseDrag, ShadowDrag};
 pub use model::{
     BlendIf, BlendIfRange, Blending, EffectId, EffectInstance, EffectKind, Knockout, LayerStyle, LayerStylePage, StyleParams, StyleValue,
 };
-pub use spec::{ChoiceOption, EffectField, EffectSpec, FieldKind, FieldUnit};
+pub use spec::{ChoiceOption, EffectField, EffectSpec, FieldKind, FieldUnit, ShowWhen};

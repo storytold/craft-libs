@@ -50,7 +50,8 @@ assert_eq!(zip.budget().used(), 4);
 `Writer::add(name, data, Compression::Stored | Deflated | Level(n))`, then `finish()`. Entries
 keep their order (a stored `mimetype` goes first by being added first). Every entry has the same
 1980 timestamp, so equal input gives equal bytes. An entry of 2 GiB or more is written in the
-ZIP64 form. A repeated name is an error.
+ZIP64 form. A repeated name is an error. `Writer::to_writer(destination)` writes to a seekable
+destination, which gets no more calls once one has failed.
 
 ## Strict preflight
 

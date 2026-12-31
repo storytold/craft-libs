@@ -23,9 +23,10 @@
 //!
 //! The variables that carry the exact name are read first, so a package with both `cli-tool` and
 //! `cli_tool` finds each binary under its own name whenever one of those variables is set. When
-//! only the underscore form is set, step 3 cannot tell
-//! the two binaries apart, and `cli-tool` may resolve to `cli_tool`'s file. When no
-//! variable names a file, the macro fails the test with a message that lists every variable it
+//! only the underscore form is set, step 3 reads one variable for both binaries. If its file name
+//! is that of the other binary, step 3 uses the requested binary's file beside it, or passes the
+//! value over when there is none. A file name that differs in more than `-` and `_` is used as it
+//! is. When no variable names a file, the macro fails the test with a message that lists every variable it
 //! read and why each value was passed over, before anything is started. Cargo and nextest
 //! normally set the whole file name.
 //!
@@ -237,7 +238,11 @@ fn resolve_ordered(
         let checked = value.as_deref().ok_or(Rejection::NotSet).and_then(|value| {
             check(Some(value))?;
             let path = PathBuf::from(value);
-            if source == Source::NextestExact && cargo_first { windows_nextest_path(path, binary) } else { Ok(path) }
+            match source {
+                Source::NextestExact if cargo_first => windows_nextest_path(path, binary),
+                Source::NextestUnderscore => underscore_path(path, binary),
+                _ => Ok(path),
+            }
         });
         match checked {
             Ok(path) => return Ok(path),
@@ -258,7 +263,26 @@ fn windows_nextest_path(path: PathBuf, binary: &str) -> Result<PathBuf, Rejectio
     if !name.contains('-') || !name.replace('-', "_").eq_ignore_ascii_case(&expected) {
         return Err(Rejection::OtherBinary);
     }
-    let sibling = path.with_file_name(expected);
+    sibling(&path, &expected)
+}
+
+/// The path to use from the underscore form of a nextest variable. Every binary whose name differs
+/// from `binary` only in `-` and `_` sets the same variable, so a file with such a name is another
+/// binary's, and `binary`'s own file is looked for beside it.
+fn underscore_path(path: PathBuf, binary: &str) -> Result<PathBuf, Rejection> {
+    let expected = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return Ok(path);
+    };
+    // Only Windows reads environment names without regard to case.
+    let same = |a: &str, b: &str| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
+    let other = !same(name, &expected) && same(&name.replace('-', "_"), &expected.replace('-', "_"));
+    if other { sibling(&path, &expected) } else { Ok(path) }
+}
+
+/// The file `name` beside `path`, which names another binary's file.
+fn sibling(path: &Path, name: &str) -> Result<PathBuf, Rejection> {
+    let sibling = path.with_file_name(name);
     check(Some(sibling.as_os_str())).map_err(|_| Rejection::OtherBinary)?;
     Ok(sibling)
 }

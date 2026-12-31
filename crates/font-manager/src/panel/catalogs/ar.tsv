@@ -16,7 +16,6 @@
 @id	fontsBrowse.search	بحث
 @id	fontsBrowse.searchCatalogue	ابحث في الخطوط بالاسم
 @id	fontsBrowse.searchInstalled	ابحث في الخطوط المثبّتة
-@id	fontsBrowse.downloads	التنزيلات
 @id	fontsBrowse.allowDownloads	السماح بالتنزيل
 @id	fontsBrowse.category	الفئة
 @id	fontsBrowse.allCategories	كل الفئات
@@ -26,13 +25,9 @@
 @id	fontsBrowse.anyScript	أي نظام كتابة
 @id	fontsBrowse.source	المصدر
 @id	fontsBrowse.allSources	كل المصادر
-@id	fontsBrowse.show	إظهار
-@id	fontsBrowse.allFonts	كل الخطوط
 @id	fontsBrowse.installed	مثبّت
-@id	fontsBrowse.notInstalled	غير مثبّت
 @id	fontsBrowse.clearFilters	مسح عوامل التصفية
 @id	fontsBrowse.installedNote	تستخدم كل تطبيقات Craft الخطوط الموجودة في متجر الخطوط. تُضاف خطوط النظام وتُزال بأدوات الخطوط في نظامك.
-@id	fontsBrowse.sample	العينة
 @id	fontsBrowse.sentence	جملة
 @id	fontsBrowse.alphabet	الأبجدية
 @id	fontsBrowse.numerals	الأرقام والرموز
@@ -41,8 +36,6 @@
 @id	fontsBrowse.downloadsOff	التنزيل متوقف
 @id	fontsBrowse.downloadsOffText	تظهر عينة الخط غير المثبّت بعد معاينته. لا يُنزَّل شيء حتى تسمح بذلك.
 @id	fontsBrowse.noMatch	لا توجد خطوط مطابقة
-@id	fontsBrowse.noMatchHint	جرّب اسمًا آخر أو عوامل تصفية أقل.
-@id	fontsBrowse.clearSearch	مسح البحث وعوامل التصفية
 @id	fontsBrowse.indexesUnreadable	تتعذّر قراءة فهارس الخطوط: {error}
 @id	fontsBrowse.sourceError	{source}: {error}
 @id	fontsBrowse.tryAgain	إعادة المحاولة
@@ -60,9 +53,6 @@
 @id	fontsBrowse.install	تثبيت
 @id	fontsBrowse.installFamily	تثبيت {family}
 @id	fontsBrowse.preview	معاينة
-@id	fontsBrowse.previewFamily	معاينة {family}
-@id	fontsBrowse.remove	إزالة
-@id	fontsBrowse.removeFamily	إزالة {family}
 @id	fontsBrowse.notCurated	غير مراجَع
 @id	fontsBrowse.notCuratedTip	تأتي هذه العائلة من مصدر أضفته. لا يراجعها Craft.
 @id	fontsBrowse.cardSample	العينة
@@ -75,11 +65,8 @@
 @id	fontDetails.installAll	تثبيت الكل
 @id	fontDetails.removeAll	إزالة الكل
 @id	fontDetails.preview	معاينة
-@id	fontDetails.install	تثبيت
-@id	fontDetails.remove	إزالة
 @id	fontDetails.installStyle	تثبيت {style}
 @id	fontDetails.removeStyle	إزالة {style}
-@id	fontDetails.downloadSizeLine	تنزيل {size}
 @id	fontDetails.previewNote	تنزّل المعاينة هذا الخط ({size}) لهذه الجلسة فقط دون تثبيته.
 @id	fontDetails.notCurated	غير مراجَع
 @id	fontDetails.notCuratedNote	تأتي هذه العائلة من مصدر أضفته ({url}). لا يراجع Craft خطوطه ولا تراخيصها.
@@ -90,11 +77,8 @@
 @id	fontDetails.systemFontsNote	تُزال خطوط النظام بأدوات الخطوط في نظامك.
 @id	fontDetails.systemFontsRemoval	يُزال بأدوات الخطوط في نظامك
 @id	fontDetails.source	المصدر
-@id	fontDetails.designer	المصمم
 @id	fontDetails.licence	الترخيص
-@id	fontDetails.stylesFact	الأنماط
 @id	fontDetails.filesFact	الملفات
-@id	fontDetails.downloadSize	حجم التنزيل
 @id	fontDetails.scripts	أنظمة الكتابة
 @id	fontDetails.languages	اللغات · {n}
 @id	fontDetails.languagesMore	{list} و{n} غيرها

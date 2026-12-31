@@ -3,7 +3,7 @@
 use super::sections::enabled;
 use super::{
     ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportMode, PdfExportResult, PdfExportWords, PdfPresetEvent, PdfSection,
-    PresetDraft, apply_standard, check_range, summary_text, warning_lines,
+    PresetDraft, apply_standard, apply_version, check_range, leaves_out_tags, submission, submitted, summary_text, warning_lines,
 };
 use crate::contract::Bind;
 use crate::dialog::{
@@ -60,6 +60,8 @@ pub struct HostedPdfExport {
     section: PdfSection,
     switches: PasswordSwitches,
     custom_flattener: bool,
+    /// The app writes tagged PDFs.
+    tagging: bool,
     host_warnings: Vec<String>,
     /// What the dialog's passes reported and the app has not taken yet.
     events: Vec<PdfPresetEvent>,
@@ -102,6 +104,7 @@ impl HostedPdfExport {
             section: PdfSection::default(),
             switches: PasswordSwitches::default(),
             custom_flattener: false,
+            tagging: false,
             host_warnings: Vec::new(),
             events: Vec::new(),
             custom_pressed: false,
@@ -204,6 +207,16 @@ impl HostedPdfExport {
         self
     }
 
+    /// Whether the app writes tagged PDFs ([`PdfSettings::tagged`]): General then has a row that asks for one, and
+    /// automation lists and sets `tagged`. Without it, a save leaves out the tags that a preset
+    /// or the opening settings ask for; the dialog, its Summary and the answer ([`PdfExportResult::left_out`]) say so. The
+    /// presets keep them.
+    #[must_use]
+    pub fn tagging(mut self, on: bool) -> Self {
+        self.tagging = on;
+        self
+    }
+
     /// The settings the dialog shows now.
     pub fn settings(&self) -> &PdfSettings {
         &self.settings
@@ -246,7 +259,8 @@ impl HostedPdfExport {
 
     /// The Summary's text for the dialog's settings, as Save Summary… saves it, worded by `words`.
     pub fn summary_text(&self, words: &PdfExportWords) -> String {
-        let warnings = warning_lines(words, &self.settings, Self::catalog_of(&self.catalog), &self.host_warnings);
+        let left_out = leaves_out_tags(&self.settings, self.mode, self.tagging);
+        let warnings = warning_lines(words, &self.settings, Self::catalog_of(&self.catalog), left_out, &self.host_warnings);
         summary_text(words, &self.settings, &self.base(), &warnings)
     }
 
@@ -295,12 +309,14 @@ impl HostedPdfExport {
         }
     }
 
+    /// The settings as OK answers with them.
+    fn submitted(&self) -> PdfSettings {
+        submitted(&self.settings, self.mode, self.tagging)
+    }
+
     /// The answer OK files.
-    fn answer(&self, options: PdfSettings, artboards: PdfArtboards) -> PdfExportAnswer {
-        PdfExportAnswer {
-            result: PdfExportResult { options, artboards },
-            draft: (self.mode == PdfExportMode::PresetEditor).then(|| self.draft.clone()),
-        }
+    fn answer(&self, result: PdfExportResult) -> PdfExportAnswer {
+        PdfExportAnswer { result, draft: (self.mode == PdfExportMode::PresetEditor).then(|| self.draft.clone()) }
     }
 
     /// Whether a failing check, a bad artboard range or, in the preset editor, an empty or refused name keeps OK off,
@@ -312,7 +328,8 @@ impl HostedPdfExport {
         let name = self.draft.name.trim();
         let name_refused =
             self.mode == PdfExportMode::PresetEditor && (name.is_empty() || self.check_name.as_ref().is_some_and(|check| check(name).is_some()));
-        range_bad || name_refused || self.settings.check(catalog).and_then(|()| self.settings.check_destination(catalog, self.color_mode)).is_err()
+        let options = self.submitted();
+        range_bad || name_refused || options.check(catalog).and_then(|()| options.check_destination(catalog, self.color_mode)).is_err()
     }
 
     /// Whether the four bleed sides are equal, which is what the link between them means.
@@ -371,6 +388,7 @@ impl StackDialog for HostedPdfExport {
             .artboard_choice(Bind::bound(&mut self.choice))
             .password_switches(Bind::bound(&mut self.switches))
             .custom_flattener(self.custom_flattener)
+            .tagging(self.tagging)
             .host_warnings(&self.host_warnings)
             .hold_ok(true)
             .finish_held(finish)
@@ -395,15 +413,15 @@ impl StackDialog for HostedPdfExport {
         if shown.save_summary.is_some() {
             self.save_summary = shown.save_summary;
         }
-        if self.held.refusal().is_some_and(|(_, refused)| refused.result.options != self.settings) {
+        if self.held.refusal().is_some_and(|(_, refused)| refused.result.options != self.submitted()) {
             self.held.clear_refusal();
         }
         if let Some(result) = shown.held {
-            let answer = self.answer(result.options, result.artboards);
+            let answer = self.answer(result);
             self.held.file(answer);
         }
         match (shown.result, shown.closed) {
-            (Some(result), _) => Some(DialogResult::Ok(self.answer(result.options, result.artboards))),
+            (Some(result), _) => Some(DialogResult::Ok(self.answer(result))),
             (None, Some(CloseReason::Activated)) if finish => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
@@ -421,7 +439,7 @@ impl StackDialog for HostedPdfExport {
         if self.held.is_waiting() || self.blocked() {
             return None;
         }
-        let answer = self.answer(self.settings.clone(), self.chosen_artboards());
+        let answer = self.answer(submission(&self.settings, self.mode, self.tagging, self.chosen_artboards()));
         self.held.file(answer);
         None
     }
@@ -434,11 +452,14 @@ impl StackDialog for HostedPdfExport {
         self.held.state()
     }
 
-    /// The settings, `section`, `preset`, `artboards`, `range`, `bleedLinked`, and `name` and `description` in the
-    /// editor.
+    /// The settings (`tagged` only in an app that writes tagged PDFs), `section`, `preset`, `artboards`, `range`,
+    /// `bleedLinked`, and `name` and `description` in the editor.
     fn json_fields(&self) -> Option<Value> {
         let mut fields = serde_fields(&self.settings)?;
         let map = fields.as_object_mut()?;
+        if !self.tagging {
+            map.remove("tagged");
+        }
         let artboards = match (&self.opening, self.choice.range_only) {
             (PdfArtboards::ArtBounds, _) => "artBounds",
             (_, true) => "range",
@@ -495,6 +516,7 @@ impl StackDialog for HostedPdfExport {
                 let security = &mut self.settings.security;
                 *(if field == "security.openPassword" { &mut security.open_password } else { &mut security.permissions_password }) = password;
             }
+            "tagged" if !self.tagging => return Err(FieldRefusal::Unknown.message(field)),
             "name" | "description" if self.mode == PdfExportMode::PresetEditor => {
                 let text = value.as_str().ok_or_else(rejects)?.to_owned();
                 if field == "name" {
@@ -513,6 +535,9 @@ impl StackDialog for HostedPdfExport {
                 let security = &self.settings.security;
                 next.security.open_password.clone_from(&security.open_password);
                 next.security.permissions_password.clone_from(&security.permissions_password);
+                if field == "compatibility" {
+                    apply_version(&mut next);
+                }
                 if field == "standard" {
                     apply_standard(&mut next);
                     if next.standard != Standard::None {
@@ -520,6 +545,20 @@ impl StackDialog for HostedPdfExport {
                     }
                 }
                 self.settings = next;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the settings with
+    /// their passwords, the chosen preset, the password check boxes, the artboard choice, the draft and the section as
+    /// they were before the first: setting the preset again would replace the settings edited over it.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.settings.clone(), self.chosen.clone(), self.switches, self.choice.clone(), self.draft.clone(), self.section);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.settings, self.chosen, self.switches, self.choice, self.draft, self.section) = before;
+                return Err(refusal);
             }
         }
         Ok(())

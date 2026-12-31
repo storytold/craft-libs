@@ -327,6 +327,7 @@ struct Stages {
 }
 
 impl Stages {
+    #[expect(clippy::disallowed_methods, reason = "the test keeps the copy as its end of the connection")]
     fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();

@@ -10,7 +10,7 @@ pub(crate) mod stories;
 use super::view::{PageViewOutput, PageViewState};
 use craft_behavior::Proposal;
 use craft_ui::canvas::{SplitAt, SplitLayout, SplitViews};
-use craft_ui::contract::{Bind, EditResponse, Outcome, Pad, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, EditResponse, Outcome, Pad, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Elide, Shade, Text};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Label;
@@ -128,7 +128,8 @@ impl<'a> SyncedViews<'a> {
             // The band is the framework's `Stack` (panel surface, `Pad::Control`) around a caption `Text`, so its padding
             // and line height come from the components' own styles and the pattern reads no tokens.
             // Both captions share one type role, so one measurement gives both bands' height.
-            let band = captions.as_ref().map(|(left, _)| caption_band().measure_in(ui, Proposal::Ideal, |ui, _| caption(left).show(ui)).y);
+            let band =
+                captions.as_ref().map(|(left, _)| caption_band().with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| caption(left).show(ui)).y);
             for pane in [active, 1 - active] {
                 let Some(&rect) = rects.get(pane) else { continue };
                 let this = if pane == 0 { Lead::Left } else { Lead::Right };

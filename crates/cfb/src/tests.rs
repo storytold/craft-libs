@@ -10,6 +10,17 @@ std::thread_local! {
     /// The name operations this thread has done: `compare_names` calls, sibling keys made by
     /// `write::name_key`, and comparisons of two such keys.
     static NAME_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The sectors this thread has visited while it followed sector chains.
+    static CHAIN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one visited sector of a chain (called by `CompoundFile::follow_chain` in test builds).
+pub(crate) fn count_chain_step() {
+    CHAIN_STEPS.with(|n| n.set(n.get() + 1));
+}
+
+fn chain_steps() -> usize {
+    CHAIN_STEPS.with(|n| n.get())
 }
 
 /// Count one name operation (called by `compare_names`, `write::name_key` and the keys' `eq` in
@@ -346,4 +357,25 @@ fn child_lookup_uses_a_sorted_index() {
     b[bb..bb + 4].copy_from_slice(&utf16("cc"));
     let cf = CompoundFile::open(&b).unwrap();
     assert_eq!(cf.read_path("cc").unwrap(), b"aa");
+}
+
+#[test]
+fn directory_chain_terminated_by_freesect_is_readable() {
+    let bytes = write_streams(Version::V3, &[("s", &[0u8; 100])]).unwrap();
+    let mut b = bytes.clone();
+    let fat_sector = u32::from_le_bytes(b[76..80].try_into().unwrap()) as usize;
+    let mut d = u32::from_le_bytes(b[48..52].try_into().unwrap());
+    loop {
+        let off = 512 + fat_sector * 512 + d as usize * 4;
+        let next = u32::from_le_bytes(b[off..off + 4].try_into().unwrap());
+        if next == ENDOFCHAIN {
+            break;
+        }
+        d = next;
+    }
+    let off = 512 + fat_sector * 512 + d as usize * 4;
+    b[off..off + 4].copy_from_slice(&FREESECT.to_le_bytes());
+    let cf = CompoundFile::open(&b).unwrap();
+    assert_eq!(cf.read_path("s").unwrap(), vec![0u8; 100]);
+    assert!(directory_names(&b, &Limits::default()).is_some());
 }

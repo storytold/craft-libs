@@ -27,6 +27,36 @@ fn handles_resize_with_shift_alt_and_a_ratio() {
     assert_eq!(resize(Rect::new(20.0, 20.0, 60.0, 60.0), BoxPart::Edge(1), d(-50.0, 0.0), None, false), Rect::new(10.0, 20.0, 20.0, 60.0));
 }
 
+/// Auto Center Preview: a handle dragged past the opposite side flips the frame to that side of it, and the opposite
+/// edge or corner stays on the image (photocraft#11973).
+#[test]
+fn a_centred_resize_past_the_opposite_side_flips_the_frame() {
+    let page = Rect::new(0.0, 0.0, 800.0, 500.0);
+    // Measured in the reference application: the right edge dragged from 800 to -100.
+    let left = CropBox::upright(page).resized_centred(BoxPart::Edge(1), Vec2::new(-900.0, 0.0), AspectHold::Free, false);
+    assert_eq!(left, Some(CropBox::upright(Rect::new(-1000.0, 0.0, 0.0, 500.0))));
+    for angle in [0.0, 30.0] {
+        let frame = CropBox::new(page, angle);
+        for (part, opposite) in
+            (0..4u8).flat_map(|i| [(BoxPart::Edge(i), BoxPart::Edge((i + 2) % 4)), (BoxPart::Corner(i), BoxPart::Corner((i + 2) % 4))])
+        {
+            let fixed = frame.part_point(opposite).unwrap();
+            // Most of the way over the frame: past its middle on screen, so past the opposite side on the image.
+            let by = (fixed - frame.part_point(part).unwrap()) * 0.9;
+            let flipped = frame.resized_centred(part, by, AspectHold::Free, false).unwrap();
+            // The dragged side is now the opposite one's far side: the old fixed point is where `part` is.
+            assert!(flipped.part_point(part).unwrap().distance(fixed) < 1e-6, "{part:?} at {angle}: {flipped:?}");
+            let out = flipped.center() - fixed;
+            assert!(out.dot(fixed - frame.center()) > 0.0, "{part:?} at {angle} lies past the opposite side: {flipped:?}");
+            // The doubled drag is 1.8 times a dragged side, which leaves it 0.8 of its length; the other side keeps its own.
+            let axes = CropBox::upright(page).part_direction(part).unwrap();
+            let side = |full: f64, dragged: f64| if dragged == 0.0 { full } else { 0.8 * full };
+            let (w, h) = (side(page.width(), axes.x), side(page.height(), axes.y));
+            assert!((flipped.rect.width() - w).abs() < 1e-6 && (flipped.rect.height() - h).abs() < 1e-6, "{part:?} at {angle}: {flipped:?}");
+        }
+    }
+}
+
 #[test]
 fn fitted_is_the_largest_frame_of_the_same_proportions_inside_the_canvas() {
     let canvas = Size::new(200.0, 100.0);
@@ -264,4 +294,18 @@ fn degenerate_frames_give_none_or_finite_results() {
         assert!(lines.len() <= 2 * 4096, "bounded: {}", lines.len());
         assert!(lines.iter().flatten().all(|p| p.x.is_finite() && p.y.is_finite()), "{w} x {h} by {step}");
     }
+}
+
+/// A new crop frame drawn with ⇧ is a square of the drag's longer side, and with ⇧⌥ one of the
+/// longer half extent around the press. Only the marquee takes the shorter side (photocraft#16790).
+#[test]
+fn a_shift_drawn_crop_frame_squares_from_the_longer_side() {
+    use craft_behavior::geometry::crop::drawn;
+    use craft_keymap::Mods;
+    let (anchor, cur) = (Point::new(100.0, 100.0), Point::new(300.0, 150.0));
+    assert_eq!(drawn(anchor, cur, None, Mods::SHIFT), Rect::new(100.0, 100.0, 300.0, 300.0));
+    let both = Mods { shift: true, ..Mods::ALT };
+    assert_eq!(drawn(anchor, cur, None, both), Rect::new(-100.0, -100.0, 300.0, 300.0));
+    // Up and to the left: the square grows from the anchor towards the pointer.
+    assert_eq!(drawn(anchor, Point::new(50.0, -100.0), None, Mods::SHIFT), Rect::new(-100.0, -100.0, 100.0, 100.0));
 }
