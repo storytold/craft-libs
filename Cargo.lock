@@ -3855,6 +3855,7 @@ version = "0.1.0"
 dependencies = [
  "craft-appkit",
  "craft-memory",
+ "craft-testkit",
  "craft-win32",
  "rustix 1.1.6",
  "serde",
@@ -4588,6 +4589,7 @@ dependencies = [
  "craft-guard",
  "craft-naming",
  "craft-owner-only",
+ "craft-testkit",
  "serde",
  "serde_json",
  "sha2 0.10.9",
