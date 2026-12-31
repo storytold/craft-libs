@@ -155,9 +155,9 @@ pub(crate) fn info(b: &[u8]) -> Option<crate::JpegInfo> {
 /// rows as it reads (see [`crate::JpegInfo::held_coefficients`]), from the frame's header
 /// segment `seg` and the number of components in its first scan: per component, a 64-value
 /// block for each of its H × V blocks in every MCU (A.2), the MCUs covering the frame at the
-/// largest sampling factors. `zune-jpeg`'s blocks are `i16`s; a one-bit sequential frame is
-/// routed whole to `craft-jpeg`, whose blocks are `i32`s (`craft_held`), and it holds every
-/// block of the frame however its scans are split. Empty for any other frame.
+/// largest sampling factors. `zune-jpeg`'s blocks are `i16`s; a one-bit sequential frame of
+/// 1, 3 or 4 components is routed whole to `craft-jpeg`, whose blocks are `i32`s (`craft_held`),
+/// and it holds every block of the frame however its scans are split. Empty for any other frame.
 fn component_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>, craft_held: bool) -> Vec<u64> {
     let &[8, h0, h1, w0, w1, n, ref comps @ ..] = seg else { return Vec::new() };
     // Progressive scans refine every block in turn; a sequential first scan without every
@@ -456,7 +456,8 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     if sof.is_some_and(|(marker, seg)| matches!(marker, 0xC0 | 0xC1) && seg.first() == Some(&8)) {
         m.one_bit_huffman = has_one_bit_huffman(b);
     }
-    let held: u64 = sof.map_or(0, |(marker, seg)| component_coefficients(marker, seg, scan_components, m.one_bit_huffman).iter().sum());
+    let craft_one_bit = m.one_bit_huffman && matches!(m.frame, Some((_, _, 1 | 3 | 4)));
+    let held: u64 = sof.map_or(0, |(marker, seg)| component_coefficients(marker, seg, scan_components, craft_one_bit).iter().sum());
     // `zune-jpeg` can find another frame: it reads a length after a restart marker, too.
     m.held_coefficients = held.max(frame_coefficients(b).iter().sum());
     m.dpi = photoshop_resolution(&photoshop)
@@ -504,7 +505,7 @@ fn has_one_bit_huffman(b: &[u8]) -> bool {
         match code {
             0xD9 => return false,
             0xFF => i += 1,
-            0x01 | 0xD0..=0xD8 => i += 2,
+            0x00 | 0x01 | 0xD0..=0xD8 => i += 2,
             _ => {
                 let Some(len) = b.get(i + 2..i + 4).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_be_bytes) else {
                     return false;
@@ -760,10 +761,11 @@ fn not_sequential_8_bit(frame: Option<craft_jpeg::FrameKind>) -> bool {
     }
 }
 
-/// An 8-bit sequential Huffman frame with a one-bit code, the shape of the optimized flat export
-/// that zune-jpeg 0.5 decodes wrongly. Other sequential frames keep the normal decoder's route.
+/// An 8-bit sequential Huffman frame of 1, 3 or 4 components with a one-bit code, the shape of the
+/// optimized flat export that zune-jpeg 0.5 decodes wrongly. Other sequential frames and component
+/// counts, which craft-jpeg cannot decode, keep the normal decoder's route.
 fn one_bit_huffman(f: craft_jpeg::FrameKind, meta: &JpegMeta) -> bool {
-    meta.one_bit_huffman && matches!(f.marker, 0xC0 | 0xC1) && f.precision == 8
+    meta.one_bit_huffman && matches!(f.marker, 0xC0 | 0xC1) && f.precision == 8 && matches!(meta.frame, Some((_, _, 1 | 3 | 4)))
 }
 
 /// An 8-bit Huffman sequential frame (SOF0, SOF1) of 3 or 4 components in which a component after
@@ -2568,6 +2570,40 @@ mod tests {
         dht.push(0x00);
         let bytes = gray_block(0xC0, 8, Some(&dht), &[0]);
         assert!(scan_metadata(&bytes).one_bit_huffman);
+    }
+
+    #[test]
+    fn one_bit_code_after_stuffed_padding_is_detected() {
+        let mut dht = vec![0x10, 1];
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        let mut bytes = gray_block(0xC0, 8, Some(&dht), &[0x7F]);
+        let at = bytes.windows(2).position(|w| w == [0xFF, 0xC4]).expect("the DHT marker");
+        bytes.splice(at..at, [0xFF, 0x00]);
+        assert!(scan_metadata(&bytes).one_bit_huffman);
+        assert!(routes(&bytes));
+    }
+
+    #[test]
+    fn two_component_one_bit_frames_keep_the_zune_route_and_coefficient_count() {
+        let mut dht = vec![0x10, 1];
+        dht.extend([0u8; 15]);
+        dht.push(0);
+        let frame = |scan: &[u8]| {
+            let mut b = vec![0xFF, 0xD8];
+            segment(&mut b, 0xC0, &[8, 0, 8, 0, 8, 2, 1, 0x11, 0, 2, 0x11, 0]);
+            segment(&mut b, 0xC4, &dht);
+            segment(&mut b, 0xDA, scan);
+            b.extend([0x3F, 0xFF, 0xD9]);
+            b
+        };
+        for (scan, held) in [(&[2u8, 1, 0, 2, 0, 0, 63, 0][..], 0), (&[1, 1, 0, 0, 63, 0][..], 2 * 64 * 2)] {
+            let bytes = frame(scan);
+            let meta = scan_metadata(&bytes);
+            assert!(meta.one_bit_huffman, "the one-bit table is still detected");
+            assert!(!uses_craft_jpeg(craft_jpeg::frame(&bytes), &meta), "craft-jpeg cannot decode two components, so zune-jpeg keeps the route");
+            assert_eq!(meta.held_coefficients, held, "zune-jpeg's coefficient storage is counted");
+        }
     }
 
     #[test]
