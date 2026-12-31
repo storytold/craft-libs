@@ -658,3 +658,56 @@ fn the_effect_switch_shows_the_suites_fx_unless_the_app_asks_for_the_large_one()
     assert_eq!(GateGlyph::Standard.on_icon(), IconId::new("fx"));
     assert_eq!(GateGlyph::Large.on_icon(), IconId::new("fx_large"));
 }
+
+/// The colours of the fills that cover exactly the list cell of each of three rows: a group, a selected group and a
+/// property. `within` says the work is on a row under the selected group.
+fn list_fills(within: bool) -> [Vec<egui::Color32>; 3] {
+    let cells = Rc::new(RefCell::new(Vec::new()));
+    let shown = cells.clone();
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
+    let mut fixture = Fixture::new(move |ui| {
+        let group = || RowKind::group(true, None, None, false);
+        let rows = [
+            PropertyRowInfo::new(RowKey::new(1), group(), "Motion".to_owned()),
+            PropertyRowInfo::new(RowKey::new(2), group(), "Opacity".to_owned()).selected(true).within(within),
+            PropertyRowInfo::new(RowKey::new(3), RowKind::property(None, None, None, false), "Scale".to_owned()),
+        ];
+        let selection = Seen::new(&[]).selection;
+        let mut key_drag = Tick::ZERO;
+        let out =
+            PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut key_drag), Bind::bound(&mut *view.borrow_mut()), format(), seconds(10.0))
+                .list_width(LIST_WIDTH)
+                .show(ui, |_, _, _| {});
+        *shown.borrow_mut() =
+            out.items.shown.iter().filter_map(|row| Some((row.key, row.cells.iter().find(|(key, _)| *key == LIST)?.1))).collect::<Vec<_>>();
+    });
+    fixture.room(ROOM);
+    fixture.settle();
+    let mut shapes = fixture.frame_shapes();
+    let mut fills = Vec::new();
+    while let Some(shape) = shapes.pop() {
+        match shape {
+            egui::Shape::Vec(children) => shapes.extend(children),
+            egui::Shape::Rect(rect) => fills.push((rect.rect, rect.fill)),
+            _ => {}
+        }
+    }
+    let cells = cells.borrow();
+    [1, 2, 3].map(|key| {
+        let cell = cells.iter().find(|(row, _)| *row == RowKey::new(key)).map_or_else(|| panic!("row {key} is not shown"), |(_, cell)| *cell);
+        let mut of: Vec<_> =
+            fills.iter().filter(|(rect, _)| (rect.min - cell.min).length() < 1.0 && (rect.max - cell.max).length() < 1.0).map(|(_, c)| *c).collect();
+        of.sort_by_key(|color| color.to_array());
+        of
+    })
+}
+
+/// A group's row is filled so the sections read as such, and a selected group's mark is weaker while the work is on
+/// one of its rows.
+#[trial]
+fn group_rows_are_filled_and_a_selected_group_in_hand_is_marked_weaker() {
+    let [group, selected, property] = list_fills(false);
+    assert!(group.len() > property.len(), "a group is filled, a property is not: {group:?} {property:?}");
+    let [_, within, _] = list_fills(true);
+    assert!(within != selected, "the mark is weaker while the work is on a row under the group: {selected:?} {within:?}");
+}
