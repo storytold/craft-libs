@@ -17,13 +17,15 @@
 //! frame per step, and a move with `rest` replies once its wait ends.
 //!
 //! Deadlines: the server withdraws a request no frame picked up within [`PICKUP_DEADLINE`] and replies
-//! [`undrawn_error`] at once (the window is not being drawn; the request never runs). A request still queued when its
+//! [`undrawn_error`] at once (the window is not being drawn; the request never runs). A window that is drawn but busy
+//! keeps the request. A request still queued when its
 //! [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
 //! two happened, once, between the UI thread and the transport.
 
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
 
 use craft_ui::dialog::{DialogHost, DialogId, HeldOk};
 use craft_ui::runtime::motion;
@@ -63,9 +65,13 @@ pub fn expired_error() -> String {
 /// The error for a request no frame picked up within [`PICKUP_DEADLINE`]: withdrawn, never run, safe to re-send once
 /// the window is drawn. Same `timeout` prefix as [`expired_error`].
 pub fn undrawn_error() -> String {
+    undrawn_error_after(PICKUP_DEADLINE)
+}
+
+/// [`undrawn_error`] of a server whose pickup deadline is `limit`.
+pub fn undrawn_error_after(limit: Duration) -> String {
     format!(
-        "timeout: not run — no frame picked the request up within {}s: the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so the app can't answer until it is visible; the request was withdrawn and is safe to re-send",
-        PICKUP_DEADLINE.as_secs()
+        "timeout: not run — no frame picked the request up within {limit:?}: the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so the app can't answer until it is visible; the request was withdrawn and is safe to re-send"
     )
 }
 
@@ -123,6 +129,11 @@ impl Dispatch {
     /// false when the UI thread already claimed it (its reply is still to come).
     pub fn withdraw(&self) -> bool {
         self.settle(ABANDONED) == ABANDONED
+    }
+
+    /// Whether a frame claimed the request, read without claiming it.
+    pub(crate) fn started(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == DISPATCHED
     }
 
     /// Whether the transport gave up on the request, read without claiming it.

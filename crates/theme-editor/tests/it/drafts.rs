@@ -1580,6 +1580,25 @@ fn a_discard_keeps_an_equal_draft_another_window_wrote_since() {
     assert!(records_in(&memory).contains_key("zinc-theme"), "the other window's record is still there");
 }
 
+/// The last draft that is discarded while the item is blank stays discarded, though the item's backup still has it.
+#[trial]
+fn a_draft_discarded_from_a_blank_item_does_not_come_back_from_the_backup() {
+    let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+    for blank in ["", " \n"] {
+        let memory = Arc::new(craft_settings::testing::MemoryFiles::new());
+        let (_, zinc) = write_the_zinc_draft(&memory);
+        let mut drafts = in_memory(&memory);
+        let restored: Vec<SessionKey> = drafts.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(restored, vec![zinc.clone()], "the draft is restored");
+        let text = memory.text(&config).expect("the item");
+        memory.put_bytes(craft_settings::recovery::backup_path(&config), text);
+        memory.put_bytes(&config, blank);
+        drafts.discard(zinc);
+        assert_eq!(drafts.take_note(), None, "the removal is written: {blank:?}");
+        assert_eq!(restored_keys(&memory), Vec::new(), "the draft stays away: {blank:?}");
+    }
+}
+
 /// When another window removes the newer of a theme file's two records after this window opened the item, the older one
 /// under the bare theme id is restored.
 #[trial]

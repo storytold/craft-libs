@@ -154,9 +154,10 @@ pub trait LayerTree: PlainData {
     /// A stacking key keeps such rows in the layer or group that holds them: one place is past the row before or after
     /// them there, with everything in it, and all the way is the top or bottom of that layer or group. At its edge the
     /// key does nothing, and rows of several layers or groups do not move. Only a drop takes them to another layer. While
-    /// a filter lists rows without the layers that hold them, the key moves them only before a row of the same layer or
-    /// group, or after the last row when that is one. Rows that may lie at the top level move through open groups and out
-    /// of them.
+    /// a filter lists rows without the layers that hold them, one place is past the next listed row, or past the listed
+    /// rows of a group beside it that the filter leaves out, up to the next listed row of the same layer or group; all
+    /// the way is past the last listed row of that layer or group. Rows that may lie at the top level move through open groups and out of them; in such a filtered list they too stay
+    /// in the layer or group that holds them where its rows meet those of another.
     fn top_level_takes(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
         let _ = rows;
         true

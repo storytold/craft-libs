@@ -23,7 +23,8 @@ pub(crate) struct CaptionWidth {
 /// `ui` under `under` as the label step measures the label, beside a control at least `control_min` wide (0 where the
 /// caller does not know it): the column of the group around, which the label and its lead report their width to, at
 /// least the scheme's floor and capped as every labelled row of the group reads it, or the lead and the label's own
-/// width where it shares none (no group, a field's control, an inline form without a shared column). A hidden label
+/// width where it shares none (no group, a field's control, an inline form without a shared column). When `reports`
+/// is set, the control's least width helps cap the whole group's column. A hidden label
 /// reports only the lead and reads the column a hidden label's control skips (`place::hidden_control`). A label not
 /// beside its control takes the lead and its own width.
 pub(crate) fn caption_column(
@@ -33,7 +34,7 @@ pub(crate) fn caption_column(
     text: &Label,
     side: &SideLabel,
     under: &Under,
-    (lead, control_min): (f32, f32),
+    (lead, control_min, reports): (f32, f32, bool),
 ) -> CaptionWidth {
     let hidden = side.kind == LabelKind::Hidden;
     let glyph = matches!(side.kind, LabelKind::Glyph(_));
@@ -59,7 +60,7 @@ pub(crate) fn caption_column(
     let column = if glyph {
         crate::layout::ambient_width(ui.ctx(), &crate::layout::GLYPHS, reported)
     } else {
-        let row = ColumnRow { control_min, bounded: !env.content.0, leaf: true };
+        let row = ColumnRow { control_min, reports, bounded: !env.content.0, leaf: true };
         shared_column(ui.ctx(), label_gap(env), reported, row)
     };
     match column.filter(|width| *width > 0.0) {
