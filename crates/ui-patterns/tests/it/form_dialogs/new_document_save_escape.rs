@@ -10,16 +10,34 @@ use std::rc::Rc;
 /// Escape in the preset name goes back to the details and saves nothing; the next Escape closes the dialog.
 #[trial]
 fn escape_drops_only_the_name_then_the_next_escape_closes() {
-    leave_the_pane(true, None, Key::Escape);
+    leave_the_pane(true, |fixture| {
+        fixture.key(Key::Escape, Modifiers::NONE);
+    });
 }
 
 /// Escape returns to the details from the untouched preset name or either pane button.
 #[trial]
 fn escape_leaves_the_pane_from_its_own_controls() {
-    leave_the_pane(false, None, Key::Escape);
-    for button in ["Save Preset", "Cancel"] {
-        leave_the_pane(true, Some(button), Key::Escape);
+    for button in [None, Some("Save Preset"), Some("Cancel")] {
+        leave_the_pane(button.is_some(), |fixture| {
+            if let Some(button) = button {
+                tab_to_button(fixture, button);
+            }
+            fixture.key(Key::Escape, Modifiers::NONE);
+        });
     }
+}
+
+#[trial]
+fn escape_clears_a_duplicate_preset_name_refusal() {
+    let shows_refusal = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text == "A preset with this name already exists.");
+    leave_the_pane(false, |fixture| {
+        assert!(!shows_refusal(fixture), "opening the pane shows no refusal");
+        fixture.type_text("Saved 1").idle(4);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(10);
+        assert!(shows_refusal(fixture), "submitting a duplicate shows the refusal");
+        fixture.key(Key::Escape, Modifiers::NONE);
+    });
 }
 
 /// Escape on Create closes the dialog while the Save Document Preset pane is open.
@@ -43,15 +61,22 @@ fn escape_on_create_closes_the_dialog_with_the_save_pane_open() {
     assert_eq!(closed.get(), Some(CloseReason::Escape));
 }
 
-/// Cancel pressed with the keyboard returns focus to the save icon too.
+/// Cancel returns focus to the save icon by keyboard and by pointer.
 #[trial]
 fn cancel_returns_focus_to_the_save_icon() {
-    leave_the_pane(true, Some("Cancel"), Key::Space);
+    leave_the_pane(true, |fixture| {
+        tab_to_button(fixture, "Cancel");
+        fixture.key(Key::Space, Modifiers::NONE);
+    });
+    leave_the_pane(true, |fixture| {
+        let cancel = fixture.by_label("Cancel").expect("the pane has Cancel");
+        fixture.click(&cancel);
+    });
 }
 
-/// Opens the Save Document Preset pane twice and leaves it with `key`, after typing a name when `typed` and tabbing to
-/// the button `on`; then Escape closes the dialog.
-fn leave_the_pane(typed: bool, on: Option<&str>, key: Key) {
+/// Opens the Save Document Preset pane twice and runs `leave` after typing a name if `typed` is true.
+/// Escape then closes the dialog from the details.
+fn leave_the_pane(typed: bool, leave: impl Fn(&mut Fixture)) {
     let mut presets = PresetLibrary::new();
     presets.add(&GroupPath::root(), "Saved 1", DocumentOptions::default()).unwrap();
     let library = Rc::new(RefCell::new(presets));
@@ -69,15 +94,14 @@ fn leave_the_pane(typed: bool, on: Option<&str>, key: Key) {
     for _ in 0..2 {
         let icon = fixture.by_label("Save Document Preset").unwrap();
         fixture.click(&icon).idle(10);
+        assert!(fixture.by_label("Preset Name").is_some());
         assert!(fixture.texts().iter().any(|text| text.text == "Saved 2"));
         if typed {
             fixture.type_text("Discarded").idle(4);
             assert!(fixture.texts().iter().any(|text| text.text == "Discarded"));
         }
-        if let Some(button) = on {
-            tab_to_button(&mut fixture, button);
-        }
-        fixture.key(key, Modifiers::NONE).idle(10);
+        leave(&mut fixture);
+        fixture.idle(10);
         assert!(!closed.get());
         assert!(fixture.by_label("Preset Name").is_none());
         assert!(fixture.texts().iter().any(|text| text.text == "Untouched"));

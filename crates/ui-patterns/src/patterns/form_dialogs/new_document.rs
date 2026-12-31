@@ -533,10 +533,11 @@ pub enum DocumentTabs {
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.
-/// - Keys: Tab moves through the controls. Enter activates Create unless a field handles it. Escape closes the
-///   dialog. With focus on the preset name, Save Preset, or Cancel, Escape returns to the details and focuses the
-///   save icon. Holding Alt turns Close into Reset, which restores the settings from when the dialog opened and
-///   keeps it open. Ctrl+Z inside the dialog steps through the dialog's own settings history.
+/// - Keys: Tab moves through the controls. Enter activates Create unless the focused control handles it. The focused
+///   control can handle Escape first, as when an input method cancels its composition. Otherwise, Escape returns to
+///   the details and focuses the save icon from the preset name, Save Preset, or Cancel, and closes the dialog
+///   elsewhere. Holding Alt turns Close into Reset, which restores the opening settings and keeps the dialog open.
+///   Ctrl+Z steps through the dialog's settings history.
 /// - Settings: the dialog opens on the value in the bind (the app seeds it from the last created settings) and writes
 ///   its edits back. Create answers with `result`, the same settings under the name trimmed.
 /// - Custom under Background Contents, or the colour button, asks the app for a colour: the output's `requests` carries
