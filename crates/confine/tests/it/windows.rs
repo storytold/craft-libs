@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::windows::fs::{symlink_dir, symlink_file};
+use std::os::windows::process::CommandExt as _;
 use std::process::Command;
 
 use craft_confine::Reason;
@@ -35,7 +36,9 @@ fn outside_symlinks_do_not_grant_access() {
 fn an_outside_junction_refuses_create() {
     let layout = Layout::new();
     let junction = layout.write.join("junction");
-    let result = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(junction).arg(&layout.outside).output().expect("mklink");
+    // Each path is quoted in the raw command line, so `cmd` reads a `&` in a temporary folder name as text.
+    let line = format!("/d /c mklink /J \"{}\" \"{}\"", junction.display(), layout.outside.display());
+    let result = Command::new("cmd").raw_arg(line).output().expect("mklink");
     assert!(result.status.success(), "{result:?}");
     assert!(refusal(layout.confinement().create("junction/new.txt")).reason().to_string().contains("outside"));
     assert!(!layout.outside.join("new.txt").exists());
