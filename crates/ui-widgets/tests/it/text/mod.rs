@@ -10,6 +10,7 @@ pub(crate) mod elided_field;
 pub(crate) mod fields;
 pub(crate) mod hex;
 pub(crate) mod hex_short_input;
+pub(crate) mod hook_edits;
 pub(crate) mod hooks;
 pub(crate) mod idle_fields;
 pub(crate) mod ime_delete;

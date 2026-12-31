@@ -597,6 +597,14 @@ pub trait Component: Meta + Sized {
         proposed == host
     }
 
+    /// Whether the numbers in `value` are finite. A `before_edit` hook that gives a value that is not refuses the edit.
+    /// This knows a plain number and an optional one, and finds a NaN in any type; a component whose value holds numbers
+    /// in another way says so itself.
+    #[doc(hidden)]
+    fn is_finite(value: &ValueOf<Self>) -> bool {
+        hooks::finite(value)
+    }
+
     /// Lets a drag on the scrub's sources (the side label, the body, a part) change the value; the pipeline runs the
     /// gesture (16.3, B2).
     fn scrub(&self) -> Option<Scrub<ValueOf<Self>>> {

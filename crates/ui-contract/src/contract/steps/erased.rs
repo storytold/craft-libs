@@ -208,6 +208,7 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         let adopted = std::mem::take(&mut self.vals.core.paint.borrow_mut().adopted);
         for event in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
             if let Some(event) = self.vals.absorb(event) {
+                self.vals.core.adopted = true;
                 self.vals.queue(event);
             }
         }

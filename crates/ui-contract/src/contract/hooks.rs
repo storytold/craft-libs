@@ -138,23 +138,40 @@ pub trait HookProps: Component {
         self
     }
 
-    /// Asks `hook` about each edit before it is applied. The control's own check (`Bind::check`) runs after it.
+    /// Asks `hook` about each edit of the control's own value before it is applied. The control's own check
+    /// (`Bind::check`) runs after it. A value the hook gives is not held to the control's range, and one that is not
+    /// finite refuses the edit.
     ///
-    /// This is how an app corrects a typed value: the text stays as typed until the edit ends, and then shows the
-    /// corrected value. A rule must accept its own corrections, so for a value it gave it gives that value again: it is
-    /// asked about the text once more when the edit ends.
+    /// This is how an app corrects a value. The text stays as typed until the edit ends, and then shows the corrected
+    /// value; a drag runs on through the corrected values. A rule must accept its own corrections, so for a value it gave
+    /// it gives that value again: it is asked about the text once more when the edit ends.
     ///
-    /// The control has to hold the text itself, as a `NumberField` does. In a control built around number fields
-    /// (`SliderField`, `UnitSelect`, `LinkedFields`) a value this hook corrects replaces the text while it is typed. There,
-    /// set the rule on the `NumberField` inside, with a `Change` for the area.
+    /// Correct a value on the control the user edits. A control that shows another control over its own value and adopts
+    /// its edits, such as one that holds a number field or a slider (`SliderField`, `UnitSelect`, `LinkedFields`,
+    /// `LevelsEditor`), takes a hook of its own for refusing only. A correction there breaks the edit off: typing 4 and 2
+    /// into a rule for multiples of five gives 50, and a drag ends at its first corrected value. A debug build logs it.
+    /// Set the rule on each control inside instead, with a `Change` for the area:
     ///
     /// ```ignore
+    /// fn fives(value: f64) -> f64 { (value / 5.0).round() * 5.0 }
+    ///
     /// // Multiples of five: typing 4 and 2 shows "42" over 40, and Enter shows "40".
-    /// NumberField::new(..).before_edit(|edit| EditReply::Use(edit.new.map(|new| (new / 5.0).round() * 5.0)))
+    /// static TYPED: Change<NumberField<'static, Option<f64>>> =
+    ///     NumberField::change("myapp.fives-typed", |field, _| field.before_edit(|edit| EditReply::Use(edit.new.map(fives))));
+    /// // The slider of a `SliderField` is a control of its own.
+    /// static DRAGGED: Change<Slider<'static>> =
+    ///     Slider::change("myapp.fives-dragged", |slider, _| slider.before_edit(|edit| EditReply::Use(fives(*edit.new))));
+    ///
+    /// with_env(ui, |scope| _ = scope.change(&TYPED).change(&DRAGGED), |ui| {
+    ///     SliderField::new("Angle", Bind::bound(angle), 0.0..=90.0).show(ui)
+    /// });
     /// ```
     #[must_use]
     fn before_edit(mut self, hook: impl Fn(&EditAsk<'_, ValueOf<Self>>) -> EditReply<ValueOf<Self>> + Send + Sync + 'static) -> Self {
-        let hook: EditHook<ValueOf<Self>> = Arc::new(hook);
+        let hook: EditHook<ValueOf<Self>> = Arc::new(move |edit| match hook(edit) {
+            EditReply::Use(value) if !Self::is_finite(&value) => EditReply::Refuse,
+            reply => reply,
+        });
         hooks_of(&mut self).edit.push(Arc::new(hook));
         self
     }
@@ -288,6 +305,15 @@ pub(crate) fn ask_click(core: &mut CxCore<'_>) {
     core.response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
 }
 
+/// [`Component::is_finite`] for a number, an optional number and any type a NaN makes unequal to itself.
+pub(super) fn finite<V: Value>(value: &V) -> bool {
+    let any: &dyn Any = value;
+    let single = any.downcast_ref::<f32>().copied().or_else(|| any.downcast_ref::<Option<f32>>().copied().flatten());
+    let number = any.downcast_ref::<f64>().copied().or_else(|| any.downcast_ref::<Option<f64>>().copied().flatten());
+    let same = value;
+    value == same && single.is_none_or(f32::is_finite) && number.is_none_or(f64::is_finite)
+}
+
 /// The hook's answer to one event of the apply step.
 pub(crate) enum Edited {
     /// The event stands, its value replaced or not.
@@ -297,12 +323,12 @@ pub(crate) enum Edited {
     },
     /// A refused commit, which becomes a cancel.
     Cancel,
-    /// A refused one-shot change, which reaches nothing.
+    /// A refused one-shot change, or a refused proposal with no value to show again, which reaches nothing.
     Drop,
 }
 
 /// Asks the edit hooks about `event`, whose value was `old` before it. A refused proposal of a running gesture shows
-/// `old` again.
+/// `old` again; over a mixed value it reaches nothing.
 pub(crate) fn ask_edit<V: Value>(
     hooks: &Hooks,
     event: &mut EditEvent<V>,
@@ -326,7 +352,7 @@ pub(crate) fn ask_edit<V: Value>(
                 value.clone_from(old);
                 Edited::Keep { changed: true }
             }
-            (EditEvent::Set { .. }, _) => Edited::Drop,
+            (EditEvent::Set { .. } | EditEvent::Update { .. }, _) => Edited::Drop,
             _ => Edited::Cancel,
         },
     }

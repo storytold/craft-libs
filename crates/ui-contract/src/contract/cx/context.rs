@@ -169,6 +169,10 @@ pub struct CxCore<'a> {
     pub(crate) causes: Vec<(crate::contract::EditCause, Option<f64>)>,
     /// A `before_edit` hook replaced a value applied as it was typed: the open draft stands for the replacement.
     pub(crate) retyped: bool,
+    /// The component adopted edits of a control it shows in this pass.
+    pub(crate) adopted: bool,
+    /// It makes what a hook leaves of them the child's own value (`Cx::settle_child_gesture`).
+    pub(crate) settles_child: bool,
     #[doc(hidden)]
     pub memory: &'a mut MemoryStage,
     #[doc(hidden)]

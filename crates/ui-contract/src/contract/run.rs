@@ -440,6 +440,8 @@ fn blank_core<'a>(
         step: None,
         causes: Vec::new(),
         retyped: false,
+        adopted: false,
+        settles_child: false,
         memory,
         ctx,
         paint: RefCell::new(PaintRecord::default()),

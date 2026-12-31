@@ -1,0 +1,380 @@
+//! A `before_edit` rule under a running drag, in each control that drags a value, and the answers that refuse an edit.
+
+use super::hooks::{press, turned, typed};
+use craft_behavior::{EditEvent, Mixed};
+use craft_ui::contract::{Bind, Change, EditReply, EditResponse, HookProps, Props as _, Role, Show as _, Validity};
+use craft_ui::form::{SliderField, SliderFieldLayout};
+use craft_ui::runtime::env::{Message, with_env};
+use craft_ui::testing::pointer::moved;
+use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::{NumberField, PopupSliderEscape};
+use craft_ui::value_drag::{AngleDial, DialDrag, PointPicker, RangeSlider, Slider, ThumbRow};
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2, vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A control that drags a value, with the rule set where it corrects drags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Control {
+    Slider,
+    RangeSlider,
+    Dial,
+    PointPicker,
+    ThumbRow,
+    Field,
+    PopupSlider,
+    /// The rule comes from the area.
+    PopupSliderOfArea,
+    /// The slider's Escape puts back the value from before it opened, and its edits are one gesture until it closes.
+    RestoringPopupSlider,
+    SliderField,
+    StackedSliderField,
+}
+
+const CONTROLS: [Control; 11] = [
+    Control::Slider,
+    Control::RangeSlider,
+    Control::Dial,
+    Control::PointPicker,
+    Control::ThumbRow,
+    Control::Field,
+    Control::PopupSlider,
+    Control::PopupSliderOfArea,
+    Control::RestoringPopupSlider,
+    Control::SliderField,
+    Control::StackedSliderField,
+];
+
+impl Control {
+    fn has_popup(self) -> bool {
+        matches!(self, Control::PopupSlider | Control::PopupSliderOfArea | Control::RestoringPopupSlider)
+    }
+}
+
+/// What the rule makes of a proposed number; `None` refuses it.
+type Rule = fn(f64) -> Option<f64>;
+
+fn to_fives(value: f64) -> Option<f64> {
+    Some((value / 5.0).round() * 5.0)
+}
+
+fn refuses(_: f64) -> Option<f64> {
+    None
+}
+
+fn reply<V>(value: Option<V>) -> EditReply<V> {
+    value.map_or(EditReply::Refuse, EditReply::Use)
+}
+
+type Pair = [Mixed<f64>; 2];
+
+fn ruled(pair: Pair, rule: Rule) -> Option<Pair> {
+    let [first, second] = pair.map(|value| match value {
+        Mixed::Same(value) => rule(value).map(Mixed::Same),
+        Mixed::Mixed => Some(Mixed::Mixed),
+    });
+    Some([first?, second?])
+}
+
+static SLIDER_FIVES: Change<Slider<'static>> =
+    Slider::change("trial.slider-fives", |slider, _| slider.before_edit(|edit| reply(to_fives(*edit.new))));
+static FIELD_FIVES: Change<NumberField<'static, Option<f64>>> =
+    NumberField::change("trial.field-fives", |field, _| field.before_edit(|edit| reply(edit.new.map(to_fives))));
+
+type Kinds = Rc<RefCell<Heard>>;
+
+/// What a control reported: the kinds of its events, and the number it shows.
+#[derive(Default)]
+struct Heard {
+    kinds: Vec<&'static str>,
+    shown: Option<f64>,
+}
+
+fn note<V>(kinds: &Kinds, edit: &EditResponse<V>, number: impl Fn(&V) -> Mixed<f64>) {
+    let mut heard = kinds.borrow_mut();
+    heard.shown = edit.shown.as_ref().and_then(|shown| shown.same()).and_then(|shown| number(shown).same().copied());
+    heard.kinds.extend(edit.events.iter().map(|event| match event {
+        EditEvent::Begin { .. } => "Begin",
+        EditEvent::Update { .. } => "Update",
+        EditEvent::Commit { .. } => "Commit",
+        EditEvent::Cancel { .. } => "Cancel",
+        EditEvent::Set { .. } => "Set",
+        _ => "other",
+    }));
+}
+
+fn field(ui: &mut Ui, control: Control, values: &mut Pair, rule: Rule, kinds: &Kinds) {
+    let mut now = match values[0] {
+        Mixed::Same(value) => Mixed::Same(Some(value)),
+        Mixed::Mixed => Mixed::Mixed,
+    };
+    let field = NumberField::new("Size", Bind::bound_mixed(&mut now)).range(0.0..=100.0).id_salt("size");
+    let field = if control.has_popup() { field.popup_slider(0.0..=100.0) } else { field };
+    let field = if control == Control::RestoringPopupSlider { field.popup_slider_escape(PopupSliderEscape::Restore) } else { field };
+    let field = if control == Control::PopupSliderOfArea {
+        field
+    } else {
+        field.before_edit(move |edit| reply(edit.new.map_or(Some(None), |new| rule(new).map(Some))))
+    };
+    let out = field.show(ui);
+    note(kinds, &out.edit, |value| value.map_or(Mixed::Mixed, Mixed::Same));
+    if let Mixed::Same(Some(value)) = now {
+        values[0] = Mixed::Same(value);
+    }
+}
+
+fn show(ui: &mut Ui, control: Control, values: &mut Pair, rule: Rule, kinds: &Kinds) {
+    match control {
+        Control::Slider => {
+            let out =
+                Slider::new(Bind::bound_mixed(&mut values[0]), 0.0..=100.0).label("Size").before_edit(move |edit| reply(rule(*edit.new))).show(ui);
+            note(kinds, &out, |value| Mixed::Same(*value));
+        }
+        Control::RangeSlider => {
+            let mut ends = (values[0], values[1]);
+            let out = RangeSlider::new(Bind::bound(&mut ends), 0.0..=100.0)
+                .label("Size")
+                .before_edit(move |edit| reply(ruled([edit.new.0, edit.new.1], rule).map(|[low, high]| (low, high))))
+                .show(ui);
+            note(kinds, &out, |ends| ends.0);
+            *values = [ends.0, ends.1];
+        }
+        Control::Dial => {
+            let out = AngleDial::new(Bind::bound_mixed(&mut values[0]))
+                .drag(DialDrag::Relative)
+                .range(0.0..=100.0)
+                .label("Size")
+                .before_edit(move |edit| reply(rule(*edit.new)))
+                .show(ui);
+            note(kinds, &out, |value| Mixed::Same(*value));
+        }
+        Control::PointPicker => {
+            let out = PointPicker::new(Bind::bound(values), 0.0..=100.0, 0.0..=100.0)
+                .label("Size")
+                .before_edit(move |edit| reply(ruled(*edit.new, rule)))
+                .show(ui);
+            note(kinds, &out, |point| point[0]);
+        }
+        Control::ThumbRow => {
+            let out = ThumbRow::new(Bind::bound(values), 0.0..=100.0).label("Size").before_edit(move |edit| reply(ruled(*edit.new, rule))).show(ui);
+            note(kinds, &out.edit, |row| row[0]);
+        }
+        Control::Field | Control::PopupSlider | Control::RestoringPopupSlider => field(ui, control, values, rule, kinds),
+        Control::PopupSliderOfArea => with_env(ui, |over| _ = over.change(&FIELD_FIVES), |ui| field(ui, control, values, rule, kinds)),
+        Control::SliderField | Control::StackedSliderField => {
+            let layout = if control == Control::SliderField { SliderFieldLayout::Inline } else { SliderFieldLayout::Stacked };
+            with_env(
+                ui,
+                |over| {
+                    over.change(&SLIDER_FIVES);
+                    over.change(&FIELD_FIVES);
+                },
+                |ui| {
+                    let out = SliderField::new("Size", Bind::bound_mixed(&mut values[0]), 0.0..=100.0).layout(layout).show(ui);
+                    note(kinds, &out.edit, |value| Mixed::Same(*value));
+                },
+            );
+        }
+    }
+}
+
+struct Trial {
+    fixture: Fixture,
+    values: Rc<RefCell<Pair>>,
+    kinds: Kinds,
+    control: Control,
+    from: Pos2,
+    /// The way along which the value grows.
+    along: Vec2,
+}
+
+impl Trial {
+    fn new(control: Control, start: Mixed<f64>, rule: Rule) -> Trial {
+        let values = Rc::new(RefCell::new([start, Mixed::Same(90.0)]));
+        let kinds = Kinds::default();
+        let (held, heard) = (values.clone(), kinds.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            show(ui, control, &mut held.borrow_mut(), rule, &heard);
+        });
+        fixture.settle();
+        if control.has_popup() {
+            let at = fixture.by_label("Size").expect("the field");
+            fixture.click(&at).settle();
+            fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+        }
+        let role = if control == Control::Field { Role::SPIN_BUTTON } else { Role::SLIDER };
+        let rect = match control {
+            Control::PointPicker => fixture.by_label("Size").expect("the control").rect,
+            _ => fixture.by_role(role).first().expect("the control").rect,
+        };
+        let (from, along) = Self::grip(control, rect);
+        Trial { fixture, values, kinds, control, from, along }
+    }
+
+    /// Where a press takes the value 10, and the way to 100.
+    fn grip(control: Control, rect: Rect) -> (Pos2, Vec2) {
+        match control {
+            Control::Field => (rect.center(), vec2(90.0, 0.0)),
+            Control::Dial => (rect.center(), vec2(60.0, -60.0)),
+            Control::RangeSlider => (rect.center(), vec2(80.0, 0.0)),
+            Control::ThumbRow => (rect.center(), vec2(300.0, 0.0)),
+            Control::PointPicker => (rect.lerp_inside(vec2(0.1, 0.9)), vec2(rect.width() * 0.8, 0.0)),
+            _ => (rect.lerp_inside(vec2(0.1, 0.5)), vec2(rect.width() * 0.8, 0.0)),
+        }
+    }
+
+    fn value(&self) -> Mixed<f64> {
+        self.values.borrow()[0]
+    }
+
+    fn count(&self, kind: &str) -> usize {
+        self.kinds.borrow().kinds.iter().filter(|other| **other == kind).count()
+    }
+
+    fn press(&mut self) {
+        self.fixture.frame(vec![moved(self.from)]).frame(vec![button(self.from, true)]);
+    }
+
+    /// Moves to `share` of the way and rests there, and gives the value, which the control shows.
+    fn move_to(&mut self, share: f32) -> Mixed<f64> {
+        let at = self.from + self.along * share;
+        self.fixture.frame(vec![moved(at)]).idle(2);
+        let value = self.value();
+        assert_eq!(self.kinds.borrow().shown, value.same().copied(), "{:?} shows its value", self.control);
+        if self.control.has_popup()
+            && let Some(slider) = self.fixture.by_role(Role::SLIDER).first()
+        {
+            let shown = self.fixture.tree().value_of(slider.node).and_then(|text| text.parse().ok());
+            assert_eq!(shown, value.same().copied(), "the slider of {:?} shows the same", self.control);
+        }
+        value
+    }
+
+    /// Releases at `share` of the way and ends the edit.
+    fn release(&mut self, share: f32) {
+        self.fixture.frame(vec![button(self.from + self.along * share, false)]).settle();
+        if self.control == Control::RestoringPopupSlider {
+            self.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+    }
+}
+
+fn button(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+/// A drag whose values a rule corrects runs on through them and back to where it began, and is one edit.
+#[trial]
+fn a_corrected_drag_runs_on_and_is_one_edit() {
+    for control in CONTROLS {
+        for end in [0.0, 0.6] {
+            let mut trial = Trial::new(control, Mixed::Same(10.0), to_fives);
+            trial.press();
+            let mut seen: Vec<f64> = Vec::new();
+            for share in [0.13, 0.27, 0.41, 0.58, 0.83, 0.6] {
+                seen.extend(trial.move_to(share).same().copied());
+            }
+            assert!(seen.iter().all(|value| value % 5.0 == 0.0), "{control:?}: {seen:?}");
+            let mut distinct = seen.clone();
+            distinct.sort_by(f64::total_cmp);
+            distinct.dedup();
+            assert!(distinct.len() >= 4, "{control:?} stops at a corrected value: {seen:?}, {:?}", trial.kinds.borrow().kinds);
+            let last = trial.move_to(end);
+            if end == 0.0 {
+                assert_eq!(last, Mixed::Same(10.0), "{control:?} comes back: {seen:?}");
+            }
+            trial.release(end);
+            assert_eq!(trial.value(), last, "{control:?} keeps the value of the last move");
+            let counts = ["Begin", "Commit", "Cancel", "Set"].map(|kind| trial.count(kind));
+            assert_eq!(counts, [1, 1, 0, 0], "{control:?}: {:?}", trial.kinds.borrow().kinds);
+        }
+    }
+}
+
+/// Escape under a corrected drag puts the start value back, and the rest of the drag changes nothing.
+#[trial]
+fn escape_ends_a_corrected_drag_at_the_start_value() {
+    for control in CONTROLS {
+        let mut trial = Trial::new(control, Mixed::Same(10.0), to_fives);
+        trial.press();
+        for share in [0.13, 0.41, 0.6] {
+            trial.move_to(share);
+        }
+        assert_ne!(trial.value(), Mixed::Same(10.0), "{control:?}");
+        trial.fixture.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(trial.value(), Mixed::Same(10.0), "{control:?}: {:?}", trial.kinds.borrow().kinds);
+        trial.move_to(0.3);
+        trial.fixture.frame(vec![button(trial.from + trial.along * 0.3, false)]).settle();
+        assert_eq!((trial.value(), trial.count("Commit")), (Mixed::Same(10.0), 0), "{control:?}: {:?}", trial.kinds.borrow().kinds);
+    }
+}
+
+/// An edit refused over a mixed value leaves it mixed and reaches the app as no change, whatever makes it.
+#[trial]
+fn a_refused_edit_leaves_a_mixed_value() {
+    for control in CONTROLS {
+        if matches!(control, Control::PopupSliderOfArea | Control::SliderField | Control::StackedSliderField) {
+            continue;
+        }
+        let mut trial = Trial::new(control, Mixed::Mixed, refuses);
+        trial.press();
+        for share in [0.2, 0.5, 0.7] {
+            assert_eq!(trial.move_to(share), Mixed::Mixed, "{control:?}: {:?}", trial.kinds.borrow().kinds);
+        }
+        trial.release(0.7);
+        for events in [press(Key::ArrowUp), press(Key::ArrowRight), vec![turned(1.0, Modifiers::NONE)], typed("7"), press(Key::Enter)] {
+            trial.fixture.frame(events).settle();
+            assert_eq!(trial.value(), Mixed::Mixed, "{control:?}: {:?}", trial.kinds.borrow().kinds);
+        }
+        // A pair is no mixed value where one half is: its refused edit reports the pair as it was.
+        if matches!(control, Control::RangeSlider | Control::PointPicker | Control::ThumbRow) {
+            continue;
+        }
+        let changes = ["Update", "Commit", "Set"].map(|kind| trial.count(kind));
+        assert_eq!(changes, [0, 0, 0], "{control:?}: {:?}", trial.kinds.borrow().kinds);
+    }
+}
+
+/// A hook that gives a number that is not finite refuses the edit, whatever holds the number.
+#[trial]
+fn a_number_that_is_not_finite_is_refused() {
+    for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let values = Rc::new(RefCell::new((10.0, Some(20.0), (Mixed::Same(30.0), Mixed::Same(90.0)))));
+        let held = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let (single, optional, pair) = &mut *held.borrow_mut();
+            Slider::new(Bind::bound(single), 0.0..=100.0).label("One").before_edit(move |_| EditReply::Use(odd)).show(ui);
+            NumberField::new("Two", Bind::bound(optional)).id_salt("two").before_edit(move |_| EditReply::Use(Some(odd))).show(ui);
+            RangeSlider::new(Bind::bound(pair), 0.0..=100.0)
+                .label("Three")
+                .before_edit(move |edit| EditReply::Use((Mixed::Same(odd), edit.new.1)))
+                .show(ui);
+        });
+        fixture.settle();
+        for _ in 0..4 {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        assert_eq!(*values.borrow(), (10.0, Some(20.0), (Mixed::Same(30.0), Mixed::Same(90.0))), "{odd}");
+    }
+}
+
+fn even(value: &Option<f64>) -> Validity<Option<f64>> {
+    if value.is_some_and(|value| value % 2.0 == 0.0) { Validity::Ok } else { Validity::Refuse(Message::new("Odd")) }
+}
+
+/// A change a hook refuses leaves the validity of the value that stays.
+#[trial]
+fn a_refused_step_keeps_the_values_own_validity() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let heard = seen.clone();
+    let mut now = Some(11.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::bound(&mut now).check(even)).id_salt("size").before_edit(|_| EditReply::Refuse).show(ui);
+        heard.borrow_mut().push(matches!(out.edit.validity, Validity::Refuse(_)));
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert!(seen.borrow().iter().all(|refused| *refused), "{:?}", seen.borrow());
+}

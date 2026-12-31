@@ -2408,6 +2408,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         Some(self.value.reborrow())
     }
 
+    fn is_finite(value: &V) -> bool {
+        value.number().is_none_or(f64::is_finite)
+    }
+
     /// A write-back equal to the proposal at the gesture's precision is the gesture's own write. A NaN is the same as
     /// another NaN, so a binding that keeps one does not end the gesture.
     fn same_value(&self, proposed: &V, host: &V) -> bool {

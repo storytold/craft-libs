@@ -59,6 +59,11 @@ impl CxCore<'_> {
         same
     }
 
+    /// Whether an app's `before_edit` hook decides on the component's edits.
+    fn asks_edit(&self) -> bool {
+        self.resolved.hooks.is_some_and(|hooks| hooks.asks_edit())
+    }
+
     /// What makes an edit queued now.
     fn edit_cause(&self) -> crate::contract::EditCause {
         use crate::contract::EditCause;
@@ -247,7 +252,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// Queues `event` for the apply step, noting the shown value first if it is the first edit since the last apply.
     pub(crate) fn queue(&mut self, event: EditEvent<V>) {
         self.record_shown_before_edits();
-        if self.core.resolved.hooks.is_some_and(|hooks| hooks.asks_edit()) {
+        if self.core.asks_edit() {
             let cause = (self.core.edit_cause(), self.core.step);
             self.core.causes.resize(self.events.len(), Default::default());
             self.core.causes.push(cause);
@@ -286,15 +291,19 @@ impl<V: Value> ValueCx<'_, '_, V> {
             return false;
         }
         let started = !slot.is_running();
+        let report = slot.reported.as_ref() != Some(&v);
+        // A press proposes again while the pointer rests.
+        if slot.answered && !started && !report {
+            return true;
+        }
         if started {
             slot.id = fresh;
             slot.before = Some(before.clone());
         }
         slot.proposal = Some(v.clone());
         let id = slot.id;
-        let report = slot.reported.as_ref() != Some(&v);
         if report {
-            slot.reported = Some(v.clone());
+            (slot.reported, slot.answered) = (Some(v.clone()), false);
         }
         if started {
             self.queue(EditEvent::begin(id, before, label, doc_key));
@@ -618,6 +627,29 @@ impl<C: Component> Cx<'_, C> {
         let value = crate::contract::steps::value(comp, self.core.memory, self.core.id, self.core.command.as_deref());
         self.shown = value.value;
         self.mixed = value.mixed;
+    }
+
+    /// Makes `now`, what this component holds, the value of the running gesture of `child`, a control it shows over the
+    /// same value and whose edits it adopts. An app's `before_edit` hook left it of the child's last proposal, and the
+    /// child would take it for a value set from outside and end the gesture. Call it before the child is shown, with the
+    /// child's id once it has one. It does nothing without such a hook, nor when this component's own gesture has ended,
+    /// as it has when the host changed the value.
+    #[doc(hidden)]
+    pub fn settle_child_gesture<V: Value>(&mut self, child: Option<Id>, now: &Mixed<V>) {
+        if !self.core.asks_edit() {
+            return;
+        }
+        self.core.settles_child = true;
+        let Some(child) = child.filter(|_| matches!(self.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))) else { return };
+        crate::runtime::memory::edit_shown::<Gesture<V>>(&self.core.ctx, gesture_key(child), |gesture| {
+            if gesture.is_running() {
+                gesture.proposal = match now {
+                    Mixed::Same(value) => Some(value.clone()),
+                    Mixed::Mixed => None,
+                };
+                (gesture.emitted, gesture.answered) = (Some(now.clone()), true);
+            }
+        });
     }
 
     /// Notes `step`, in the value's unit, as the size of the key press or notch that makes the edits queued until the

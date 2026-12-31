@@ -579,6 +579,10 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         Some(self.values.reborrow())
     }
 
+    fn is_finite(value: &Parts<N>) -> bool {
+        value.iter().all(|value| !matches!(value, Mixed::Same(Some(value)) if !value.is_finite()))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let target_changed = cx.recall::<Memo<N>>().edit_target != self.edit_target;
         if target_changed {

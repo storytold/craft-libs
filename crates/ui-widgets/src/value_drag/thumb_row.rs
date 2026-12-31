@@ -1321,6 +1321,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         Some(self.value.reborrow())
     }
 
+    fn is_finite(value: &[Mixed<f64>; N]) -> bool {
+        value.iter().all(|value| !matches!(value, Mixed::Same(value) if !value.is_finite()))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // `rules` borrows `self`, so the press is collected here and stored once the rules are done.
         let mut pressed = self.pressed;

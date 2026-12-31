@@ -584,6 +584,10 @@ impl Component for PointPicker<'_> {
         Some(self.value.reborrow())
     }
 
+    fn is_finite(value: &[Mixed<f64>; 2]) -> bool {
+        value.iter().all(|value| !matches!(value, Mixed::Same(value) if !value.is_finite()))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.take_inset(cx.style);
         let rect = cx.content_rect;
