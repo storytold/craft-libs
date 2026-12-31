@@ -109,16 +109,21 @@ impl Type0Font {
         let (font_type, fallback, substitute_italic) = match FontType::new(&font_descriptor) {
             Some(ft) => (ft, false, false),
             None => {
+                let standard = select_standard_font(dict, &font_descriptor).map(|(font, _)| font);
                 let (query, substitute_italic) =
-                    if let Some((standard, _)) = select_standard_font(dict, &font_descriptor)
-                        .filter(|_| !is_cjk_arial_unicode)
-                    {
+                    if let Some(standard) = standard.filter(|_| !is_cjk_arial_unicode) {
                         (FontQuery::Standard(standard), standard.is_italic())
                     } else {
                         // PdfCraft patch: the style comes from the descendant's descriptor.
                         let mut query =
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
+                        // Craft patch (Arial Unicode MS): the style of the stand-in it had, which
+                        // is also read from a name in lower case and from `/FontWeight`.
+                        if let Some(standard) = standard {
+                            query.is_bold |= standard.is_bold();
+                            query.is_italic |= standard.is_italic();
+                        }
                         let is_italic = query.is_italic;
 
                         warn!(
