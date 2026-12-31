@@ -354,7 +354,8 @@ pub(super) fn show<H: PreferencesModel + ?Sized>(ui: &mut Ui, field: &Response, 
     let results = search::results(&host.pages(), &Matcher::new(&env.folder(), &typed), |a, b| collator.compare(a, b));
     let title = Label::from(words.results_for.fill(&[("text", &typed)]));
     let wide = LeastWidth::Points(field.rect.width().round().clamp(0.0, f32::from(u16::MAX)) as u16);
-    let mut open = true;
+    // The field toggles nothing on a click, so a press back into it closes the panel here.
+    let mut open = !field.is_pointer_button_down_on();
     let mut picked = None;
     Popover::new(title.clone(), Bind::bound(&mut open))
         .collection_body()

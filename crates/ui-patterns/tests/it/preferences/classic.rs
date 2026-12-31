@@ -335,3 +335,14 @@ fn prev_and_next_clear_search_and_step_from_the_shown_page() {
         }
     }
 }
+
+/// The search field toggles nothing on a press, so pressing back into it with the focus in the results closes them.
+#[trial]
+fn a_press_on_the_search_field_closes_the_search_results() {
+    let (mut fixture, _, _) = classic("general");
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).type_text("Snap").settle();
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the results show");
+    fixture.click(&search).settle();
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "the press closed them");
+}
