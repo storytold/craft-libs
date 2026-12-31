@@ -65,6 +65,12 @@ impl CxCore<'_> {
         self.resolved.hooks.is_some_and(|hooks| hooks.asks_edit())
     }
 
+    /// Notes that the edits queued next come from the turn `wheel`.
+    pub(super) fn note_wheel(&mut self, wheel: &craft_behavior::Wheel) {
+        self.wheel_mods = Some(wheel.mods);
+        self.intents.made_by = MadeBy { cause: crate::contract::EditCause::Wheel, mods: Some(wheel.mods) };
+    }
+
     /// What makes an edit queued now.
     fn made_by(&self) -> MadeBy {
         let taken = self.intents.made_by;

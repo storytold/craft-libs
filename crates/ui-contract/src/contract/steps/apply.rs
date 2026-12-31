@@ -96,6 +96,8 @@ struct EditHooks<'p, V> {
     accepted: Option<(GestureId, V)>,
     /// What the hooks and the check left of the last proposal in this apply.
     proposed: Option<V>,
+    /// That proposal as the control made it.
+    raw: Option<V>,
 }
 
 impl<'p, V: Value> EditHooks<'p, V> {
@@ -107,7 +109,13 @@ impl<'p, V: Value> EditHooks<'p, V> {
     fn of(core: &mut CxCore<'p>) -> Option<Self> {
         let hooks = core.resolved.hooks.filter(|hooks| hooks.asks_edit())?;
         let slot = Self::slot(core);
-        Some(EditHooks { hooks, mods: crate::runtime::pointer::mods(&core.ctx), accepted: core.memory.recall::<Accepted<V>>(slot).0, proposed: None })
+        Some(EditHooks {
+            hooks,
+            mods: crate::runtime::pointer::mods(&core.ctx),
+            accepted: core.memory.recall::<Accepted<V>>(slot).0,
+            proposed: None,
+            raw: None,
+        })
     }
 
     /// What the hooks left of the last proposal of gesture `id` in an earlier pass.
@@ -127,8 +135,18 @@ impl<'p, V: Value> EditHooks<'p, V> {
     /// Asks the hooks about event `at`, whose value was `old` before it, then the binding's check.
     fn checked(&mut self, bind: &mut BindMut<'_, V>, core: &mut CxCore<'_>, (at, event): (usize, &mut EditEvent<V>), old: Option<&V>) -> Checked<V> {
         let (MadeBy { cause, mods }, step) = core.causes.get(at).copied().unwrap_or_default();
-        // A gesture's commit of the value its last proposal left has been through the hooks.
-        let settled = matches!(&*event, EditEvent::Commit { id, after, .. } if self.proposed.is_none() && self.accepted_in(*id) == Some(after));
+        let raw = if let EditEvent::Update { value, .. } = &*event { Some(value.clone()) } else { None };
+        // A gesture's commit of its last proposal, or of what that left in an earlier pass, has been through the hooks: a
+        // rule that depends on the value before would give another one the second time.
+        let mut decided = false;
+        if let EditEvent::Commit { after, .. } = &mut *event
+            && self.raw.as_ref() == Some(&*after)
+            && let Some(proposed) = &self.proposed
+        {
+            (*after, decided) = (proposed.clone(), true);
+        }
+        let settled =
+            decided || matches!(&*event, EditEvent::Commit { id, after, .. } if self.proposed.is_none() && self.accepted_in(*id) == Some(after));
         let mut edited =
             if settled { Edited::Keep { changed: false } } else { ask_edit(self.hooks, event, old, cause, step, mods.unwrap_or(self.mods)) };
         if matches!(edited, Edited::Cancel)
@@ -154,9 +172,9 @@ impl<'p, V: Value> EditHooks<'p, V> {
             core.causes.remove(at);
         }
         match &*event {
-            EditEvent::Update { value, .. } if !dropped => self.proposed = Some(value.clone()),
+            EditEvent::Update { value, .. } if !dropped => (self.proposed, self.raw) = (Some(value.clone()), raw),
             // Another gesture begins.
-            EditEvent::Begin { .. } => self.proposed = None,
+            EditEvent::Begin { .. } => (self.proposed, self.raw) = (None, None),
             _ => {}
         }
         checked

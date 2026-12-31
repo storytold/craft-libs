@@ -170,8 +170,7 @@ impl Pointer for CxCore<'_> {
         }
         if !self.wheel_blocked() {
             if wheel.scroll != Vec2::ZERO {
-                self.wheel_mods = Some(wheel.mods);
-                self.intents.made_by = crate::runtime::keys::MadeBy { cause: crate::contract::EditCause::Wheel, mods: Some(wheel.mods) };
+                self.note_wheel(&wheel);
             }
             return Some(wheel);
         }
@@ -196,7 +195,12 @@ impl Pointer for CxCore<'_> {
 
     fn take_value_wheel(&mut self) -> Option<Wheel> {
         let wheel = self.take_wheel()?;
-        Some(wheel::carry(&self.ctx, self.id, wheel))
+        let wheel = wheel::carry(&self.ctx, self.id, wheel);
+        // The share can hold the notches of a turn with other modifiers, one that waited for this pass among them.
+        if wheel.lines != Vec2::ZERO {
+            self.note_wheel(&wheel);
+        }
+        Some(wheel)
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {

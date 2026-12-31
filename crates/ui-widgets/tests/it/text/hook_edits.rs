@@ -626,6 +626,64 @@ fn a_refused_release_keeps_no_value_of_an_earlier_drag() {
     assert_eq!(released, 10.0);
 }
 
+/// A swipe with Shift that ends in the frame a plain one begins: each steps the value apart and says its own modifiers.
+#[trial]
+fn two_turns_of_a_frame_say_their_own_modifiers() {
+    let asked = Log::new();
+    let (value, heard) = (Rc::new(RefCell::new(50.0)), asked.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut now, heard) = (value.borrow_mut(), heard.clone());
+        let slider = Slider::new(Bind::bound(&mut *now), 0.0..=100.0).label("Size").before_edit(move |edit| {
+            heard.push(edit.mods.shift);
+            EditReply::Accept
+        });
+        slider.show(ui);
+    });
+    fixture.settle();
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the slider");
+    fixture.click(&slider).settle();
+    fixture.frame(vec![moved(slider.rect.center())]).settle();
+    asked.take();
+    let swipe = |phase, modifiers| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 80.0),
+        phase,
+        modifiers,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.frame(vec![swipe(egui::TouchPhase::End, Modifiers::SHIFT), swipe(egui::TouchPhase::Move, Modifiers::NONE)]).settle();
+    let mut asked = asked.take();
+    asked.dedup();
+    assert_eq!(asked, [true, false]);
+}
+
+/// A rule that depends on the value before decides once on the last value of a drag, whether or not the release comes in
+/// the same frame.
+#[trial]
+fn a_release_in_the_frame_of_the_last_move_is_not_asked_about_twice() {
+    let released = |together: bool| {
+        let value = Rc::new(RefCell::new(10.0));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.borrow_mut();
+            let slider = Slider::new(Bind::bound(&mut *now), 0.0..=100.0).label("Size");
+            slider.before_edit(|edit| EditReply::Use(edit.new.min(edit.old.copied().unwrap_or_default() + 5.0))).show(ui);
+        });
+        fixture.settle();
+        let rect = fixture.by_role(Role::SLIDER).first().expect("the slider").rect;
+        let at = |share: f32| rect.lerp_inside(vec2(share, 0.5));
+        fixture.frame(vec![moved(at(0.1))]).frame(vec![button(at(0.1), true)]).frame(vec![moved(at(0.3))]);
+        if together {
+            fixture.frame(vec![moved(at(0.8)), button(at(0.8), false)]);
+        } else {
+            fixture.frame(vec![moved(at(0.8))]).frame(vec![button(at(0.8), false)]);
+        }
+        fixture.settle();
+        *value.borrow()
+    };
+    assert_eq!(released(true), released(false));
+}
+
 fn access_text(id: egui::Id, action: Action) -> egui::Event {
     let request = ActionRequest { action, target_tree: TreeId::ROOT, target_node: id.accesskit_id(), data: Some(ActionData::Value("cd".into())) };
     egui::Event::AccessKitActionRequest(request)
