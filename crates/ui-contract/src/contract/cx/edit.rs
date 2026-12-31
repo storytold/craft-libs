@@ -486,7 +486,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
             (None, Mixed::Mixed) => EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed)),
         };
         // An adopted commit says itself whether a drag ended: a press here can end a child's text.
-        if !running.wheel && self.core.edit_cause() == crate::contract::EditCause::Pointer {
+        if running.wheel || self.core.edit_cause() == crate::contract::EditCause::Pointer {
             self.core.drag_ended = Some(id);
         }
         self.queue(event);

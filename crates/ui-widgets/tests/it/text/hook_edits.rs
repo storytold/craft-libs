@@ -684,6 +684,110 @@ fn a_release_in_the_frame_of_the_last_move_is_not_asked_about_twice() {
     assert_eq!(released(true), released(false));
 }
 
+/// The end of an edit comes to the same value in the frame of the last proposal as in a later one, whatever the rule
+/// makes of that proposal: a refused typed value gives back the start, a refused drag its last allowed value.
+#[trial]
+fn an_edit_ends_alike_in_the_frame_of_its_last_value() {
+    type NumberRule = fn(f64) -> EditReply<f64>;
+    let rules: [(&str, NumberRule, f64); 3] = [
+        ("accepts", |_| EditReply::Accept, 42.0),
+        ("corrects", |new| EditReply::Use(new.min(40.0)), 40.0),
+        ("refuses", |new| if new <= 40.0 { EditReply::Accept } else { EditReply::Refuse }, 10.0),
+    ];
+    for (name, rule, typed_to) in rules {
+        let ended = |way: &str, together: bool| {
+            let drag = way == "dragged";
+            let value = Rc::new(RefCell::new(10.0));
+            let held = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.borrow_mut();
+                if drag {
+                    Slider::new(Bind::bound(&mut *now), 0.0..=100.0).label("Size").before_edit(move |edit| rule(*edit.new)).show(ui);
+                } else {
+                    let mut number = Some(*now);
+                    let field = NumberField::new("Size", Bind::bound(&mut number));
+                    let rule = move |new: f64| match rule(new) {
+                        EditReply::Use(new) => EditReply::Use(Some(new)),
+                        EditReply::Refuse => EditReply::Refuse,
+                        _ => EditReply::Accept,
+                    };
+                    field.before_edit(move |edit| edit.new.map_or(EditReply::Accept, rule)).show(ui);
+                    *now = number.unwrap_or_default();
+                }
+            });
+            fixture.settle();
+            let (last, end) = if drag {
+                let rect = fixture.by_role(Role::SLIDER).first().expect("the slider").rect;
+                let at = |share: f32| rect.lerp_inside(vec2(share, 0.5));
+                fixture.frame(vec![moved(at(0.1))]).frame(vec![button(at(0.1), true)]).frame(vec![moved(at(0.3))]);
+                (vec![moved(at(0.8))], vec![button(at(0.8), false)])
+            } else {
+                let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the field");
+                fixture.click(&field).settle();
+                if way == "typed in a wheel run" {
+                    fixture.frame(vec![moved(field.rect.center())]).settle().frame(vec![turned(1.0, Modifiers::NONE)]);
+                    assert!(*value.borrow() > 10.0, "the turn steps the field");
+                }
+                fixture.key(Key::A, Modifiers::COMMAND).frame(typed("4"));
+                (typed("2"), press(Key::Enter))
+            };
+            if together {
+                fixture.frame([last, end].concat());
+            } else {
+                fixture.frame(last).frame(end);
+            }
+            fixture.settle();
+            *value.borrow()
+        };
+        for way in ["typed", "typed in a wheel run"] {
+            assert_eq!((ended(way, true), ended(way, false)), (typed_to, typed_to), "{way}, a rule that {name}");
+        }
+        let (together, apart) = (ended("dragged", true), ended("dragged", false));
+        assert_eq!(together, apart, "dragged, a rule that {name}");
+        assert!(if name == "accepts" { together > 40.0 } else { (20.0..=40.0).contains(&together) }, "dragged, a rule that {name}: {together}");
+    }
+}
+
+/// A turn of the wheel that runs into a refused value stays at the last one the rule let through, whether its end comes
+/// in the frame of that value or later.
+#[trial]
+fn a_wheel_turn_that_ends_at_a_refused_value_keeps_the_last_one() {
+    let turn = |together: bool| {
+        let value = Rc::new(RefCell::new(10.0));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.borrow_mut();
+            let slider = Slider::new(Bind::bound(&mut *now), 0.0..=100.0).label("Size");
+            slider.before_edit(|edit| if *edit.new < 15.0 { EditReply::Accept } else { EditReply::Refuse }).show(ui);
+        });
+        fixture.settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("the slider");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.frame(vec![moved(slider.rect.center())]).settle();
+        let swipe = |points: f32, phase| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, points),
+            phase,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        fixture.frame(vec![swipe(80.0, egui::TouchPhase::Move)]);
+        let first = *value.borrow();
+        assert!(first > 10.0 && first < 15.0, "{first}");
+        if together {
+            fixture.frame(vec![swipe(400.0, egui::TouchPhase::End)]);
+        } else {
+            fixture.frame(vec![swipe(400.0, egui::TouchPhase::Move)]).frame(vec![swipe(0.0, egui::TouchPhase::End)]);
+        }
+        fixture.settle();
+        (first, *value.borrow())
+    };
+    for together in [false, true] {
+        let (first, last) = turn(together);
+        assert_eq!(first, last, "together: {together}");
+    }
+}
+
 fn access_text(id: egui::Id, action: Action) -> egui::Event {
     let request = ActionRequest { action, target_tree: TreeId::ROOT, target_node: id.accesskit_id(), data: Some(ActionData::Value("cd".into())) };
     egui::Event::AccessKitActionRequest(request)

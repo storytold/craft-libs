@@ -78,13 +78,33 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
     edit
 }
 
-/// The value the edit hooks left of a gesture's last proposal, with the gesture: one can begin while no hook is set.
+/// What the edit hooks made of a gesture's last proposal.
 #[derive(Clone)]
-struct Accepted<V>(Option<(GestureId, V)>);
+struct Decided<V> {
+    id: GestureId,
+    /// The value the control proposed.
+    proposed: V,
+    /// What the hooks and the check left of it: after a refusal, the value from before it.
+    left: V,
+    refused: bool,
+    /// It was typed, or set as text by a screen reader.
+    text: bool,
+}
 
-impl<V> Default for Accepted<V> {
+impl<V> Decided<V> {
+    /// Refused text, which goes back to the value from before the edit, not to the digits typed on the way.
+    fn is_refused_text(&self) -> bool {
+        self.refused && self.text
+    }
+}
+
+/// The [`Decided`] of the running gesture, from an earlier apply.
+#[derive(Clone)]
+struct LastDecided<V>(Option<Decided<V>>);
+
+impl<V> Default for LastDecided<V> {
     fn default() -> Self {
-        Accepted(None)
+        LastDecided(None)
     }
 }
 
@@ -92,76 +112,65 @@ impl<V> Default for Accepted<V> {
 struct EditHooks<'p, V> {
     hooks: &'p Hooks,
     mods: Mods,
-    /// What they left of a gesture's last proposal in an earlier pass.
-    accepted: Option<(GestureId, V)>,
-    /// What the hooks and the check left of the last proposal in this apply.
-    proposed: Option<V>,
-    /// That proposal as the control made it.
-    raw: Option<V>,
+    last: Option<Decided<V>>,
 }
 
 impl<'p, V: Value> EditHooks<'p, V> {
     fn slot(core: &CxCore<'_>) -> egui::Id {
-        crate::runtime::memory::sub(core.id, "hook_accepted")
+        crate::runtime::memory::sub(core.id, "hook_decided")
     }
 
     /// `None` without a hook.
     fn of(core: &mut CxCore<'p>) -> Option<Self> {
         let hooks = core.resolved.hooks.filter(|hooks| hooks.asks_edit())?;
         let slot = Self::slot(core);
-        Some(EditHooks {
-            hooks,
-            mods: crate::runtime::pointer::mods(&core.ctx),
-            accepted: core.memory.recall::<Accepted<V>>(slot).0,
-            proposed: None,
-            raw: None,
-        })
+        Some(EditHooks { hooks, mods: crate::runtime::pointer::mods(&core.ctx), last: core.memory.recall::<LastDecided<V>>(slot).0 })
     }
 
-    /// What the hooks left of the last proposal of gesture `id` in an earlier pass.
-    fn accepted_in(&self, id: GestureId) -> Option<&V> {
-        self.accepted.as_ref().filter(|(of, _)| *of == id).map(|(_, value)| value)
-    }
-
-    /// What the refused commit `event` leaves of a drag that ends: the last value the hooks let through, if it changed
-    /// anything. The release of a pointer can bring a new value with it, which is refused as it is on the way there; a
-    /// typed value refused at its end still gives back the value from before the edit.
-    fn kept(&self, event: &EditEvent<V>, drag_ended: Option<GestureId>) -> Option<V> {
-        let EditEvent::Commit { id, before, .. } = event else { return None };
-        let last = self.proposed.as_ref().or_else(|| self.accepted_in(*id))?;
-        (drag_ended == Some(*id) && *before != Mixed::Same(last.clone())).then(|| last.clone())
+    /// The answer to a commit that ends a gesture at its last proposal, which the hooks have decided on: a rule that
+    /// depends on the value before would give another one the second time. `None` for any other event.
+    fn decided(&self, event: &mut EditEvent<V>) -> Option<Edited> {
+        let EditEvent::Commit { id, after, .. } = event else { return None };
+        let last = self.last.as_ref().filter(|last| last.id == *id)?;
+        // In a later pass the gesture stands at what was left of the proposal.
+        let (at_proposed, at_left) = (*after == last.proposed, *after == last.left);
+        if !at_proposed && !at_left {
+            return None;
+        }
+        if last.is_refused_text() || last.refused && at_proposed {
+            return Some(Edited::Cancel);
+        }
+        *after = last.left.clone();
+        Some(Edited::Keep { changed: false })
     }
 
     /// Asks the hooks about event `at`, whose value was `old` before it, then the binding's check.
     fn checked(&mut self, bind: &mut BindMut<'_, V>, core: &mut CxCore<'_>, (at, event): (usize, &mut EditEvent<V>), old: Option<&V>) -> Checked<V> {
         let (MadeBy { cause, mods }, step) = core.causes.get(at).copied().unwrap_or_default();
-        let raw = if let EditEvent::Update { value, .. } = &*event { Some(value.clone()) } else { None };
-        // A gesture's commit of its last proposal, or of what that left in an earlier pass, has been through the hooks: a
-        // rule that depends on the value before would give another one the second time.
-        let mut decided = false;
-        if let EditEvent::Commit { after, .. } = &mut *event
-            && self.raw.as_ref() == Some(&*after)
-            && let Some(proposed) = &self.proposed
-        {
-            (*after, decided) = (proposed.clone(), true);
-        }
-        let settled =
-            decided || matches!(&*event, EditEvent::Commit { id, after, .. } if self.proposed.is_none() && self.accepted_in(*id) == Some(after));
-        let mut edited =
-            if settled { Edited::Keep { changed: false } } else { ask_edit(self.hooks, event, old, cause, step, mods.unwrap_or(self.mods)) };
+        let proposed = if let EditEvent::Update { value, .. } = &*event { Some(value.clone()) } else { None };
+        let mut edited = match self.decided(event) {
+            Some(decided) => decided,
+            None => ask_edit(self.hooks, event, old, cause, step, mods.unwrap_or(self.mods)),
+        };
+        // A drag or a wheel run that ends at a refused value keeps the last one the hooks let through.
         if matches!(edited, Edited::Cancel)
-            && let Some(last) = self.kept(event, core.drag_ended)
-            && let EditEvent::Commit { after, .. } = &mut *event
+            && let EditEvent::Commit { id, before, after, .. } = &mut *event
+            && core.drag_ended == Some(*id)
+            && let Some(last) = self.last.as_ref().filter(|last| last.id == *id && !last.is_refused_text())
+            && *before != Mixed::Same(last.left.clone())
         {
-            (*after, edited) = (last, Edited::Keep { changed: true });
+            (*after, edited) = (last.left.clone(), Edited::Keep { changed: true });
         }
         let corrected = matches!((&edited, &*event), (Edited::Keep { changed: true }, EditEvent::Update { value, .. }) if Some(value) != old);
         if cfg!(debug_assertions) && corrected && core.adopted && !core.settles_child {
             warn_of_correction(core.resolved.label);
         }
-        core.retyped |= matches!(edited, Edited::Keep { changed: true }) && matches!(event, EditEvent::Update { .. }) && cause == EditCause::Typing;
+        core.retyped |= matches!(edited, Edited::Keep { changed: true } | Edited::Back)
+            && matches!(event, EditEvent::Update { .. })
+            && cause == EditCause::Typing;
+        let refused = matches!(edited, Edited::Back);
         let checked = match edited {
-            Edited::Keep { .. } => bind.checked(event),
+            Edited::Keep { .. } | Edited::Back => bind.checked(event),
             Edited::Cancel => Checked::Cancel,
             // The value stays, valid or not.
             Edited::Drop => Checked::Drop(old.map_or(Validity::Ok, |old| bind.validity(old))),
@@ -171,22 +180,17 @@ impl<'p, V: Value> EditHooks<'p, V> {
         if dropped && at < core.causes.len() {
             core.causes.remove(at);
         }
-        match &*event {
-            EditEvent::Update { value, .. } if !dropped => (self.proposed, self.raw) = (Some(value.clone()), raw),
-            // Another gesture begins.
-            EditEvent::Begin { .. } => (self.proposed, self.raw) = (None, None),
-            _ => {}
+        if let (EditEvent::Update { id, value, .. }, Some(proposed), false) = (&*event, proposed, dropped) {
+            let text = matches!(cause, EditCause::Typing | EditCause::Assistive);
+            self.last = Some(Decided { id: *id, proposed, left: value.clone(), refused, text });
         }
         checked
     }
 
-    /// Keeps the last proposal of the apply, `last_update`, for the commit of a gesture that is still open after `last`.
-    fn keep(&self, core: &mut CxCore<'_>, last: Option<&EditEvent<V>>, last_update: Option<&V>) {
-        let open = match last {
-            Some(EditEvent::Update { id, .. }) => last_update.map(|value| (*id, value.clone())),
-            _ => None,
-        };
-        core.memory.shown::<Accepted<V>>(Self::slot(core)).0 = open;
+    /// Keeps what was decided for the commit of a gesture that is still open after `last`, the apply's last event.
+    fn keep(self, core: &mut CxCore<'_>, last: Option<&EditEvent<V>>) {
+        let open = matches!(last, Some(EditEvent::Update { .. }));
+        core.memory.shown::<LastDecided<V>>(Self::slot(core)).0 = self.last.filter(|_| open);
     }
 }
 
@@ -324,7 +328,7 @@ fn apply_binding<V: Value>(
         at += 1;
     }
     if let Some(hooks) = hooks.filter(|_| at > from) {
-        hooks.keep(core, state.events.last(), last_update.as_ref());
+        hooks.keep(core, state.events.last());
     }
     // The given value of the pass a gesture began in, for step 4's host-change comparison next pass.
     let given_now = if began && bind.is_given() { bind.get() } else { None };

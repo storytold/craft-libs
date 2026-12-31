@@ -155,12 +155,13 @@ pub trait HookProps: Component {
     /// that is not finite refuses the edit.
     ///
     /// This is how an app corrects a value. The text stays as typed until the edit ends, and then shows the corrected
-    /// value; a drag runs on through the corrected values. A rule must accept its own corrections, so for a value it gave
-    /// it gives that value again: it is asked about the text once more when the edit ends.
+    /// value; a drag runs on through the corrected values. A rule must accept its own corrections: for a value it gave
+    /// it gives that value again, because the control can propose it.
     ///
     /// A value the rule let through stays decided until the control proposes another one. A rule that the app changes
     /// while a drag rests, or before the Enter after a typed value, counts from the next value on: an app that narrows its
-    /// rule corrects its own value too. A drag let go at a refused value keeps the last value the rule let through.
+    /// rule corrects its own value too. A drag or a turn of the wheel that ends at a refused value
+    /// keeps the last value the rule let through; typed text that ends at one gives back the value from before the edit.
     ///
     /// Correct a value on the control the user edits. A control that shows another control over its own value and adopts
     /// its edits, such as one that holds a number field or a slider (`SliderField`, `UnitSelect`, `LinkedFields`,
@@ -340,6 +341,8 @@ pub(crate) enum Edited {
         /// The value was replaced.
         changed: bool,
     },
+    /// A refused proposal, whose value is the one before it again. The commit of what was proposed is refused in its turn.
+    Back,
     /// A refused commit, which becomes a cancel.
     Cancel,
     /// A refused one-shot change, or a refused proposal with no value to show again, which reaches nothing.
@@ -369,7 +372,7 @@ pub(crate) fn ask_edit<V: Value>(
         (EditReply::Refuse, old) => match (event, old) {
             (EditEvent::Update { value, .. }, Some(old)) => {
                 value.clone_from(old);
-                Edited::Keep { changed: true }
+                Edited::Back
             }
             (EditEvent::Set { .. } | EditEvent::Update { .. }, _) => Edited::Drop,
             _ => Edited::Cancel,

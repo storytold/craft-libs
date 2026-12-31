@@ -167,7 +167,7 @@ pub struct CxCore<'a> {
     pub(crate) step: Option<f64>,
     /// What made each event of the pass and its step, by index; kept only with a `before_edit` hook.
     pub(crate) causes: Vec<(MadeBy, Option<f64>)>,
-    /// The gesture whose commit in this pass ended a drag, of the component or of a control whose edit it adopted.
+    /// The gesture whose commit in this pass ended a drag or a wheel run, of the component or of a control whose edit it adopted.
     pub(crate) drag_ended: Option<GestureId>,
     /// The modifiers of the wheel turn taken in this pass. The control can take a key before it proposes the turn's value.
     pub(crate) wheel_mods: Option<craft_keymap::Mods>,
