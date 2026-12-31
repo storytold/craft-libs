@@ -1337,6 +1337,13 @@ impl<'r> Builder<'r> {
         // on the stack would move it to the paragraph following the span.
         if name == "span"
             && page_break
+            && (self.para.is_some()
+                || self
+                    .stack
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind != ElKind::Inline)
+                    .is_some_and(|e| e.name == "p" || matches!(e.kind, ElKind::Pre | ElKind::Heading(_) | ElKind::Li | ElKind::Cell)))
             && decls(&css).filter(|(key, _)| key == "display").last().is_some_and(|(_, value)| value.eq_ignore_ascii_case("block"))
         {
             self.start_para().push_text("\u{000C}", &fmt);

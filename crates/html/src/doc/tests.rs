@@ -1112,10 +1112,18 @@ fn conflicting_mso_vmerge_declarations_last_wins() {
 }
 
 #[test]
+fn a_standalone_break_span_keeps_the_break_on_the_following_paragraph() {
+    let imported = parse(r#"<p>one</p><span style="display:block;break-before:page"></span><p>two</p>"#);
+    assert_eq!(texts(&imported), ["NormalNone:one", "NormalNone:two"]);
+    let FBlock::Para(second) = &imported.blocks[1] else { panic!("expected a second paragraph") };
+    assert!(second.page_break);
+}
+
+#[test]
 fn export_flow_keeps_the_page_break_before_the_rest_of_the_same_paragraph() {
     let mut flow = parse("<p>paragraph</p><p>tail</p>");
     let FBlock::Para(first) = &mut flow.blocks[0] else { panic!("expected a paragraph") };
-    first.inlines = vec![inline_text("one\u{000C}two")];
+    first.inlines = vec![inline_text("\u{000C}one\u{000C}two")];
     let imported = parse(&export_flow(&flow, "en"));
     assert_eq!(texts(&imported), texts(&flow));
     let FBlock::Para(tail) = &imported.blocks[1] else { panic!("expected a second paragraph") };
