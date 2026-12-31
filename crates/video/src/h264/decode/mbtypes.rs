@@ -198,6 +198,14 @@ pub const CBP_ME: [(u8, u8); 48] = [
     (25, 23), (32, 27), (33, 29), (34, 30), (36, 22), (40, 25), (38, 38), (41, 41),
 ];
 
+/// Table 9-4 (b): codeNum -> coded_block_pattern for (Intra_4x4/Intra_8x8, Inter), ChromaArrayType
+/// 0 or 3 (there is no chroma part; the four bits cover all three components in 4:4:4).
+#[rustfmt::skip]
+pub const CBP_ME_NO_CHROMA: [(u8, u8); 16] = [
+    (15, 0), (0, 1), (7, 2), (11, 4), (13, 8), (14, 3), (3, 5), (5, 10),
+    (10, 12), (12, 15), (1, 7), (2, 11), (4, 13), (8, 14), (6, 6), (9, 9),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

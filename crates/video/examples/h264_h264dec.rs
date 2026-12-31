@@ -1,5 +1,5 @@
-//! Decode an Annex-B H.264 file to raw planar YUV: `h264dec in.h264 [out.yuv]` (yuv420p or
-//! yuv422p; samples above 8 bits as 16-bit little-endian, like yuv422p10le).
+//! Decode an Annex-B H.264 file to raw planar YUV: `h264dec in.h264 [out.yuv]` (yuv420p, yuv422p
+//! or yuv444p; samples above 8 bits as 16-bit little-endian, like yuv422p10le).
 //! Prints timing information to stderr. `H264_BENCH_ITERS=n` (with `H264_THREADS=t`, and
 //! `H264_DRAFT=1` for draft mode) turns it into a benchmark.
 

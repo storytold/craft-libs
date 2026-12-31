@@ -1,4 +1,4 @@
-//! Decode an Annex-B H.265 file to raw planar YUV (yuv420p or yuv420p10le):
+//! Decode an Annex-B H.265 file to raw planar YUV (the stream's chroma format and bit depth):
 //! `cargo run --release -p craft-video --features hevc-decode,threads --example hevc_hevcdec -- in.hevc out.yuv`
 
 use craft_video::hevc::decode::Decoder;

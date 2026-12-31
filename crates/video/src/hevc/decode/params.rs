@@ -659,14 +659,10 @@ impl Sps {
 
     /// Features this decoder does not handle yet.
     pub fn check_supported(&self) -> Result<()> {
-        if self.chroma_array_type() != 1 && self.chroma_array_type() != 2 {
-            let what = match self.chroma_format_idc {
-                0 => "monochrome".to_string(),
-                3 if self.separate_colour_plane => "4:4:4 with separate colour planes".to_string(),
-                3 => "4:4:4".to_string(),
-                idc => format!("chroma_format_idc {idc}"),
-            };
-            return unsupported(format!("{what} (only 4:2:0 and 4:2:2)"));
+        // ChromaArrayType 0: monochrome, or 4:4:4 coded as separate colour planes
+        if !matches!(self.chroma_array_type(), 1..=3) {
+            let what = if self.separate_colour_plane { "4:4:4 with separate colour planes" } else { "monochrome" };
+            return unsupported(format!("{what} (only 4:2:0, 4:2:2 and 4:4:4)"));
         }
         if self.bit_depth_luma > 12 || self.bit_depth_chroma > 12 {
             return unsupported(format!("bit depth {}/{}", self.bit_depth_luma, self.bit_depth_chroma));
@@ -967,6 +963,41 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 32x32 chroma scaling factors (only 4:4:4 has such blocks) are the 16x16 lists and DCs
+    /// upsampled by two (7.4.5); no list for them is coded.
+    #[test]
+    fn chroma_32x32_scaling_factors_come_from_the_16x16_lists() {
+        let mut w = craft_media::bitstream::BitWriter::new();
+        for size in 0..4 {
+            let step = if size == 3 { 3 } else { 1 };
+            for m in (0..6).step_by(step) {
+                let explicit = size == 2 && m % 3 != 0;
+                w.write_bit(explicit);
+                if !explicit {
+                    w.write_ue(0); // the default list
+                    continue;
+                }
+                w.write_se(20 + m); // scaling_list_dc_coef_minus8
+                for i in 0..64 {
+                    w.write_se(i32::from(i % 2 == 0) * 2 - 1); // neighbours differ
+                }
+            }
+        }
+        w.write_bit(true);
+        let sl = ScalingList::parse(&mut BitReader::new(&w.finish())).unwrap();
+        for m in [1, 2, 4, 5] {
+            let (small, big) = (sl.factor(2, m), sl.factor(3, m));
+            for (i, &v) in big.iter().enumerate() {
+                let (x, y) = (i % 32 / 2, i / 32 / 2);
+                // position (0, 0) of either matrix holds the DC, not the upsampled list entry
+                if (x, y) != (0, 0) {
+                    assert_eq!(v, small[y * 16 + x], "matrix {m}, position {i}");
+                }
+            }
+            assert_eq!(big.first(), small.first(), "matrix {m}: DC");
+        }
+    }
 
     #[test]
     fn picture_size_has_an_aggregate_pixel_budget() {

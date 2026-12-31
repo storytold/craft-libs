@@ -1,4 +1,4 @@
-//! Deblocking filter (8.7) for progressive frames, 4:2:0 and 4:2:2, 8 to 10 bits.
+//! Deblocking filter (8.7) for progressive frames, 4:2:0, 4:2:2 and 4:4:4, 8 to 10 bits.
 
 use crate::h264::decode::picture::{MbKind, MbState, Planes};
 use crate::h264::decode::pixel::Pixel;
@@ -424,7 +424,7 @@ fn inter_inner_edge_bs(q: &MbState, qm: &mut MbMotion, dir: usize, e: usize) -> 
 fn inter_mb_bs<T: Pixel>(pic: &PicState<T>, q: &MbState, sq: &SliceInfo, left: Option<usize>, top: Option<usize>) -> MbBs {
     let mut bs = [[[0u8; 4]; 4]; 2];
     let t8 = q.transform_8x8;
-    let c422 = pic.planes.fmt.c422;
+    let c422 = pic.planes.fmt.is_422();
     let q_uniform = (0..2).all(|l| {
         let r = q.ref_idx[l];
         r[1] == r[0] && r[2] == r[0] && r[3] == r[0] && q.mv[l].iter().all(|m| *m == q.mv[l][0])
@@ -485,26 +485,30 @@ struct MbEdges {
     t8: bool,
 }
 
-/// Filter luma edge `e` of direction `dir` of one macroblock.
+/// Filter edge `e` of direction `dir` of one full-resolution component of one macroblock with the
+/// luma edges and filter: luma (`comp` 0), or Cb / Cr (1 / 2) of 4:4:4, where
+/// chromaStyleFilteringFlag is 0 and the component's own QPs and the chroma bit depth apply (8.7).
 #[inline(always)]
-fn filter_luma_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, dir: usize, e: usize) {
+fn filter_full_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, comp: usize, dir: usize, e: usize) {
     if m.bs[dir][e] == [0; 4] || (m.t8 && e % 2 == 1) {
         return;
     }
-    let qpp = if e == 0 { m.p_qp[dir].map(|p| p.0).unwrap_or(m.q_qp) } else { m.q_qp };
+    let pick = |luma: i32, chroma: [i32; 2]| if comp == 0 { luma } else { chroma[comp - 1] };
+    let q_qp = pick(m.q_qp, m.q_qpc);
+    let qpp = if e == 0 { m.p_qp[dir].map(|(y, c)| pick(y, c)).unwrap_or(q_qp) } else { q_qp };
     let fmt = planes.fmt;
-    let ep = edge_params(qpp, m.q_qp, m.bs[dir][e], m.offsets, u32::from(fmt.bit_depth_luma) - 8);
+    let (depth, max, y) = if comp == 0 { (fmt.bit_depth_luma, fmt.max_luma(), m.lrow) } else { (fmt.bit_depth_chroma, fmt.max_chroma(), m.crow) };
+    let ep = edge_params(qpp, q_qp, m.bs[dir][e], m.offsets, u32::from(depth) - 8);
     if ep.alpha == 0 || ep.beta == 0 {
         // filterSamplesFlag needs |p0 - q0| < alpha and |p1 - p0| < beta (8.7.2.2): no sample of
         // the edge changes (low QPs)
         return;
     }
-    let (stride, y) = (planes.width, m.lrow);
-    let max = fmt.max_luma() as i16;
+    let (pix, stride) = planes.plane_mut(comp);
     if dir == 0 {
-        T::filter_vertical::<16>(&mut planes.y, stride, m.mx * 16 + e * 4, y, &ep, false, max);
+        T::filter_vertical::<16>(pix, stride, m.mx * 16 + e * 4, y, &ep, false, max as i16);
     } else {
-        T::filter_horizontal::<16>(&mut planes.y, stride, m.mx * 16, y + e * 4, &ep, false, max);
+        T::filter_horizontal::<16>(pix, stride, m.mx * 16, y + e * 4, &ep, false, max as i16);
     }
 }
 
@@ -512,7 +516,7 @@ fn filter_luma_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, dir: usize, e
 fn filter_luma_edges<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges) {
     for dir in 0..2 {
         for e in 0..4 {
-            filter_luma_edge(planes, m, dir, e);
+            filter_full_edge(planes, m, 0, dir, e);
         }
     }
 }
@@ -530,7 +534,7 @@ fn chroma_edges(c422: bool, dir: usize) -> usize {
 #[inline(always)]
 fn filter_chroma_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, c: usize, dir: usize, ce: usize) {
     let fmt = planes.fmt;
-    let e = if dir == 1 && fmt.c422 { ce } else { ce * 2 };
+    let e = if dir == 1 && fmt.is_422() { ce } else { ce * 2 };
     if m.bs[dir][e] == [0; 4] {
         return;
     }
@@ -542,7 +546,7 @@ fn filter_chroma_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, c: usize, d
     let (stride, y) = (planes.cwidth, m.crow);
     let pix = if c == 0 { &mut planes.cb } else { &mut planes.cr };
     let max = fmt.max_chroma() as i16;
-    match (dir, fmt.c422) {
+    match (dir, fmt.is_422()) {
         (0, false) => T::filter_vertical::<8>(pix, stride, m.mx * 8 + ce * 4, y, &ep, true, max),
         (0, true) => T::filter_vertical::<16>(pix, stride, m.mx * 8 + ce * 4, y, &ep, true, max),
         _ => T::filter_horizontal::<8>(pix, stride, m.mx * 8, y + ce * 4, &ep, true, max),
@@ -551,7 +555,17 @@ fn filter_chroma_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, c: usize, d
 
 /// Filter the chroma edges of one macroblock.
 fn filter_chroma_edges<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges) {
-    let c422 = planes.fmt.c422;
+    if planes.fmt.is_444() {
+        for comp in 1..3 {
+            for dir in 0..2 {
+                for e in 0..4 {
+                    filter_full_edge(planes, m, comp, dir, e);
+                }
+            }
+        }
+        return;
+    }
+    let c422 = planes.fmt.is_422();
     for c in 0..2 {
         for dir in 0..2 {
             for ce in 0..chroma_edges(c422, dir) {
@@ -582,7 +596,7 @@ pub fn deblock_mb<T: Pixel>(pic: &mut PicState<T>, addr: usize, mb_w: usize) {
     };
     let left = usable(if mx > 0 { Some(addr - 1) } else { None });
     let top = usable(if my > 0 { Some(addr - mb_w) } else { None });
-    let c422 = pic.planes.fmt.c422;
+    let c422 = pic.planes.fmt.is_422();
     let bs = if q.kind.is_intra() { intra_mb_bs(q.transform_8x8, c422, left, top) } else { inter_mb_bs(pic, q, sq, left, top) };
     let neighbor_qp = |n: Option<usize>| n.map(|n| (qp_of(&pic.mbs[n]), qpc_of(&pic.mbs[n])));
     let edges = MbEdges {

@@ -205,6 +205,41 @@ fn hevc_picture_converts() {
     assert_eq!(mixed.planes()[1].row_u16(0), Some(&[128, 128][..]));
 }
 
+/// 4:4:4 keeps full-size chroma; with the identity matrix its coded G, B, R planes become R, G, B.
+#[cfg(feature = "hevc-decode")]
+#[test]
+fn hevc_444_picture_converts() {
+    use crate::hevc::decode::{ChromaFormat, ColorInfo, Picture, Plane as P};
+    let p = Picture {
+        width: 2,
+        height: 2,
+        chroma_width: 2,
+        chroma_height: 2,
+        chroma: ChromaFormat::C444,
+        bit_depth: 8,
+        bit_depth_chroma: 8,
+        y: P::U8(vec![1; 4]),
+        u: P::U8(vec![2; 4]),
+        v: P::U8(vec![3; 4]),
+        y_stride: 2,
+        uv_stride: 2,
+        pts: 0,
+        poc: 0,
+        key: true,
+        color: ColorInfo { full_range: false, primaries: 1, transfer: 1, matrix: 1 },
+        sar: (1, 1),
+        draft: false,
+    };
+    let first = |f: &VideoFrame| f.planes().iter().map(|p| p.row_u8(0).and_then(|r| r.first().copied())).collect::<Vec<_>>();
+    let ycc = VideoFrame::try_from(p.clone()).unwrap();
+    assert_eq!((ycc.family(), ycc.subsampling()), (ColorFamily::YCbCr, Subsampling::S444));
+    assert_eq!(first(&ycc), [Some(1), Some(2), Some(3)]);
+
+    let rgb = VideoFrame::try_from(Picture { color: ColorInfo { matrix: 0, ..p.color }, ..p }).unwrap();
+    assert_eq!((rgb.family(), rgb.subsampling()), (ColorFamily::Rgb, Subsampling::S444));
+    assert_eq!(first(&rgb), [Some(3), Some(1), Some(2)]);
+}
+
 #[cfg(feature = "av1-decode")]
 #[test]
 fn av1_monochrome_is_gray() {
@@ -541,6 +576,40 @@ fn apv_frames_convert() {
     assert_eq!(rgba.color, ColorTags { primaries: 1, transfer: 1, matrix: 1, full_range: false });
     let c422 = VideoFrame::try_from(Frame::new(3, 2, ChromaFormat::Yuv422, 10, false)).unwrap();
     assert_eq!(c422.planes()[1].width(), 2);
+}
+
+/// H.264 4:4:4 with the identity matrix codes G, B, R in Y, Cb, Cr; other matrices stay YCbCr.
+#[cfg(feature = "h264-decode")]
+#[test]
+fn h264_444_with_the_identity_matrix_converts_to_rgb() {
+    use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Plane as P};
+    for matrix in [0, 1] {
+        let p = DecodedPicture {
+            width: 2,
+            height: 1,
+            chroma_width: 2,
+            chroma_height: 1,
+            chroma: ChromaFormat::C444,
+            bit_depth: 8,
+            bit_depth_chroma: 8,
+            y: P::U8(vec![10, 11]),
+            u: P::U8(vec![20, 21]),
+            v: P::U8(vec![30, 31]),
+            y_stride: 2,
+            uv_stride: 2,
+            pts: 0,
+            poc: 0,
+            key: true,
+            color: ColorInfo { full_range: true, primaries: 1, transfer: 1, matrix },
+            sar: (1, 1),
+            draft: false,
+        };
+        let f = VideoFrame::try_from(p).unwrap();
+        let first: Vec<u8> = f.planes().iter().filter_map(|p| p.row_u8(0).and_then(|r| r.first().copied())).collect();
+        let want = if matrix == 0 { (ColorFamily::Rgb, vec![30, 10, 20]) } else { (ColorFamily::YCbCr, vec![10, 20, 30]) };
+        assert_eq!((f.family(), first), want, "matrix {matrix}");
+        assert_eq!(f.subsampling(), Subsampling::S444);
+    }
 }
 
 #[cfg(feature = "ffv1")]

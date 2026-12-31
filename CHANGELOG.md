@@ -2325,6 +2325,21 @@ Each is off, or as before, unless the app sets it.
   `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
   size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
 
+### craft-video: the HEVC decoder decodes 4:4:4
+
+- `hevc::decode` decodes 4:4:4 streams that use no range-extension coding tools (screen recordings of hardware
+  encoders, libx265's `yuv444p`). `VideoFrame` gets them as 4:4:4, and as RGB when the matrix is the identity.
+- 12-bit 4:4:4 streams are accepted, but the test fixtures stop at 10 bits.
+- Breaking: `hevc::decode::ChromaFormat` has a new variant, `C444`, and is now `non_exhaustive`. Code that matches on it
+  needs a wildcard arm, and a `C444` arm to handle 4:4:4. Affected: FilmCraft (`crates/codecs/src/video.rs`).
+
+### craft-video: the H.264 decoder decodes High 4:4:4 Predictive
+
+- `h264::decode` decodes 4:4:4 frame pictures at 8 to 10 bits. `VideoFrame` and `TrackDecoder` get them as 4:4:4, and as
+  RGB when the matrix is the identity.
+- `h264::decode::ChromaFormat` has a new variant, `C444`. Separate colour planes and lossless transform bypass stay
+  unsupported.
+
 ### vendor/usvg: an app sets how many elements a drawing may have
 
 - The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that

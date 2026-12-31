@@ -67,7 +67,8 @@ fn sig_ctx_table(p: &SigMapParams) -> [u8; 16] {
 }
 
 /// A node of the transform tree: the block at (`x0`, `y0`) of size 2^`log2`, its parent's origin
-/// (`xb`, `yb`) and its index `blk_idx` among the parent's four children.
+/// (`xb`, `yb`), its index `blk_idx` among the parent's four children and the IntraPredModeC of an
+/// intra unit.
 #[derive(Clone, Copy)]
 pub(super) struct TtNode {
     pub x0: i32,
@@ -76,6 +77,7 @@ pub(super) struct TtNode {
     pub yb: i32,
     pub log2: u32,
     pub blk_idx: u32,
+    pub chroma_mode: u32,
 }
 
 impl<'a, S: Sample> SliceDecoder<'a, S> {
@@ -92,7 +94,8 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
                 log2 > self.sps.log2_max_tb || (self.intra_split && depth == 0) || inter_split
             };
         let mut cbf_c = [[false; 2]; 2];
-        if log2 > 2 {
+        let c444 = self.pic.chroma.is_444();
+        if log2 > 2 || c444 {
             // the second cbf of each chroma component (the lower block of the 4:2:2 chroma
             // rectangle) is coded for a leaf, and at 8x8 (whose chroma is coded with the 4x4 luma
             // blocks) also when split
@@ -106,7 +109,7 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
                 }
             }
         } else {
-            // 4x4 luma blocks: chroma cbfs are those of the parent (coded at blkIdx 3)
+            // 4x4 luma blocks outside 4:4:4: chroma cbfs are those of the parent (coded at blkIdx 3)
             cbf_c = parent_cbf_c;
             if depth == 0 {
                 cbf_c = [[false; 2]; 2];
@@ -115,7 +118,9 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
         if split {
             let h = 1 << (log2 - 1);
             for (blk_idx, (dx, dy)) in [(0, 0), (h, 0), (0, h), (h, h)].into_iter().enumerate() {
-                let child = TtNode { x0: x0 + dx, y0: y0 + dy, xb: x0, yb: y0, log2: log2 - 1, blk_idx: blk_idx as u32 };
+                // each quadrant of an NxN CU has its own chroma mode in 4:4:4
+                let chroma_mode = if self.intra_split && depth == 0 { self.intra_chroma_modes[blk_idx] } else { node.chroma_mode };
+                let child = TtNode { x0: x0 + dx, y0: y0 + dy, xb: x0, yb: y0, log2: log2 - 1, blk_idx: blk_idx as u32, chroma_mode };
                 self.transform_tree(child, depth + 1, cbf_c)?;
             }
             return Ok(());
@@ -130,9 +135,10 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
     }
 
     fn transform_unit(&mut self, node: TtNode, cbf_luma: bool, cbf_c: [[bool; 2]; 2]) -> Result<()> {
-        let TtNode { x0, y0, xb, yb, log2, blk_idx } = node;
+        let TtNode { x0, y0, xb, yb, log2, blk_idx, chroma_mode } = node;
         let n = 1i32 << log2;
-        let chroma_here = log2 > 2 || blk_idx == 3;
+        let c444 = self.pic.chroma.is_444();
+        let chroma_here = log2 > 2 || c444 || blk_idx == 3;
         let cbf_chroma = cbf_c.iter().flatten().any(|&b| b);
         if (cbf_luma || cbf_chroma) && self.pps.cu_qp_delta_enabled && !self.is_cu_qp_delta_coded {
             // cu_qp_delta_abs: prefix TU(5) with ctx 0,1,1,1,1, suffix EG0
@@ -166,7 +172,7 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
         if cbf_luma {
             let qp_bd = 6 * (self.pic.bd_y as i32 - 8);
             let qp = self.qp_y + qp_bd;
-            self.residual(x0, y0, log2, 0, qp)?;
+            self.residual(x0, y0, log2, 0, qp, chroma_mode)?;
             self.fill_blk(x0, y0, n, n, |b| b.flags |= F_CBF);
         }
         if !chroma_here {
@@ -175,20 +181,26 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
         // Chroma blocks of this transform unit (7.3.8.10): square blocks of (luma size) /
         // SubWidthC at the chroma position of the unit (of the 8x8 parent for 4x4 luma blocks);
         // in 4:2:2 the chroma rectangle is twice as tall and coded as two stacked square blocks,
-        // the lower one predicted from the reconstructed upper one (8.4.4.1).
+        // the lower one predicted from the reconstructed upper one (8.4.4.1). In 4:4:4 every
+        // unit has chroma blocks of its luma size.
         let (sx, sy) = self.pic.chroma.shifts();
-        let (xc, yc, log2c) = if log2 > 2 { (x0 >> sx, y0 >> sy, log2 - 1) } else { (xb >> sx, yb >> sy, 2) };
+        let (xc, yc, log2c) = if c444 {
+            (x0, y0, log2)
+        } else if log2 > 2 {
+            (x0 >> sx, y0 >> sy, log2 - 1)
+        } else {
+            (xb >> sx, yb >> sy, 2)
+        };
         let blocks = if self.pic.chroma == ChromaFormat::C422 { 2 } else { 1 };
         for c in 1..3 {
             for t in 0..blocks {
                 let yt = yc + ((t as i32) << log2c);
                 if self.cu_intra {
-                    let mode = self.intra_chroma_mode;
-                    self.intra_predict(xc, yt, log2c, c, mode);
+                    self.intra_predict(xc, yt, log2c, c, chroma_mode);
                 }
                 if cbf_c[c - 1][t] {
                     let qp = if c == 1 { self.qp_cb } else { self.qp_cr };
-                    self.residual(xc, yt, log2c, c, qp)?;
+                    self.residual(xc, yt, log2c, c, qp, chroma_mode)?;
                 }
             }
         }
@@ -256,8 +268,10 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
         });
         let bd = if c == 0 { self.pic.bd_y } else { self.pic.bd_c };
         intra::substitute(r, &al, &at, n, bd);
-        if c == 0 {
-            intra::filter(r, mode, n, self.sps.strong_intra_smoothing, true, bd);
+        // neighbour smoothing covers 4:4:4 chroma too; strong smoothing and the boundary filters
+        // of `predict` stay luma only
+        if c == 0 || self.pic.chroma.is_444() {
+            intra::filter(r, mode, n, self.sps.strong_intra_smoothing, c == 0, bd);
         }
         let off = (y0 as usize - yb) * stride + x0 as usize;
         intra::predict(r, mode, n, c == 0, bd, &mut self.pic.planes[c][off..], stride);
@@ -290,11 +304,11 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
     }
 
     /// scanIdx (7.4.9.11): 0 diagonal, 1 horizontal, 2 vertical.
-    fn scan_idx(&self, x0: i32, y0: i32, log2: u32, c: usize) -> usize {
-        if !(self.cu_intra && (log2 == 2 || (log2 == 3 && c == 0))) {
+    fn scan_idx(&self, x0: i32, y0: i32, log2: u32, c: usize, chroma_mode: u32) -> usize {
+        if !(self.cu_intra && (log2 == 2 || (log2 == 3 && (c == 0 || self.pic.chroma.is_444())))) {
             return 0;
         }
-        let m = if c == 0 { self.pic.blk_at(x0, y0).ipm as u32 } else { self.intra_chroma_mode };
+        let m = if c == 0 { self.pic.blk_at(x0, y0).ipm as u32 } else { chroma_mode };
         if (6..=14).contains(&m) {
             2
         } else if (22..=30).contains(&m) {
@@ -397,12 +411,12 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
     }
 
     /// residual_coding() + scaling + transform + reconstruction for one transform block.
-    fn residual(&mut self, x0: i32, y0: i32, log2: u32, c: usize, qp: i32) -> Result<()> {
+    fn residual(&mut self, x0: i32, y0: i32, log2: u32, c: usize, qp: i32, chroma_mode: u32) -> Result<()> {
         let n = 1usize << log2;
         let bypass = self.cu_transquant_bypass;
         let ts = if self.pps.transform_skip && !bypass && log2 == 2 { self.dd(TRANSFORM_SKIP + (c > 0) as usize) == 1 } else { false };
         let (mut lx, mut ly) = self.last_sig_coeff_pos(log2, c);
-        let scan_idx = self.scan_idx(x0, y0, log2, c);
+        let scan_idx = self.scan_idx(x0, y0, log2, c, chroma_mode);
         if scan_idx == 2 {
             std::mem::swap(&mut lx, &mut ly);
         }

@@ -86,11 +86,35 @@ wide_fixture_tests!(
     high10_bpyramid,
 );
 
-/// `Decoder::decode` returns 8-bit 4:2:0 pictures only: a 4:2:2 or 10-bit stream fails there as
+// High 4:4:4 Predictive (8 and 10 bits)
+wide_fixture_tests!(
+    high444_intra_cavlc,
+    high444_intra_cavlc_8x8,
+    high444_intra_no8x8,
+    high444_intra_8x8,
+    high444_cavlc_no8x8,
+    high444_cavlc_b,
+    high444_no8x8,
+    high444_bpyramid,
+    high444_cqm,
+    high444_cqm_cavlc,
+    high444_weightp,
+    high444_slices_deblock,
+    high444_crop_351x285,
+    high444_10_bpyramid,
+    high444_10_cavlc_temporal,
+    high444_10_weightp,
+    high444_10_cqm_slices,
+    high444_10_qp_low_cavlc,
+    high444_10_qp_high,
+    high444_10_crop_351x285,
+);
+
+/// `Decoder::decode` returns 8-bit 4:2:0 pictures only: a 4:2:2, 4:4:4 or 10-bit stream fails there as
 /// unsupported, naming `decode_pictures`, while `decode_pictures` decodes it.
 #[test]
 fn decode_refuses_what_only_decode_pictures_returns() {
-    for name in ["high422_intra_cavlc", "high10_bpyramid"] {
+    for name in ["high422_intra_cavlc", "high10_bpyramid", "high444_intra_no8x8"] {
         let (f, pix_fmt) = common::wide_fixture(name);
         let Some((h264, _)) = common::ensure_as(f, pix_fmt) else {
             eprintln!("skipped {name}");

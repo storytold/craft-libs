@@ -603,7 +603,7 @@ mod tests {
             assert!(in_place > 500 && copied > 100, "{in_place} in place, {copied} copied");
         }
         let mut rng = Rng(0x5851_f42d_4c95_7f2d);
-        for chroma in [ChromaFormat::C420, ChromaFormat::C422] {
+        for chroma in [ChromaFormat::C420, ChromaFormat::C422, ChromaFormat::C444] {
             check::<u8>(&mut rng, chroma, 8);
             check::<u16>(&mut rng, chroma, 10);
         }
@@ -650,7 +650,7 @@ mod tests {
             }
         }
         let mut rng = Rng(0x0123_4567_89ab_cdef);
-        for chroma in [ChromaFormat::C420, ChromaFormat::C422] {
+        for chroma in [ChromaFormat::C420, ChromaFormat::C422, ChromaFormat::C444] {
             check::<u8>(&mut rng, chroma, 8);
             check::<u16>(&mut rng, chroma, 10);
         }

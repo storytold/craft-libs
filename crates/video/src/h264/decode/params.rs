@@ -532,7 +532,7 @@ impl Sps {
     }
 
     /// `wide`: any format of [`Decoder::decode_pictures`](super::Decoder::decode_pictures)
-    /// (4:2:0 or 4:2:2, 8 to 10 bits); otherwise 8-bit 4:2:0 only.
+    /// (4:2:0, 4:2:2 or 4:4:4, 8 to 10 bits); otherwise 8-bit 4:2:0 only.
     pub(super) fn check_supported_with_limit(&self, max_luma_samples: u64, wide: bool) -> Result<()> {
         if u64::from(self.width()).saturating_mul(u64::from(self.height())) > max_luma_samples {
             return unsupported("picture dimensions exceed the decoder memory limit");
@@ -540,8 +540,11 @@ impl Sps {
         if !self.frame_mbs_only {
             return unsupported("interlaced (field / MBAFF) coding");
         }
-        if !matches!(self.chroma_array_type(), 1 | 2) {
-            return unsupported(format!("chroma_format_idc {} (only 4:2:0 and 4:2:2 are implemented)", self.chroma_format_idc));
+        if self.separate_colour_plane {
+            return unsupported("chroma_format_idc 3 with separate_colour_plane_flag");
+        }
+        if !matches!(self.chroma_array_type(), 1..=3) {
+            return unsupported(format!("chroma_format_idc {} (monochrome is not implemented)", self.chroma_format_idc));
         }
         if !(8..=10).contains(&self.bit_depth_luma) || !(8..=10).contains(&self.bit_depth_chroma) {
             return unsupported(format!(

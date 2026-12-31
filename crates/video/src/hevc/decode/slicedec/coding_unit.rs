@@ -149,7 +149,8 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
             }
             self.parse_intra_modes(x0, y0, n, part)?;
             self.max_trafo_depth = self.sps.max_th_depth_intra + self.intra_split as u32;
-            self.transform_tree(TtNode { x0, y0, xb: x0, yb: y0, log2, blk_idx: 0 }, 0, [[true; 2]; 2])?;
+            let chroma_mode = self.intra_chroma_modes[0];
+            self.transform_tree(TtNode { x0, y0, xb: x0, yb: y0, log2, blk_idx: 0, chroma_mode }, 0, [[true; 2]; 2])?;
         } else {
             self.intra_split = false;
             let mut merge2nx2n = false;
@@ -181,7 +182,7 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
             let root_cbf = if !merge2nx2n { self.dd(RQT_ROOT_CBF) == 1 } else { true };
             if root_cbf {
                 self.max_trafo_depth = self.sps.max_th_depth_inter;
-                self.transform_tree(TtNode { x0, y0, xb: x0, yb: y0, log2, blk_idx: 0 }, 0, [[true; 2]; 2])?;
+                self.transform_tree(TtNode { x0, y0, xb: x0, yb: y0, log2, blk_idx: 0, chroma_mode: 0 }, 0, [[true; 2]; 2])?;
             }
         }
         self.finish_cu(x0, y0, n);
@@ -342,21 +343,30 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
                 self.fill_blk(xp, yp, pb, pb, |b| b.ipm = mode as u8);
             }
         }
-        // chroma mode (one per CU in 4:2:0 and 4:2:2, derived from the first PU's luma mode:
-        // Table 8-2, then the 4:2:2 mapping of Table 8-3)
-        let icpm = if self.dd(INTRA_CHROMA) == 0 { 4 } else { self.bypass_bits(2) };
-        let luma = self.pic.blk_at(x0, y0).ipm as u32;
-        let mode = match icpm {
-            4 => luma,
-            _ => {
-                let m = [0, 26, 10, 1][icpm as usize];
-                if m == luma { 34 } else { m }
+        // chroma modes (7.3.8.5): one per CU, derived from the first PU's luma mode (Table 8-2,
+        // then the 4:2:2 mapping of Table 8-3); in 4:4:4 one per PU, each from its own luma mode
+        let pus = if self.pic.chroma.is_444() { nb } else { 1 };
+        self.intra_chroma_modes = [0; 4];
+        for j in 0..pus {
+            for i in 0..pus {
+                let icpm = if self.dd(INTRA_CHROMA) == 0 { 4 } else { self.bypass_bits(2) };
+                let luma = self.pic.blk_at(x0 + i * pb, y0 + j * pb).ipm as u32;
+                let mode = match icpm {
+                    4 => luma,
+                    _ => {
+                        let m = [0, 26, 10, 1][icpm as usize];
+                        if m == luma { 34 } else { m }
+                    }
+                };
+                self.intra_chroma_modes[(j * pus + i) as usize] = match self.pic.chroma {
+                    ChromaFormat::C420 | ChromaFormat::C444 => mode,
+                    ChromaFormat::C422 => INTRA_CHROMA_MODE_422.get(mode as usize).copied().unwrap_or(mode as u8) as u32,
+                };
             }
-        };
-        self.intra_chroma_mode = match self.pic.chroma {
-            ChromaFormat::C420 => mode,
-            ChromaFormat::C422 => INTRA_CHROMA_MODE_422.get(mode as usize).copied().unwrap_or(mode as u8) as u32,
-        };
+        }
+        if pus == 1 {
+            self.intra_chroma_modes = [self.intra_chroma_modes[0]; 4];
+        }
         Ok(())
     }
 }
