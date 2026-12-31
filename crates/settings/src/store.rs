@@ -177,19 +177,20 @@ impl<T: Settings> SettingsStore<T> {
             return (store, report);
         }
         store.load(&path, &options.legacy, Damaged::MoveAside, &mut report);
-        // Written back now, so an app that never saves is not left with the unusable file. The save moves a damaged
-        // file aside, and merges a file that another process wrote in the meantime.
+        // Write back the recovered settings only if the file still needs them.
         if report.restored_from.is_some() && !store.is_read_only() {
-            if let Err(e) = store.save() {
-                log::warn!("settings: the values from the backup are not written back yet: {e}");
-            }
-            if store.is_read_only() {
-                // Another process has put a file there that this build must not replace. Load that one.
+            let lock = store.files.lock(&path);
+            if matches!(store.contents(&path), Ok(Contents::Blank | Contents::Damaged | Contents::Missing)) {
+                if let Err(e) = store.save_locked(&path) {
+                    log::warn!("settings: the values from the backup are not written back yet: {e}");
+                }
+                report.broken_moved_to = store.moved_aside.pop();
+            } else {
+                // Loading can take the lock to move a damaged file aside.
+                drop(lock);
                 (store, report) = Self::unloaded(resolved, store.files, store.debounce);
                 store.load(&path, &options.legacy, Damaged::MoveAside, &mut report);
-                return (store, report);
             }
-            report.broken_moved_to = store.moved_aside.pop();
         }
         (store, report)
     }
@@ -533,9 +534,14 @@ impl<T: Settings> SettingsStore<T> {
             return Ok(());
         };
         // Held from the disk check to the write, so another process saving at the same moment waits instead of
-        // writing over the changes this save merges in. An early return releases it.
-        let lock = self.files.lock(&path);
-        let (on_disk, theirs) = self.check_disk(&path)?;
+        // writing over the changes this save merges in.
+        let _lock = self.files.lock(&path);
+        self.save_locked(&path)
+    }
+
+    /// The save itself, for a store that can write. The caller holds the files' lock.
+    fn save_locked(&mut self, path: &Path) -> Result<(), SettingsError> {
+        let (on_disk, theirs) = self.check_disk(path)?;
         // The merge is staged on a copy and only kept once the file is written, so a save that fails leaves the
         // document, the value and the baseline as they were, and the next save merges the disk again.
         let mut doc = self.doc.clone();
@@ -551,14 +557,13 @@ impl<T: Settings> SettingsStore<T> {
             return Err(SettingsError::Io(too_large()));
         }
         match on_disk {
-            OnDisk::Keep => self.files.write(&path, &text)?,
+            OnDisk::Keep => self.files.write(path, &text)?,
             OnDisk::Backup(old) => {
-                self.files.write_backup(&path, &old)?;
-                self.files.write(&path, &text)?;
+                self.files.write_backup(path, &old)?;
+                self.files.write(path, &text)?;
             }
-            OnDisk::MoveAside => self.moved_aside.push(self.files.replace_damaged(&path, &text)?),
+            OnDisk::MoveAside => self.moved_aside.push(self.files.replace_damaged(path, &text)?),
         }
-        drop(lock);
         self.doc = doc;
         if let Some(theirs) = theirs {
             let (ours, _) = document::deserialize_sections::<T>(&self.doc);
@@ -585,9 +590,9 @@ impl<T: Settings> SettingsStore<T> {
     /// and its document, upgraded to this build's schema, when another instance or a hand edit
     /// changed it since this store last read or wrote it.
     ///
-    /// `save` holds the files' lock ([`SettingsFiles::lock`]) around this check and its write, so two
-    /// processes saving at once take turns, and merges this store's changes since its base into that
-    /// document ([`merge_changes`]), so the other writer's comments, unknown keys and settings survive.
+    /// The caller of `save_locked` holds the files' lock ([`SettingsFiles::lock`]) across this check
+    /// and the write. `save_locked` merges this store's changes since its base into the disk document
+    /// ([`merge_changes`]), so the other writer's comments, unknown keys and settings survive.
     /// The lock is advisory and waits a bounded time; past that the save goes ahead. A file that no longer parses is moved aside (the edit
     /// is kept, the previous backup stays), and a file from a newer build, one whose migration
     /// fails, or one larger than [`MAX_CONFIG_BYTES`] makes the store read-only instead of

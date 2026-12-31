@@ -146,7 +146,7 @@ things that do not belong in `config.toml`.
 |---|---|
 | Missing | Defaults, or the first legacy import that parses, read from its files. The old files are left in place so a rollback still works. |
 | Blank | The values of `config.toml.bak`, written back to `config.toml` at once; `report.restored_from`. Without a good backup, defaults. |
-| Not valid TOML, or not UTF-8 | With a good `config.toml.bak`, its values are used and written back as for a blank file, and that write keeps a copy of the damaged file under the new name. When it fails, the damaged file stays in place and the store tries again. Without a good backup: moved aside, defaults, and read-only if it cannot be moved. `report.broken_moved_to` is the new name. |
+| Not valid TOML, or not UTF-8 | With a good `config.toml.bak`, its values are used and written back as for a blank file. The built-in file backends keep a copy of the damaged file when the write succeeds and leave the damaged file in place when it fails. The store retries a failed write. Without a good backup: moved aside, defaults, and read-only if it cannot be moved. `report.broken_moved_to` is the new name. |
 | Blank or not valid TOML, and the backup cannot be read or used (an I/O error, larger than the limit, a newer `schema_version`, a failed migration) | Store read-only, both files untouched. The values of a newer backup are shown; otherwise defaults. |
 | Valid TOML, a section does not fit | That section's defaults; the rest kept; `report.section_errors`. |
 | Older `schema_version` | `Settings::migrate` once per step, then saved; `report.migrated_from`. |

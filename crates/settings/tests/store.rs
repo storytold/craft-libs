@@ -327,18 +327,20 @@ impl SettingsFiles for ReplacedBeforeLock {
 #[test]
 fn a_good_file_another_process_writes_during_the_recovery_is_kept() {
     let config = PathBuf::from("/m/config.toml");
+    let backup_path = crate::recovery::backup_path(&config);
     for backup in [None, Some("schema_version = 2\n[general]\nlanguage = \"it\"\n")] {
         let text = "schema_version = 2\n[general]\nlanguage = \"it\"\nautosave_minutes = 9\n";
         let files = Arc::new(ReplacedBeforeLock { memory: MemoryFiles::new(), text });
         files.memory.put_bytes(&config, "[general");
         if let Some(backup) = backup {
-            files.memory.put_bytes(crate::recovery::backup_path(&config), backup);
+            files.memory.put_bytes(&backup_path, backup);
         }
         let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
         let (store, report) = SettingsStore::open_with(options);
         assert!(report.broken_moved_to.is_none(), "{report:?}");
         assert_eq!((store.get().general.language.as_str(), store.get().general.autosave_minutes), ("it", 9));
-        assert!(files.memory.text(&config).unwrap().contains("autosave_minutes = 9"));
+        assert_eq!(files.memory.text(&config).as_deref(), Some(text));
+        assert_eq!(files.memory.text(&backup_path).as_deref(), backup);
     }
 }
 
@@ -364,7 +366,7 @@ fn a_good_file_written_during_recovery_wins_over_repaired_backup_values() {
     files.memory.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = 5\nold_key = true\n");
     let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
     let (store, report) = SettingsStore::open_with(options);
-    assert!(report.restored_from.is_some(), "{report:?}");
+    assert!(report.restored_from.is_none(), "{report:?}");
     assert_eq!(store.get().general.language, "fr");
     assert_eq!(files.memory.text(&config).as_deref(), Some(text));
 }
