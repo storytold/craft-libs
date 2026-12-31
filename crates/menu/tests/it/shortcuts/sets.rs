@@ -436,6 +436,40 @@ fn a_refused_action_leaves_the_set_that_took_the_missing_name() {
     }
 }
 
+#[trial]
+fn a_set_that_takes_a_missing_name_between_passes_survives_rename_and_delete() {
+    for action in ["Rename…", "Delete"] {
+        let mut overrides = Overrides::new();
+        assert!(overrides.insert("file.save", vec!["F2".into()]));
+        let mut profiles = Profiles::default();
+        let defaults = builtins();
+        profiles.save_as("Mine", overrides, &defaults).expect("room for Mine");
+        profiles.save_as("Mine 2", Overrides::new(), &defaults).expect("room for Mine 2");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.action(action);
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            profiles.delete("Mine 2", builtins).expect("Mine 2 exists");
+        }
+        rig.fixture.idle(2);
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            builtins.push(("Mine", Overrides::new()));
+            assert!(profiles.reconcile(builtins));
+        }
+        rig.fixture.idle(2);
+        if action == "Rename…" {
+            submit_rename(&mut rig, "Renamed");
+        } else {
+            rig.answer("Delete");
+        }
+        assert!(rig.has("The set was not found"), "{action}");
+        assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "{action}");
+    }
+}
+
 /// A Rename form whose set is gone never renames the set that takes the name, whether the first refused rename or an
 /// import gave that set the name.
 #[trial]
@@ -478,6 +512,11 @@ fn an_import_refused_for_room_reports_a_set_that_made_way_for_a_new_built_in() {
     let names: Vec<&str> = std::iter::once("Other").chain(others.iter().map(String::as_str)).collect();
     let mut rig = Rig::mac_with_sets(profiles_with(&names));
     rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Other", Overrides::new()));
+    let before = set_names(&rig);
+    assert_eq!(rig.import_json("{}"), Err(ProfileError::WrongFormat));
+    assert_eq!(set_names(&rig), before);
+    assert!(!rig.has_outcome(|o| matches!(o, Outcome::Changed)));
+
     let file = r#"{"format":"craft-keymap","version":1,"name":"New","overrides":{}}"#;
     assert_eq!(rig.import_json(file), Err(ProfileError::TooMany));
     assert!(!set_names(&rig).contains(&"Other".to_owned()), "the user's Other made way for the built-in one");

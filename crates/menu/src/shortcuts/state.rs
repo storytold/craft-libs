@@ -340,7 +340,7 @@ pub(crate) enum Prompt {
     /// "Restore every default shortcut in this set?"
     ResetAll,
     /// "Delete the set “{set}”?"
-    DeleteSet(String),
+    DeleteSet { set: String, gone: bool },
     /// "Save changes to “{set}”?" with Save, Don't Save and Cancel.
     SaveChanges { set: String, then: Then },
 }
@@ -1833,16 +1833,15 @@ impl DialogState {
         self.outcome = Some(outcome);
     }
 
-    /// Escape when nothing records: closes the innermost open thing (conflict bar, prompt, import
-    /// review, the field's chord), else cancels. Rename fields and dropdowns are the view's. An app tab hides the set
-    /// form and the field: Escape leaves them as they are there and cancels.
+    /// Escape closes the innermost open editor, bar, or prompt, or cancels the dialog. The view handles text fields
+    /// and dropdowns. On an app tab, Escape skips the hidden conflict bar, set form, and New Shortcut field.
     pub(crate) fn escape(&mut self, env: &mut Env) {
         let on_app_tab = env.has_app_tab(self.tab);
         if self.recording.is_some() {
             self.stop_recording();
         } else if self.pending.is_some() {
             self.pending = None;
-        } else if self.visible_conflict(env).is_some() {
+        } else if !on_app_tab && self.visible_conflict(env).is_some() {
             self.conflict = None;
         } else if self.prompt.is_some() {
             self.prompt = None;
@@ -1874,20 +1873,22 @@ impl DialogState {
     /// Gives a set that shares its name with a new built-in another name, as every change to the sets does, and reports
     /// it: called before the change, so that it is reported also when the change is refused.
     fn reconcile_sets(&mut self, env: &mut Env) {
-        self.check_rename_target(env);
+        self.check_set_targets(env);
         if let Some((p, b)) = env.sets.as_mut() {
             self.changed |= p.reconcile(b);
         }
-        self.check_rename_target(env);
+        self.check_set_targets(env);
     }
 
-    /// Marks an open Rename form whose set is gone, so that it never renames another set that gets the name later. Called
-    /// on each pass, and before and after every change that can give a set another name.
-    pub(crate) fn check_rename_target(&mut self, env: &Env) {
+    /// Marks missing Rename and Delete targets so a set that later takes the name is safe.
+    pub(crate) fn check_set_targets(&mut self, env: &Env) {
         if let Some(SetForm { kind: SetFormKind::Rename { from, gone }, .. }) = &mut self.set_form
             && let Some((p, _)) = env.sets.as_ref()
         {
             *gone |= !p.sets().contains_key(from);
+        }
+        if let Some(Prompt::DeleteSet { set, gone }) = &mut self.prompt {
+            *gone |= env.sets.as_ref().is_none_or(|(p, _)| !p.sets().contains_key(set));
         }
     }
 
@@ -2038,18 +2039,18 @@ impl DialogState {
         if let Some((p, b)) = env.sets.as_ref() {
             let name = p.active_name(b);
             if !Profiles::is_builtin(name, b) {
-                self.prompt = Some(Prompt::DeleteSet(name.to_string()));
+                self.prompt = Some(Prompt::DeleteSet { set: name.to_string(), gone: false });
             }
         }
     }
 
-    /// Deletes a user set. Deleting the active set loads the one that becomes active, or no
+    /// Deletes a user set, unless it is `gone`. Deleting the active set loads the one that becomes active, or no
     /// overrides when no set is left.
-    fn delete_set(&mut self, env: &mut Env, name: &str) {
+    fn delete_set(&mut self, env: &mut Env, name: &str, gone: bool) {
         let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(name, b).is_some());
         self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) if known => {
+            Some((p, b)) if known && !gone => {
                 let was_active = p.active_name(b) == name;
                 p.delete(name, b).map(|()| was_active)
             }
@@ -2116,14 +2117,14 @@ impl DialogState {
     /// A craft-keymap JSON set the app read: a new set, loaded; without sets its overrides replace
     /// the keymap's as one undo step.
     pub(crate) fn import_json(&mut self, env: &mut Env, text: &str) -> Result<String, ProfileError> {
-        self.check_rename_target(env);
+        self.check_set_targets(env);
         let result = match env.sets.as_mut() {
             Some((p, b)) => {
                 let before: Vec<String> = p.sets().keys().cloned().collect();
                 let imported = p.import(text, b);
                 // An import refused for want of room can still have given a set another name.
                 self.changed |= !p.sets().keys().eq(&before);
-                self.check_rename_target(env);
+                self.check_set_targets(env);
                 imported.and_then(|name| self.load_set(env, &name).map(|()| name))
             }
             None => {
@@ -2167,7 +2168,7 @@ impl DialogState {
         match (prompt, answer) {
             (_, Answer::Cancel) => {}
             (Prompt::ResetAll, Answer::Yes) => self.reset_all(env),
-            (Prompt::DeleteSet(name), Answer::Yes) => self.delete_set(env, &name),
+            (Prompt::DeleteSet { set, gone }, Answer::Yes) => self.delete_set(env, &set, gone),
             (Prompt::SaveChanges { .. }, Answer::Yes) if env.sets.is_none() => {
                 self.refuse(profile_error(env, &ProfileError::NotFound));
             }
@@ -2187,7 +2188,7 @@ impl DialogState {
                 Ok(()) => self.run(env, then),
                 Err(e) => self.refuse(profile_error(env, &e)),
             },
-            (Prompt::ResetAll | Prompt::DeleteSet(_), Answer::No) => {}
+            (Prompt::ResetAll | Prompt::DeleteSet { .. }, Answer::No) => {}
         }
     }
 

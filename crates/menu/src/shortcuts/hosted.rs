@@ -92,8 +92,9 @@ impl HostedShortcuts {
     }
 
     /// Reads a craft-keymap JSON set the app loaded after [`Outcome::Import`], as
-    /// [`ShortcutsDialog::import_json`]: into the dialog's own keymap and sets. A text it refuses shows its message in
-    /// the dialog and changes nothing. Returns the set's name.
+    /// [`ShortcutsDialog::import_json`], into the dialog's own keymap and sets. Returns the set's name on success.
+    /// Refused text adds no set or shortcuts and shows an error. If there are too many sets, a user set that shares
+    /// its name with a new built-in can still get another name, which [`Outcome::Changed`] reports.
     pub fn import_text(&mut self, ctx: &Context, text: &str) -> Result<String, ProfileError> {
         let (dialog, state) = self.dialog();
         dialog.import_json_in(&Say::of_ctx(ctx), state, text)

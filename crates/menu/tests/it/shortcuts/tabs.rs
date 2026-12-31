@@ -177,8 +177,8 @@ fn the_controls_under_the_set_row_show_on_the_shortcuts_page_only() {
     }
 }
 
-/// The dialog with one user set, a changed shortcut and an app tab, starting from `state`; with the outcomes it reports.
-fn dialog_with_an_app_tab(mut state: DialogState) -> (Fixture, Rc<RefCell<Vec<Outcome>>>) {
+/// A dialog with a user set, an app tab, and an optional chord staged in the first pass.
+fn dialog_with_an_app_tab(mut state: DialogState, mut staged: Option<&'static str>) -> (Fixture, Rc<RefCell<Vec<Outcome>>>) {
     let builtins = fixture::builtins();
     let mut overrides = Overrides::new();
     assert!(overrides.insert("file.save", vec!["F2".into()]));
@@ -193,6 +193,18 @@ fn dialog_with_an_app_tab(mut state: DialogState) -> (Fixture, Rc<RefCell<Vec<Ou
             return;
         }
         let mut tabs = [DialogTab::new("menus", "Menus", |_| false)];
+        if let Some(chord) = staged.take() {
+            ShortcutsDialog::new(&mut keys)
+                .sets(&mut profiles, &builtins)
+                .tabs(&mut tabs)
+                .set_json_field(ui, &mut state, "command", &json!("file.save"))
+                .unwrap();
+            ShortcutsDialog::new(&mut keys)
+                .sets(&mut profiles, &builtins)
+                .tabs(&mut tabs)
+                .set_json_field(ui, &mut state, "pressed", &json!(chord))
+                .unwrap();
+        }
         let shown = ShortcutsDialog::new(&mut keys).sets(&mut profiles, &builtins).tabs(&mut tabs).show(ui, &mut state);
         reported.borrow_mut().extend(shown.outcome);
     });
@@ -218,7 +230,7 @@ fn shows(fixture: &Fixture, role: Role, label: &str) -> bool {
 #[trial]
 fn escape_on_an_app_tab_closes_the_dialog_over_a_hidden_set_form() {
     for back in [false, true] {
-        let (mut fixture, outcomes) = dialog_with_an_app_tab(DialogState::new());
+        let (mut fixture, outcomes) = dialog_with_an_app_tab(DialogState::new(), None);
         if fixture.by_label("Rename…").is_none() {
             let more = fixture.by_label("More").expect("the set row's More");
             fixture.click(&more).settle();
@@ -239,10 +251,30 @@ fn escape_on_an_app_tab_closes_the_dialog_over_a_hidden_set_form() {
     }
 }
 
+#[trial]
+fn escape_on_an_app_tab_closes_the_dialog_over_a_staged_shortcut() {
+    let (mut fixture, outcomes) = dialog_with_an_app_tab(DialogState::new(), Some("F3"));
+    assert!(fixture.by_label("New shortcut: F3").is_some());
+    click(&mut fixture, Role::TAB, "Menus");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(outcomes.borrow().iter().any(|outcome| matches!(outcome, Outcome::Cancel)));
+}
+
+#[trial]
+fn escape_on_an_app_tab_closes_the_dialog_over_a_conflict_bar() {
+    let (mut fixture, outcomes) = dialog_with_an_app_tab(DialogState::new(), None);
+    click(&mut fixture, Role::BUTTON, "Save: F2");
+    fixture.key(egui::Key::E, egui::Modifiers::COMMAND).settle();
+    assert!(fixture.by_label("Take It").is_some());
+    click(&mut fixture, Role::TAB, "Menus");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(outcomes.borrow().iter().any(|outcome| matches!(outcome, Outcome::Cancel)));
+}
+
 /// Reset All… on an app tab asks on the shortcuts page, where the question shows.
 #[trial]
 fn reset_all_on_an_app_tab_shows_its_question() {
-    let (mut fixture, _) = dialog_with_an_app_tab(DialogState::new().with_tab("menus"));
+    let (mut fixture, _) = dialog_with_an_app_tab(DialogState::new().with_tab("menus"), None);
     assert!(fixture.by_label("Reset All").is_none());
     click(&mut fixture, Role::BUTTON, "Reset All…");
     assert!(fixture.by_label("Reset All").is_some(), "the question's answer shows");

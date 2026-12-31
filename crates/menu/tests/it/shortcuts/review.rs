@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use craft_keymap::import::{MAX_SUGGESTIONS, kys};
 use craft_keymap::{CommandRef, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, Overrides, Platform, Profiles};
-use craft_menu::shortcuts::Outcome;
+use craft_menu::shortcuts::{Layout, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers};
@@ -42,6 +42,15 @@ fn review_rig() -> Rig {
     let mut rig = Rig::new(km, options(), None);
     rig.review(set(&[command("Save", "Cmd+S"), command("Zorp", "Cmd+Q"), command("Blorp", "Cmd+J")]), ImportOptions::default());
     rig
+}
+
+#[trial]
+fn an_import_review_can_be_canceled_in_command_lists() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.review(set(&[command("Save", "Cmd+J")]), ImportOptions::default());
+    assert!(rig.has("Cancel Import"));
+    rig.click("Cancel Import");
+    assert!(!rig.has("Cancel Import"));
 }
 
 /// In a short window the review's buttons stand above the bars: the browsing header, which a review disables, gives
