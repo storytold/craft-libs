@@ -169,7 +169,8 @@ impl<'a> PatternFillEditor<'a> {
                                         Bind::given(Some(current.pattern.clone())),
                                         rows,
                                         Bind::bound(&mut state),
-                                    );
+                                    )
+                                    .keep_open();
                                     let picker = match pattern_picker {
                                         Some(adjust) => adjust(picker),
                                         None => picker,

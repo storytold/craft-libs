@@ -268,3 +268,33 @@ fn pattern_fill_angle_and_scale_carry_their_measured_tooltips() {
         assert!(one_line.contains(tip), "{label}: resting the pointer shows {tip:?}, the editor shows {shown:?}");
     }
 }
+
+/// A click on a pattern in the Pattern field's picker applies it and leaves the picker open for the next pick; Escape
+/// then closes the picker and keeps the pick.
+#[trial]
+fn a_click_on_a_pattern_applies_it_and_keeps_the_picker_open_and_escape_keeps_the_pick() {
+    let held = Rc::new(RefCell::new(PatternFillOptions::bitmap("bubbles")));
+    let value = Rc::clone(&held);
+    let library = swatches();
+    let mut fixture = Fixture::new(move |ui| {
+        let given = value.borrow().clone();
+        let out = PatternFillEditor::new("Pattern fill", Bind::given(given), &library).show(ui);
+        for event in out.events.iter() {
+            event.apply(&mut *value.borrow_mut());
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the Pattern field");
+    fixture.click(&field);
+    fixture.settle();
+    let dots = fixture.by_label("Dots").expect("the open picker lists Dots");
+    fixture.click(&dots);
+    fixture.settle();
+    assert_eq!(held.borrow().pattern, "dots", "the click applies the pattern");
+    assert!(fixture.by_label("Bubbles").is_some(), "the picker is still open after the pick");
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.by_label("Bubbles").is_none(), "Escape closes the picker");
+    assert_eq!(held.borrow().pattern, "dots", "Escape keeps the pick");
+}
