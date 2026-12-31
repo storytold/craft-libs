@@ -131,24 +131,26 @@ pub fn overview_runs(tracks: &[Vec<OverviewClip>], span: Tick, width: f32) -> Ov
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OverviewStyle {
+    /// The least size. The runs cover the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The box that marks the visible window: its outline, and its fill at [`Opacity::WASH`].
-    window: StyleColor,
+    pub window: StyleColor,
     /// The opacity of the window box's outline: [`Opacity::SECONDARY`] at rest, in full while the bar is hovered or
     /// pressed.
-    outline: Stateful<f32>,
-    /// The recessed well the runs sit in, the scroll part's track.
-    track: StyleColor,
+    pub outline: Stateful<f32>,
+    /// The recessed well the runs sit in, the scroll part's track: `surface.sunken`.
+    pub track: StyleColor,
     /// The playhead's line.
-    playhead: StyleColor,
+    pub playhead: StyleColor,
     /// The well's and the window box's corners.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// How far the window box reaches above and below the runs.
-    overhang: f32,
+    pub overhang: f32,
     /// The overview's height.
-    height: f32,
+    pub height: f32,
     /// The shortest the window box gets, the scroll part's least thumb, so the box and its hit zones agree.
+    #[style(closed = "it is the least thumb of the scroll bars; an `Adjust` of `ScrollStyle` changes both")]
     min_thumb: f32,
 }
 
@@ -291,7 +293,7 @@ impl Component for TimelineOverview<'_> {
             return;
         }
         let Some(span) = self.span(&view, cx.press_slot::<Frozen>()) else { return };
-        cx.scroll(OVERVIEW, rect, Axis::X, span);
+        cx.scroll_with(OVERVIEW, rect, Axis::X, span, cx.style.min_thumb);
     }
 
     /// One edit gesture from a primary press's Down on the scroll part (the well, the window or either of its ends) to

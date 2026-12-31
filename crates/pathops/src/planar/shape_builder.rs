@@ -2,6 +2,7 @@ use super::index::{RectIndex, segment_footprint};
 use super::map::{build, filled_faces};
 use super::*;
 use crate::boolean::fill_bezpath;
+use crate::pathfinder::Found;
 use crate::{FilledSweep, PathOpsError};
 
 /// Most segments the Shape Builder sweeps into its planar map (open paths as edges, the gaps closed
@@ -188,8 +189,8 @@ fn mixed_line_arrangement(
     }
     let mut sweep = FilledSweep::default();
     let kept = keep_sweep.then_some(&mut sweep);
-    let (mut result, _, used_fallback) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes), kept);
-    if used_fallback {
+    let (mut result, _, filled) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes), kept);
+    if filled.is_some() {
         return (result, report, sweep);
     }
     // The sweep numbers its inputs as `contours` does: a shape with no subpaths is not among them,
@@ -222,27 +223,18 @@ pub(crate) fn builder(shapes: &[Shape], edges: bool, gap: f64, precision: f64) -
     builder_capped(shapes, edges, gap, precision, true).0
 }
 
-/// [`builder`] and the outcome of its full map. `fallback` allows a filled-area sweep when
+/// An arrangement, the outcome of its full map, and that of the filled areas when they stand in for the
+/// map.
+type Capped = (BuilderArrangement, Result<(), PathOpsError>, Option<Result<(), PathOpsError>>);
+
+/// [`builder`] and its outcomes ([`Capped`]). `fallback` allows a filled-area sweep when
 /// the inputs exceed the map's size or work limits.
-pub(crate) fn builder_capped(
-    shapes: &[Shape],
-    edges: bool,
-    gap: f64,
-    precision: f64,
-    fallback: bool,
-) -> (BuilderArrangement, Result<(), PathOpsError>) {
+pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision: f64, fallback: bool) -> Capped {
     builder_from_gaps(shapes, edges, &gap_report(shapes, gap).gaps, precision, fallback)
 }
 
-fn builder_from_gaps(
-    shapes: &[Shape],
-    edges: bool,
-    gaps: &[[Point; 2]],
-    precision: f64,
-    fallback: bool,
-) -> (BuilderArrangement, Result<(), PathOpsError>) {
-    let (arrangement, outcome, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes), None);
-    (arrangement, outcome)
+fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precision: f64, fallback: bool) -> Capped {
+    builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes), None)
 }
 
 fn builder_from_gaps_impl(
@@ -252,7 +244,7 @@ fn builder_from_gaps_impl(
     precision: f64,
     fallback: Option<&[Shape]>,
     sweep: Option<&mut FilledSweep>,
-) -> (BuilderArrangement, Result<(), PathOpsError>, bool) {
+) -> Capped {
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
     let capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
@@ -280,10 +272,10 @@ fn builder_from_gaps_impl(
     let planar = planar.filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
     let Some((faces, pieces, under)) = planar else {
         if outcome == Err(PathOpsError::TooComplex) && fallback.is_none() {
-            return (BuilderArrangement::default(), outcome, true);
+            return (BuilderArrangement::default(), outcome, None);
         }
-        let regions = filled_regions(fallback.unwrap_or(shapes), precision, sweep);
-        return (BuilderArrangement { regions, ..Default::default() }, outcome, true);
+        let (regions, filled) = filled_regions(fallback.unwrap_or(shapes), precision, sweep);
+        return (BuilderArrangement { regions, ..Default::default() }, outcome, Some(filled));
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
@@ -324,16 +316,18 @@ fn builder_from_gaps_impl(
         edges: if edges { outline } else { Vec::new() },
         lines_under: if has_open { under } else { Vec::new() },
     };
-    (arrangement, outcome, false)
+    (arrangement, outcome, None)
 }
 
 /// The regions of the shapes' filled areas. Open cutting edges are left out, including those
 /// belonging to an input with closed contours, and the regions keep the original indices.
 /// The sweep is saved when it uses every input in its original order.
 /// There are none when the sweep cuts the filled shapes into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces.
-fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSweep>) -> Vec<crate::Region> {
+/// The error is that of a contour pass that failed, which leaves some of them out.
+fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSweep>) -> Found<Region> {
+    let none = (Vec::new(), Ok(()));
     if shapes.iter().all(|s| s.path.subpaths.iter().all(|sp| sp.closed)) {
-        return crate::pathfinder::regions_capped_with_sweep(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep).unwrap_or_default();
+        return crate::pathfinder::regions_capped_with_sweep(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep).unwrap_or(none);
     }
     let mut keep = Vec::new();
     let mut kept = Vec::new();
@@ -344,8 +338,8 @@ fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSwe
             kept.push(Shape::new(PathData::new(closed), shape.rule, shape.key));
         }
     }
-    crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
-        .unwrap_or_default()
+    let (regions, outcome) = crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or(none);
+    let regions = regions
         .into_iter()
         .map(|mut r| {
             r.sources.retain_mut(|s| {
@@ -355,7 +349,8 @@ fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSwe
             });
             r
         })
-        .collect()
+        .collect();
+    (regions, outcome)
 }
 
 #[cfg(test)]
@@ -366,15 +361,37 @@ fn filled_regions_omit_open_contours_and_keep_source_indices() {
     let shapes =
         [Shape::new(PathData::single(open.clone()), FillRule::NonZero, 0), Shape::new(PathData::new(vec![closed, open]), FillRule::NonZero, 1)];
     let mut sweep = FilledSweep::default();
-    let regions = filled_regions(&shapes, DEFAULT_PRECISION, Some(&mut sweep));
+    let (regions, outcome) = filled_regions(&shapes, DEFAULT_PRECISION, Some(&mut sweep));
+    assert_eq!(outcome, Ok(()));
     assert!(sweep.arr.is_none());
     assert_eq!(regions.len(), 1);
     assert_eq!(regions[0].sources, vec![1]);
     assert_eq!(regions[0].path.bounds(), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
     // Without open contours the sweep is of every shape, and is kept.
     let whole = [Shape::new(regions[0].path.clone(), FillRule::EvenOdd, 0)];
-    assert_eq!(filled_regions(&whole, DEFAULT_PRECISION, Some(&mut sweep)).len(), 1);
+    assert_eq!(filled_regions(&whole, DEFAULT_PRECISION, Some(&mut sweep)).0.len(), 1);
     assert_eq!(sweep.arr.map(|a| a.rules.clone()), Some(vec![FillRule::EvenOdd]));
+    // With and without open contours, a failed contour pass is reported.
+    for shapes in [&shapes[..], &whole] {
+        let lost = crate::boolean::with_failing_passes(0..usize::MAX, || filled_regions(shapes, DEFAULT_PRECISION, None));
+        assert_eq!(lost, (vec![], Err(PathOpsError::Degenerate)));
+    }
+}
+
+/// When the contour passes of the filled areas fail, the regions come from the planar map.
+#[cfg(test)]
+#[test]
+fn regions_whose_contour_passes_failed_come_from_the_map() {
+    let square = |x: f64| Shape::new(craft_geom::shapes::rectangle(kurbo::Rect::new(x, 0.0, x + 10.0, 10.0)), FillRule::NonZero, 0);
+    let shapes = [square(0.0), square(5.0)];
+    let covers = |arrangement: &BuilderArrangement| {
+        let mut covers: Vec<_> = arrangement.regions.iter().map(|r| r.sources.clone()).collect();
+        covers.sort();
+        covers
+    };
+    let (lost, outcome, filled) = crate::boolean::with_failing_passes(0..usize::MAX, || builder_capped(&shapes, false, 0.0, DEFAULT_PRECISION, true));
+    assert_eq!((outcome, filled), (Ok(()), None));
+    assert_eq!(covers(&lost), [vec![0], vec![0, 1], vec![1]]);
 }
 
 /// The map is the same with and without its sweep, which is kept only for the callers that take it.
@@ -388,24 +405,41 @@ fn the_sweep_of_a_map_is_kept_when_asked_for() {
     assert!(with.2.arr.is_some() && without.2.arr.is_none());
 }
 
-/// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the
-/// open subpaths of filled paths that do.
+/// Does `sp`, closed as a fill closes it ([`SubPath::closed_for_fill`]), enclose an area (rather
+/// than retrace itself)? A caller that wants the open subpaths of a filled path to bound Shape Builder
+/// regions closes those that do that way. A path that crosses itself, such as a bow tie or an S
+/// curve, encloses its lobes also when their signed areas cancel. One that cannot be measured counts
+/// as enclosing none, so it stays open and the other shapes keep their regions.
 pub fn encloses_area(sp: &SubPath) -> bool {
-    let mut closed = sp.clone();
-    closed.closed = true;
+    let closed = sp.closed_for_fill();
     let mut bp = BezPath::new();
     closed.to_bezpath_into(&mut bp);
     let size = bp.bounding_box().size();
-    bp.area().abs() > 1e-9 * (size.width * size.width + size.height * size.height)
+    let least = 1e-9 * (size.width * size.width + size.height * size.height);
+    if signed_area(&bp).abs() > least {
+        return true;
+    }
+    // Most paths without a signed area run along one straight line, which needs no sweep.
+    !on_one_line(&closed) && crate::try_area(&PathData::single(closed), FillRule::NonZero).is_ok_and(|area| area > least)
+}
+
+/// Do the anchors and handles of `sp` all lie on one straight line, but for rounding? What a path this near a
+/// line encloses is far below the least area [`encloses_area`] counts.
+fn on_one_line(sp: &SubPath) -> bool {
+    let Some(from) = sp.anchors.first().map(|a| a.p) else { return true };
+    let points = || sp.anchors.iter().flat_map(|a| [a.p, a.h_in, a.h_out]).map(|p| p - from);
+    let along = points().max_by(|a, b| a.hypot2().total_cmp(&b.hypot2())).unwrap_or_default();
+    points().all(|v| v.cross(along).abs() <= 1e-12 * along.hypot2())
 }
 
 /// `path` without `piece`, a run along one of its subpaths between two points (a Shape Builder
 /// edge): a closed subpath opens there, an open one splits in two (or loses an end), and a piece
 /// that runs all the way round takes its subpath. Where the subpath crosses itself, only the pass
 /// the piece runs along goes, so the loop of one curve can be cut out of it. With `fill_closes`, open subpaths that enclose an
-/// area ([`encloses_area`]) run on round an invisible closing edge, as the Shape Builder sees a
-/// filled path: a piece may run over it, and it never comes back as a visible segment. None when
-/// the piece doesn't lie on `path` within `tol`.
+/// area ([`encloses_area`]) run on round an invisible, straight closing edge, as the Shape Builder
+/// sees a filled path: a piece may run over it, and it never comes back as a visible segment. Where
+/// several subpaths pass the middle of the piece, it is cut from the nearest one that it lies on from
+/// end to end. None when it lies on none of them within `tol`.
 pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) -> Option<PathData> {
     let n = piece.segment_count();
     if n == 0 {
@@ -424,87 +458,38 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
         return None;
     }
     // Each subpath as the piece may run along it: round its closing edge when it has one.
-    let ring = |sp: &SubPath| SubPath { anchors: sp.anchors.clone(), closed: sp.closed || (fill_closes && encloses_area(sp)) };
-    let (si, geom, um) = path
+    let mid_on = |g: &SubPath| nearest_u(g, mid).filter(|(_, d)| *d <= tol);
+    let mut near: Vec<(usize, SubPath, f64, f64)> = path
         .subpaths
         .iter()
         .enumerate()
         .filter_map(|(i, sp)| {
-            let g = ring(sp);
-            let (u, d) = nearest_u(&g, mid)?;
-            (d <= tol).then_some((i, g, u, d))
+            let mut g = if fill_closes { sp.closed_for_fill() } else { sp.clone() };
+            let mut at = mid_on(&g)?;
+            // Only a subpath the piece may lie on is measured: that can take a sweep.
+            if !sp.closed && fill_closes && !encloses_area(sp) {
+                g = sp.clone();
+                at = mid_on(&g)?;
+            }
+            Some((i, g, at.0, at.1))
         })
-        .min_by(|x, y| x.3.total_cmp(&y.3))
-        .map(|(i, g, u, _)| (i, g, u))?;
-    let len = geom.segment_count() as f64;
-    let real = path.subpaths.get(si)?.segment_count() as f64;
-    // Where the piece runs: from a point a little way in from each of its ends, whose order round
-    // `mid` gives the way it runs, on out to the end itself.
-    let inner = |k: usize, t: f64| nearest_u(&geom, piece.segment(k).eval(t)).filter(|(_, d)| *d <= tol).map(|(u, _)| u);
-    let fwd = |from: f64, to: f64| if geom.closed { (to - from).rem_euclid(len) } else { to - from };
-    // The parameter the run starts at, and how far on it ends (at most once round a ring).
-    let run = |((p0, i0), (p1, i1)): ((Point, f64), (Point, f64))| {
-        let (before, after) = (run_end(&geom, p0, i0, false, tol)?, run_end(&geom, p1, i1, true, tol)?);
-        Some((before, (i0 - before) + fwd(i0, i1) + (after - i1))).filter(|(_, on)| *on >= 0.0)
-    };
+        .collect();
+    near.sort_by(|x, y| x.3.total_cmp(&y.3));
+    if near.is_empty() {
+        return None;
+    }
     // A closed piece of one curve has a closing segment with no length.
     let long = |k: &usize| arclen(*k) > 1e-9;
-    let (head, tail) = ((0..n).find(long)?, (0..n).rev().find(long)?);
-    // Where the subpath touches itself, another run can join the same ends: the one to cut lies on
-    // the piece. Compare points on every segment with nearby segments of the other run.
-    let index = |sp: &SubPath| {
-        let segs = (0..sp.segment_count()).map(|k| PathSeg::Cubic(sp.segment(k))).map(|seg| (kurbo::Shape::bounding_box(&seg), seg));
-        RectIndex::with_footprint(segs.collect(), |r, seg, cell| {
-            // The cells of a nearly level or upright run have almost no height or width. A segment
-            // crosses few of them along it, so it is cut into 64 pieces at most.
-            let footprint = segment_footprint(r, seg, cell.max(r.width().max(r.height()) / 64.0));
-            #[cfg(test)]
-            super::index::note_work(footprint.len());
-            footprint
-        })
-    };
-    let piece_index = index(piece);
-    let follows = |sp: &SubPath, other: &RectIndex<PathSeg>| {
-        use kurbo::ParamCurveNearest;
-        let near = |p: Point| other.any_at(p, 2.0 * tol, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= 2.0 * tol);
-        (0..sp.segment_count()).all(|k| [0.25, 0.5, 0.75].into_iter().all(|t| near(sp.segment(k).eval(t))))
-    };
-    let fits = |(from, on): (f64, f64)| {
-        let from = if geom.closed { from.rem_euclid(len) } else { from };
-        let Some(candidate) = span(&geom, from, from + on.min(len)) else { return false };
-        let mut bp = BezPath::new();
-        candidate.to_bezpath_into(&mut bp);
-        let along = bp.perimeter(1e-6);
-        // Allow for both endpoint offsets and refitting the curves.
-        (along - length).abs() <= 2.0 * tol + 0.01 * length && follows(&candidate, &piece_index) && follows(piece, &index(&candidate))
-    };
-    let mut found = None;
-    for (s, t) in [(0.25, 0.75), (0.1, 0.9), (0.4, 0.6)] {
-        let (Some(ia), Some(ib)) = (inner(head, s), inner(tail, t)) else { continue };
-        let onward = if geom.closed { fwd(ia, um) <= fwd(ia, ib) } else { ia <= ib };
-        let mut ways = [((a, ia), (b, ib)), ((b, ib), (a, ia))];
-        if !onward {
-            ways.reverse();
-        }
-        if let Some(r) = ways.into_iter().filter_map(run).find(|&r| fits(r)) {
-            found = Some(r);
-            break;
-        }
-    }
-    if found.is_none() {
-        use kurbo::ParamCurveNearest;
-        use std::iter;
-        // Search both ways from the middle, including other passes through it.
-        // Leave the piece uncut if no run fits within the retracing limit.
-        const MAX_PASSES: usize = 16;
-        let passes = (0..geom.segment_count())
-            .filter(|&k| geom.segment(k).nearest(mid, 1e-9).distance_sq.sqrt() <= tol)
-            .take(MAX_PASSES)
-            .flat_map(|k| [run_end(&geom, mid, k as f64, true, tol), run_end(&geom, mid, k as f64 + 1.0, false, tol)])
-            .flatten();
-        found = iter::once(um).chain(passes).flat_map(|u| [((a, u), (b, u)), ((b, u), (a, u))]).filter_map(run).find(|&r| fits(r));
-    }
-    let (before, on) = found?;
+    let long = [(0..n).find(long)?, (0..n).rev().find(long)?];
+    let wanted = CutPiece { piece, ends: [a, b], mid, long, length, index: segment_index(piece), tol };
+    let (si, geom, (before, on)) = near.into_iter().enumerate().find_map(|(nth, (i, g, u, _))| {
+        // The curves of the piece are refit, so it can be a little farther from the nearest one. Another one must be
+        // the piece, not a path that runs beside it.
+        let run = wanted.run_on(&g, u, if nth == 0 { 2.0 * tol } else { tol })?;
+        Some((i, g, run))
+    })?;
+    let len = geom.segment_count() as f64;
+    let real = path.subpaths.get(si)?.segment_count() as f64;
     // The parameter spans of `geom` that stay (unrolled past the end of a ring).
     let keep: Vec<(f64, f64)> = if geom.closed {
         // What stays runs on round from the piece's far end. A piece that goes all the way round
@@ -527,6 +512,105 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
     subpaths.extend(keep.into_iter().filter_map(|(u0, u1)| span(&geom, u0, u1)).filter(has_length).map(|sp| snap_ends(sp, [a, b], tol)));
     subpaths.extend(path.subpaths.iter().skip(si + 1).cloned());
     Some(PathData::new(subpaths))
+}
+
+/// The segments of `sp` by the places they cross.
+fn segment_index(sp: &SubPath) -> RectIndex<PathSeg> {
+    let segs = (0..sp.segment_count()).map(|k| PathSeg::Cubic(sp.segment(k))).map(|seg| (kurbo::Shape::bounding_box(&seg), seg));
+    RectIndex::with_footprint(segs.collect(), |r, seg, cell| {
+        // The cells of a nearly level or upright run have almost no height or width. A segment
+        // crosses few of them along it, so it is cut into 64 pieces at most.
+        let footprint = segment_footprint(r, seg, cell.max(r.width().max(r.height()) / 64.0));
+        #[cfg(test)]
+        super::index::note_work(footprint.len());
+        footprint
+    })
+}
+
+/// The piece that [`cut_out`] looks for on each subpath near it.
+struct CutPiece<'a> {
+    piece: &'a SubPath,
+    ends: [Point; 2],
+    /// A point well inside the piece.
+    mid: Point,
+    /// The first and the last segment with a length.
+    long: [usize; 2],
+    length: f64,
+    /// The segments of `piece`.
+    index: RectIndex<PathSeg>,
+    tol: f64,
+}
+
+impl CutPiece<'_> {
+    /// Where the piece runs along `geom`, which passes its middle at the parameter `um`: the parameter
+    /// the run starts at, and how far on it ends (at most once round a ring). None when no run of `geom`
+    /// lies on the piece, within `reach`, from end to end.
+    fn run_on(&self, geom: &SubPath, um: f64, reach: f64) -> Option<(f64, f64)> {
+        use kurbo::ParamCurveNearest;
+        // Search at most this many other passes through the middle.
+        const MAX_PASSES: usize = 16;
+        let Self { mid, tol, .. } = *self;
+        let ([a, b], [head, tail]) = (self.ends, self.long);
+        let len = geom.segment_count() as f64;
+        // From a point a little way in from each end of the piece, whose order round `mid` gives the
+        // way it runs, on out to the end itself.
+        let inner = |k: usize, t: f64| nearest_u(geom, self.piece.segment(k).eval(t)).filter(|(_, d)| *d <= tol).map(|(u, _)| u);
+        let fwd = |from: f64, to: f64| if geom.closed { (to - from).rem_euclid(len) } else { to - from };
+        let run = |((p0, i0), (p1, i1)): ((Point, f64), (Point, f64))| {
+            let (before, after) = (run_end(geom, p0, i0, false, tol)?, run_end(geom, p1, i1, true, tol)?);
+            Some((before, (i0 - before) + fwd(i0, i1) + (after - i1))).filter(|(_, on)| *on >= 0.0)
+        };
+        for (s, t) in [(0.25, 0.75), (0.1, 0.9), (0.4, 0.6)] {
+            let (Some(ia), Some(ib)) = (inner(head, s), inner(tail, t)) else { continue };
+            let onward = if geom.closed { fwd(ia, um) <= fwd(ia, ib) } else { ia <= ib };
+            let mut ways = [((a, ia), (b, ib)), ((b, ib), (a, ia))];
+            if !onward {
+                ways.reverse();
+            }
+            if let Some(found) = ways.into_iter().filter_map(run).find(|&r| self.fits(geom, r, reach)) {
+                return Some(found);
+            }
+        }
+        // Search both ways from the middle, including other passes through it.
+        // Leave the piece uncut if no run fits within the retracing limit.
+        let passes = (0..geom.segment_count())
+            .filter(|&k| geom.segment(k).nearest(mid, 1e-9).distance_sq.sqrt() <= tol)
+            .take(MAX_PASSES)
+            .flat_map(|k| [run_end(geom, mid, k as f64, true, tol), run_end(geom, mid, k as f64 + 1.0, false, tol)])
+            .flatten();
+        let ways = std::iter::once(um).chain(passes).flat_map(|u| [((a, u), (b, u)), ((b, u), (a, u))]);
+        ways.filter_map(run).find(|&r| self.fits(geom, r, reach))
+    }
+
+    /// Does the run of `geom` that starts at `from` and goes on for `on` lie on the piece, within `reach`?
+    /// Where `geom` touches itself, another run can join the same ends.
+    fn fits(&self, geom: &SubPath, (from, on): (f64, f64), reach: f64) -> bool {
+        let len = geom.segment_count() as f64;
+        let from = if geom.closed { from.rem_euclid(len) } else { from };
+        let Some(candidate) = span(geom, from, from + on.min(len)) else { return false };
+        let mut bp = BezPath::new();
+        candidate.to_bezpath_into(&mut bp);
+        let along = bp.perimeter(1e-6);
+        // Allow for both endpoint offsets and refitting the curves.
+        (along - self.length).abs() <= 2.0 * self.tol + 0.01 * self.length
+            && follows(&candidate, &self.index, reach)
+            && follows(self.piece, &segment_index(&candidate), reach)
+    }
+}
+
+/// Are the ends of every segment of `sp`, and three points between them, within `reach` of a segment of `other`?
+/// The distance of a cubic from a straight line is a cubic in its parameter too, so with these five places a segment
+/// has no room to stray far between two of them.
+fn follows(sp: &SubPath, other: &RectIndex<PathSeg>, reach: f64) -> bool {
+    use kurbo::ParamCurveNearest;
+    let near = |p: Point, reach: f64| other.any_at(p, reach, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= reach);
+    // `run_end` finds the ends of a run to 1e-9.
+    let is_near_end = |p: Point| near(p, reach + 1e-9);
+    let on = |k: usize| {
+        let seg = sp.segment(k);
+        is_near_end(seg.p0) && is_near_end(seg.p3) && [0.25, 0.5, 0.75].into_iter().all(|t| near(seg.eval(t), reach))
+    };
+    (0..sp.segment_count()).all(on)
 }
 
 /// Where a run along `sp` that ends at `p` ends: the closest parameter on the first pass of `sp`

@@ -121,8 +121,20 @@ impl Place {
         Ok(true)
     }
 
-    /// Check the checksums of the rest of the image data, once its last row is read.
+    /// Check that the compressed data has its end, once the last row of the image is read, and the checksums of the
+    /// rest of the image data. Data that decompresses to far more than the rows is not followed to its end.
     fn finish(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        let (mut surplus, mut past) = ([0; 512], 0);
+        while !self.inflate.done && past <= HISTORY {
+            let input = bytes.get(self.at..self.end.min(bytes.len())).ok_or_else(ended)?;
+            let (taken, given) = self.inflate.read(input, &mut surplus)?;
+            self.crc.update(input.get(..taken).unwrap_or_default());
+            self.at += taken;
+            past += given;
+            if (taken, given) == (0, 0) && !self.inflate.done && !self.next_chunk(bytes)? {
+                return Err(err("the compressed image data has no end"));
+            }
+        }
         loop {
             self.crc.update(bytes.get(self.at..self.end).ok_or_else(ended)?);
             self.at = self.end;
@@ -295,11 +307,15 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
 }
 
 /// The rows between two saved places of an image of `height` rows of `stride` stored bytes, for all of
-/// them to take at most `max_bytes`. `None` when none are saved.
+/// them to take at most `max_bytes` and to be [`BYTES_PER_PLACE`] decompressed bytes apart at least. `None`
+/// when none are saved.
 fn spacing(max_bytes: usize, stride: usize, height: u32) -> Option<u32> {
-    let useful = (stride as u64 + 1).saturating_mul(u64::from(height)) / BYTES_PER_PLACE;
+    let line = stride as u64 + 1;
+    let useful = line.saturating_mul(u64::from(height)) / BYTES_PER_PLACE;
     let places = useful.min((max_bytes / Place::bytes(stride)) as u64).min(u64::from(height));
-    (places > 0).then(|| height.div_ceil(places as u32 + 1))
+    // At most `height`, since the image has the bytes of one place at least.
+    let nearest = BYTES_PER_PLACE.div_ceil(line) as u32;
+    (places > 0).then(|| height.div_ceil(places as u32 + 1).max(nearest))
 }
 
 /// The kind and the data of the first IDAT chunk of the PNG `bytes`.
@@ -714,6 +730,53 @@ mod tests {
         put_chunk(&mut out, b"IDAT", &zlib.finish().unwrap());
         put_chunk(&mut out, b"IEND", &[]);
         out
+    }
+
+    #[test]
+    fn places_are_at_least_their_bytes_apart() {
+        // With room for all three places, a quarter of the rows is 768 bytes.
+        assert_eq!(spacing(ROOM, 255, 12), Some(4));
+        for (stride, height) in [(255, 12), (0, 5000), (1023, 7), (4000, 9), (9, 1000)] {
+            let rows = spacing(usize::MAX, stride, height).expect("the image is larger than one place");
+            assert!((stride as u64 + 1) * u64::from(rows) >= BYTES_PER_PLACE && rows <= height, "{stride} by {height}: {rows}");
+        }
+        assert_eq!(spacing(ROOM, 255, 3), None);
+    }
+
+    /// The compressed data ends without its end mark right after the last row, or with it in a chunk of its own.
+    #[test]
+    fn compressed_data_without_its_end_is_an_error_from_the_top_and_from_a_place() {
+        let rows: Vec<u8> = (0..1000u32).flat_map(|y| [0, y as u8, 1, 2, 3, 4, 5, 6, 7]).collect();
+        let mut zlib = flate2::Compress::new(flate2::Compression::fast(), true);
+        let mut data = Vec::with_capacity(1 << 16);
+        zlib.compress_vec(&rows, &mut data, flate2::FlushCompress::Sync).unwrap();
+        let end = data.len();
+        zlib.compress_vec(&[], &mut data, flate2::FlushCompress::Finish).unwrap();
+        assert!(zlib.total_in() == rows.len() as u64 && data.len() > end);
+        let png = |parts: &[&[u8]]| {
+            let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+            put_chunk(&mut out, b"IHDR", &[0, 0, 0, 8, 0, 0, 3, 232, 8, 0, 0, 0, 0]);
+            parts.iter().for_each(|part| put_chunk(&mut out, b"IDAT", part));
+            put_chunk(&mut out, b"IEND", &[]);
+            out
+        };
+        let last = |bytes: &[u8], known: &PngRestarts| rows_from(bytes, 999, known);
+        let whole = png(&[&data[..end], &data[end..]]);
+        let (row, _) = last(&whole, &PngRestarts::new(0)).unwrap();
+        assert_eq!(row, [(999 % 256) as u8, 1, 2, 3, 4, 5, 6, 7]);
+        let cut = png(&[&data[..end]]);
+        let mut known = PngRestarts::new(ROOM);
+        for from_top in [true, false] {
+            let mut read = open(&cut).seek_rows(999, &known).unwrap();
+            assert_eq!(read.row() == 0, from_top);
+            while read.row() < 999 {
+                read.skip_row().unwrap();
+            }
+            assert!(read.read_row().is_err() && read.row() == 1000);
+            known = read.restarts().clone();
+        }
+        let (row, _) = last(&whole, &rows_from(&whole, 0, &PngRestarts::new(ROOM)).unwrap().1).unwrap();
+        assert_eq!(row.len(), 8);
     }
 
     #[test]

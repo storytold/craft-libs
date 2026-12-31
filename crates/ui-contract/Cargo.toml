@@ -6,7 +6,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Runtime, style, fonts, primitives, the component contract, layout and the test kit of the craft UI library, on egui"
+# The package craft-ui-contract-tests builds `tests/it`.
+autotests = false
 
+# What the sources in `tests/it` read, which the platform selection looks for in the manifest of the folder they are in.
 # The icon-id test reads the sources of every crate under `crates/`.
 [package.metadata.craft]
 reads = ["crates/font-subset/tests/data/orbitron/Orbitron[wght].ttf"]
@@ -122,30 +125,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 
 [dev-dependencies]
-craft-ui-contract = { path = ".", features = ["suite"] }
-craft-behavior = { workspace = true }
-craft-fonts-build = { workspace = true }
-craft-host = { workspace = true }
-craft-i18n = { workspace = true }
-craft-keymap = { workspace = true, features = ["egui"] }
-# A time limit on the trial that a hinter hang would stall (`tests/it/fonts/document.rs`).
-craft-testkit = { workspace = true }
-craft-theme = { workspace = true }
-craft-ui-test-kit = { workspace = true, features = ["suite"] }
-craft-window = { workspace = true }
-egui = { workspace = true }
-# The oracle for the deflated default faces (`tests/it/fonts/on_demand.rs`).
-epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
-proc-macro2 = "1"
-syn = { version = "2", features = ["full"] }
-# A test face without hinting instructions (`tests/it/fonts/document.rs`).
-kurbo = { workspace = true }
-write-fonts = "0.54"
-
-[[test]]
-name = "it"
-path = "tests/it/main.rs"
-harness = false
+craft-ui-contract = { path = ".", features = ["testing"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 web-sys = { version = "0.3", features = ["KeyboardEventInit"] }

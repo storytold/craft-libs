@@ -22,6 +22,7 @@ The engine is `linesweeper` (a robust sweep line that works directly on cubic B�
 - other smooth joints (for example, in stroker output) are refitted by least squares within `DEFAULT_PRECISION` (0.01 pt);
 - collinear line pieces are merged;
 - where the sweep cuts two crossing paths at points up to a sixteenth of the precision apart, the points become one anchor, in the same place in every contour through it;
+- an anchor on a straight input edge lies exactly on it, at the x of an upright edge, at the y of a level one, or as close to a slanted line as coordinates allow. Where nearly parallel edges meet far from their crossing, the anchor lies on one of them, preferring an upright or level edge. Pieces up to sixteen times the sweep's tolerance long (1.6e-5 pt at usual sizes) stay where the sweep put them.
 - the inputs' own anchors are always kept;
 - slivers narrower than the precision are dropped.
 
@@ -66,7 +67,7 @@ pub fn try_regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, spl
 
 `pathfinder_woven` takes a stack in which shapes pass over and under each other. A `Weave` names a run of the stack, its parts, and the areas in which a part is raised above the others; a later area is above an earlier one. A weave inside a part of another one comes before it in the list, and a later weave of the same shapes is above an earlier one. Divide, Trim, Merge, Crop, Hard Mix and Soft Mix use the shape that is in front in each place. The edge of an area splits a shape only where it changes which shape is in front. Crop crops to the last shape of the stack. The other operations use the order of the stack. `regions_woven` gives the faces with their shapes in that order; unite them with `merge_regions`, since `FaceMerger` does not know the edges that raised areas make.
 
-`pathfinder_woven` and `regions_woven` give no shapes when the edges cross too often for the sweep or a coordinate is not finite. `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` then, so that a caller can tell this from an operation that leaves nothing. `try_pathfinder_woven` also fails for Unite when one shape is refused, which `pathfinder_woven` leaves out of the union.
+`pathfinder_woven` and `regions_woven` give no shapes when the edges cross too often for the sweep or a coordinate is not finite. `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` then, so that a caller can tell this from an operation that leaves nothing. Divide is an exception when the sweep refuses an open path: `pathfinder_woven` divides the filled areas without the open paths. `try_pathfinder_woven` gives those pieces too when the open paths cross too often and there are filled pieces, and returns `NonFinite` when a coordinate of an open path is not finite. `try_pathfinder_woven` also fails for Unite when one shape is refused, which `pathfinder_woven` leaves out of the union. When the sweep cannot tell the outlines of some of the faces of Divide, Trim, Merge, Crop, Hard Mix or Soft Mix, both `try_` functions return `Degenerate`, and `pathfinder_woven` and `regions_woven` give the other faces.
 
 ## Live Paint
 
@@ -121,7 +122,7 @@ Every boolean, Pathfinder operation, region map and normalization goes through t
 (`try_boolean`, `try_normalize`, `try_unite_all`, …) refuse input it can't sweep with a [`PathOpsError`](src/lib.rs)
 rather than answering with part of the art missing. The others have no error to return: `boolean`, `normalize` and
 `area` answer an empty path or 0, and `unite_all` leaves a refused input out of the union, or answers an empty path
-when the inputs together are refused.
+when the inputs together are refused. `pathfinder` and `regions` give the faces that could be found.
 
 - `NonFinite`: a coordinate is NaN or infinite.
 - `Degenerate`: the coordinates are so large that the sweep's tolerance would pass one unit (`MAX_SWEEP_EPS`), so
@@ -168,6 +169,6 @@ The public `addons` module exposes geometry used by VectorCraft's built-in add-o
 
 - `simplify_part` and `smooth_part` refit selected runs of path segments while retaining their end anchors. They return the edited path and the remapped selection in `SimplifiedPart`.
 - `fit_cubics` and `fit_cubics_through` fit Bézier curves to polyline and smooth-curve samples respectively.
-- `stroke_region` combines filled stroke outlines into one path, removing overlaps and refitting the curves.
+- `stroke_region` combines filled stroke outlines into one path, removing overlaps and refitting the curves. It leaves out an outline that cannot be swept, and returns an empty path when the outlines together cannot be swept. `try_stroke_region` returns a `PathOpsError` in both cases.
 - `thinner_than` and `thinner_than_within` test whether the filled outline is everywhere thinner than the specified circle diameter. They support identifying hairline slivers.
-- `trap_band` constructs the strip by which one filled area spreads into an adjoining one for print trapping.
+- `trap_band` constructs the strip by which one filled area spreads into an adjoining one for print trapping. `try_trap_band` returns a `PathOpsError` when the shapes cannot be combined, where `trap_band` returns an empty path.

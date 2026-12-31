@@ -49,8 +49,8 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
-    WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
+    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -658,6 +658,10 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file.
+    #[prop(flag)]
+    profile_unavailable: bool,
     /// Shows Output Settings… after the output rows; pressing it reports [`SaveForWebOutput::output_settings`], and the
     /// host opens its own settings.
     #[prop(flag)]
@@ -705,6 +709,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
             output_settings: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
@@ -742,6 +747,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            profile_unavailable,
             output_settings,
             browser_preview,
             optimize_start,
@@ -938,6 +944,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        profile_unavailable,
                         output_settings,
                         has_slices: !slices.is_empty(),
                     };

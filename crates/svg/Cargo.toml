@@ -14,8 +14,13 @@ workspace = true
 # when one of them changes (craft-common-actions' select-platforms).
 [package.metadata.craft]
 reads = [
+    "crates/font-subset/tests/data/abeezee/ABeeZee-Regular.ttf",
     "crates/font-subset/tests/data/abel/Abel-Regular.ttf",
+    "crates/font-subset/tests/data/bbhbartle/BBHBartle-Regular.ttf",
+    "crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf",
     "crates/ui-contract/tests/fonts/NotoSans-test.ttf",
+    "crates/ui-contract/tests/fonts/NotoSansArabic-test.ttf",
+    "crates/ui-contract/tests/fonts/NotoSansCJKsc-test.otf",
 ]
 
 [dependencies]
@@ -47,6 +52,8 @@ data-url = { version = "0.3.2", optional = true }
 # JPEG validation uses the existing backend in craft-image-codecs.
 gif = { version = "=0.14.2", optional = true }
 image-webp = { version = "=0.2.4", optional = true }
+# Check embedded PNG palettes before drawing.
+craft-png = { workspace = true, optional = true }
 
 
 [features]
@@ -64,14 +71,15 @@ tree = ["tree-core", "dep:data-url", "dep:craft-image-codecs"]
 tree-text = ["tree", "usvg/text"]
 # The system's fonts in `usvg::fontdb`.
 tree-system-fonts = ["tree-text", "usvg/system-fonts"]
-# Bounded drawing of a parsed tree through the matching resvg/tiny-skia versions, without text or
-# raster images (`tree::draw::render`, `render_node`, the `resvg` and `tiny_skia` re-exports).
-draw = ["tree-core", "dep:resvg"]
+# Bounded drawing of a parsed tree with resvg and tiny-skia, including PNG palette checks.
+# This feature does not enable resvg's text or raster image features.
+draw = ["tree-core", "dep:resvg", "dep:craft-png"]
 # Bounded rendering of a parsed tree with its text and raster images, and the raster validation
 # through the decoders resvg uses.
 tree-render = ["tree", "draw", "resvg/text", "resvg/raster-images", "dep:gif", "dep:image-webp"]
 tree-render-system-fonts = ["tree-render", "resvg/system-fonts"]
 
 [dev-dependencies]
+craft-png = { workspace = true, features = ["test-support"] }
 # Already resolved in the workspace; test-only Cargo.lock edge inspection.
 toml = "=1.1.8"

@@ -18,16 +18,20 @@ use craft_font_manager::index::{Index, ProblemKind, SourceProblem};
 use craft_font_manager::store::SuiteStore;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _, RemoveRequest};
 use craft_font_manager::{
-    CATALOGS, Catalog, FontEnv, FontSources, FontsCommand, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab,
+    CATALOGS, Catalog, ConsentAnswersStyle, FontEnv, FontSources, FontStyleRowStyle, FontsCommand, FontsPanel, FontsPanelSettings, FontsPanelView,
+    Options, ShowFilter, Tab,
 };
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
 use craft_i18n::I18n;
 use craft_theme::{Contrast, Mode};
+use craft_ui::buttons::{ButtonStyle, IconButtonStyle};
 use craft_ui::contract::Role;
 use craft_ui::runtime::commands::{FireSource, fire};
+use craft_ui::runtime::env::{Overrides, with_env};
 use craft_ui::runtime::windows::WindowHost;
+use craft_ui::style::{Adjust, TypeRole};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Room, Target, trial};
@@ -254,18 +258,30 @@ fn catalog(root: &Path) -> Arc<Catalog> {
 
 /// `panel` over `store`, shown to a window of `host`.
 fn show(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>) -> Rig {
-    show_reporting(panel, store, host, Arc::default())
+    show_with(panel, store, host, Arc::default(), |_| {})
+}
+
+/// [`show`] in a scope with `change`.
+fn show_in(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, change: fn(&mut Overrides)) -> Rig {
+    show_with(panel, store, host, Arc::default(), change)
 }
 
 /// [`show`] with the repaints of other threads reported to `reports`.
 fn show_reporting(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, reports: Arc<Reports>) -> Rig {
+    show_with(panel, store, host, reports, |_| {})
+}
+
+/// [`show`] in a scope with `change` and with the repaints of other threads reported to `reports`.
+fn show_with(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, reports: Arc<Reports>, change: fn(&mut Overrides)) -> Rig {
     let panel = Rc::new(RefCell::new(panel));
     let shown = Rc::clone(&panel);
     let applied = Rc::new(RefCell::new(Vec::new()));
     let reported = Rc::clone(&applied);
     let mut fx = Fixture::new(move |ui| {
-        let out = FontsPanelView::new(&mut shown.borrow_mut()).show(ui);
-        reported.borrow_mut().extend(out.apply.map(|face| (face.family, face.style)));
+        with_env(ui, change, |ui| {
+            let out = FontsPanelView::new(&mut shown.borrow_mut()).show(ui);
+            reported.borrow_mut().extend(out.apply.map(|face| (face.family, face.style)));
+        });
     });
     let (repaints, test) = (Arc::clone(&reports), std::thread::current().id());
     fx.ctx().set_repaint_observer(move |_| {
@@ -2173,6 +2189,27 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
 
 #[trial]
 fn a_space_in_the_selection_does_not_require_a_glyph_in_the_sample() {
+    draws_from_the_sample_of_a("previews-selection-space", "A A");
+}
+
+#[trial]
+fn a_hidden_character_in_the_selection_does_not_require_a_glyph_in_the_sample() {
+    draws_from_the_sample_of_a("previews-selection-hidden", "A\u{200B}A");
+}
+
+/// The rules of a variation selector are not in a subset whose text has none.
+#[trial]
+fn a_variation_selector_in_the_selection_is_not_drawn_from_the_sample_without_it() {
+    assert!(!sample_of_a_draws("previews-selection-selector", "A\u{FE00}"), "the sample subset would show the letter's own form");
+}
+
+/// The card of a family whose sample is "A" draws `selection` from the sample's subset, with no ASCII subset to load.
+fn draws_from_the_sample_of_a(name: &str, selection: &str) {
+    assert!(sample_of_a_draws(name, selection), "the sample subset draws the selection");
+}
+
+/// Whether the card of a family whose sample is "A" draws `selection`, with no ASCII subset to load.
+fn sample_of_a_draws(name: &str, selection: &str) -> bool {
     let service = Arc::new(FakeService::default());
     service.no_ascii.store(true, Ordering::SeqCst);
     let family = format!(
@@ -2181,13 +2218,12 @@ fn a_space_in_the_selection_does_not_require_a_glyph_in_the_sample() {
         "ab".repeat(32)
     );
     let index = Index::from_json(service_json(&family).replace(SAMPLE, "A").as_bytes()).unwrap();
-    let mut rig = service_rig("previews-selection-space", &service, index);
-    let selection = "A A";
+    let mut rig = service_rig(name, &service, index);
     rig.panel.borrow_mut().set_selected_text(Some(selection));
     rig.set_previews(true);
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.left_center())), "the sample subset draws the selection");
+    rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.left_center()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -5015,4 +5051,82 @@ fn a_narrow_card_keeps_its_button_beside_the_name() {
     let button = rig.named(Role::BUTTON, "Install").rect;
     assert_eq!(card.height(), height);
     assert!(card.contains_rect(button), "{button:?} in {card:?}");
+}
+
+/// The Install button, the row and the name of Hack's one style in the details, in a scope with `change`.
+fn style_row(name: &str, change: fn(&mut Overrides)) -> [Rect; 3] {
+    let root = root(name);
+    let store = root.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let store = Arc::new(FakeStore::new(store, HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())])));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index())));
+    let mut rig = show_in(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), change);
+    rig.open("Hack");
+    let button = rig.named(Role::BUTTON, "Install Regular").rect;
+    let rows = rig.fx.by_role(Role::LIST_ITEM).into_iter().map(|row| row.rect);
+    let row = rows.filter(|row| row.contains(button.center())).min_by(|a, b| a.area().total_cmp(&b.area())).expect("the style's row");
+    let texts = rig.fx.texts();
+    let name = texts.iter().find(|painted| painted.text == "Regular" && row.contains(painted.rect.center())).expect("the style's name").rect;
+    [button, row, name]
+}
+
+static BIG_BUTTONS: Adjust<IconButtonStyle> = Adjust::new("test.big-buttons", |style, _| style.metrics.min_size = Vec2::splat(60.0));
+
+/// A style's row in the details is as high as the button an app made larger, which lies in the row whole.
+#[trial]
+fn a_styles_row_holds_a_larger_button() {
+    let [button, row, _] = style_row("big-buttons", |scope| _ = scope.adjust(&BIG_BUTTONS));
+    assert!(button.height() > 59.0 && row.expand(0.5).contains_rect(button), "{button:?} in {row:?}");
+}
+
+static LARGE_WORDS: Adjust<ButtonStyle> = Adjust::new("test.large-words", |style, _| style.text.scale = 2.5);
+
+/// A style's row in the details is as high as a button whose text an app made larger.
+#[trial]
+fn a_styles_row_holds_a_button_with_a_larger_text() {
+    let [button, row, _] = style_row("large-words", |scope| _ = scope.adjust(&LARGE_WORDS));
+    assert!(button.height() > 39.0 && row.expand(0.5).contains_rect(button), "{button:?} in {row:?}");
+}
+
+static LARGE_NAME: Adjust<FontStyleRowStyle> = Adjust::new("test.large-name", |style, _| {
+    style.name.role = TypeRole::Display;
+    (style.height, style.pad) = (10.0, 0.0);
+});
+
+/// The name of a style in a larger type lies in the row whole.
+#[trial]
+fn a_styles_row_holds_a_larger_name() {
+    let [_, _, name] = style_row("own-name", |_| {});
+    let [_, row, large] = style_row("large-name", |scope| _ = scope.adjust(&LARGE_NAME));
+    assert!(large.height() > name.height(), "{large:?} against {name:?}");
+    let within = row.y_range().expand(0.5);
+    assert!(within.contains(large.top()) && within.contains(large.bottom()), "{large:?} in {row:?}");
+}
+
+static WIDE_SIDES: Adjust<ConsentAnswersStyle> = Adjust::new("test.wide-sides", |style, _| {
+    (style.metrics.padding.start, style.metrics.padding.end) = (20.0, 20.0);
+});
+
+/// The answers to the question about downloads lie in the room their card gives them, side by side or one over the other,
+/// also with a padding an app made wider.
+#[trial]
+fn the_answers_lie_in_their_room_with_a_wider_padding() {
+    let root = root("wide-answers");
+    let store = root.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let store = Arc::new(FakeStore::new(store, HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())])));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index())));
+    let host = host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    let mut rig = show_in(panel, store, host, |scope| _ = scope.adjust(&WIDE_SIDES));
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    let mut lines = BTreeSet::new();
+    for width in (240..=440).step_by(20) {
+        rig.fx.room(Vec2::new(width as f32, DIALOG_ROOM.y)).settle();
+        let room = rig.named(Role::GROUP, "Allow font downloads?").rect.expand(0.5);
+        let [not_now, allow] = ["Not Now", "Allow Downloads"].map(|name| rig.answer(name).rect);
+        assert!(room.contains_rect(not_now) && room.contains_rect(allow), "{width}: {not_now:?} and {allow:?} in {room:?}");
+        lines.insert(if allow.top() < not_now.bottom() { 1 } else { 2 });
+    }
+    assert_eq!(lines, BTreeSet::from([1, 2]), "the widths show both forms");
 }

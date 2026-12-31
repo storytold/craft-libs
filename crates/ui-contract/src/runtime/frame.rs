@@ -1165,6 +1165,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     let viewport = ctx.viewport_id();
     let root_pass = (viewport == ViewportId::ROOT).then(|| pass::pass_nr(&ctx, viewport));
     let first_of_frame = pass::first_of_frame(&ctx);
+    crate::runtime::egui::access::report_kept_fault(&ctx, (!first_of_frame).then_some(viewport));
     let frame_input = pass_state::with::<FrameState, _>(&ctx, |state| {
         state.passes_open += 1;
         if state.passes_open == 1 {
@@ -1198,6 +1199,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         prune_closed(&ctx);
         rescale_to_window(&ctx, now);
     }
+    crate::runtime::egui::text_fields::drop_past_limits(&ctx);
     if cancelled {
         raw_input::stop_dragging(&ctx);
     }

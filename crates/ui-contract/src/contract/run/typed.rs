@@ -114,8 +114,8 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 
     /// The output `finish` made.
     #[expect(clippy::expect_used, reason = "`super::run` runs every step, and the last one sets the output")]
-    fn output(self) -> C::Output {
-        self.output.expect("the pipeline finishes every run")
+    fn output(&mut self) -> C::Output {
+        self.output.take().expect("the pipeline finishes every run")
     }
 
     /// The component's `Cx` over the run's `core`, with the value step 4 found.
@@ -167,6 +167,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().common(Internal::new())
     }
 
+    fn note_measured(&mut self, env: &Env) {
+        crate::contract::note_measured(self.comp.get(), env);
+    }
+
     #[inline(never)]
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
@@ -192,6 +196,7 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView> {
         let style = steps::style::<C>(ctx, scx, self.comp.get_ref().style_key());
         self.style = Some(Arc::clone(&style));
+        self.hooks.shared_looks(scx);
         style
     }
 
@@ -350,6 +355,11 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     #[inline(never)]
     fn host(&mut self, at: HostCx<'_>) -> Box<dyn Host> {
         self.hooks.host(self.comp.get_ref(), at)
+    }
+
+    #[inline(never)]
+    fn unhosted(&self, ctx: &Context, id: Id) {
+        self.hooks.unhosted(self.comp.get_ref(), ctx, id);
     }
 
     #[inline(never)]
@@ -754,6 +764,48 @@ fn measure_shape<C: Component>(
     super::measure_shape(&mut Typed::new(Held::Lent(comp), hooks), ui, id, proposal, under, purpose)
 }
 
+/// Runs `show` inside a component tree, as a component's run does, unless one is bound already. A top-level show reads
+/// the pass state in its environment lookup, setup, run and teardown: one hold of it serves them all. Kept out of the
+/// shows, which nest: only the outermost one takes this frame.
+#[inline(never)]
+fn bind_tree<R>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    crate::runtime::pass_state::with_component_tree(&ctx, || show(ui))
+}
+
+/// Shows a leaf at `at` in `ui`, taking the env it places its children under from `ui`.
+#[inline(never)]
+pub(crate) fn show_leaf_at<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
+    slot: &mut Option<C>,
+    ui: &mut Ui,
+    at: ShowAt,
+    tip: Option<TipFn<'_>>,
+) -> C::Output {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_leaf_at(slot, ui, at, tip));
+    }
+    let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
+    show_leaf(slot, ui, (at, place), tip)
+}
+
+/// Shows a container at `at` in `ui`, taking the env it places its children under from `ui`.
+#[inline(never)]
+pub(crate) fn show_container_at<C: Container, R>(
+    slot: &mut Option<C>,
+    ui: &mut Ui,
+    at: ShowAt,
+    body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    tip: Option<TipFn<'_>>,
+) -> Inner<C::Output, R> {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_container_at(slot, ui, at, body, tip));
+    }
+    let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
+    show_container(slot, ui, (at, place), body, tip)
+}
+
 /// Shows a leaf in `ui`, whose children are placed under `place` (the env installed for it).
 #[inline(never)]
 pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
@@ -786,7 +838,11 @@ pub(crate) fn show_container_taking<C: Container, R>(
     rect: Rect,
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_container_taking(slot, ui, rect, body));
+    }
     let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     let inert = {
         let comp = held(slot);
         let id = next_id(&*comp, ui);
@@ -824,11 +880,18 @@ pub(crate) fn show_container<C: Container, R>(
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
-    let output = typed.output();
+    settled(typed.output(), inner, (ran, popup_run), ui)
+}
+
+/// What a container's show returns once its run is over: its `output` with the body's result `inner`, which settles after
+/// a real run (`ran`). `popup_run` is the run of a popup layer to end (`begin_popup_run`).
+// Kept out of `show_container`: the copies the result is built from would stay on the stack while the body's children run.
+#[inline(never)]
+fn settled<O: crate::contract::Outcome, R>(output: O, inner: Option<R>, (ran, popup_run): (bool, Option<usize>), ui: &Ui) -> Inner<O, R> {
     if let Some(outer) = popup_run {
         overlay::end_popup_run(ui.ctx(), outer);
     }
-    let id = crate::contract::Outcome::response(&output).id;
+    let id = output.response().id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
 }
@@ -902,9 +965,13 @@ pub(crate) fn show_items<'r, C: Collection>(
     source: &dyn ItemSource<C::Key>,
     item: &mut ItemFn<'r, C>,
 ) -> C::Output {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_items(slot, ui, source, item));
+    }
+    let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
     let mut typed = Typed::owned(slot, &mut hooks);
-    let place = Env::of(ui);
     super::run(&mut typed, ui, ShowAt::Flow, None, place);
     typed.output()
 }

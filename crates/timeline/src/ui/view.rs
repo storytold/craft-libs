@@ -314,57 +314,66 @@ struct Anim {
 #[non_exhaustive]
 pub struct TimelineViewStyle {
     #[style(metrics)]
+    #[style(closed = "the time axis, the bar and the lanes are laid out over the view's whole rect")]
     metrics: Metrics,
-    look: ScrollBarLook,
-    /// The playhead's line over the panes.
-    playhead: StyleColor,
+    /// The horizontal zoom and scroll bar under the time area. A press takes the thumb as it is painted, at least
+    /// `min_thumb` long.
+    pub look: ScrollBarLook,
+    /// The playhead's line over the panes. The head on the ruler has its own, [`TimelineRulerStyle::head`](super::ruler::TimelineRulerStyle::head).
+    pub playhead: StyleColor,
     /// The line at the time a drag snapped to.
-    snap: StyleColor,
+    pub snap: StyleColor,
     /// A host mark's line and flag ([`TimeMark`]).
-    mark: StyleColor,
+    pub mark: StyleColor,
     /// The height of a [`TimeMarkLook::Flag`]'s flag, and the width of a mark's access bounds.
-    mark_flag: f32,
-    /// The width of the triangles that end the snap line at the panes' top and bottom.
-    snap_end: f32,
+    pub mark_flag: f32,
+    /// The width of the triangles that end the snap line at the panes' top and bottom, where `snap_ends` shows them.
+    pub snap_end: f32,
     /// Between a placeholder's ghost box and its label.
-    tag_pad: f32,
+    pub tag_pad: f32,
     /// The width of a placeholder's ghost box (`size.drop.ghost`).
-    ghost: f32,
+    pub ghost: f32,
     /// The time area's fill: the lane surface, square and with no edge, as the headers beside it sit on the panel.
-    well: StyleColor,
-    /// A hovering drop's bands and labels.
-    drop_fill: StyleColor,
-    drop_edge: StyleColor,
+    pub well: StyleColor,
+    /// The fill of a hovering drop's bands and ghost box: `accent.soft`.
+    pub drop_fill: StyleColor,
+    /// The outline of a hovering drop's bands and ghost box: `accent.indicator`.
+    pub drop_edge: StyleColor,
     /// The room a fitted strip ([`fit_origin`](TimelineView::fit_origin)) leaves before its origin and past its end:
     /// half the ruler's playhead head, so a head or a marker flag at either end shows whole.
+    #[style(closed = "the ruler's head and `TimelineView::origin_fit` take it from the same token; a `TokenAdjust` changes all three")]
     end_room: f32,
     /// The room a fit leaves past the sequence's end, as a share of the width.
-    fit_margin: f32,
+    pub fit_margin: f32,
     /// What the fit leaves out of the time area's width at its end edge: under [`TimelineLook::Video`] the panes'
     /// vertical bar's gutter, as thick as the zoom bar's row, so the fit scales time as a video editor whose bars
     /// stand in a gutter beside the lanes does; else none.
+    #[style(closed = "the panes' own bar has its thickness from the same style; an `Adjust` of `ScrollStyle` changes both")]
     fit_gutter: f32,
     /// The bar takes its own row under the panes ([`TimelineLook::Video`]); else it floats over the time area's
     /// bottom edge.
+    #[style(closed = "the bar's look, the panes' bars and the fit follow it: set `TimelineLook`")]
     own_row: bool,
     /// The snap line ends in a triangle at each edge of the panes ([`TimelineLook::Video`]).
-    snap_ends: bool,
+    pub snap_ends: bool,
     /// The marquee is marching ants ([`TimelineLook::Video`]); else a rect filled and edged in the accent.
-    ants: bool,
-    /// The fill and the edge of a filled marquee.
-    marquee_fill: StyleColor,
-    marquee_edge: StyleColor,
+    pub ants: bool,
+    /// The fill of a filled marquee: `accent.soft`.
+    pub marquee_fill: StyleColor,
+    /// The edge of a filled marquee: `accent.border`.
+    pub marquee_edge: StyleColor,
     /// The fill of a shaded phrase under [`DivisionLook::Phrases`]: the alternate band of striped lists.
-    stripe: StyleColor,
-    /// The inks of a [`TimeBandLook::Loop`] and a [`TimeBandLook::Selection`] band.
-    loop_band: StyleColor,
-    selection_band: StyleColor,
+    pub stripe: StyleColor,
+    /// The ink of a [`TimeBandLook::Loop`] band: `accent.indicator`.
+    pub loop_band: StyleColor,
+    /// The ink of a [`TimeBandLook::Selection`] band: `text.normal`.
+    pub selection_band: StyleColor,
     /// The least room between two grid lines of the divisions; a finer level that would stand closer is not drawn.
-    grid_gap: f32,
+    pub grid_gap: f32,
     /// Subdivisions between beats take a lighter ink on a music grid at standard contrast.
-    music_grid: bool,
+    pub music_grid: bool,
     /// Between a level scale's names and its gutter's edges ([`TimelineView::level_scale`]).
-    scale_pad: f32,
+    pub scale_pad: f32,
 }
 
 /// The playhead's ink under the app's [`TimelineLook`], for its line, its ruler head and its overview mark: a video
@@ -1234,12 +1243,13 @@ impl Component for TimelineView<'_> {
     fn style(cx: &StyleCx<'_>, _: TimelineViewStyleKey) -> TimelineViewStyle {
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
-        let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
-        let fit_gutter = if video { bar.thickness } else { 0.0 };
+        let bars = cx.scroll_style();
+        let bar = bars.zooming(if video { ScrollBarKind::Docked } else { ScrollBarKind::Floating });
+        let fit_gutter = if video { bar.lane() } else { 0.0 };
         TimelineViewStyle {
             metrics: Metrics::new(),
-            // The bar's thumb ends zoom; the app's root look says whether they show grips.
-            look: bar.zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
+            // The bar's thumb ends zoom; the app's look says whether they show grips.
+            look: bar.into_owned(),
             playhead: playhead_color(cx),
             snap: cx.color(cx.tokens.color.overlay.line),
             mark: cx.color(cx.tokens.color.accent.indicator),
@@ -1311,7 +1321,7 @@ impl Component for TimelineView<'_> {
             return;
         }
         let bar = self.bar_track(row, cx.flow);
-        cx.scroll(BAR, bar, Axis::X, self.span(&view, width));
+        cx.scroll_with(BAR, bar, Axis::X, self.span(&view, width), cx.style.look.min_thumb);
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -1631,7 +1641,7 @@ impl TimelineView<'_> {
     /// The row `footer_parts` keeps for the bar under the panes, for a pass that has no `PartsCx::footer_band`: the
     /// view has no padding and no footer, so the row is the bottom edge of its `rect`.
     fn bar_row(rect: Rect, style: &TimelineViewStyle) -> Rect {
-        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - style.look.thickness), rect.max)
+        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - style.look.lane()), rect.max)
     }
 
     /// The bar's rect in its `row`: from the end of the headers to the end edge.
@@ -1646,7 +1656,7 @@ impl Container for TimelineView<'_> {
     /// Under [`TimelineLook::Video`] the bar takes its own row under the panes, always shown, as the timeline's zoom bar
     /// does.
     fn footer_parts(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        if self.shows_bar() && cx.style.own_row { cx.style.look.thickness } else { 0.0 }
+        if self.shows_bar() && cx.style.own_row { cx.style.look.lane() } else { 0.0 }
     }
 }
 

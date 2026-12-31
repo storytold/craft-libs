@@ -1,7 +1,7 @@
 // Copyright 2021 the Resvg Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use roxmltree::Error;
 use simplecss::Declaration;
@@ -79,6 +79,8 @@ fn parse<'input>(
         nodes: Vec::new(),
         attrs: Vec::new(),
         links: HashMap::new(),
+        // Craft patch (loops of references)
+        circular_references: HashSet::new(),
         // Half of the numbers a node id can hold, so the runs of text after the last element fit too.
         max_elements: max_elements.min(i32::MAX as usize),
         styles_truncated: false,
@@ -137,12 +139,6 @@ fn parse<'input>(
         }
     }
     doc.links = links;
-
-    fix_recursive_patterns(&mut doc);
-    fix_recursive_links(EId::ClipPath, AId::ClipPath, &mut doc);
-    fix_recursive_links(EId::Mask, AId::Mask, &mut doc);
-    fix_recursive_links(EId::Filter, AId::Filter, &mut doc);
-    fix_recursive_fe_image(&mut doc);
 
     Ok(doc)
 }
@@ -731,133 +727,5 @@ impl simplecss::Element for XmlNode<'_, '_> {
             // TODO: lang
             _ => false, // Since we are querying a static SVG we can ignore other pseudo-classes.
         }
-    }
-}
-
-fn fix_recursive_patterns(doc: &mut Document) {
-    while let Some(node_id) = find_recursive_pattern(AId::Fill, doc) {
-        let idx = doc.get(node_id).attribute_id(AId::Fill).unwrap();
-        doc.attrs[idx].value = roxmltree::StringStorage::Borrowed("none");
-    }
-
-    while let Some(node_id) = find_recursive_pattern(AId::Stroke, doc) {
-        let idx = doc.get(node_id).attribute_id(AId::Stroke).unwrap();
-        doc.attrs[idx].value = roxmltree::StringStorage::Borrowed("none");
-    }
-}
-
-fn find_recursive_pattern(aid: AId, doc: &mut Document) -> Option<NodeId> {
-    for pattern_node in doc
-        .root()
-        .descendants()
-        .filter(|n| n.tag_name() == Some(EId::Pattern))
-    {
-        for node in pattern_node.descendants() {
-            let value = match node.attribute(aid) {
-                Some(v) => v,
-                None => continue,
-            };
-
-            if let Ok(svgtypes::Paint::FuncIRI(link_id, _)) = svgtypes::Paint::from_str(value) {
-                if link_id == pattern_node.element_id() {
-                    // If a pattern child has a link to the pattern itself
-                    // then we have to replace it with `none`.
-                    // Otherwise we will get endless loop/recursion and stack overflow.
-                    return Some(node.id);
-                } else {
-                    // Check that linked node children doesn't link this pattern.
-                    if let Some(linked_node) = doc.element_by_id(link_id) {
-                        for node2 in linked_node.descendants() {
-                            let value2 = match node2.attribute(aid) {
-                                Some(v) => v,
-                                None => continue,
-                            };
-
-                            if let Ok(svgtypes::Paint::FuncIRI(link_id2, _)) =
-                                svgtypes::Paint::from_str(value2)
-                            {
-                                if link_id2 == pattern_node.element_id() {
-                                    return Some(node2.id);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    None
-}
-
-fn fix_recursive_links(eid: EId, aid: AId, doc: &mut Document) {
-    while let Some(node_id) = find_recursive_link(eid, aid, doc) {
-        let idx = doc.get(node_id).attribute_id(aid).unwrap();
-        doc.attrs[idx].value = roxmltree::StringStorage::Borrowed("none");
-    }
-}
-
-fn find_recursive_link(eid: EId, aid: AId, doc: &Document) -> Option<NodeId> {
-    for node in doc
-        .root()
-        .descendants()
-        .filter(|n| n.tag_name() == Some(eid))
-    {
-        for child in node.descendants() {
-            if let Some(link) = child.node_attribute(aid) {
-                if link == node {
-                    // If an element child has a link to the element itself
-                    // then we have to replace it with `none`.
-                    // Otherwise we will get endless loop/recursion and stack overflow.
-                    return Some(child.id);
-                } else {
-                    // Check that linked node children doesn't link this element.
-                    for node2 in link.descendants() {
-                        if let Some(link2) = node2.node_attribute(aid) {
-                            if link2 == node {
-                                return Some(node2.id);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    None
-}
-
-/// Detects cases like:
-///
-/// ```xml
-/// <filter id="filter1">
-///   <feImage xlink:href="#rect1"/>
-/// </filter>
-/// <rect id="rect1" x="36" y="36" width="120" height="120" fill="green" filter="url(#filter1)"/>
-/// ```
-fn fix_recursive_fe_image(doc: &mut Document) {
-    let mut ids = Vec::new();
-    for fe_node in doc
-        .root()
-        .descendants()
-        .filter(|n| n.tag_name() == Some(EId::FeImage))
-    {
-        if let Some(link) = fe_node.node_attribute(AId::Href) {
-            if let Some(filter_uri) = link.attribute::<&str>(AId::Filter) {
-                let filter_id = fe_node.parent().unwrap().element_id();
-                for func in svgtypes::FilterValueListParser::from(filter_uri).flatten() {
-                    if let svgtypes::FilterValue::Url(url) = func {
-                        if url == filter_id {
-                            ids.push(link.id);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    for id in ids {
-        let idx = doc.get(id).attribute_id(AId::Filter).unwrap();
-        doc.attrs[idx].value = roxmltree::StringStorage::Borrowed("none");
     }
 }
