@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: glyphs with their own colors in the Glyphs panel
+
+- `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
+  layers has. The Glyphs panel and `glyph_painter` then paint the picture as it is. The default is `false`: the picture
+  takes the text color, as before.
+
+### craft-model-list: a new crate with the list of models that a runner can offer, and checks of every entry
+
+- Each entry names one exact revision, and the address, size, SHA-256 and format of every file. It also has the license
+  with the SHA-256 of the text that was read. `ModelList::read` leaves out an entry that breaks a rule, with the reason.
+- `model-list-check` (feature `check`) asks the hosts about each address, size, SHA-256 and license text, and can
+  download every file to its end without storing it. A workflow runs it every day.
+- The list has two entries. Both are candidates, so `Entry::is_offered` is `false` for them.
+
 ### craft-automation: a control-channel call ends at one deadline however its reply arrives
 
 - `ControlClient` reads a reply under one deadline of `CALL_TIMEOUT`, counted from when the request has been sent. A
@@ -62,6 +76,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `file/private-mode` takes `::std` for the standard library in imports, and checks a `>` or `<=` comparison of a mode
   that the bits of others decide.
 
+### craft-color-ui: a color wheel can follow the height of its panel
+
+- `ColorWheel::room_height` takes the height that the app's layout leaves for the wheel. The wheel is then as large as
+  both its width and that height allow, without the usual largest size. A height below the wheel's least size counts as
+  that size. A wheel that is given no height keeps its size: it follows its width up to the largest size.
+
 ### craft-ui-contract, craft-behavior: a trackpad scroll keeps the modifiers it began with through its momentum
 
 - Pressing Cmd, Ctrl or Alt while a trackpad or Magic Mouse scroll still coasts no longer turns the rest of it into a
@@ -79,6 +99,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   until an event was sent. The server now ends such a connection at its next read. A client reads through the same code,
   so it no longer waits for its time limit when the server has closed the connection.
 - `craft_win32::pipe::is_open` tells an empty pipe from one whose other end has closed.
+
+### craft-color-ui: a swatch pair can have a second small button
+
+- `SwatchPair::preset_button(label, colors)` adds a button after the Default one, for a fixed pair of colors beside the
+  document's own defaults, such as a white fill and a black stroke. Its glyph shows the colors, and
+  `SwatchPairOutput::preset` reports a press. A pair has no such button by default. In a pair with a Default or Swap
+  button the wells keep their place when it is added.
+- `ColorPanel::preset_button` shows the same button in the `FillStroke` layout.
+- Where the row over the wells is too narrow for its buttons, they share its width. Before, a Default and a Swap button
+  that an app had enlarged past half the pair's width overlapped.
 
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 
