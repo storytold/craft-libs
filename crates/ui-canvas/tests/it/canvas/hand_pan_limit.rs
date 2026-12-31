@@ -676,18 +676,24 @@ fn a_wheel_scroll_during_a_hand_drag_stays_when_the_drag_goes_on() {
 #[trial]
 fn a_wheel_scroll_at_a_half_pixel_drag_offset_stays_after_release() {
     let navigation = options(|o| (o.overscroll, o.flick_panning, o.eased_wheel) = (true, false, false));
-    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
-    let from = Pos2::new(900.0, 400.0);
-    let to = from + Vec2::new(0.0, 10.5);
-    rig.press(from);
-    rig.drag_to(from, to, 1, FRAME);
-    let dragged = rig.view();
-    rig.tick(FRAME, vec![pointer::wheel_lines(-1.0)]);
-    let scrolled = rig.view();
-    assert!(scrolled.center.y > dragged.center.y, "The wheel scrolls down during the drag.");
-    rig.release(to, FRAME);
-    let released = rig.view();
-    assert!((released.center - scrolled.center).hypot() < 0.1, "the release keeps the scrolled view: {scrolled:?} -> {released:?}");
+    for (pixels_per_point, offset) in [(1.0, 10.5), (1.25, 34.0)] {
+        let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+        rig.fixture.pixels_per_point(pixels_per_point).settle();
+        let from = Pos2::new(900.0, 400.0);
+        let to = from + Vec2::new(0.0, offset);
+        rig.press(from);
+        rig.drag_to(from, to, 1, FRAME);
+        let dragged = rig.view();
+        rig.tick(FRAME, vec![pointer::wheel_lines(-1.0)]);
+        let scrolled = rig.view();
+        assert!(scrolled.center.y > dragged.center.y, "at {pixels_per_point} px/pt, the wheel scrolls down during the drag");
+        rig.release(to, FRAME);
+        let released = rig.view();
+        assert!(
+            (released.center - scrolled.center).hypot() < 0.1,
+            "at {pixels_per_point} px/pt, the release keeps the scrolled view: {scrolled:?} -> {released:?}"
+        );
+    }
 }
 
 /// Subpixel Hand moves add up while wheel scrolls move the view along the same axis.

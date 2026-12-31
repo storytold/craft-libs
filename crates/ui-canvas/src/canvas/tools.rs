@@ -760,12 +760,10 @@ impl HandTool {
             return;
         }
         let offset = self.last - *from;
-        let remainder = offset - Self::drag_offset(offset, cx);
+        // Shrink the remainder so it stays below half a device pixel after the f32 round trip through the origin.
+        let remainder = (offset - Self::drag_offset(offset, cx)) * 0.999;
         let origin = self.last - remainder;
-        // Panning the anchored view by the rounded remainder returns it to the target.
-        let mut anchored = target;
-        pan(&mut anchored, -Self::drag_offset(remainder, cx));
-        let mut masked = target.map_vec(anchored.center - base.center);
+        let mut masked = target.map_vec(target.center - base.center);
         if x {
             from.x = origin.x;
         } else {
