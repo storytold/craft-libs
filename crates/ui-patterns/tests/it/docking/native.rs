@@ -561,6 +561,27 @@ fn the_size_of_a_maximized_native_palette_is_not_its_size_in_the_app_window() {
     }
 }
 
+/// A native palette that the user zooms on macOS keeps its own size for the app window too. The window still reports the
+/// state it was created with there, and only the system tells of the zoom.
+#[trial]
+fn the_size_of_a_palette_zoomed_on_macos_is_not_its_size_in_the_app_window() {
+    for (locked, zoomed) in [(false, true), (true, true), (true, false)] {
+        let system = Arc::new(FakeSystem::new());
+        let mut dock = NativeDock::on(Os::Mac, system.clone());
+        dock.holds_sizes = locked;
+        dock.frame(vec![]);
+        let start = dock.workspace.layout().floating[0].rect;
+        system.set_window_maximized(PALETTE_TITLE, zoomed);
+        let filled = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0));
+        dock.windows.child_info(ViewportInfo { title: Some(PALETTE_TITLE.to_owned()), maximized: Some(false), ..info(true, filled) });
+        for _ in 0..3 {
+            dock.frame(vec![]);
+        }
+        let kept = dock.workspace.layout().floating[0].rect == start;
+        assert_eq!(kept, zoomed, "locked: {locked}");
+    }
+}
+
 /// `DockArea::raise` of a panel in a native palette focuses the palette's OS window once, in the pass it is given in;
 /// a pass without it sends nothing.
 #[trial]

@@ -4,6 +4,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a printer driver's options are complete and have readable names
+
+- `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
+  commands. Before, such a tray showed as `BypassTray` instead of "Manual Feeder", and a driver that uses both forms
+  lost these options.
+- `parse_ppd` reads a choice that a tab separates from its keyword. Before, the option was missing or had fewer choices.
+- `parse_ppd` and `parse_ppd_media` read the letters that a name has as hexadecimal codes, in the file's
+  `*LanguageEncoding` (ISO Latin-1, Windows ANSI or UTF-8). An option shows as "Papierquelle auswählen" instead of
+  `Papierquelle ausw<E4>hlen`. In other encodings a coded part is read only when all of its codes are ASCII characters.
+- `ppd_text` reads a file that states Windows ANSI and is not valid UTF-8 as Windows ANSI, so curly quotes and dashes
+  in its names are kept.
+
+### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
+
+- `HostedShortcuts` answers `Ok` with the set that the user saved also when Cancel and the closing of the dialog's parent
+  come in the same pass. Before, the answer was `Cancel` and the app dropped the saved set.
+- Escape on an app tab closes the dialog when New Set, Rename, a chord in the New Shortcut field, or a conflict bar is
+  open on the hidden shortcuts page. Before, the first Escape cleared the hidden control and left the dialog open.
+- Reset All… on an app tab, and `ShortcutsDialog::review_import` while an app tab is shown, move the dialog to the
+  shortcuts page. Before, the question or the review stayed hidden, and the tabs and most buttons were disabled until
+  Escape. An import review now also announces its heading to assistive technology when it opens, and Escape closes it
+  before a New Set or Rename form under it.
+- In the command-list layout, the import review opens in place of the lists.
+- A Rename form or Delete question whose set is gone refuses the action even if another set takes the name. A Rename
+  form also keeps refusing on a second try or after an import gives another set that name.
+- A switch or copy that waits on Save Changes, and New Set with a set picked in Based on, are refused when that set is
+  gone, also when a new built-in or an imported set has its name.
+- The Import button is disabled in a read-only review.
+- The conflict bar stays hidden while a question or import review is open, and Escape closes the question or the review
+  before a chord that waits for Accept.
+- An import that is refused because there are too many sets reports `Outcome::Changed` when a set had to make way for a new
+  built-in one of the same name.
+
 ### craft-problem-report: the text of a problem report
 
 - The new crate `craft-problem-report` makes one text of a summary, sections, histories, crash entries and logs, for each
@@ -281,6 +314,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
   gives the mark that it has. Before, that mark stayed an empty box.
+
+### craft-design-lint: `test-lint` finds paths of the build computer, and assertions that hide an error or accept every outcome
+
+- `test/lost-error` reports `assert!(result.is_ok())` when the message does not print the result, so a failure on CI does
+  not say what the error was. `design/test-lint.toml` lists the files that had such assertions, with a count for each.
+- `test/either-outcome` reports an assertion that holds for any success and also for an error, such as
+  `matches!(result, Ok(_) | Err(Error::Limit))` or `result.is_ok() || result.is_err()`.
+- `test/built-path` reports `env!("CARGO_BIN_EXE_name")` and `option_env!` of it in test code. The path is that of the
+  computer that built the test, and CI runs the tests from an archive on other computers. Use
+  `craft_testkit::bin_path!("name")`. The built path is accepted as an argument of `resolve_binary` and next to a lookup of
+  the variable at run time.
 
 ### craft-design-lint: fewer wrong findings and fewer missed ones
 
