@@ -1493,7 +1493,7 @@ fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Sha
                 cuts.push((1.0, c.p3));
                 for (k, w) in cuts.windows(2).enumerate() {
                     let ((from, a), (to, b)) = (w[0], w[1]);
-                    let mut seg = [Seg { c: c.subsegment(from..to), line: false }];
+                    let mut seg = [Seg { c: crate::addons::pathtools::part(&c, from, to), line: false }];
                     crate::planar::pin_ends(&mut seg, a, b);
                     let [seg] = seg;
                     let seg = if line { Seg::line(a, b) } else { seg };

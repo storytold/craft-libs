@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: segments that a cut leaves whole keep their points and handles
+
+- `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, copy every segment that they do not cut
+  as it is, and an anchor between two such segments keeps its kind. Before, the handles were calculated again and could
+  differ in their last digits, or overflow when they were extremely far away, and a corner anchor whose handles are in
+  line became smooth.
+- The Pathfinder's Outline, `divide_dashes`, the merge of a shared edge and a sliced parametric shape copy the whole
+  segments in the same way.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
