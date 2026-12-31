@@ -166,6 +166,7 @@ pub struct License {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<String>,
     /// The countries that the license excludes, as two-letter ISO 3166-1 codes.
+    /// Only the form of each code is checked, as two capital letters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_countries: Vec<String>,
 }
@@ -229,7 +230,7 @@ pub struct MeasuredMemory {
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum State {
-    /// Not all checks have passed. Nobody is offered the model.
+    /// Nobody is offered the model, whichever checks have passed.
     Candidate,
     /// The model can be offered. [`Entry::is_offered`] also asks for the checks.
     Shown,

@@ -283,6 +283,17 @@ fn a_redirect_to_another_host_is_not_followed() {
 }
 
 #[test]
+fn a_redirect_needs_a_secure_location() {
+    let downgrade = Reply::status(302).with("Location", format!("http://{STORE}"));
+    for (reply, fault) in [(Reply::status(302), Fault::Status(302)), (downgrade, Fault::Address("redirect from https to http refused".into()))] {
+        let host = except(FILE, reply);
+        assert_eq!(both_find(&host), fault);
+        let asked = host.asked.lock().unwrap();
+        assert_eq!(asked.iter().map(String::as_str).collect::<Vec<_>>(), [PAGE, LICENSE, FILE, FILE]);
+    }
+}
+
+#[test]
 fn a_page_for_signing_in_is_not_taken_for_the_file() {
     let page = Reply::ok(b"<html>Sign in").with("Content-Type", "text/html; charset=utf-8");
     assert_eq!(both_find(&except(FILE, page.clone())), Fault::WebPage);
@@ -299,6 +310,22 @@ fn a_wrong_size_is_found() {
     let size = |found| Fault::Size { listed: weights().len() as u64, found: Some(found) };
     assert_eq!(both_find(&except(STORE, Reply::ok(&longer))), size(longer.len() as u64));
     assert_eq!(both_find(&except(STORE, Reply::ok(&longer[..2000]))), size(2000));
+}
+
+#[test]
+fn a_wrong_size_is_found_without_a_length_header() {
+    let mut longer = weights();
+    let listed = longer.len() as u64;
+    longer.push(0);
+    let shorter = &longer[..longer.len() - 2];
+    let entry = entry(&entry_json());
+    for body in [longer.as_slice(), shorter] {
+        let mut reply = Reply::ok(body).with("X-Repo-Commit", REVISION);
+        reply.hides_size = true;
+        let host = except(FILE, reply);
+        let (checker, _) = checker(&host, limits());
+        assert_eq!(fault_of(&checker.whole_files(&entry), WEIGHTS), Some(Fault::Size { listed, found: Some(body.len() as u64) }));
+    }
 }
 
 /// The host reports the right facts and sends something else. Only the whole file shows that.
@@ -540,6 +567,20 @@ fn program(host: &StandIn, entry: &Value, args: &[&str]) -> (u8, String) {
     let mut out = Vec::new();
     let status = run(args, &checker(host, limits()).0, &mut out).unwrap();
     (status, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn help_and_a_missing_list_argument_make_no_requests() {
+    let host = StandIn::start(|address, _| right(address));
+    let (checker, _) = checker(&host, limits());
+    for (arg, expected) in [("help", 0), ("--help", 0), ("-h", 0), ("--list", 2)] {
+        let mut out = Vec::new();
+        assert_eq!(run([arg.into()], &checker, &mut out).unwrap(), expected, "{arg}");
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("model-list-check [--list FILE]"), "{arg}: {text}");
+        assert_eq!(text.contains("--list needs a file"), arg == "--list", "{arg}: {text}");
+    }
+    assert!(host.asked.lock().unwrap().is_empty());
 }
 
 #[test]

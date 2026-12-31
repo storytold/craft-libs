@@ -1,8 +1,10 @@
 //! Whether the bytes of a file have the format that the entry names.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fmt;
 
-use serde::Deserialize;
+use serde::de::{Error, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::entry::Format;
 
@@ -97,25 +99,11 @@ impl FormatReader {
 
     /// The tensors that the header lists have to fill the rest of the file, one after the other.
     fn tensors_problem(&self) -> Option<String> {
-        #[derive(Deserialize)]
-        struct Tensor {
-            dtype: Option<String>,
-            shape: Option<Vec<u64>>,
-            data_offsets: Option<(u64, u64)>,
-        }
         let read = || -> Result<(), String> {
             let header = self.safetensors_header()?;
             let end = usize::try_from(header.saturating_add(8)).map_err(|err| err.to_string())?;
             let json = self.kept.get(8..end).ok_or("the safetensors header is cut off")?;
-            let tensors: HashMap<String, Tensor> =
-                serde_json::from_slice(json).map_err(|err| format!("the safetensors header cannot be read: {err}"))?;
-            let mut places = Vec::new();
-            for (name, tensor) in tensors.into_iter().filter(|(name, _)| name != "__metadata__") {
-                match tensor {
-                    Tensor { dtype: Some(_), shape: Some(_), data_offsets: Some((from, to)) } if from <= to => places.push((from, to)),
-                    _ => return Err(format!("the tensor `{name}` has no type, no shape or no place in the file")),
-                }
-            }
+            let TensorPlaces(mut places) = serde_json::from_slice(json).map_err(|err| format!("the safetensors header cannot be read: {err}"))?;
             places.sort_unstable();
             let mut last = 0;
             for (from, to) in places {
@@ -128,6 +116,73 @@ impl FormatReader {
             if last == data { Ok(()) } else { Err(format!("the tensors end at byte {last} of {data}")) }
         };
         read().err()
+    }
+}
+
+/// The places of the tensors after the header.
+struct TensorPlaces(Vec<(u64, u64)>);
+
+impl<'de> Deserialize<'de> for TensorPlaces {
+    fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        reader.deserialize_map(TensorHeader)
+    }
+}
+
+struct TensorHeader;
+
+impl<'de> Visitor<'de> for TensorHeader {
+    type Value = TensorPlaces;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a map of tensor names to tensors, with optional metadata")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        #[derive(Deserialize)]
+        struct Tensor {
+            dtype: Option<String>,
+            shape: Option<Vec<u64>>,
+            data_offsets: Option<(u64, u64)>,
+        }
+        let mut names = HashSet::new();
+        let mut places = Vec::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if name == "__metadata__" {
+                map.next_value::<Metadata>()?;
+                continue;
+            }
+            if names.contains(&name) {
+                return Err(A::Error::custom(format!("the tensor `{name}` is listed twice")));
+            }
+            match map.next_value::<Tensor>()? {
+                Tensor { dtype: Some(_), shape: Some(_), data_offsets: Some((from, to)) } if from <= to => places.push((from, to)),
+                _ => return Err(A::Error::custom(format!("the tensor `{name}` has no type, no shape or no place in the file"))),
+            }
+            names.insert(name);
+        }
+        Ok(TensorPlaces(places))
+    }
+}
+
+/// Checks the metadata without keeping it.
+struct Metadata;
+
+impl<'de> Deserialize<'de> for Metadata {
+    fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        reader.deserialize_map(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for Metadata {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a map of strings to strings")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map.next_entry::<String, String>()?.is_some() {}
+        Ok(self)
     }
 }
 
@@ -245,6 +300,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tensor_name_cannot_be_repeated() {
+        let tensor = r#"{"dtype":"U8","shape":[4],"data_offsets":[0,4]}"#;
+        let header = format!(r#"{{"a":{tensor},"a":{tensor}}}"#);
+        assert!(problem(Format::Safetensors, &safetensors(&header, 4), 4096).unwrap().contains("the tensor `a` is listed twice"));
+    }
+
+    #[test]
+    fn safetensors_metadata_has_strings_under_any_name() {
+        let header = |shape: &str| {
+            format!(r#"{{"__metadata__":{{"shape":{shape},"data_offsets":"offsets"}},"a":{{"dtype":"U8","shape":[4],"data_offsets":[0,4]}}}}"#)
+        };
+        assert_eq!(problem(Format::Safetensors, &safetensors(&header(r#""dimensions""#), 4), 4096), None);
+        assert!(problem(Format::Safetensors, &safetensors(&header("[4]"), 4), 4096).unwrap().contains("expected a string"));
+    }
+
+    #[test]
     fn a_false_header_length_is_refused_without_keeping_the_file() {
         let mut file = u64::MAX.to_le_bytes().to_vec();
         file.resize(1 << 20, b'{');
@@ -266,6 +337,27 @@ mod tests {
         assert_eq!(problem(Format::Json, b" {\"size\": 1024}\n", 5), None);
         assert!(problem(Format::Json, b"{\"size\": 10", 5).unwrap().contains("not JSON"));
         assert!(problem(Format::Json, b"{\"name\": \"\xff\"}", 5).unwrap().contains("not UTF-8"));
+    }
+
+    #[test]
+    fn a_json_file_can_be_read_up_to_sixteen_mib() {
+        const LIMIT: u64 = 16 << 20;
+        let spaces = [b' '; 4096];
+        for bytes in [LIMIT, LIMIT + 1] {
+            let mut reader = FormatReader::new(Format::Json, bytes);
+            reader.feed(b"{}");
+            let mut left = (bytes - 2) as usize;
+            while left > 0 {
+                let count = left.min(spaces.len());
+                reader.feed(&spaces[..count]);
+                left -= count;
+            }
+            if bytes == LIMIT {
+                assert_eq!(reader.problem(), None);
+            } else {
+                assert!(reader.problem().unwrap().contains("too large"));
+            }
+        }
     }
 
     #[test]

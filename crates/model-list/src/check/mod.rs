@@ -269,6 +269,8 @@ impl Checker {
     ///
     /// For a file, the revision, the size and the SHA-256 that the host reports have to be those of
     /// the entry, and the file has to start like its format. A file of up to 4 MiB is read whole.
+    /// When only the first bytes are read, a second address that reports no SHA-256 gives
+    /// [`Outcome::NotChecked`].
     pub fn links(&self, entry: &Entry) -> Vec<Line> {
         let mut lines = vec![line(entry, "page", self.page(&entry.source)), line(entry, "license text", self.license(&entry.license))];
         if let Some(converted) = &entry.converted {

@@ -157,7 +157,10 @@ jobs:
   report:
     name: Report a failed scheduled run
     needs: [links, entries, files]
-    if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
+    # A job that reaches its time limit can count as canceled.
+    if: >-
+      ${{ always() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

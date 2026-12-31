@@ -50,7 +50,7 @@ The address of a license text can follow a branch. The check then finds a text t
 | Check | What it does | When it runs |
 |---|---|---|
 | Rules | The test `every_entry_of_the_published_list_follows_the_rules` reads the list without a connection and names each entry and file with a problem. | with the tests of the crate |
-| `links` | Asks each host for the page, the license texts and the first bytes of each file. The revision, size and SHA-256 that the host reports have to be those of the entry. A file up to 4 MiB is read whole. | once a day for all entries, and on a change of this crate |
+| `links` | Asks each host for the page, the license texts and the first bytes of each file. The revision, size and SHA-256 that the host reports have to be those of the entry. A file up to 4 MiB is read whole. When only the first bytes are read, a second address that reports no SHA-256 gives `not checked`. | once a day for all entries, and on a change of this crate |
 | `whole-files` | Downloads each file to its end and compares its size, SHA-256 and format. It stores nothing. | for new and changed entries on a change of this crate, and once a week for all |
 | `install-windows`, `install-macos`, `install-linux` | A clean installation, a trial and the removal, by the runner on each system. | in the runner's repository |
 
@@ -69,6 +69,7 @@ The program writes one line for each thing that it looked at:
 The format check reads the outer structure of a file: the header and the places of the tensors for `safetensors`, the first level of fields for `onnx`, and the whole text for `json`. Only the trial of an installation shows that an engine can run the model.
 
 A redirect is followed only to the hosts that belong to the source. The requests keep to the limits that the model host has for requests without an account, and wait as long as a busy host asks, up to 310 seconds.
+The check ignores a date in `Retry-After` and uses the short waits if it has no wait in seconds from the host.
 
 The workflow [Model list](../../.github/workflows/model-list.yml) runs `links` and `files`. When a scheduled run fails, it opens the issue "Model list: a scheduled check failed", or updates it when it is open. People who watch the repository get GitHub's notification about a new issue.
 

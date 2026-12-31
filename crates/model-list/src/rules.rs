@@ -240,12 +240,17 @@ fn is_inside(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// The host of an https address without a user name, port, space or control character.
+/// The host of a plain https address that has no dot segments in its path.
 fn https_host(address: &str) -> Option<&str> {
+    if address.len() > MAX_TEXT || !address.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'\\') {
+        return None;
+    }
     let rest = address.strip_prefix("https://")?;
     let host = rest.split(['/', '?', '#']).next()?;
-    let plain = address.len() <= MAX_TEXT && address.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'\\');
-    (plain && host.contains('.') && host.split('.').all(is_host_part)).then_some(host)
+    let path = rest.strip_prefix(host)?.split(['?', '#']).next()?;
+    // The client removes these segments before sending the request.
+    let has_dot_segment = path.split('/').any(|part| [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"].iter().any(|dot| part.eq_ignore_ascii_case(dot)));
+    (!has_dot_segment && host.contains('.') && host.split('.').all(is_host_part)).then_some(host)
 }
 
 fn is_host_part(part: &str) -> bool {

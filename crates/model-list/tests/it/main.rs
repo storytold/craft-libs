@@ -75,6 +75,8 @@ fn a_bad_entry_is_left_out_with_a_reason_and_the_others_stay() {
         ("/files/0/address", format!("https://example.org/maker/model/resolve/{REVISION}/model.onnx").into(), "model.onnx: the address"),
         ("/files/0/second_address", "https://example.org/releases/latest/model.onnx".into(), "model.onnx: the second address follows"),
         ("/files/0/second_address", moving("release").into(), "model.onnx: the second address on huggingface.co needs a full commit id"),
+        ("/files/0/second_address", moving(&format!("{REVISION}/../main")).into(), "model.onnx: the second address is not a plain https address"),
+        ("/files/0/second_address", moving(&format!("{REVISION}/%2E%2E/main")).into(), "model.onnx: the second address is not a plain https address"),
         ("/files/0/second_address", "https://user@example.org/v1/model.onnx".into(), "model.onnx: the second address is not"),
         ("/files/0/bytes", 0.into(), "model.onnx: the size 0"),
         ("/files/0/bytes", u64::MAX.into(), "model.onnx: the size"),
@@ -94,6 +96,9 @@ fn a_bad_entry_is_left_out_with_a_reason_and_the_others_stay() {
         ("/license/excluded_countries", json!(["Atlantis"]), "`license` excludes a country"),
         ("/engine", "".into(), "`engine`"),
         ("/jobs", json!([]), "`jobs` is empty"),
+        ("/memory", json!([{ "on": "Linux CPU", "bytes": 0 }]), "`memory` has a measurement without a size"),
+        ("/passed", json!([{ "check": "", "revision": REVISION }]), "`passed` has a check without a usable name"),
+        ("/passed", json!([{ "check": "links", "revision": "0123456" }]), "`passed` has a check without a full revision"),
         ("/id", "../model".into(), "`id` needs"),
     ];
     for (place, value, reason) in cases {
@@ -106,6 +111,17 @@ fn a_bad_entry_is_left_out_with_a_reason_and_the_others_stay() {
     let pinned = format!("https://huggingface.co/maker/other/resolve/{REVISION}/model.onnx");
     assert_eq!(read(&[with(&[("/files/0/second_address", pinned.into())])]).left_out, []);
     assert!(reasons(with(&[second, ("/account_needed", true.into())])).contains("cannot have a second address"));
+}
+
+#[test]
+fn addresses_cannot_have_dot_segments_backslashes_or_controls() {
+    for part in [".", "..", "%2e", "%2E", "%2e.", ".%2E", "%2E%2e", "v1\\v2", "v1\tv2", "v1\nv2", "v1\rv2"] {
+        let address = format!("https://example.org/{part}/file");
+        for field in ["/files/0/second_address", "/license/text/address"] {
+            let list = read(&[with(&[(field, address.clone().into())])]);
+            assert!(list.entries.is_empty(), "{field}: {address:?}");
+        }
+    }
 }
 
 #[test]

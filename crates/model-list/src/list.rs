@@ -62,7 +62,7 @@ pub enum ListError {
         /// The number of entries.
         entries: usize,
     },
-    /// The list is not JSON with a version and entries.
+    /// The list is not JSON with a version and entries. The text is for people and can change.
     NotAList(String),
     /// The list has a version that this crate cannot read.
     UnknownVersion(u32),
