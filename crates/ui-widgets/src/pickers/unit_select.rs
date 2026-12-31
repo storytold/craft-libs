@@ -196,6 +196,14 @@ impl<'a> UnitSelect<'a> {
         }
     }
 
+    /// The unit the select shows, unless it is mixed.
+    fn shown_unit(&mut self) -> Option<UnitKind> {
+        match self.unit.reborrow().get() {
+            Some(Mixed::Same(kind)) => Some(kind),
+            _ => None,
+        }
+    }
+
     fn select_name(&self, group: &Label) -> Label {
         self.unit_label.clone().unwrap_or_else(|| group.clone())
     }
@@ -226,7 +234,10 @@ impl Component for UnitSelect<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.app_text = cx.resolved.value_text();
         let group = cx.label();
-        let number = self.number(group.clone(), shown_of(cx.value()), None);
+        // The same field as in `paint`: an app's text, or one an area gives, is told the unit here too.
+        let kind = self.shown_unit();
+        let units = cx.env.units();
+        let number = self.number(group.clone(), shown_of(cx.value()), kind.map(|kind| (kind, &units)));
         let select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
         let number = cx.built_child("number", number, Proposal::Ideal);
         let select = cx.built_child("unit", select, Proposal::Ideal);
@@ -246,10 +257,7 @@ impl Component for UnitSelect<'_> {
         let (number_rect, select_rect) = arrange(cx.content_rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
         let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
-        let kind = match self.unit.reborrow().get() {
-            Some(Mixed::Same(kind)) => Some(kind),
-            _ => None,
-        };
+        let kind = self.shown_unit();
         let shown = shown_of(cx.value());
         let start = cx.value().and_then(|value| *value);
         let units = cx.env.units();

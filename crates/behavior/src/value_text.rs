@@ -50,6 +50,9 @@ impl ValueText {
     /// decimals or a codec of its own ([`TextCx::own_decimals`]), which keeps those: the fields of `UnitSelect` and
     /// `ZoomField` and the sizes of `ConstraintFields` have one. A typed value keeps the decimals it was typed with.
     ///
+    /// Where a step lands is the field's own setting: Shift with Up goes from 201 to 210, and to 211 with the number
+    /// field's `shift_adds_ten` or `bar_steps`.
+    ///
     /// `write` has to show these decimals. When it writes others of its own, a step can leave a value it doesn't show.
     #[must_use]
     pub const fn decimals(mut self, decimals: fn(&TextCx<'_>) -> Option<RangeInclusive<usize>>) -> Self {

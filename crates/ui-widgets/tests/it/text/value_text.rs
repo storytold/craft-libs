@@ -11,6 +11,8 @@ use craft_ui::runtime::env::{Overrides, UnitKind, with_env};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{LinkedFields, LinkedLayout, NumberField, ZoomField};
 use egui::{Key, Modifiers, vec2};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Picas and points, "1p6", read and written by the app.
 static PICAS: ValueText = ValueText::new("trial.picas", read_picas, write_picas).unit(|_, _| String::new());
@@ -198,4 +200,87 @@ fn more_decimals_than_a_field_shows_are_the_most_it_shows() {
     let (fixture, _) = focused(1.0 / 3.0, |field| field.value_text(&MANY_PLACES));
     let field = fixture.focused_stop().expect("the field has the focus").0;
     assert_eq!(fixture.tree().value(field), Some("0.333333333333"));
+}
+
+/// Asks for the unit shown, as a text for lengths can.
+static NEEDS_UNIT: ValueText = ValueText::new(
+    "trial.needs-unit",
+    |text, cx| cx.read(text),
+    |value, cx| format!("{}*{}", cx.write(value), if UnitKind::of(cx).expect("the unit shown") == UnitKind::Inches { "in" } else { "other" }),
+);
+static NEEDS_UNIT_HERE: Change<NumberField<'static, Option<f64>>> =
+    NumberField::change("trial.needs-unit-here", |field, _| field.value_text(&NEEDS_UNIT));
+
+/// `UnitSelect` tells the text its unit wherever it asks, for a text of its own and for an area's.
+#[trial]
+fn a_unit_select_always_tells_the_unit() {
+    for own in [true, false] {
+        let texts = marked(move |ui| {
+            let units = [Entry::new(UnitKind::Centimetres, "cm"), Entry::new(UnitKind::Inches, "in")];
+            let change = |over: &mut Overrides| {
+                if !own {
+                    over.change(&NEEDS_UNIT_HERE);
+                }
+            };
+            with_env(ui, change, |ui| {
+                let select = UnitSelect::new("Width", Bind::given(Some(2.5)), Bind::given(UnitKind::Inches), &units);
+                let select = if own { select.value_text(&NEEDS_UNIT) } else { select };
+                select.show(ui);
+            });
+        });
+        assert_eq!(texts.len(), 1, "own: {own}, {texts:?}");
+        assert!(texts[0].starts_with("2.5*in"), "own: {own}, {texts:?}");
+    }
+}
+
+/// Up to two decimals.
+static HUNDREDTHS: ValueText = ValueText::new("trial.hundredths", |text, cx| cx.read(text), |value, cx| cx.write(value)).decimals(|_| Some(0..=2));
+static HUNDREDTHS_HERE: Change<NumberField<'static, Option<f64>>> =
+    NumberField::change("trial.hundredths-here", |field, _| field.value_text(&HUNDREDTHS));
+
+/// A fixed size keeps its own decimals under an app's text, so a small step changes it as it does without one.
+#[trial]
+fn a_fixed_size_steps_the_same_under_a_text() {
+    let stepped = |own: bool, area: bool| {
+        let size = Rc::new(Cell::new(Constraint::Size(64.0, 64.0)));
+        let held = size.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let change = |over: &mut Overrides| {
+                if area {
+                    over.change(&HUNDREDTHS_HERE);
+                }
+            };
+            with_env(ui, change, |ui| {
+                let fields = ConstraintFields::new(Bind::bound(&mut now));
+                let _ = if own { fields.value_text(&HUNDREDTHS) } else { fields }.show(ui);
+            });
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).first().expect("a side").clone();
+        fixture.click(&field).settle();
+        for _ in 0..2 {
+            fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
+        }
+        size.get()
+    };
+    let plain = stepped(false, false);
+    assert_ne!(plain, Constraint::Size(64.0, 64.0));
+    assert_eq!((stepped(true, false), stepped(false, true)), (plain, plain));
+}
+
+/// Never under ten.
+static TEN_AND_UP: ValueText = ValueText::new("trial.ten-and-up", |text, cx| cx.read(text).map(|value| value.max(10.0)), |value, cx| cx.write(value));
+
+/// A leading plus that adds waits for Enter, also where the app holds what it reads to a range.
+#[trial]
+fn a_relative_plus_waits_under_a_text_with_a_range() {
+    let (mut fixture, value) = focused(20.0, |field| field.value_text(&TEN_AND_UP));
+    for text in ["+", "1"] {
+        fixture.frame(typed(text)).settle();
+    }
+    assert_eq!(value.get(), Some(20.0));
+    fixture.frame(press(Key::Enter)).settle();
+    assert_eq!(value.get(), Some(21.0));
 }

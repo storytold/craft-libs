@@ -684,14 +684,14 @@ impl NumberCodec {
     }
 
     /// Whether `text` with a leading `+` stands for one number whatever the value was: with an app's text, when it
-    /// reads the same from two values.
+    /// reads the same from values near each other and far apart, since an app can hold what it reads to a range.
     #[doc(hidden)]
     pub fn plus_is_sign(&self, text: &str) -> bool {
         if self.app.is_none() {
             return self.writes_sign() || self.reader.leading_plus_is_absolute();
         }
         let from = |start| self.parse_unrounded(text, Some(start)).ok().and_then(|(value, _)| value);
-        from(1.0).is_some_and(|value| from(2.0) == Some(value))
+        from(1.0).is_some_and(|value| [2.0, -1e6, 1e6].into_iter().all(|start| from(start) == Some(value)))
     }
 
     /// The same codec writing the text an edit starts from ([`TextCx::editing`](crate::TextCx::editing)).

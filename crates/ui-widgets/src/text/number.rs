@@ -510,6 +510,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     app_decimals: Option<RangeInclusive<usize>>,
     /// The unit of a number whose unit the host shows as a control of its own ([`unit_beside`](Self::unit_beside)).
     unit_beside: Option<UnitKind>,
+    /// An app's text gives the field no decimals ([`keeps_decimals`](Self::keeps_decimals)).
+    keeps_decimals: bool,
     #[style_key]
     status_zoom: bool,
     /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
@@ -899,6 +901,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             app_text: None,
             app_decimals: None,
             unit_beside: None,
+            keeps_decimals: false,
             status_zoom: false,
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
@@ -1230,6 +1233,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.step(unit.step())
     }
 
+    /// Keeps the decimals of the field's unit under an app's text, for a control that reads the field at those.
+    pub(crate) fn keeps_decimals(mut self) -> Self {
+        self.keeps_decimals = true;
+        self
+    }
+
     /// Changes the options of the field's text part, those the field has no setter of its own for included.
     #[must_use]
     pub fn text_options(mut self, change: impl FnOnce(&mut TextOptions)) -> Self {
@@ -1539,7 +1548,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         match self.app_text {
             Some(text) => {
                 let max = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
-                let own = self.custom_codec().is_some() || self.fixed_decimals.is_some() || max.is_some() || self.truncate_display.is_some();
+                let own = self.keeps_decimals
+                    || self.custom_codec().is_some()
+                    || self.fixed_decimals.is_some()
+                    || max.is_some()
+                    || self.truncate_display.is_some();
                 codec.text(text, self.shown_kind().or(self.unit_beside).and_then(UnitKind::tag), own)
             }
             None => codec,

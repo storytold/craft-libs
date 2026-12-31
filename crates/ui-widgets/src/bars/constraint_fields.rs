@@ -347,7 +347,7 @@ impl Cells<'_> {
                     let reader = Env::of(ui).units().document_reader(c.unit, c.extent, c.pixels_per_inch, c.points_per_inch);
                     field.codec(NumberCodec::new(reader, c.decimals())).unit_kind(c.unit).own_context_menu()
                 } else {
-                    field.unit_kind(c.unit)
+                    field.unit_kind(c.unit).keeps_decimals()
                 };
             }
             let out = field.show(ui);
