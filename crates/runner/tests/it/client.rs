@@ -3,7 +3,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use craft_ipc::wire::MAX_PICTURES;
+use craft_ipc::wire::{MAX_CONNECTIONS, MAX_PICTURES};
 use craft_runner::protocol::{Click, JobSupport, JobType, Missing, Origin, Prompt, PromptError, ProtocolRange, method};
 use craft_runner::testing::{MODEL, StandInRunner};
 use serde_json::json;
@@ -176,7 +176,7 @@ fn a_runner_that_stops_ends_its_jobs_and_the_next_job_uses_the_next_runner() {
     assert_eq!(end(&runner.look()), Ok(Availability::NotInstalled));
 
     let next = StandInRunner::start_in(folder.path(), "stand-in-next").unwrap();
-    assert!(end(&red_click(&runner, &picture)).is_ok());
+    end(&red_click(&runner, &picture)).unwrap();
     assert_eq!(count(&next, "picture"), 1, "the new runner gets the picture");
 }
 
@@ -256,7 +256,7 @@ fn a_runner_with_other_jobs_or_without_its_model_says_so() {
     let runner = Runner::new(options(&stand_in));
     let picture = picture(&runner);
     stand_in.set_jobs(vec![JobSupport::ready(JobType::Other("upscale".into())), JobSupport::ready(JobType::Segment)]);
-    assert!(end(&red_click(&runner, &picture)).is_ok(), "an unknown job type does not disturb the known one");
+    end(&red_click(&runner, &picture)).expect("an unknown job type does not disturb the known one");
     stand_in.set_jobs(vec![JobSupport::ready(JobType::Other("upscale".into()))]);
     assert_eq!(end(&red_click(&runner, &picture)), Err(RunnerError::NotOffered(JobType::Segment)));
 
@@ -266,7 +266,7 @@ fn a_runner_with_other_jobs_or_without_its_model_says_so() {
     assert_eq!(end(&red_click(&runner, &picture)), Err(RunnerError::NotReady { job: JobType::Segment, missing }));
     end(&runner.install_model(MODEL)).unwrap();
     assert!(end(&runner.models()).unwrap()[0].installed);
-    assert!(end(&red_click(&runner, &picture)).is_ok());
+    end(&red_click(&runner, &picture)).unwrap();
     assert!(matches!(end(&runner.install_model("other")), Err(RunnerError::Refused { code, .. }) if code == "bad_params"));
 }
 
@@ -281,7 +281,7 @@ fn a_job_that_fails_leaves_the_connection_usable() {
     stand_in.set_failure(Some("no memory".into()));
     assert_eq!(end(&red_click(&runner, &picture)), Err(RunnerError::Failed("no memory".into())));
     stand_in.set_failure(None);
-    assert!(end(&red_click(&runner, &picture)).is_ok());
+    end(&red_click(&runner, &picture)).unwrap();
 
     // An answer that is not a progress report fails the job, and the runner does not keep it.
     stand_in.set_answer(method::JOB_PROGRESS, Some(json!({"state": "asleep"})));
@@ -388,7 +388,7 @@ fn a_share_outside_its_range_is_not_shown() {
         assert!(stand_in.wait_for_call(method::JOB_PROGRESS, asked + 2));
         assert_eq!(job.status(), JobStatus::Running(None), "{share}");
         stand_in.release();
-        assert!(end(&job).is_ok());
+        end(&job).unwrap();
     }
 }
 
@@ -406,8 +406,21 @@ fn a_job_with_a_picture_too_many_is_refused_and_the_others_go_on() {
     assert!(stand_in.wait_for_call(method::JOB_CANCEL, 1));
     let next = red_click(&runner, &pictures[MAX_PICTURES]);
     stand_in.release();
-    assert!(end(&next).is_ok());
-    assert!(jobs.iter().all(|job| end(job).is_ok()));
+    end(&next).unwrap();
+    for job in &jobs {
+        end(job).unwrap();
+    }
+}
+
+/// Each picture and each mask has a connection of its own, which gives its place back when it closes.
+#[test]
+fn more_jobs_than_the_runner_has_connections_end_one_after_another() {
+    let stand_in = StandInRunner::start().unwrap();
+    let runner = Runner::new(options(&stand_in));
+    for number in 0..=MAX_CONNECTIONS {
+        end(&red_click(&runner, &picture(&runner))).unwrap_or_else(|err| panic!("job {number}: {err}"));
+    }
+    assert_eq!(["picture", "mask"].map(|transfer| count(&stand_in, transfer)), [MAX_CONNECTIONS + 1; 2]);
 }
 
 #[test]
