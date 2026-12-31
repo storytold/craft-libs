@@ -1,21 +1,21 @@
 //! `Button`: a push button with an optional leading icon or picture, a trailing icon and a busy state.
 
-use super::face::{self, Arrangement, FaceLook, FaceSpec};
+use super::face::{self, Arrangement, Aside, FaceLook, FaceSpec};
 use crate::contract::{
-    Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
+    Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, Meta as _, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
     Styled as _, WordSetCx as _,
 };
-use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner};
+use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner, spinner};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
-use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
+use crate::runtime::env::{InDialogButtonRow, Label};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole, grown};
 use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
-    Rgba, Stateful, Variant,
+    Contrast, Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Color32, Rect, Response, Vec2};
@@ -32,7 +32,7 @@ const PICTURE: PartKey = PartKey::new("picture");
 const SIDE_MENU_HOVER_ALPHA: u8 = 26;
 /// The band of the page shown and of a press: its ink at about a sixth, a step above the hover's.
 const SIDE_MENU_SHOWN_ALPHA: u8 = 46;
-/// A disabled page's name and icon: the ink at a little under half.
+/// A disabled page's name and icon at standard contrast: the ink at a little under half.
 const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
 
 /// The style of a push button.
@@ -40,45 +40,85 @@ const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
 #[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), Variant::look(Emphasis::Ghost, Tone::Accent), super::FILLED])]
 #[non_exhaustive]
 pub struct ButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The label.
     #[style(text)]
-    text: TextLook,
-    /// The leading and trailing icons.
+    pub text: TextLook,
+    /// The leading and trailing icons. The large leading icon of a stacked button takes only its ink from here.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
+    /// The ink of the chord after the label and of the detail line under it: the variant's muted ink.
+    pub muted: Stateful<StyleColor>,
+    /// The sizes of a stacked button and, in a ribbon, the trailing arrow's.
+    #[style(closed = "the button is measured from the same tokens, not from this field; a `TokenAdjust` changes both")]
     face: FaceLook,
     /// The state overlay a tinted face carries over its fill.
-    overlay: Stateful<StyleColor>,
+    pub overlay: Stateful<StyleColor>,
+    /// Whether a tinted face shows without its tint while disabled.
+    #[style(closed = "`text` and `icon` hold the disabled ink that goes with it, for the tint or for the plain fill, and would keep the other")]
+    loses_tint: bool,
+    /// Whether the tint of a tinted face and its overlay stay inside the face's edge, so the edge shows around them: at high
+    /// contrast, where the tint does not stand out from the panel.
+    pub tint_inside: bool,
 }
 
 impl ButtonStyle {
     /// The style of a push button in `cx`; the split button shares it.
     pub(super) fn of(cx: &StyleCx<'_>) -> ButtonStyle {
         let (text, icon) = face::ink(cx);
+        let parts = face::off_parts(cx);
         ButtonStyle {
-            surface: face::surface(cx, &cx.variant_look()),
-            metrics: face::metrics(cx, &cx.variant_look()),
+            surface: face::surface(cx, &parts),
+            metrics: face::metrics(cx, &parts),
             focus: face::focus(cx),
             text,
             icon,
+            muted: cx.variant_look().muted,
             face: FaceLook::of(cx),
             overlay: cx.state_layer(),
+            loses_tint: false,
+            tint_inside: false,
         }
     }
 
-    /// The style of a button whose face is filled with `tint`: the label and icons read on it.
+    /// The height of a push button in `cx` where an app's adjustment makes it higher than the tokens do, else 0 ([`grown`]): a
+    /// component that gives its buttons a height of its own makes room by it.
+    pub(crate) fn grown_height(cx: &StyleCx<'_>) -> f32 {
+        if !cx.adjusts::<ButtonStyle>() {
+            return 0.0;
+        }
+        let height = |style: &ButtonStyle| {
+            let (padding, line) = (style.metrics.padding, style.text.line_height(&cx.tokens.typography));
+            (style.icon.side.max(line) + padding.top + padding.bottom).max(style.metrics.min_size.y)
+        };
+        let own = Button::style(cx, Button::new("").style_key());
+        let own_height = height(&own);
+        grown(height(&cx.adjusted_style(own)), own_height)
+    }
+
+    /// The style of a button whose face is filled with `tint`: the label and icons read on it. At high contrast a
+    /// disabled one has the plain button's disabled fill and ink in place of the tint, as other filled buttons do, and a
+    /// tint that does not show on the panel lies inside an edge.
     fn tinted(cx: &StyleCx<'_>, tint: Rgba) -> ButtonStyle {
         let mut style = ButtonStyle::of(cx);
+        let (parts, inside) = face::tinted_look(cx, Arrangement::Inline, tint);
+        style.surface = face::surface(cx, &parts);
+        style.tint_inside = inside;
         let ink = cx.ink_on(DataColor::new(cx.color(tint).egui()));
-        style.text = TextLook::new(TypeRole::Label, Stateful::new(ink));
-        style.icon = IconLook::new(super::small_icon(cx, cx.control().icon), Stateful::new(ink));
-        style.face.muted = Stateful::new(ink);
+        style.loses_tint = cx.contrast() == Contrast::High;
+        let disabled = if style.loses_tint { cx.color(cx.tokens.color.text.disabled) } else { ink };
+        let ink = Stateful::new(ink).off(States::new(ink, ink, ink, disabled));
+        style.text = TextLook::new(TypeRole::Label, ink.clone());
+        style.icon = IconLook::new(super::small_icon(cx, cx.control().icon), ink.clone());
+        style.muted = ink;
         style
     }
 }
@@ -242,6 +282,7 @@ pub struct Button<'a> {
     align: HAlign,
     /// The type role for the face's main text, such as a prominent value that opens a picker. By default
     /// the button's place supplies it. The chord and detail keep their own roles.
+    #[style_key]
     #[prop]
     text_role: Option<TypeRole>,
     /// A muted caption under the icon and label of an inline button. It is the accessible description unless
@@ -380,7 +421,7 @@ impl<'a> Button<'a> {
     }
 
     /// The face as it shows `label` in `style`, with `chord` after it: the painted text in its place when set.
-    fn spec<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, style: &'s ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         self.face_of(self.painted.as_ref().map_or(label, Label::as_str), style, chord)
     }
 
@@ -395,21 +436,21 @@ impl<'a> Button<'a> {
         cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
     }
 
-    /// The face showing `label` as it is, with `chord` after it. A requested role takes precedence over the place's.
-    fn face_of<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
+    /// The face showing `label` as it is, in the text look of `style`, with `chord` after it.
+    fn face_of<'s>(&'s self, label: &'s str, style: &'s ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         let detail_wrap = if self.wrap_detail { Wrap::Wrap } else { Wrap::Line };
         FaceSpec {
             arrangement: self.arrangement,
             label,
-            role: self.text_role.or((style.text.role != TypeRole::Label).then_some(style.text.role)),
+            text: &style.text,
             lead: self.icon.as_ref(),
             picture: self.picture.as_ref().map(|(aspect, _)| *aspect),
             trail: self.trailing_icon.as_ref(),
             loading: self.loading,
             mnemonic: None,
             align: self.align,
-            chord,
-            detail: self.detail.as_ref().map(|detail| (detail.as_str(), detail_wrap)),
+            chord: chord.map(|text| Aside { text, ink: &style.muted }),
+            detail: self.detail.as_ref().map(|detail| (Aside { text: detail.as_str(), ink: &style.muted }, detail_wrap)),
         }
     }
 
@@ -423,7 +464,8 @@ impl<'a> Button<'a> {
     }
 }
 
-/// A side menu's names and icons read in the ink of the surface it stands on, a disabled page's dimmed, and its bands
+/// A side menu's names and icons read in the ink of the surface it stands on, a disabled page's dimmed at standard
+/// contrast, and its bands
 /// are that ink laid thinly over the surface (hover lighter than the page shown), not the panel's state fills;
 /// translucent bands keep the rail's surface visible in every state. The row of the page shown (`on`) keeps its band,
 /// so the menu marks where the page is. Returns the ink and the band fill, for every control of the place (`Button`,
@@ -435,7 +477,9 @@ pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleCol
         Ink::Accent => cx.tokens.color.accent.text,
         _ => cx.tokens.color.text.normal,
     };
-    let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
+    let rest = cx.color(ink);
+    // At high contrast the dimmed ink would not read; the row's broken outline shows that the page is disabled.
+    let dim = if cx.contrast() == craft_theme::Contrast::High { rest } else { cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)) };
     let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
     let (clear, hover, shown) =
         (cx.color(Rgba::TRANSPARENT), cx.color(ink.with_alpha(SIDE_MENU_HOVER_ALPHA)), cx.color(ink.with_alpha(SIDE_MENU_SHOWN_ALPHA)));
@@ -464,13 +508,16 @@ impl Component for Button<'_> {
         // A button that opens a popup shows the on look while selected, as a toggle does: a menu that picks a channel
         // other than its default marks that it is set. A tinted face keeps its tint.
         if key.popup.is_some() && key.tint.is_none() {
-            let (off, on) = (cx.variant_look(), face::on_parts(cx));
+            let (off, on) = (face::off_parts(cx), face::on_parts(cx));
             style.surface = face::on_surface(cx, &off, &on);
             style.icon.color = style.icon.color.on(on.text.off);
             style.text.color = style.text.color.on(on.text.off);
         }
         if key.arrangement == Arrangement::Stacked {
-            let parts = face::arranged_look(cx, key.arrangement);
+            let parts = match key.tint {
+                Some(tint) => face::tinted_look(cx, key.arrangement, tint).0,
+                None => face::arranged_look(cx, key.arrangement),
+            };
             style.surface = face::surface(cx, &parts);
             style.metrics = face::stacked_metrics(cx, &parts);
         }
@@ -481,17 +528,15 @@ impl Component for Button<'_> {
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));
-            // A dialog's footer button stands a dialog button high.
-            if matches!(least, LeastWidth::DialogButton | LeastWidth::DialogSideButton) && key.arrangement == Arrangement::Inline {
-                style.metrics.min_size.y = cx.dialog_button_height();
-                // A scope's own footer button size ([`DialogButtonSize`]) over the size set's.
-                let asked = cx.env::<super::DialogButtonSize>();
-                if asked.width() > 0.0 {
-                    style.metrics.min_size.x = style.metrics.min_size.x.max(asked.width());
-                }
-                if asked.height() > 0.0 {
-                    style.metrics.min_size.y = asked.height();
-                }
+        }
+        // A dialog's footer button stands a dialog button high, and so does a button in the row beside it.
+        let footer_button = matches!(key.least_width, Some(LeastWidth::DialogButton | LeastWidth::DialogSideButton));
+        if (footer_button || cx.env::<InDialogButtonRow>().0) && key.arrangement == Arrangement::Inline {
+            // A scope's own footer button size ([`DialogButtonSize`]) over the size set's.
+            let asked = cx.env::<super::DialogButtonSize>();
+            style.metrics.min_size.y = if asked.height() > 0.0 { asked.height() } else { cx.dialog_button_height() };
+            if footer_button && asked.width() > 0.0 {
+                style.metrics.min_size.x = style.metrics.min_size.x.max(asked.width());
             }
         }
         if cx.env::<super::ControlPlace>() == super::ControlPlace::CallToAction {
@@ -528,9 +573,7 @@ impl Component for Button<'_> {
             // A place's icon is the large icon, not a control's standard one, set off from its name by a section gap: a
             // list of places reads by its icons (WordCraft's File rail: 18 pt icons, nearest token 20 pt, 12 pt before 14 pt names).
             style.icon = IconLook::new(style.icon.side.max(cx.tokens.size.icon.lg), text);
-            // The face paints by its gap and the measure by the metrics', so the two stay one.
-            style.face.gap = style.face.gap.max(cx.tokens.space.gap.section);
-            style.metrics.gap = style.face.gap;
+            style.metrics.gap = cx.control().gap.max(cx.tokens.space.gap.section);
             style.surface.fill = fill;
         }
         // A dropdown's closed box in place of the neutral push face, read as a select reads: the field's well and the
@@ -583,12 +626,13 @@ impl Component for Button<'_> {
             style.text.color = set_aside(&style.text.color);
             style.icon.color = set_aside(&style.icon.color);
         }
+        style.text.role = key.text_role.unwrap_or(style.text.role);
         style.surface = face::default_ring(cx, style.surface, key.default_ring, key.frame);
         style
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        if let Some(picture) = self.face_picture.as_mut() {
+        if let Some(picture) = cx.with_changes_in(&mut self.face_picture) {
             return cx.child("picture", picture, cx.proposal);
         }
         let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.words::<DisplayWords>()));
@@ -606,7 +650,7 @@ impl Component for Button<'_> {
             // The title reservation and style floor can widen the face before its caption wraps.
             let metrics = cx.style.metrics;
             let floor = metrics.least_width.unwrap_or(metrics.min_size.x) - metrics.padding.start - metrics.padding.end;
-            let width = cx.room.filter(|room| room.is_finite()).unwrap_or_else(|| size.x.max(floor));
+            let width = cx.room.filter(|room| room.is_finite()).unwrap_or_else(|| cx.least_band(size.x.max(floor)));
             size.y += cx.layout_at(&detail, width).size().y - cx.least(&detail).size().y;
         }
         size
@@ -690,8 +734,12 @@ impl Component for Button<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(tint) = self.tint {
             let shape = PaintShape::Rect(cx.rect, cx.style.surface.radius);
-            ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
-            ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
+            if !(cx.style.loses_tint && cx.state().is_disabled()) {
+                let surface = &cx.style.surface;
+                let face = if cx.style.tint_inside { face::inside_edge(ui, cx, surface, (cx.rect, surface.radius)) } else { shape.clone() };
+                ui.draw().data_fill(&face, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
+                ui.draw().fill(&face, cx.resolve(&cx.style.overlay));
+            }
             if let Some(stripe) = self.stripe {
                 let draw = ui.draw();
                 let edge = draw.width(StrokeWidth::Thin);
@@ -718,9 +766,12 @@ impl Component for Button<'_> {
         let chord = self.chord_text(cx.command.as_deref(), || (cx.env.os(), cx.words::<DisplayWords>()));
         let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         spec.mnemonic = self.shown_access_key(cx);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+        let busy = face::paint(ui, cx, &cx.style.icon, &cx.style.face, &spec, cx.content_rect);
         if cx.part_if_declared(SPINNER).is_some() {
             ui.face(SPINNER, Spinner::new().size(cx.resolved.size));
+        } else if let Some(rect) = busy {
+            // A button that is the face of another component's part declares no parts of its own.
+            spinner::draw(ui, cx, rect, cx.style.face.busy_inset, cx.resolve(&cx.style.icon.color));
         }
         if let (Some(part), Some((_, picture))) = (cx.part_if_declared(PICTURE), self.picture.take()) {
             // The button's name names the picture: shown unlabelled, it is no access node and senses nothing.

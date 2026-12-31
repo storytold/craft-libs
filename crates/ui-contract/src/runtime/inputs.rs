@@ -27,8 +27,8 @@ pub(crate) enum Input {
     Press,
     /// The keys held and whether a key arrived (`keys::input::down`, `keyed`).
     Keys,
-    /// The platform and window facts (`EnvView::shell`) and the viewport's safe rect (`areas::safe_rect`): its
-    /// content rect and the visible part of its monitor.
+    /// The platform and window facts (`EnvView::shell`), the window's focus (`WindowHost::focused`) and the viewport's
+    /// safe rect (`areas::safe_rect`): its content rect and the visible part of its monitor.
     Shell,
     /// The keyboard layout (`EnvView::keyboard_layout`).
     Keyboard,
@@ -36,12 +36,13 @@ pub(crate) enum Input {
     Caret,
     /// The keymap: the chords commands show (`commands::chord`, `bindings`, `holder`, a resolved command's chord).
     Keymap,
-    /// A drag session and its payloads (`drag::active`, `started`).
+    /// A drag session, its payloads and whether a target in another window holds the pointer (`drag::active`, `started`).
     Drag,
     /// Where key focus is (`focus::focused_rec`, `focus_in_scope`, `commands::focus_within`).
     Focus,
-    /// The key, text, IME, clipboard and AccessKit action events of the frame: a run that ends holding focus reads them
-    /// (`replay::close`), so any such event runs the views the focus is in, and an idle frame replays them.
+    /// The key, text, IME, clipboard and AccessKit action events of the frame, and the window losing the focus: a run that
+    /// ends holding focus reads them (`replay::close`), so any such event runs the views the focus is in, and an idle
+    /// frame replays them.
     Sent,
     /// The layers shown last frame (`overlay::is_open`, `any_open`, `top`, `family`, `entry`).
     Overlays,

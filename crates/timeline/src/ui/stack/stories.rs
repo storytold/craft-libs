@@ -206,7 +206,8 @@ const FOLDED_GROUP: [TrackId; 2] = [TrackId(4), TrackId(5)];
 /// lie. A press on a disclosure folds or opens its group.
 #[story(TrackStack<'static>, covers = [], drive = Drive::Never, title = "Track groups")]
 fn track_stack_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let folded = data.value("groupsFolded", [false, true]);
+    let state = data.value("groups", ([false, true], TimeView::new(Tick::ZERO, CURSOR_POINTS_PER_SECOND)));
+    let (folded, view) = (&mut state.0, &mut state.1);
     let tracks: Vec<TrackInfo<'_>> = ["Lead", "Kick", "Snare", "Pad", "Strings", "Bass"]
         .into_iter()
         .enumerate()
@@ -231,19 +232,17 @@ fn track_stack_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let words = Env::of(ui).words::<crate::ui::view::TimelineWords>();
     let source = Tracks::new(&tracks).groups(&groups);
     let none: [crate::model::ClipInfo<'_>; 0] = [];
-    let mut view = TimeView::new(Tick::ZERO, CURSOR_POINTS_PER_SECOND);
-    let shown =
-        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_29_97), Tick::from_seconds_f64(CURSOR_END_SECONDS))
-            .header_extent(header.extent())
-            .show(ui, |ui, _| {
-                TrackStack::new("Tracks", &header, &words).tracks(&tracks).groups(&groups).show_items(ui, &source, &mut |key, icx| {
-                    if let Some(group) = super::TrackGroup::find(&groups, *key) {
-                        return TrackRow::group(group, icx.cells().to_vec());
-                    }
-                    let at = tracks.iter().position(|t| t.id == *key).unwrap_or(0);
-                    TrackRow::new(&tracks[at], icx.cells().to_vec(), crate::ui::clips::ClipLane::new(&none), false, false)
-                })
-            });
+    let shown = TimelineView::new("Time", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_29_97), Tick::from_seconds_f64(CURSOR_END_SECONDS))
+        .header_extent(header.extent())
+        .show(ui, |ui, _| {
+            TrackStack::new("Tracks", &header, &words).tracks(&tracks).groups(&groups).show_items(ui, &source, &mut |key, icx| {
+                if let Some(group) = super::TrackGroup::find(&groups, *key) {
+                    return TrackRow::group(group, icx.cells().to_vec());
+                }
+                let at = tracks.iter().position(|t| t.id == *key).unwrap_or(0);
+                TrackRow::new(&tracks[at], icx.cells().to_vec(), crate::ui::clips::ClipLane::new(&none), false, false)
+            })
+        });
     let Some(out) = shown.inner else { return shown.output.into() };
     let mut fold = None;
     for event in &out.events {

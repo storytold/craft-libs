@@ -6,12 +6,14 @@
 mod access;
 mod allocate;
 mod containers;
+mod dialog_id;
 mod egui_import;
 mod egui_widget;
 mod entry;
 mod facts;
 mod global_state;
 pub(crate) use global_state::FS;
+mod json_integers;
 mod keys;
 mod layers;
 mod memory;
@@ -21,6 +23,7 @@ mod pipeline_only;
 mod platform;
 mod pointer;
 mod props;
+mod radio_row;
 mod registry_expansion;
 mod runtime_egui;
 mod scope;
@@ -29,6 +32,7 @@ mod sites;
 mod style;
 mod test_rules;
 mod text_edit;
+mod text_role;
 mod types;
 mod unsafe_allow;
 
@@ -42,7 +46,7 @@ use crate::report::Finding;
 use sites::Site;
 
 /// Every rule id of this module, for the marker and exemption validation in [`crate::RULES`].
-pub(crate) const IDS: [&str; 41] = [
+pub(crate) const IDS: [&str; 45] = [
     egui_import::ID,
     runtime_egui::ID,
     text_edit::ID,
@@ -51,6 +55,7 @@ pub(crate) const IDS: [&str; 41] = [
     access::ID,
     layers::ID,
     memory::ID,
+    json_integers::ID,
     keys::ID,
     pointer::ID,
     motion::ID,
@@ -58,7 +63,6 @@ pub(crate) const IDS: [&str; 41] = [
     platform::ID,
     test_rules::LAYOUT,
     test_rules::KIT,
-    test_rules::HARNESS,
     test_rules::CFG_TEST,
     test_rules::LITERAL_SIZE,
     test_rules::IGNORED,
@@ -76,6 +80,8 @@ pub(crate) const IDS: [&str; 41] = [
     style::TOKEN_READ,
     style::INSTANCE_SETTER,
     style::TO_EGUI,
+    style::OPEN,
+    text_role::ID,
     entry::ID,
     shape::SHADOW,
     shape::WIDGET,
@@ -84,12 +90,14 @@ pub(crate) const IDS: [&str; 41] = [
     unsafe_allow::ID,
     registry_expansion::ID,
     global_state::ID,
+    radio_row::ID,
+    dialog_id::ID,
 ];
 
 type Check = fn(&Cx<'_>, &mut Vec<Finding>);
 
 /// REGISTRY: add a rule by adding its `check` here and its ids to [`IDS`].
-const REGISTRY: [Check; 23] = [
+const REGISTRY: [Check; 27] = [
     egui_import::check,
     runtime_egui::check,
     text_edit::check,
@@ -98,6 +106,7 @@ const REGISTRY: [Check; 23] = [
     access::check,
     layers::check,
     memory::check,
+    json_integers::check,
     keys::check,
     pointer::check,
     motion::check,
@@ -108,11 +117,14 @@ const REGISTRY: [Check; 23] = [
     pipeline_only::check,
     props::check,
     style::check,
+    text_role::check,
     entry::check,
     shape::check,
     unsafe_allow::check,
     registry_expansion::check,
     global_state::check,
+    radio_row::check,
+    dialog_id::check,
 ];
 
 /// One file as the rules see it.
@@ -120,6 +132,8 @@ pub(crate) struct Cx<'a> {
     pub path: &'a Path,
     pub scope: &'a dyn RuleScope,
     pub file: &'a syn::File,
+    /// Whether test code is checked too.
+    pub include_tests: bool,
     pub sites: Vec<Site>,
     pub types: types::Types,
 }
@@ -176,6 +190,7 @@ pub(crate) fn analyze_file(file: &syn::File, path: &Path, scope: &dyn RuleScope,
         path,
         scope,
         file,
+        include_tests,
         sites: sites::collect(file, include_tests),
         types: types::collect(file).overlaid(&scope.crate_types(path).cloned().unwrap_or_default()),
     };

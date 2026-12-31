@@ -23,6 +23,36 @@ fn test_detect_legacy_formats() {
 }
 
 #[test]
+fn jacosub_without_a_header_is_not_vplayer() {
+    let one = "0:00:01.00 0:00:03.00 D0 Hello\n";
+    let three = "0:00:01.00 0:00:03.00 D0 Hello\n\n 0:00:04.00\t0:00:05.00 D0 World\n0:00:06.00 0:00:07.00 D0 Bye\n";
+    for (text, cues) in [
+        (one, vec![(ms(1000), ms(3000), "Hello")]),
+        (three, vec![(ms(1000), ms(3000), "Hello"), (ms(4000), ms(5000), "World"), (ms(6000), ms(7000), "Bye")]),
+    ] {
+        for ext in [None, Some("jss"), Some("txt")] {
+            assert_eq!(detect(text.as_bytes(), ext), Some(Format::JacoSub), "{text:?} {ext:?}");
+        }
+        let doc = parse(text.as_bytes(), Format::JacoSub).expect("parse");
+        let got: Vec<_> = doc.cues.iter().map(|c| (c.start, c.end, c.text.as_str())).collect();
+        assert_eq!(got, cues, "{text:?}");
+    }
+    // VPlayer captions that speak of times.
+    for text in [
+        "00:00:01.00=At 12:30. sharp\n",
+        "00:00:01.00=12:30. 13:30. sharp\n",
+        "00:00:01.00 @123 mentions\n",
+        "00:00:01.00 0:00:03.00 left\n00:00:04.00 Hello\n",
+    ] {
+        assert_eq!(detect(text.as_bytes(), None), Some(Format::VPlayer), "{text:?}");
+    }
+    // A file named as VPlayer's is VPlayer when every line fits both.
+    let both = b"00:00:01.00 00:00:02.50 is the record\n";
+    assert_eq!(detect(both, Some("vpl")), Some(Format::VPlayer));
+    assert_eq!(detect(both, None), Some(Format::JacoSub));
+}
+
+#[test]
 fn test_pjs_roundtrip_and_edge_cases() {
     let doc = Document {
         cues: vec![

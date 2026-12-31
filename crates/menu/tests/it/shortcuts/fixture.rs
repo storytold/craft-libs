@@ -97,6 +97,11 @@ impl Rig {
         Rig::build(km, options, None, Some(holds))
     }
 
+    /// A Mac dialog over the fixture catalog with sets, whose hold setting is `holds`.
+    pub(crate) fn mac_with_sets_and_holds(profiles: Profiles, holds: HoldSetting) -> Rig {
+        Rig::build(keymap(Platform::Mac), options(), Some((profiles, builtins())), Some(holds))
+    }
+
     fn build(km: Keymap, options: Options, sets: Option<(Profiles, Vec<(&'static str, Overrides)>)>, holds: Option<HoldSetting>) -> Rig {
         let shared = Rc::new(RefCell::new(Shared { km, state: DialogState::new(), options, sets, holds, outcomes: Vec::new(), jobs: Vec::new() }));
         let pass = shared.clone();
@@ -112,6 +117,18 @@ impl Rig {
         fixture.os(os).room(egui::vec2(1000.0, 700.0));
         fixture.settle();
         Rig { fixture, shared }
+    }
+
+    /// Replaces the keymap as an app does when its commands change, with the catalog `edit` leaves and the user's
+    /// overrides as they were, and runs the passes that show it.
+    pub(crate) fn replace_commands(&mut self, edit: impl FnOnce(&mut Vec<CommandDef>)) {
+        let mut shared = self.shared.borrow_mut();
+        let mut catalog = shared.km.catalog().to_vec();
+        edit(&mut catalog);
+        let (scopes, platform, overrides) = (shared.km.scopes().clone(), shared.km.platform(), shared.km.overrides().clone());
+        shared.km = Keymap::new(catalog, scopes, platform).with_overrides(overrides);
+        drop(shared);
+        self.pass();
     }
 
     /// A dialog on the fixture catalog for `platform`, with the options `tune` sets.
@@ -148,6 +165,13 @@ impl Rig {
             .filter(|name| name.contains(part))
             .map(str::to_owned)
             .collect()
+    }
+
+    /// The descriptions of the nodes of `role` named exactly `name`, empty for a node without one.
+    pub(crate) fn descriptions(&self, role: Role, name: &str) -> Vec<String> {
+        let tree = self.fixture.tree();
+        let named = self.fixture.by_role(role).into_iter().filter(|node| tree.name_of(node.node) == Some(name));
+        named.map(|node| tree.description_of(node.node).unwrap_or_default().to_owned()).collect()
     }
 
     /// Whether a node of `role` is named exactly `name`.

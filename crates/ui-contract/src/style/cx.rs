@@ -59,6 +59,12 @@ pub enum GlyphRole {
     PrimaryTransport,
 }
 
+/// The opacity of the host's ink in the hover fill of a ghost button on a fill of its host (`StyleCx::on_fill`), as a
+/// side menu's rows tint under the pointer.
+const ON_FILL_HOVER_ALPHA: u8 = 26;
+/// The opacity of the host's ink in that button's pressed fill.
+const ON_FILL_PRESSED_ALPHA: u8 = 46;
+
 /// What `fn style` gets. Tokens are read here and nowhere else.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
@@ -87,15 +93,34 @@ pub struct StyleCx<'a> {
     host: Option<&'a Stateful<StyleColor>>,
     /// The muted text colour of the host part, when the host has one.
     host_muted: Option<&'a Stateful<StyleColor>>,
+    /// Whether this component is a face on a fill of its host that `host` reads on (`PaintUi::face_on_fill`).
+    on_fill: bool,
     /// The line height per point of text of the interface face, as the scope's frame began.
     line_ratio: f32,
-    ctx: &'a Context,
+    pub(crate) ctx: &'a Context,
     values: &'a AppValues,
+    /// The adjustments of the instance the style is for; the key folds them in.
+    adjust: Option<&'a super::Adjustments>,
     /// The component whose motion memory `exiting` reads, and the motion policy it runs under; set by the collection
     /// hook for the layout it asks of the component.
     owner: Option<(Id, MotionPolicy)>,
     /// The `Ui` a collection's layout hook measures faces in; none elsewhere.
     pub(crate) measuring: Option<&'a egui::Ui>,
+    /// The shared styles being resolved, in whose adjustments this context is; the key folds them in.
+    within: Option<&'a Within<'a>>,
+}
+
+/// A shared style that is being resolved ([`shared_style`](super::shared_style)), and those around it.
+pub(super) struct Within<'a> {
+    style: std::any::TypeId,
+    outer: Option<&'a Within<'a>>,
+}
+
+impl<'a> Within<'a> {
+    /// `S` inside what `cx` is within.
+    pub(super) fn new<S: super::ComponentStyle>(cx: &StyleCx<'a>) -> Self {
+        Within { style: std::any::TypeId::of::<S>(), outer: cx.within }
+    }
 }
 
 /// A variant's look as style parts.
@@ -196,11 +221,14 @@ impl<'a> StyleCx<'a> {
             glyphs: GlyphRole::Control,
             host: None,
             host_muted: None,
+            on_fill: false,
             line_ratio,
             ctx,
             values,
+            adjust: None,
             owner: None,
             measuring: None,
+            within: None,
         }
     }
 
@@ -244,7 +272,7 @@ impl<'a> StyleCx<'a> {
 
     /// Runs `f` with the root style at the tokens `scope` resolves, for code that has a context and no `Ui`.
     pub fn with_root_scoped<R>(ctx: &Context, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
-        let env = crate::runtime::env::Env::of_root(ctx).derive_local(|scoped| scope.apply(ctx, scoped));
+        let env = crate::runtime::env::Env::of_root(ctx).derive(|scoped| scope.apply(ctx, scoped));
         f(&StyleCx::of_env(ctx, &env))
     }
 
@@ -288,16 +316,81 @@ impl<'a> StyleCx<'a> {
         crate::runtime::motion::peek_exiting(self.ctx, id, policy, name, spec, &listed)
     }
 
+    /// Makes this the context of an instance whose own adjustments are `adjust`, in place of those it has. The key tells
+    /// the two apart, also where the new instance has none.
+    #[inline]
+    pub(crate) fn set_adjust(&mut self, adjust: Option<&'a super::Adjustments>) {
+        if self.adjust != adjust {
+            (self.adjust, self.key) = (adjust, self.key.folded(adjust.map_or(0, super::Adjustments::key)));
+        }
+    }
+
+    /// Fills in what the pipeline knows of one instance: its surface ink, the glyph role its icon-only buttons show and
+    /// its adjustments. In place, since the context is built for every component shown.
+    #[inline]
+    pub(crate) fn of_instance(&mut self, ink: Ink, glyphs: GlyphRole, adjust: Option<&'a super::Adjustments>) {
+        (self.surface_ink, self.key) = (ink, self.key.folded(ink.key()));
+        if glyphs != GlyphRole::Control {
+            (self.glyphs, self.key) = (glyphs, self.key.folded(glyphs as u64 + 1));
+        }
+        self.set_adjust(adjust);
+    }
+
+    /// `style` with the app's adjustments and those of the scopes around the component run on it. The pipeline runs them
+    /// on every component's style; a style function that takes values from another component's style passes what that
+    /// function returned through here, `cx.adjusted_style(ListRow::style(cx, key))`, so an adjustment reaches both. An
+    /// `Adjust` that branches on `cx.variant` sees the variant of the component this context is for, not the other one's.
+    /// A style function never passes its own component's style through it, or the adjustments run twice.
+    pub fn adjusted_style<S: super::ComponentStyle>(&self, mut style: S) -> S {
+        #[cfg(feature = "suite")]
+        crate::testing::suite::adjusted::fields::saw(&style);
+        super::adjust::run(&super::replacements::Frozen::adjustments(self.ctx), &mut style, self);
+        self.values.get::<super::Adjustments>().run(&mut style, self);
+        style
+    }
+
+    /// Whether an adjustment of the app, of the scopes around or of the instance changes the style `S` here. Code that
+    /// builds another component's style only to compare it with the adjusted one asks this first and builds nothing where
+    /// the answer is no: a style built outside the pipeline is not cached, so it would cost that work in every frame.
+    pub fn adjusts<S: super::ComponentStyle>(&self) -> bool {
+        // The suite learns from `adjusted_style` which styles reach a story, before it adjusts any.
+        #[cfg(feature = "suite")]
+        if crate::testing::suite::adjusted::fields::watching() {
+            return true;
+        }
+        self.adjust.is_some_and(super::Adjustments::has::<S>)
+            || self.values.get::<super::Adjustments>().has::<S>()
+            || super::adjust::has::<S>(&super::replacements::Frozen::adjustments(self.ctx))
+    }
+
+    /// Runs the adjustments of the instance the style is for on `style`.
+    pub(crate) fn adjust_instance<S: super::ComponentStyle>(&self, style: &mut S) {
+        if let Some(adjust) = self.adjust {
+            adjust.run(style, self);
+        }
+    }
+
+    /// Whether this context is that of an adjustment of the shared style `S`, or of a style one asked for.
+    pub(super) fn is_within<S: super::ComponentStyle>(&self) -> bool {
+        std::iter::successors(self.within, |within| within.outer).any(|within| within.style == std::any::TypeId::of::<S>())
+    }
+
+    /// The same context inside `within`. The key folds in both that and the tokens, which a replaced style may have put
+    /// in place of the scope's: a style resolved here can differ from the one elsewhere.
+    pub(super) fn within<'b>(&'b self, within: &'b Within<'b>) -> StyleCx<'b> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        within.style.hash(&mut hasher);
+        let mut cx: StyleCx<'b> = *self;
+        cx.key = self.key.with_tokens(self.tokens.key()).folded(hasher.finish());
+        cx.within = Some(within);
+        cx
+    }
+
     /// The same context with another variant.
     #[doc(hidden)]
     pub fn with_variant(&self, variant: Variant) -> StyleCx<'a> {
         StyleCx { variant, ..*self }
-    }
-
-    /// The same context in a scope whose icon-only buttons show their glyph in `role`.
-    pub(crate) fn with_glyphs(&self, role: GlyphRole) -> StyleCx<'a> {
-        let key = if role == GlyphRole::Control { self.key } else { self.key.folded(role as u64 + 1) };
-        StyleCx { glyphs: role, key, ..*self }
     }
 
     /// The same context for a component shown as the face of a part whose text colour is `ink` and whose muted text
@@ -305,6 +398,20 @@ impl<'a> StyleCx<'a> {
     pub(crate) fn hosted(&self, ink: &'a Stateful<StyleColor>, muted: Option<&'a Stateful<StyleColor>>) -> StyleCx<'a> {
         let key = muted.map_or(self.key.folded(ink_hash(ink)), |muted| self.key.folded(ink_hash(ink)).folded(ink_hash(muted)));
         StyleCx { host: Some(ink), host_muted: muted, key, ..*self }
+    }
+
+    /// The same context for a face on a fill of its host, `ink` being the ink the host pairs with that fill
+    /// (`PaintUi::face_on_fill`). The key tells it from a face `hosted` in the same ink.
+    pub(crate) fn hosted_on_fill(&self, ink: &'a Stateful<StyleColor>) -> StyleCx<'a> {
+        let hosted = self.hosted(ink, Some(ink));
+        StyleCx { on_fill: true, key: hosted.key.folded(1), ..hosted }
+    }
+
+    /// Whether this component is shown as a face on a fill of its host, such as a button on a selected row
+    /// (`PaintUi::face_on_fill`). The neutral ghost look and `quiet_ink` read in the host's ink there; a style that sets
+    /// a panel ink of its own leaves it out.
+    pub fn on_fill(&self) -> bool {
+        self.on_fill
     }
 
     /// An app value set by a scope. Its hash is part of the style cache key.
@@ -346,9 +453,9 @@ impl<'a> StyleCx<'a> {
         self.color(craft_theme::ensure_contrast(Rgba::from(color.0), on, craft_theme::text_contrast_min(self.contrast())))
     }
 
-    /// The one builder of the focus ring: the line's focus colour at the medium stroke, on the shape's edge.
+    /// The shared focus ring: the line's focus colour at the medium stroke, on the shape's edge.
     pub fn focus_look(&self) -> FocusLook {
-        FocusLook::new(egui::Stroke::new(self.tokens.stroke.focus, self.color(self.tokens.color.line.focus).egui()), 0.0)
+        super::paint::focus_look(self.tokens)
     }
 
     /// The colour text and icons of `tone` read in.
@@ -382,7 +489,11 @@ impl<'a> StyleCx<'a> {
 
     /// The ink of a glyph that acts on a click without a face of its own (a disclosure, a list row's toggle cell):
     /// `text.muted` at rest, `text.normal` under the pointer and while pressed, `text.disabled` when disabled, on or off.
+    /// On a fill of its host ([`on_fill`](Self::on_fill)) it is the host's ink.
     pub fn quiet_ink(&self) -> Stateful<StyleColor> {
+        if let Some(ink) = self.host.filter(|_| self.on_fill) {
+            return ink.clone();
+        }
         let text = &self.tokens.color.text;
         let (muted, normal, off) = (self.color(text.muted), self.color(text.normal), self.color(text.disabled));
         Stateful::new(muted).off(States::new(muted, normal, normal, off))
@@ -448,6 +559,13 @@ impl<'a> StyleCx<'a> {
             Ink::Muted => c.muted,
             Ink::Tone(tone) => tone.ink(self.tokens),
         })
+    }
+
+    /// The colour of text on `surface`: the ink of its kind, or of the surface around the component where it has none, and
+    /// `text.disabled` when disabled.
+    pub fn text_on(&self, surface: &SurfaceLook) -> Stateful<StyleColor> {
+        let ink = self.ink(surface.kind.map_or(self.surface_ink, |kind| kind.ink()));
+        Stateful::new(ink).off(States::new(ink, ink, ink, self.color(self.tokens.color.text.disabled)))
     }
 
     /// The height, icon side, padding, gap and field widths of a control at the ambient size.
@@ -562,6 +680,33 @@ impl<'a> StyleCx<'a> {
         edge
     }
 
+    /// The surface of a part a component paints itself (a knob, a fader's cap) while disabled, from its enabled `style`.
+    /// At standard contrast it is [`SurfaceStyle::disabled`](super::SurfaceStyle::disabled) with a line edge in `edge`. At
+    /// high contrast the part is hollow: the disabled fill in a hairline of the disabled ink, whatever its fill and edge
+    /// are while enabled.
+    pub fn disabled_surface(&self, style: &super::SurfaceStyle, edge: Rgba) -> super::SurfaceStyle {
+        let colors = &self.tokens.color;
+        let fill = self.color(colors.state.disabled_fill).egui();
+        if self.contrast() == Contrast::Standard {
+            return style.disabled(fill, self.color(edge).egui());
+        }
+        let line = egui::Stroke::new(self.tokens.stroke.thin, self.color(colors.text.disabled).egui());
+        super::SurfaceStyle { fill, edge: super::SurfaceEdge::Border(line), shadow: None, ..*style }
+    }
+
+    /// The ink of a disabled label on `fill` over the panel: `text.disabled`, moved at high contrast where it does not
+    /// read there, such as on a selection's fill.
+    pub fn disabled_ink_on(&self, fill: Rgba) -> StyleColor {
+        let colors = &self.tokens.color;
+        self.color(match self.contrast() {
+            Contrast::High => {
+                let ground = craft_theme::over(fill, colors.surface.panel);
+                craft_theme::ensure_contrast(colors.text.disabled, ground, craft_theme::non_text_contrast_min(Contrast::High))
+            }
+            Contrast::Standard => colors.text.disabled,
+        })
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so
@@ -670,14 +815,18 @@ impl<'a> StyleCx<'a> {
         marker_look(self.tokens)
     }
 
-    /// The look of a scroll bar.
+    /// The look of a scroll area's bar ([`scroll_style`](Self::scroll_style)).
     pub fn scroll_bar(&self) -> ScrollBarLook {
-        super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
+        self.scroll_style().floating.clone()
     }
 
-    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`.
+    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`: a docked bar's, or that of
+    /// a canvas's floating bar, which is thin at rest whatever the app's `ScrollBarRest`.
     pub fn scroll_bar_of(&self, kind: ScrollBarKind) -> ScrollBarLook {
-        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>(), self.env::<super::ScrollBarSize>())
+        match kind {
+            ScrollBarKind::Docked => self.scroll_style().docked.clone(),
+            ScrollBarKind::Floating => self.canvas_scroll_bar(kind, false),
+        }
     }
 
     /// The state layer: the theme's hover and press fills, clear at rest and while disabled. A part declared
@@ -696,7 +845,10 @@ impl<'a> StyleCx<'a> {
         reset_mark_look(self.tokens)
     }
 
-    /// The look of the instance's variant as style parts.
+    /// The look of the instance's variant as style parts. On a fill of its host ([`on_fill`](Self::on_fill)) the
+    /// neutral ghost look takes the host's ink, and its hover and pressed fills are translucent tints of that ink, so the
+    /// host's fill shows through them. At high contrast every filled variant takes the disabled fill and ink while
+    /// disabled, whatever its tone.
     pub fn variant_look(&self) -> VariantParts {
         let mut look: VariantLook = self.variant.resolve(self.tokens);
         if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid | craft_theme::variant::Emphasis::Primary, .. } =
@@ -709,6 +861,14 @@ impl<'a> StyleCx<'a> {
             look.text.disabled = neutral.text.disabled;
             look.muted.disabled = neutral.muted.disabled;
         }
+        // A dimmed tone is taken for an enabled one at high contrast: a filled variant loses its fill while disabled,
+        // and its label reads in the disabled ink on the disabled fill.
+        if self.contrast() == Contrast::High && look.fill.disabled.a() > 0 {
+            let colors = &self.tokens.color;
+            look.fill.disabled = colors.state.disabled_fill;
+            look.text.disabled = colors.text.disabled;
+            look.muted.disabled = colors.text.disabled;
+        }
         let states = |s: States<Rgba>| {
             let c = |c: Rgba| self.color(c);
             Stateful::new(c(s.rest)).off(States::new(c(s.rest), c(s.hover), c(s.pressed), c(s.disabled)))
@@ -720,13 +880,21 @@ impl<'a> StyleCx<'a> {
             RadiusStep::Full => craft_theme::Radius::Full.px(),
             _ => radius.control,
         };
-        VariantParts {
+        let mut parts = VariantParts {
             fill: states(look.fill),
             text: states(look.text),
             muted: states(look.muted),
             edge: look.edge.map(states),
             radius: UiTokens::corner(px),
+        };
+        if let Some(ink) = self.host.filter(|_| self.on_fill && self.variant == Variant::GHOST) {
+            let tint = |alpha: u8| self.color(Rgba::from(ink.off.rest.egui()).with_alpha(alpha));
+            let clear = self.color(Rgba::TRANSPARENT);
+            parts.fill = Stateful::new(clear).off(States::new(clear, tint(ON_FILL_HOVER_ALPHA), tint(ON_FILL_PRESSED_ALPHA), clear));
+            parts.text = ink.clone();
+            parts.muted = ink.clone();
         }
+        parts
     }
 
     /// The token group `G` for this token set: derived from the tokens with the theme's values under `G::PATH` laid
