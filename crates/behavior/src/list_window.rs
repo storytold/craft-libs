@@ -76,6 +76,14 @@ impl Measurement {
         self.keep = (old.is_finite() && new.is_finite()).then_some((old, new));
         self
     }
+
+    /// The top of the row keeps its place where it is on screen, and the row grows or shrinks below it. For a card or section
+    /// that the person opens or closes by its own header: give this with every step of an animated fold. Without it the row
+    /// that covers most of the view stays, which may be one below, and the header moves away from the pointer.
+    #[must_use]
+    pub fn keeping_top(self) -> Self {
+        self.keeping(0.0, 0.0)
+    }
 }
 
 /// What became of a [`Measurement`].
@@ -187,14 +195,28 @@ pub enum WindowRows<K> {
     NotReady {
         /// The rows to measure.
         work: MeasureWork<K>,
-        /// Whether the person moved the view since the last paint, or there was none. Then paint `known` and placeholders in
-        /// `gaps`. If not, as when a new width takes more than one pass to measure, the rows painted last can stay as they
-        /// are until the window is ready.
+        /// Whether the person moved the view since the last paint, or there was none. If not, leave what is on screen as it
+        /// is, rows and placeholders, until the window is ready: so it is while a new width takes more than one pass to
+        /// measure, and after `known` was painted. If so, see `last_shows`.
         moved: bool,
-        /// The rows whose places do not hang on a guess: every row from them to the one that names the position is measured.
-        /// After a short scroll these are the rows that were painted before and are still in view. They stay there once the
-        /// rest is measured, unless the content turns out to end in or near the view, which moves to its edge then; where it
-        /// does so by the guesses, no row is given.
+        /// Whether a row that was in view at the last paint still is, by the guesses. Then leave the last frame on screen,
+        /// not scrolled, until the window is ready: nothing jumps or flashes, for a delay of a frame or so. Otherwise
+        /// nothing of that frame would remain: paint `known`, and placeholders in `gaps`, and tell
+        /// [`painted`](ListWindow::painted).
+        ///
+        /// A view that must follow the scroll at once can paint `known` and the placeholders in both cases, but near an end
+        /// of the content `known` is empty and all rows give way to placeholders for that time.
+        last_shows: bool,
+        /// The rows whose places do not hang on how long another row is: every row from them to the one that names the
+        /// position is measured. After a short scroll these are the rows that were painted before and are still in view.
+        ///
+        /// They can still move in one case: the content turns out to end, or to start, inside the view, and moves to the view's
+        /// edge. Where the guesses say so already, no row is given; so this takes guesses that are too long, close to an end.
+        /// It is rare where the rows next to the view are measured ahead with
+        /// [`take_measure_work`](ListWindow::take_measure_work).
+        ///
+        /// None are given either where all of them would be under the insets, or while a row to reveal at the nearer edge waits
+        /// for the rows in view.
         known: BuiltRows<K>,
         /// The other rows in view, at most two ranges: before the known ones and after them, or one if none is known.
         gaps: Vec<RowGap>,
@@ -416,7 +438,8 @@ struct Hold {
 ///   in or is edited, is taken to change at its end: its top stays. This is a row that is given a new extent, with
 ///   [`mark_pending`](Self::mark_pending) before it or not. A row that is measured again after
 ///   [`mark_all_pending`](Self::mark_all_pending), as at another width, stays at the same fraction; so does one that was
-///   marked both ways. With [`Measurement::keeping`] the place it names stays instead.
+///   marked both ways. With [`Measurement::keeping`] the place it names stays instead, and with
+///   [`Measurement::keeping_top`] the top of a card that is opened by its header.
 /// - If it is removed, or so short now that all of it would be above the view, the row that covered the next largest part
 ///   is held, where it was painted. If none in view is left, the rows that came in their place show, as far down as the
 ///   removed ones were scrolled, or as far as they go; as many rows as were removed take their places one for one.
@@ -450,8 +473,9 @@ struct Hold {
 /// extent, as a drag of the thumb does by the scroll bar. Where all rows have the extent 0 any of them may show once it is
 /// measured, so all are asked for at once: measure with a budget.
 ///
-/// While rows are missing, [`WindowRows::NotReady`] gives those whose places are known all the same, so that a scroll keeps
-/// showing them, and the gaps for placeholders.
+/// While rows are missing, [`WindowRows::NotReady`] says what to show: the frame painted last, as long as one of its rows
+/// would remain; otherwise the rows whose places are known and placeholders in the gaps. Hand such known rows to `painted`
+/// too: they stay from then on.
 ///
 /// Between passes measure what [`take_measure_work`](Self::take_measure_work) gives, so that rows are measured before
 /// they come near the view.
@@ -471,6 +495,8 @@ struct Hold {
 ///
 /// - A scroll past more than 128 rows that are not measured lands about as far on as asked: how long the rows it passed are
 ///   is not known. Nothing moves once it is there.
+/// - A known row that was painted before the window was ready can still move, if the content turns out to end in the view and
+///   the guesses said that it does not ([`WindowRows::NotReady`]).
 /// - The thumb stays under the pointer while it is held, so on release it may stand elsewhere than the position is.
 ///   [`thumb_release`](Self::thumb_release) gives both shares to ease it from one to the other.
 /// - The start and the end of the bar are those of the content now: with rows added above during a hold, the thumb drawn to
@@ -501,6 +527,8 @@ pub struct ListWindow<K> {
     start_attached: bool,
     /// Whether the person moved the view since the last paint, or there was none.
     moved: bool,
+    /// The rows in view at the last paint.
+    shown: Vec<K>,
     hold: Option<Hold>,
     /// Whether the last move was toward the start.
     backward: bool,
@@ -533,6 +561,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             start_anchored: false,
             start_attached: true,
             moved: true,
+            shown: Vec::new(),
             hold: None,
             backward: false,
             toward: None,
@@ -664,7 +693,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         if !pending.is_empty() {
             let keys = pending.filter_map(|nth| self.key_at(self.rows.nth(nth, Among::Pending)?).cloned()).collect();
             let (known, gaps) = self.known_rows((at, top), needed);
-            return WindowRows::NotReady { work: MeasureWork { keys, epoch: self.epoch }, moved: self.moved, known, gaps };
+            let view = self.in_view(at, top);
+            let last_shows = self.shown.iter().any(|key| self.index_of(key).is_some_and(|row| view.contains(&row)));
+            return WindowRows::NotReady { work: MeasureWork { keys, epoch: self.epoch }, moved: self.moved, last_shows, known, gaps };
         }
 
         let mut reach = self.reach(at, top);
@@ -709,15 +740,22 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         let sure = match &self.place {
             Place::Rest(Rest::Start) => !ends || !self.end_aligned,
             Place::Rest(Rest::End) => to > at && (!starts || self.end_aligned),
-            Place::At(spot) => !starts && !ends && self.aim.is_none() && self.is_sure(spot, at, to > at),
+            Place::At(spot) => !starts && !ends && self.is_sure(spot, at, to > at),
         };
         let view = self.in_view(at, top);
         let shown = from.max(view.start)..to.min(view.end);
-        if !sure || shown.is_empty() {
-            return (BuiltRows { range: at..at, rows: Vec::new() }, vec![gap(view)]);
+        // Where a row to reveal goes is not known before all in view is measured, and with it everything else.
+        let none = |gap: RowGap| (BuiltRows { range: at..at, rows: Vec::new() }, vec![gap]);
+        if !sure || self.aim.is_some() || shown.is_empty() {
+            return none(gap(view));
         }
         let reach = self.reach(at, top);
         let known = self.build((at, top), from.max(reach.start)..to.min(reach.end));
+        // The position is not named by rows that are all under the insets.
+        let (start, end) = (self.insets.0, self.view - self.insets.1);
+        if !known.rows.iter().any(|row| row.top < end && row.top + f64::from(row.extent) > start) {
+            return none(gap(view));
+        }
         let gaps = [view.start..shown.start, shown.end..view.end].into_iter().filter(|range| !range.is_empty()).map(gap).collect();
         (known, gaps)
     }
@@ -748,28 +786,39 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         }
     }
 
-    /// These rows, which `window` gave as ready, are on screen now: what stays in place from here on is counted from them.
-    /// Call it once for each pass that is really shown. True if they are recorded; false, and no change, if the window is not
-    /// ready or shows something else by now. For this the rows count that intersect the view, insets included, by their
-    /// keys, tops, extents and stamps: rows of the overscan that were measured since are no other window. A list that is
-    /// never told keeps counting from the last move of the person.
+    /// These rows, which `window` gave as `rows` or as `known`, are on screen now: what stays in place from here on is
+    /// counted from them. Call it once for each pass that is really shown, also for one with placeholders beside the known
+    /// rows, or a change of the rows between them and the one held before would move them. True if they are recorded;
+    /// false, and no change, if the window shows something else by now or knows no row in view. For this the rows count
+    /// that intersect the view, insets included, by their keys, tops, extents and stamps: rows of the overscan that were
+    /// measured since are no other window. A list that is never told keeps counting from the last move of the person.
     pub fn painted(&mut self, rows: &BuiltRows<K>) -> bool {
-        let WindowRows::Ready { rows: now, .. } = self.window() else { return false };
+        let (now, is_ready) = match self.window() {
+            WindowRows::Ready { rows, .. } => (rows, true),
+            WindowRows::NotReady { known, .. } => (known, false),
+        };
         let view = self.view;
         let shows = |row: &&PlacedRow<K>| row.top < view && row.top + f64::from(row.extent) > 0.0;
         if now.rows.is_empty() != rows.rows.is_empty() || !now.rows.iter().filter(shows).eq(rows.rows.iter().filter(shows)) {
             return false;
         }
-        if self.is_empty() {
+        let shown: Vec<K> = now.rows.iter().filter(shows).map(|row| row.key.clone()).collect();
+        if !is_ready {
+            if shown.is_empty() {
+                return false;
+            }
+            self.commit_known(now.range);
+        } else if self.is_empty() {
             let place = self.place.clone();
             self.reset();
             if matches!(place, Place::Rest(Rest::End)) {
                 self.place = place;
             }
+            return true;
         } else {
             self.commit();
-            self.moved = false;
         }
+        (self.shown, self.moved) = (shown, false);
         true
     }
 
@@ -782,6 +831,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.place = Place::Rest(if self.end_anchored { Rest::End } else { Rest::Start });
         (self.origin, self.aim, self.hold) = (None, None, None);
         (self.toward, self.was, self.backward, self.moved) = (None, None, false, true);
+        self.shown.clear();
     }
 
     /// Up to `most` rows to measure ahead of need: those `window` needs first, then outward from it, two in the direction
@@ -1209,7 +1259,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.rows.rename(old, new.clone());
         let spot = if let Place::At(spot) = &mut self.place { Some(spot) } else { None };
         let named = [spot, self.origin.as_mut()].into_iter().flatten().flat_map(|spot| spot.rows.iter_mut().map(|row| &mut row.0));
-        for key in named.chain(self.aim.as_mut()) {
+        for key in named.chain(self.aim.as_mut()).chain(&mut self.shown) {
             if key == old {
                 *key = new.clone();
             }
@@ -1459,10 +1509,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         }
     }
 
-    /// The position by the rows in view, those that cover more of it first.
-    fn spot_at(&self, at: usize, top: f64) -> Spot<K> {
+    /// The position by those of `rows` that are in view, the ones that cover more of it first.
+    fn spot_at(&self, at: usize, top: f64, rows: &Range<usize>) -> Spot<K> {
         let (area, mut shown) = (self.area(), Vec::new());
-        self.walk((at, top), &self.in_view(at, top), |row, top, extent| {
+        let view = self.in_view(at, top);
+        self.walk((at, top), &(view.start.max(rows.start)..view.end.min(rows.end)), |row, top, extent| {
             // Those under the insets last: they may come out as the insets change.
             let covers = (top + f64::from(extent)).min(area) - top.max(0.0);
             shown.push((covers.max(0.0), row, Edge::at(top, extent)));
@@ -1559,15 +1610,27 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             (self.place, self.origin) = (Place::Rest(rest), None);
             return;
         }
-        let stays = match self.place {
+        if !self.stays() {
+            let spot = self.spot_at(at, top, &(0..self.len()));
+            self.origin.get_or_insert_with(|| spot.clone());
+            self.place = Place::At(spot);
+        }
+    }
+
+    /// Takes the known rows at `rows` for the position, while others in view are not measured. Whether the last move came
+    /// to an end of the content is left for when they are, and what a change of the width goes back to stays, as in `commit`.
+    fn commit_known(&mut self, rows: Range<usize>) {
+        if let Some((at, top)) = self.placed().filter(|_| !self.stays()) {
+            self.place = Place::At(self.spot_at(at, top, &rows));
+        }
+    }
+
+    /// Whether the list keeps an end of the content in place.
+    fn stays(&self) -> bool {
+        match self.place {
             Place::Rest(Rest::Start) => self.start_attached || self.start_anchored,
             Place::Rest(Rest::End) => true,
             Place::At(_) => false,
-        };
-        if !stays {
-            let spot = self.spot_at(at, top);
-            self.origin.get_or_insert_with(|| spot.clone());
-            self.place = Place::At(spot);
         }
     }
 

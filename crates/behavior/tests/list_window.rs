@@ -109,8 +109,9 @@ struct World {
     /// What was painted since the last move of the person, and the area it was painted in: a new width or view goes back to
     /// one of them.
     painted: Vec<(Built, Range<f64>)>,
-    /// The rows that were given before all in view were measured.
+    /// The rows that were given before all in view were measured, and the frames painted with them.
     known: usize,
+    partial: usize,
     next: u64,
 }
 
@@ -143,6 +144,7 @@ impl World {
             new_width: false,
             painted: Vec::new(),
             known: 0,
+            partial: 0,
             next: 0,
         }
     }
@@ -176,21 +178,33 @@ impl World {
     /// Measures what the window asks for, in any order, and checks what is then painted against the true heights.
     fn paint(&mut self, by_person: bool) -> Built {
         let shown = self.painted.last().is_some_and(|last| !last.0.rows.is_empty());
-        let (mut rounds, mut known) = (0, Vec::new());
+        let (mut rounds, mut known, mut partial) = (0, Vec::new(), false);
         let (built, ahead) = loop {
             let window = self.list.window();
             assert_eq!(window, self.list.window());
             match window {
                 WindowRows::Ready { rows, work } => break (rows, work),
-                WindowRows::NotReady { mut work, moved, known: some, gaps } => {
+                WindowRows::NotReady { mut work, moved, known: some, gaps, .. } => {
                     assert!(!work.keys.is_empty(), "nothing to measure and nothing to paint");
                     let in_gap = |key: &u64| gaps.iter().any(|gap| self.keys[gap.range.clone()].contains(key));
                     assert!(!some.rows.iter().any(|row| in_gap(&row.key) || work.keys.contains(&row.key)));
                     if let (Some(last), Some(gap)) = (some.rows.last(), gaps.last().filter(|gap| gap.range.start >= some.range.end)) {
                         assert!((gap.top - last.top - f64::from(last.extent)).abs() < 1e-6, "a gap starts where the known rows end");
                     }
-                    known.extend(tops(&some));
                     assert!(by_person || !moved || !shown, "nobody moved it");
+                    assert!(!partial || !moved, "the frame with the known rows is what shows");
+                    let in_view = self.in_view(&some);
+                    if by_person && moved && !in_view.is_empty() && !self.draws.one_in(5) {
+                        // They are shown, and the rows out of view change before the next frame.
+                        assert!(self.list.painted(&some));
+                        (partial, known) = (true, in_view);
+                        self.partial += 1;
+                        let of_view = gaps.iter().map(|gap| gap.range.start).chain([some.range.start]).min().unwrap();
+                        let to_view = gaps.iter().map(|gap| gap.range.end).chain([some.range.end]).max().unwrap();
+                        self.change_out_of(of_view..to_view);
+                        continue;
+                    }
+                    known.extend(if partial { in_view } else { tops(&some) });
                     while !work.keys.is_empty() {
                         let key = work.keys.swap_remove(self.draws.upto(work.keys.len() - 1));
                         assert_eq!(self.list.stamp(&key), None, "row {key} was measured before");
@@ -232,6 +246,22 @@ impl World {
         self.painted.push((built.clone(), self.area()));
         (self.changed, self.new_width) = (HashSet::new(), false);
         built
+    }
+
+    /// Changes rows before and after those at `view`.
+    fn change_out_of(&mut self, view: Range<usize>) {
+        if view.end < self.keys.len() {
+            let at = view.end + self.draws.upto(self.keys.len() - view.end - 1);
+            self.grow(self.keys[at], 3.0);
+            self.splice(at..at + 1, 2);
+        }
+        if view.start > 0 {
+            // Mostly next to the view, where rows between it and one that named the position are.
+            let at = view.start - 1 - self.draws.upto((view.start - 1).min(3));
+            self.grow(self.keys[at], 3.0);
+            let removed = self.draws.upto(1);
+            self.splice(at..at + removed, 2);
+        }
     }
 
     fn check(&self, built: &Built) {
@@ -492,6 +522,11 @@ impl World {
             6 if !self.keys.is_empty() => {
                 let at = self.somewhere(before).min(self.keys.len() - 1);
                 let (key, align) = (self.keys[at], ALIGNS[self.draws.upto(3)]);
+                if self.draws.one_in(3) {
+                    // Where the row is and where it goes is not known yet, also in a list that stays at an end.
+                    let near: Vec<u64> = self.keys[before.range.clone()].iter().copied().filter(|_| self.draws.one_in(2)).collect();
+                    self.list.mark_pending(&near);
+                }
                 assert!(self.list.reveal(&key, align));
                 let after = self.paint(true);
                 self.check_revealed(before, &after, key, align);
@@ -572,14 +607,21 @@ enum Kind {
 
 #[test]
 fn what_is_painted_keeps_the_rules_after_any_operations() {
-    let (mut held, mut at_ends, mut known) = (0, 0, 0);
+    let (mut held, mut at_ends, mut known, mut partial) = (0, 0, 0, 0);
     for (seed, kind) in [(1, Kind::Plain), (2, Kind::Chat), (3, Kind::Free), (4, Kind::Chat), (5, Kind::Feed), (6, Kind::Feed), (7, Kind::Plain)] {
         let mut world = World::new(seed, kind);
         world.splice(0..0, 30);
         let mut before = world.paint(true);
         for step in 0..1_500 {
             if world.draws.one_in(2) {
-                before = world.act(&before);
+                let mut painted = world.painted.clone();
+                let after = world.act(&before);
+                if world.in_view(&before) == world.in_view(&after) {
+                    // It was no move, and a new width can still go back to a paint before it.
+                    painted.append(&mut world.painted);
+                    world.painted = painted;
+                }
+                before = after;
             } else {
                 let (area, (_, was_at_end)) = (world.area(), world.edges(&before));
                 let changes: Vec<_> = (0..=world.draws.upto(2)).map(|_| world.change(&mut before)).collect();
@@ -599,7 +641,8 @@ fn what_is_painted_keeps_the_rules_after_any_operations() {
                 } else {
                     if !(start || end || mixed || world.area().start != area.start) {
                         let none_moved = |old: &Built, area: &Range<f64>| moved_rows(old, &after, area.clone()).is_empty();
-                        let since_before = resized && seen.iter().any(|(old, area)| none_moved(old, area));
+                        // Not from a paint with other insets: that is a change of them together with the extents.
+                        let since_before = resized && seen.iter().any(|(old, was_in)| was_in.start != area.start || none_moved(old, was_in));
                         assert!(none_moved(&before, &area) || since_before, "{context}, {:?} to {:?}", tops(&before), tops(&after));
                     }
                     if let Err(moved) = world.holds(&before, &area, &after) {
@@ -618,9 +661,11 @@ fn what_is_painted_keeps_the_rules_after_any_operations() {
             assert_eq!(world.list.follows_end(), world.following, "seed {seed}, step {step}");
         }
         known += world.known;
+        partial += world.partial;
     }
     assert!(held > 2_000 && at_ends > 100, "{held} changes away from a kept end, {at_ends} of them at the end");
     assert!(known > 1_000, "{known} rows were known before all were measured");
+    assert!(partial > 100, "{partial} frames were painted with some of the rows");
 }
 
 /// There and back again, from any place in the list, also its ends: every row is where it was, to the last bit.
@@ -1023,6 +1068,18 @@ fn rows_that_can_stay_do_when_the_held_one_folds_out_of_the_view() {
     list.splice(0..0, exact((100..110).map(|key| (key, 70.0))));
     list.set_extent(&1, Measurement::new(40.0, 1));
     assert_eq!(top(&now(&list), 20), 150.0);
+    // A row under the header goes with the held one, which keeps its fraction at another width.
+    let mut list = even(9, 100.0, 500.0);
+    list.splice(4..5, exact([(40, 900.0)]));
+    list.set_insets(50.0, 0.0);
+    list.scroll_by(420.0);
+    let before = paint(&mut list);
+    list.mark_all_pending();
+    for (key, extent) in [(3, 100.0), (40, 1_800.0)] {
+        list.set_extent(&key, Measurement::new(extent, 1));
+    }
+    assert_eq!((top(&before, 3), top(&now(&list), 3)), (-70.0, -90.0));
+    assert_eq!(moved_rows(&before, &now(&list), 50.0..500.0), Vec::<u64>::new());
     // One that starts in view folds upward, or is past the end of a view that shrinks: the check finds nothing wrong.
     let changes: [Change; 2] = [
         |list| assert_eq!(list.set_extent(&3, Measurement::new(0.0, 1)), MeasureResult::Set),
@@ -1343,7 +1400,7 @@ fn rows_that_were_painted_are_given_while_others_are_measured() {
         list
     };
     let missing = |list: &List| match list.window() {
-        WindowRows::NotReady { known, gaps, moved, work } => Some((known, gaps, moved, work)),
+        WindowRows::NotReady { known, gaps, moved, work, .. } => Some((known, gaps, moved, work)),
         _ => None,
     };
     for (delta, known, gap) in [(-150.0, 500..504, (498..500, -50.0)), (150.0, 501..505, (505..507, 350.0))] {
@@ -1390,6 +1447,155 @@ fn rows_that_were_painted_are_given_while_others_are_measured() {
         change(&mut list);
         let (known, gaps, ..) = missing(&list).unwrap();
         assert!(known.rows.is_empty() && gaps.len() == 1 && gaps[0].extent >= 500.0, "{known:?} {gaps:?}");
+    }
+}
+
+/// Rows of a partial frame stay where they were shown, whatever comes of the rows above them.
+#[test]
+fn rows_shown_while_others_are_measured_are_the_ones_that_stay() {
+    let new = || {
+        let mut list = ListWindow::new(500.0, Overscan::default());
+        list.splice(0..0, exact((0..106).map(|key| (key, if key == 100 { 300.0 } else { 100.0 }))));
+        list.splice(106..106, (106..300).map(|key| RowEntry::pending(key, 100.0)));
+        list.reveal(&100, RevealAlign::Start);
+        paint(&mut list);
+        list.scroll_by(450.0);
+        list
+    };
+    let known = |list: &List| match list.window() {
+        WindowRows::NotReady { known, moved, .. } => (known, moved),
+        WindowRows::Ready { rows, .. } => (rows, false),
+    };
+    let changes: [Change; 4] = [
+        |list| grow(list, 101, 80.0),
+        |list| assert_eq!(list.splice(101..101, exact([(1_000, 70.0), (1_001, 70.0)])), 2),
+        |list| assert_eq!(list.splice(90..102, []), 0),
+        // The rows that come in view turn out long.
+        |_| {},
+    ];
+    for change in changes {
+        let mut list = new();
+        let (rows, moved) = known(&list);
+        assert_eq!((tops(&rows)[0], moved), ((102, -50.0), true));
+        assert!(list.painted(&rows));
+        assert_eq!(known(&list), (rows.clone(), false), "it is on screen now");
+        change(&mut list);
+        assert_eq!(tops(&known(&list).0), tops(&rows));
+        assert_eq!(tops(&painted(&mut list, 330.0))[..4], tops(&rows));
+    }
+    // Rows that show no more, or none, are not taken.
+    let mut list = new();
+    let (rows, _) = known(&list);
+    list.scroll_by(10.0);
+    assert!(!list.painted(&rows) && known(&list).1);
+    list.reveal(&250, RevealAlign::Center);
+    let none = known(&list).0;
+    assert!(none.rows.is_empty() && !list.painted(&none) && known(&list).1);
+    // Nor is one that is all under a header.
+    let mut list = new();
+    list.set_insets(0.0, 0.0);
+    list.scroll_by(320.0);
+    assert_eq!(tops(&known(&list).0), [(105, -70.0)]);
+    list.set_insets(40.0, 0.0);
+    assert!(known(&list).0.rows.is_empty());
+    // Shown while another width is measured, they do not keep the list from its place when the width goes back.
+    let mut list = even(20, 100.0, 500.0);
+    list.splice(5..7, exact([(5, 300.0), (6, 250.0)]));
+    list.scroll_by(520.0);
+    let before = paint(&mut list);
+    list.mark_all_pending();
+    list.set_extent(&5, Measurement::new(100.0, 1));
+    list.set_extent(&6, Measurement::new(300.0, 1));
+    let rows = known(&list).0;
+    assert!(rows.rows.len() == 2 && list.painted(&rows));
+    painted(&mut list, 100.0);
+    list.mark_all_pending();
+    list.set_extent(&5, Measurement::new(300.0, 0));
+    list.set_extent(&6, Measurement::new(250.0, 0));
+    assert_eq!(tops(&painted(&mut list, 100.0)), tops(&before));
+    // A list that stays at its end does so also after a partial frame, and so does one that a scroll brought there.
+    let mut chat = even(100, 100.0, 500.0).end_anchored();
+    chat.mark_pending(&[96]);
+    let rows = known(&chat).0;
+    assert!(chat.painted(&rows) && chat.follows_end());
+    painted(&mut chat, 100.0);
+    chat.scroll_by(-1_000.0);
+    paint(&mut chat);
+    chat.splice(100..100, guessed(100..200));
+    chat.scroll_by(1_200.0);
+    let rows = known(&chat).0;
+    assert!(!rows.rows.is_empty() && chat.painted(&rows) && !chat.follows_end());
+    let shown = chat.window_with(1_000, |_| Measurement::new(0.0, 1)).ready().unwrap();
+    assert!(chat.painted(&shown) && chat.follows_end(), "the scroll met the end, as the rows after it have no height");
+}
+
+/// A caller that is told so leaves the last frame until all is known, also where no row is known or a known one may move.
+#[test]
+fn the_last_frame_is_worth_keeping_while_a_row_of_it_would_show() {
+    let last_shows = |list: &List| match list.window() {
+        WindowRows::NotReady { last_shows, .. } => Some(last_shows),
+        WindowRows::Ready { .. } => None,
+    };
+    let new = || {
+        let mut list = ListWindow::new(500.0, Overscan::default());
+        list.splice(0..0, guessed(0..200));
+        assert_eq!(last_shows(&list), Some(false), "nothing was painted");
+        list.reveal(&181, RevealAlign::Start);
+        painted(&mut list, 60.0);
+        list
+    };
+    let cases: [(Change, bool); 6] = [
+        (|list| list.scroll_by(300.0), true),
+        (|list| list.scroll_by(-200.0), true),
+        (|list| list.scroll_by(-2_000.0), false),
+        (|list| assert!(list.reveal(&3, RevealAlign::Start)), false),
+        // The end is in view by the guesses, so no row is known. One row of the last frame is left there.
+        (|list| list.scroll_by(600.0), true),
+        (
+            |list| {
+                assert!(list.rekey(&189, 1_000));
+                list.scroll_by(600.0);
+            },
+            true,
+        ),
+    ];
+    for (nth, (change, shows)) in cases.into_iter().enumerate() {
+        let mut list = new();
+        change(&mut list);
+        assert_eq!(last_shows(&list), Some(shows), "case {nth}");
+    }
+    let mut list = even(3, 60.0, 500.0);
+    paint(&mut list);
+    list.mark_all_pending();
+    assert_eq!(last_shows(&list), Some(true));
+    list.reset();
+    assert_eq!(last_shows(&list), Some(false), "it is other content now");
+}
+
+#[test]
+fn a_card_that_is_opened_by_its_header_keeps_the_header_in_place() {
+    let mut list = even(20, 100.0, 500.0);
+    list.splice(4..5, exact([(40, 300.0)]));
+    list.scroll_by(270.0);
+    let before = top(&paint(&mut list), 3);
+    for step in 1..=10 {
+        list.set_extent(&3, Measurement::new(100.0 + 30.0 * step as f32, 1).keeping_top());
+        assert_eq!(top(&paint(&mut list), 3), before);
+    }
+}
+
+#[test]
+fn no_row_is_given_before_it_is_known_where_another_is_revealed() {
+    let lists = [ListWindow::new(500.0, Overscan::default()), ListWindow::new(500.0, Overscan::default()).end_anchored()];
+    for (mut list, key) in lists.into_iter().zip([12, 48]) {
+        list.splice(0..0, guessed(0..60));
+        assert!(list.reveal(&key, RevealAlign::Nearest));
+        while let WindowRows::NotReady { work, known, .. } = list.window() {
+            list.set_extent(&work.keys[0], Measurement::new(93.0, 1));
+            for row in known.rows {
+                assert_eq!(top(&painted(&mut list.clone(), 93.0), row.key), row.top, "row {}", row.key);
+            }
+        }
     }
 }
 

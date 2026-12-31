@@ -59,11 +59,13 @@ pub fn moved_rows<K: Clone + Eq + Hash>(before: &BuiltRows<K>, after: &BuiltRows
             break;
         }
     }
+    // Those before the held row end where it starts, which is elsewhere if it keeps its fraction at the area's top edge.
+    let went = before.rows.get(at).zip(after.rows.get(new_at)).filter(|_| moved.is_empty()).map_or(0.0, |(old, new)| new.top - old.top);
     for (old, new) in before.rows.iter().take(at).rev().zip(after.rows.iter().take(new_at).rev()) {
         if old.key != new.key || old.extent != new.extent {
             break;
         }
-        if old.top != new.top {
+        if (new.top - old.top - went).abs() > if went == 0.0 { 0.0 } else { 1e-6 } {
             moved.push(old.key.clone());
         }
     }

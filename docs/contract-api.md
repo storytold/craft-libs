@@ -1627,7 +1627,7 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn thumb(&self) -> (f64, f64)`. The scroll bar's thumb: how far along its way it stands, from 0 to 1, and how much of the bar it takes, 1 where the content fits the view.
   - `pub fn window(&self) -> WindowRows<K>`. The rows that intersect the view and its overscan, with their places; or, while one in view or one that a scroll passed is not measured, the rows to measure.
   - `pub fn window_with(&mut self, budget: usize, mut measure: impl FnMut(&K) -> Measurement) -> WindowRows<K>`. As `window`, but measures rows with `measure` until those in view are, at most `budget` of them.
-  - `pub fn painted(&mut self, rows: &BuiltRows<K>) -> bool`. These rows, which `window` gave as ready, are on screen now: what stays in place from here on is counted from them.
+  - `pub fn painted(&mut self, rows: &BuiltRows<K>) -> bool`. These rows, which `window` gave as `rows` or as `known`, are on screen now: what stays in place from here on is counted from them.
   - `pub fn reset(&mut self)`. Goes back to how the list was made, before anything was painted or moved: at its end if it is `end_anchored`, else at its start, with the thumb let go.
   - `pub fn take_measure_work(&mut self, most: usize) -> MeasureWork<K>`. Up to `most` rows to measure ahead of need: those `window` needs first, then outward from it, two in the direction of the last move for one in the other.
   - `pub fn forget_work(&mut self)`. Offers the rows that were given out and not answered again, for a caller whose measuring was given up or takes too long.
@@ -1653,6 +1653,7 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn new(extent: f32, stamp: u64) -> Self`. The row is `extent` points long, as measured for what `stamp` names.
   - `pub fn answers(mut self, epoch: u64) -> Self`. It answers a [`MeasureWork`] of this epoch, and is refused if the row was marked, replaced or measured anew since.
   - `pub fn keeping(mut self, old: f64, new: f64) -> Self`. What lay `old` points into the row now lies `new` points into it: a row in view then keeps that place where it is on screen, whatever changed before and after it in the row.
+  - `pub fn keeping_top(self) -> Self`. The top of the row keeps its place where it is on screen, and the row grows or shrinks below it.
 - `craft_behavior::list_window::Overscan`: `pub struct Overscan { pub before: f64, pub after: f64 }`. How far past the view rows are built, in points, so that they are measured before they come into view.
   - `pub fn new(before: f64, after: f64) -> Self`. `before` points before the view and `after` points after it.
 - `craft_behavior::list_window::PlacedRow`: `pub struct PlacedRow<K> { pub key: K, pub top: f64, pub extent: f32, pub stamp: u64 }`. One row of a [`BuiltRows`].
@@ -1663,7 +1664,7 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
 - `craft_behavior::list_window::RowGap`: `pub struct RowGap { pub range: Range<usize>, pub top: f64, pub extent: f64 }`. Rows of a [`ListWindow`] whose places are not known yet: room for a placeholder.
 - `craft_behavior::list_window::SavedPosition`: `pub struct SavedPosition<K> { pub key: K, pub offset: f64, pub extent: f32, pub following: bool }`. A place in a list, to come back to: also in another run, at another width, or before the row is measured.
   - `pub fn new(key: K, offset: f64, extent: f32, following: bool) -> Self`. The place `offset` points into the row `key`, which is `extent` long; or the end, if `following`.
-- `craft_behavior::list_window::WindowRows`: `pub enum WindowRows<K> { Ready { rows: BuiltRows<K>, work: MeasureWork<K> }, NotReady { work: MeasureWork<K>, moved: bool, known: BuiltRows<K>, gaps: Vec<RowGap> } }`. What a [`ListWindow`] shows now.
+- `craft_behavior::list_window::WindowRows`: `pub enum WindowRows<K> { Ready { rows: BuiltRows<K>, work: MeasureWork<K> }, NotReady { work: MeasureWork<K>, moved: bool, last_shows: bool, known: BuiltRows<K>, gaps: Vec<RowGap> } }`. What a [`ListWindow`] shows now.
   - `pub fn ready(self) -> Option<BuiltRows<K>>`. The rows to paint, if they are known.
 
 ## `craft_behavior::middle_scroll`

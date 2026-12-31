@@ -13,9 +13,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   without reading every row each time it is built.
 - `ListWindow` holds the scroll position of such a list by a row, not by a distance from the top, so rows that are
   measured, added, removed or folded out of view never move the rows in view. `window` gives the rows to paint only when all
-  of those in view are measured, and otherwise the rows to measure, with the rows in view whose places are known already
-  and the gaps between them for placeholders, so no row is painted at a guessed place. `painted` tells the list what was
-  shown, and changes between two paints that add up to none move nothing. It scrolls the distance asked over rows of
+  of those in view are measured. Until then it gives the rows to measure, says whether the last frame is worth keeping on
+  screen, and else gives the rows in view whose places are known already and the gaps between them for placeholders, so no
+  row is painted at a guessed place. `painted` tells the list what was shown, also of such a partial frame, and changes
+  between two paints that add up to none move nothing. It scrolls the distance asked over rows of
   unknown height, follows the end of a growing list only once the person goes there (`end_anchored`, or `start_anchored`
   for the newest entry first), keeps a dragged thumb under the pointer, saves and restores a position, and `reset` starts
   anew for other content.
