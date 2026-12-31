@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-math: an equation's MathML can keep its LaTeX source
+
+- `mathml::latex_to_mathml` writes an equation known by its LaTeX source as presentation MathML with, beside the
+  UnicodeMath annotation `to_mathml` already writes, the source as written in an `application/x-tex` annotation, so a
+  reader who copies the equation can recover what the author wrote. LaTeX the checked parser refuses (and an empty
+  or whitespace-only source) returns an error and writes nothing. `to_mathml` and `linear_to_mathml` are unchanged.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
