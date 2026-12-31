@@ -218,7 +218,7 @@
       "path": "src/font/cid.rs",
       "source_sha256": "c1dbe7fe5b7f7092d97b84063008df54aebf87db4ba1fdb3a179fab9fe6674b8",
       "source_git_blob": "b99dcbc116ca1169df3a229eafd05ee5b9204626",
-      "sha256": "ad109bd501540013055929d3fa898c31e357cbe378626a93f774790e96dd806a"
+      "sha256": "5c073ba1a65e75b2fca4c4d7fc0a1253eacfc9878995b5d2b66b0ebdd8538ae1"
     },
     {
       "path": "src/font/generated/glyph_names.rs",

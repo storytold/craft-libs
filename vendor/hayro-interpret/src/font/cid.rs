@@ -250,8 +250,11 @@ impl Type0Font {
         // The name route covers the standard 258; the verified blocks cover Cyrillic and
         // Latin Extended above it. Both key by the author glyph index the CIDToGIDMap
         // gives (computed once; a CID that does not fit or map skips both routes, as the
-        // Unicode rescue below allows).
+        // Unicode rescue below allows). Fonts whose codes are UTF-16 code units under a
+        // `/ToUnicode /Identity-H` name are the exception: there the Unicode route is
+        // authoritative and the Mac order must not reinterpret the codes.
         if let Some(face) = self.mac_face
+            && !self.identity_to_unicode
             && let Some(gid) = u16::try_from(cid).ok().map(|c| self.cid_to_gid_map.map(c))
         {
             if let Some(glyph) = self.mac_name_glyph(gid) {
@@ -417,15 +420,28 @@ impl Type0Font {
             ".null" | "nonmarkingreturn" | "nonbreakingspace" => "space",
             name => name,
         };
+        // The name's character, where the AFL gives exactly one (ligature names give their
+        // single ligature codepoint).
+        let single_char = |name: &str| -> Option<char> {
+            let s = glyph_names::get(name)?;
+            let mut chars = s.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            Some(ch)
+        };
         match &self.font_type {
-            FontType::Cff(c) if !c.is_cid() => Some(c.glyph_index_by_name(name).unwrap_or(GlyphId::NOTDEF)),
+            FontType::Cff(c) if !c.is_cid() => Some(
+                c.glyph_index_by_name(name)
+                    .or_else(|| {
+                        let ch = single_char(name)?;
+                        composite_id(u32::from(ch), name, |n| c.glyph_index_by_name(n))
+                    })
+                    .unwrap_or(GlyphId::NOTDEF),
+            ),
             FontType::OpenType(t) => {
-                let s = glyph_names::get(name)?;
-                let mut chars = s.chars();
-                let ch = chars.next()?;
-                if chars.next().is_some() {
-                    return None;
-                }
+                let ch = single_char(name)?;
                 Some(t.font_ref().charmap().map(ch).unwrap_or(GlyphId::NOTDEF))
             }
             _ => None,
@@ -435,14 +451,19 @@ impl Type0Font {
     /// PdfCraft patch (mac-order routes): the substitute's glyph for an author glyph index
     /// in `face`'s verified above-258 blocks (`MacFace::unicode`), resolved by character.
     /// A block hit always resolves here — `Some(.notdef)` when the substitute lacks the
-    /// character — never the raw glyph index, which in another font's order is an unrelated
-    /// glyph. `None` outside the blocks.
+    /// character (a CFF substitute without the named glyph composes it from base and
+    /// accent where both exist, as the Unicode route does) — never the raw glyph index,
+    /// which in another font's order is an unrelated glyph. `None` outside the blocks.
     fn mac_block_glyph(&self, face: MacFace, gid: GlyphId) -> Option<GlyphId> {
         let ch = face.unicode(gid.to_u32())?;
         let glyph = match &self.font_type {
             FontType::OpenType(t) => t.font_ref().charmap().map(ch),
             FontType::Cff(c) if !c.is_cid() => glyph_names::get_reverse(ch)
                 .and_then(|name| c.glyph_index_by_name(name))
+                .or_else(|| {
+                    let name = glyph_names::get_reverse(ch)?;
+                    composite_id(u32::from(ch), name, |n| c.glyph_index_by_name(n))
+                })
                 .or_else(|| c.glyph_index_by_name(&format!("uni{:04X}", u32::from(ch)))),
             _ => None,
         };
