@@ -13,6 +13,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   span's automatic styles, the size a custom style's percent is of, and the properties of table, cell, section and
   graphic styles.
 - The reader now follows 64 styles of a chain. What a style past them states is not read. A loop still ends the chain.
+- The document still gets 16 custom styles of a chain. A paragraph with more of them than that before the heading's or
+  title's style is a heading or a title, but its custom style is cut off from that style, so text in it that states
+  the style's size keeps the size. One that reaches Preformatted Text that way stays body text and keeps its fonts.
 
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 

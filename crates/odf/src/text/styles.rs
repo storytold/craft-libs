@@ -1132,6 +1132,11 @@ const MAX_FACES: usize = 10_000;
 /// past it states isn't read.
 const MAX_CHAIN: usize = 64;
 
+/// How many custom styles of a chain the document gets, the paragraph's own included: the limit
+/// of `custom_styles` in `import.rs`, which this follows and goes with. The styles past them
+/// aren't in the document.
+const MAX_CUSTOM_CHAIN: usize = 16;
+
 #[derive(Default)]
 pub(super) struct Styles {
     map: HashMap<String, StyleInfo>,
@@ -1501,6 +1506,14 @@ impl Styles {
             s.fmt.apply(&mut f);
         }
         f.size
+    }
+
+    /// Whether the document has the whole chain of custom style `name`: what the styles over its
+    /// custom parents state (a heading's size, the code font) then reaches a paragraph in it. A
+    /// chain of more custom styles than the document gets is cut, and the paragraph has only
+    /// what the nearest of them state.
+    pub(super) fn keeps_chain(&self, name: &str) -> bool {
+        self.chain(name).iter().take_while(|(n, _)| self.is_named(n)).nth(MAX_CUSTOM_CHAIN).is_none()
     }
 
     /// Whether paragraph style `name`'s named styles state a size. Those that don't leave the size

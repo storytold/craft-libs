@@ -154,3 +154,22 @@ fn a_loop_and_a_very_long_chain_are_read_without_following_them_for_every_paragr
     assert_eq!(got[0], Kind::Heading(1), "the heading in the loop");
     assert_eq!(import(&bytes).unwrap().body.len(), 3001);
 }
+
+#[test]
+fn text_stating_a_far_kinds_size_or_font_has_it_in_the_document() {
+    // The document gets 16 custom styles of a chain. Past that the kind's style isn't under the
+    // paragraph's, so text that states what the kind's style states has to keep it.
+    let code = r#"<style:style style:name="Preformatted_20_Text" style:family="paragraph" style:parent-style-name="Standard"><style:text-properties fo:font-family="'Courier New'"/></style:style>"#;
+    let mono = r#"<style:style style:name="T3" style:family="text"><style:text-properties fo:font-family="'Courier New'"/></style:style>"#;
+    for n in [2, 16, 17, 20, 33, 63] {
+        let last = |defs: &str, top: &str, span: &str| {
+            let defs = format!("{defs}{}", chain_of("S", "paragraph", n, top, |_| ""));
+            let body = format!(r#"<text:p text:style-name="S0">x<text:span text:style-name="{span}">same</text:span></text:p>"#);
+            let d = import(&odt(&defs, &format!("{SPANS}{mono}"), &body)).unwrap();
+            let p = d.body[0].as_para().unwrap();
+            d.styles.resolve_char(p.props.style.as_deref(), &p.runs.last().expect("a run").props)
+        };
+        assert_eq!(last(HEADING, "Heading_20_1", "T2").size, 20.0, "through {n} styles");
+        assert_eq!(last(code, "Preformatted_20_Text", "T3").font, "Courier New", "through {n} styles");
+    }
+}

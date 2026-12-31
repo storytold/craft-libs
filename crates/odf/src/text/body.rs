@@ -299,7 +299,9 @@ pub(super) struct Body<'a> {
     /// drawings were waiting before it.
     loose_open: Option<(usize, usize, usize)>,
     fmt: Vec<Fmt>,
-    /// For each paragraph being read: the size its heading, title or code style gives its text.
+    /// For each paragraph being read: the size its heading, title or code style gives its text,
+    /// and whether text stating that size has it from the style (the style states one, and the
+    /// document has it: [`Styles::keeps_chain`]).
     para_sizes: Vec<(Option<f32>, bool)>,
     /// That size for the paragraph being finished.
     para_size: Option<f32>,
@@ -1133,6 +1135,13 @@ impl Body<'_> {
         }
         let look = style.map(|s| self.styles.para(s)).unwrap_or_default();
         let (mut kind, align, mut pb, rule, keep_next, base) = (look.kind, look.align, look.page_break, look.rule, look.keep_next, look.fmt);
+        // A custom style cut off from its kind's style is all the paragraph has in the document:
+        // its text keeps the size it states, and where code would leave its font to the code
+        // style it is body text.
+        let kept = look.named.as_deref().is_none_or(|n| self.styles.keeps_chain(n));
+        if kind == Kind::Code && !kept {
+            kind = Kind::Normal;
+        }
         // The section break starts the new page; no page break besides.
         let mut new_page = false;
         if let Some(next) = style.and_then(|s| self.page_section(s))
@@ -1225,7 +1234,7 @@ impl Body<'_> {
             self.para_cont = false;
         }
         let kind_size = matches!(kind, Kind::Code | Kind::Heading(_) | Kind::Title).then(|| style.and_then(|s| self.styles.named_size(s))).flatten();
-        self.para_sizes.push((kind_size, style.is_some_and(|s| self.styles.states_size(s))));
+        self.para_sizes.push((kind_size, kept && style.is_some_and(|s| self.styles.states_size(s))));
         self.fmt.push(base);
         // Drawings waiting outside a paragraph come first in it, when it is the text's own (not
         // a text box's, a note's or a cell's).
