@@ -190,7 +190,7 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
             "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{outline}><style:paragraph-properties{attrs}>{tabs}</style:paragraph-properties><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
             x(&super::writer::generated_style(&id).map_or_else(|| st.name.clone(), |(_, d)| d)),
-            props_text(&with_complex_size(doc, &id, &st.chr))
+            props_text(&with_inherited(doc, &id, &st.chr))
         ));
     }
     s
@@ -198,12 +198,16 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
 
 /// Paragraph style `id`'s own text formatting `chr`, with the complex-script size it takes when it
 /// states only a size: a parent's complex size where one sets it (the model takes it from there,
-/// and the writer would otherwise give it this style's size), else its own size.
-fn with_complex_size(doc: &Document, id: &str, chr: &craft_wordmodel::props::CharProps) -> craft_wordmodel::props::CharProps {
+/// and the writer would otherwise give it this style's size), else its own size. And when it states
+/// only a colour, with the fill it inherits, which is drawn over that colour.
+fn with_inherited(doc: &Document, id: &str, chr: &craft_wordmodel::props::CharProps) -> craft_wordmodel::props::CharProps {
     let mut chr = chr.clone();
     if chr.size.is_some() && chr.size_cs.is_none() {
         let cs = doc.styles.resolve_char(Some(id), &craft_wordmodel::props::CharProps::default()).size_cs;
         chr.size_cs = (chr.size != Some(cs)).then_some(cs);
+    }
+    if chr.color.is_some() && chr.text_effects.as_ref().is_none_or(|fx| fx.fill.is_none()) {
+        chr.text_effects = model::drawn_fill(&doc.styles, Some(id), &craft_wordmodel::props::CharProps::default());
     }
     chr
 }
@@ -414,10 +418,13 @@ fn styles_xml(
             String::new()
         },
         // The document's text colour (a colour, not automatic).
-        color = match doc.styles.default_chr.color {
-            Some(craft_wordmodel::props::TextColor::Rgb(c)) => format!(" fo:color=\"#{}\"", c.hex().to_ascii_lowercase()),
-            _ => String::new(),
-        },
+        color = super::writer::color_attrs(
+            match doc.styles.default_chr.color {
+                Some(craft_wordmodel::props::TextColor::Rgb(c)) => Some(c),
+                _ => None,
+            },
+            Some(&doc.styles.default_chr)
+        ),
         tab = pt(tab),
         // The document's language, without which each reader uses its own default: Normal's, as
         // WordCraft has it (a Word file's Normal may state another than its defaults).

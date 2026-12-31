@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf, craft-flow: transparent text keeps its transparency in ODT
+
+- LibreOffice's text opacity (`loext:opacity`) is read as a solid text fill and written from one, with the fill's colour,
+  in named styles, the document's default style and direct formatting. The automatic colour stays opaque, whatever
+  opacity LibreOffice states with it. `Fmt::extra` holds the solid fill for the formats that ask for it.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give

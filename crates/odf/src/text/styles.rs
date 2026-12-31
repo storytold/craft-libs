@@ -3,6 +3,7 @@ use super::{Align, Arc, Columns, Fmt, HashMap, Kind, Rgb, VAlign, model};
 use craft_flow::Spacing;
 use craft_wordmodel::props::{Border, BorderStyle, Borders, LineSpacing, TabAlign, TabLeader, TabStop, Underline};
 use craft_wordmodel::section::NumFormat;
+use craft_wordmodel::wordart::{TextEffects, TextFill};
 
 // ---------------------------------------------------------------------------------------------
 // Import
@@ -158,6 +159,19 @@ fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces
     }
 }
 
+/// The text fill of LibreOffice's `loext:opacity`. Its colour is inherited apart from the opacity, so it is only known
+/// once the document has its styles (import's `settle_fills`): black until then. The automatic colour is opaque,
+/// whatever opacity LibreOffice states with it (0%).
+fn opacity_fill(a: &Attrs) -> Option<Box<TextEffects>> {
+    let opacity = if get(a, "style:use-window-font-color").is_some_and(|v| v.trim() == "true") {
+        100.0
+    } else {
+        get(a, "loext:opacity")?.trim().strip_suffix('%')?.trim().parse::<f32>().ok().filter(|o| o.is_finite())?
+    };
+    let fill = TextFill::Solid { color: Rgb::BLACK, transparency: 100.0 - opacity.clamp(0.0, 100.0) };
+    Some(Box::new(TextEffects { fill: Some(fill), ..Default::default() }))
+}
+
 fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {
     let underlined = d.fmt_underline_on();
     let x = &mut d.extra;
@@ -167,6 +181,7 @@ fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {
             x.underline_color = Some(c);
         }
     }
+    x.text_effects = opacity_fill(a);
     if let Some(t) = get(a, "style:text-line-through-type") {
         x.double_strike = Some(t.trim() == "double");
     }
@@ -1157,6 +1172,8 @@ pub(super) struct Styles {
     default_widows: Option<bool>,
     /// The text colour of `style:default-style` for paragraphs (`fo:color`), if it gives one.
     default_color: Option<craft_wordmodel::props::Rgb>,
+    /// That style's text opacity.
+    default_fill: Option<Box<TextEffects>>,
     /// `style:default-style` for graphics: what every drawing shape's style falls back on.
     default_graphic: super::frames::Graphic,
     /// `style:default-style` for table columns: the share of a column whose style gives none.
@@ -1231,6 +1248,7 @@ impl Styles {
                     }
                     self.default_kern = get(&a, "style:letter-kerning").is_some_and(|k| k.trim() == "true");
                     self.default_color = get(&a, "fo:color").and_then(model::parse_color);
+                    self.default_fill = opacity_fill(&a);
                     script_properties(&a, &mut self.default_scripts, &self.faces);
                     self.default_lang = language(&a);
                 }
@@ -1320,6 +1338,43 @@ impl Styles {
     /// style's.
     pub(super) fn doc_color(&self) -> Option<craft_wordmodel::props::Rgb> {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.color).or(self.default_color)
+    }
+
+    /// The document's default text fill, when its text is transparent: the opacity of the same styles as its colour.
+    pub(super) fn doc_fill(&self) -> Option<Box<TextEffects>> {
+        let standard = self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.extra.text_effects.as_deref());
+        let Some(TextFill::Solid { transparency, .. }) = standard.or(self.default_fill.as_deref())?.fill else { return None };
+        let fill = TextFill::Solid { color: self.doc_color().unwrap_or(Rgb::BLACK), transparency };
+        (transparency > 0.0).then(|| Box::new(TextEffects { fill: Some(fill), ..Default::default() }))
+    }
+
+    /// Give `fmt`, the look of a style with no parent, the default style's opacity when it states none and Standard's
+    /// (the document's here) differs.
+    fn unparented_fill(&self, fmt: &mut Fmt) {
+        let transparency = |fx: Option<Box<TextEffects>>| match fx.and_then(|fx| fx.fill) {
+            Some(TextFill::Solid { transparency, .. }) => transparency,
+            _ => 0.0,
+        };
+        let own = transparency(self.default_fill.clone());
+        if own != transparency(self.doc_fill()) && fmt.extra.as_ref().is_none_or(|x| x.text_effects.is_none()) {
+            let fill = Some(TextFill::Solid { color: Rgb::BLACK, transparency: own });
+            fmt.extra.get_or_insert_with(Default::default).text_effects = Some(Box::new(TextEffects { fill, ..Default::default() }));
+        }
+    }
+
+    /// Whether a style makes text transparent. When none does, the opacities say nothing (LibreOffice states 100% with
+    /// every colour) and are dropped.
+    pub(super) fn settle_opacity(&mut self) -> bool {
+        let see_through = |fx: &Option<Box<TextEffects>>| match fx.as_ref().and_then(|fx| fx.fill.as_ref()) {
+            Some(TextFill::Solid { transparency, .. }) => *transparency > 0.0,
+            _ => false,
+        };
+        let any = see_through(&self.default_fill) || self.map.values().any(|s| see_through(&s.fmt.extra.text_effects));
+        if !any {
+            self.default_fill = None;
+            self.map.values_mut().for_each(|s| s.fmt.extra.text_effects = None);
+        }
+        any
     }
 
     pub(super) fn doc_size(&self) -> Option<f32> {
@@ -1693,6 +1748,9 @@ impl Styles {
                     s.fmt.apply(&mut fmt);
                     overlay_spacing(&mut spacing, &s.spacing);
                 }
+                if chain.last().is_some_and(|(_, s)| s.parent.is_none()) {
+                    self.unparented_fill(&mut fmt);
+                }
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
@@ -1768,6 +1826,9 @@ impl Styles {
         // defaults here): its size, when Standard's differs.
         if s.parent.is_none() && fmt.size.is_none() && self.doc_size() != self.default_size {
             fmt.size = self.default_size;
+        }
+        if s.parent.is_none() {
+            self.unparented_fill(&mut fmt);
         }
         // And its language, likewise.
         if s.parent.is_none()
@@ -1871,15 +1932,14 @@ impl Styles {
         // Borders and background: the nearest in the chain, the kind's style and Standard aside.
         let own = || chain.iter().take(kind_at).filter(|(n, s)| s.auto || *n != "Standard");
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
-        let shading = own().find_map(|(_, s)| s.para_shading).or_else(|| {
-            // A parentless automatic style also starts at the default style, not Standard.
-            chain
-                .last()
-                .filter(|(n, s)| {
-                    named.is_none() && kind == Kind::Normal && *n != "Standard" && s.parent.is_none() && self.default_shading != self.doc_shading()
-                })
-                .map(|_| self.default_shading.flatten())
-        });
+        // A parentless automatic style also starts at the default style, not Standard.
+        let unparented = named.is_none() && kind == Kind::Normal && chain.last().is_some_and(|(n, s)| *n != "Standard" && s.parent.is_none());
+        if unparented {
+            self.unparented_fill(&mut f);
+        }
+        let shading = own()
+            .find_map(|(_, s)| s.para_shading)
+            .or_else(|| (unparented && self.default_shading != self.doc_shading()).then(|| self.default_shading.flatten()));
         let contextual = own().find_map(|(_, s)| s.contextual);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);

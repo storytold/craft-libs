@@ -153,6 +153,19 @@ pub(in crate::text) fn script_attrs(x: &craft_wordmodel::props::CharProps) -> St
     p
 }
 
+/// `fo:color` for text in `color` with the solid fill `x` gives it: the fill is what is drawn, so its colour is the
+/// one written, with its transparency as LibreOffice's `loext:opacity` (whole percents, as LibreOffice has them).
+pub(in crate::text) fn color_attrs(color: Option<Rgb>, x: Option<&craft_wordmodel::props::CharProps>) -> String {
+    use craft_wordmodel::wordart::TextFill;
+    let hex = |c: Rgb| c.hex().to_ascii_lowercase();
+    match x.and_then(|x| x.text_effects.as_deref()).and_then(|fx| fx.fill.as_ref()) {
+        Some(TextFill::Solid { color, transparency }) if transparency.is_finite() => {
+            format!(" fo:color=\"#{}\" loext:opacity=\"{}%\"", hex(*color), (100.0 - transparency.clamp(0.0, 100.0)).round())
+        }
+        _ => color.map(|c| format!(" fo:color=\"#{}\"", hex(c))).unwrap_or_default(),
+    }
+}
+
 pub(in crate::text) fn text_props(f: &Fmt) -> String {
     let mut p = String::new();
     // Complex-script weight and posture of their own are written with the other script extras.
@@ -235,9 +248,7 @@ pub(in crate::text) fn text_props(f: &Fmt) -> String {
     } else if f.sub {
         p.push_str(" style:text-position=\"sub 58%\"");
     }
-    if let Some(c) = f.color {
-        p.push_str(&format!(" fo:color=\"#{}\"", c.hex().to_ascii_lowercase()));
-    }
+    p.push_str(&color_attrs(f.color, extra));
     if let Some(c) = f.background {
         p.push_str(&format!(" fo:background-color=\"#{}\"", c.hex().to_ascii_lowercase()));
     }
