@@ -32,6 +32,23 @@ fn a_full_file_makes_room_for_the_latest_entries() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// Rotation leaves both paths alone if the day's file is gone or has room again.
+#[test]
+fn rotation_rechecks_the_days_file() {
+    let dir = temp_dir("recheck");
+    let (today, earlier) = (dir.join(name(TODAY)), dir.join(earlier_name(TODAY)));
+    std::fs::write(&earlier, "earlier").expect("write the earlier file");
+    move_aside(&dir, TODAY, "next", 8).expect("the day's file is gone");
+    assert!(!today.try_exists().expect("check the day's file"));
+    assert_eq!(read(earlier.clone()), "earlier");
+
+    std::fs::write(&today, "new").expect("write the day's file");
+    move_aside(&dir, TODAY, "next", 8).expect("the day's file has room");
+    assert_eq!(read(today), "new");
+    assert_eq!(read(earlier), "earlier");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // A file that was over the limit before keeps to it once it is the day's earlier file.
 #[test]
 fn moving_an_oversized_file_keeps_its_latest_entry() {

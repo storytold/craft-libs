@@ -116,20 +116,37 @@ fn a_changed_system_clock_moves_no_report_of_a_repeat() {
     });
 }
 
-// A write that fails after a later report of the same panic makes no repeat write that report again: a stalled write can
-// end after the minute of its report. The later report's own failed write does.
+// A repeat retries its failed report even after another panic is reported.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_report_can_be_retried_after_another_panic() {
+    alone("a_failed_report_can_be_retried_after_another_panic", || {
+        let noon = 86_400 * 100 + 43_200;
+        let first = report_now("the frame failed", noon, 0.0).expect("the first report");
+        retry_later(first, 1.0);
+        assert!(report_now("the job failed", noon + 2, 2.0).is_some());
+        assert!(report_now("the frame failed", noon + 3, 3.0).is_none());
+        assert_eq!(take_retry("the job failed", 3.0), None);
+        assert_eq!(take_retry("the frame failed", 3.0), Some(first));
+        assert_eq!(take_retry("the frame failed", 3.0), None);
+    });
+}
+
+// A late failure of a replaced report gives neither panic a retry.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_late_failed_write_leaves_a_later_report_alone() {
     alone("a_late_failed_write_leaves_a_later_report_alone", || {
         let noon = 86_400 * 100 + 43_200;
         let stalled = report_now("the frame failed", noon, 0.0).expect("the first report");
+        assert!(report_now("the job failed", noon + 30, 30.0).is_some());
         let later = report_now("the frame failed", noon + 60, 60.0).expect("a report a minute later");
         retry_later(stalled, 61.0);
-        assert_eq!(take_retry("the frame failed", 70.0), None, "the later report is not written twice");
-        retry_later(later, 61.0);
-        assert_eq!(take_retry("the frame failed", 61.0), None, "the retry is not due yet");
-        assert_eq!(take_retry("the frame failed", 62.0), Some(later), "the later report's own retry");
+        assert_eq!(take_retry("the frame failed", 62.0), None, "the later report is not written twice");
+        assert_eq!(take_retry("the job failed", 62.0), None, "the other report is not written twice");
+        retry_later(later, 62.0);
+        assert_eq!(take_retry("the frame failed", 62.0), None, "the retry is not due yet");
+        assert_eq!(take_retry("the frame failed", 63.0), Some(later), "the later report's own retry");
     });
 }
 

@@ -349,7 +349,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if log::log_enabled!(log::Level::Error) {
-                    log::error!("{app} internal error: {summary}");
+                    log::error!("{app} internal error: {}", super::one_line(&summary));
                 } else {
                     use std::io::Write as _;
                     // `eprintln!` panics on a closed standard error, and a panic inside the hook aborts.
@@ -359,7 +359,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             }
             #[cfg(target_arch = "wasm32")]
             {
-                log::error!("{app} internal error: {summary}");
+                log::error!("{app} internal error: {}", super::one_line(&summary));
                 prev(info);
             }
         }));

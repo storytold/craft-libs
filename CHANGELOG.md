@@ -135,7 +135,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The crash log of a day is at most two files of 512 KiB, `crash-<day>.log` and `crash-<day>.1.log` with the entries
   before it. `logs::crash::install` and the first panic of a day remove files that are more than a week old, but for
   those of the last day with a crash, and cut longer files down to their latest entries.
-- Panics that take turns are reported once a minute each, and no longer each time.
+- Panics that take turns are reported once a minute each, for up to 32 different panics. A panic is reported again on a
+  new day.
 - The paths in a panic's message are replaced by `<path>` in the crash log, the log, `take_last` and `Panicked::message`.
   `logs::crash::record` replaces them too. Relative paths stay.
 - `logs::format_line` writes line breaks and other control characters as escapes (`\n`, `\u{1b}`), so each record is one

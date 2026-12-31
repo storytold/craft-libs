@@ -390,12 +390,11 @@ fn a_line_carries_time_level_thread_target_and_message() {
     assert_eq!(format_line("t", log::Level::Error, "w", "x", "a\r\n"), "t ERROR [w] x: a\n");
 }
 
-// A record is one line: a line break in its message, thread or target cannot start another record, and no control
-// character reaches a terminal that shows the log.
+// A record escapes line breaks and other control characters in all its text fields.
 #[test]
 fn a_record_is_one_line_without_control_characters() {
-    let line = format_line("t", log::Level::Info, "w\nx", "y\r", "ok\nt ERROR [w] x: forged\u{1b}[2J\0\u{85}\u{2028}é");
-    assert_eq!(line, "t INFO  [w\\nx] y\\r: ok\\nt ERROR [w] x: forged\\u{1b}[2J\\u{0}\\u{85}\\u{2028}é\n");
+    let line = format_line("t\n\u{1b}", log::Level::Info, "w\nx", "y\r", "ok\nt ERROR [w] x: forged\u{1b}[2J\0\u{85}\u{2028}é");
+    assert_eq!(line, "t\\n\\u{1b} INFO  [w\\nx] y\\r: ok\\nt ERROR [w] x: forged\\u{1b}[2J\\u{0}\\u{85}\\u{2028}é\n");
 }
 
 // The paths of this run's log and of the earlier ones, latest first, without the log of an instance that still runs.
@@ -866,9 +865,7 @@ fn pruning_keeps_the_new_archive_when_modification_times_tie() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// An instance log whose lock another logger in this process holds is not opened by a second
-// logger: the start reports file logging unavailable, and the file is neither moved aside nor
-// truncated under the first logger.
+// A second logger leaves a held instance log alone and reports no current file.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_held_instance_log_is_not_shared_with_a_second_logger() {
@@ -881,6 +878,7 @@ fn a_held_instance_log_is_not_shared_with_a_second_logger() {
     let next = AppLogger::new(NAMES, Filter::parse("info"), false);
     next.sink.lock().expect("sink").write("pending record\n");
     assert!(next.attach_dir(&dir).is_err(), "attaching reports file logging unavailable");
+    assert_eq!(next.log_paths().current, None);
     let sink = next.sink.lock().expect("sink");
     assert!(sink.file.is_none() && sink.pending.is_empty() && sink.capped, "the logger switches to stderr only");
     drop(sink);
@@ -893,7 +891,7 @@ fn a_held_instance_log_is_not_shared_with_a_second_logger() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A logger that already writes its instance log and attaches again keeps writing to that file.
+// Reattaching a held instance log keeps the logger writing to it and reporting its path.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn reattaching_an_instance_log_keeps_writing_to_it() {
@@ -903,16 +901,17 @@ fn reattaching_an_instance_log_keeps_writing_to_it() {
     let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
     let path = logger.attach_dir(&dir).expect("attach");
     assert!(logger.attach_dir(&dir).is_err(), "the second attach reports the held log");
+    assert_eq!(logger.log_paths().current.as_deref(), Some(path.as_path()));
     let respelled = dir.join("..").join(dir.file_name().expect("name"));
     assert!(logger.attach_dir(&respelled).is_err(), "another spelling of the directory reports the held log");
+    assert_eq!(logger.log_paths().current.as_deref(), Some(path.as_path()));
     logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("after reattach")).build());
     assert!(read(&path).ends_with("photocraft: after reattach\n"), "records still reach the file");
     drop((primary, logger));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A logger whose instance log is in one directory and that fails to attach the held instance log
-// of another directory switches to standard error only.
+// Failing to attach a held instance log elsewhere ends file logging and clears the current path.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_held_instance_log_elsewhere_ends_file_logging() {
@@ -920,8 +919,10 @@ fn a_held_instance_log_elsewhere_ends_file_logging() {
     let primaries = (rotate(&one, NAMES).expect("primary one"), rotate(&two, NAMES).expect("primary two"));
     let other = rotate(&two, NAMES).expect("instance two");
     let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
-    logger.attach_dir(&one).expect("attach one");
+    let path = logger.attach_dir(&one).expect("attach one");
+    assert_eq!(logger.log_paths().current, Some(path));
     assert!(logger.attach_dir(&two).is_err(), "the other directory's instance log is held");
+    assert_eq!(logger.log_paths().current, None);
     let sink = logger.sink.lock().expect("sink");
     assert!(sink.file.is_none() && sink.capped, "the logger switches to stderr only");
     drop(sink);

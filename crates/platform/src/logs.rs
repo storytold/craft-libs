@@ -583,16 +583,15 @@ pub fn timestamp(t: SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", at.hour, at.minute, at.second, since.subsec_millis())
 }
 
-/// One formatted line: `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`, the message's own
-/// trailing line break dropped.
+/// One formatted line in the form `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`.
+/// A trailing `\n` or `\r\n` of the message is dropped.
 ///
-/// A line break or another control character in the message, the thread or the target is written as
-/// an escape (`\n`, `\u{1b}`), but for a tab. So a name with a line break in it cannot start a line
-/// that looks like a record of its own.
+/// Line breaks and other control characters in the timestamp, thread, target and message are
+/// escaped (`\n`, `\u{1b}`). Tabs are kept.
 pub fn format_line(ts: &str, level: log::Level, thread: &str, target: &str, message: &str) -> String {
     // pc: apps/photocraft/src/logging.rs:245
     let message = message.strip_suffix('\n').map_or(message, |line| line.strip_suffix('\r').unwrap_or(line));
-    format!("{ts} {level:<5} [{}] {}: {}\n", one_line(thread), one_line(target), one_line(message))
+    format!("{} {level:<5} [{}] {}: {}\n", one_line(ts), one_line(thread), one_line(target), one_line(message))
 }
 
 /// `text` with its line breaks and other control characters, but for tabs, written as escapes.
@@ -767,8 +766,7 @@ pub struct AppLogger {
     /// The lock marking the attached file as in use (see [`rotate`]); held until exit.
     #[cfg(not(target_arch = "wasm32"))]
     owner: Mutex<Option<HeldLock>>,
-    /// Held for the whole of [`Self::attach_dir`], so one attach's cleanup cannot drop the file
-    /// or lock another attach installed.
+    /// Serializes [`Self::attach_dir`] and [`Self::log_paths`].
     #[cfg(not(target_arch = "wasm32"))]
     attaching: Mutex<()>,
     /// The directory of the last [`Self::attach_dir`] and the file it opened there.
@@ -813,6 +811,7 @@ impl AppLogger {
     /// out. The crash logs are in [`crash::log_paths`].
     #[cfg(not(target_arch = "wasm32"))]
     pub fn log_paths(&self) -> LogPaths {
+        let _attaching = self.attaching.lock().unwrap_or_else(PoisonError::into_inner);
         let place = self.place.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let Some((dir, mut current)) = place else { return LogPaths::default() };
         // The new instance renames `<app>.log` and makes its own.
