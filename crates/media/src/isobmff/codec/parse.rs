@@ -114,83 +114,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
     let video_like = (is_video_fourcc(f) && !raw_audio) || (handler == b"vide" && !is_audio_fourcc(f));
     let audio_like = is_audio_fourcc(f) || (handler == b"soun" && !video_like);
     if video_like {
-        let mut v = VideoParams::default();
-        let _version = c.u16()?;
-        let _revision = c.u16()?;
-        v.vendor = c.fourcc()?;
-        v.temporal_quality = c.u32()?;
-        v.spatial_quality = c.u32()?;
-        v.width = c.u16()?;
-        v.height = c.u16()?;
-        v.horiz_resolution = c.u32()?;
-        v.vert_resolution = c.u32()?;
-        c.skip(4)?;
-        v.frame_count = c.u16()?;
-        let name = c.bytes(32)?;
-        let n = (name[0] as usize).min(31);
-        v.compressor_name = String::from_utf8_lossy(&name[1..1 + n]).into_owned();
-        v.depth = c.u16()?;
-        let ctab = c.i16()?;
-        let color_table = parse_sample_entry_color_table(&mut c, f, ctab);
-        let mut codec = None;
-        let mut bitrate = None;
-        let mut log_seen = false;
-        let mut dolby_vision_seen = false;
-        let mut stereo_seen = false;
-        let base = base_video_fourcc(f);
-        for b in boxes(c.rest()).map_while(|b| b.ok()) {
-            let p = b.payload;
-            match &b.kind.0 {
-                b"avcC" if matches!(base, b"avc1" | b"avc3") => codec = Some(CodecConfig::Avc(AvcConfig::parse(p)?)),
-                b"hvcC" if matches!(base, b"hvc1" | b"hev1") => codec = Some(CodecConfig::Hevc(HevcConfig::parse(p)?)),
-                b"av1C" if base == b"av01" => codec = Some(CodecConfig::Av1(Av1Config::parse(p)?)),
-                b"vpcC" if f == b"vp09" => codec = Some(CodecConfig::Vp9(VpcConfig::parse(p)?)),
-                b"apvC" if f == b"apv1" => codec = Some(CodecConfig::Apv(ApvConfig::parse(p)?)),
-                b"colr" => v.color = parse_colr(p).ok(),
-                b"logs" => {
-                    let id = std::str::from_utf8(p).ok().filter(|s| valid_log_identifier(s)).map(str::to_owned);
-                    read_once(&mut v.log_transfer_function, &mut log_seen, id);
-                }
-                _ if DolbyVisionConfig::BOX_KINDS.contains(&b.kind) => {
-                    read_once(&mut v.dolby_vision, &mut dolby_vision_seen, DolbyVisionConfig::from_box(b.kind, p));
-                }
-                b"st3d" => read_once(&mut v.stereo_mode, &mut stereo_seen, st3d_stereo_mode(p)),
-                b"mdcv" => v.mastering_display = MasteringDisplay::parse(p),
-                b"clli" if p.len() >= 4 => v.content_light = Some((u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]))),
-                b"pasp" => {
-                    let mut c = Cur::labeled(p, "pasp");
-                    v.pixel_aspect = Some((c.u32()?, c.u32()?));
-                }
-                b"clap" => {
-                    let mut c = Cur::labeled(p, "clap");
-                    v.clean_aperture = Some(CleanAperture {
-                        width: (c.u32()?, c.u32()?),
-                        height: (c.u32()?, c.u32()?),
-                        horiz_offset: (c.i32()?, c.u32()?),
-                        vert_offset: (c.i32()?, c.u32()?),
-                    });
-                }
-                b"fiel" => {
-                    let mut c = Cur::labeled(p, "fiel");
-                    v.field_info = Some(FieldInfo { fields: c.u8()?, detail: c.u8()? });
-                }
-                b"gama" => v.gamma = Some(Cur::labeled(p, "gama").u32()?),
-                b"btrt" => bitrate = Some(parse_btrt(p)?),
-                _ => {}
-            }
-        }
-        let codec = match codec {
-            Some(c) => c,
-            None => match f {
-                b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => CodecConfig::ProRes { fourcc: format },
-                b"jpeg" | b"mjpa" | b"mjpb" => CodecConfig::Jpeg { fourcc: format },
-                b"AVdn" | b"AVdh" => CodecConfig::Dnx { fourcc: format },
-                b"apv1" => CodecConfig::Apv(ApvConfig::default()),
-                b"cvid" | b"CVID" => CodecConfig::Cinepak { fourcc: format, color_table_id: ctab, color_table },
-                _ => unknown(),
-            },
-        };
-        return Ok(SampleEntry { format, data_reference_index, codec, video: Some(v), audio: None, bitrate });
+        return parse_video_sample_entry(format, payload, data_reference_index, &mut c);
     }
     if audio_like {
         let mut a = AudioParams { qt_version: c.u16()?, ..Default::default() };
@@ -389,7 +313,7 @@ fn descriptor(c: &mut Cur) -> Result<(u8, usize)> {
     Ok((tag, len))
 }
 
-fn parse_esds(p: &[u8]) -> Result<CodecConfig> {
+fn parse_esds_raw(p: &[u8]) -> Result<(u8, Vec<u8>, u32, u32, u32)> {
     let mut c = Cur::labeled(p, "esds");
     c.full_header()?;
     let (tag, len) = descriptor(&mut c)?;
@@ -422,25 +346,117 @@ fn parse_esds(p: &[u8]) -> Result<CodecConfig> {
         let buffer_size = d.u24()?;
         let max_bitrate = d.u32()?;
         let avg_bitrate = d.u32()?;
-        let mut asc = Vec::new();
+        let mut dsi = Vec::new();
         while d.remaining() > 0 {
             let (t, l) = descriptor(&mut d)?;
             let b = d.bytes(l.min(d.remaining()))?;
             if t == 5 {
-                asc = b.to_vec();
+                dsi = b.to_vec();
                 break;
             }
         }
-        return Ok(match oti {
-            0x69 | 0x6B => CodecConfig::Mp3,
-            _ => {
-                let mut a = AacConfig::from_asc(asc);
-                a.max_bitrate = max_bitrate;
-                a.avg_bitrate = avg_bitrate;
-                a.buffer_size = buffer_size;
-                CodecConfig::Aac(a)
-            }
-        });
+        return Ok((oti, dsi, buffer_size, max_bitrate, avg_bitrate));
     }
     Err(Error::Invalid("esds without DecoderConfigDescriptor".into()))
+}
+
+fn parse_esds(p: &[u8]) -> Result<CodecConfig> {
+    let (oti, asc, buffer_size, max_bitrate, avg_bitrate) = parse_esds_raw(p)?;
+    Ok(match oti {
+        0x69 | 0x6B => CodecConfig::Mp3,
+        _ => {
+            let mut a = AacConfig::from_asc(asc);
+            a.max_bitrate = max_bitrate;
+            a.avg_bitrate = avg_bitrate;
+            a.buffer_size = buffer_size;
+            CodecConfig::Aac(a)
+        }
+    })
+}
+
+fn parse_video_esds(p: &[u8]) -> Result<Option<CodecConfig>> {
+    let (oti, config, _, _, _) = parse_esds_raw(p)?;
+    Ok((oti == 0x20).then_some(CodecConfig::Mpeg4Video { config }))
+}
+
+fn parse_video_sample_entry(format: FourCc, payload: &[u8], data_reference_index: u16, c: &mut Cur<'_>) -> Result<SampleEntry> {
+    let f = &format.0;
+    let mut v = VideoParams::default();
+    let _version = c.u16()?;
+    let _revision = c.u16()?;
+    v.vendor = c.fourcc()?;
+    v.temporal_quality = c.u32()?;
+    v.spatial_quality = c.u32()?;
+    v.width = c.u16()?;
+    v.height = c.u16()?;
+    v.horiz_resolution = c.u32()?;
+    v.vert_resolution = c.u32()?;
+    c.skip(4)?;
+    v.frame_count = c.u16()?;
+    let name = c.bytes(32)?;
+    let n = (name[0] as usize).min(31);
+    v.compressor_name = String::from_utf8_lossy(&name[1..1 + n]).into_owned();
+    v.depth = c.u16()?;
+    let ctab = c.i16()?;
+    let color_table = parse_sample_entry_color_table(c, f, ctab);
+    let mut codec = None;
+    let mut bitrate = None;
+    let mut log_seen = false;
+    let mut dolby_vision_seen = false;
+    let mut stereo_seen = false;
+    let base = base_video_fourcc(f);
+    for b in boxes(c.rest()).map_while(|b| b.ok()) {
+        let p = b.payload;
+        match &b.kind.0 {
+            b"avcC" if matches!(base, b"avc1" | b"avc3") => codec = Some(CodecConfig::Avc(AvcConfig::parse(p)?)),
+            b"hvcC" if matches!(base, b"hvc1" | b"hev1") => codec = Some(CodecConfig::Hevc(HevcConfig::parse(p)?)),
+            b"av1C" if base == b"av01" => codec = Some(CodecConfig::Av1(Av1Config::parse(p)?)),
+            b"vpcC" if f == b"vp09" => codec = Some(CodecConfig::Vp9(VpcConfig::parse(p)?)),
+            b"apvC" if f == b"apv1" => codec = Some(CodecConfig::Apv(ApvConfig::parse(p)?)),
+            b"esds" if base == b"mp4v" => codec = parse_video_esds(p)?.or(codec),
+            b"colr" => v.color = parse_colr(p).ok(),
+            b"logs" => {
+                let id = std::str::from_utf8(p).ok().filter(|s| valid_log_identifier(s)).map(str::to_owned);
+                read_once(&mut v.log_transfer_function, &mut log_seen, id);
+            }
+            _ if DolbyVisionConfig::BOX_KINDS.contains(&b.kind) => {
+                read_once(&mut v.dolby_vision, &mut dolby_vision_seen, DolbyVisionConfig::from_box(b.kind, p));
+            }
+            b"st3d" => read_once(&mut v.stereo_mode, &mut stereo_seen, st3d_stereo_mode(p)),
+            b"mdcv" => v.mastering_display = MasteringDisplay::parse(p),
+            b"clli" if p.len() >= 4 => v.content_light = Some((u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]))),
+            b"pasp" => {
+                let mut c = Cur::labeled(p, "pasp");
+                v.pixel_aspect = Some((c.u32()?, c.u32()?));
+            }
+            b"clap" => {
+                let mut c = Cur::labeled(p, "clap");
+                v.clean_aperture = Some(CleanAperture {
+                    width: (c.u32()?, c.u32()?),
+                    height: (c.u32()?, c.u32()?),
+                    horiz_offset: (c.i32()?, c.u32()?),
+                    vert_offset: (c.i32()?, c.u32()?),
+                });
+            }
+            b"fiel" => {
+                let mut c = Cur::labeled(p, "fiel");
+                v.field_info = Some(FieldInfo { fields: c.u8()?, detail: c.u8()? });
+            }
+            b"gama" => v.gamma = Some(Cur::labeled(p, "gama").u32()?),
+            b"btrt" => bitrate = Some(parse_btrt(p)?),
+            _ => {}
+        }
+    }
+    let codec = match codec {
+        Some(c) => c,
+        None => match f {
+            b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => CodecConfig::ProRes { fourcc: format },
+            b"jpeg" | b"mjpa" | b"mjpb" => CodecConfig::Jpeg { fourcc: format },
+            b"AVdn" | b"AVdh" => CodecConfig::Dnx { fourcc: format },
+            b"apv1" => CodecConfig::Apv(ApvConfig::default()),
+            b"cvid" | b"CVID" => CodecConfig::Cinepak { fourcc: format, color_table_id: ctab, color_table },
+            _ => CodecConfig::Unknown { fourcc: format, raw: payload.to_vec() },
+        },
+    };
+    Ok(SampleEntry { format, data_reference_index, codec, video: Some(v), audio: None, bitrate })
 }

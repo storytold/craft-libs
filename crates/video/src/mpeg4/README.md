@@ -1,20 +1,61 @@
-# MPEG-4 Part 2 video encoder (`craft_video::mpeg4`, feature `mpeg4`)
+# MPEG-4 Part 2 video (`craft_video::mpeg4`, features `mpeg4`, `mpeg4-decode`, `mpeg4-encode`)
 
-Clean-room MPEG-4 Visual (ISO/IEC 14496-2) encoder in pure Rust: the format Xvid and DivX write.
-It writes Simple profile streams. Depends on `craft-media` (`bitstream`, `CodecParams`) and
-`thiserror`. No `unsafe`, no panics. No Xvid, DivX, FFmpeg or other MPEG-4 implementation was
-read. ffmpeg and ffprobe are used only as external decoders in the tests.
+Clean-room MPEG-4 Visual (ISO/IEC 14496-2) decoder and encoder in pure Rust: the format Xvid and
+DivX write. Depends on `craft-media` (`bitstream`, `CodecParams`) and `thiserror`. No `unsafe`, no
+panics. No Xvid, DivX, FFmpeg or other MPEG-4 implementation was read. `ffmpeg` and `ffprobe` are
+used only as external black-box subprocess oracles in the tests.
 
-There is no MPEG-4 Part 2 decoder in this crate. `craft-media` names the stream (`CodecId::Mpeg4Video`)
-in MP4, Matroska, AVI and MXF.
+- `mpeg4-decode`: Simple and Advanced Simple profile decoder (`Decoder`, `Picture`), including
+  I-, P-, B-, S(GMC)- and N-VOPs, 1MV and 4MV motion vectors, half-sample and quarter-sample
+  motion compensation, adaptive intra DC and AC prediction with alternate horizontal/vertical
+  scans, H.263 and MPEG quantisation matrices (with mismatch control), video packet resync markers,
+  H.263 short video headers, display-order B-VOP reordering, packed-bitstream unpacking,
+  `VideoFrame::try_from`, and `TrackDecoder` integration (`CodecId::Mpeg4Video`).
+- `mpeg4-encode`: Simple profile encoder (`Encoder`, `EncoderConfig`, `RateControl`, `YuvFrame`).
+- `mpeg4`: enables both `mpeg4-decode` and `mpeg4-encode`.
 
 ## Specifications
 
-| Document | Used for |
-|---|---|
-| ISO/IEC 14496-2 | visual object sequence, visual object, VOL and VOP headers (§6.2), macroblock and block syntax, the VLC tables of Annex B, intra DC prediction (§7.4.3), the second inverse quantisation method (§7.4.2), the IDCT (Annex A) and its saturation, motion vector coding and prediction (§7.6), the intra refresh rule (§7.4.5) |
+| Document | Edition | Used for |
+|---|---|---|
+| ISO/IEC 14496-2 | 1999 with Amd. 1:2000 (see below) | visual object sequence, visual object, VOL and VOP headers (§6.2), macroblock and block syntax, the VLC tables of Annex B, intra DC prediction (§7.4.3), the second inverse quantisation method (§7.4.2), the IDCT (Annex A) and its saturation, motion vector coding and prediction (§7.6), the intra refresh rule (§7.4.5) |
+| ITU-T H.263 | 01/2005 | the short video header path (`short_header`): picture, GOB, macroblock and block layer syntax (§5.1 to §5.4), motion vector decoding (§6.1), inverse quantisation (§6.2), and the extended escape level (Annex T) |
 
-## API
+ISO/IEC 14496-2:1999 with Amendment 1:2000 is the text cited for the corrections made in the
+decoder's review ([#3192](https://github.com/storytold/craft-libs/pull/3192)). The edition consulted
+for the first version of the code was not recorded.
+
+## Decoder
+
+`Decoder` reads elementary streams, packed bitstreams and short video headers. Tested against
+`ffmpeg`, sample by sample, unless noted:
+
+- I-, P- and B-VOPs, four vectors per macroblock, AC prediction, `dquant`, both quantisation methods,
+  quarter samples, field DCT, the alternate vertical scan, and video packets.
+- S(GMC)-VOPs with zero or one warping point, at every `sprite_warping_accuracy`.
+- Baseline H.263 pictures from sub-QCIF to 16CIF, with GOB headers.
+
+Refused with `DecodeError::Unsupported`: field motion compensation, two or three warping points,
+static sprites, data partitioning, OBMC, NEWPRED, reduced resolution VOPs, scalability, shapes other
+than rectangular, complexity estimation headers, and samples other than 8-bit 4:2:0. A video packet
+that does not continue where the last one ended is an error; lost macroblocks are not concealed.
+
+An uncoded VOP repeats the last picture. Without one, at the start of a stream or after a reset, it only
+moves the time base and no picture is returned.
+
+Known differences from `ffmpeg`:
+
+- It uses other co-located vectors for some direct macroblocks when four-vector macroblocks meet a
+  packet boundary, and other neighbour vectors beside global motion at half-sample accuracy. Both
+  contradict vectors that the same stream uses elsewhere, so they are not reproduced.
+- When the height is not a multiple of 16, a block predicted entirely from below the picture can
+  differ by a few sample values. This decoder repeats the last row of the macroblock-aligned picture.
+- It recognises early DivX builds by their `user_data` and imitates their quarter-sample chroma
+  vectors. This decoder always follows the standard.
+- Quarter-sample clips drift by a few values within a GOP, as `ffmpeg` does from itself with another
+  `-idct`.
+
+## Encoder API
 
 ```rust
 use craft_video::mpeg4::{Encoder, EncoderConfig, RateControl, YuvFrame};
