@@ -193,7 +193,7 @@ fn fixed_size_typed_in_another_unit_keeps_its_length() {
     let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), Some((UnitKind::Pixels, 72.0)));
     type_width(&mut fixture, "0.1 in");
     let Constraint::Size(width, _) = settings.borrow().style else { panic!("Fixed Size stays: {:?}", settings.borrow().style) };
-    assert!(width > 7.0 && width < 8.0, "a tenth of an inch at 72 ppi is between 7 and 8 px: {width}");
+    assert!((width - 7.2).abs() < 1e-9, "a tenth of an inch at 72 ppi is 7.2 px: {width}");
 }
 
 /// A scrub of the Width caption with Fixed Size in another unit keeps following the pointer: the bar gives the
