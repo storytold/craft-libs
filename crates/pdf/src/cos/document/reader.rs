@@ -1,9 +1,7 @@
 use super::state::ObjectNotes;
 #[cfg(test)]
 use super::state::SECTION_READS;
-use super::xref::{
-    MAX_COMPACT_XREF_BYTES, MAX_COMPACT_XREF_ROWS, Revision, XrefEntry, XrefIndex, XrefRange, XrefRevisionSection, XrefSection, XrefSectionData,
-};
+use super::xref::{Revision, XrefEntry, XrefIndex, XrefRange, XrefRevisionSection, XrefSection, XrefSectionData};
 use super::{Arc, BTreeMap, CosError, Dict, Document, HashMap, HashSet, Lexer, ObjRef, Object, is_whitespace, parse_indirect, parse_indirect_shared};
 use crate::cos::writer::collect_refs;
 
@@ -40,8 +38,7 @@ impl Document {
         let mut visited = HashSet::new();
         let mut next = Some(first);
         while let Some(off) = next.take() {
-            if !visited.insert(off) || visited.len() > 10_000 {
-                log.push(format!("cross-reference chain loops at offset {off}; stopped"));
+            if !self.reads_section(off, &mut visited, log)? {
                 break;
             }
             let ((primary, sect_trailer, is_stream), header_relative) = match self.read_compact_section(off as usize) {
@@ -62,8 +59,8 @@ impl Document {
             if primary.renumbered {
                 log.push(format!("xref subsection at {off} is numbered from 1 but begins with object 0's entry; read from 0"));
             }
-            let Some(rows) = retained_rows.checked_add(primary.row_count).filter(|rows| *rows <= MAX_COMPACT_XREF_ROWS) else { return Ok(None) };
-            let Some(bytes) = retained_bytes.checked_add(primary.retained_bytes()).filter(|bytes| *bytes <= MAX_COMPACT_XREF_BYTES) else {
+            let Some(rows) = retained_rows.checked_add(primary.row_count).filter(|rows| *rows <= self.limits.compact_rows()) else { return Ok(None) };
+            let Some(bytes) = retained_bytes.checked_add(primary.retained_bytes()).filter(|bytes| *bytes <= self.limits.compact_bytes()) else {
                 return Ok(None);
             };
             retained_rows = rows;
@@ -71,10 +68,10 @@ impl Document {
             let hybrid = if let Some(x) = sect_trailer.int(b"XRefStm").filter(|x| *x >= 0) {
                 match self.read_compact_section(x as usize) {
                     Ok(Some((section, _, _))) => {
-                        let Some(rows) = retained_rows.checked_add(section.row_count).filter(|rows| *rows <= MAX_COMPACT_XREF_ROWS) else {
+                        let Some(rows) = retained_rows.checked_add(section.row_count).filter(|rows| *rows <= self.limits.compact_rows()) else {
                             return Ok(None);
                         };
-                        let Some(bytes) = retained_bytes.checked_add(section.retained_bytes()).filter(|bytes| *bytes <= MAX_COMPACT_XREF_BYTES)
+                        let Some(bytes) = retained_bytes.checked_add(section.retained_bytes()).filter(|bytes| *bytes <= self.limits.compact_bytes())
                         else {
                             return Ok(None);
                         };
@@ -82,11 +79,7 @@ impl Document {
                         retained_bytes = bytes;
                         Some(section)
                     }
-                    Ok(None) => return Ok(None),
-                    Err(e) => {
-                        log.push(format!("hybrid /XRefStm at {x} unreadable: {e}"));
-                        None
-                    }
+                    Ok(None) | Err(_) => return Ok(None),
                 }
             } else {
                 None
@@ -150,14 +143,14 @@ impl Document {
                 let (Ok(Object::Int(start)), Ok(Object::Int(count))) = (lx.object(), lx.object()) else {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "bad xref subsection header".into() });
                 };
-                if !valid_xref_range(start, count) || count > 10_000_000 {
+                if !valid_xref_range(start, count) || usize::try_from(count).is_ok_and(|rows| rows > self.limits.subsection_rows()) {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "invalid xref object range".into() });
                 }
                 let shifted = subsection_start(data, self.header_offset, lx.pos, start, count);
                 renumbered |= shifted != start;
                 let start = shifted;
                 let Some(next_rows) = usize::try_from(count).ok().and_then(|count| row_count.checked_add(count)) else { return Ok(None) };
-                if next_rows > MAX_COMPACT_XREF_ROWS {
+                if next_rows > self.limits.compact_rows() {
                     return Ok(None);
                 }
                 row_count = next_rows;
@@ -255,7 +248,7 @@ impl Document {
                 return Err(CosError::Syntax { offset: off, detail: "invalid xref object range".into() });
             }
             let Ok(count) = usize::try_from(*count) else { return Ok(None) };
-            let Some(next) = requested_rows.checked_add(count).filter(|rows| *rows <= MAX_COMPACT_XREF_ROWS) else { return Ok(None) };
+            let Some(next) = requested_rows.checked_add(count).filter(|rows| *rows <= self.limits.compact_rows()) else { return Ok(None) };
             if count > 0 {
                 let end = (*start as u64).saturating_add(count as u64);
                 if previous_end.is_some_and(|previous| (*start as u64) < previous) {
@@ -265,11 +258,11 @@ impl Document {
             }
             requested_rows = next;
         }
-        if requested_rows.checked_mul(row).is_none_or(|bytes| bytes > MAX_COMPACT_XREF_BYTES) {
+        if requested_rows.checked_mul(row).is_none_or(|bytes| bytes > self.limits.compact_bytes()) {
             return Ok(None);
         }
-        let raw = stream.decoded_within(MAX_XREF_OBJECTS.saturating_mul(row).min(self.stream_limit).min(MAX_COMPACT_XREF_BYTES))?;
-        if raw.capacity() > MAX_COMPACT_XREF_BYTES {
+        let raw = stream.decoded_within(self.limits.xref_stream_bytes(row, &stream).min(self.limits.compact_bytes()))?;
+        if raw.capacity() > self.limits.compact_bytes() {
             return Ok(None);
         }
         let mut ranges = Vec::new();
@@ -323,18 +316,36 @@ impl Document {
 
     /// Read the cross-reference chain from `startxref` into one map of entries, newer sections
     /// winning, with the trailer, the revisions oldest first and the set-aside entries. A chain
-    /// that lists more than [`MAX_XREF_OBJECTS`] rows in all is refused with
+    /// that lists more than [`OpenLimits::xref_rows`](super::OpenLimits::xref_rows) rows in all is refused with
     /// [`CosError::Syntax`], and the caller rebuilds the file from object headers (#5082).
     #[allow(clippy::type_complexity)]
     pub(super) fn read_xref_chain_materialized(
         &self,
         log: &mut Vec<String>,
     ) -> Result<(BTreeMap<u32, XrefEntry>, Dict, Vec<Revision>, Vec<(u64, u32)>, Vec<String>), CosError> {
-        self.read_xref_chain_materialized_with_limit(log, MAX_XREF_OBJECTS)
+        self.read_xref_chain_materialized_with_limit(log, self.limits.xref_rows)
+    }
+
+    /// Whether the chain's section at `off` is to be read: one read before ends the chain, and the
+    /// log says so. One past the limit is an error, and the caller rebuilds the file from object
+    /// headers: without its older sections, the objects only they locate would read as null.
+    fn reads_section(&self, off: u64, visited: &mut HashSet<u64>, log: &mut Vec<String>) -> Result<bool, CosError> {
+        if visited.contains(&off) {
+            log.push(format!("cross-reference chain loops at offset {off}; stopped"));
+            return Ok(false);
+        }
+        if visited.len() >= self.limits.xref_sections {
+            return Err(CosError::Syntax {
+                offset: usize::try_from(off).unwrap_or(usize::MAX),
+                detail: format!("{SECTIONS_PAST_LIMIT} {} sections", self.limits.xref_sections),
+            });
+        }
+        Ok(visited.insert(off))
     }
 
     /// [`Self::read_xref_chain_materialized`] refusing a chain past `row_limit` rows in all
-    /// instead of [`MAX_XREF_OBJECTS`], so tests can reach the limit with a few rows.
+    /// instead of [`OpenLimits::xref_rows`](super::OpenLimits::xref_rows), so tests can reach the
+    /// limit with a few rows.
     #[allow(clippy::type_complexity)]
     pub(super) fn read_xref_chain_materialized_with_limit(
         &self,
@@ -357,7 +368,7 @@ impl Document {
         // Hybrid streams already read, by offset: their entries, or `None` when unreadable. A newer
         // section has merged every entry of one into `entries`, so an older section that names it
         // again only has its own table compared with them, without decoding the stream again.
-        // At most MAX_XREF_OBJECTS entries are kept in all; a stream past that is read again.
+        // At most `row_limit` entries are kept in all; a stream past that is read again.
         let mut hybrids: HashMap<i64, Option<BTreeMap<u32, XrefEntry>>> = HashMap::new();
         let (mut hybrid_rows, mut noted) = (0usize, HashSet::new());
         let mut generation_repairs = Vec::new();
@@ -368,8 +379,7 @@ impl Document {
         let mut merged_rows = 0usize;
         let mut next = Some(first);
         while let Some(off) = next.take() {
-            if !visited.insert(off) || visited.len() > 10_000 {
-                log.push(format!("cross-reference chain loops at offset {off}; stopped"));
+            if !self.reads_section(off, &mut visited, log)? {
                 break;
             }
             // This section's own entries; older sections only fill what newer ones left out.
@@ -377,24 +387,27 @@ impl Document {
             // Object numbers whose entry in this section was set aside ([`Self::xref_oddities`]).
             let mut odd = Vec::new();
             let rows_before = merged_rows;
-            let ((sect_trailer, is_stream), header_relative) = match self.read_section(off as usize, &mut sect, &mut odd, &mut merged_rows, log) {
-                Ok(v) => (v, false),
-                Err(e) if self.header_offset > 0 => {
-                    log.push(format!("xref at {off} unreadable ({e}); retrying relative to the header"));
-                    sect.clear();
-                    odd.clear();
-                    merged_rows = rows_before;
-                    (self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, log)?, true)
-                }
-                Err(e) => {
-                    // An unreadable older section loses every object only it locates (the page
-                    // tree, often): rebuild from object headers, as readers do (#1656).
-                    if !revisions.is_empty() {
-                        log.push(format!("older cross-reference section at {off} is unreadable: {e}"));
+            let ((sect_trailer, is_stream), header_relative) =
+                match self.read_section(off as usize, &mut sect, &mut odd, &mut merged_rows, row_limit, log) {
+                    Ok(v) => (v, false),
+                    Err(e) if self.header_offset > 0 && merged_rows <= row_limit => {
+                        log.push(format!("xref at {off} unreadable ({e}); retrying relative to the header"));
+                        sect.clear();
+                        odd.clear();
+                        merged_rows = rows_before;
+                        let retried = self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, row_limit, log);
+                        // Without a section there either, a limit met at the first place is the reason.
+                        (retried.map_err(|second| if is_past_limit(&e) { e } else { second })?, true)
                     }
-                    return Err(e);
-                }
-            };
+                    Err(e) => {
+                        // An unreadable older section loses every object only it locates (the page
+                        // tree, often): rebuild from object headers, as readers do (#1656).
+                        if !revisions.is_empty() {
+                            log.push(format!("older cross-reference section at {off} is unreadable: {e}"));
+                        }
+                        return Err(e);
+                    }
+                };
             revisions.push(Revision { xref_offset: off, is_stream, header_relative });
             for (&num, &entry) in &sect {
                 if !diagnose {
@@ -419,7 +432,7 @@ impl Document {
                 }
             } else if let Some(x) = hybrid {
                 let mut stm = BTreeMap::new();
-                let read = match self.read_section(x as usize, &mut stm, &mut odd, &mut merged_rows, log) {
+                let read = match self.read_section(x as usize, &mut stm, &mut odd, &mut merged_rows, row_limit, log) {
                     Ok(_) => {
                         for (&num, &entry) in &stm {
                             if !diagnose {
@@ -445,26 +458,24 @@ impl Document {
                     }
                 };
                 let rows = read.as_ref().map_or(0, BTreeMap::len);
-                if let Some(total) = hybrid_rows.checked_add(rows).filter(|total| *total <= MAX_XREF_OBJECTS) {
+                if let Some(total) = hybrid_rows.checked_add(rows).filter(|total| *total <= row_limit) {
                     hybrid_rows = total;
                     hybrids.insert(x, read);
                 }
             }
-            // Each section's rows are capped, so the chain is too: at most `row_limit` rows
-            // (MAX_XREF_OBJECTS outside tests) read in all, or the file is rebuilt from object
+            // `read_section` refuses a section past the limit; a hybrid stream it refused is only
+            // noted above, so the chain is refused here. At most `row_limit` rows
+            // (`OpenLimits::xref_rows` outside tests) read in all, or the file is rebuilt from object
             // headers, as when one section's stream decodes past that. This counts every row
             // read, before deduplication, not the map's size: a chain that relists the same
             // objects, or a stream whose `/Index` repeats a range (`[0 4 0 4]`), costs as much to
             // merge (#5082). Rows set aside are among the rows read, and a row is set aside at
             // most twice (in its section and against a hybrid stream), so they stay bounded too. A
             // section's rows (its hybrid stream's included) never outnumber the rows the compact
-            // reader counts for it, and that reader stops at about a quarter of MAX_XREF_OBJECTS:
-            // no chain within its limit is refused.
+            // reader counts for it, and that reader never takes more rows than this limit
+            // (`OpenLimits::compact_rows`): no chain within its limit is refused.
             if merged_rows > row_limit {
-                return Err(CosError::Syntax {
-                    offset: usize::try_from(off).unwrap_or(usize::MAX),
-                    detail: format!("cross-reference chain lists more than {row_limit} entries"),
-                });
+                return Err(too_many_rows(usize::try_from(off).unwrap_or(usize::MAX), row_limit));
             }
             oddities.extend(odd.into_iter().map(|num| (off, num)));
             for (num, e) in sect {
@@ -485,17 +496,24 @@ impl Document {
 
     /// Read one section at `off`, adding entries not already known (newer sections win). `odd`
     /// collects the object numbers whose entry here is set aside ([`Self::xref_oddities`]), and
-    /// `counted` grows by every row read, repeated and set-aside rows included (#5082).
+    /// `counted` grows by every row listed, repeated and set-aside rows included (#5082), but not by
+    /// the rows a decoded stream lists and does not contain. Rows that take it past `row_limit` are
+    /// refused before any of them is read, and `counted` stays past it.
     fn read_section(
         &self,
         off: usize,
         entries: &mut BTreeMap<u32, XrefEntry>,
         odd: &mut Vec<u32>,
         counted: &mut usize,
+        row_limit: usize,
         log: &mut Vec<String>,
     ) -> Result<(Dict, bool), CosError> {
         #[cfg(test)]
         SECTION_READS.with(|c| c.set(c.get() + 1));
+        let mut count_rows = |rows: usize| {
+            *counted = counted.saturating_add(rows);
+            if *counted > row_limit { Err(too_many_rows(off, row_limit)) } else { Ok(()) }
+        };
         let data = &self.data;
         let mut lx = Lexer::new(data, off);
         if lx.eat_keyword(b"xref") {
@@ -509,16 +527,20 @@ impl Document {
                 let (Ok(Object::Int(start)), Ok(Object::Int(count))) = (lx.object(), lx.object()) else {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "bad xref subsection header".into() });
                 };
-                if !valid_xref_range(start, count) || count > 10_000_000 {
+                if !valid_xref_range(start, count) {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "invalid xref object range".into() });
+                }
+                let most = self.limits.subsection_rows();
+                if usize::try_from(count).is_ok_and(|rows| rows > most) {
+                    return Err(CosError::Syntax { offset: lx.pos, detail: format!("{SUBSECTION_PAST_LIMIT} {most} entries") });
                 }
                 let shifted = subsection_start(data, self.header_offset, lx.pos, start, count);
                 if shifted != start {
                     log.push(format!("xref subsection at {off} is numbered from 1 but begins with object 0's entry; read from 0"));
                 }
                 let start = shifted;
+                count_rows(usize::try_from(count).unwrap_or(usize::MAX))?;
                 for i in 0..count {
-                    *counted = counted.saturating_add(1);
                     lx.skip_ws();
                     let o = lx.token();
                     lx.skip_ws();
@@ -571,10 +593,23 @@ impl Document {
         if row == 0 {
             return Err(CosError::Syntax { offset: off, detail: "xref stream row width 0".into() });
         }
+        let listed = index.as_chunks::<2>().0.iter().fold(0usize, |rows, [_, count]| rows.saturating_add(usize::try_from(*count).unwrap_or(0)));
         // One row per object, and a document has at most 8,388,607 indirect objects (the classic
         // implementation limit): decoding more than that (about 200 MB at the widest rows) is a
-        // decompression bomb, not cross-reference data. The section is then reconstructed.
-        let raw = s.decoded_within(MAX_XREF_OBJECTS.saturating_mul(row).min(self.stream_limit))?;
+        // decompression bomb, not cross-reference data, unless the caller allows more rows. The
+        // section is then reconstructed.
+        let raw = match s.decoded_within(self.limits.xref_stream_bytes(row, &s)) {
+            Ok(raw) => raw,
+            Err(e) => {
+                // A stream that lists more rows than are left is refused for that, also when the
+                // table it supplements would do without it.
+                count_rows(listed)?;
+                return Err(e);
+            }
+        };
+        // Only the rows the stream contains: an `/Index` or `/Size` far too large for them is
+        // damage that a file opens with.
+        count_rows(listed.min(raw.len() / row))?;
         let field = |r: &[u8], from: usize, len: usize, default: u64| -> u64 {
             if len == 0 {
                 return default;
@@ -589,7 +624,6 @@ impl Document {
             }
             for i in 0..*count {
                 let Some(r) = rows.next() else { break };
-                *counted = counted.saturating_add(1);
                 let t = field(r, 0, w[0], 1);
                 let a = field(r, w[0], w[1], 0);
                 let b = field(r, w[0] + w[1], w[2], 0);
@@ -749,27 +783,33 @@ impl Document {
         // A /Root the slot does not answer is read by its own generation's header, as the
         // renderer's rebuilt table does: a trailer naming `1 1 R` reaches `1 1 obj` where the
         // slot keeps `1 0 obj`, and `keep_the_generation_reached` then gives it the slot.
+        let found = |r: ObjRef| {
+            if self.reference_matches(r) {
+                return self.try_get_reference(r).ok();
+            }
+            let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
+            Some(Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1))
+        };
         let rank = |at: usize, d: &Dict| {
-            let r = d.reference(b"Root")?;
-            let root = if self.reference_matches(r) {
-                self.try_get_reference(r).ok()?
-            } else {
-                let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
-                Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1)
-            };
+            let root = found(d.reference(b"Root")?)?;
             let Object::Dict(c) = &*root else { return None };
             Some((c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages"), at))
         };
+        // The last trailer of an encrypted file whose /Root is not readable. The catalog may be in an
+        // object stream (§7.5.7), which is encrypted as a whole (§7.6.2) and decodes only with the key.
+        let mut unread: Option<(usize, Dict)> = None;
+        let unread_root = |d: &Dict| d.reference(b"Root").is_some() && d.get(b"Encrypt").is_some_and(|enc| self.names_encryption_dictionary(enc));
         let mut trailer: Option<((bool, usize), Dict)> = None;
         let mut from = 0;
         while let Some(p) = find(&data, b"trailer", from, data.len()) {
             from = p + 7;
             let mut lx = Lexer::new(&data, from);
-            if let Ok(Object::Dict(d)) = lx.object()
-                && let Some(r) = rank(p, &d)
-                && trailer.as_ref().is_none_or(|(best, _)| r > *best)
-            {
-                trailer = Some((r, d));
+            let Ok(Object::Dict(d)) = lx.object() else { continue };
+            match rank(p, &d) {
+                Some(r) if trailer.as_ref().is_none_or(|(best, _)| r > *best) => trailer = Some((r, d)),
+                Some(_) => {}
+                None if unread_root(&d) => unread = Some((p, d)),
+                None => {}
             }
         }
         for at in xref_streams {
@@ -778,22 +818,31 @@ impl Document {
             }
             if let Ok((_, Object::Stream(s))) = parse_indirect_shared(&data, at, &|_| None, &self.endstreams)
                 && s.dict.name(b"Type") == Some(b"XRef")
-                && let Some(r) = rank(at, &s.dict)
-                && trailer.as_ref().is_none_or(|(best, _)| r > *best)
             {
-                trailer = Some((r, s.dict));
+                match rank(at, &s.dict) {
+                    Some(r) if trailer.as_ref().is_none_or(|(best, _)| r > *best) => trailer = Some((r, s.dict)),
+                    Some(_) => {}
+                    None if unread.as_ref().is_none_or(|(p, _)| at > *p) && unread_root(&s.dict) => unread = Some((at, s.dict)),
+                    None => {}
+                }
             }
         }
-        let trailer = match trailer {
-            Some((_, t)) => t,
-            None => {
+        let unread = unread.map(|(_, t)| t);
+        let trailer = match (trailer, unread) {
+            (Some(((true, _), t)), _) => t,
+            // Without the key, the trailer that leads to it: the file is rebuilt again with the key
+            // (`reconstruct_with_key`), and the choice is then made among readable catalogs.
+            (_, Some(t)) if self.security.is_none() => t,
+            (Some((_, t)), _) => t,
+            (None, unread) => {
                 let catalog = self
                     .entries
                     .object_numbers(&self.data)
                     .into_iter()
                     .find(|n| matches!(self.try_get(*n).as_deref(), Ok(Object::Dict(d)) if d.name(b"Type") == Some(b"Catalog")));
                 let Some(c) = catalog else { return Err(CosError::Syntax { offset: 0, detail: "no document catalog found".into() }) };
-                let mut t = Dict::new();
+                // The trailer of an encrypted file keeps its /Encrypt and /ID, which the key is for.
+                let mut t = unread.unwrap_or_default();
                 t.set(b"Root".to_vec(), Object::Ref(ObjRef::new(c, self.generation(c))));
                 t
             }
@@ -803,6 +852,14 @@ impl Document {
         // readers drop it: a save writes its own.
         for k in [&b"Prev"[..], b"XRefStm", b"Type", b"W", b"Index", b"Filter", b"DecodeParms", b"Length"] {
             trailer.remove(k);
+        }
+        if self.security.is_some() {
+            // By the generation that the reference names, as the /Root is: the slot may get it only below.
+            let named = match trailer.get(b"Encrypt") {
+                Some(Object::Ref(r)) => found(*r).is_some_and(|o| o.as_dict().is_some()),
+                direct => matches!(direct, Some(Object::Dict(_))),
+            };
+            self.keep_the_encryption_of_the_key(&mut trailer, named);
         }
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());
@@ -846,8 +903,6 @@ impl Document {
         entries: &Arc<BTreeMap<u32, XrefEntry>>,
         shared: &mut BTreeMap<u32, (i32, BTreeMap<i32, u64>)>,
     ) -> Result<bool, CosError> {
-        // References followed before the walk gives up and the generation-0 rule stands.
-        const MAX_WALK: usize = 1 << 21;
         if shared.is_empty() {
             return Ok(false);
         }
@@ -862,7 +917,8 @@ impl Document {
             if !visited.insert(r) {
                 continue;
             }
-            if visited.len() > MAX_WALK {
+            // Past the limit the walk gives up and the generation-0 rule stands.
+            if visited.len() > self.limits.followed_references {
                 return Ok(true);
             }
             let Some((held, bodies)) = shared.get(&r.num) else {
@@ -1115,13 +1171,26 @@ fn subsection_start(data: &[u8], header_offset: usize, rows: usize, start: i64, 
     if object_one(second) || (header_offset != 0 && object_one(second.saturating_add(header_offset))) { 0 } else { start }
 }
 
+/// The refusal of the section at `offset`, which takes the chain past `row_limit` rows.
+fn too_many_rows(offset: usize, row_limit: usize) -> CosError {
+    CosError::Syntax { offset, detail: format!("{ROWS_PAST_LIMIT} {row_limit} entries") }
+}
+
+/// How the refusals start that [`OpenLimits::xref_sections`](super::OpenLimits::xref_sections) and
+/// [`OpenLimits::xref_rows`](super::OpenLimits::xref_rows) give.
+const SECTIONS_PAST_LIMIT: &str = "cross-reference chain has more than";
+const ROWS_PAST_LIMIT: &str = "cross-reference chain lists more than";
+const SUBSECTION_PAST_LIMIT: &str = "invalid xref object range: one subsection lists more than";
+
+/// Whether the chain was refused with `error` because it goes past a limit, not for damage.
+pub(super) fn is_past_limit(error: &CosError) -> bool {
+    let CosError::Syntax { detail, .. } = error else { return false };
+    [SECTIONS_PAST_LIMIT, ROWS_PAST_LIMIT, SUBSECTION_PAST_LIMIT].iter().any(|start| detail.starts_with(start))
+}
+
 /// Object numbers must fit the representation used by references and the xref map.
 /// Validate the whole subsection before adding entries, so neither arithmetic overflow nor
 /// truncation can turn a damaged range into entries for unrelated objects.
 fn valid_xref_range(start: i64, count: i64) -> bool {
     u32::try_from(start).is_ok() && count >= 0 && start.checked_add(count).is_some_and(|end| end <= i64::from(u32::MAX) + 1)
 }
-
-/// The most indirect objects a document can have (the classic implementation limit, ISO
-/// 32000-1 Annex C): it bounds how much data a cross-reference stream can hold.
-const MAX_XREF_OBJECTS: usize = 8_388_607;

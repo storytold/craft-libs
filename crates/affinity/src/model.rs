@@ -2,7 +2,7 @@
 //! text and images, with transforms composed into document space. Anything else is reported
 //! by [`Document::warnings`] instead of being dropped silently.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::paint::{self, Paint, Stroke};
 use crate::stream::{ObjId, Stream, Tag};
@@ -14,7 +14,7 @@ mod read;
 pub(crate) use bounds::rect;
 pub use bounds::{kind_bounds, nodes_bounds};
 pub(crate) use read::Reader;
-pub use read::read;
+pub use read::{read, read_from};
 
 /// Affine map `x' = a·x + c·y + e`, `y' = b·x + d·y + f` (kurbo's coefficient order).
 #[derive(Debug, Clone, Copy, PartialEq)]

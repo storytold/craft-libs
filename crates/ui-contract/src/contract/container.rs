@@ -14,10 +14,10 @@ use crate::style::{GlyphRole, SurfaceKind};
 use craft_behavior::{CanvasTransform, Roving};
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
-use egui::Rect;
+use egui::{Rect, Vec2};
 
 pub use crate::runtime::env::{EnterConfirms, InBar, PaneEdge, PressKeepsFocus, ThemeScope};
-pub use crate::style::BandFill;
+pub use crate::style::{BandFill, PanelRules};
 
 /// Where a container lives.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -360,6 +360,7 @@ pub enum MostHeight {
 
 /// A size role that sets the line length of the paragraphs in a container whose width comes from its content: a
 /// wrapping text breaks its lines there when its room is wider, and content wider than it still widens the container.
+/// [`WrapWidth::Room`] also applies to containers that are given their width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WrapWidth {
@@ -369,9 +370,9 @@ pub enum WrapWidth {
     Message,
     /// `size.dock.column`: a page's column of settings beside a preview (a Print page), as wide as a dock column.
     Column,
-    /// No line length of its own: the content wraps at the room the container is offered, so it widens a container
-    /// with a line length around it while it fits that room (a form's line of controls that stand beside each other,
-    /// which holds together as one line where a paragraph or a row of options would break). Unbounded.
+    /// No line length of its own: the content wraps at the available width, whether the container takes its width
+    /// from its content or is given its width. A row of form controls can stay on one line past the surrounding
+    /// container's paragraph length while the row fits. Unbounded.
     Room,
 }
 
@@ -496,8 +497,8 @@ pub enum MoveBandCursor {
 
 /// How much of the container's padding a ruled stacked header keeps above its row, and as much again between the row
 /// and the rule, so the row stands centered between the top edge and the rule. It applies to a stacked header with a
-/// rule and no fill, and shares out the padding the container applies above its regions: none where its padding edges
-/// leave the top unpadded. A `HeaderRegion::rule_gap` and a rule above the header add their own bands.
+/// rule and no fill, or with a band `ContainerStyle::header_fill` adds, and shares out the padding the container applies
+/// above its regions: none where its padding edges leave the top unpadded. A `HeaderRegion::rule_gap` and a rule above the header add their own bands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HeaderRoom {
@@ -1060,7 +1061,8 @@ impl Collapse {
         self
     }
 
-    /// Whether opening and closing animate.
+    /// Whether opening and closing animate. During closing, the body callback keeps running
+    /// under a shrinking clip until the exit transition finishes.
     pub const fn animated(mut self, on: bool) -> Self {
         self.animated = on;
         self
@@ -1149,6 +1151,8 @@ pub enum Bracket {
 pub struct ContainerProps {
     /// Where the container lives.
     pub mount: Mount,
+    /// The layer's original sizing while a scope supplies the viewport. Explicit windows keep this empty.
+    pub(crate) implicit_viewport: Option<bool>,
     /// The surface the container paints; `None` for sections, stacks and rows.
     pub surface: Option<SurfaceKind>,
     /// Paint the surface's fill inside a theme frame instead of using its own edge, corners and shadow.
@@ -1212,11 +1216,15 @@ pub struct ContainerProps {
     /// The least width of the content in points, for a width that comes from content and no size role names (a column
     /// that rows share). The wider of it and `least_width` holds.
     pub least_points: f32,
+    /// The padding on each side along each axis in points, in place of the tier `pad` names, for a component whose own
+    /// style gives it. `pad_edges` says which edges take it.
+    pub pad_points: Option<Vec2>,
     /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
     /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
     /// ignore it.
     pub least_height: Option<LeastHeight>,
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
+    /// [`WrapWidth::Room`] also applies when the container is given its width.
     pub wrap_width: Option<WrapWidth>,
     /// A divider along the inner edge of a container mounted as an edge pane (`Mount::Pane` at an edge): the edge that
     /// faces the window's centre. Any other container draws nothing.
@@ -1316,6 +1324,7 @@ impl ContainerProps {
             && self.least_width == other.least_width
             && self.most_width == other.most_width
             && self.least_points == other.least_points
+            && self.pad_points == other.pad_points
             && self.least_height == other.least_height
             && self.wrap_width == other.wrap_width
             && self.child_size == other.child_size
@@ -1334,6 +1343,7 @@ impl ContainerProps {
     pub const fn new() -> Self {
         ContainerProps {
             mount: Mount::Inline,
+            implicit_viewport: None,
             surface: None,
             framed_surface: false,
             pad: Pad::None,
@@ -1360,6 +1370,7 @@ impl ContainerProps {
             least_width: None,
             most_width: None,
             least_points: 0.0,
+            pad_points: None,
             least_height: None,
             wrap_width: None,
             edge_rule: false,
@@ -1393,7 +1404,33 @@ impl ContainerProps {
     /// Where the container lives.
     pub fn mount(mut self, mount: Mount) -> Self {
         self.mount = mount;
+        self.implicit_viewport = None;
         self
+    }
+
+    /// In a scope that prefers windows, promote a layer and leave the caller's explicit window untouched.
+    #[doc(hidden)]
+    pub fn prefer_viewport(&mut self) {
+        self.mount = match std::mem::take(&mut self.mount) {
+            Mount::Layer(layer) => {
+                self.implicit_viewport = Some(layer.window_from_content);
+                Mount::viewport(layer.window_from_content())
+            }
+            mount => mount,
+        };
+    }
+
+    /// A previous measure may have used another scope. Recover its original layer before editing or showing it.
+    #[doc(hidden)]
+    pub fn restore_layer(&mut self) {
+        let Some(from_content) = self.implicit_viewport.take() else { return };
+        self.mount = match std::mem::take(&mut self.mount) {
+            Mount::Viewport { mut fallback, spec: None } => {
+                fallback.window_from_content = from_content;
+                Mount::Layer(fallback)
+            }
+            mount => mount,
+        };
     }
 
     /// Marks the container as fixed to its outer extent so `pass_extent` skips measuring children.
@@ -1573,6 +1610,12 @@ impl ContainerProps {
         self
     }
 
+    /// The padding in points ([`pad_points`](Self::pad_points)).
+    pub const fn pad_points(mut self, pad: Vec2) -> Self {
+        self.pad_points = Some(pad);
+        self
+    }
+
     /// The least height of an unwrapped `Row` body's line ([`least_height`](Self::least_height)).
     pub const fn least_height(mut self, least: LeastHeight) -> Self {
         self.least_height = Some(least);
@@ -1580,6 +1623,7 @@ impl ContainerProps {
     }
 
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
+    /// [`WrapWidth::Room`] also applies when the container is given its width.
     pub const fn wrap_width(mut self, wrap: WrapWidth) -> Self {
         self.wrap_width = Some(wrap);
         self

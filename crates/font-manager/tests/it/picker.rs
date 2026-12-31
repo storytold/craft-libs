@@ -21,9 +21,11 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, secondary, trackpad, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
+use craft_ui::text::FieldStyle;
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
@@ -1917,6 +1919,22 @@ fn samples_on_white_also_put_a_host_rows_sample_on_a_white_paper() {
     assert_eq!(white_papers(false, host()), 0, "without the setting no sample paper is white");
 }
 
+/// The preview size None takes the format badges out of the rows along with the samples; a size shows both
+/// (storytold/photocraft#32324).
+#[trial]
+fn preview_size_none_hides_the_format_badges_with_the_samples() {
+    for (preview, shown) in [(FontPreviewSize::None, false), (FontPreviewSize::Small, true)] {
+        let mut settings = FontPickerSettings::default();
+        settings.preview = preview;
+        let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec![], settings, None);
+        open(&mut fx);
+        assert!(fx.by_label("Inter").is_some(), "{preview:?}: the family's row");
+        assert_eq!(fx.by_label("Inter: Sample").is_some(), shown, "{preview:?}: the sample");
+        let badge = fx.texts().iter().any(|painted| matches!(painted.text.as_str(), "O" | "TT" | "VAR"));
+        assert_eq!(badge, shown, "{preview:?}: the format badge");
+    }
+}
+
 /// A Small preview row is at least the caption line high, so the band where a sample shows its "Unavailable" note lies
 /// whole inside the row in sizes whose caption line is taller than the row. Where the caption line fits, the row keeps
 /// its height.
@@ -3073,7 +3091,7 @@ fn library_rig_with_host(served: Vec<String>, host: Vec<HostFontRow>) -> (Fixtur
 /// "أبجد هوز", which neither Inter nor Hack draws.
 const ARABIC_TEXT: &str = "\u{623}\u{628}\u{62C}\u{62F} \u{647}\u{648}\u{632}";
 
-/// An open library list over Inter and Hack, with Gotham served, `family` current and `text` as the preview text.
+/// An open library list over Inter and Hack, with Gotham served, `family` current and `text` as the sample text.
 fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
     let served = vec!["Gotham".to_owned()];
@@ -3083,7 +3101,7 @@ fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
         FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
             .served(&served)
-            .preview_text(text)
+            .sample_texts(&[SampleText::new("text", "Text", text)])
             .show(ui);
     });
     fx.in_room(Room::Window);
@@ -3095,10 +3113,10 @@ fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
 /// Each row has one sample, the picker's sample text, in its own face; a face that lacks the text's letters shows its
 /// name instead, in its row and in the banner; and a family without a face shows no sample at all, not the text in the interface face.
 #[trial]
-fn each_row_samples_the_preview_text_and_a_face_without_it_shows_its_name() {
+fn each_row_samples_the_sample_text_and_a_face_without_it_shows_its_name() {
     let fx = sample_rig("Inter", "Hello");
     for family in ["Inter", "Hack"] {
-        assert!(fx.by_label(&format!("{family}: Hello")).is_some(), "{family}'s sample is the preview text");
+        assert!(fx.by_label(&format!("{family}: Hello")).is_some(), "{family}'s sample is the sample text");
         assert!(fx.by_label(&format!("{family}: Sample")).is_none(), "{family} has no sample word");
     }
 
@@ -3233,7 +3251,7 @@ fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: boo
 /// The host's sample texts make a Sample Text dropdown beside the preview size: the rows and the banner show the
 /// chosen text (the first while none is chosen), a choice from the dropdown is kept in the settings and every row
 /// follows it, and a stored choice the host no longer offers falls back to the first. Without sample texts there is
-/// no dropdown and the preview text shows.
+/// no dropdown, and the preview text shows in the banner only.
 #[trial]
 fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
@@ -3263,7 +3281,7 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
 
     let fx = sample_texts_rig(stored("word"), false);
     assert!(fx.by_label("Sample Text").is_none(), "without the host's sample texts there is no dropdown");
-    assert!(fx.by_label("Inter: Hello").is_some(), "without sample texts the rows show the preview text");
+    assert!(fx.by_label("Inter: Sample").is_some(), "without sample texts the rows show the sample word");
 }
 
 /// A library list in the `Chips` layout without bound filters still offers the Sample Text dropdown, and a choice
@@ -3307,7 +3325,7 @@ const CJK_SUBSET: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoS
 /// "中文", which the subset draws and Inter lacks.
 const CJK_TEXT: &str = "\u{4E2D}\u{6587}";
 
-/// An open library list at Large over Inter and the CJK subset, with `family` current and the preview text `text`
+/// An open library list at Large over Inter and the CJK subset, with `family` current and the sample text `text`
 /// holds at each pass.
 fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR, CJK_SUBSET]);
@@ -3315,9 +3333,10 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
     let mut settings = FontPickerSettings::default();
     settings.preview = FontPreviewSize::Large;
     let mut fx = Fixture::new(move |ui| {
+        let texts = text.get().map(|text| [SampleText::new("text", "Text", text)]);
         let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings));
-        if let Some(text) = text.get() {
-            picker = picker.preview_text(text);
+        if let Some(texts) = &texts {
+            picker = picker.sample_texts(texts);
         }
         picker.show(ui);
     });
@@ -3327,16 +3346,16 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
     fx
 }
 
-/// The host's text can arrive while the list is open (a selection made after the menu opened): every row follows it,
+/// The host's sample text can arrive while the list is open (a selection made after the menu opened): every row follows it,
 /// in a CJK face too, and no row keeps the sample word.
 #[trial]
-fn rows_sample_the_host_text_that_arrives_after_the_list_opened() {
+fn rows_show_the_sample_text_that_arrives_after_the_list_opened() {
     let text = Rc::new(Cell::new(None));
     let mut fx = cjk_rig("Inter", Rc::clone(&text));
-    assert!(fx.by_label("Inter: Sample").is_some(), "without a host text the rows show the sample word");
+    assert!(fx.by_label("Inter: Sample").is_some(), "without a sample text the rows show the sample word");
     text.set(Some(CJK_TEXT));
     fx.settle();
-    assert!(fx.by_label(&format!("Noto Sans CJK SC: {CJK_TEXT}")).is_some(), "the CJK face's row shows the host's text");
+    assert!(fx.by_label(&format!("Noto Sans CJK SC: {CJK_TEXT}")).is_some(), "the CJK face's row shows the sample text");
     assert!(fx.by_label("Inter: Inter").is_some(), "Inter lacks the text's letters: its row shows its name");
     for family in ["Inter", "Noto Sans CJK SC"] {
         assert!(fx.by_label(&format!("{family}: Sample")).is_none(), "{family}'s row no longer shows the sample word");
@@ -4011,4 +4030,52 @@ fn a_memoized_picker_announces_an_unavailable_preview_once_per_opening() {
         assert!(present(&fx, "Unavailable"), "the list shows again under {motion:?}");
         assert_eq!(announced(&fx), 1, "the list opened again announces it again, once, under {motion:?}");
     }
+}
+
+/// Every text field 60 points high.
+static HIGH_FIELDS: Adjust<FieldStyle> = Adjust::new("test.high-fields", |style, _| style.metrics.min_size.y = 60.0);
+
+/// An app's change to its text fields reaches the picker's field.
+#[trial]
+fn the_picker_follows_an_apps_look_of_the_fields() {
+    let heights = Rc::new(Cell::new((0.0, 0.0)));
+    let (seen, catalog) = (Rc::clone(&heights), catalog_of(&[INTER_REGULAR]));
+    let mut fx = Fixture::new(move |ui| {
+        let height = |ui: &mut egui::Ui, label: &'static str| {
+            let mut family = "Inter".to_owned();
+            FontPicker::new(label, Bind::bound(&mut family), &catalog).show(ui).edit.response.rect.height()
+        };
+        let shared = height(ui, "Shared");
+        let high = with_env(
+            ui,
+            |scope| {
+                scope.adjust(&HIGH_FIELDS);
+            },
+            |ui| height(ui, "High"),
+        );
+        seen.set((shared, high));
+    });
+    fx.settle();
+    let (shared, high) = heights.get();
+    assert!(shared < 59.0 && (high - 60.0).abs() < 0.5, "{high} against {shared}");
+}
+
+static LARGE_BUTTONS: Adjust<FieldStyle> = Adjust::new("test.large-buttons", |style, _| style.button *= 2.0);
+
+/// The picker's field holds its chevron at twice its side.
+#[trial]
+fn the_picker_holds_a_button_an_app_doubled() {
+    let shown = Rc::new(Cell::new((egui::Id::NULL, egui::Rect::NOTHING)));
+    let (seen, catalog) = (Rc::clone(&shown), catalog_of(&[INTER_REGULAR]));
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = "Inter".to_owned();
+        let picker = FontPicker::new("Font", Bind::bound(&mut family), &catalog);
+        let response = with_env(ui, |scope| _ = scope.adjust(&LARGE_BUTTONS), |ui| picker.show(ui)).edit.response;
+        seen.set((response.id, response.rect));
+    });
+    fx.settle();
+    let (id, field) = shown.get();
+    let chevron = fx.part_rect(id, PartKey::new("chevron")).expect("the chevron is shown");
+    let room = field.expand(0.5);
+    assert!(room.contains_rect(chevron), "{chevron:?} leaves {field:?}");
 }

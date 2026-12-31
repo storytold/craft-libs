@@ -41,5 +41,6 @@ lenient-zstd = ["lenient", "dep:ruzstd"]
 serde = ["dep:serde"]
 
 [dev-dependencies]
-craft-zip = { path = ".", features = ["test-support", "lenient-bzip2", "lenient-lzma", "lenient-zstd", "serde"] }
+# Without `lenient-zstd`, so that the default build runs the test of a method that the build leaves out.
+craft-zip = { path = ".", features = ["test-support", "lenient-bzip2", "lenient-lzma", "serde"] }
 serde_json = { workspace = true }

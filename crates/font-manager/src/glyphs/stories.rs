@@ -10,7 +10,7 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 
-use super::{CATEGORIES, CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
+use super::{CATEGORIES, CellInfo, FontType, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings, RecentGlyph};
 
 const UBUNTU: &[u8] = epaint_default_fonts::UBUNTU_LIGHT;
 const HACK: &[u8] = epaint_default_fonts::HACK_REGULAR;
@@ -23,21 +23,27 @@ struct Demo {
     settings: GlyphsPanelSettings,
 }
 
-/// The panel over the shipped faces. A `marked` cell is also revealed, in the first pass only.
+/// The panel over the shipped faces.
 fn show_panel(ui: &mut Ui, data: &mut StoryData, editing: bool, marked: Option<GlyphCell>) -> StoryOutput {
+    show_source(ui, data, &FaceGlyphs, editing, marked)
+}
+
+/// The panel over `source`, which draws the shipped faces. A `marked` cell is also revealed, in the first pass only.
+fn show_source(ui: &mut Ui, data: &mut StoryData, source: &dyn GlyphSource, editing: bool, marked: Option<GlyphCell>) -> StoryOutput {
     let shown_before = std::mem::replace(data.value("shown", false), true);
     let init = Demo {
         family: "Ubuntu".to_owned(),
         style: "Light".to_owned(),
-        settings: GlyphsPanelSettings { recent: ["€", "→", "ß"].map(str::to_owned).to_vec(), ..GlyphsPanelSettings::default() },
+        settings: GlyphsPanelSettings { recent: ["€", "→", "ß"].map(RecentGlyph::from).to_vec(), ..GlyphsPanelSettings::default() },
     };
     let Demo { family, style, settings } = data.value("glyphs", init);
     let families = ["Ubuntu".to_owned(), "Hack".to_owned()];
     let styles = [if family == "Hack" { "Regular" } else { "Light" }.to_owned()];
     style.clone_from(&styles[0]);
-    let mut panel = GlyphsPanel::new("Glyphs", &FaceGlyphs, Bind::bound(family), Bind::bound(style), Bind::bound(settings))
+    let mut panel = GlyphsPanel::new("Glyphs", source, Bind::bound(family), Bind::bound(style), Bind::bound(settings))
         .can_insert(editing)
         .families(&families)
+        .family_types(&[Some(FontType::OpenType), Some(FontType::OpenType)])
         .styles(&styles);
     if let Some(cell) = marked {
         panel = panel.marked(cell);
@@ -64,6 +70,12 @@ fn glyphs_panel_alternates(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(GlyphsPanel<'static>, covers = [], drive = Drive::Never)]
 fn glyphs_panel_marked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_panel(ui, data, true, Some(GlyphCell::Char('€')))
+}
+
+/// Letters with their own colors, as a color font has them, beside digits and signs in the text color.
+#[story(GlyphsPanel<'static>, covers = [], drive = Drive::Never)]
+fn glyphs_panel_own_colors(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_source(ui, data, &ColorLetters, true, None)
 }
 
 /// A category with no cells: the empty text replaces the grid.
@@ -203,6 +215,39 @@ impl GlyphSource for FaceGlyphs {
         let mut pen = Outline { edges: Vec::new(), start: (0.0, 0.0), at: (0.0, 0.0), dx: (px as f32 - advance) / 2.0, baseline };
         font.outline_glyphs().get(id)?.draw(DrawSettings::unhinted(size, LocationRef::default()), &mut pen).ok()?;
         Some(rasterize(&pen.edges, px as usize))
+    }
+}
+
+/// The glyphs of [`FaceGlyphs`], with the letters in two colors of their own.
+struct ColorLetters;
+
+impl GlyphSource for ColorLetters {
+    fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
+        FaceGlyphs.cells(family, style, category)
+    }
+
+    fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
+        FaceGlyphs.describe(family, style, cell)
+    }
+
+    fn alternates(&self, family: &str, style: &str, cell: GlyphCell) -> Vec<GlyphCell> {
+        FaceGlyphs.alternates(family, style, cell)
+    }
+
+    fn own_colors(&self, _family: &str, _style: &str, cell: GlyphCell) -> bool {
+        matches!(cell, GlyphCell::Char(c) if c.is_alphabetic())
+    }
+
+    fn glyph(&self, family: &str, style: &str, cell: GlyphCell, px: u32) -> Option<ColorImage> {
+        let mut image = FaceGlyphs.glyph(family, style, cell, px)?;
+        if self.own_colors(family, style, cell) {
+            let (top, bottom) = (Color32::from_rgb(230, 60, 50), Color32::from_rgb(40, 120, 230));
+            let half = image.pixels.len() / 2;
+            for (at, pixel) in image.pixels.iter_mut().enumerate() {
+                *pixel = if at < half { top } else { bottom }.gamma_multiply_u8(pixel.a());
+            }
+        }
+        Some(image)
     }
 }
 

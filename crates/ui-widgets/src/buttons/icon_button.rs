@@ -2,12 +2,13 @@
 
 use super::button::ButtonOutput;
 use super::face::{self, tinted};
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, Meta as _, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use crate::display::{Spinner, spinner};
 use crate::primitives::{Draw, HAlign, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
+use crate::style::marks;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
 use craft_behavior::{Flow, Metrics, PartKey, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
@@ -33,13 +34,14 @@ fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
 
 /// The marker dot's look: the one reading of the tokens that `IconButton` and `Tab` paint it from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MarkerStyle {
+#[non_exhaustive]
+pub struct MarkerStyle {
     /// The dot's diameter.
-    pub(crate) side: f32,
+    pub side: f32,
     /// The dot's fill.
-    pub(crate) color: StyleColor,
+    pub color: StyleColor,
     /// The dot's edge.
-    pub(crate) edge: StyleColor,
+    pub edge: StyleColor,
 }
 
 impl MarkerStyle {
@@ -51,6 +53,9 @@ impl MarkerStyle {
 
 /// Paints the marker dot centred on `center`.
 pub(crate) fn paint_marker(draw: &Draw<'_>, center: Pos2, style: &MarkerStyle) {
+    if draw.own_mark(marks::DOT, egui::Rect::from_center_size(center, Vec2::splat(style.side)), style.color) {
+        return;
+    }
     let dot = PaintShape::Circle(center, style.side / 2.0);
     draw.fill(&dot, style.color);
     draw.stroke(&dot, StrokeWidth::Thin, style.edge);
@@ -78,35 +83,45 @@ pub(crate) fn paint_marker_on(draw: &Draw<'_>, glyph: egui::Rect, rtl: bool, sty
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The least size, which is the button's square, and the padding around the glyph. A menu arrow on the glyph's corner
+    /// keeps inside a padding too, so with one any padding gives the arrow a room of its own beside the glyph.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The glyph: its side, and its colour per state (the on look takes the accent text).
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
+    /// The glyph's side by the tokens.
+    #[style(closed = "it is what `glyph` starts from, which tells a glyph an adjustment enlarged")]
+    own_glyph: f32,
     /// The marker dot's diameter.
-    marker: f32,
+    pub marker: f32,
     /// The marker dot of a marked command.
-    marker_color: StyleColor,
+    pub marker_color: StyleColor,
     /// The ring around the marker dot.
-    marker_edge: StyleColor,
-    /// The side of the tool group's triangle at the end-bottom corner.
-    mark: f32,
-    /// The triangle's inset from the corner.
-    mark_inset: f32,
+    pub marker_edge: StyleColor,
+    /// The side of the tool group's triangle at the end-bottom corner, at most a third of the button's.
+    pub mark: f32,
+    /// The triangle's inset from the corner, and the gap between the glyph and an arrow beside it.
+    pub mark_inset: f32,
     /// The side of the square the menu arrow is drawn in.
-    arrow: f32,
-    /// The color of the menu arrow.
-    mark_color: StyleColor,
+    pub arrow: f32,
+    /// The color of the menu arrow under the glyph; one beside it takes the glyph's.
+    pub mark_color: StyleColor,
     /// The tool group's triangle uses the selected face's ink while selected and tool rail ink otherwise.
     /// Its ink stays enabled when the shown tool is disabled.
-    group_mark_color: Stateful<StyleColor>,
+    pub group_mark_color: Stateful<StyleColor>,
     /// The state layer over the scrim, below the glyph.
-    overlay: Option<Stateful<StyleColor>>,
+    pub overlay: Option<Stateful<StyleColor>>,
     /// How far the arc of a spinner as large as the glyph sits inside it: half its stroke.
+    #[style(
+        closed = "only a button as wide as its glyph and one drawn as the face of another component's part read it; any other shows a `Spinner`, which has `SpinnerStyle::inset`"
+    )]
     busy_inset: f32,
 }
 
@@ -123,6 +138,24 @@ pub enum PopupMark {
     Menu,
     /// A dropdown arrow beside the icon, within the same button's hit area.
     Beside,
+}
+
+impl IconButtonStyle {
+    /// The side of an icon button in `cx` where an app's adjustment makes it larger than the tokens do, else 0
+    /// ([`grown`](crate::style::grown)): a component that gives its icon buttons a square of its own sizes the square by it.
+    pub fn grown_side(cx: &StyleCx<'_>) -> f32 {
+        if !cx.adjusts::<IconButtonStyle>() {
+            return 0.0;
+        }
+        let side = |style: &IconButtonStyle| {
+            let (padding, least) = (style.metrics.padding, style.metrics.min_size);
+            let around = (padding.start + padding.end).max(padding.top + padding.bottom);
+            (style.glyph.side + around).max(least.x).max(least.y)
+        };
+        let own = IconButton::style(cx, IconButton::new(craft_behavior::IconId::new("more")).style_key());
+        let own_side = side(&own);
+        crate::style::grown(side(&cx.adjusted_style(own)), own_side)
+    }
 }
 
 impl PopupMark {
@@ -255,29 +288,37 @@ impl<'a> IconButton<'a> {
     }
 
     /// The part of `rect` the glyph and its marks stand in: all of it when centred, else the square of the button's
-    /// height at the aligned edge, wider only for an arrow beside the glyph.
+    /// height at the aligned edge, wider only for an arrow beside the glyph and for the padding around them.
     fn slot(&self, rect: egui::Rect, style: &IconButtonStyle, rtl: bool) -> egui::Rect {
         if self.align == HAlign::Center {
             return rect;
         }
         let beside = self.popup.is_some() && self.popup_mark == PopupMark::Beside;
-        let content = if beside { style.glyph.side + style.mark_inset + style.arrow } else { 0.0 };
+        let around = style.metrics.padding.start + style.metrics.padding.end;
+        let content = if beside {
+            style.glyph.side + style.mark_inset + style.arrow + around
+        } else if around > 0.0 {
+            style.glyph.side + around
+        } else {
+            0.0
+        };
         let extent = rect.height().max(content).min(rect.width());
         let flow = Flow::new(rect, rtl);
         if self.align == HAlign::Start { flow.take_start(extent).0 } else { flow.take_end(extent).0 }
     }
 
-    /// Where the glyph stands in `rect` and, with [`PopupMark::Beside`], the arrow after it. A rect too small for them
-    /// shrinks both.
+    /// Where the glyph stands in `rect`, inside the style's padding, and, with [`PopupMark::Beside`], the arrow after it. A
+    /// rect too small for them shrinks both.
     fn places(&self, rect: egui::Rect, style: &IconButtonStyle, rtl: bool) -> (egui::Rect, Option<egui::Rect>) {
-        let rect = self.slot(rect, style, rtl);
-        let side = style.glyph.side.min(rect.width()).min(rect.height());
+        let rect = Flow::new(self.slot(rect, style, rtl), rtl).inset(style.metrics.padding);
+        let side = style.glyph.side.min(rect.width()).min(rect.height()).max(0.0);
         let center = rect.center();
         if self.popup.is_none() || self.popup_mark != PopupMark::Beside {
             return (egui::Rect::from_center_size(center, Vec2::splat(side)), None);
         }
         let (gap, arrow) = (style.mark_inset, style.arrow);
-        let fit = (rect.width() / (side + gap + arrow)).min(1.0);
+        let (room, whole) = (rect.width(), side + gap + arrow);
+        let fit = if room < whole { (room / whole).max(0.0) } else { 1.0 };
         let direction = if rtl { -1.0 } else { 1.0 };
         let icon_center = center - Vec2::new(direction * (gap + arrow) * fit / 2.0, 0.0);
         let arrow_center = center + Vec2::new(direction * (side + gap) * fit / 2.0, 0.0);
@@ -344,6 +385,7 @@ impl Component for IconButton<'_> {
             surface,
             metrics,
             focus: face::focus(cx),
+            own_glyph: glyph.side,
             glyph,
             marker: marker.side,
             marker_color: marker.color,
@@ -362,6 +404,17 @@ impl Component for IconButton<'_> {
         let mut size = Vec2::splat(cx.style.glyph.side);
         if self.popup.is_some() && self.popup_mark == PopupMark::Beside {
             size.x += cx.style.mark_inset + cx.style.arrow;
+        }
+        // The menu arrow stands on the glyph's corner. The button's square has the room for it, until the glyph is larger or
+        // the square has padding of its own to keep.
+        if self.popup.is_some() && self.popup_mark == PopupMark::Menu {
+            let (padding, larger) = (cx.style.metrics.padding, cx.style.glyph.side > cx.style.own_glyph);
+            if larger || padding.start + padding.end > 0.0 {
+                size.x += cx.style.arrow;
+            }
+            if larger || padding.top + padding.bottom > 0.0 {
+                size.y += cx.style.arrow;
+            }
         }
         size
     }
@@ -417,6 +470,7 @@ impl Component for IconButton<'_> {
         let ink = cx.resolve(&cx.style.glyph.color);
         if let Some(arrow_rect) = beside {
             match cx.env.get::<DropdownArrow>() {
+                _ if draw.own_mark(marks::DROPDOWN, arrow_rect, ink) => {}
                 DropdownArrow::Chevron => {
                     let points = DisclosureGlyph::dropdown_form().path(arrow_rect, cx.env.direction());
                     draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, ink);
@@ -430,7 +484,7 @@ impl Component for IconButton<'_> {
         if self.loading && cx.part_if_declared(SPINNER).is_some() {
             ui.face_in(SPINNER, Spinner::new().size(cx.resolved.size), &cx.style.glyph.color);
         } else if self.loading {
-            // A button that is the face of another component's part declares no parts of its own either.
+            // A button as wide as its glyph, or one that is the face of another component's part, has no spinner part.
             spinner::draw(ui, cx, glyph, cx.style.busy_inset, ink);
         } else {
             ui.draw().icon(glyph, &tinted(&self.icon, ink));
@@ -446,18 +500,27 @@ impl Component for IconButton<'_> {
                 let (end, bottom) = if rtl { (rect.left() + inset, rect.bottom() - inset) } else { (rect.right() - inset, rect.bottom() - inset) };
                 let reach = if rtl { side } else { -side };
                 let corner = Pos2::new(end, bottom);
-                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
-                draw.fill(&triangle, cx.resolve(&cx.style.group_mark_color));
+                let color = cx.resolve(&cx.style.group_mark_color);
+                if !draw.own_mark(marks::TOOL_GROUP, egui::Rect::from_two_pos(corner, Pos2::new(end + reach, bottom - side)), color) {
+                    let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
+                    draw.fill(&triangle, color);
+                }
             }
             Some(PopupMark::Menu) => {
                 // The arrow hangs from the glyph's bottom edge, centred on its end edge, so it never covers the glyph.
                 let end = if rtl { glyph.left() } else { glyph.right() };
-                let square = egui::Rect::from_center_size(Pos2::new(end, glyph.bottom()), Vec2::splat(cx.style.arrow));
-                let arrow = DisclosureGlyph::dropdown_form();
-                let points = arrow.path(square, if rtl { Direction::Rtl } else { Direction::Ltr });
-                let top = points.iter().map(|point| point.y).fold(f32::INFINITY, f32::min);
-                let points = points.into_iter().map(|point| point + Vec2::new(0.0, glyph.bottom() - top)).collect();
-                draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.style.mark_color);
+                // An app's icon fills its square, which shrinks to the room the button has under the glyph and beside `end`.
+                let across = if rtl { end - cx.rect.left() } else { cx.rect.right() - end };
+                let side = cx.style.arrow.min(cx.rect.bottom() - glyph.bottom()).min(2.0 * across).max(0.0);
+                let hung = egui::Rect::from_center_size(Pos2::new(end, glyph.bottom() + side / 2.0), Vec2::splat(side));
+                if !draw.own_mark(marks::MENU_BUTTON, hung, cx.style.mark_color) {
+                    let square = egui::Rect::from_center_size(Pos2::new(end, glyph.bottom()), Vec2::splat(cx.style.arrow));
+                    let arrow = DisclosureGlyph::dropdown_form();
+                    let points = arrow.path(square, if rtl { Direction::Rtl } else { Direction::Ltr });
+                    let top = points.iter().map(|point| point.y).fold(f32::INFINITY, f32::min);
+                    let points = points.into_iter().map(|point| point + Vec2::new(0.0, glyph.bottom() - top)).collect();
+                    draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.style.mark_color);
+                }
             }
             _ => {}
         }

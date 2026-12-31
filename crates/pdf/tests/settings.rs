@@ -110,6 +110,18 @@ fn checks_refuse_what_a_writer_cant_honour() {
     }
     assert!(with(|s| (s.standard, s.compatibility, s.create_layers) = (Standard::PdfX4, Compatibility::Pdf16, true)).check(&()).is_ok());
 
+    // Tags in a PDF 1.3 file.
+    for (standard, version) in
+        [(Standard::None, Compatibility::Pdf13), (Standard::PdfX1a, Compatibility::Pdf14), (Standard::PdfX3, Compatibility::Pdf13)]
+    {
+        refused(with(|s| (s.standard, s.compatibility, s.tagged) = (standard, version, true)), "taggedVersion");
+    }
+    for (standard, version) in
+        [(Standard::None, Compatibility::Pdf14), (Standard::PdfA2b, Compatibility::Pdf17), (Standard::PdfX4, Compatibility::Pdf16)]
+    {
+        assert!(with(|s| (s.standard, s.compatibility, s.tagged) = (standard, version, true)).check(&()).is_ok(), "{standard:?} at {version:?}");
+    }
+
     // Passwords.
     for sec in [security("pw", ""), security("", "pw")] {
         refused(with(|s| (s.standard, s.compatibility, s.security) = (Standard::PdfX4, Compatibility::Pdf16, sec)), "standardPassword");
@@ -191,6 +203,12 @@ fn built_in_presets() {
     assert!(all.iter().any(|p| p.settings.standard == Standard::PdfX4));
     assert_eq!(builtin_preset("default", APP), Some(all[0].clone()));
     assert_eq!(builtin_preset("no such preset", APP), None);
+}
+
+#[test]
+fn high_quality_print_uses_document_bleed() {
+    let preset = builtin_preset("High Quality Print", APP).unwrap();
+    assert!(preset.settings.bleed.use_document);
 }
 
 #[test]

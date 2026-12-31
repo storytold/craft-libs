@@ -37,7 +37,9 @@ mod macos {
     use crate::logs::crash;
 
     pub(super) fn start(window: &dyn HasWindowHandle, drag: DragOut) -> Result<(), DragError> {
-        start_with(window, drag, appkit::primary_button_is_down, |window, items, picture, ended| appkit::begin(window, items, picture, ended))
+        // Taken before anything is made: a release and a new press while the drag is made ready is another press.
+        let press = appkit::PrimaryPress::now().ok_or(DragError::NoPress)?;
+        start_with(window, drag, || press.is_held(), |window, items, picture, ended| appkit::begin_for_press(window, &press, items, picture, ended))
     }
 
     type Ended = Box<dyn FnOnce(bool)>;
@@ -45,10 +47,10 @@ mod macos {
     fn start_with(
         window: &dyn HasWindowHandle,
         drag: DragOut,
-        is_down: impl Fn() -> bool,
+        is_held: impl Fn() -> bool,
         begin: impl FnOnce(&dyn HasWindowHandle, Vec<appkit::DragItem>, Option<&appkit::DragPicture>, Ended) -> Result<(), appkit::DragError>,
     ) -> Result<(), DragError> {
-        if !is_down() {
+        if !is_held() {
             return Err(DragError::NoPress);
         }
         let DragOut { copy, picture, decode, on_end } = drag;
@@ -58,9 +60,9 @@ mod macos {
         if items.is_empty() {
             return Err(DragError::NoFormat);
         }
-        // Check the button again after making the picture and file list. `begin` checks it once more, after AppKit has
+        // Check the press again after making the picture and file list. `begin` checks it once more, after AppKit has
         // read the picture.
-        if !is_down() {
+        if !is_held() {
             return Err(DragError::NoPress);
         }
         begin(

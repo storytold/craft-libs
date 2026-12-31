@@ -31,6 +31,20 @@ fn alone(trial: &str, body: fn()) {
     let _ = std::fs::remove_file(&done);
 }
 
+#[cfg(all(feature = "clipboard", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+#[test]
+fn a_clipboard_read_panic_is_reported_as_a_failed_read() {
+    use crate::clipboard::{ClipboardError, bounded::Bounded};
+    use std::time::Duration;
+
+    alone("a_clipboard_read_panic_is_reported_as_a_failed_read", || {
+        install("CrashTest", "1.2.3", None);
+        let result = Bounded::default().run::<()>(Duration::MAX, || panic!("the clipboard decoder failed"));
+        assert_eq!(result, Err(ClipboardError::Undecodable));
+        assert!(take_last().is_none());
+    });
+}
+
 // A panic on a named worker thread is kept for take_last with its message and thread, and appended to the crash log.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

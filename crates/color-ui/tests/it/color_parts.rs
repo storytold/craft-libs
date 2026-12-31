@@ -233,6 +233,56 @@ fn a_disabled_wheel_is_outlined_as_a_circle() {
     assert!(outline.iter().all(on_circle), "every dash lies on the circle of {radius} in {band:?}: {outline:?}");
 }
 
+/// The rect of a wheel with `inner` in a room of `room`, given `height`, and the hue a press at 120 degrees on the ring
+/// that this rect holds reports.
+fn wheel_in(inner: WheelInner, room: egui::Vec2, height: Option<f32>) -> (Rect, Option<f32>) {
+    let (shown, picked) = (Rc::new(Cell::new(Rect::NOTHING)), Rc::new(Cell::new(None)));
+    let (seen, hue) = (shown.clone(), picked.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let values = Bind::given(ModelValues::new("hsb", &[200.0, 50.0, 50.0]));
+        let mut wheel = ColorWheel::new("Color wheel", values).inner(inner);
+        if let Some(height) = height {
+            wheel = wheel.room_height(height);
+        }
+        let out = wheel.show(ui);
+        seen.set(out.edit.response.rect);
+        if let Some(values) = out.edit.value() {
+            hue.set(Some(values.values[0]));
+        }
+    });
+    fixture.room(room).settle();
+    let rect = shown.get();
+    fixture.click_at(rect.center() + hue_direction(120.0) * (rect.size().min_elem() / 2.0 - 8.0));
+    fixture.idle(2);
+    (rect, picked.get())
+}
+
+/// A wheel given the height its host leaves takes the smaller of that height and its width as its side, past the largest
+/// side of a wheel that is given none, and never less than its least side.
+#[trial]
+fn a_wheel_given_a_height_fits_both_the_width_and_the_height() {
+    let tall = vec2(600.0, 900.0);
+    for inner in [WheelInner::Triangle, WheelInner::Square] {
+        let height = |room, height| wheel_in(inner, room, height).0.height();
+        let (plain, least) = (height(tall, None), height(tall, Some(0.0)));
+        assert!(0.0 < least && least < plain, "{inner:?}: least {least}, without a height {plain}");
+
+        let (wide, hue) = wheel_in(inner, tall, Some(plain + 100.0));
+        assert!(within(wide.height(), plain + 100.0) && wide.width() > wide.height(), "{inner:?}: the height sets the side: {wide:?}");
+        assert!(hue.is_some_and(|hue| (hue - 120.0).abs() <= 1.0), "{inner:?}: the ring is as large as the rect: {hue:?}");
+
+        let (narrow, _) = wheel_in(inner, tall, Some(5000.0));
+        assert!(narrow.height() > plain && within(narrow.width(), narrow.height()), "{inner:?}: the width sets the side: {narrow:?}");
+        assert!(within(height(tall, Some(f32::INFINITY)), narrow.height()), "{inner:?}: an endless height leaves the width");
+
+        let between = (least + plain) / 2.0;
+        assert!(within(height(tall, Some(between)), between), "{inner:?}: a short room makes it smaller");
+        for low in [-50.0, least / 2.0, f32::NAN] {
+            assert!(within(height(tall, Some(low)), least), "{inner:?}: a height of {low} counts as the least");
+        }
+    }
+}
+
 /// The names focus takes from the hue ring of a wheel shown in an arena (a split area's body) between two buttons,
 /// one per Tab in `keys` (with its modifiers).
 fn arena_tab_walk(inner: WheelInner, keys: &[Modifiers]) -> Vec<Option<String>> {
