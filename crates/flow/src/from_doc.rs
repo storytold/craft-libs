@@ -12,6 +12,9 @@ use craft_wordmodel::resolve::ResolvedPara;
 #[derive(Default)]
 struct DrawingLinks {
     bytes: usize,
+    /// The comment ids a `CommentStart` the conversion emits ranges, once scanned under a given
+    /// `notes` setting (see `written_with_a_ranged_ancestor`).
+    comment_starts: Option<(bool, std::collections::BTreeSet<u32>)>,
 }
 
 impl DrawingLinks {
@@ -435,6 +438,71 @@ fn story_starts_with_mark_run(doc: &Document, blocks: Option<&Blocks>, custom: &
     reference_style && p.text.get(..run.len) == Some(custom)
 }
 
+/// Whether comment `id` - a reply Word ranged inside its thread - is written with the thread at a
+/// ranged ancestor: some ancestor above it in `doc.comments` has a `CommentStart` this conversion
+/// emits (in the body, or in a footnote/endnote when `opts.notes` keeps them), so the thread is
+/// emitted there whenever that start comes and this reply's own marks would write it again. The
+/// ranged ids are scanned once per conversion and cached on `links` under the `notes` setting:
+/// starts in deleted (or hidden, unkept) runs do not count, as the conversion leaves those objects
+/// out, and neither do starts in header, footer, comment or text-box stories, which no conversion
+/// here emits with comments. The full ancestor chain is walked first: a cycle anywhere in it keeps
+/// the reply's own marks (checking on the way would suppress both members of a 1<->2 cycle and lose
+/// the thread); a missing parent merely ends the chain.
+fn written_with_a_ranged_ancestor(doc: &Document, id: u32, opts: FlowOpts, links: &mut DrawingLinks) -> bool {
+    if doc.comments.get(&id).and_then(|c| c.parent).is_none() {
+        return false;
+    }
+    if links.comment_starts.as_ref().map(|(notes, _)| *notes) != Some(opts.notes) {
+        let mut starts = std::collections::BTreeSet::new();
+        let mut scan = |blocks: &Blocks| {
+            for block in blocks.iter() {
+                craft_wordmodel::walk::each_para(block, 0, &mut |p| {
+                    let mut k = 0usize;
+                    for (range, props) in p.run_ranges() {
+                        let Some(text) = p.text.get(range) else { continue };
+                        // The same gate `flow_paras_in` leaves objects out by.
+                        let hidden_obj = (props.hidden.unwrap_or(false) && !opts.chars) || props.del.is_some();
+                        for c in text.chars() {
+                            if c != OBJ {
+                                continue;
+                            }
+                            let obj = p.objects.get(k);
+                            k += 1;
+                            if !hidden_obj
+                                && let Some(InlineObject::CommentStart { id }) = obj
+                                && doc.comments.contains_key(id)
+                            {
+                                starts.insert(*id);
+                            }
+                        }
+                    }
+                });
+            }
+        };
+        scan(&doc.body);
+        if opts.notes {
+            for part in doc.parts.values() {
+                if matches!(part.kind, craft_wordmodel::PartKind::Footnote | craft_wordmodel::PartKind::Endnote) {
+                    scan(&part.blocks);
+                }
+            }
+        }
+        links.comment_starts = Some((opts.notes, starts));
+    }
+    let Some((_, ranged)) = &links.comment_starts else { return false };
+    let mut seen = std::collections::BTreeSet::from([id]);
+    let mut ancestors = Vec::new();
+    let mut at = doc.comments.get(&id).and_then(|c| c.parent);
+    while let Some(parent) = at {
+        if !seen.insert(parent) {
+            return false;
+        }
+        ancestors.push(parent);
+        at = doc.comments.get(&parent).and_then(|c| c.parent);
+    }
+    ancestors.iter().any(|a| ranged.contains(a))
+}
+
 /// The flow inlines for a note reference, comment mark or field `o` of `doc`, when `opts` asks
 /// for them; `None` for other objects. `f` is the formatting of the run `o` is in.
 fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links: &mut DrawingLinks) -> Option<Vec<Inline>> {
@@ -476,6 +544,11 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links
         // comment that starts the thread), which have no place of their own.
         InlineObject::CommentStart { id } if opts.comments => {
             let Some(c) = doc.comments.get(id) else { return Some(Vec::new()) };
+            // A reply Word ranged inside its thread is written with the thread at the ranged
+            // ancestor's start; its own start would write it (and its replies) again.
+            if written_with_a_ranged_ancestor(doc, *id, opts, links) {
+                return Some(Vec::new());
+            }
             let mut out = vec![Inline::Comment { id: *id, comment: Box::new(flow_comment(doc, c, None, opts, links)) }];
             let mut thread = std::collections::BTreeSet::from([*id]);
             let mut k = 0;
@@ -491,7 +564,7 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links
             out
         }
         InlineObject::CommentEnd { id } if opts.comments => {
-            if doc.comments.contains_key(id) {
+            if doc.comments.contains_key(id) && !written_with_a_ranged_ancestor(doc, *id, opts, links) {
                 vec![Inline::CommentEnd(*id)]
             } else {
                 Vec::new()
@@ -1217,23 +1290,6 @@ struct NextList {
 }
 
 impl ItemText {
-    /// Whether block `i` of `bl`, a paragraph of level `level` at `left`, heads the list that
-    /// follows: that list's text is no further in ([`next_list`]), than the rest of its header either.
-    /// With `past_lists`, every list before it has ended, also for the deeper paragraphs after it.
-    fn heads_next_list(&mut self, doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f32), past_lists: bool, opts: FlowOpts) -> bool {
-        let mut before = if past_lists { ListTexts::default() } else { (self.levels, self.ended) };
-        for texts in [&mut before.0, &mut before.1] {
-            texts.iter_mut().take(usize::from(level) + 1).for_each(|text| *text = None);
-        }
-        let Some(next) = self.next.get_mut(usize::from(level)).map(|[within, past]| if past_lists { past } else { within }) else { return false };
-        let list = match *next {
-            // Only paragraphs without a number came since, which the search went past.
-            Some(found) if i < found.end && found.before == before => found,
-            _ => *next.insert(next_list(doc, bl, i, level, before, opts)),
-        };
-        list.text.is_some_and(|text| left >= text - 0.5) && list.moved_out.is_none_or(|out| i > out)
-    }
-
     /// A numbered paragraph of level `level` with its text at `text`, points. It ends the deeper lists.
     fn numbered(&mut self, level: u8, text: f32) {
         let own = usize::from(level);
@@ -1324,7 +1380,7 @@ fn at_kept_section(doc: &Document, bl: &Blocks, k: usize, opts: FlowOpts) -> boo
 /// another list and a list kept as read, which has its own header in it, end the search. The items
 /// before the paragraph don't count: when it is a header, their lists have ended at every level but
 /// for the deeper ones in `before`: a paragraph out of one of those is body text.
-fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, before: ListTexts, opts: FlowOpts) -> NextList {
+fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, before: ListTexts, opts: FlowOpts, links: &mut DrawingLinks) -> NextList {
     let (mut list, mut at) = (None, ItemText { levels: before.0, ended: before.1, ..ItemText::default() });
     // By level, the paragraphs before its first numbered one: their blocks and indents, points.
     let mut headers: [Vec<(usize, f32)>; 9] = Default::default();
@@ -1344,7 +1400,7 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, before: ListTexts
         }
         let (kind, info) = para_kind(doc, p);
         let rp = doc.styles.resolve_para(&p.props);
-        let splits = || p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, &mut DrawingLinks::default()).len() > 1;
+        let mut splits = || p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, links).len() > 1;
         let Some((l, text)) = numbered_text(doc, p, &rp) else {
             let item = p.props.list_item.filter(|l| *l >= level && at.holds(*l, rp.indent_left));
             let Some(l) = item.filter(|_| continues_item(&kind) || joined_whole(bl, k, opts, splits)) else { return none(k) };
@@ -1427,7 +1483,28 @@ fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts:
         let has_ended = at.is_out_of_ended(l, left);
         if has_ended || !at.holds(l, left) {
             let past_lists = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5 || at_kept_section(doc, bl, i, opts));
-            if in_item && (past_lists || has_ended) && at.heads_next_list(doc, bl, i, (l, left), past_lists, opts) {
+            // Whether this paragraph heads the next list at its level (see `next_list`): that
+            // list's text is no further in than it, nor the rest of its header either. Inlined
+            // from the former `ItemText::heads_next_list` so the search shares this pass's links
+            // (its page-break probe rescans nothing) without a ninth argument.
+            let heads = in_item && (past_lists || has_ended) && {
+                let mut before = if past_lists { ListTexts::default() } else { (at.levels, at.ended) };
+                for texts in [&mut before.0, &mut before.1] {
+                    texts.iter_mut().take(usize::from(l) + 1).for_each(|text| *text = None);
+                }
+                match at.next.get_mut(usize::from(l)).map(|[within, past]| if past_lists { past } else { within }) {
+                    Some(next) => {
+                        let list = match *next {
+                            // Only paragraphs without a number came since, which the search went past.
+                            Some(found) if i < found.end && found.before == before => found,
+                            _ => *next.insert(next_list(doc, bl, i, l, before, opts, links)),
+                        };
+                        list.text.is_some_and(|text| left >= text - 0.5) && list.moved_out.is_none_or(|out| i > out)
+                    }
+                    None => false,
+                }
+            };
+            if heads {
                 if past_lists {
                     // The lists before the one it heads have ended.
                     *at = ItemText::default();
@@ -1921,6 +1998,232 @@ mod stacking_tests {
 }
 
 #[cfg(test)]
+mod comment_tests {
+    use super::*;
+    use craft_wordmodel::{Comment, Part, PartKind};
+
+    #[derive(Clone, Copy)]
+    enum Obj {
+        Start(u32),
+        End(u32),
+        Text(&'static str),
+    }
+
+    fn para(objects: &[Obj]) -> Paragraph {
+        let mut p = Paragraph::new();
+        for o in objects {
+            match o {
+                Obj::Start(id) => p.push_object(InlineObject::CommentStart { id: *id }, &Default::default()),
+                Obj::End(id) => p.push_object(InlineObject::CommentEnd { id: *id }, &Default::default()),
+                Obj::Text(s) => {
+                    p.push_text(s, &Default::default());
+                }
+            }
+        }
+        p
+    }
+
+    /// A document whose comments are built from the `(id, parent)` pairs in `parents`, each with
+    /// its own text part, and whose body is one paragraph holding `objects`.
+    fn doc(parents: &[(u32, Option<u32>)], objects: &[Obj]) -> Document {
+        let mut d = Document::new();
+        for (id, parent) in parents {
+            let part = 100 + id;
+            d.parts.insert(
+                part,
+                Part { kind: PartKind::Comment, blocks: vec![Arc::new(Block::Para(para(&[Obj::Text("words")])))], ..Default::default() },
+            );
+            d.comments.insert(*id, Comment { parent: *parent, part, ..Default::default() });
+        }
+        d.body = vec![Arc::new(Block::Para(para(objects)))];
+        d
+    }
+
+    /// The (comment ids, comment-end ids) the flow conversion of `flow` holds, in order, in its
+    /// top-level paragraphs and tables.
+    fn marks(flow: &Flow) -> (Vec<u32>, Vec<u32>) {
+        fn walk(blocks: &[FBlock], comments: &mut Vec<u32>, ends: &mut Vec<u32>) {
+            for b in blocks {
+                match b {
+                    FBlock::Para(p) => {
+                        for i in &p.inlines {
+                            match i {
+                                Inline::Comment { id, .. } => comments.push(*id),
+                                Inline::CommentEnd(id) => ends.push(*id),
+                                _ => {}
+                            }
+                        }
+                    }
+                    FBlock::Table(t) => {
+                        for row in &t.rows {
+                            for cell in row {
+                                walk(&cell.blocks, comments, ends);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (mut comments, mut ends) = (Vec::new(), Vec::new());
+        walk(&flow.blocks, &mut comments, &mut ends);
+        (comments, ends)
+    }
+
+    fn converted(d: &Document) -> (Vec<u32>, Vec<u32>) {
+        marks(&from_doc_with(d, FlowOpts { comments: true, ..Default::default() }))
+    }
+
+    fn converted_with(d: &Document, notes: bool) -> (Vec<u32>, Vec<u32>) {
+        marks(&from_doc_with(d, FlowOpts { comments: true, notes, ..Default::default() }))
+    }
+
+    #[test]
+    fn a_ranged_reply_is_written_once_with_its_thread() {
+        // Word's shape: the reply has its own range inside the comment's.
+        let d = doc(&[(0, None), (1, Some(0))], &[Obj::Start(0), Obj::Start(1), Obj::Text("hello"), Obj::End(0), Obj::End(1)]);
+        assert_eq!(converted(&d), (vec![0, 1], vec![0]));
+    }
+
+    #[test]
+    fn sibling_and_nested_ranged_replies_are_written_once_with_the_thread() {
+        // One shared set of ranges, two thread shapes: siblings under 0, and 2 under 1.
+        let objects = [Obj::Start(0), Obj::Start(1), Obj::Start(2), Obj::Text("hello"), Obj::End(0), Obj::End(1), Obj::End(2)];
+        let two_replies = doc(&[(0, None), (1, Some(0)), (2, Some(0))], &objects);
+        assert_eq!(converted(&two_replies), (vec![0, 1, 2], vec![0]));
+        let nested = doc(&[(0, None), (1, Some(0)), (2, Some(1))], &objects);
+        assert_eq!(converted(&nested), (vec![0, 1, 2], vec![0]));
+    }
+
+    #[test]
+    fn replies_of_a_reference_only_comment_keep_their_marks() {
+        // The root has no CommentStart (the reader still pushes its CommentEnd); its replies'
+        // own marks are their only place, so both replies keep theirs.
+        let d =
+            doc(&[(0, None), (1, Some(0)), (2, Some(0))], &[Obj::Start(1), Obj::Start(2), Obj::Text("hello"), Obj::End(0), Obj::End(1), Obj::End(2)]);
+        assert_eq!(converted(&d), (vec![1, 2], vec![0, 1, 2]));
+    }
+
+    #[test]
+    fn unranged_replies_stay_rangeless() {
+        // Today's shape: only the root is ranged; replies live in doc.comments alone.
+        let d = doc(&[(0, None), (1, Some(0)), (2, Some(0))], &[Obj::Start(0), Obj::Text("hello"), Obj::End(0)]);
+        assert_eq!(converted(&d), (vec![0, 1, 2], vec![0]));
+    }
+
+    #[test]
+    fn a_reply_under_a_ranged_reply_is_written_once() {
+        // Reference-only root, ranged reply 1, and 2 ranged under 1: 2's marks go, 1's stay.
+        let d =
+            doc(&[(0, None), (1, Some(0)), (2, Some(1))], &[Obj::Start(1), Obj::Start(2), Obj::Text("hello"), Obj::End(0), Obj::End(1), Obj::End(2)]);
+        assert_eq!(converted(&d), (vec![1, 2], vec![0, 1]));
+    }
+
+    #[test]
+    fn a_reply_is_suppressed_by_a_root_ranged_in_a_table() {
+        let mut d = doc(&[(0, None), (1, Some(0))], &[]);
+        let cell = craft_wordmodel::Cell {
+            blocks: vec![Arc::new(Block::Para(para(&[Obj::Start(0), Obj::Text("hello"), Obj::End(0)])))],
+            ..Default::default()
+        };
+        let table = craft_wordmodel::Table {
+            grid: vec![100.0],
+            rows: vec![craft_wordmodel::Row { cells: vec![cell], ..Default::default() }],
+            ..Default::default()
+        };
+        d.body = vec![Arc::new(Block::Table(table)), Arc::new(Block::Para(para(&[Obj::Start(1), Obj::Text("world"), Obj::End(1)])))];
+        assert_eq!(converted(&d), (vec![0, 1], vec![0]));
+    }
+
+    #[test]
+    fn a_corrupt_comment_chain_keeps_its_marks_and_terminates() {
+        // A parent cycle: converting must terminate and neither comment may be lost.
+        let cyclic = doc(&[(1, Some(2)), (2, Some(1))], &[Obj::Start(1), Obj::Start(2), Obj::Text("hello"), Obj::End(1), Obj::End(2)]);
+        // The chosen semantics, locked: each cyclic comment keeps its marks, so each thread
+        // expansion emits both - corrupt input only; what matters is that nothing is lost.
+        let (comments, ends) = converted(&cyclic);
+        assert_eq!(comments, vec![1, 2, 2, 1]);
+        assert_eq!(ends, vec![1, 2]);
+        // A missing parent: the reply keeps its own marks. A dangling CommentStart for the absent
+        // id counts for nothing (its thread is never emitted), so it cannot suppress the reply.
+        let dangling = doc(&[(1, Some(99))], &[Obj::Start(99), Obj::Start(1), Obj::Text("hello"), Obj::End(1)]);
+        assert_eq!(converted(&dangling), (vec![1], vec![1]));
+    }
+
+    #[test]
+    fn a_reply_under_an_unranged_reply_is_written_once_with_the_thread() {
+        // Root ranged, its reply 1 unranged, and 2 ranged under 1: 2 is written with the thread
+        // through 1, so its own marks go even though its immediate parent has none.
+        let d = doc(&[(0, None), (1, Some(0)), (2, Some(1))], &[Obj::Start(0), Obj::Start(2), Obj::Text("hello"), Obj::End(0), Obj::End(2)]);
+        assert_eq!(converted(&d), (vec![0, 1, 2], vec![0]));
+    }
+
+    #[test]
+    fn a_reply_before_its_ranged_ancestor_is_written_once_with_the_thread() {
+        // The reply's marks come first in the text; the ancestor's later start still emits the
+        // whole thread, and an ancestor with a start but no end still ranges its replies.
+        let d = doc(&[(0, None), (1, Some(0))], &[Obj::Start(1), Obj::Start(0), Obj::Text("hello"), Obj::End(0), Obj::End(1)]);
+        assert_eq!(converted(&d), (vec![0, 1], vec![0]));
+        let no_root_end = doc(&[(0, None), (1, Some(0))], &[Obj::Start(0), Obj::Start(1), Obj::Text("hello"), Obj::End(1)]);
+        assert_eq!(converted(&no_root_end), (vec![0, 1], vec![]));
+    }
+
+    #[test]
+    fn a_root_ranged_only_where_the_conversion_never_emits_keeps_the_reply() {
+        // A root start in a header part, or in a comment/text-box story, is converted without
+        // comments (or not at all here): it must not suppress the body reply's only marks.
+        for kind in [PartKind::Header, PartKind::Comment, PartKind::TextBox] {
+            let mut d = doc(&[(0, None), (1, Some(0))], &[Obj::Start(1), Obj::Text("hello"), Obj::End(1)]);
+            d.parts.insert(
+                200,
+                Part { kind, blocks: vec![Arc::new(Block::Para(para(&[Obj::Start(0), Obj::Text("words"), Obj::End(0)])))], ..Default::default() },
+            );
+            assert_eq!(converted(&d), (vec![1], vec![1]), "{kind:?}");
+        }
+        // A root start in a deleted run is left out with the run: same answer.
+        let mut d = doc(&[(0, None), (1, Some(0))], &[]);
+        let mut body = Paragraph::new();
+        body.push_object(InlineObject::CommentStart { id: 0 }, &CharProps { del: Some(1), ..Default::default() });
+        body.push_object(InlineObject::CommentStart { id: 1 }, &Default::default());
+        body.push_text("hello", &Default::default());
+        body.push_object(InlineObject::CommentEnd { id: 0 }, &Default::default());
+        body.push_object(InlineObject::CommentEnd { id: 1 }, &Default::default());
+        d.body = vec![Arc::new(Block::Para(body))];
+        assert_eq!(converted(&d), (vec![1], vec![0, 1]));
+    }
+
+    #[test]
+    fn a_root_ranged_in_a_footnote_suppresses_only_when_notes_are_kept() {
+        let mut d = doc(&[(0, None), (1, Some(0))], &[Obj::Start(1), Obj::Text("hello"), Obj::End(1)]);
+        d.parts.insert(
+            200,
+            Part {
+                kind: PartKind::Footnote,
+                blocks: vec![Arc::new(Block::Para(para(&[Obj::Start(0), Obj::Text("words"), Obj::End(0)])))],
+                ..Default::default()
+            },
+        );
+        assert_eq!(converted_with(&d, true), (vec![], vec![]));
+        assert_eq!(converted_with(&d, false), (vec![1], vec![1]));
+    }
+
+    #[test]
+    fn a_chain_into_a_cycle_keeps_every_marks_place() {
+        // 3 hangs under the 1<->2 cycle: the walk from 3 repeats an id, so 3 keeps its marks
+        // like the cycle members themselves.
+        let d = doc(
+            &[(1, Some(2)), (2, Some(1)), (3, Some(1))],
+            &[Obj::Start(1), Obj::Start(2), Obj::Start(3), Obj::Text("hello"), Obj::End(1), Obj::End(2), Obj::End(3)],
+        );
+        let (comments, ends) = converted(&d);
+        assert!(comments.contains(&1) && comments.contains(&2) && comments.contains(&3), "{comments:?}");
+        assert_eq!(ends, vec![1, 2, 3]);
+        // A comment that is its own parent keeps its marks.
+        let self_parent = doc(&[(1, Some(1))], &[Obj::Start(1), Obj::Text("hello"), Obj::End(1)]);
+        assert_eq!(converted(&self_parent), (vec![1], vec![1]));
+    }
+}
+
+#[cfg(test)]
 mod drawing_link_tests {
     use super::*;
 
@@ -1957,7 +2260,7 @@ mod drawing_link_tests {
         let doc = crate::to_doc(&flow);
         // Use the real conversion consumer near its existing limit, without a
         // 64 MiB fixture. Both groups and both paragraphs share this same counter.
-        let mut links = DrawingLinks { bytes: MAX_RUN_STRINGS - 14 };
+        let mut links = DrawingLinks { bytes: MAX_RUN_STRINGS - 14, ..Default::default() };
         let blocks = flow_blocks(&doc, &doc.body, 0, FlowOpts { boxes: true, paras: true, ..Default::default() }, &mut links);
         assert_eq!(blocks.len(), 2);
         let FBlock::Para(first) = &blocks[0] else { panic!() };
