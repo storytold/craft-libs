@@ -244,6 +244,26 @@ fn a_docked_stepped_column_takes_the_docks_height_and_its_double_arrow_switches_
     }
 }
 
+/// The steps of a column are its width, so a locked dock that holds its sizes shows no arrow that switches them.
+#[trial]
+fn a_lock_that_holds_sizes_leaves_a_stepped_column_no_arrow() {
+    let arrow = |holds: bool| {
+        let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![TOOLS], 0)]).with_steps(1)]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(120.0), dock, Node::tabs(vec![1], 0));
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+        let specs = Tracked::new(Tools);
+        let mut fixture = Fixture::new(move |ui| {
+            let config = DockConfig::default().lock_holds_sizes(holds);
+            DockArea::new("Stepped dock", Bind::bound(&mut workspace), &specs, &mut Tools, config).locked().show(ui);
+        });
+        fixture.settle();
+        let names = |button: craft_ui::testing::Target| craft_ui::testing::access::name(fixture.tree(), button.node).map(str::to_owned);
+        fixture.by_role(Role::BUTTON).into_iter().filter_map(names).any(|name| name == "Show in two columns")
+    };
+    assert!(arrow(false), "a lock that lets the dock resize keeps the arrow");
+    assert!(!arrow(true), "a lock that holds the sizes takes it away");
+}
+
 /// A dock area showing only a floating window at `at` with the toolbar in a column of one step.
 fn floating_tools(at: Rect) -> (Fixture, Rc<RefCell<Arc<Workspace<u32>>>>) {
     let window = Floating::new(100, Column::new(vec![Group::new(vec![TOOLS], 0)]).with_steps(1), at);

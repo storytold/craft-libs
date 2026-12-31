@@ -275,6 +275,9 @@ fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
     assert!(store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST)));
 
     let own_variant = format!("{FIRST}#top");
+    store.remove_user_source(&own_variant).unwrap();
+    let downloaded = store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST));
+    assert!(downloaded, "an address that is not in the list removes nothing of one that is");
     store.replace_user_source(FIRST, &own_variant).unwrap();
     assert!(!store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
     assert!(store.fetch_indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));

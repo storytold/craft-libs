@@ -71,39 +71,43 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct StepLaneStyle {
+    /// The least size. The steps fill the whole rect: padding only makes the lane larger, and `gap` spaces them.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// A step's width: a small icon's side.
-    step_width: f32,
+    pub focus: FocusLook,
+    /// A step's least width: a small icon's side.
+    pub step_width: f32,
     /// The room between two steps.
-    gap: f32,
+    pub gap: f32,
     /// The lane's height where the host gives it no more: a control's.
-    height: f32,
+    pub height: f32,
     /// A step at rest, and the ground of a bar.
-    off: StyleColor,
+    pub off: StyleColor,
     /// A lit step and a bar. The app's two lit shades, `STEP_A_ON` and `STEP_B_ON`, are this accent without and with
     /// `stripe`, so every theme gives them.
-    on: StyleColor,
-    /// The inset face uses the same ink on every lit step, with a stroke for the on state.
-    lit: StyleColor,
-    mark: StyleColor,
+    pub on: StyleColor,
+    /// A lit step of the inset face, and the cap of a bar in a graph's well: `accent.fill`.
+    pub lit: StyleColor,
+    /// The stroke across a lit step of the inset face, so its on state is not the colour alone: `text.on_accent_fill`.
+    pub mark: StyleColor,
     /// The ground of an unlit inset step on alternate beats.
-    alternate: StyleColor,
-    inset_edge: StyleColor,
+    pub alternate: StyleColor,
+    /// The edge of a step of the inset face.
+    pub inset_edge: StyleColor,
     /// Laid over the steps of every second beat of a bar.
-    stripe: StyleColor,
+    pub stripe: StyleColor,
     /// Laid over the step under the pointer.
-    hover: StyleColor,
+    pub hover: StyleColor,
     /// Laid over the step a press is on.
-    pressed: StyleColor,
+    pub pressed: StyleColor,
     /// A step's edge, so a step at rest reads apart from the surface under the lane.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// The centre line of a signed bar.
-    centre: StyleColor,
+    pub centre: StyleColor,
     /// A step's corners.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
 }
 
 /// One row of steps, each beat a shaded group alternating within the bar, each bar restarting the shade. Each step is a

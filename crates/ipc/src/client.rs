@@ -261,8 +261,8 @@ impl Read for PipeTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
             // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
-            // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
-            Ok(0) if !buf.is_empty() && self.stream.peer_process_id().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            // to EOF. Retry until the deadline while the peer has the pipe open.
+            Ok(0) if !buf.is_empty() && craft_win32::pipe::is_open(&self.stream) => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
         })
     }

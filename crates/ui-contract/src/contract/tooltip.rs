@@ -667,15 +667,15 @@ fn menu_at(ctx: &egui::Context, at: egui::Pos2) -> Option<Rect> {
 #[non_exhaustive]
 pub struct TipStyle {
     /// The card's surface.
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// The card's padding, least size and wrap width.
-    card: Metrics,
+    pub card: Metrics,
     /// What the framework adds around `TipText`: nothing, as the card is its whole paint.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The least a card drawn at the pointer stands below or above it; it also clears the pointer's picture
     /// ([`PointerExtent`]).
-    below: f32,
+    pub below: f32,
 }
 
 impl TipStyle {

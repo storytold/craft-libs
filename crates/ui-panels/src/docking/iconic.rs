@@ -396,27 +396,34 @@ impl<P: Value + Hash + 'static> Outcome for IconicColumnOutput<P> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct IconicColumnStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock gives it its rect, and its parts are laid out in the whole of it")]
     metrics: Metrics,
     /// The ring around the chevron, the icon cell or the edge divider that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The sizes of the column bar, the icon cells and the grips, and of the room between two icon groups.
+    #[style(closed = "the dock sizes the column and its floating window from the same tokens; a `TokenAdjust` changes both")]
     sizes: IconicSizes,
     /// The ink of a panel's name in a wide column.
-    name: StyleColor,
+    pub name: StyleColor,
     /// The ink of the name of the panel whose flyout is open.
-    name_open: StyleColor,
+    pub name_open: StyleColor,
     /// The room between an icon and its name.
-    name_gap: f32,
+    pub name_gap: f32,
     /// The marks of a group's grip.
-    grip: GripMarks,
+    pub grip: GripMarks,
     /// What marks the icon groups apart.
+    #[style(closed = "the groups are spaced by the same value; an app sets `IconGroupSeparator` in the values of a scope")]
     separator: IconGroupSeparator,
     /// How far short of the column's sides a [`IconGroupSeparator::Rule`] stops.
-    rule_inset: f32,
+    pub rule_inset: f32,
     /// The card of a column shown as one ([`card`](IconicColumn::card)).
+    #[style(closed = "every column of the dock takes the same card, expanded or collapsed to icons; a `TokenAdjust` changes them all")]
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs.
+    #[style(closed = "every column of the dock takes the same card, expanded or collapsed to icons; a `TokenAdjust` changes them all")]
     card_bar: SurfaceStyle,
 }
 
@@ -512,6 +519,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
     #[prop(must_use)]
     pointer_keeps_focus: bool,
+    /// Whether the column's inner edge and its flyouts' edges hold the sizes, as a locked layout asks
+    /// ([`DockConfig::lock_holds_sizes`](super::DockConfig::lock_holds_sizes)). Off by default.
+    #[prop]
+    hold_sizes: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
     /// The bar's rect this pass.
@@ -634,6 +645,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             active_look: None,
             framed: false,
             pointer_keeps_focus: false,
+            hold_sizes: false,
             open,
             view: None,
             bar_rect: Rect::NOTHING,
@@ -713,6 +725,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         mut view: impl FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<'_>) -> Option<f32> + 'a,
         show: impl FnOnce(Self, &mut Ui) -> IconicColumnOutput<P>,
     ) -> IconicColumnOutput<P> {
+        self = self.with_changes(ui);
         let column_look = self.active_look.or((self.tab_look == PanelTabLook::Block).then_some(ActiveLook::Control));
         let Some(column_look) = column_look else {
             self.view = Some(Box::new(view));
@@ -777,7 +790,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let inset = self.card.map_or(0.0, |place| sizes.inset(place));
         let (least, most) = (least + inset, most + inset);
         let most = most.min((self.within.width() - sizes.least_pane).max(rect.width()));
-        Divider::column_edge(rect, self.edge, (least, most), sizes.reach)
+        Divider::column_edge(rect, self.edge, (least, most), sizes.reach).held(self.hold_sizes)
     }
 
     /// Takes the width the coordinate `coord` of the inner edge asks for, kept within the divider's travel.
@@ -856,9 +869,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             .map(|panel| (self.spec)(panel))
             .filter(|spec| spec.flyout_height == FlyoutHeight::Docked)
             .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
-            .map(|heights| heights.default + sizes.strip)
-            .fold(sizes.strip + sizes.least, f32::max);
-        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
+            .map(|heights| heights.default + sizes.open_strip())
+            .fold(sizes.open_strip() + sizes.least, f32::max);
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.open_strip() + sizes.least)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -1269,7 +1282,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         if !bounds.is_positive() {
             return;
         }
-        let least = Vec2::new(sizes.least_pane, sizes.strip + sizes.least).min(bounds.size());
+        let least = Vec2::new(sizes.least_pane, sizes.open_strip() + sizes.least).min(bounds.size());
         // A panel that asks for its flyout's width does not widen the flyouts of the column's other panels: its own
         // least width holds in its own flyout (`flyout_plan`). Its most width still caps the column's.
         let others = |panel: &P| {
@@ -1295,7 +1308,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 .least(least)
                 .docked(self.framed)
                 .sized(fixed)
-                .pointer_keeps_focus(self.pointer_keeps_focus);
+                .pointer_keeps_focus(self.pointer_keeps_focus)
+                .hold_size(self.hold_sizes);
             let flyout = match growth {
                 Some(growth) => flyout.growth(growth),
                 None => flyout,

@@ -23,7 +23,7 @@ use wl_clipboard_rs::utils::is_text;
 
 use super::{Content, Plan};
 use crate::clipboard::backend::{SystemPaste, system_error, unix_copied_files};
-use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
+use crate::clipboard::convert::{file_list_bytes, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT, Reopen};
 use crate::clipboard::types::{
@@ -129,7 +129,7 @@ impl X11Content {
     fn matches(&self, cache: &mut Reopen<x11::Reader>) -> bool {
         let (target, limit) = match self {
             Self::Bytes { target, limit, .. } => (target.as_str(), *limit),
-            Self::Files(paths) => (URI_LIST, FILE_LIST_BYTES.max(x11_write::serialize(paths).len() as u64)),
+            Self::Files(paths) => (URI_LIST, file_list_bytes(paths.len()).max(x11_write::serialize(paths).len() as u64)),
             Self::Image { limit, .. } => (PNG, limit.saturating_mul(2).saturating_add(4096)),
         };
         let Ok(Some(bytes)) = x11::read(cache, target, limit, x11::SYNC_PIECES_WAIT) else { return false };
@@ -754,8 +754,8 @@ impl WaylandOffer {
         let files = unix_copied_files(
             &mut (),
             limit,
-            |_| self.read(URI_LIST, FILE_LIST_BYTES, end),
-            |_| self.read(GNOME_COPIED_FILES, FILE_LIST_BYTES, end),
+            |_| self.read(URI_LIST, file_list_bytes(limit), end),
+            |_| self.read(GNOME_COPIED_FILES, file_list_bytes(limit), end),
             |_| {
                 let key = self.read(PORTAL_FILE_TRANSFER, MAX_PORTAL_KEY_BYTES, end)?.as_deref().and_then(parse_portal_key);
                 key.map(|key| portal_retrieve_files(&key, limit)).transpose()
@@ -896,7 +896,7 @@ pub(super) fn x11_lacks_image(state: &mut State, offered: &mut Option<Offered>) 
 }
 
 fn x11_files(state: &mut State, formats: &[String], cut: bool, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-    let read = |state: &mut State, mime| read_x11_format(state, formats, cut, mime, FILE_LIST_BYTES);
+    let read = |state: &mut State, mime| read_x11_format(state, formats, cut, mime, file_list_bytes(limit));
     let files = unix_copied_files(state, limit, |state| read(state, URI_LIST), |state| read(state, GNOME_COPIED_FILES), |_| Ok(None))?;
     bounded_files(files, limit)
 }

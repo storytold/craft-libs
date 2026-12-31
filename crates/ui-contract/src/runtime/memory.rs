@@ -505,7 +505,6 @@ pub(crate) fn evict(ctx: &Context) {
     if !dead.is_empty() {
         forget_owners(ctx, &dead);
     }
-    crate::runtime::egui::text_fields::drop_past_limits(ctx);
 }
 
 /// Ends the shown life of `owner` at once, as eviction does once its grace ran out: its shown and press entries go

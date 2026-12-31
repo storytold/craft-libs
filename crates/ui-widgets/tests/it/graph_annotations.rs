@@ -470,3 +470,41 @@ fn a_press_on_a_wire_inside_a_backdrop_takes_the_wire_at_a_zoom() {
     assert_eq!(wired.borrow().items, [9], "the press takes the wire over the backdrop");
     assert_eq!(*annotation.borrow(), None, "and not the backdrop under it");
 }
+
+/// Annotation text in a family no face is there for shows in the interface face, as other text does.
+#[trial]
+fn annotation_text_in_a_missing_family_shows_in_the_interface_face() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::graph::NodeGraphStyle;
+    use craft_ui::runtime::env::{Overrides, with_env};
+    use craft_ui::style::Adjust;
+    static MISSING: Adjust<NodeGraphStyle> = Adjust::new("test.missing-family", |style, _| {
+        style.title.font = Some(FontRef::named("missing trial"));
+        style.text.font = Some(FontRef::named("missing trial"));
+    });
+    let sizes = |missing: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let set = |scope: &mut Overrides| {
+                if missing {
+                    scope.adjust(&MISSING);
+                }
+            };
+            with_env(ui, set, |ui| {
+                let kinds: [&dyn NodeKind<()>; 2] = [&PLAIN, &PLAIN];
+                let ids = [NodeId::new(0), NodeId::new(1)];
+                let source = keyed(&ids, |id: &NodeId| *id);
+                let backdrops = [Backdrop::new(0, FRAME, DataColor::new(Color32::DARK_GREEN)).title("Group").description("Every layer")];
+                let _ =
+                    NodeGraph::new(&NODES, &kinds, &[])
+                        .label("Graph")
+                        .backdrops(&backdrops)
+                        .notes(&NOTES)
+                        .show_items(ui, &source, &mut |id, _| Node::new(*id, kinds[id.0 as usize]));
+            });
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        ["Group", "Every layer", "Check the blend"]
+            .map(|text| fixture.texts().iter().find(|run| run.text == text).unwrap_or_else(|| panic!("{text} is painted")).rect.size())
+    };
+    assert_eq!(sizes(true), sizes(false));
+}

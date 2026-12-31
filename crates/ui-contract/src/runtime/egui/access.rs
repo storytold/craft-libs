@@ -101,6 +101,9 @@ struct Settled {
     /// carry the size of their set until [`sets::size_holders`] moves it. A node a host wrote itself already has the
     /// size of what it holds.
     set_items: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
+    /// The fault of the pass that ended last, and its viewport, until it is known whether egui keeps the pass
+    /// ([`report_kept_fault`]).
+    fault: Option<(ViewportId, String)>,
 }
 
 /// Records that the node of `id` has a tooltip or a command hint in the running pass. A replay of the run that wrote
@@ -138,19 +141,42 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
 /// Whether a tree fault in a pass that egui keeps triggers a panic.
 const PANIC_ON_TREE_FAULT: bool = cfg!(any(debug_assertions, feature = "testing"));
 
+/// Reports the tree fault of a pass that egui keeps: it panics where `panics` ([`PANIC_ON_TREE_FAULT`]) says so, with
+/// debug assertions or the `testing` feature, and other builds log the first report. Reports include node labels only
+/// with the `testing` feature.
+fn report_fault(wrong: &str, panics: bool) {
+    assert!(!panics, "the AccessKit nodes of the pass are not one tree: {wrong}");
+    crate::style::log_once("access tree".to_owned(), || log::warn!("the AccessKit nodes of a pass were not one tree: {wrong}"));
+}
+
+/// Reports the tree fault that waits, now that it is known whether egui kept its pass. `rerun` is the viewport whose
+/// pass begins in place of the one before it, which egui discarded with its fault.
+pub(crate) fn report_kept_fault(ctx: &Context, rerun: Option<ViewportId>) {
+    let fault = memory::with::<Settled, _>(ctx, |settled| settled.fault.take());
+    if let Some((_, wrong)) = fault.filter(|(viewport, _)| Some(*viewport) != rerun) {
+        report_fault(&wrong, PANIC_ON_TREE_FAULT);
+    }
+}
+
 /// The output step of a pass: settles the update's focus ([`settle_focus`]), moves the size of each set to the node
 /// that holds it ([`sets::size_holders`]), records the settled update as the ending viewport's, or forgets that
 /// viewport's update while AccessKit is off, and then clamps the bounds of the update the platform gets into the clips
 /// its nodes show under ([`note_clip`]).
 ///
 /// Repairs a malformed tree with [`join_tree`]. Unless egui runs the pass again (`discarded`), it also reports the
-/// fault: it panics when debug assertions or the `testing` feature are enabled, and other builds log the first report.
-/// Reports include node labels only with the `testing` feature.
+/// fault ([`report_fault`]). The hook of a plugin after the runtime's can still ask for another pass while the frame has
+/// one left, so the fault of such a pass waits for [`report_kept_fault`].
 pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput, discarded: bool) {
-    if let Some(wrong) = output.platform_output.accesskit_update.as_mut().and_then(join_tree) {
-        assert!(discarded || !PANIC_ON_TREE_FAULT, "the AccessKit nodes of the pass are not one tree: {wrong}");
-        if !discarded {
-            crate::style::log_once("access tree".to_owned(), || log::warn!("the AccessKit nodes of a pass were not one tree: {wrong}"));
+    let fault = output.platform_output.accesskit_update.as_mut().and_then(join_tree).filter(|_| !discarded);
+    if let Some(wrong) = fault {
+        if super::sizing::output_discardable(ctx, output) {
+            memory::with::<Settled, _>(ctx, |settled| settled.fault = settled.ending.last().map(|viewport| (*viewport, wrong)));
+            if PANIC_ON_TREE_FAULT {
+                // An idle app has no next pass to report it.
+                ctx.request_repaint();
+            }
+        } else {
+            report_fault(&wrong, PANIC_ON_TREE_FAULT);
         }
     }
     settle_focus(output);

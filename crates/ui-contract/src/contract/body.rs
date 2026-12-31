@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 mod hooks;
 mod inherit;
+mod looks;
 mod open;
 mod pane;
 mod placement;
@@ -27,6 +28,7 @@ pub(crate) use size::EnvFacts;
 mod view;
 mod window;
 
+use looks::SharedLooks;
 pub(crate) use open::unshown;
 pub(crate) use pane::holds_pane_grip;
 pub(crate) use placement::{forget_drop, saved_layer_size, shown_placement};
@@ -91,6 +93,8 @@ pub(super) struct BodyHooks<'b> {
     header_view_capped: bool,
     /// The bands the rules between the regions take.
     rules: regions::RuleBands,
+    /// The scroll bars and edge marks, and the rules, bands and spacing of the regions, from step 2 (`ShapeHooks::shared_looks`).
+    looks: Option<SharedLooks>,
     /// The least width of the content, from `ContainerProps::least_width`.
     least_width: f32,
     /// The most width of the content, from `ContainerProps::most_width`; unbounded without one.
@@ -208,6 +212,8 @@ pub(super) struct BodyHooks<'b> {
     /// The container is given both axes in a finite room and is not a share of a scrolling view
     /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
     takes_room: bool,
+    /// What an adjustment of the container's padding changes for the body, as this run measures it.
+    adjusted_pad: size::AdjustedPad,
     /// `pass_extent` took the `fixed_extent` shortcut without running `measured_extent` in this pass.
     fixed_shortcut: bool,
     /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
@@ -282,6 +288,7 @@ impl<'b> BodyHooks<'b> {
             header_freed: 0.0,
             header_view_capped: false,
             rules: regions::RuleBands::default(),
+            looks: None,
             least_width: 0.0,
             most_width: f32::INFINITY,
             overflow: 0.0,
@@ -343,6 +350,7 @@ impl<'b> BodyHooks<'b> {
             window_from_content: false,
             given: (false, false),
             takes_room: false,
+            adjusted_pad: size::AdjustedPad::default(),
             fixed_shortcut: false,
             flow_unbounded: false,
             content_capped: false,

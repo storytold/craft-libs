@@ -51,12 +51,14 @@ pub enum PictureSize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PictureStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The picture's height.
-    height: f32,
-    /// The edge of an empty face.
-    empty_edge: StyleColor,
+    pub metrics: Metrics,
+    /// The picture's height. A picture that takes its size from its room or its pixels (`PictureSize::Fill`, `Fit`,
+    /// `FitCentred`, `DevicePixels`) uses it only where the room has no bound, or not at all.
+    pub height: f32,
+    /// The thin edge of an empty face ([`Picture::empty_face`]), dashed for something not made yet.
+    pub empty_edge: StyleColor,
 }
 
 /// A content painter that paints into the picture's rect.
@@ -316,6 +318,8 @@ impl Component for Picture<'_> {
                     Proposal::Width(_) => return Vec2::new(width, height),
                     _ => cx.ui.available_size(),
                 };
+                let padding = cx.style.metrics.padding;
+                let room = room - Vec2::new(padding.start + padding.end, padding.top + padding.bottom);
                 if self.extent == PictureSize::FitCentred && room.is_finite() {
                     // `paint` draws the fitted picture in the middle of the room.
                     return room.max(Vec2::ZERO);
