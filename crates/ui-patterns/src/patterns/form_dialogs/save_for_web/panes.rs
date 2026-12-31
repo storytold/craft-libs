@@ -367,8 +367,8 @@ fn state_of(panes: &Panes<'_>, pane: WebPane) -> PreviewState {
 }
 
 /// The pane's two caption lines: format, size and proxy mark; download time and colour count. The format is of the
-/// dialog's settings, so it is left out while the encode shown is from before the format changed: its revision is an
-/// earlier one, or the format changed since the last report and the revision moves only at the end of this pass.
+/// dialog's settings, so it is left out while the encode shown is from before this pane's format changed: its revision is
+/// an earlier one, or the format changed since the last report and the revision moves only at the end of this pass.
 fn captions(panes: &Panes<'_>, live: &Live, pane: WebPane) -> (String, String) {
     let words = panes.words;
     match pane {
@@ -387,7 +387,8 @@ fn captions(panes: &Panes<'_>, live: &Live, pane: WebPane) -> (String, String) {
             let format = pane_format(panes.options, index);
             let size = panes.units.file_size(variant.bytes);
             let asked = live.preview_options.as_ref().is_none_or(|asked| pane_format(asked, index) == format);
-            let mut first = if asked && (live.formats_since..=live.revision).contains(&variant.revision) {
+            let current = live.formats_since.get(index).is_some_and(|since| (*since..=live.revision).contains(&variant.revision));
+            let mut first = if asked && current {
                 words.encoded_caption.fill(&[("format", format.extension().to_uppercase().as_str()), ("size", size.as_str())])
             } else {
                 size

@@ -345,8 +345,8 @@ struct Live {
     revision: u64,
     reported: u64,
     preview_options: Option<SaveForWebOptions>,
-    /// The first revision asked for in the formats the panes have now.
-    formats_since: u64,
+    /// The first revision asked for in the format each encoded pane has now.
+    formats_since: [u64; 3],
     pending_variant: Option<PendingVariant>,
     /// The selection of the Color Table's cells.
     table: Selection<usize>,
@@ -396,7 +396,7 @@ impl Default for Live {
             revision: 1,
             reported: 0,
             preview_options: None,
-            formats_since: 0,
+            formats_since: [0; 3],
             pending_variant: None,
             table: Selection::default(),
             table_actions: [None; 2],
@@ -1005,8 +1005,13 @@ impl<'a> SaveForWebDialog<'a> {
             }
             wanted = Self::wanted(&live, options);
             if live.reported != live.revision {
-                if live.preview_options.as_ref().is_some_and(|asked| panes::pane_formats(asked) != panes::pane_formats(options)) {
-                    live.formats_since = live.revision;
+                if let Some(asked) = &live.preview_options {
+                    let formats = panes::pane_formats(asked).into_iter().zip(panes::pane_formats(options));
+                    for (since, (was, is)) in live.formats_since.iter_mut().zip(formats) {
+                        if was != is {
+                            *since = live.revision;
+                        }
+                    }
                 }
                 live.preview_options = Some(options.clone());
                 live.reported = live.revision;
