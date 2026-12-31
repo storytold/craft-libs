@@ -12,6 +12,7 @@ mod format;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -235,6 +236,9 @@ pub struct Checker {
     small: u64,
     sleep: Box<dyn Fn(Duration) + Send + Sync>,
     last: Mutex<Last>,
+    /// Until when an address takes no more requests, and what it answered, where that is longer than a
+    /// check waits.
+    busy: Mutex<HashMap<String, (Instant, Fault)>>,
     /// The port on this computer that gets every request instead of its host, in tests.
     stand_in: Option<u16>,
 }
@@ -262,7 +266,7 @@ impl Checker {
         if stand_in.is_some() {
             config = config.proxy(None);
         }
-        Self { agent: config.build().new_agent(), limits, small: 4 << 20, sleep, last: Mutex::default(), stand_in }
+        Self { agent: config.build().new_agent(), limits, small: 4 << 20, sleep, last: Mutex::default(), busy: Mutex::default(), stand_in }
     }
 
     /// Asks about the page, the license texts and every file of `entry`, with a few small requests.
@@ -270,7 +274,7 @@ impl Checker {
     /// For a file, the revision, the size and the SHA-256 that the host reports have to be those of
     /// the entry, and the file has to start like its format. A file of up to 4 MiB is read whole.
     /// When only the first bytes are read, a second address that reports no SHA-256 gives
-    /// [`Outcome::NotChecked`].
+    /// [`Outcome::NotChecked`], and so do JSON settings that start with nothing but spaces.
     pub fn links(&self, entry: &Entry) -> Vec<Line> {
         let mut lines = vec![line(entry, "page", self.page(&entry.source)), line(entry, "license text", self.license(&entry.license))];
         if let Some(converted) = &entry.converted {
@@ -282,14 +286,17 @@ impl Checker {
                 lines.push(Line { entry: entry.id.clone(), item: file.path.clone(), outcome: self.asks_for_account(file) });
                 continue;
             }
-            lines.push(line(entry, &file.path, self.link(&file.address, file, Some(entry.source.revision())).map(|_| ())));
-            if let Some(second) = &file.second_address {
-                let outcome = match self.link(second, file, None) {
-                    Ok(true) => Outcome::Right,
-                    Ok(false) => Outcome::NotChecked("the size is right, and only a download shows the SHA-256 at this address".into()),
+            let mut add = |item, address, revision| {
+                let outcome = match self.link(address, file, revision) {
+                    Ok(None) => Outcome::Right,
+                    Ok(Some(open)) => Outcome::NotChecked(open.into()),
                     Err(fault) => Outcome::Failed(fault),
                 };
-                lines.push(Line { entry: entry.id.clone(), item: second_item(file), outcome });
+                lines.push(Line { entry: entry.id.clone(), item, outcome });
+            };
+            add(file.path.clone(), &file.address, Some(entry.source.revision()));
+            if let Some(second) = &file.second_address {
+                add(second_item(file), second, None);
             }
         }
         lines
@@ -350,9 +357,9 @@ impl Checker {
         asked.map_or_else(Outcome::Failed, |()| Outcome::NotChecked("the host shows it only to a person who is signed in".into()))
     }
 
-    /// Whether the SHA-256 of the file is known to be right. Only a second address can leave it open.
-    /// `revision` is set for the address of the source, which reports the revision.
-    fn link(&self, address: &str, file: &ModelFile, revision: Option<&str>) -> Result<bool, Fault> {
+    /// What a few bytes leave open, or `None` when the file is right. Only a second address can leave the
+    /// SHA-256 open. `revision` is set for the address of the source, which reports the revision.
+    fn link(&self, address: &str, file: &ModelFile, revision: Option<&str>) -> Result<Option<&'static str>, Fault> {
         let whole = file.bytes <= self.small;
         let ask = Ask { first_bytes: (!whole).then_some(HEAD), body_time: self.limits.body, page: false };
         self.with_tries(|| {
@@ -361,7 +368,7 @@ impl Checker {
             let mut format = FormatReader::new(file.format, file.bytes);
             if whole {
                 self.read_whole(&mut answer, file, format)?;
-                return Ok(true);
+                return Ok(None);
             }
             if answer.bytes.or(answer.facts.bytes).is_none() {
                 return Err(Fault::Size { listed: file.bytes, found: None });
@@ -375,7 +382,9 @@ impl Checker {
             }
             match &answer.facts.sha256 {
                 None if revision.is_some() => Err(Fault::Sha256 { found: None }),
-                sha256 => Ok(sha256.is_some()),
+                None => Ok(Some("the size is right, and only a download shows the SHA-256 at this address")),
+                Some(_) if format.is_blank_json() => Ok(Some("the file starts with spaces, and only a download shows whether it is JSON")),
+                Some(_) => Ok(None),
             }
         })
     }

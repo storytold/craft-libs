@@ -458,6 +458,12 @@ fn the_wait_that_a_busy_host_asks_for_is_kept() {
     let fault = fault_of(&checker.links(&entry(&entry_json())), WEIGHTS);
     assert_eq!(fault, Some(Fault::TooManyRequests { wait: Some(Duration::from_secs(86400)) }));
     assert_eq!(host.asked(FILE), 1);
+    // The checker does not ask the host again before that time.
+    let lines = checker.links(&entry(&entry_json()));
+    let again = fault_of(&lines, WEIGHTS);
+    assert!(matches!(again, Some(Fault::TooManyRequests { wait: Some(_) })), "{again:?}");
+    assert_eq!(host.asked(FILE), 1);
+    assert_eq!((fault_of(&lines, "page"), host.asked(PAGE)), (None, 2), "the host's other addresses are still asked");
     assert!(waits.lock().unwrap().iter().all(|wait| *wait < Duration::from_secs(10)));
 }
 
@@ -476,7 +482,18 @@ fn the_wait_that_a_host_with_an_error_asks_for_is_kept() {
     let (limited, waits) = checker(&host, limits());
     let fault = fault_of(&limited.links(&entry), WEIGHTS);
     assert_eq!(fault, Some(Fault::HostError { status: 503, wait: Some(Duration::from_secs(86400)) }));
+    // The checker does not ask at this address again before that time, and still asks at the host's others.
+    const OTHER: &str = "huggingface.co/maker/model/resolve/0123456789abcdef0123456789abcdef01234567/other.safetensors";
+    let mut json = entry_json();
+    let mut other = json["files"][0].clone();
+    other["path"] = "other.safetensors".into();
+    other["address"] = format!("https://{OTHER}").into();
+    json["files"].as_array_mut().unwrap().push(other);
+    let lines = limited.links(&self::entry(&json));
+    let again = fault_of(&lines, WEIGHTS);
+    assert!(again.as_ref().is_some_and(Fault::is_host_trouble), "{again:?}");
     assert_eq!(host.asked(FILE), 1);
+    assert_eq!(fault_of(&lines, "other.safetensors"), Some(Fault::Gone { status: 404 }));
     assert!(waits.lock().unwrap().iter().all(|wait| *wait < Duration::from_secs(10)));
 
     let host = except(FILE, Reply::status(503).with("Retry-After", "Fri, 31 Dec 9999 23:59:59 GMT"));
@@ -555,6 +572,32 @@ fn a_small_file_is_read_whole_with_its_links() {
         let host = except(file, Reply::ok(body).with("X-Repo-Commit", REVISION).with("X-Linked-ETag", "\"b813a2653a47\""));
         let (checker, _) = checker(&host, limits());
         assert_eq!(fault_of(&checker.links(&entry), "settings.json"), fault);
+    }
+}
+
+/// The first bytes of large settings can be spaces, which say nothing about the format.
+#[test]
+fn spaces_at_the_start_of_large_settings_leave_the_format_open() {
+    let file = "huggingface.co/maker/model/resolve/0123456789abcdef0123456789abcdef01234567/settings.json";
+    let cases = [(" ", "{\"size\": 1024}", true), (" ", "no settings", false), ("{", "}", true), ("\u{c}", "{}", false)];
+    for (start, end, is_json) in cases {
+        let settings = [start, &" ".repeat(2000), end].concat();
+        let sha = sha256(settings.as_bytes());
+        let mut json = entry_json();
+        json["files"][0] = json!({
+            "path": "settings.json", "address": format!("https://{file}"), "bytes": settings.len(), "sha256": sha, "format": "json",
+        });
+        let entry = entry(&json);
+        let reply = Reply::ok(settings.as_bytes()).with("X-Repo-Commit", REVISION).with("X-Linked-ETag", format!("\"{sha}\""));
+        let host = except(file, reply);
+        let (checker, _) = checker(&host, limits());
+        let links = checker.links(&entry);
+        let is_open = matches!(&links.last().unwrap().outcome, Outcome::NotChecked(why) if why.contains("starts with spaces"));
+        assert_eq!(is_open, start == " ", "{links:?}");
+        // JSON has no form feed between its parts.
+        assert_eq!(fault_of(&links, "settings.json").is_some(), start == "\u{c}", "{links:?}");
+        let fault = fault_of(&checker.whole_files(&entry), "settings.json");
+        assert_eq!(fault.is_none(), is_json, "{fault:?}");
     }
 }
 
