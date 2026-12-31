@@ -215,7 +215,7 @@ struct Session<S: DocumentSettings> {
     name_tried: bool,
     focus_name: bool,
     focus_preset_name: bool,
-    /// The save icon takes focus when the details show it again after an Escape in the Save Document Preset pane.
+    /// The save icon takes focus when the details show it again after Escape or Cancel left the Save Document Preset pane.
     focus_save_icon: bool,
     /// What the settings type's details rows keep.
     memory: S::Memory,
@@ -533,10 +533,10 @@ pub enum DocumentTabs {
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.
-/// - Keys: Tab walks the fields, Enter is Create unless a field owns it, Escape in the Save Document
-///   Preset pane goes back to the details with focus on the save icon, and otherwise closes the dialog. Holding Alt
-///   turns Close into Reset, which restores the settings from when the dialog opened and keeps it open. Ctrl+Z inside
-///   the dialog steps the dialog's own settings.
+/// - Keys: Tab moves through the controls. Enter activates Create unless a field handles it. Escape closes the
+///   dialog. With focus on the preset name, Save Preset, or Cancel, Escape returns to the details and focuses the
+///   save icon. Holding Alt turns Close into Reset, which restores the settings from when the dialog opened and
+///   keeps it open. Ctrl+Z inside the dialog steps through the dialog's own settings history.
 /// - Settings: the dialog opens on the value in the bind (the app seeds it from the last created settings) and writes
 ///   its edits back. Create answers with `result`, the same settings under the name trimmed.
 /// - Custom under Background Contents, or the colour button, asks the app for a colour: the output's `requests` carries

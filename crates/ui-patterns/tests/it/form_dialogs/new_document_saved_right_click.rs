@@ -3,34 +3,39 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::form_dialogs::{DocumentOptions, NewDocumentDialog};
 use craft_ui::patterns::presets::{GroupPath, PresetLibrary};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Event, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[trial]
 fn secondary_click_keeps_the_selected_preset_and_its_details() {
-    after_secondary_click(None);
+    after_click(pointer::secondary, None);
 }
 
 #[trial]
 fn enter_creates_from_the_selected_preset_after_a_secondary_click() {
-    after_secondary_click(Some(Key::Enter));
+    after_click(pointer::secondary, Some(Key::Enter));
+}
+
+#[trial]
+fn enter_creates_from_the_selected_preset_after_a_middle_click() {
+    after_click(pointer::middle, Some(Key::Enter));
 }
 
 #[trial]
 fn delete_removes_the_selected_preset_after_a_secondary_click() {
-    after_secondary_click(Some(Key::Delete));
+    after_click(pointer::secondary, Some(Key::Delete));
 }
 
 #[trial]
 fn shift_down_then_enter_still_creates_from_the_keyboard_lead() {
-    after_secondary_click(Some(Key::ArrowDown));
+    after_click(pointer::secondary, Some(Key::ArrowDown));
 }
 
 /// A right-click or a middle click on another built-in card keeps the entered size and the picked card.
 #[trial]
 fn other_buttons_on_a_built_in_card_keep_the_details() {
-    for button in [pointer::secondary, pointer::middle] {
+    for button in [pointer::secondary as fn(Pos2, bool) -> Event, pointer::middle] {
         let options = Rc::new(RefCell::new(DocumentOptions::default()));
         let created = Rc::new(Cell::new(None));
         let (shown, made) = (options.clone(), created.clone());
@@ -59,7 +64,8 @@ fn other_buttons_on_a_built_in_card_keep_the_details() {
     }
 }
 
-fn after_secondary_click(key: Option<Key>) {
+/// Selects the preset First and clicks Other with `button`, which keeps First and its details; then presses `key`.
+fn after_click(button: fn(Pos2, bool) -> Event, key: Option<Key>) {
     let mut library = PresetLibrary::new();
     let mut first = DocumentOptions::default();
     first.size = PixelSize::new(300, 200);
@@ -91,8 +97,8 @@ fn after_secondary_click(key: Option<Key>) {
     fixture.advance(1.0).settle();
     assert!(selected(&fixture, "First"));
     let at = fixture.texts().iter().find(|line| line.text == "Other").expect("other preset").rect.center();
-    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
-    fixture.frame(vec![pointer::secondary(at, false)]).idle(10);
+    fixture.frame(vec![pointer::moved(at), button(at, true)]);
+    fixture.frame(vec![button(at, false)]).idle(10);
     assert_eq!(options.borrow().size, first.size);
     assert!(selected(&fixture, "First"));
     assert!(!selected(&fixture, "Other"));
