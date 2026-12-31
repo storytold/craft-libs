@@ -57,6 +57,7 @@ craft-codepage = { path = "../codepage", optional = true }
 craft-color = { path = "../color", optional = true }
 craft-color-transform = { path = "../color-transform", optional = true }
 craft-color-ui = { path = "../color-ui", features = ["default", "drawingml", "screen-testing", "suite", "ui"], optional = true }
+craft-confine = { path = "../confine", optional = true }
 craft-control = { path = "../control", features = ["agents", "default"], optional = true }
 craft-control-protocol = { path = "../control-protocol", optional = true }
 craft-cpio = { path = "../cpio", optional = true }
