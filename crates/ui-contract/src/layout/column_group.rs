@@ -160,7 +160,8 @@ enum Frame {
     /// label column read by a row of a `sized` Through frame inside, any other column read by any row.
     /// `stays`: per label column, the widest the column could be for every row that placed its label beside it in a
     /// measuring run to keep it there (`note_beside`).
-    /// `opened`: the widths the group opened at, which the sweep before this one found (`settle_columns`).
+    /// `opened`: the widths the group opened at, which the sweep before this one found (`settle_columns`), if there was
+    /// one.
     /// `depth`: the measuring runs open when the group opened (`layout_memory::depth`).
     Group {
         id: Id,
@@ -168,7 +169,7 @@ enum Frame {
         beyond: HashMap<Vec<ColumnKey>, f32>,
         early: Columns,
         stays: Columns,
-        opened: Columns,
+        opened: Option<Box<Columns>>,
         room: Option<f32>,
         depth: usize,
     },
@@ -277,7 +278,7 @@ fn close(ctx: &Context, frame: Frame) -> Scoped {
     let (mut widths, mut unsettled) = (HashMap::new(), false);
     for (column, width) in widest {
         let found = column_width(ctx, id, &column).unwrap_or(0.0);
-        let opened = opened.get(&column).copied().unwrap_or(0.0);
+        let opened = opened.as_ref().and_then(|opened| opened.get(&column)).copied().unwrap_or(0.0);
         // A row whose record a later sweep reused reports nothing there, so the widest of the pass stands.
         let width = width.max(found);
         layout_memory::emit_record(ctx, sub(id, &column), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(width, 0.0)));
@@ -330,15 +331,14 @@ impl ColumnGroup {
     /// Opens the group `id` at its `seed` widths. Its rows run in the caller, between this and `close_scope`.
     fn open_scope(ctx: &Context, id: Id, seed: Option<Columns>) -> ColumnGroup {
         let depth = layout_memory::depth(ctx);
-        let opened = seed.unwrap_or_default();
         pass_state::with::<Open, _>(ctx, |open| {
             open.0.push(Frame::Group {
                 id,
-                widest: opened.clone(),
+                widest: seed.clone().unwrap_or_default(),
                 beyond: HashMap::new(),
                 early: HashMap::new(),
                 stays: HashMap::new(),
-                opened,
+                opened: seed.map(Box::new),
                 room: None,
                 depth,
             });
@@ -373,14 +373,14 @@ impl ColumnGroup {
         let mut seed = seed.unwrap_or_default().into_iter();
         pass_state::with::<Open, _>(&ctx, |open| {
             for column in 0..count {
-                let opened = seed.next().unwrap_or_default();
+                let opened = seed.next();
                 open.0.push(Frame::Group {
                     id: column_group(grid, column),
-                    widest: opened.clone(),
+                    widest: opened.clone().unwrap_or_default(),
                     beyond: HashMap::new(),
                     early: HashMap::new(),
                     stays: HashMap::new(),
-                    opened,
+                    opened: opened.map(Box::new),
                     room: None,
                     depth,
                 });

@@ -55,6 +55,8 @@ fn a_row_with_no_width_in_a_column_makes_no_contribution_once_the_column_has_an_
 
 /// What the rows of a chain (`chain`) showed, from the first row down.
 type Links = [RefCell<Seen>; 3];
+/// A body that shows the rows of a chain.
+type Body = fn(&mut Ui, &Links);
 /// The column of each row of a chain.
 static LINKS: [ColumnKey; 3] = [ColumnKey::new("link 1"), ColumnKey::new("link 2"), ColumnKey::new("link 3")];
 /// The height of a line of a chain's row.
@@ -78,7 +80,7 @@ fn chain(ui: &mut Ui, rows: &Links) {
 #[trial]
 fn rows_that_wait_for_the_columns_of_later_rows_show_at_the_heights_they_measured() {
     static CELLS: [ColumnWidth; 1] = [ColumnWidth::Content];
-    let bodies: [(&str, fn(&mut Ui, &Links)); 3] = [
+    let bodies: [(&str, Body); 3] = [
         ("a group's rows", |ui, rows| {
             Slab::new(ContainerProps::new().label_column(true)).id_salt("group").show(ui, |ui, _| chain(ui, rows));
         }),
