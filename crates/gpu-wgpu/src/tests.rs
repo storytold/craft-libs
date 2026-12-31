@@ -335,22 +335,26 @@ fn device_status_surfaces_loss_even_with_nothing_pending() {
     assert!(matches!(ctx.device_status(), Err(GpuFault::DeviceLost(_))), "device.destroy() must surface through device_status() alone");
 }
 
-/// Every context and probe requests its adapter from one process-wide instance, so opening
-/// contexts on several threads does not load and unload the Vulkan drivers once per context. No
-/// adapter is needed: an instance exists even on a host with no usable backend.
+/// Primary drivers stay loaded across threads. A headless EGL context belongs to one worker.
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
-fn every_context_and_probe_shares_one_wgpu_instance() {
-    let first = crate::native::instance().expect("the noop backend is compiled");
-    let again = std::thread::spawn(crate::native::instance).join().expect("instance() on another thread").expect("the noop backend is compiled");
-    assert_eq!(first, again, "a second call, from another thread, must return the same instance");
-    assert_eq!(Some(first), crate::native::instance(), "a later call must return the same instance");
+fn native_workers_share_primary_drivers_and_own_separate_gl_contexts() {
+    let open = |backends| crate::native::with_instances(backends, |instances| instances.first().cloned(), |_| false);
+    let enabled = wgpu::Instance::enabled_backend_features();
+    let primary = crate::native::selected_backends() - wgpu::Backends::GL;
+    let primary = if primary.is_empty() { enabled & wgpu::Backends::NOOP } else { primary };
+    for backends in [primary, enabled & wgpu::Backends::GL].into_iter().filter(|mask| !mask.is_empty()) {
+        let first = open(backends).unwrap();
+        let again = std::thread::spawn(move || open(backends)).join().unwrap().unwrap();
+        assert_eq!(first == again, backends != wgpu::Backends::GL);
+        assert_eq!(Some(first) == open(backends), backends != wgpu::Backends::GL);
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
 fn no_compiled_backend_returns_no_instance() {
-    assert!(crate::native::instance_with_backends(wgpu::Backends::empty()).is_none());
+    assert!(crate::native::with_instances(wgpu::Backends::empty(), |instances| instances.is_empty(), |_| false));
 }
 
 /// Same two guarantees on a real device: empty buffers round-trip (the readback resolves without
@@ -390,7 +394,7 @@ mod device_from_craft_gpu_device {
     use craft_gpu::{GpuContext, GpuFault, WorkerKind};
     use craft_gpu_device::{DeviceHealth, Fault, Preference, Request};
 
-    use crate::{Backing, WgpuContext, native};
+    use crate::{Backing, MapState, WgpuContext, native};
 
     /// An instance whose only adapter is wgpu's noop one, which wgpu 30 lists as a software
     /// adapter.
@@ -465,26 +469,27 @@ mod device_from_craft_gpu_device {
 
     #[test]
     fn the_default_device_is_the_one_craft_gpu_device_opens() {
-        let (caps, backing) = native::create_device_on(&noop()).expect("the noop adapter opens");
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::NOOP;
+        let empty = wgpu::Instance::new(desc);
+        let (caps, backing) = native::create_device_on(&[empty.clone(), noop()]).expect("the second instance has an adapter");
         let Backing::Device(d) = &backing else { panic!("a device backing") };
         assert_eq!(caps, craft_gpu_device::device_caps(&d.device));
         assert!(caps.software, "{caps:?}");
         assert!(d.health.is_ok() && d.health.device_status().is_ok());
         // no adapter at all: the staging path
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::NOOP;
-        assert!(native::create_device_on(&wgpu::Instance::new(desc)).is_none());
+        assert!(native::create_device_on(&[empty]).is_none());
     }
 
     #[test]
     fn the_probe_reports_the_adapter_craft_gpu_device_picks() {
         let opened = opened();
-        let caps = native::probe_caps_on(&noop());
+        let caps = native::probe_caps_on(&[noop()]);
         assert_eq!(caps.device_name, opened.candidate.name);
         assert!(caps.software && caps.features.is_empty(), "{caps:?}");
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::NOOP;
-        assert_eq!(native::probe_caps_on(&wgpu::Instance::new(desc)).device_name, "no-adapter");
+        assert_eq!(native::probe_caps_on(&[wgpu::Instance::new(desc)]).device_name, "no-adapter");
     }
 
     #[test]
@@ -1961,6 +1966,186 @@ mod device_from_craft_gpu_device {
         assert_eq!(outcomes[0].handle, handle);
         assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
         assert!(ctx.poll_reads().is_empty());
+    }
+
+    /// How long a call that another thread can hold up may take before its test fails. It ends a hang
+    /// and decides no result.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Stands in for a poll on another thread that stores the map result of `late` while the
+    /// context collects its reads. Returns once the thread holds the lock of `held`. The thread
+    /// waits until the context took the result of `copied`, stores a success in `late` and lets go
+    /// of `held`. With the reads pending in the order late, copied, held, the context has then
+    /// looked at `late` and cannot get past `held` before the success is stored. `call_ended` lets
+    /// the thread end when the call returned without taking the result of `copied`. A call that passes
+    /// over `copied` waits for `held` forever, so the tests make it within [`HANG_GUARD`].
+    fn store_map_during_collection(
+        late: MapState,
+        copied: MapState,
+        held: MapState,
+        call_ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let guard = held.lock().expect("held map state");
+            locked.send(()).expect("the context waits for the lock");
+            while copied.lock().expect("copied map state").is_some() && !call_ended.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            *late.lock().expect("late map state") = Some(Ok(()));
+            drop(guard);
+        });
+        is_locked.recv().expect("the thread holds the lock");
+        thread
+    }
+
+    #[test]
+    fn a_device_destroyed_before_the_poll_fails_a_mapped_read_while_the_loss_callback_waits() {
+        let other = opened();
+        for map_error in [false, true] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+            let first = ctx.request_read(handle).expect("first read");
+            let mapped = ctx.request_read(handle).expect("mapped read");
+            opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+            let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+            if map_error {
+                *d.pending[0].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+            }
+            assert!(d.pending[1].is_mapped());
+            // The noop queue finishes its work immediately. A device without its queue stands in
+            // for one with unfinished work of another user: wgpu cannot tell that the queue is
+            // empty, so a poll neither runs the device-lost callback nor frees the mapped buffers.
+            d.queue = other.queue.clone();
+            drop(opened.queue);
+            opened.device.destroy();
+            opened.health.probe(&opened.device);
+            assert_eq!(opened.health.device_status(), Ok(()));
+
+            let outcomes = ctx.poll_reads();
+            assert_eq!(outcomes.iter().map(|outcome| outcome.request).collect::<Vec<_>>(), [first, mapped]);
+            assert!(matches!(outcomes[0].result, Err(GpuFault::DeviceLost(_))), "map error {map_error}: {:?}", outcomes[0]);
+            assert!(matches!(outcomes[1].result, Err(GpuFault::DeviceLost(_))), "map error {map_error}: {:?}", outcomes[1]);
+            assert!(opened.health.device_lost());
+            assert_eq!(ctx.poll_reads(), []);
+        }
+    }
+
+    #[test]
+    fn a_read_mapped_by_another_thread_after_the_collection_survives_loss_found_by_a_map_error() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let requests = [(); 4].map(|()| ctx.request_read(handle).expect("read"));
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+        for pending in &d.pending[1..] {
+            assert_eq!(pending.state.lock().expect("map state").take(), Some(Ok(())));
+        }
+        let [_, late, copied, held] = [0, 1, 2, 3].map(|index| Arc::clone(&d.pending[index].state));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let thread = Arc::new(Mutex::new(None));
+        let started = Arc::clone(&thread);
+        let call_ended = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&call_ended);
+        let device = opened.device.clone();
+        let queue = opened.queue.clone();
+        // The outer callback runs in the poll that starts the call, the inner one in the check
+        // that follows the map error.
+        opened.queue.on_submitted_work_done(move || {
+            queue.on_submitted_work_done(move || {
+                *copied.lock().expect("map state") = Some(Ok(()));
+                *started.lock().expect("thread slot") = Some(store_map_during_collection(late, copied, held, ended));
+                device.destroy();
+            });
+        });
+
+        let (mut ctx, mut outcomes) = craft_testkit::with_deadline(HANG_GUARD, "the poll of the reads", move || {
+            let outcomes = ctx.poll_reads();
+            (ctx, outcomes)
+        });
+        call_ended.store(true, Ordering::Release);
+        thread.lock().expect("thread slot").take().expect("the inner callback ran").join().expect("the other thread");
+        outcomes.sort_by_key(|outcome| outcome.request.0);
+        assert_eq!(outcomes.iter().map(|outcome| outcome.request).collect::<Vec<_>>(), requests);
+        assert!(matches!(outcomes[0].result, Err(GpuFault::DeviceLost(_))), "{:?}", outcomes[0]);
+        assert_eq!(outcomes[1].result, Ok(b"abcd".to_vec()));
+        assert_eq!(outcomes[2].result, Ok(b"abcd".to_vec()));
+        assert!(matches!(outcomes[3].result, Err(GpuFault::DeviceLost(_))), "{:?}", outcomes[3]);
+        assert_eq!(ctx.poll_reads(), []);
+    }
+
+    #[test]
+    fn a_blocking_read_mapped_before_the_device_is_destroyed_returns_its_bytes() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let sibling = ctx.request_read(handle).expect("sibling read");
+        let blocking = ctx.request_read(handle).expect("blocking read");
+        // Another thread can poll and then destroy the device once `read_buffer` made its request.
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        opened.device.destroy();
+        assert_eq!(opened.health.device_status(), Ok(()));
+
+        assert_eq!(ctx.finish_read(blocking), Ok(b"abcd".to_vec()));
+        assert!(opened.health.device_lost());
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, sibling);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+    }
+
+    #[test]
+    fn a_blocking_read_mapped_by_another_thread_after_the_wait_found_a_loss_returns_its_bytes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let [blocking, sibling, waiting] = [(); 3].map(|()| ctx.request_read(handle).expect("read"));
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        for pending in &d.pending {
+            assert_eq!(pending.state.lock().expect("map state").take(), Some(Ok(())));
+        }
+        let [late, copied, held] = [0, 1, 2].map(|index| Arc::clone(&d.pending[index].state));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let thread = Arc::new(Mutex::new(None));
+        let started = Arc::clone(&thread);
+        let call_ended = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&call_ended);
+        let device = opened.device.clone();
+        let queue = opened.queue.clone();
+        // Each callback runs in one poll: the two of the first pass over the pending reads, then
+        // the validity check of the wait.
+        opened.queue.on_submitted_work_done(move || {
+            let last_queue = queue.clone();
+            queue.on_submitted_work_done(move || {
+                last_queue.on_submitted_work_done(move || {
+                    *copied.lock().expect("map state") = Some(Ok(()));
+                    *started.lock().expect("thread slot") = Some(store_map_during_collection(late, copied, held, ended));
+                    device.destroy();
+                });
+            });
+        });
+
+        let (mut ctx, result) = craft_testkit::with_deadline(HANG_GUARD, "the blocking read", move || {
+            let result = ctx.finish_read(blocking);
+            (ctx, result)
+        });
+        call_ended.store(true, Ordering::Release);
+        thread.lock().expect("thread slot").take().expect("the last callback ran").join().expect("the other thread");
+        assert_eq!(result, Ok(b"abcd".to_vec()));
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.iter().map(|outcome| outcome.request).collect::<Vec<_>>(), [sibling, waiting]);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+        assert!(matches!(outcomes[1].result, Err(GpuFault::DeviceLost(_))), "{:?}", outcomes[1]);
     }
 
     #[test]

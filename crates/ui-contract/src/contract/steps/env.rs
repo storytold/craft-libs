@@ -19,7 +19,10 @@ pub(crate) struct EnvStep {
     /// The variant as requested, which the style cache logs a fallback from.
     pub requested: Variant,
     pub label: Label,
+    /// The bound command gave the label.
+    pub label_from_command: bool,
     pub command: Option<Arc<ResolvedCommand>>,
+    pub adjust: Option<crate::style::Adjustments>,
 }
 
 /// The variant `asked` for, else `C`'s default in `env`, else the style's first, and the variant `C` accepts for it.
@@ -40,9 +43,9 @@ pub(crate) fn env(
     command_enabled: impl FnOnce(&ResolvedCommand) -> bool,
 ) -> EnvStep {
     let command = common.command.as_ref().map(|command| commands::resolve_bound(ctx, &env.commands, command));
-    let label = match (&common.label, &command) {
-        (Label::Empty, Some(command)) => Label::Shared(command.label.clone()),
-        (label, _) => label.resolved(&env.words),
+    let (label, label_from_command) = match (&common.label, &command) {
+        (Label::Empty, Some(command)) => (Label::Shared(command.label.clone()), true),
+        (label, _) => (label.resolved(&env.words), false),
     };
     // Under a clear backdrop the window behind a modal shows as it is: a control the modal rule alone refuses there
     // keeps its enabled look. The layer takes its presses, and its bound command still does not fire (`Resolved`).
@@ -55,7 +58,9 @@ pub(crate) fn env(
         variant,
         requested,
         label,
+        label_from_command,
         command,
+        adjust: common.adjust.clone(),
     }
 }
 
@@ -65,6 +70,7 @@ pub(crate) fn resolved<'p>(id: Id, step: &'p EnvStep, common: &'p Common) -> Res
         id,
         label: step.label.as_str(),
         label_value: &step.label,
+        label_from_command: step.label_from_command,
         enabled: step.enabled,
         read_only: step.read_only,
         size: step.size,
@@ -78,6 +84,7 @@ pub(crate) fn resolved<'p>(id: Id, step: &'p EnvStep, common: &'p Common) -> Res
         ltr_axis: common.ltr_axis,
         canvas_layer: common.canvas_layer,
         sizing: common.sizing,
+        adjust: common.adjust.as_ref(),
         pad: 0.0,
         description: common.description.as_deref(),
         tooltip: common.tooltip.as_ref(),

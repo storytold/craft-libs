@@ -2,7 +2,8 @@
 //!
 //! While Shift is held with a painting tool and nothing is being painted, a thin line runs from the end of the last
 //! stroke on the document to the pointer (Photoshop's rubber band). Which tools connect and where the last stroke
-//! ended are the app's; this draws the line. The Ruler tool's line and protractor arm share its look.
+//! ended are the app's; this draws the line. The Ruler tool's line and protractor arm draw their own look in
+//! `crates/draw` (photocraft#11988).
 
 use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
@@ -17,14 +18,16 @@ use egui::Response;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LineGuideStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The line.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The halo under the line, so it reads on any image.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The radius of the dot at the line's start: the thick stroke, so the disc is twice that across.
-    dot: f32,
+    pub dot: f32,
 }
 
 /// The shortest line, in points on screen, that is drawn: a lag shorter than this shows nothing.

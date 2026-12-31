@@ -1,0 +1,2 @@
+# `cargo fmt --all` in the workspace formats path dependencies too. This keeps the package's files as they are.
+disable_all_formatting = true

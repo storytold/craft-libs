@@ -519,6 +519,24 @@ fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
 }
 
 #[trial]
+fn a_trackpad_rotation_leaves_the_pages_where_they_are() {
+    let start = state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = 1.0;
+        s.offset = (700.0, 200.0);
+    });
+    let mut navigation = NavigationOptions::default();
+    navigation.trackpad_rotate = true;
+    let Rig { mut fixture, state, out, .. } = rig_over(UnequalPages(DemoPages::new(2)), start, navigation, true);
+    let at = out.borrow().view.center() + vec2(200.0, 100.0);
+    fixture.frame(vec![pointer::moved(at)]);
+    let before = state.borrow().offset;
+    fixture.frame(vec![egui::Event::Rotate(0.35)]).settle();
+    let after = state.borrow().offset;
+    assert!((after.0 - before.0).abs() < 0.1 && (after.1 - before.1).abs() < 0.1, "the pages do not scroll: {before:?} -> {after:?}");
+}
+
+#[trial]
 fn wheel_zoom_keeps_its_anchor_after_an_external_zoom_change() {
     for zoom in [1.0, 2.0, 4.0] {
         for fraction in [0.1, 0.5, 0.9] {
@@ -526,7 +544,7 @@ fn wheel_zoom_keeps_its_anchor_after_an_external_zoom_change() {
             navigation.wheel = WheelScheme::Acrobat;
             navigation.eased_wheel = true;
             let Rig { mut fixture, state, out, .. } =
-                rig_config(SmallPages(DemoPages::new(20)), PageViewState::default(), navigation, true, true, |_, _| ());
+                rig_config(SmallPages(DemoPages::new(20)), PageViewState::default(), navigation, true, true, false, |_, _| ());
             fixture.room(vec2(1274.0, 900.0));
             fixture.idle(4);
             {
@@ -676,15 +694,18 @@ fn rig_with(
     settle: bool,
     body: impl FnMut(&mut egui::Ui, &PageBody<'_>) + 'static,
 ) -> Rig {
-    rig_config(source, start, navigation, settle, false, body)
+    rig_config(source, start, navigation, settle, false, false, body)
 }
 
+/// A rig as [`rig_with`] makes, with the page body drawn at a host's rect when `host_passthrough` and the opt-in
+/// `turn_per_line_event` on when `line_events`; the product default is off, so only a test of that path asks for it.
 fn rig_config(
     source: impl PageSource + 'static,
     start: PageViewState,
     navigation: NavigationOptions,
     settle: bool,
     host_passthrough: bool,
+    line_events: bool,
     mut body: impl FnMut(&mut egui::Ui, &PageBody<'_>) + 'static,
 ) -> Rig {
     let state = Rc::new(RefCell::new(start));
@@ -699,7 +720,7 @@ fn rig_config(
             .options(LayoutOptions::ACROBAT)
             .navigation(navigation)
             .keep(&keep)
-            .turn_per_line_event(true);
+            .turn_per_line_event(line_events);
         let shown = if host_passthrough {
             let rect = egui::Rect::from_min_size(ui.max_rect().min + vec2(276.0, 68.0), vec2(998.0, 832.0));
             page_view.show_at_with(
@@ -943,6 +964,7 @@ fn most_held_scrolling(reach: Option<f32>) -> (usize, usize) {
     fixture.room(vec2(900.0, 600.0));
     fixture.settle();
     let mut last = f64::NAN;
+    #[expect(clippy::while_float, reason = "the offset stops at the end of the pages")]
     while state.borrow().offset.1 != last {
         last = state.borrow().offset.1;
         state.borrow_mut().offset.1 += 400.0;
@@ -1382,11 +1404,13 @@ fn shift_and_command_with_the_page_keys_and_arrows_go_to_the_ends() {
         );
         focus_canvas(&mut fixture);
         let keys = [(Key::PageDown, both, 4), (Key::PageUp, both, 0), (Key::ArrowDown, both, 4), (Key::ArrowUp, both, 0)];
-        // Off macOS Ctrl+End and Ctrl+Home go to the ends too; macOS gives Cmd with Home and End no move.
-        let mut ends = vec![(Key::End, Modifiers::SHIFT, 4), (Key::Home, Modifiers::SHIFT, 0)];
-        if !cfg!(target_os = "macos") {
-            ends.extend([(Key::End, Modifiers::COMMAND, 4), (Key::Home, Modifiers::COMMAND, 0)]);
-        }
+        // Ctrl+End and Ctrl+Home (Cmd on macOS) go to the ends too.
+        let ends = [
+            (Key::End, Modifiers::SHIFT, 4),
+            (Key::Home, Modifiers::SHIFT, 0),
+            (Key::End, Modifiers::COMMAND, 4),
+            (Key::Home, Modifiers::COMMAND, 0),
+        ];
         for (key, mods, want) in keys.into_iter().chain(ends) {
             fixture.key(key, mods);
             fixture.idle(2);
@@ -1606,10 +1630,13 @@ fn prefetch_asks_for_the_rows_ahead_of_the_motion_and_none_behind() {
 
 #[trial]
 fn whole_line_messages_in_one_frame_turn_each_fitted_spread() {
-    let Rig { mut fixture, state, .. } = paged(8, |s| {
+    let start = state_with(|s| {
+        s.continuous = false;
+        s.fit = Fit::Page;
         s.display = PageDisplay::TwoUp;
         s.cover = true;
     });
+    let Rig { mut fixture, state, .. } = rig_config(DemoPages::new(8), start, NavigationOptions::default(), true, false, true, |_, _| ());
     let packet = |lines| egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
         delta: vec2(0.0, lines),

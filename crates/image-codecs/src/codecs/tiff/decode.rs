@@ -17,7 +17,9 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
 /// the same page choice and refusals (camera raw, no directory), checked against `limits`,
 /// without reading any strips or tiles.
 pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, u16), CodecError> {
-    let (file, dir, _) = open_page(bytes, None)?;
+    let file = open_file(bytes)?;
+    let (_, page) = ifd::find_page(&file, None)?;
+    let dir = file.ifd(page.ifd_offset).ok_or_else(|| err("image directory cut off"))?;
     let side = |tag: u16| file.tag_uint(&dir, tag).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
     let (w, h) = (side(ifd::TAG_WIDTH), side(ifd::TAG_HEIGHT));
     limits.check_size(w, h)?;
@@ -56,17 +58,22 @@ pub(crate) fn has_unretained_samples(bytes: &[u8], offset: u64) -> Result<bool, 
     Ok(prepare(&file, &dir, &Limits::default(), true)?.extras_dropped > 0)
 }
 
-/// The file, page `page`'s directory (`None`: the default page) and the
-/// [`DecodeWarning::MorePages`] the page opens with when the file holds more.
-fn open_page(bytes: &[u8], page: Option<usize>) -> Result<(File<'_>, Ifd, Option<DecodeWarning>), CodecError> {
+/// The file's header; an error for a camera raw file.
+fn open_file(bytes: &[u8]) -> Result<File<'_>, CodecError> {
     if camera_raw(bytes) {
         return Err(CodecError::unsupported(
             F,
             "camera raw files (such as CR2, NEF, ARW or DNG) are not flat images; decode them with photocraft-raw",
         ));
     }
-    let file = File::parse(bytes).ok_or_else(|| err("not a TIFF or BigTIFF header"))?;
-    let info = ifd::info_of(&file)?;
+    File::parse(bytes).ok_or_else(|| err("not a TIFF or BigTIFF header"))
+}
+
+/// The file, page `page`'s directory (`None`: the default page) and the
+/// [`DecodeWarning::MorePages`] the page opens with when the file holds more.
+fn open_page(bytes: &[u8], page: Option<usize>) -> Result<(File<'_>, Ifd, Option<DecodeWarning>), CodecError> {
+    let file = open_file(bytes)?;
+    let info = ifd::directories(&file)?;
     let index = match page {
         Some(i) => i,
         None => info.default_page().ok_or_else(|| err("no image directory"))?,
@@ -281,11 +288,8 @@ fn scratch_bound(direct: bool, chunk_bytes: u64, band_rows: usize, h: u32, worke
 /// or out of range. Classic TIFF and BigTIFF.
 pub(crate) fn orientation(bytes: &[u8], page: Option<usize>) -> u16 {
     let Some(file) = File::parse(bytes) else { return 1 };
-    let Ok(info) = ifd::info_of(&file) else { return 1 };
-    page.or_else(|| info.default_page())
-        .and_then(|i| info.pages.get(i))
-        .and_then(|p| file.ifd(p.ifd_offset))
-        .map_or(1, |d| ifd::orientation_of(&file, &d))
+    let Ok((_, p)) = ifd::find_page(&file, page) else { return 1 };
+    file.ifd(p.ifd_offset).map_or(1, |d| ifd::orientation_of(&file, &d))
 }
 
 /// The page's metadata; the ICC profile goes to `icc`.
@@ -297,19 +301,7 @@ fn metadata(f: &File<'_>, dir: &Ifd, icc: &mut Option<Vec<u8>>) -> Metadata {
         (!s.is_empty()).then(|| s.to_owned())
     };
     let mut meta = Metadata { xmp: text(TAG_XMP), ..Default::default() };
-    let unit = f.tag_uint(dir, Tag::ResolutionUnit.to_u16()).unwrap_or(2);
-    if let (Some(x), Some(y)) = (f.tag_f64(dir, Tag::XResolution.to_u16()), f.tag_f64(dir, Tag::YResolution.to_u16()))
-        && x > 0.0
-        && y > 0.0
-        && x.is_finite()
-        && y.is_finite()
-    {
-        meta.dpi = match unit {
-            2 => Some((x as f32, y as f32)),
-            3 => Some(((x * 2.54) as f32, (y * 2.54) as f32)),
-            _ => None,
-        };
-    }
+    meta.dpi = ifd::resolution_of(f, dir).map(|(x, y)| (x as f32, y as f32));
     for (tag, key) in TEXT_TAGS {
         if let Some(s) = text(tag.to_u16()) {
             meta.text.push(((*key).to_owned(), s));
@@ -496,9 +488,13 @@ fn sample_src(format: u64, bits: u64) -> Result<Src, CodecError> {
 }
 
 /// The ColorMap of a palette image as RGB entries.
-fn read_palette(f: &File<'_>, dir: &Ifd, spp: u64, bits: u64, src: Src) -> Result<Vec<[u16; 3]>, CodecError> {
-    if spp != 1 || !matches!(src, Src::Bits(_) | Src::U8 | Src::U16) {
-        return Err(CodecError::unsupported(F, format!("palette image with {spp} samples of {bits} bits")));
+/// An alpha sample after each 8-bit index (chunky only) is accepted; the plane of a planar
+/// palette image with alpha is refused rather than misread.
+fn read_palette(f: &File<'_>, dir: &Ifd, spp: u64, bits: u64, src: Src, planar: bool, extra: &[u64]) -> Result<Vec<[u16; 3]>, CodecError> {
+    let with_alpha = spp == 2 && matches!(src, Src::U8) && matches!(extra.first(), Some(1 | 2));
+    if (spp != 1 && !with_alpha) || planar && spp != 1 || !matches!(src, Src::Bits(_) | Src::U8 | Src::U16) {
+        let planar = if planar { ", planar" } else { "" };
+        return Err(CodecError::unsupported(F, format!("palette image with {spp} samples of {bits} bits{planar}")));
     }
     let n = 1u64 << bits;
     let map = dir.get(ifd::TAG_COLOR_MAP).filter(|e| e.ty == 3 && e.count == 3 * n).ok_or_else(|| err("palette image without a valid ColorMap"))?;
@@ -724,7 +720,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     // returns the stored samples, and the interpretation is applied here (for every depth and
     // with alpha, which the crate's own inversion does not cover).
     let invert = photometric == 0;
-    let palette = if photometric == 3 { Some(read_palette(f, dir, spp, bits, src)?) } else { None };
+    let palette = if photometric == 3 { Some(read_palette(f, dir, spp, bits, src, planar, &extra)?) } else { None };
     // CIE L*a*b*: CIELab (8; a* and b* signed) and ICCLab (9; a* and b* offset) are handed to the
     // `tiff` crate as RGB, then labelled Lab with a* and b* in PhotoCraft's encoding
     // (`convert_ab`).
@@ -764,6 +760,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     let ct = dec.colortype().map_err(map_err)?;
     let gray_alpha = alpha_at.is_some() || (extra.is_empty() && spp == 2);
     let (out_layout, chunk_spp) = match ct {
+        _ if palette.is_some() && spp == 2 => (ChannelLayout::Rgba, 2),
         _ if palette.is_some() => (ChannelLayout::Rgb, 1),
         tiff::ColorType::Gray(_) => (ChannelLayout::Gray, 1),
         tiff::ColorType::Multiband { num_samples, .. } if all_samples => {
@@ -789,7 +786,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     };
     let chunk_spp = if planar { 1 } else { chunk_spp };
     // The sample (chunky) or plane (planar) that holds the alpha: the colour samples come first.
-    let alpha_sample = out_layout.color_channels() + alpha_at.unwrap_or(0);
+    let alpha_sample = if palette.is_some() { 1 } else { out_layout.color_channels() + alpha_at.unwrap_or(0) };
     if out_layout.has_alpha() && (alpha_sample as u64 >= spp || (!planar && alpha_sample >= chunk_spp)) {
         return Err(err("the alpha sample is past the samples of a pixel"));
     }

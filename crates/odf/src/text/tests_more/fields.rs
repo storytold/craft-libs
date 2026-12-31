@@ -29,6 +29,33 @@ fn body(xml: &str) -> Vec<u8> {
 }
 
 #[test]
+fn numeric_expressions_keep_their_cached_results_when_imported_and_rewritten() {
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:ooow="http://openoffice.org/2004/writer"><office:body><office:text>
+          <text:p><text:expression text:formula="of:=3*4" office:value-type="float" office:value="99">99</text:expression></text:p>
+          <text:p><text:expression text:formula="ooow:(2+5)" office:value-type="float" office:value="7">7</text:expression></text:p>
+          <text:p><text:expression text:formula="of:=SUM([.A1:.A2])" office:value-type="float" office:value="45">45</text:expression></text:p>
+          <text:p><text:expression text:formula="of:=2(3)" office:value-type="float" office:value="60">60</text:expression></text:p>
+          <text:p>99</text:p>
+          <text:p><text:page-number>3</text:page-number></text:p>
+        </office:text></office:body></office:document-content>"#,
+    );
+    let doc = import(&package(&content, None)).unwrap();
+    let expected: [(String, String); 3] = [("= 3*4".into(), "99".into()), ("= (2+5)".into(), "7".into()), ("PAGE".into(), "3".into())];
+    assert_eq!(fields(&doc), expected);
+    for (index, text) in [(2, "45"), (3, "60"), (4, "99")] {
+        assert_eq!(doc.body[index].as_para().unwrap().text, text);
+    }
+
+    let rewritten = crate::text::tests::export_model(&doc).unwrap();
+    let content = crate::text::tests::content_of(&rewritten);
+    assert_eq!(content.matches("<text:expression ").count(), 2, "{content}");
+    assert!(content.contains(r#"text:formula="of:=3*4" office:value-type="float" office:value="99">99</text:expression>"#));
+    let reopened = import(&rewritten).unwrap();
+    assert_eq!(fields(&reopened), expected);
+}
+
+#[test]
 fn fields_open_as_fields_with_their_shown_text() {
     let d = import(&body(concat!(
         r#"<text:p>Page <text:page-number text:select-page="current">3</text:page-number> of <text:page-count>9</text:page-count>.</text:p>"#,
@@ -54,6 +81,59 @@ fn fields_open_as_fields_with_their_shown_text() {
     // The text around the fields stays where it was.
     let p0 = d.body[0].as_para().unwrap();
     assert_eq!(p0.text.replace(craft_wordmodel::para::OBJ, "#"), "Page # of #.");
+}
+
+#[test]
+fn numbered_bookmark_reference_modes_survive_an_edited_odt_round_trip() {
+    use craft_wordmodel::StoryRef;
+
+    // Original synthetic ODF with the bookmark on a child item whose label is "(1)" under "2.".
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><text:list-style style:name="Outline">
+<text:list-level-style-number text:level="1" style:num-format="1" text:start-value="2" style:num-suffix="."/>
+<text:list-level-style-number text:level="2" style:num-format="1" text:start-value="1" style:num-prefix="(" style:num-suffix=")"/>
+</text:list-style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text>
+<text:list text:style-name="Outline"><text:list-item><text:p>Parent item</text:p><text:list><text:list-item><text:p><text:bookmark-start text:name="Mark"/>Child item<text:bookmark-end text:name="Mark"/></text:p></text:list-item></text:list></text:list-item></text:list>
+<text:p>Standalone <text:bookmark-ref text:reference-format="number-no-superior" text:ref-name="Mark">(1)</text:bookmark-ref></text:p>
+<text:p>Full <text:bookmark-ref text:reference-format="number-all-superior" text:ref-name="Mark">2(1)</text:bookmark-ref></text:p>
+<text:p>Relative <text:bookmark-ref text:reference-format="number" text:ref-name="Mark">(1)</text:bookmark-ref></text:p>
+<text:p>Page <text:bookmark-ref text:reference-format="page" text:ref-name="Mark">4</text:bookmark-ref> and <text:bookmark-ref text:reference-format="text" text:ref-name="Mark">Child item</text:bookmark-ref></text:p>
+</office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    let expected = [
+        (r"REF Mark \n \h", "(1)"),
+        (r"REF Mark \w \h", "2(1)"),
+        (r"REF Mark \r \h", "(1)"),
+        (r"PAGEREF Mark \h", "4"),
+        (r"REF Mark \h", "Child item"),
+    ]
+    .map(|(code, cache)| (code.to_string(), cache.to_string()));
+    assert_eq!(fields(&d), expected);
+
+    // Edit each reference paragraph so its fields are written from the model.
+    let refs: Vec<_> = d
+        .para_paths(StoryRef::Body)
+        .into_iter()
+        .filter(|path| d.para(StoryRef::Body, path).is_some_and(|p| p.objects.iter().any(|o| matches!(o, InlineObject::Field { .. }))))
+        .collect();
+    assert_eq!(refs.len(), 4);
+    for path in &refs {
+        d.para_mut(StoryRef::Body, path).unwrap().insert_text(0, "Edited ", &Default::default()).unwrap();
+    }
+    let saved = export(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    for mode in ["number-no-superior", "number-all-superior", "number", "page", "text"] {
+        assert!(xml.contains(&format!(r#"text:reference-format="{mode}" text:ref-name="Mark""#)), "{xml}");
+    }
+    let back = import(&saved).unwrap();
+    assert_eq!(fields(&back), expected);
+    assert_eq!(back.bookmarks().iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Mark"]);
+    let text: Vec<_> = refs.iter().map(|path| back.para(StoryRef::Body, path).unwrap().plain_text()).collect();
+    assert_eq!(text, ["Edited Standalone (1)", "Edited Full 2(1)", "Edited Relative (1)", "Edited Page 4 and Child item"]);
 }
 
 #[test]

@@ -1,11 +1,13 @@
 //! The types of text parts and editors (18.2, 18.4): keys, options, completion and the own-caret editor state.
 
-use crate::primitives::{ColorRanges, TextLayout};
+use crate::fonts::FontRef;
+use crate::primitives::{ColorRanges, HAlign, TextLayout, Wrap};
 use crate::runtime::env::{Label, Message};
-use crate::style::Ink;
+use crate::style::{Ink, LetterCase, Stateful, StyleColor, TextLook, TextWeight};
 use craft_behavior::{PartKey, TextPos};
 use craft_theme::TypeRole;
 use egui::Rect;
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::sync::Arc;
@@ -68,6 +70,8 @@ pub struct TextOptions {
     pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
+    /// An additional insertion budget in UTF-16 code units. Supplementary characters take two units and stay whole.
+    pub max_utf16_units: Option<usize>,
     /// Characters show as dots.
     pub mask: bool,
     /// A parsable draft applies as typed whatever the codec says.
@@ -79,6 +83,12 @@ pub struct TextOptions {
     /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `EscapeRule::Clear`, and on a
     /// disabled or read-only part.
     pub keep_on_escape: bool,
+    /// Escape puts back the value the part had when it took the focus, undoing typed values that applied as they were
+    /// typed and steps alike, and the part gives up the focus: an options bar's field, where tool settings have no
+    /// undo. Ignored with `EscapeRule::Clear`, `EscapeRule::Keep` or `keep_on_escape`, on a disabled or read-only part,
+    /// and in a dialog that Escape closes (the dialog's Cancel discards its edits). On a read-only part and in such a
+    /// dialog an Enter also keeps the focus, even with `enter_leaves`, as a plain field's does.
+    pub restore_on_escape: bool,
     /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
     /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
     pub cancel_rejected_submit: bool,
@@ -91,12 +101,37 @@ pub struct TextOptions {
     /// it, since a role's line height no longer measures the text: a single-line part centres that row on the part
     /// rather than on the role's baseline, which a row taller than the role's would leave.
     pub size: Option<f32>,
+    /// How heavy the text is set; `None` sets it as the role does. A monospace text has one weight.
+    pub weight: Option<TextWeight>,
+    /// A factor on the text's size, the role's or [`size`](Self::size).
+    pub scale: f32,
+    /// The text's colour per state; `None` takes the surface's ink. [`ink`](Self::ink) and a disabled part's colour come
+    /// before it. Boxed: every component's run holds its text options on the stack, nested containers' too.
+    pub color: Option<Box<Stateful<StyleColor>>>,
+    /// How the placeholder's letters are set; `None` shows them as written. The text itself always shows as written: its
+    /// letters are the value.
+    pub placeholder_case: Option<LetterCase>,
+    /// The family the text is set in, in place of the role's face and of `mono`'s, for text whose face is the user's to
+    /// choose (a document editor's display font). The size stays what `size`, `mono` and `role` give. A family
+    /// that neither the font definitions bind to a face nor a document face stands for falls back to the role's face,
+    /// until it has one. A line is no higher than the line height of the role that gives the size, at the text's size.
+    /// The placeholder takes the family too. `None` takes the role's face. A component that sizes the part by its text measures it with
+    /// [`TextRun::font`](crate::primitives::TextRun::font).
+    pub font: Option<FontRef>,
+    /// The height of a line as a multiple of the font's own row height, in whole points, with each line's text centred
+    /// in it (a document editor's line spacing). A row taller than the role's line height at the text's size counts as
+    /// that high. `None`, and a value that is not finite or not above zero, is one row. A component that sizes the part by its text measures it with
+    /// [`TextRun::line_spacing`](crate::primitives::TextRun::line_spacing).
+    pub line_spacing: Option<f32>,
     /// A multi-line text starts at the top of its part; unset, it is centred on the part's height, as a single line is.
     pub top: bool,
     /// The text colour; `None` takes the surface's ink. A disabled part shows the disabled text colour whatever this is.
     pub ink: Option<Ink>,
     /// What Tab does in this field.
     pub tab: TabKey,
+    /// A single-line part keeps plain Up and Down and hands each back in `EditResponse::up_down`; the caret does not
+    /// move. Multi-line parts ignore it.
+    pub up_down_reports: bool,
     /// The bound caret as a byte offset, read and written through its binding; the adapter keeps no caret of its own.
     pub caret: Option<usize>,
     /// Candidates for the text before the caret.
@@ -113,6 +148,9 @@ pub struct TextOptions {
     /// value (`steps_value`) applies it before a key step anyway; without this its wheel steps the applied value and
     /// leaves the draft open.
     pub commit_before_step: bool,
+    /// Apply a pending draft before an Up or Down key step only, as `commit_before_step` does before every step: Page
+    /// keys, the wheel, AccessKit Increment and Decrement and presses on `step_parts` leave the draft open.
+    pub commit_before_arrow_step: bool,
     /// The parts of the component whose press steps the value (a number field's step halves): with
     /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
     pub step_parts: &'static [PartKey],
@@ -127,8 +165,16 @@ pub struct TextOptions {
     pub enabled: bool,
     /// The text is a value its arrows step: Alt with Up or Down is a fine move.
     pub steps_value: bool,
+    /// The component steps an unapplied draft itself (`Cx::set_draft`): an Arrow or Page key, the wheel, a step part
+    /// or an AccessKit step leaves the draft unapplied instead of applying it before the step (`steps_value`,
+    /// `commit_before_step`).
+    pub steps_draft: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
+    /// With `select_on_focus`, only the name is selected, the text before its last dot: a file name's extension stays
+    /// as it is while typing replaces the name, as a file browser renames a file. A text with no dot, or with only a
+    /// leading one (".hidden"), is selected whole.
+    pub select_name_on_focus: bool,
     /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
     pub pointer_caret_on_focus: bool,
     /// A double-click anywhere on the part selects its whole text instead of the word under the pointer: a value that
@@ -145,6 +191,10 @@ pub struct TextOptions {
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
     /// enclosing dialog's default button does not act on it.
     pub submits: bool,
+    /// The Enter that ends an edit (it commits a typed value, or refuses one that does not parse) is the field's, so the
+    /// enclosing dialog's default button does not act on it; an Enter with no edit under way goes on to that button. A
+    /// field the user types a value into, then presses Enter again to accept the dialog.
+    pub submits_edit: bool,
     /// An Enter that commits, and Escape, end the edit and give up the focus, as leaving the field does: a field the
     /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
     /// keeps the draft and the focus, and Escape then puts the value back. A dialog's own Escape keeps its rule.
@@ -199,6 +249,9 @@ pub struct TextOptions {
     /// only: editing, the caret, selection, wrapping and what assistive technology reads are as without it. A masked or
     /// disabled part, and a text past [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), show no colours.
     pub color_ranges: Option<Arc<ColorRanges>>,
+    /// How an idle field lays out its line: an elided line is marked cut, so the field's tooltip gives the full text.
+    /// Editing shows the whole text whatever this is.
+    pub elide: Wrap,
     /// Who splits and joins lines at the field's edges: the field itself, or the host of a document of lines.
     pub breaks: LineBreaks,
 }
@@ -216,6 +269,9 @@ pub enum LineBreaks {
     /// nothing selected, and a paste holding a line break are reported as an `EditResponse::line_break` and not
     /// applied, so the host splits, joins or inserts lines. The field keeps focus and its typing run.
     Host,
+    /// As `Field`, but typed, pasted, composed or dictated text of several lines enters only its first line. Text that
+    /// starts with a line break has no first line to keep: its breaks become spaces.
+    FirstLine,
 }
 
 /// A key or paste that would break or join a line, which a single-line text part under `LineBreaks::Host` reports
@@ -261,34 +317,47 @@ impl Default for TextOptions {
             max_lines: None,
             wraps: false,
             limit: None,
+            max_utf16_units: None,
             mask: false,
             live: false,
             edit_target: None,
             keep_on_escape: false,
+            restore_on_escape: false,
             cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
             size: None,
+            weight: None,
+            scale: 1.0,
+            color: None,
+            placeholder_case: None,
+            font: None,
+            line_spacing: None,
             top: false,
             ink: None,
             tab: TabKey::default(),
+            up_down_reports: false,
             caret: None,
             complete: None,
             complete_on_enter: false,
             replace_selection: None,
             commit_on: &[],
             commit_before_step: false,
+            commit_before_arrow_step: false,
             step_parts: &[],
             refuse_keys: false,
             enabled: true,
             steps_value: false,
+            steps_draft: false,
             select_on_focus: false,
+            select_name_on_focus: false,
             pointer_caret_on_focus: false,
             double_click_selects_all: false,
             keep_caret_on_open: false,
             open_at_start: false,
             select_all: false,
             submits: false,
+            submits_edit: false,
             enter_leaves: false,
             keeps_rejected: false,
             mixed: false,
@@ -306,6 +375,7 @@ impl Default for TextOptions {
             escape: craft_behavior::EscapeRule::Restore,
             resting: None,
             color_ranges: None,
+            elide: Wrap::Wrap,
             breaks: LineBreaks::Field,
         }
     }
@@ -315,6 +385,46 @@ impl TextOptions {
     /// Options with every default.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the text in `look`: its role (the monospace role as [`mono`](Self::mono) text on the line of the role set
+    /// before), weight, size and colour. Its letter case goes to the placeholder alone.
+    #[must_use]
+    pub fn set_in(mut self, look: &TextLook) -> Self {
+        self.set_look(look);
+        self
+    }
+
+    /// [`set_in`](Self::set_in) in place, for a field that keeps its options and settles them more than once a pass.
+    #[doc(hidden)]
+    pub fn set_look(&mut self, look: &TextLook) {
+        // design: allow[style/text-role](the editor takes the look apart, as `TextRun::look` does for a run)
+        match look.role {
+            TypeRole::Mono => self.mono = true,
+            role => self.role = role,
+        }
+        self.weight = look.weight;
+        self.scale = look.factor();
+        if let Some(align) = look.align {
+            self.centred = align == HAlign::Center;
+            self.end_aligned = align == HAlign::End;
+        }
+        if let Some(font) = &look.font {
+            self.font = Some(font.clone());
+        }
+        self.line_spacing = look.line_spacing.or(self.line_spacing);
+        if self.color.as_deref() != Some(&look.color) {
+            self.color = Some(Box::new(look.color.clone()));
+        }
+        self.placeholder_case = Some(look.letter_case());
+    }
+
+    /// The placeholder in its letter case, by the rules of the interface's language.
+    pub(crate) fn placeholder_shown(&self, ctx: &egui::Context) -> Option<Cow<'_, str>> {
+        self.placeholder.as_ref().map(|text| match self.placeholder_case {
+            Some(LetterCase::Upper) => Cow::Owned(crate::runtime::env::Env::folder_of(ctx).to_upper(text.as_str())),
+            _ => Cow::Borrowed(text.as_str()),
+        })
     }
 
     #[doc(hidden)]
@@ -331,6 +441,7 @@ impl std::fmt::Debug for TextOptions {
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)
+            .field("up_down_reports", &self.up_down_reports)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
             .field("holds_as_typed", &self.holds_as_typed)
@@ -461,7 +572,9 @@ pub struct EditorState<'a> {
     /// The editor draws the marked text of the pre-edits it is given ([`EditorState::marked`]). Such an editor that
     /// reports `composing: false` while the input method still composes ended the composition itself, even in the pass
     /// the pre-edit arrived in (a pre-edit and a refused deletion in one frame), and the OS composition is interrupted.
-    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit.
+    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit. When the
+    /// window loses the focus first, it gets the pre-edit as a commit, and an editor that draws marked text gets
+    /// `EditorInput::EndComposition`.
     pub shows_marked: bool,
     /// Whether undo and redo have something to do; false sends them to the app command (11.3).
     pub can_undo: bool,

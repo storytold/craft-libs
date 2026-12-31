@@ -449,7 +449,8 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture> {
 }
 
 /// Expands run-length packets into `pixels` stored values of `bpp` bytes each. Packets may span
-/// scan lines (the TGA 2.0 spec discourages it; older writers do it).
+/// scan lines (the TGA 2.0 spec discourages it; older writers do it), but a packet may not hold
+/// more pixels than the picture has left: one that does is rejected rather than cut short.
 fn unpack_rle(mut data: &[u8], pixels: usize, bpp: usize) -> Result<Vec<u8>> {
     let short = Error::Malformed("truncated run-length data");
     // A two-byte packet expands to at most 128 values: a header asking for more is lying.
@@ -463,17 +464,19 @@ fn unpack_rle(mut data: &[u8], pixels: usize, bpp: usize) -> Result<Vec<u8>> {
     while out.len() < total {
         let (&head, rest) = data.split_first().ok_or(short.clone())?;
         let count = usize::from(head & 0x7F) + 1;
-        let want = (total - out.len()).min(count * bpp);
+        if count > (total - out.len()) / bpp {
+            return Err(Error::Malformed("run-length packet overruns the picture"));
+        }
+        let n = count * bpp;
         if head & 0x80 != 0 {
             let v = rest.get(..bpp).ok_or(short.clone())?;
-            for _ in 0..want / bpp {
+            for _ in 0..count {
                 out.extend_from_slice(v);
             }
             data = rest.get(bpp..).unwrap_or_default();
         } else {
-            let n = count * bpp;
             let v = rest.get(..n).ok_or(short.clone())?;
-            out.extend_from_slice(v.get(..want).unwrap_or(v));
+            out.extend_from_slice(v);
             data = rest.get(n..).unwrap_or_default();
         }
     }

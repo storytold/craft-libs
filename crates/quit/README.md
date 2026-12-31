@@ -98,6 +98,11 @@ itself borrows its open binding and cannot be hosted. It passes the answer to `a
 - `forget(&doc)` drops a document that closed elsewhere while the guard ran. It returns no step. When
   it removed the last waiting document and no save is in progress, `is_finished()` is `true`: the app then treats the operation
   as `Finished` and does what the `Finished` row above says.
+- A document forgotten while its save runs is still the one being saved. If that save then fails,
+  `retry_after_failure()` puts the document back at the front and returns `Ask(doc)` for it. The guard
+  does not know whether `doc` is still open. When it is not, the app does not show the question: it
+  calls `forget(&doc)` again, then shows the question for `current()`, or, when `is_finished()` is
+  `true`, does what the `Finished` row above says.
 - `remaining()` counts the documents still waiting, the current one included. The prompt shows
   "Apply to All" when it is more than one.
 

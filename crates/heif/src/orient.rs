@@ -8,20 +8,20 @@
 use heic_rs::props::Transform;
 use heic_rs::props::simple::{Clap, Mirror, Rotation};
 
-use crate::Error;
+use crate::{Error, Sample, zeroed};
 
 /// Interleaved samples, `ch` per pixel, row-major.
-pub struct Pixels {
+pub struct Pixels<T> {
     pub width: usize,
     pub height: usize,
     pub ch: usize,
-    pub data: Vec<u16>,
+    pub data: Vec<T>,
 }
 
-impl Pixels {
-    fn remap(&self, width: usize, height: usize, src: impl Fn(usize, usize) -> (usize, usize)) -> Pixels {
+impl<T: Sample> Pixels<T> {
+    fn remap(&self, width: usize, height: usize, src: impl Fn(usize, usize) -> (usize, usize)) -> Result<Pixels<T>, Error> {
         let ch = self.ch;
-        let mut data = vec![0u16; width * height * ch];
+        let mut data = zeroed::<T>(width * height * ch)?;
         for (y, row) in data.chunks_exact_mut(width * ch).enumerate() {
             for (x, px) in row.chunks_exact_mut(ch).enumerate() {
                 let (sx, sy) = src(x, y);
@@ -31,7 +31,7 @@ impl Pixels {
                 }
             }
         }
-        Pixels { width, height, ch, data }
+        Ok(Pixels { width, height, ch, data })
     }
 }
 
@@ -45,7 +45,7 @@ impl Pixels {
 /// caller and every size disagrees with [`crate::probe`], which reads `ispe`.
 ///
 /// Grids are already composed at their declared output size, so this is a no-op for them.
-pub fn to_declared(mut img: Pixels, width: usize, height: usize) -> Result<Pixels, Error> {
+pub fn to_declared<T: Sample>(mut img: Pixels<T>, width: usize, height: usize) -> Result<Pixels<T>, Error> {
     if img.width == width && img.height == height {
         return Ok(img);
     }
@@ -76,7 +76,8 @@ pub fn to_declared(mut img: Pixels, width: usize, height: usize) -> Result<Pixel
 
 /// The rectangle `(left, top, width, height)` a `clap` selects from a `w` × `h` image. Its centre
 /// is `((w - 1) / 2 + horizOff, (h - 1) / 2 + vertOff)`; a corner that falls between two pixels
-/// is rounded as libheif does: left down, top up.
+/// is rounded as libheif does: left down, top up. The error is a rectangle that is below one
+/// pixel on a side or not inside the image, or a zero denominator.
 pub fn crop_rect(w: usize, h: usize, c: Clap) -> Result<(usize, usize, usize, usize), Error> {
     let bad = || Error::Malformed("clap selects an impossible rectangle".into());
     let size = |(n, d): (u32, u32)| (d != 0).then(|| n / d).ok_or_else(bad);
@@ -95,22 +96,45 @@ pub fn crop_rect(w: usize, h: usize, c: Clap) -> Result<(usize, usize, usize, us
     let top = (twice(h, ch, c.vert_off)? + 1).div_euclid(2);
     let left = usize::try_from(left).map_err(|_| bad())?;
     let top = usize::try_from(top).map_err(|_| bad())?;
-    if left + cw > w || top + ch > h {
+    // Not `left + cw > w`: the sum can pass a 32-bit `usize`.
+    if left > w - cw || top > h - ch {
         return Err(bad());
     }
     Ok((left, top, cw, ch))
 }
 
+/// The rectangle of a `w` × `h` image that a `clap` keeps: the one [`crop_rect`] gives, or the
+/// whole image when `crop_rect` refuses the box. The size, the chroma upsampling and the pixels
+/// all take a crop from here, so they agree. `c` comes from a parsed file, and the parser has
+/// already refused a zero denominator.
+fn kept_by_clap(w: usize, h: usize, c: Clap) -> (usize, usize, usize, usize) {
+    crop_rect(w, h, c).unwrap_or((0, 0, w, h))
+}
+
+/// The size of a `w` × `h` image after `transforms`, as [`apply`] returns it.
+pub fn displayed_size(w: u32, h: u32, transforms: &[Transform]) -> (u32, u32) {
+    let (mut w, mut h) = (w as usize, h as usize);
+    for t in transforms {
+        match *t {
+            Transform::Crop(c) => (_, _, w, h) = kept_by_clap(w, h, c),
+            Transform::Rotate(Rotation::Ccw90 | Rotation::Ccw270) => (w, h) = (h, w),
+            Transform::Rotate(Rotation::None | Rotation::Ccw180) | Transform::Mirror(_) => {}
+        }
+    }
+    // No transform makes a side longer than the image's longer one, which is a `u32`.
+    (w as u32, h as u32)
+}
+
 /// Whether a `clap` among `transforms` (applied to a `w` × `h` image) starts at an odd column
 /// or row. libheif crops such images after upsampling their chroma bilinearly instead of with
 /// its default nearest neighbour; [`crate::ycc`] follows it so the pixels match.
-pub fn odd_crop(mut w: usize, mut h: usize, transforms: &[Transform]) -> Result<bool, Error> {
+pub fn odd_crop(mut w: usize, mut h: usize, transforms: &[Transform]) -> bool {
     for t in transforms {
         match *t {
             Transform::Crop(c) => {
-                let (left, top, cw, ch) = crop_rect(w, h, c)?;
+                let (left, top, cw, ch) = kept_by_clap(w, h, c);
                 if left % 2 == 1 || top % 2 == 1 {
-                    return Ok(true);
+                    return true;
                 }
                 (w, h) = (cw, ch);
             }
@@ -118,26 +142,28 @@ pub fn odd_crop(mut w: usize, mut h: usize, transforms: &[Transform]) -> Result<
             _ => {}
         }
     }
-    Ok(false)
+    false
 }
 
-pub fn apply(mut img: Pixels, transforms: &[Transform]) -> Result<Pixels, Error> {
+/// Applies `transforms` in order. A `clap` that selects an impossible rectangle crops nothing.
+/// The error is [`Error::Limit`], when there is no memory for a transformed copy.
+pub fn apply<T: Sample>(mut img: Pixels<T>, transforms: &[Transform]) -> Result<Pixels<T>, Error> {
     for t in transforms {
         let (w, h) = (img.width, img.height);
         img = match *t {
-            Transform::Crop(c) => {
-                let (left, top, cw, ch) = crop_rect(w, h, c)?;
-                img.remap(cw, ch, |x, y| (x + left, y + top))
-            }
+            Transform::Crop(c) => match kept_by_clap(w, h, c) {
+                (0, 0, cw, ch) if (cw, ch) == (w, h) => img,
+                (left, top, cw, ch) => img.remap(cw, ch, |x, y| (x + left, y + top))?,
+            },
             // Counter-clockwise: the right column becomes the top row.
-            Transform::Rotate(Rotation::Ccw90) => img.remap(h, w, |x, y| (w - 1 - y, x)),
-            Transform::Rotate(Rotation::Ccw180) => img.remap(w, h, |x, y| (w - 1 - x, h - 1 - y)),
-            Transform::Rotate(Rotation::Ccw270) => img.remap(h, w, |x, y| (y, h - 1 - x)),
+            Transform::Rotate(Rotation::Ccw90) => img.remap(h, w, |x, y| (w - 1 - y, x))?,
+            Transform::Rotate(Rotation::Ccw180) => img.remap(w, h, |x, y| (w - 1 - x, h - 1 - y))?,
+            Transform::Rotate(Rotation::Ccw270) => img.remap(h, w, |x, y| (y, h - 1 - x))?,
             Transform::Rotate(Rotation::None) => img,
             // `axis = 0` (heic-rs's `LeftRight`): top and bottom exchanged, as libheif reads it.
-            Transform::Mirror(Mirror::LeftRight) => img.remap(w, h, |x, y| (x, h - 1 - y)),
+            Transform::Mirror(Mirror::LeftRight) => img.remap(w, h, |x, y| (x, h - 1 - y))?,
             // `axis = 1`: left and right exchanged.
-            Transform::Mirror(Mirror::TopBottom) => img.remap(w, h, |x, y| (w - 1 - x, y)),
+            Transform::Mirror(Mirror::TopBottom) => img.remap(w, h, |x, y| (w - 1 - x, y))?,
         };
     }
     Ok(img)
@@ -148,7 +174,7 @@ mod tests {
     use super::*;
 
     /// 3×2, one channel: 1 2 3 / 4 5 6.
-    fn img() -> Pixels {
+    fn img() -> Pixels<u16> {
         Pixels { width: 3, height: 2, ch: 1, data: vec![1, 2, 3, 4, 5, 6] }
     }
 
@@ -171,6 +197,12 @@ mod tests {
     }
 
     #[test]
+    fn a_buffer_there_is_no_memory_for_is_an_error() {
+        assert!(matches!(zeroed::<u16>(usize::MAX), Err(Error::Limit(_))));
+        assert_eq!(zeroed::<[u8; 2]>(2).unwrap(), [[0; 2]; 2]);
+    }
+
+    #[test]
     fn impossible_claps_are_errors() {
         for c in [
             clap(0, 1, 0, 0),
@@ -182,16 +214,48 @@ mod tests {
         ] {
             assert!(crop_rect(3, 2, c).is_err(), "{c:?}");
         }
-        assert!(apply(img(), &[Transform::Crop(clap(9, 9, 0, 0))]).is_err());
+        // Two pixels past the edge of the largest image: the sum of corner and size passes 32 bits.
+        let (side, longest) = (u32::MAX, u32::MAX as usize);
+        assert!(crop_rect(longest, longest, clap(side - 1, side, 2, 0)).is_err());
+        assert!(crop_rect(longest, longest, clap(side, side - 1, 0, 2)).is_err());
+    }
+
+    /// The numbers a fraction is written with do not change the rectangle.
+    #[test]
+    fn claps_with_equal_fractions_select_one_rectangle() {
+        let lowest = Clap { width: (603, 2), height: (201, 1), horiz_off: (-1, 2), vert_off: (5, 1) };
+        let rect = crop_rect(512, 512, lowest).unwrap();
+        assert_eq!(rect, (105, 161, 301, 201));
+        for c in [
+            Clap { width: (1206, 4), ..lowest },
+            Clap { height: (603, 3), ..lowest },
+            Clap { horiz_off: (-3, 6), ..lowest },
+            Clap { vert_off: (10, 2), ..lowest },
+        ] {
+            assert_eq!(crop_rect(512, 512, c).unwrap(), rect, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn an_impossible_clap_keeps_the_image_for_the_transforms_after_it() {
+        let whole = apply(img(), &[Transform::Crop(clap(9, 9, 0, 0))]).unwrap();
+        assert_eq!((whole.width, whole.height, whole.data), (3, 2, img().data));
+        // The second crop is measured on the whole image after its quarter turn, 2 × 3.
+        let t = [Transform::Crop(clap(3, 2, 1, 0)), Transform::Rotate(Rotation::Ccw90), Transform::Crop(clap(2, 1, 0, 1))];
+        let turned = apply(img(), &t).unwrap();
+        assert_eq!((turned.width, turned.height, turned.data), (2, 1, vec![1, 4]));
+        assert_eq!(displayed_size(3, 2, &t), (2, 1));
     }
 
     #[test]
     fn odd_crops_are_detected_through_rotations() {
-        assert!(!odd_crop(512, 512, &[Transform::Crop(clap(300, 200, 0, 0))]).unwrap());
-        assert!(odd_crop(512, 512, &[Transform::Crop(clap(301, 200, 0, 0))]).unwrap());
+        assert!(!odd_crop(512, 512, &[Transform::Crop(clap(300, 200, 0, 0))]));
+        assert!(odd_crop(512, 512, &[Transform::Crop(clap(301, 200, 0, 0))]));
+        // One that ends outside the image crops nothing, so it does not start at an odd column.
+        assert!(!odd_crop(512, 512, &[Transform::Crop(clap(301, 200, 300, 0))]));
         // After a quarter turn the crop applies to a 200 × 300 image.
         let t = [Transform::Crop(clap(300, 200, 0, 0)), Transform::Rotate(Rotation::Ccw90), Transform::Crop(clap(197, 300, 0, 0))];
-        assert!(odd_crop(512, 512, &t).unwrap());
-        assert!(!odd_crop(512, 512, &[Transform::Rotate(Rotation::Ccw90)]).unwrap());
+        assert!(odd_crop(512, 512, &t));
+        assert!(!odd_crop(512, 512, &[Transform::Rotate(Rotation::Ccw90)]));
     }
 }

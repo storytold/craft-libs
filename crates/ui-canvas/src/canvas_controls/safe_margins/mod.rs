@@ -16,12 +16,14 @@ use egui::Response;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SafeMarginsStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The line colour of a zone and of the cross: the overlay line.
-    color: StyleColor,
+    pub color: StyleColor,
     /// The arm length of the centre cross, in points.
-    cross: f32,
+    pub cross: f32,
 }
 
 /// The zone fractions a `SafeMargins` shows when the host gives none: action safe and title safe.
@@ -73,20 +75,20 @@ impl Component for SafeMargins<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
-        let Some(size) = space.document() else { return };
+        let Some(document) = space.document_bounds() else { return };
         let color: StrokeColor = self.color.map_or_else(|| cx.style.color.into(), Into::into);
         let draw = ui.draw();
         for &zone in self.zones {
             if !(zone > 0.0 && zone <= 1.0) {
                 continue;
             }
-            let x = size.width * (1.0 - zone) / 2.0;
-            let y = size.height * (1.0 - zone) / 2.0;
-            let rect = Rect::new(x, y, size.width - x, size.height - y);
+            let x = document.width() * (1.0 - zone) / 2.0;
+            let y = document.height() * (1.0 - zone) / 2.0;
+            let rect = Rect::new(document.x0 + x, document.y0 + y, document.x1 - x, document.y1 - y);
             draw.stroke(&PaintShape::Polygon(space.view.quad(rect).to_vec()), StrokeWidth::Hairline, color);
         }
         if self.cross {
-            let center = space.view.to_screen(craft_behavior::kurbo::Point::new(size.width / 2.0, size.height / 2.0));
+            let center = space.view.to_screen(document.center());
             let arm = cx.style.cross;
             for delta in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
                 draw.stroke(&PaintShape::Path(vec![center - delta, center + delta]), StrokeWidth::Hairline, color);

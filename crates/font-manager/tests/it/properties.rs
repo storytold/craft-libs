@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::picker::{
-    FamilyInfos, FilterLayout, FontCase, FontFigures, FontFilters, FontPicker, FontPickerSettings, FontProperties, Grade, family_rows,
+    FamilyInfos, FilterLayout, FontCase, FontFigures, FontFilters, FontPicker, FontPickerSettings, FontProperties, FontScript, Grade, family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
 use craft_ui::contract::{Bind, Show as _};
@@ -57,6 +57,10 @@ struct Face {
     /// A `wght` axis from 100 (the default) to 900 with a Regular instance at 400; at 900 the top of `x` rises by
     /// this much.
     x_rise: Option<i16>,
+    /// The TrueType instructions of `x` raise its top by this much.
+    x_instructed_rise: Option<i16>,
+    /// The `cmap` holds only a Mac Roman table.
+    mac_roman: bool,
 }
 
 fn face(family: &'static str) -> Face {
@@ -75,7 +79,20 @@ fn face(family: &'static str) -> Face {
         o_bulge: 0,
         o_shift: 0,
         x_rise: None,
+        x_instructed_rise: None,
+        mac_roman: false,
     }
+}
+
+/// A `cmap` with one Mac Roman subtable (format 0). The characters are ASCII, whose codes are the same.
+fn mac_roman_cmap(map: &[(char, GlyphId)]) -> Vec<u8> {
+    let mut glyphs = [0u8; 256];
+    for &(c, glyph) in map {
+        glyphs[c as usize] = glyph.to_u32() as u8;
+    }
+    let mut cmap = [0u16, 1, 1, 0, 0, 12, 0, 262, 0].map(u16::to_be_bytes).concat();
+    cmap.extend(glyphs);
+    cmap
 }
 
 /// A closed rectangle contour from (`x0`, `y0`) to (`x1`, `y1`).
@@ -120,7 +137,13 @@ fn font(f: &Face) -> Vec<u8> {
         } else {
             vec![rect(50, 0, 450, f.small_top)]
         };
-        glyphs.push(glyph(drawn));
+        let mut drawn = glyph(drawn);
+        if let (Glyph::Simple(x), 'x', Some(rise)) = (&mut drawn, small, f.x_instructed_rise) {
+            let [high, low] = (rise * 64).to_be_bytes();
+            // SVTCA[y], PUSHB[0] 2, SLOOP, PUSHB[1] 1 2 (the top corners), PUSHW[0] distance in 1/64 pixel, SHPIX.
+            x.instructions = vec![0x00, 0xB0, 2, 0x17, 0xB1, 1, 2, 0xB8, high, low, 0x38];
+        }
+        glyphs.push(drawn);
     }
     map.push(('0', GlyphId::new(glyphs.len() as u32)));
     glyphs.push(glyph(vec![rect(50, 0, 450, f.zero_top)]));
@@ -166,7 +189,11 @@ fn font(f: &Face) -> Vec<u8> {
     builder.add_table(&hhea).expect("hhea");
     builder.add_table(&Hmtx::new(vec![LongMetric::new(600, 50); usize::from(count)], Vec::new())).expect("hmtx");
     builder.add_table(&Maxp::new(count)).expect("maxp");
-    builder.add_table(&Cmap::from_mappings(map.clone()).expect("a cmap")).expect("cmap");
+    if f.mac_roman {
+        builder.add_raw(Tag::new(b"cmap"), mac_roman_cmap(&map));
+    } else {
+        builder.add_table(&Cmap::from_mappings(map.clone()).expect("a cmap")).expect("cmap");
+    }
     builder.add_table(&glyf).expect("glyf");
     builder.add_table(&loca).expect("loca");
     if let Some(rise) = f.x_rise {
@@ -259,6 +286,27 @@ fn height_reads_the_stated_x_height_else_the_top_of_x() {
     ]);
     assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::Low))), ["Short"]);
     assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::High))), ["Stated", "Tall"]);
+}
+
+/// A face that needs its TrueType instructions to draw correctly is measured with them: the stored `x` of both faces
+/// is short, and the instructions make it tall.
+#[trial]
+fn a_face_that_needs_its_instructions_is_measured_with_them() {
+    let short = |family| Face { small_top: 400, x_instructed_rise: Some(160), ..face(family) };
+    let catalog = catalog_of(&[short("DFKai-SB"), short("Ordinary")]);
+    assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::High))), ["DFKai-SB"]);
+    assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::Low))), ["Ordinary"]);
+}
+
+/// A face whose only character table is Mac Roman passes the Latin filter and is measured by its letters.
+#[trial]
+fn a_mac_roman_face_is_latin_and_measured() {
+    let catalog = catalog_of(&[Face { mac_roman: true, small_top: 560, ..face("Old Mac") }]);
+    let mut latin = FontFilters::default();
+    latin.script = Some(FontScript::Latin);
+    let rows = family_rows(&catalog, &FamilyInfos::of(&catalog), "", None, &latin, &[], "en");
+    assert_eq!(rows.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["Old Mac"]);
+    assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::High))), ["Old Mac"]);
 }
 
 /// A family whose regular face is a named instance is measured at that instance's location, not at the font's

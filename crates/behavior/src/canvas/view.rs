@@ -186,7 +186,8 @@ impl CanvasView {
         }
         let zoom = self.zoom as f32;
         let from_min = self.rect.center() - self.rect.min;
-        let offset = vec2(from_min.x - self.center.x as f32 * zoom, from_min.y - self.center.y as f32 * zoom);
+        let offset =
+            vec2((f64::from(from_min.x) - self.center.x * f64::from(zoom)) as f32, (f64::from(from_min.y) - self.center.y * f64::from(zoom)) as f32);
         Some(CanvasTransform::new(zoom, offset))
     }
 

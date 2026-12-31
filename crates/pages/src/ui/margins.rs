@@ -295,13 +295,18 @@ pub fn dragged_margin(edge: MarginEdge, at: f64, rules: &MarginRules) -> MarginC
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MarginHandlesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// How far from an edge the pointer still grabs it.
-    grab: f32,
+    pub grab: f32,
     /// The ruler strips' thickness: the edges lie on the strips along the top and left of the canvas.
+    #[style(closed = "the canvas rulers lay out the strips it lies on by the same tokens; a `TokenAdjust` changes both")]
     strip: f32,
-    active: StyleColor,
+    /// The line across the strip at a margin edge while it is hovered, pressed or focused: `accent.indicator`.
+    #[style(focus)]
+    pub active: StyleColor,
 }
 
 /// The press that began a drag: the edges, and the pointer's start.
@@ -441,7 +446,7 @@ impl Component for MarginHandles<'_> {
             metrics: Metrics::new(),
             grab: cx.tokens.size.hit.target,
             strip: Rulers::content_rect(cx, Rect::ZERO).min.x,
-            active: cx.color(cx.tokens.color.accent.solid),
+            active: cx.color(cx.tokens.color.accent.indicator),
         }
     }
 
@@ -496,21 +501,32 @@ impl Component for MarginHandles<'_> {
                 *cx.press_slot::<Anchor>() = Some(Anchor(edges));
                 cx.begin();
             }
+            let to = |cx: &mut Cx<'_, Self>, coord: f32| {
+                let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
+                (anchor, dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap)))
+            };
             // The drag's start moves the edge as each later move does, in the same pass.
             match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
-                    let change = dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap));
+                    let (anchor, change) = to(cx, coord);
                     cx.propose(anchor.with(change));
                     if let PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } = press.phase {
                         let name = visible.name(&words).clone();
                         readout(cx, pos, &[(name, self.shown(&units, change.points))]);
                     }
                 }
-                Some(Drag::Release) => cx.commit(),
+                Some(Drag::Release) => {
+                    if cx.gesture().is_some()
+                        && let Some(coord) = divider::pointer_coord(cx, EDGE, visible.index(), &divider)
+                    {
+                        let (anchor, change) = to(cx, coord);
+                        cx.propose(anchor.with(change));
+                    }
+                    cx.commit();
+                }
                 _ => {}
             }
-            if let Some(value) = cx.intents().take_set_value_at(EDGE.at(visible.index())) {
+            if let Some(value) = cx.take_part_value(EDGE.at(visible.index())) {
                 cx.set(edges.with(clamp_margin(stored, value, &self.rules(edges, 0.0))));
             }
         }

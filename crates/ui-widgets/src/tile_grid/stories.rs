@@ -4,7 +4,9 @@ use super::{
     BadgeKind, BadgeLook, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge,
     TileFlag, TileMark, TilePartEvent, TileStatus, TileZoom,
 };
-use crate::contract::{Props as _, Show as _, Validity};
+use crate::contract::{Props as _, Show as _, ShowContainer as _, Validity};
+use crate::display::EmptyFace;
+use crate::layout_components::Row;
 use crate::list::{ThumbAspect, ToggleState};
 use crate::runtime::env::Message;
 use crate::style::DataColor;
@@ -35,6 +37,18 @@ pub(super) const ACTIONS: [TileStoryCommand; 2] = [TileStoryCommand::Rotate, Til
 #[story(Tile<'static>, covers = [Default], drive = Drive::Activate)]
 fn tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("IMG_0001.jpg").detail("00:12").show(ui).into()
+}
+
+/// A tile that is not a card, with no sunken plate behind its picture: a painter with a transparent ground.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_plateless(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Painter").thumb(ThumbAspect::SQUARE, |_, _| {}).plateless().show(ui).into()
+}
+
+/// The same, selected: the ring goes around the picture and leaves it clear.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_plateless_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Painter").thumb(ThumbAspect::SQUARE, |_, _| {}).plateless().selected(true).show(ui).into()
 }
 
 /// A text face shares the tile's selected and disabled text treatment.
@@ -213,6 +227,21 @@ fn tile_unreadable_with_reason(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_with_a_cut_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("A very long recording name that cannot fit in its tile caption.mov").show(ui).into()
+}
+
+/// Tiles with nothing to show in their picture area: a letter that is not drawn yet beside a drawn one, and a picture
+/// that is waited for, empty and with an icon and a badge.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_empty_faces(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        Tile::new("P").glyph("P").show(ui);
+        Tile::new("Q").glyph("Q").empty_face(EmptyFace::Unmade).accessible_name("Letter Q, not drawn").show(ui);
+        Tile::new("Q, selected").glyph("Q").empty_face(EmptyFace::Unmade).selected(true).show(ui);
+        Tile::new("Waiting").empty_face(EmptyFace::Waiting).show(ui);
+        let badge = TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Text("WebP".into()), Tone::Neutral, None);
+        Tile::new("Not shown here").icon(IconId::new("image")).badge(badge).empty_face(EmptyFace::Waiting).show(ui);
+    });
+    shown.into()
 }
 
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]

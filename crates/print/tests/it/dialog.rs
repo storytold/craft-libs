@@ -14,9 +14,11 @@ use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Para
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetRow};
 use craft_ui::primitives::TextureCache;
 use craft_ui::runtime::env::{Label, Scale};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::runtime::overlay::{self, CloseReason};
+use craft_ui::testing::input::key_press;
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
-use egui::{Color32, ColorImage, Pos2, Rect, Shape, TextureId, Ui, Vec2, pos2, vec2};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, Shape, TextureId, Ui, Vec2, pos2, vec2};
 
 /// The image box's size in paper points.
 const IMAGE_SIZE: Vec2 = Vec2::new(200.0, 300.0);
@@ -32,7 +34,7 @@ fn picture(ui: &Ui) -> SizedTexture {
 }
 
 /// A print dialog over a fixed sheet of `paper` points; the events of the image box drag land in the log.
-fn rig(paper: Vec2) -> (Fixture, Log) {
+fn rig(paper: Vec2, color: Option<Color32>) -> (Fixture, Log) {
     let log: Log = Rc::default();
     let seen = log.clone();
     let mut settings = Settings::default();
@@ -40,7 +42,10 @@ fn rig(paper: Vec2) -> (Fixture, Log) {
     let printers = vec![Printer::new("Office")];
     let mut fixture = Fixture::new(move |ui| {
         let image = Rect::from_min_size(IMAGE_AT, IMAGE_SIZE);
-        let sheet = PrintSheet::new(paper, image, picture(ui), "200 × 300 pt".into());
+        let mut sheet = PrintSheet::new(paper, image, picture(ui), "200 × 300 pt".into());
+        if let Some(color) = color {
+            sheet = sheet.paper_color(color);
+        }
         let out = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
         seen.borrow_mut().extend(out.moved);
         // Every frame runs twice; the second pass has no new input, and a repeated move would show in the log.
@@ -55,7 +60,7 @@ fn rig(paper: Vec2) -> (Fixture, Log) {
 
 /// One drag gesture on a sheet of `paper` points: the preview scale differs with the paper.
 fn check(paper: Vec2) {
-    let (mut fixture, log) = rig(paper);
+    let (mut fixture, log) = rig(paper, None);
     assert!(fixture.by_label("Print preview image").is_some(), "the preview is named as production names it");
     let image = fixture.by_label("Image box").expect("the image box is in the access tree");
     let scale = image.rect.width() / IMAGE_SIZE.x;
@@ -93,11 +98,32 @@ fn the_image_box_drag_reports_the_new_position() {
     check(vec2(306.0, 396.0));
 }
 
+#[trial]
+fn dark_paper_stays_put_while_the_picture_moves() {
+    let (mut fixture, log) = rig(LETTER, Some(Color32::BLACK));
+    let preview = fixture.by_label("Print preview image").expect("the preview is in the access tree").rect;
+    let image = fixture.by_label("Image box").expect("the picture can be dragged").center();
+    let paper = |fixture: &mut Fixture| {
+        fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) if preview.contains_rect(rect.rect) && rect.fill == Color32::BLACK && rect.rect.contains(image) => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the preview paints its black paper behind the artwork")
+    };
+    let first = paper(&mut fixture);
+    fixture.drag_hold_at(image, vec2(31.0, 17.0));
+    assert!(matches!(log.borrow().last(), Some(EditEvent::Update { .. })), "the picture moved");
+    assert_eq!(paper(&mut fixture), first, "the paper stays put");
+}
+
 /// The drag keeps reporting while the pointer is far outside the sheet: the position follows the pointer's travel from
 /// the press wherever it goes, so a box dragged off the page keeps its capture, and the release commits it there.
 #[trial]
 fn the_image_box_drag_keeps_its_capture_off_the_sheet() {
-    let (mut fixture, log) = rig(vec2(612.0, 792.0));
+    let (mut fixture, log) = rig(vec2(612.0, 792.0), None);
     let image = fixture.by_label("Image box").expect("the image box is in the access tree");
     let scale = image.rect.width() / IMAGE_SIZE.x;
     let from = image.center();
@@ -191,6 +217,11 @@ fn done_by_automation_and_the_sheet_step() {
     dialog.set_json_field(&ctx, "sheet", serde_json::json!(9)).expect("an index past the end is clamped");
     assert_eq!(dialog.sheet_index(), 2);
     assert!(dialog.set_json_field(&ctx, "sheet", serde_json::json!("two")).is_err());
+    dialog.set_json_field(&ctx, "sheet", serde_json::json!(1.0)).expect("an index written with a zero fraction");
+    assert_eq!(dialog.sheet_index(), 1);
+    dialog.set_json_field(&ctx, "copies", serde_json::json!(3.0)).expect("a count written with a zero fraction");
+    assert_eq!(dialog.json_fields().expect("a listing")["copies"], serde_json::json!(3));
+    assert!(dialog.set_json_field(&ctx, "copies", serde_json::json!(2.5)).is_err(), "a fraction is no count");
 
     assert!(dialog.set_json_field(&ctx, "choice", serde_json::json!("print")).is_err(), "only done is a choice");
     let ready = State::default().ready();
@@ -251,6 +282,60 @@ fn the_sections_layout_shows_the_picked_section() {
     assert!(fixture.by_label("Copies").is_none(), "in place of the first");
 }
 
+/// In a narrow window a select stands above the shown section in place of the list, with the preview between them.
+#[trial]
+fn the_sections_layout_shows_a_select_in_a_narrow_window() {
+    use craft_ui::contract::Role;
+    let sections = vec![
+        PrintSection::new("General", vec![Param::number("copies", "Copies", 1.0, 1.0, 0)]),
+        PrintSection::new("Printing Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]),
+    ];
+    let (mut fixture, _) = hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections));
+    assert!(fixture.by_label("Printing Marks").is_some(), "the list shows in a wide window");
+    let room = Vec2::new(340.0, 900.0);
+    fixture.window(room).settle();
+    assert!(fixture.by_label("Printing Marks").is_none(), "the other section waits in the select's menu");
+    let tree = fixture.tree();
+    let select = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(Role::COMBO_BOX))
+        .filter_map(|key| fixture.target(key))
+        .max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+        .expect("the section select");
+    let copies = fixture.by_label("Copies").expect("the shown section").rect;
+    assert!(copies.top() >= select.rect.bottom(), "the section stands under the select: {:?} {copies:?}", select.rect);
+    let next = fixture.by_label("Next").expect("the preview's pager").rect;
+    assert!(next.top() >= select.rect.bottom() && next.bottom() <= copies.top(), "the preview stands between them: {next:?}");
+    assert!(next.left() >= 0.0 && next.right() <= room.x, "the preview is inside the window: {next:?}");
+    fixture.click(&select).settle();
+    let marks = fixture.by_label("Printing Marks").expect("the menu names the other section");
+    fixture.click(&marks).settle();
+    assert!(fixture.by_label("Mark weight").is_some(), "the picked section shows");
+}
+
+/// In the sections layout the preset row, the printer row and the app's header rows share one label column: their
+/// captions end at one edge, where the controls start.
+#[trial]
+fn the_rows_above_the_sections_share_one_label_column() {
+    let header = vec![Param::number("pagesPerSheet", "Pages per sheet of paper", 1.0, 1.0, 0)];
+    let mut dialog =
+        HostedPrint::new(State::default(), DialogFields::default(), vec![PrintSection::new("Marks", vec![Param::number("w", "W", 0.25, 0.25, 2)])])
+            .layout(PrintLayout::Sections)
+            .header(header);
+    dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new());
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let mut fixture = Fixture::new(move |ui| host.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let end = |name: &str| {
+        let run = fixture.texts().iter().find(|run| run.text.trim_end_matches(':') == name).map(|run| run.rect.max.x);
+        run.unwrap_or_else(|| panic!("the caption {name:?} is painted: {:?}", fixture.texts()))
+    };
+    let (preset, printer, header) = (end("Print Preset"), end("Printer"), end("Pages per sheet of paper"));
+    assert!((preset - header).abs() <= 1.0 && (printer - header).abs() <= 1.0, "preset {preset}, printer {printer}, header {header}");
+}
+
 /// In the sections layout the printer panel shows only the printer, so the app's own Copies row is the one automation
 /// sets and lists; the dialog's hidden copies setting keeps its value.
 #[trial]
@@ -299,6 +384,35 @@ fn a_section_value_set_through_automation_is_an_edit() {
     assert_eq!(dialog.fields_mut().number("range"), Some(4.0));
 }
 
+/// A refused list leaves the settings and the rows, and records nothing for the app: no chosen printer, no preset to
+/// apply, no edited row and no Done.
+#[trial]
+fn a_refused_list_leaves_the_print_settings_and_records_nothing() {
+    let ctx = egui::Context::default();
+    let mut state = State::default();
+    state.printers.push(Printer::new("Office"));
+    let rows = PrintSection::new("Pages", Param::parse_list(r#"{"range":1..9=1}"#));
+    let mut dialog = HostedPrint::new(state, DialogFields::default(), vec![rows]);
+    dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new());
+    let before = dialog.json_fields();
+    let list = [
+        ("printer", serde_json::json!("Office")),
+        ("copies", serde_json::json!(3)),
+        ("range", serde_json::json!(4)),
+        ("preset", serde_json::json!("proof")),
+        ("choice", serde_json::json!("done")),
+        ("noSuchField", serde_json::json!(1)),
+    ]
+    .map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(dialog.json_fields(), before);
+    assert_eq!(dialog.take_printer_chosen(), None, "no printer is chosen");
+    assert_eq!(dialog.take_preset_events(), Vec::new(), "no preset is to be applied");
+    assert_eq!(dialog.requests_mut().take_edited(), Vec::<String>::new(), "no row is edited");
+    assert_ne!(dialog.confirm(&ctx).map(|answer| answer.finish), Some(PrintFinish::Done), "OK does not answer Done");
+}
+
 /// A held print dialog over the printer "Office", in a `DialogHost` run every pass. While `twice` is on, egui runs each
 /// frame twice and gives the frame's input to its first pass only.
 fn held_print(twice: &Rc<Cell<bool>>) -> (Fixture, Rc<RefCell<DialogHost>>) {
@@ -333,6 +447,12 @@ fn on_print<T>(host: &Rc<RefCell<DialogHost>>, act: impl FnOnce(&mut HostedPrint
 fn print_disabled(fixture: &Fixture) -> bool {
     let print = fixture.by_label("Print").expect("the Print button");
     fixture.tree().is_disabled_key(print.node)
+}
+
+/// Whether the Done button is disabled.
+fn done_disabled(fixture: &Fixture) -> bool {
+    let done = fixture.by_label("Done").expect("the Done button");
+    fixture.tree().is_disabled_key(done.node)
 }
 
 /// Why the app refuses the held Print.
@@ -397,6 +517,7 @@ fn print_is_disabled_while_the_app_calls_the_settings_invalid() {
     on_print(&host, |dialog| dialog.set_settings_valid(false));
     fixture.idle(4);
     assert!(print_disabled(&fixture), "Print is disabled on invalid settings");
+    assert!(!done_disabled(&fixture), "Done is enabled on invalid settings");
     on_print(&host, |dialog| dialog.set_settings_valid(true));
     fixture.idle(4);
     assert!(!print_disabled(&fixture), "valid again, Print is enabled");
@@ -414,16 +535,84 @@ fn a_withdrawn_print_enables_print_again_with_the_values_kept() {
     fixture.click(&print).idle(4);
     assert!(on_print(&host, HostedPrint::take_ok).flatten().is_some(), "Print files the held answer");
     assert!(print_disabled(&fixture), "Print waits disabled for the app's answer");
+    assert!(done_disabled(&fixture), "Done is disabled while Print waits");
 
     on_print(&host, HostedPrint::release_ok);
     assert_eq!(host.borrow().held_state(dialog_id("print")), None, "nothing is held and no refusal stands");
     fixture.idle(4);
     assert!(host.borrow().is_open::<HostedPrint>(), "the dialog stays open");
     assert!(!print_disabled(&fixture), "Print is enabled again");
+    assert!(!done_disabled(&fixture), "Done is enabled again");
     assert_eq!(on_print(&host, |dialog| dialog.state().settings.grayscale), Some(true), "the values stay");
     let print = fixture.by_label("Print").expect("the Print button");
     fixture.click(&print).idle(4);
     assert!(on_print(&host, HostedPrint::take_ok).flatten().is_some(), "the next Print files again");
+}
+
+/// Done on a held dialog files its answer once, as `choice: "done"` does. Done is disabled while the answer waits.
+/// A refusal enables Done again. An accepted Done closes the dialog with the settings it showed.
+#[trial]
+fn done_on_a_held_dialog_files_its_answer_for_the_app() {
+    let twice = Rc::new(Cell::new(false));
+    let (mut fixture, host) = held_print(&twice);
+    let grayscale = fixture.by_label("Grayscale").expect("the Grayscale check box");
+    fixture.click(&grayscale).idle(4);
+    let done = fixture.by_label("Done").expect("the Done button");
+    twice.set(true);
+    fixture.click(&done);
+    twice.set(false);
+    fixture.idle(4);
+    let filed = on_print(&host, HostedPrint::take_ok).flatten().expect("Done files the held answer");
+    assert_eq!(filed.finish, PrintFinish::Done);
+    assert!(filed.settings.grayscale, "the held answer has the shown settings");
+    assert!(on_print(&host, HostedPrint::take_ok).flatten().is_none(), "the answer is filed once");
+    assert!(host.borrow().is_open::<HostedPrint>(), "a held Done keeps the dialog open until the app answers");
+    assert_eq!(host.borrow().held_state(dialog_id("print")), Some(HeldOk::Waiting));
+    assert!(done_disabled(&fixture), "Done is disabled while its answer waits");
+
+    on_print(&host, |dialog| dialog.answer_ok(Err(Label::from(REFUSED))));
+    fixture.idle(4);
+    assert!(!done_disabled(&fixture), "a refusal enables Done again");
+    let done = fixture.by_label("Done").expect("the Done button");
+    fixture.click(&done).idle(4);
+
+    on_print(&host, |dialog| dialog.answer_ok(Ok(())));
+    fixture.idle(4);
+    let answered = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted Done closes the dialog");
+    assert_eq!(answered.finish, PrintFinish::Done);
+    assert!(answered.settings.grayscale, "the dialog closes with the held answer");
+}
+
+/// An accepted Print closes the dialog with Print when Done is released in the same pass.
+#[trial]
+fn done_in_the_pass_that_accepts_a_held_print_closes_with_print() {
+    let twice = Rc::new(Cell::new(false));
+    let (mut fixture, host) = held_print(&twice);
+    let done = fixture.by_label("Done").expect("the Done button");
+    fixture.press(&done);
+    on_print(&host, |dialog| {
+        assert!(dialog.confirm(&egui::Context::default()).is_none(), "confirm files Print for the app");
+        dialog.answer_ok(Ok(()));
+    });
+    fixture.release(&done);
+    let answered = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted Print closes the dialog");
+    assert_eq!(answered.finish, PrintFinish::Print);
+}
+
+/// Escape in the pass that releases Done cancels a held dialog and files no answer.
+#[trial]
+fn escape_in_the_pass_that_releases_done_cancels_held_print() {
+    let twice = Rc::new(Cell::new(false));
+    let (mut fixture, host) = held_print(&twice);
+    let done = fixture.by_label("Done").expect("the Done button");
+    fixture.press(&done);
+
+    let layer = overlay::top(fixture.ctx()).expect("the print dialog is the top layer");
+    overlay::request_close_when_shown(fixture.ctx(), layer, CloseReason::Escape);
+    fixture.frame(vec![pointer::release(done.center()), key_press(Key::Escape, Modifiers::NONE)]);
+
+    assert!(on_print(&host, HostedPrint::take_ok).flatten().is_none(), "Done files no answer on cancel");
+    assert!(matches!(host.borrow_mut().take::<HostedPrint>(), Some(DialogResult::Cancel)), "Escape cancels the held print in the release frame");
 }
 
 /// Letter paper in points.

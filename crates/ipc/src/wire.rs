@@ -9,10 +9,10 @@ use crate::error::LinkError;
 
 /// Longest accepted control line, without the newline. Matches the app control servers.
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
-/// Open connections per server, authenticated or not. Bulk connections count.
+/// Authenticated connections per server. Bulk connections count.
 pub const MAX_CONNECTIONS: usize = 16;
-/// Connections that have not authenticated yet. The other `MAX_CONNECTIONS - this` slots are
-/// reserved for authenticated peers.
+/// Connections beside [`MAX_CONNECTIONS`] that have not authenticated yet. When this many wait, a
+/// new one closes the one that has waited longest.
 pub const MAX_UNAUTHENTICATED: usize = 4;
 pub const EVENT_QUEUE: usize = 256;
 pub const REPLY_DEADLINE_SECS: u64 = 60;
@@ -22,12 +22,20 @@ pub const REPLY_DEADLINE_SECS: u64 = 60;
 pub const MAX_LINK_PAYLOAD: u64 = MAX_LINE as u64;
 pub const BULK_HEADER_MAX: u32 = 1024 * 1024;
 pub const FRAME_PAYLOAD_MAX: u64 = 256 * 1024 * 1024;
+/// Pictures that one control connection may have open (`picture.open`). One more is refused with
+/// `busy` until `picture.close`.
+pub const MAX_PICTURES: usize = 8;
 pub const PROTOCOL_MIN: u32 = 1;
 pub const PROTOCOL_MAX: u32 = 1;
 pub const AUTH_ERROR: &str = "authentication required";
+/// The error of a peer that finds [`MAX_CONNECTIONS`] authenticated ones open.
+pub(crate) const TOO_MANY_CONNECTIONS: &str = "too many control connections";
+/// The error of a peer that has not authenticated and finds no slot to wait in, or lost it to a newer one.
+pub(crate) const TOO_MANY_UNAUTHENTICATED: &str = "too many unauthenticated connections";
 
 const CFRQ: &[u8; 4] = b"CFRQ";
 const CFRM: &[u8; 4] = b"CFRM";
+const CFPT: &[u8; 4] = b"CFPT";
 
 /// One control request. `id` is JSON null when the caller omitted it.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,8 +86,9 @@ impl LineReader {
         self.patience = Some(patience);
     }
 
-    /// Read the next line. On `Err(Timeout)` the partial line stays here and the next call
-    /// continues it. `Ok(None)` is a clean end of stream with no partial line.
+    /// Read the next line. A receive timeout retains the partial line so the next call can
+    /// continue it. An expired patience limit also retains the line and its age so the caller
+    /// can close the connection. `Ok(None)` is a clean end of stream with no partial line.
     pub fn read(&mut self, reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, LinkError> {
         loop {
             let available = match reader.fill_buf() {
@@ -87,6 +96,11 @@ impl LineReader {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(err) => return Err(err.into()),
             };
+            // A blocking read may return the rest of a line, or EOF, after its deadline.
+            // Keep the unfinished line so the caller can recognize and close an expired request.
+            if self.patience.zip(self.partial_age()).is_some_and(|(limit, age)| age >= limit) {
+                return Err(LinkError::Timeout);
+            }
             if available.is_empty() {
                 // End of stream. A final line without a newline is still a line.
                 if self.buf.is_empty() {
@@ -108,6 +122,9 @@ impl LineReader {
             if self.started.is_none() {
                 self.started = Some(Instant::now());
             }
+            if self.patience.zip(self.partial_age()).is_some_and(|(limit, age)| age >= limit) {
+                return Err(LinkError::Timeout);
+            }
             if newline.is_some() {
                 let mut line = self.finish();
                 line.pop();
@@ -118,9 +135,6 @@ impl LineReader {
                     return Err(LinkError::TooLarge);
                 }
                 return Ok(Some(line));
-            }
-            if self.patience.zip(self.partial_age()).is_some_and(|(limit, age)| age >= limit) {
-                return Err(LinkError::Timeout);
             }
         }
     }
@@ -257,7 +271,17 @@ pub fn write_cfrm(writer: &mut impl Write, header: &Value, payload: &[u8]) -> Re
     Ok(())
 }
 
+/// Read a `CFRM` record and reserve memory for its whole payload within the size limits.
+/// The caller checks the header fields.
 pub fn read_cfrm(reader: &mut impl Read) -> Result<(Value, Vec<u8>), LinkError> {
+    let (header, payload_len) = read_cfrm_head(reader)?;
+    let mut payload = vec![0u8; usize::try_from(payload_len).map_err(|_| LinkError::TooLarge)?];
+    reader.read_exact(&mut payload)?;
+    Ok((header, payload))
+}
+
+/// Everything of a `CFRM` record before its payload: the header and the payload's length.
+pub(crate) fn read_cfrm_head(reader: &mut impl Read) -> Result<(Value, u64), LinkError> {
     let mut magic = [0u8; 4];
     reader.read_exact(&mut magic)?;
     if &magic != CFRM {
@@ -271,10 +295,63 @@ pub fn read_cfrm(reader: &mut impl Read) -> Result<(Value, Vec<u8>), LinkError> 
     if payload_len > FRAME_PAYLOAD_MAX {
         return Err(LinkError::TooLarge);
     }
-    let header = read_header(reader, header_len)?;
-    let mut payload = vec![0u8; usize::try_from(payload_len).map_err(|_| LinkError::TooLarge)?];
-    reader.read_exact(&mut payload)?;
-    Ok((header, payload))
+    Ok((read_header(reader, header_len)?, payload_len))
+}
+
+/// Everything of a `CFPT` record before its payload.
+pub(crate) fn write_cfpt_head(writer: &mut impl Write, header: &Value, payload_len: u64) -> Result<(), LinkError> {
+    if payload_len > FRAME_PAYLOAD_MAX {
+        return Err(LinkError::TooLarge);
+    }
+    let bytes = header_bytes(header)?;
+    writer.write_all(CFPT)?;
+    writer.write_all(&u32_len(&bytes)?.to_le_bytes())?;
+    writer.write_all(&payload_len.to_le_bytes())?;
+    writer.write_all(&bytes)?;
+    Ok(())
+}
+
+/// What a peer sends on a bulk connection that is attached to a picture's ticket.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PictureRecord {
+    /// `CFPT`: a picture. Its payload of `payload_len` bytes has not been read yet.
+    Put { header: Value, payload_len: u64 },
+    /// `CFRQ`: a request for a result.
+    Get { header: Value },
+}
+
+pub(crate) fn read_picture_record(reader: &mut impl Read) -> Result<PictureRecord, LinkError> {
+    let mut magic = [0u8; 4];
+    reader.read_exact(&mut magic)?;
+    let put = match &magic {
+        CFPT => true,
+        CFRQ => false,
+        _ => return Err(LinkError::Invalid("bulk request magic".into())),
+    };
+    let header_len = read_u32(reader)?;
+    if header_len > BULK_HEADER_MAX {
+        return Err(LinkError::TooLarge);
+    }
+    if !put {
+        return Ok(PictureRecord::Get { header: read_header(reader, header_len)? });
+    }
+    let payload_len = read_u64(reader)?;
+    if payload_len > FRAME_PAYLOAD_MAX {
+        return Err(LinkError::TooLarge);
+    }
+    Ok(PictureRecord::Put { header: read_header(reader, header_len)?, payload_len })
+}
+
+/// Read a payload of `len` bytes. The caller has compared `len` with the record's header. A payload
+/// that there is no memory for is `Err(TooLarge)`.
+pub(crate) fn read_payload(reader: &mut impl Read, len: u64) -> Result<Vec<u8>, LinkError> {
+    let want = usize::try_from(len).map_err(|_| LinkError::TooLarge)?;
+    let mut payload = Vec::new();
+    payload.try_reserve_exact(want).map_err(|_| LinkError::TooLarge)?;
+    if reader.take(len).read_to_end(&mut payload)? != want {
+        return Err(LinkError::Io("the connection ended in the middle of a picture".into()));
+    }
+    Ok(payload)
 }
 
 fn write_magic(writer: &mut impl Write, magic: &[u8; 4], header: &Value) -> Result<(), LinkError> {
@@ -533,6 +610,51 @@ mod tests {
         let reads = reader.get_ref().reads;
         assert!(reads <= most, "patience let {reads} bytes in, at most {most} expected");
         assert!(lines.partial_age().is_some_and(|age| age >= patience));
+    }
+
+    fn assert_expired_partial_line(suffix: &[u8]) {
+        let mut reader = std::io::BufReader::new(Stuttering::new(vec![b"abc".to_vec()]));
+        let mut lines = LineReader::new(64).with_patience(Duration::from_secs(60));
+        assert!(matches!(lines.read(&mut reader), Err(LinkError::Timeout)));
+        // Age the first chunk without a timing-dependent sleep.
+        lines.started = Some(Instant::now() - Duration::from_secs(120));
+        let mut reader = Cursor::new(suffix);
+        assert!(matches!(lines.read(&mut reader), Err(LinkError::Timeout)), "suffix {suffix:?}");
+        assert!(lines.partial_age().is_some());
+        assert_eq!(lines.buf, b"abc", "the expired partial line must stay available to the caller");
+    }
+
+    #[test]
+    fn an_expired_partial_line_cannot_finish_with_newline() {
+        assert_expired_partial_line(b"d\n");
+    }
+
+    #[test]
+    fn an_expired_partial_line_cannot_finish_with_eof() {
+        assert_expired_partial_line(b"");
+    }
+
+    #[test]
+    fn zero_patience_rejects_even_a_complete_first_chunk() {
+        let mut lines = LineReader::new(64).with_patience(Duration::ZERO);
+        assert!(matches!(lines.read(&mut Cursor::new(b"abc\n")), Err(LinkError::Timeout)));
+        assert!(lines.partial_age().is_some());
+    }
+
+    #[test]
+    fn a_timely_partial_line_finishes_with_newline_or_eof() {
+        for suffix in [b"d\r\n".as_slice(), b"".as_slice()] {
+            let mut reader = std::io::BufReader::new(Stuttering::new(vec![b"abc".to_vec()]));
+            let mut lines = LineReader::new(64).with_patience(Duration::from_secs(3600));
+            // A receive timeout preserves the line and its deadline.
+            assert!(matches!(lines.read(&mut reader), Err(LinkError::Timeout)));
+            assert!(lines.partial_age().is_some());
+            let mut reader = Cursor::new(suffix);
+            let expected = if suffix.is_empty() { b"abc".as_slice() } else { b"abcd".as_slice() };
+            assert_eq!(lines.read(&mut reader).unwrap().unwrap(), expected);
+            assert!(lines.partial_age().is_none());
+            assert!(matches!(lines.read(&mut reader), Ok(None)));
+        }
     }
 
     #[test]

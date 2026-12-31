@@ -37,18 +37,19 @@ use craft_behavior::kurbo::Rect as DocRect;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
-use craft_theme::TypeRole;
-use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Politeness, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
+use craft_theme::{ControlSize, TypeRole};
+use craft_ui::buttons::ToggleButton;
+use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
+use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
-    FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, read_json, serde_fields, set_serde_field, whole_number,
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft_ui::runtime::memory::{SaveKey, run_value, saved_value, set_run_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
 use craft_ui::runtime::windows::WindowSpec;
@@ -388,8 +389,10 @@ enum Action {
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
 ///
-/// Keys: Y shows the picture before the settings while held; S, H and Z pick the Color Sampler, Hand and Zoom tools; U
-/// and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK; Esc Cancel.
+/// Keys: Y shows the picture before the settings while held, and \ (or the Show Before button under the preview) until
+/// pressed again; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
+/// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
+/// Esc Cancel.
 ///
 /// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A selects all of them): an edit
 /// changes what it changed on each selected raw too, in the same history step, and reports their settings
@@ -454,7 +457,10 @@ pub struct RawDevelopWorkspace {
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
     view: FullWindowView,
+    /// Show Before is on: the before picture shows until it is pressed again.
     before: bool,
+    /// Y is held: the before picture shows while it is, whatever Show Before is.
+    held_before: bool,
     tool: RawTool,
     zoom_tool: Option<ZoomTool>,
     canvas: Option<Id>,
@@ -524,6 +530,7 @@ impl RawDevelopWorkspace {
             checkerboard: open.checkerboard,
             view: FullWindowView::new(),
             before: false,
+            held_before: false,
             tool: RawTool::default(),
             zoom_tool: None,
             canvas: None,
@@ -635,6 +642,11 @@ impl RawDevelopWorkspace {
         }
     }
 
+    /// Whether the before picture shows: Show Before is on or Y is held.
+    fn shows_before(&self) -> bool {
+        self.before || self.held_before
+    }
+
     /// The state of the commands the menus show checked or greyed.
     fn command_states(&self) -> Vec<(RawDevelopCommands, CommandState)> {
         let browse = self.browse.clone().unwrap_or_default();
@@ -643,6 +655,7 @@ impl RawDevelopWorkspace {
         let strip = self.filmstrip.len() > 1;
         let checked = |on: bool| CommandState::new().checked(on);
         let mut states = vec![
+            (RawDevelopCommands::ShowBefore, checked(self.before)),
             (RawDevelopCommands::Reject, checked(shown.is_some_and(|item| item.rejected)).enabled(marks)),
             (RawDevelopCommands::MarkForDeletion, checked(shown.is_some_and(|item| item.delete)).enabled(marks)),
             (RawDevelopCommands::GridView, checked(browse.grid).enabled(strip)),
@@ -941,21 +954,23 @@ impl RawDevelopWorkspace {
         (rect, self.view.device_zoom())
     }
 
-    /// Ends the gesture the active tool holds on the canvas, through the host that runs it.
+    /// Ends the gesture on the canvas, the active tool's or a momentary one's, through the host that runs it.
     fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) {
         let Some(canvas) = self.canvas else { return };
         let size = [self.size.width, self.size.height];
         // These tools request no URLs, so the cancel response has nothing to open.
         match self.tool {
-            RawTool::Hand => {}
+            RawTool::Hand => {
+                let _ = FullWindowCanvas::cancel(ctx, canvas, None, reason);
+            }
             RawTool::Zoom => {
                 if let Some(zoom) = self.zoom_tool.as_mut() {
-                    let _ = ToolHost::new().cancel(ctx, canvas, zoom, reason);
+                    let _ = FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason);
                 }
             }
             RawTool::Sampler => {
                 let mut pass = self.sampler_tool.pass(&self.samplers, size);
-                let _ = ToolHost::new().cancel(ctx, canvas, &mut pass, reason);
+                let _ = FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason);
             }
         }
     }
@@ -1211,7 +1226,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let settings = w.settings.clone();
                 let demosaic = w.demosaic;
                 let original = w.original.clone();
-                let (before, floating_now) = (w.before, w.floating);
+                let (before, floating_now) = (w.shows_before(), w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
                 let (offers_save, save_on, progress) = (!w.save_formats.is_empty(), w.save_enabled(RawDevelopCommands::SaveImages), w.save_progress);
                 FullWindowSide::new(words.settings.clone()).headerless().unscrolled().fill_rest().show(ui, |ui, _| {
@@ -1248,13 +1263,20 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         });
                         actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     }
-                    // Scroll only the controls so the docked histogram stays in view.
+                    // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
+                    // them and never move a value, focused or not (photocraft#23834).
                     let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                        let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
-                        if let Some(demosaic) = demosaic {
-                            panel = panel.demosaic(demosaic);
-                        }
-                        panel.show(ui)
+                        with_env(
+                            ui,
+                            |set| set.wheel = Some(WheelScope::Scroll),
+                            |ui| {
+                                let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
+                                if let Some(demosaic) = demosaic {
+                                    panel = panel.demosaic(demosaic);
+                                }
+                                panel.show(ui)
+                            },
+                        )
                     });
                     if let Some(out) = controls.inner {
                         let mut queued = actions.borrow_mut();
@@ -1295,8 +1317,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         w.run_browse(command);
                     }
                     match (command, fired.phase) {
-                        (RawDevelopCommands::Before, FirePhase::Press) => w.before = true,
-                        (RawDevelopCommands::Before, FirePhase::Release) => w.before = false,
+                        (RawDevelopCommands::Before, FirePhase::Press) => w.held_before = true,
+                        (RawDevelopCommands::Before, FirePhase::Release) => w.held_before = false,
+                        (RawDevelopCommands::ShowBefore, FirePhase::Press) => w.before = !w.before,
                         (RawDevelopCommands::SamplerTool, FirePhase::Press) => {
                             w.end_gesture(&ctx, CancelReason::Removed);
                             w.tool = RawTool::Sampler;
@@ -1357,7 +1380,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     })
                 });
 
-                let raster: &dyn RasterSource = if w.before { source.before() } else { source.after() };
+                let raster: &dyn RasterSource = if w.shows_before() { source.before() } else { source.after() };
                 let state_settings = w.scope.as_ref().map(|state| state.settings.clone()).unwrap_or_default();
                 let mode = state_settings.clipping_mode(w.diagnostic);
                 let mode = (mode != ClippingMode::None).then_some(mode);
@@ -1365,7 +1388,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     None
                 } else {
                     let rev = settings_hash(&[&revision.to_le_bytes(), &settings_hash_key.to_le_bytes()]);
-                    Some(preview::sampler_readouts(&w.samplers, source, w.before, rev, state_settings.lab_readouts, &mut w.sampler_cache))
+                    Some(preview::sampler_readouts(&w.samplers, source, w.shows_before(), rev, state_settings.lab_readouts, &mut w.sampler_cache))
                 };
                 let carried = w.sampler_tool.carried();
                 let size = [w.size.width, w.size.height];
@@ -1436,11 +1459,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             });
                         }
                         body.show(ui, |ui, _| {
-                            let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
-                            if let Some(note) = note.clone() {
-                                bar = bar.note(note);
-                            }
-                            bar.show(ui);
+                            Row::new().fill_width().show(ui, |ui, _| {
+                                let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
+                                if let Some(note) = note.clone() {
+                                    bar = bar.note(note);
+                                }
+                                bar.show(ui);
+                                ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
+                            });
                             if show_strip && browse.borrow().filter_bar {
                                 let mut held = browse.borrow_mut();
                                 grid::filter_row(ui, &words, &items, &mut held.filter);
@@ -1534,7 +1560,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // The floating scope is a child dialog of the workspace; it shows the same state the strip does.
                 if w.floating {
                     let settings = w.settings.clone();
-                    let (before, at, has_selection) = (w.before, w.hover, source.has_selection());
+                    let (before, at, has_selection) = (w.shows_before(), w.hover, source.has_selection());
                     let mut floating = w.floating;
                     if let Some(state) = w.scope.as_mut() {
                         let region = state.settings.selected_region;
@@ -1636,14 +1662,17 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.settings)?;
         if let serde_json::Value::Object(map) = &mut fields {
-            map.insert("before".to_owned(), serde_json::Value::Bool(self.before));
+            // `before` is the picture the preview shows (Show Before on or Y held), which the scope and readouts follow;
+            // `showBefore` is the Show Before toggle alone.
+            map.insert("before".to_owned(), serde_json::Value::Bool(self.shows_before()));
+            map.insert("showBefore".to_owned(), serde_json::Value::Bool(self.before));
             map.insert("demosaic".to_owned(), serde_json::to_value(self.demosaic).unwrap_or(serde_json::Value::Null));
             let view = if self.view.is_fit() { serde_json::Value::from("fit") } else { serde_json::Value::from(self.view.zoom_percent()) };
             map.insert("view".to_owned(), view);
             let scope = self.scope.as_ref().map(|state| state.settings.clone()).unwrap_or_default();
             let lab = scope.lab_readouts;
             map.insert("scope".to_owned(), serde_json::to_value(scope).unwrap_or(serde_json::Value::Null));
-            let read = |at: [f64; 2]| preview::readout_json(source, at, self.before, lab);
+            let read = |at: [f64; 2]| preview::readout_json(source, at, self.shows_before(), lab);
             map.insert("pointerReadout".to_owned(), self.hover.map_or(serde_json::Value::Null, read));
             map.insert("samplerReadouts".to_owned(), self.samplers.points().iter().copied().map(read).collect());
             if self.target == RawTarget::OpenRaw {
@@ -1730,7 +1759,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
                 Ok(())
             }
-            "before" => {
+            "before" | "showBefore" => {
                 self.before = flag(field, &value)?;
                 Ok(())
             }
@@ -1745,7 +1774,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             "select" | "selectAll" | "show" if self.filmstrip.len() < 2 => Err(FieldRefusal::Inactive.message(field)),
             "select" => {
-                let indices: Vec<usize> = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                let indices: Vec<usize> = read_json(&value).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.select(&indices)
             }
             "selectAll" => {
@@ -1756,7 +1785,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "show" => {
-                let index = value.as_u64().and_then(|index| usize::try_from(index).ok()).filter(|index| *index < self.filmstrip.len());
+                let index = whole_number::<usize>(&value).filter(|index| *index < self.filmstrip.len());
                 let index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 if index != self.current {
                     self.queued.push(RawDevelopEvent::Show(index));
@@ -1784,7 +1813,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     .ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 let mut next = self.filmstrip.clone();
                 for (item, photo) in next.iter_mut().zip(given) {
-                    let rating = photo.get("rating").and_then(serde_json::Value::as_u64).filter(|n| *n <= 5);
+                    let rating = photo.get("rating").and_then(whole_number::<u8>).filter(|n| *n <= 5);
                     let label = match photo.get("label") {
                         None | Some(serde_json::Value::Null) => Some(None),
                         Some(label) => serde_json::from_value::<RawLabel>(label.clone()).ok().map(Some),
@@ -1794,14 +1823,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     let (Some(rating), Some(label), Some(rejected), Some(delete)) = (rating, label, rejected, delete) else {
                         return Err(FieldRefusal::Rejects(&value).message(field));
                     };
-                    (item.rating, item.label, item.rejected, item.delete) = (rating as u8, label, rejected, delete);
+                    (item.rating, item.label, item.rejected, item.delete) = (rating, label, rejected, delete);
                 }
                 self.filmstrip = next;
                 Ok(())
             }
             "rating" => {
-                let stars = value.as_u64().filter(|n| *n <= 5).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                self.set_marks(field, |item| item.rating = stars as u8)
+                let stars = whole_number::<u8>(&value).filter(|n| *n <= 5).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                self.set_marks(field, |item| item.rating = stars)
             }
             "label" => {
                 let label = match &value {
@@ -1836,7 +1865,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
                 next.grid_size = next.grid_size.clamp(*grid::GRID_ZOOM.range().start(), *grid::GRID_ZOOM.range().end());
                 if let Some(filter) = value.get("filter") {
-                    next.filter = serde_json::from_value(filter.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                    next.filter = read_json(filter).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                     next.filter.stars = next.filter.stars.min(5);
                 }
                 next.filter_bar = next.filter_bar || next.filter.is_set();
@@ -2231,7 +2260,7 @@ impl RawDevelopWorkspace {
                 for (key, change) in changes {
                     target.insert(key.clone(), change.clone());
                 }
-                let next: SaveImagesOptions = serde_json::from_value(merged).map_err(|e| format!("{field}: {e}"))?;
+                let next: SaveImagesOptions = read_json(&merged).map_err(|e| format!("{field}: {e}"))?;
                 // A preset picks its format, so the writer is checked on the options the preset gives.
                 let next = if changes.contains_key("preset") {
                     next.clone().with_preset(next.preset)
