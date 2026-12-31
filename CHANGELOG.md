@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: the preferences search offers settings found by their keywords
+
+- In the classic `PreferencesWindow`, the suggestion list under the search field and the results panel also list the
+  labeled settings that match only in their keywords, key, help line, description or hover text, which the page filter
+  already matched. The list said "No results found" for such a search. Matching labels come first, then keywords, then
+  the other texts.
+- `patterns::preferences::suggestions` and `results` return these settings too.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
