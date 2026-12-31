@@ -37,6 +37,13 @@ craft_ui::words! {
         fixed: "pinWarpBar.fixed" = "Fixed";
         rotation: "pinWarpBar.rotation" = "Rotation";
         remove_all: "pinWarpBar.removeAll" = "Remove All Pins";
+        mode_tip: "pinWarpBar.modeTip" = "Normal uses the default stiffness. Rigid keeps the mesh stiff. Distort lets it bend freely.";
+        density_tip: "pinWarpBar.densityTip" = "Add more mesh points for finer control over the warp, or use fewer points for a coarser mesh.";
+        expansion_tip: "pinWarpBar.expansionTip" = "Grow or shrink the area affected by the warp.";
+        mesh_tip: "pinWarpBar.meshTip" = "Show or hide the mesh.";
+        rotate_tip: "pinWarpBar.rotateTip" = "Let the pin rotate with the mesh or set a fixed angle.";
+        rotation_tip: "pinWarpBar.rotationTip" = "Set the selected pin's rotation in degrees.";
+        remove_all_tip: "pinWarpBar.removeAllTip" = "Remove every pin from the mesh.";
         commit: "pinWarpBar.commit" = "Commit Puppet Warp";
         cancel: "pinWarpBar.cancel" = "Cancel Puppet Warp";
     }
@@ -113,7 +120,8 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         Entry::new(PinMode::Distort, words.distort.clone()),
     ];
     captioned(ui, &words.mode, |ui| {
-        let picked = Select::new(words.mode.clone(), Bind::given(options.mode), &modes).sizing(Sizing::Content).show(ui);
+        let picked =
+            Select::new(words.mode.clone(), Bind::given(options.mode), &modes).sizing(Sizing::Content).tooltip(words.mode_tip.clone()).show(ui);
         if let Some(&mode) = picked.value().filter(|&&mode| mode != options.mode) {
             edits.push(PinEdit::Options(PinWarpOptions { mode, ..options }));
         }
@@ -124,13 +132,17 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         Entry::new(PinDensity::More, words.more_points.clone()),
     ];
     captioned(ui, &words.density, |ui| {
-        let picked = Select::new(words.density.clone(), Bind::given(options.density), &densities).sizing(Sizing::Content).show(ui);
+        let picked = Select::new(words.density.clone(), Bind::given(options.density), &densities)
+            .sizing(Sizing::Content)
+            .tooltip(words.density_tip.clone())
+            .show(ui);
         if let Some(&density) = picked.value().filter(|&&density| density != options.density) {
             edits.push(PinEdit::Options(PinWarpOptions { density, ..options }));
         }
     });
     captioned(ui, &words.expansion, |ui| {
         let field = NumberField::new(words.expansion.clone(), Bind::given(Some(options.expansion)))
+            .tooltip(words.expansion_tip.clone())
             .range(EXPANSION)
             .unit_kind(UnitKind::Pixels)
             .commit_decimals(0)
@@ -145,7 +157,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
             }
         }
     });
-    let shown = Checkbox::new(Bind::given(session.show_mesh())).label(words.show_mesh.clone()).show(ui);
+    let shown = Checkbox::new(Bind::given(session.show_mesh())).label(words.show_mesh.clone()).tooltip(words.mesh_tip.clone()).show(ui);
     if let Some(&show) = shown.value().filter(|&&show| show != session.show_mesh()) {
         edits.push(PinEdit::ShowMesh(show));
     }
@@ -167,7 +179,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         });
         let rotations = [Entry::new(false, words.auto.clone()), Entry::new(true, words.fixed.clone())];
         captioned(ui, &words.rotate, |ui| {
-            let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).show(ui);
+            let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).tooltip(words.rotate_tip.clone()).show(ui);
             if let Some(&fixed) = picked.value().filter(|&&fixed| fixed != pin.angle.is_some()) {
                 let angle = fixed.then_some(0.0);
                 edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { angle, ..pin }), words.rotate.as_str()));
@@ -175,14 +187,18 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         });
         if let Some(angle) = pin.angle {
             captioned(ui, &words.rotation, |ui| {
-                let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle))).range(ROTATION).unit_kind(UnitKind::Degrees).show(ui);
+                let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle)))
+                    .range(ROTATION)
+                    .unit_kind(UnitKind::Degrees)
+                    .tooltip(words.rotation_tip.clone())
+                    .show(ui);
                 let turned = |angle: Option<f64>| with_pin(pins, i, Pin { angle: angle.or(pin.angle), ..pin });
                 edits.extend(field.events.iter().cloned().map(|event| PinEdit::Pins(event.map(turned))));
             });
         }
         Divider::vertical().show(ui);
     }
-    if clicked(&Button::new(words.remove_all.clone()).show(ui)) {
+    if clicked(&Button::new(words.remove_all.clone()).tooltip(words.remove_all_tip.clone()).show(ui)) {
         edits.push(PinEdit::replace(pins, Vec::new(), words.remove_all.as_str()));
     }
 }
