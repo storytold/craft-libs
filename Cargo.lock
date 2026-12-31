@@ -1559,6 +1559,7 @@ dependencies = [
  "craft-gpu-wgpu",
  "craft-gpu-yuv",
  "craft-gridcraft-format",
+ "craft-guard",
  "craft-gzip",
  "craft-haptics",
  "craft-har",
@@ -1619,6 +1620,7 @@ dependencies = [
  "craft-midi",
  "craft-mime",
  "craft-model-list",
+ "craft-model-store",
  "craft-naming",
  "craft-native-crash",
  "craft-nest",
@@ -1658,6 +1660,7 @@ dependencies = [
  "craft-press-print",
  "craft-preview-policy",
  "craft-print",
+ "craft-problem-report",
  "craft-proof",
  "craft-proto",
  "craft-prproj",
@@ -2303,6 +2306,7 @@ dependencies = [
  "craft-gpu-wgpu",
  "craft-gpu-yuv",
  "craft-gridcraft-format",
+ "craft-guard",
  "craft-gzip",
  "craft-haptics",
  "craft-har",
@@ -2361,6 +2365,7 @@ dependencies = [
  "craft-midi",
  "craft-mime",
  "craft-model-list",
+ "craft-model-store",
  "craft-naming",
  "craft-native-crash",
  "craft-nest",
@@ -2398,6 +2403,7 @@ dependencies = [
  "craft-press-print",
  "craft-preview-policy",
  "craft-print",
+ "craft-problem-report",
  "craft-proof",
  "craft-proto",
  "craft-prproj",
@@ -3845,6 +3851,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-guard"
+version = "0.1.0"
+dependencies = [
+ "craft-appkit",
+ "craft-memory",
+ "craft-testkit",
+ "craft-win32",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "winsafe",
+]
+
+[[package]]
 name = "craft-gzip"
 version = "0.1.0"
 dependencies = [
@@ -4562,6 +4583,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-model-store"
+version = "0.1.0"
+dependencies = [
+ "craft-atomic",
+ "craft-guard",
+ "craft-naming",
+ "craft-owner-only",
+ "craft-testkit",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "craft-naming"
 version = "0.1.0"
 dependencies = [
@@ -5116,6 +5153,17 @@ dependencies = [
  "web-sys",
  "winprint",
  "winsafe",
+]
+
+[[package]]
+name = "craft-problem-report"
+version = "0.1.0"
+dependencies = [
+ "craft-atomic",
+ "craft-platform",
+ "sysinfo",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -13466,6 +13514,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16708,9 +16766,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
 
 [[package]]
 name = "zune-inflate"
@@ -16732,9 +16790,9 @@ dependencies = [
 
 [[package]]
 name = "zune-jpegxl"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cba11ecd07cc23351500e840ae03841b7e4997923ec8e4832ee3ae199ea0b6b4"
+checksum = "51dc9fa4bd004eb3cabd2f76ac20deb4c5c48b526cdbd0719e62bd4e97e32449"
 dependencies = [
  "zune-core",
 ]

@@ -15,7 +15,7 @@ use craft_ui::docking::{
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{Env, Overrides, with_env};
-use craft_ui::sections::{TitleRow, TitleRowStyle};
+use craft_ui::sections::{HeaderAction, TitleRow, TitleRowStyle};
 use craft_ui::style::{Adjust, RuleLook, RuleWidth, TypeRole};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
@@ -956,6 +956,25 @@ static TALL_NAMES: Adjust<TitleRowStyle> = Adjust::new("test.tall-names", |style
         style.metrics.min_size.y += 12.0;
     }
 });
+
+/// The title row of a floating window is a heading with the window's name, and its menu button starts with that name, also
+/// where the row paints no title because the tabs below name the panels.
+#[trial]
+fn a_floating_windows_title_row_has_the_windows_name() {
+    for titled in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(200.0, 200.0));
+            let group = FloatingGroup::new("Layers", rect).actions(vec![HeaderAction::Menu]);
+            let group = if titled { group.titled() } else { group };
+            let _ = group.show_group(ui, |_, _| {});
+        });
+        fixture.room(vec2(400.0, 400.0)).settle();
+        let tree = fixture.tree();
+        let names = |role| fixture.by_role(role).iter().map(|target| tree.name_of(target.node).map(str::to_owned)).collect::<Vec<_>>();
+        assert_eq!(names(Role::HEADING), [Some("Layers".to_owned())], "titled: {titled}");
+        assert!(names(Role::BUTTON).contains(&Some("Layers menu".to_owned())), "titled: {titled}: {:?}", names(Role::BUTTON));
+    }
+}
 
 /// A window that names itself keeps the room of its own title row, whose role a plain bar's isn't: its fitted content
 /// shows whole when an app makes that row higher.

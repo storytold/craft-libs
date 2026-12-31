@@ -54,18 +54,25 @@ fn actions_panel_include_cells(ui: &mut Ui, _data: &mut StoryData) -> StoryOutpu
     ActionsPanel::new(&mut state, &list).host(&FakeActionsHost::default()).step_cells(StepCells::Include).show(ui).into()
 }
 
-/// The group dialog variant: action and set rows with a dialog cell, on, mixed and off, and a step without one.
+/// The group dialog variant: action and set rows with a dialog cell, on, mixed and off, and a step, an action and an
+/// action without steps that have none.
 #[story(ActionsPanel<'static>, covers = [], drive = Drive::Never)]
 fn actions_panel_group_dialog_cells(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let mut blur = action("Blur", Some("Effects"), &["blur", "deselect", "mask"]);
     blur.dialogs.insert(0);
     let mut glow = action("Glow", Some("Effects"), &["glow"]);
     glow.dialogs.insert(0);
-    let list = list_of(vec![blur, glow, action("Levels", Some("Basics"), &["levels", "curves"])]);
+    let list = list_of(vec![
+        blur,
+        glow,
+        action("Center", Some("Effects"), &["center"]),
+        action("Empty", Some("Effects"), &[]),
+        action("Levels", Some("Basics"), &["levels", "curves"]),
+    ]);
     let mut state = ActionsPanelState::default();
     state.expanded.insert("Blur".to_owned());
     let mut host = FakeActionsHost::default();
-    host.without_dialog.insert((0, 1));
+    host.without_dialog.extend([(0, 1), (2, 0)]);
     ActionsPanel::new(&mut state, &list).host(&host).step_cells(StepCells::IncludeAndGroupDialog).show(ui).into()
 }
 

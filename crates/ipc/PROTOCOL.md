@@ -6,10 +6,10 @@ protocol.
 
 ## 1. Transport and framing
 
-- **Endpoint**: from the instance record (`schemas/instance-record.schema.json`). Unix domain socket file
-  (mode 0600, directory 0700) on Linux and macOS; named pipe with an owner-only SDDL descriptor on
-  Windows; loopback TCP only when the user opts in (`--control <port>`, legacy). A record file is at most
-  4 MiB; a larger one is not listed.
+- **Endpoint**: from the instance record (`schemas/instance-record.schema.json`). Unix domain
+  socket file (mode 0600, directory 0700) on Linux and macOS; named pipe on Windows with an access
+  list that admits only its owner and SYSTEM; loopback TCP only when the user opts in
+  (`--control <port>`, legacy). A record file is at most 4 MiB; a larger one is not listed.
 - **Control framing**: one UTF-8 JSON object per line, max 4 MiB per line. A request has `method`
   (string), optional `id` (number or string), optional `params` (object). A reply has the request's
   `id`, `ok` (bool), and `result` or `error`. Malformed input gets one error line and the connection is
@@ -21,13 +21,14 @@ protocol.
   catches up.
 - **Bulk connection** (new): a second connection to the same endpoint, used only for frames (section 6)
   and pictures (section 6.1).
-- **Connection limit**: 16 concurrent authenticated connections per app. Bulk connections count. A
-  peer past that limit gets one line `{"ok":false,"error":"too many control connections"}` and a
-  close. Up to 4 connections may wait to authenticate. When another connects, the one that has
-  waited longest gets one line `{"ok":false,"error":"too many unauthenticated connections"}` and
-  closes. The server notices that at the end of its current read, at most 250 ms later, and then has
-  2 s to write the line. While 4 connections wait and 4 others are still closing, a new connection
-  gets that line and a close instead.
+- **Connection limit**: 16 concurrent authenticated connections per app. Bulk connections count. The
+  server checks this limit first: while it is reached, a new connection gets one line
+  `{"ok":false,"error":"too many control connections"}` and a close. By default up to 4 connections
+  may wait to authenticate. When another connects, the one that has waited longest gets one line
+  `{"ok":false,"error":"too many unauthenticated connections"}` and closes. The server notices that
+  at the end of its current read, at most 250 ms later, and then has 2 s to write the line. While 4
+  connections wait and 4 others are still closing, a new connection gets that line and a close
+  instead. `Server::start_with_limits` can change the 4.
 - **Time limits** (server defaults): a connection must send a valid `auth` line within 2 s of the
   accept; a request line that has started must end within 10 s; an authenticated control
   connection with no input for 1 h, no event subscription and no bulk role is closed with
@@ -43,16 +44,18 @@ protocol.
 
 ## 2. Authentication (required on every transport: sockets, pipes, loopback TCP)
 
-The first line on every connection must be:
+On every connection, the first line that is not blank must be:
 
 ```json
 {"id": 0, "method": "auth", "params": {"token": "<64 hex from the instance record>"}}
 ```
 
 Reply `{"id":0,"ok":true,"result":{"authenticated":true}}`, or
-`{"id":0,"ok":false,"error":"authentication required"}` followed by close. The server also checks
-the peer's user id (Linux/macOS euid; Windows token user) and refuses other users. Any other first
-line gets the same refusal. (Shape copied from PhotoCraft's existing handshake.)
+`{"id":0,"ok":false,"error":"authentication required"}` followed by close. Any other line that is
+not blank gets the same refusal. The server skips blank lines. On a Unix domain socket the server
+also checks the peer's effective user id and refuses other users. On Windows the server does not
+check the peer's user: the access list of the named pipe admits only its owner and SYSTEM. (Shape
+copied from PhotoCraft's existing handshake.)
 
 Loopback TCP (`--control <port>`, legacy) runs the same handshake, the same unauthenticated cap and
 the same 2 s auth deadline. It binds 127.0.0.1 only. There is no uid check on TCP, so the token is
