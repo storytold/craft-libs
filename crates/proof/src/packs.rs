@@ -475,8 +475,8 @@ fn locales_for(names: &[&str]) -> Vec<String> {
     out
 }
 
-/// The locale a pack stands for: the bare `es` pack is Spain's (`es-es`) and the bare `de` pack
-/// Germany's (`de-de`), as their sources are; any other pack is its locale.
+/// The locale that a pack, named in lowercase, stands for: the bare `es` pack is Spain's (`es-es`) and the
+/// bare `de` pack Germany's (`de-de`), as their sources are; any other pack is its locale.
 pub fn pack_region(locale: &str) -> &str {
     match locale {
         "es" => "es-es",
