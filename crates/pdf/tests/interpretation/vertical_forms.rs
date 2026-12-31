@@ -19,7 +19,7 @@ const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subs
 
 /// The glyph indexes drawn, in order.
 #[derive(Default)]
-struct Glyphs(Vec<u32>);
+pub(super) struct Glyphs(Vec<u32>);
 
 impl Device<'_> for Glyphs {
     fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}

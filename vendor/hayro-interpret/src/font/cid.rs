@@ -96,18 +96,34 @@ impl Type0Font {
             .clone()
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
+        let adobe_collection = character_collection
+            .as_ref()
+            .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
+        // Craft patch (Arial Unicode MS): its name holds "Arial", but the Latin stand-in for Arial
+        // has no CJK characters, so in a CJK collection it asks for a font of that collection.
+        let is_cjk_arial_unicode = adobe_collection
+            && dict
+                .get::<Name<'_>>(BASE_FONT)
+                .is_some_and(|n| is_arial_unicode(strip_subset_prefix(n.as_str())));
 
         let (font_type, fallback, substitute_italic) = match FontType::new(&font_descriptor) {
             Some(ft) => (ft, false, false),
             None => {
+                let standard = select_standard_font(dict, &font_descriptor).map(|(font, _)| font);
                 let (query, substitute_italic) =
-                    if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
+                    if let Some(standard) = standard.filter(|_| !is_cjk_arial_unicode) {
                         (FontQuery::Standard(standard), standard.is_italic())
                     } else {
                         // PdfCraft patch: the style comes from the descendant's descriptor.
                         let mut query =
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
+                        // Craft patch (Arial Unicode MS): the style of the stand-in it had, which
+                        // is also read from a name in lower case and from `/FontWeight`.
+                        if let Some(standard) = standard {
+                            query.is_bold |= standard.is_bold();
+                            query.is_italic |= standard.is_italic();
+                        }
                         let is_italic = query.is_italic;
 
                         warn!(
@@ -170,9 +186,6 @@ impl Type0Font {
             to_unicode_is_cid_indexed = true;
         }
 
-        let adobe_collection = character_collection
-            .as_ref()
-            .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
         // PdfCraft patch (107): only a substitute draws a CID through its character, and so
         // loses the vertical form the CID names; an embedded program has the CID's own glyph.
         let vertical_forms = character_collection
@@ -1057,6 +1070,15 @@ fn numbers_glyphs_in_mac_order(name: &str) -> bool {
         && ["", "Regular", "Bold", "Italic", "BoldItalic"]
             .iter()
             .any(|s| without_mt(&style).eq_ignore_ascii_case(s))
+}
+
+/// Craft patch (Arial Unicode MS): whether `name`, a `/BaseFont` without its subset tag, is Arial
+/// Unicode MS in any style, such as `ArialUnicodeMS`, `ArialUnicodeMS-Bold` or `Arial Unicode MS`.
+/// Letter case doesn't matter.
+fn is_arial_unicode(name: &str) -> bool {
+    name.replace(' ', "")
+        .to_ascii_lowercase()
+        .starts_with("arialunicode")
 }
 
 /// PdfCraft patch: `name` without a trailing `MT` in any letter case (Monotype's mark in
