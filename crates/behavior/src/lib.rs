@@ -106,7 +106,7 @@ pub use keys::{CopyKeys, DropOperation, KeyRole, ReorderKeys};
 pub use label_column::{LabelColumn, LabelPlacement};
 pub use layout_memory::SizeTween;
 pub use list_window::{
-    BuiltRows, ListWindow, MeasureResult, MeasureWork, Measurement, Overscan, PlacedRow, RevealAlign, RowEntry, SavedPosition, WindowRows,
+    BuiltRows, ListWindow, MeasureResult, MeasureWork, Measurement, Overscan, PlacedRow, RevealAlign, RowEntry, RowGap, SavedPosition, WindowRows,
 };
 pub use middle_scroll::{MiddleButton, MiddleScroll};
 pub use monitor::{Monitor, MonitorKey};

@@ -16,6 +16,8 @@ pub(crate) struct RowState {
     pub(crate) stamp: Option<u64>,
     /// Given out by `ListWindow::take_measure_work` and not answered.
     pub(crate) asked: bool,
+    /// Its extent is one that was measured, also if it must be measured again.
+    pub(crate) counted: bool,
     /// The epoch in which the row came or was last marked or measured: an answer to what was asked before it is of something
     /// else.
     pub(crate) since: u64,
@@ -80,7 +82,7 @@ impl Node {
         if self.marked == marked {
             return self;
         }
-        let state = RowState { stamp: None, asked: false, since: marked };
+        let state = RowState { stamp: None, asked: false, since: marked, ..self.state };
         let tally = Tally { rows: self.tally.rows, pending: self.tally.rows, asked: 0 };
         Self { state, tally, marked, ..self }
     }

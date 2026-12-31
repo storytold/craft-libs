@@ -7,25 +7,43 @@ use std::ops::Range;
 
 /// The rows that moved although a [`ListWindow`](crate::ListWindow) promises they do not, by the windows painted `before`
 /// and `after` changes of the list that the person did not make: what a collection drawn from one checks. `area` is the part
-/// of the view between the insets, from the view's top edge.
+/// of the view between the insets `before`, from the view's top edge.
 ///
 /// The row that covered the largest part of the area, of those in both, must have kept its top; or, where its top was above
-/// the area, the fraction of it that is at the area's top edge. So must have, exactly, the rows around it as far as nothing
-/// changed: up to a row of another extent, or other rows between two of them. Leave out changes while the list stays at its
-/// start or follows its end, and those that bring the view to an end of the content, which may move it.
+/// the area, the fraction of it that is at the area's top edge. If it would then be all above the area, the row that covered
+/// the next largest part must have. So must have, exactly, the rows around it as far as nothing changed: up to a row of
+/// another extent, or other rows between two of them. Where the held row may be one that was not built, because it is past
+/// the view now or folded to nothing, no row is reported.
+///
+/// Leave out changes while the list stays at its start or follows its end, those that bring the view to an end of the
+/// content, which may move it, and changes of the insets together with the extents. After several changes of the width or
+/// the view in a row compare with what was painted before the first of them, as that row is held through all.
 pub fn moved_rows<K: Clone + Eq + Hash>(before: &BuiltRows<K>, after: &BuiltRows<K>, area: Range<f64>) -> Vec<K> {
     let now: HashMap<&K, usize> = after.rows.iter().enumerate().map(|(at, row)| (&row.key, at)).collect();
-    let covers = |row: &PlacedRow<K>| (row.top + f64::from(row.extent)).min(area.end) - row.top.max(area.start);
-    let mut held: Option<(f64, usize, usize)> = None;
-    for (at, row) in before.rows.iter().enumerate() {
-        let most = held.map_or(0.0, |held| held.0);
-        if covers(row) > most
-            && let Some(&new_at) = now.get(&row.key)
-        {
-            held = Some((covers(row), at, new_at));
+    let bottom = |row: &PlacedRow<K>| row.top + f64::from(row.extent);
+    let covers = |row: &PlacedRow<K>| bottom(row).min(area.end) - row.top.max(area.start);
+    let mut ranked: Vec<(usize, &PlacedRow<K>)> = before.rows.iter().enumerate().filter(|(_, row)| covers(row) > 0.0).collect();
+    ranked.sort_by(|a, b| covers(b.1).total_cmp(&covers(a.1)));
+
+    let built_to = after.rows.last().map_or(f64::NEG_INFINITY, bottom);
+    let folds = after.range.len() > after.rows.len();
+    let mut held = None;
+    for (at, old) in ranked {
+        let into = area.start - old.top;
+        let Some((new_at, new)) = now.get(&old.key).and_then(|&new_at| Some((new_at, after.rows.get(new_at)?))) else {
+            let is_folded = folds && after.rows.iter().any(|row| row.top == old.top || bottom(row) == old.top);
+            if into <= 0.0 && (built_to <= old.top || is_folded) {
+                return Vec::new();
+            }
+            continue;
+        };
+        let same_part = into > 0.0 && (into / f64::from(old.extent) - (area.start - new.top) / f64::from(new.extent)).abs() < 1e-6;
+        if into <= 0.0 || same_part || f64::from(new.extent) > into {
+            held = Some((at, new_at));
+            break;
         }
     }
-    let Some((_, at, new_at)) = held else { return Vec::new() };
+    let Some((at, new_at)) = held else { return Vec::new() };
 
     let mut moved = Vec::new();
     for (nth, (old, new)) in before.rows.iter().skip(at).zip(after.rows.iter().skip(new_at)).enumerate() {
