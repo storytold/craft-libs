@@ -17,10 +17,10 @@ test-support = ["dep:write-fonts"]
 # with the same read-fonts version, whose types they share.
 craft-skrifa = { path = "../../vendor/craft-skrifa", default-features = false, features = ["std"] }
 skrifa = { version = "0.47", default-features = false, features = ["std"] }
-write-fonts = { version = "0.54", optional = true }
+write-fonts = { version = "0.55", optional = true }
 
 [dev-dependencies]
-write-fonts = { version = "0.54", features = ["read"] }
+write-fonts = { version = "0.55", features = ["read"] }
 
 [lints]
 workspace = true

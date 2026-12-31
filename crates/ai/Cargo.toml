@@ -19,7 +19,7 @@ craft-atomic = { workspace = true }
 # Whether the log records requests, asked before one that carries a token.
 craft-http-log = { workspace = true }
 dirs = "7"
-sysinfo = "0.39"
+sysinfo = "0.40"
 ureq = { version = "3", features = ["json"] }
 sha2 = "0.11"
 candle-core = { version = "0.11.1", optional = true }

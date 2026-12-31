@@ -25,7 +25,7 @@ url = "2.5.8"
 socket2 = { version = "0.6.5", features = ["all"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Devices_Enumeration",
     "Devices_Scanners",
     "Graphics_Printing",
@@ -34,7 +34,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Devices_ImageAcquisition",
     "Win32_Foundation",
 ] }
-windows-future = "0.3.2"
+windows-future = "0.101.0"
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 tempfile = "3.27.0"

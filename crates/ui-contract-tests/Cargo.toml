@@ -50,11 +50,11 @@ libtest-mimic = "0.8"
 proc-macro2 = "1"
 serde_json = { workspace = true }
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
 # A test face without hinting instructions (`fonts/document.rs`).
 kurbo = { workspace = true }
-write-fonts = "0.54"
+write-fonts = "0.55"
 
 # `fonts/installed.rs` asks whether fontconfig has any font.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
