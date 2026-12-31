@@ -1038,8 +1038,8 @@ fn develop_region_until(
                 }
                 if grade {
                     let l = luma(c).clamp(0.0, 1.0);
-                    let sh = 1.0 - smoothstep(0.0, 0.5 + bal + blend, l);
-                    let hi = smoothstep(0.5 + bal - blend, 1.0, l);
+                    let sh = 1.0 - smoothstep(0.0, 0.5 - bal + blend, l);
+                    let hi = smoothstep(0.5 - bal - blend, 1.0, l);
                     let mid = (1.0 - sh - hi).max(0.0);
                     let masks = [sh, mid, hi, 1.0];
                     for k in 0..4 {
@@ -1532,6 +1532,9 @@ fn vignette(px: &mut [[f32; 4]], region: DevelopRegion, p: &CameraRaw) {
         }
     });
 }
+
+#[cfg(test)]
+mod grading_balance_tests;
 
 #[cfg(test)]
 mod tests {
