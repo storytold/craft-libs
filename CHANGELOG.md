@@ -63,6 +63,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft-win32` has `job::MemoryJob`, which limits the memory of a child process, and `disk::free_space`. `craft-appkit` has
   `process::memory_footprint`. `craft-naming` makes `is_device_name` public.
 
+### craft-settings: an empty or cut-off settings file is restored from its backup
+
+- A store that finds `config.toml` blank or not valid TOML takes the values from `config.toml.bak` and writes them back.
+  Before, it used the defaults, and later saves replaced the good backup.
+- `LoadReport::restored_from` names the backup that was used, and `has_problems()` is then true, so an app can show it.
+  Code that builds a `LoadReport` by hand has to set the new field.
+- When the backup cannot be read, is from a newer build or cannot be migrated, the store is read-only and leaves both
+  files as they are.
+- A `config.toml` that is not UTF-8, as one cut off inside a character, is handled as a damaged file. Before, the store
+  was read-only.
+- A store does not move aside a good file that another process has just written in place of a damaged one.
+- `SettingsFiles::replace_damaged` keeps the damaged file in place until the new one is written, so a save that fails or is
+  interrupted leaves a file that the next start restores. The default moves the file aside and then writes, as before.
+- craft-theme-editor keeps the theme drafts of a window when the settings file is found blank while the app runs.
+- craft-font-marks reads the backup of a font library file that is blank or damaged.
+
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
 
 - `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
