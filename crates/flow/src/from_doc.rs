@@ -169,11 +169,27 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
             f.extra.get_or_insert_with(Default::default).size_cs = Some(cs);
         }
     }
+    // A fill above the run is drawn over a colour the run states: said with the run, for a format that inherits the
+    // colour and the opacity apart (ODT) would show the run's colour.
+    let filled = |c: &CharProps| solid_fill(c).is_some();
+    let styled = || custom.map(|_| effective(&doc.styles, props)).is_some_and(|s| s.color.is_some() && !filled(&s));
+    if !filled(&e)
+        && (e.color.is_some() || styled())
+        && let Some(fill) = drawn_fill(&doc.styles, para_style, props)
+    {
+        f.extra.get_or_insert_with(Default::default).text_effects = Some(fill);
+    }
     if f.code {
         f.code = false;
         f.font = e.shown_font().map(Arc::from);
     }
     f
+}
+
+/// The solid fill that text with `props` in a paragraph of style `para_style` is drawn in, its styles' included.
+pub fn drawn_fill(styles: &craft_wordmodel::styles::StyleSheet, para_style: Option<&str>, props: &CharProps) -> Option<Box<TextEffects>> {
+    let text_effects = styles.resolve_char(para_style, props).text_effects;
+    solid_fill(&CharProps { text_effects, ..Default::default() })
 }
 
 /// A run's formatting with the character style the flow leaves in [`Fmt::extra`] folded back

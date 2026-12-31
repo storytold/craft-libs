@@ -120,3 +120,120 @@ fn a_fill_saves_its_own_colour() {
     });
     assert_eq!(drawn(&import(&export_model(&d).unwrap()).unwrap()), [("filled".to_string(), BLUE, 30.0)]);
 }
+
+fn run(text: &str, color: Rgb, transparency: f32) -> (String, Rgb, f32) {
+    (text.to_string(), color, transparency)
+}
+
+/// What a character style states shows in any paragraph, and what it leaves out comes from the paragraph.
+#[test]
+fn character_styles_mix_with_the_opacity_of_their_paragraph() {
+    let named = [
+        style("Faint", "paragraph", "", r##"fo:color="#ff0000" loext:opacity="25%""##),
+        style("Opaque", "text", "", r##"fo:color="#ff0000" loext:opacity="100%""##),
+        style("Blue", "text", "", r##"fo:color="#0000ff""##),
+        style("Half", "text", "", r#"loext:opacity="50%""#),
+    ]
+    .concat();
+    let spans = r#"<text:span text:style-name="Opaque">opaque</text:span><text:span text:style-name="Blue">blue</text:span><text:span text:style-name="Half">half</text:span>"#;
+    let d = open(&named, "", &format!(r#"<text:p text:style-name="Faint">{spans}</text:p><text:p>{spans}</text:p>"#));
+    let expected = [
+        run("opaque", RED, 0.0),
+        run("blue", BLUE, 75.0),
+        run("half", RED, 50.0),
+        run("opaque", RED, 0.0),
+        run("blue", BLUE, 0.0),
+        run("half", Rgb::BLACK, 50.0),
+    ];
+    assert_eq!(drawn(&d), expected, "as read");
+    assert_eq!(drawn(&import(&export_model(&d).unwrap()).unwrap()), expected, "after a save");
+}
+
+#[test]
+fn a_coloured_character_style_stays_opaque_in_an_opaque_paragraph_of_a_transparent_document() {
+    let named = [
+        style("Standard", "paragraph", "", r##"fo:color="#ff0000" loext:opacity="25%""##),
+        style("Solid", "paragraph", "Standard", r##"fo:color="#ff0000" loext:opacity="100%""##),
+        style("Blue", "text", "", r##"fo:color="#0000ff""##),
+    ]
+    .concat();
+    let span = r#"<text:span text:style-name="Blue">blue</text:span>"#;
+    let d = open(&named, "", &format!(r#"<text:p text:style-name="Solid">{span}</text:p><text:p text:style-name="Standard">{span}</text:p>"#));
+    let expected = [run("blue", BLUE, 0.0), run("blue", BLUE, 75.0)];
+    assert_eq!(drawn(&d), expected, "as read");
+    let blue = d.styles.styles.iter().find(|s| s.name == "Blue").unwrap();
+    assert_eq!(blue.chr.text_effects, None, "a style that states no opacity gives none to the text it is used on");
+    assert_eq!(drawn(&import(&export_model(&d).unwrap()).unwrap()), expected, "after a save");
+}
+
+/// A style with no parent inherits the default style, not Standard.
+#[test]
+fn a_style_with_no_parent_leaves_the_opacity_of_standard() {
+    let named = [
+        r##"<style:default-style style:family="paragraph"><style:text-properties fo:color="#ff0000" loext:opacity="100%"/></style:default-style>"##
+            .to_string(),
+        style("Standard", "paragraph", "", r##"fo:color="#ff0000" loext:opacity="25%""##),
+        style("Alone", "paragraph", "", r#"fo:font-weight="bold""#),
+        style("Heading_20_1", "paragraph", "", r#"fo:font-weight="bold""#),
+    ]
+    .concat();
+    let auto = style("P1", "paragraph", "", r#"fo:font-weight="bold""#);
+    let body = ["Standard", "Alone", "Heading_20_1", "P1"].map(|s| format!(r#"<text:p text:style-name="{s}">{s}</text:p>"#)).concat();
+    let d = open(&named, &auto, &body);
+    let expected = [run("Standard", RED, 75.0), run("Alone", RED, 0.0), run("Heading_20_1", RED, 0.0), run("P1", RED, 0.0)];
+    assert_eq!(drawn(&d), expected, "as read");
+    assert_eq!(drawn(&import(&export_model(&d).unwrap()).unwrap()), expected, "after a save");
+}
+
+/// An inherited fill is drawn over the colour of the text itself, so the colour saved is the fill's.
+#[test]
+fn an_inherited_fill_saves_over_the_colour_of_its_text() {
+    let named = [
+        style("Faint", "paragraph", "", r##"fo:color="#ff0000" loext:opacity="25%""##),
+        style("Child", "paragraph", "Faint", r#"fo:font-weight="bold""#),
+        style("Blue", "text", "", r##"fo:color="#0000ff""##),
+    ]
+    .concat();
+    let body = r#"<text:p text:style-name="Faint">styled</text:p><text:p>default</text:p><text:p text:style-name="Child">child</text:p><text:p>plain<text:span text:style-name="Blue">named</text:span></text:p>"#;
+    let mut d = open(&named, "", body);
+    let fill = Some(TextFill::Solid { color: RED, transparency: 50.0 });
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.default_chr.text_effects = Some(Box::new(TextEffects { fill, ..Default::default() }));
+    styles.styles.iter_mut().find(|s| s.name == "Child").unwrap().chr.color = Some(TextColor::Rgb(BLUE));
+    for b in &mut d.body[..2] {
+        craft_wordmodel::walk::each_para_mut(std::sync::Arc::make_mut(b), 0, &mut |p| {
+            p.runs.iter_mut().for_each(|r| r.props.color = Some(TextColor::Rgb(BLUE)));
+        });
+    }
+    let expected = [run("styled", RED, 75.0), run("default", RED, 50.0), run("child", RED, 75.0), run("plain", RED, 50.0), run("named", RED, 50.0)];
+    assert_eq!(drawn(&d), expected, "as drawn");
+    assert_eq!(drawn(&import(&export_model(&d).unwrap()).unwrap()), expected, "after a save");
+}
+
+/// The flow alone, for a caller that builds its own document from it.
+#[test]
+fn a_parsed_flow_has_the_colours_of_its_text() {
+    let auto = [
+        style("Red", "text", "", r##"fo:color="#ff0000" loext:opacity="100%""##),
+        style("Half", "text", "", r##"fo:color="#0000ff" loext:opacity="50%""##),
+    ]
+    .concat();
+    let body = r#"<text:p><text:span text:style-name="Red">red</text:span><text:span text:style-name="Half">half</text:span></text:p>"#;
+    let content = format!(
+        "<office:document-content {NS_T} {LOEXT}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"
+    );
+    let flow = crate::text::parse(&package(&content, None)).unwrap();
+    assert_eq!(drawn(&craft_flow::to_doc(&flow)), [run("red", RED, 0.0), run("half", BLUE, 50.0)]);
+}
+
+/// ODF doesn't say what tracked formatting replaced, so the text as it is stands in for it: with the same fill.
+#[test]
+fn rejecting_tracked_formatting_keeps_the_colour_of_transparent_text() {
+    let auto = style("Half", "text", "", r##"fo:color="#0000ff" loext:opacity="50%""##);
+    let changes = r#"<text:tracked-changes><text:changed-region text:id="c1"><text:format-change><office:change-info><dc:creator>A</dc:creator><dc:date>2026-01-01T00:00:00</dc:date></office:change-info></text:format-change></text:changed-region></text:tracked-changes>"#;
+    let body = r#"<text:p><text:change-start text:change-id="c1"/><text:span text:style-name="Half">half</text:span><text:change-end text:change-id="c1"/></text:p>"#;
+    let d = open("", &auto, &format!("{changes}{body}"));
+    let props = &d.body[0].as_para().unwrap().runs[0].props;
+    assert!(props.text_effects.is_some());
+    assert_eq!(props.fmt_change.as_ref().unwrap().old.text_effects, props.text_effects);
+}

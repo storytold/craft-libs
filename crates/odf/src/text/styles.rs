@@ -1348,6 +1348,20 @@ impl Styles {
         (transparency > 0.0).then(|| Box::new(TextEffects { fill: Some(fill), ..Default::default() }))
     }
 
+    /// Give `fmt`, the look of a style with no parent, the default style's opacity when it states none and Standard's
+    /// (the document's here) differs.
+    fn unparented_fill(&self, fmt: &mut Fmt) {
+        let transparency = |fx: Option<Box<TextEffects>>| match fx.and_then(|fx| fx.fill) {
+            Some(TextFill::Solid { transparency, .. }) => transparency,
+            _ => 0.0,
+        };
+        let own = transparency(self.default_fill.clone());
+        if own != transparency(self.doc_fill()) && fmt.extra.as_ref().is_none_or(|x| x.text_effects.is_none()) {
+            let fill = Some(TextFill::Solid { color: Rgb::BLACK, transparency: own });
+            fmt.extra.get_or_insert_with(Default::default).text_effects = Some(Box::new(TextEffects { fill, ..Default::default() }));
+        }
+    }
+
     /// Whether a style makes text transparent. When none does, the opacities say nothing (LibreOffice states 100% with
     /// every colour) and are dropped.
     pub(super) fn settle_opacity(&mut self) -> bool {
@@ -1734,6 +1748,9 @@ impl Styles {
                     s.fmt.apply(&mut fmt);
                     overlay_spacing(&mut spacing, &s.spacing);
                 }
+                if chain.last().is_some_and(|(_, s)| s.parent.is_none()) {
+                    self.unparented_fill(&mut fmt);
+                }
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
@@ -1809,6 +1826,9 @@ impl Styles {
         // defaults here): its size, when Standard's differs.
         if s.parent.is_none() && fmt.size.is_none() && self.doc_size() != self.default_size {
             fmt.size = self.default_size;
+        }
+        if s.parent.is_none() {
+            self.unparented_fill(&mut fmt);
         }
         // And its language, likewise.
         if s.parent.is_none()
@@ -1912,15 +1932,14 @@ impl Styles {
         // Borders and background: the nearest in the chain, the kind's style and Standard aside.
         let own = || chain.iter().take(kind_at).filter(|(n, s)| s.auto || *n != "Standard");
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
-        let shading = own().find_map(|(_, s)| s.para_shading).or_else(|| {
-            // A parentless automatic style also starts at the default style, not Standard.
-            chain
-                .last()
-                .filter(|(n, s)| {
-                    named.is_none() && kind == Kind::Normal && *n != "Standard" && s.parent.is_none() && self.default_shading != self.doc_shading()
-                })
-                .map(|_| self.default_shading.flatten())
-        });
+        // A parentless automatic style also starts at the default style, not Standard.
+        let unparented = named.is_none() && kind == Kind::Normal && chain.last().is_some_and(|(n, s)| *n != "Standard" && s.parent.is_none());
+        if unparented {
+            self.unparented_fill(&mut f);
+        }
+        let shading = own()
+            .find_map(|(_, s)| s.para_shading)
+            .or_else(|| (unparented && self.default_shading != self.doc_shading()).then(|| self.default_shading.flatten()));
         let contextual = own().find_map(|(_, s)| s.contextual);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
