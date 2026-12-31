@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-behavior: a trackpad scroll keeps the modifiers it began with through its momentum
+
+- Pressing Cmd, Ctrl or Alt while a trackpad or Magic Mouse scroll still coasts no longer turns the rest of it into a
+  zoom, and Shift no longer turns it sideways. A finger scroll and its momentum count with the modifiers held as the
+  fingers began to move, or moved on after a rest; a zoom that began with the key coasts on as one. A mouse wheel's
+  notch counts with the keys held at it, as before.
+- `craft_behavior::WheelMods` holds the rule. The runtime applies it to the raw wheel events before egui reads them, so
+  `zoom_delta()` and the events' own modifiers follow it. App code that reads egui's scroll delta beside the live
+  modifier keys still zooms when a key goes down during the coast: read the wheel events' modifiers there instead.
+
+### craft-ipc, craft-win32: a closed connection is noticed on Windows
+
+- On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,
+  pictures and frame tickets until the connection had been idle for an hour, and for a client with an event subscription
+  until an event was sent. The server now ends such a connection at its next read. A client reads through the same code,
+  so it no longer waits for its time limit when the server has closed the connection.
+- `craft_win32::pipe::is_open` tells an empty pipe from one whose other end has closed.
+
 ### craft-color-ui: a swatch pair can have a second small button
 
 - `SwatchPair::preset_button(label, colors)` adds a button after the Default one, for a fixed pair of colors beside the
@@ -13,14 +31,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ColorPanel::preset_button` shows the same button in the `FillStroke` layout.
 - Where the row over the wells is too narrow for its buttons, they share its width. Before, a Default and a Swap button
   that an app had enlarged past half the pair's width overlapped.
-
-### craft-ipc, craft-win32: a closed connection is noticed on Windows
-
-- On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,
-  pictures and frame tickets until the connection had been idle for an hour, and for a client with an event subscription
-  until an event was sent. The server now ends such a connection at its next read. A client reads through the same code,
-  so it no longer waits for its time limit when the server has closed the connection.
-- `craft_win32::pipe::is_open` tells an empty pipe from one whose other end has closed.
 
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 
