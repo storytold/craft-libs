@@ -18,8 +18,9 @@ use socket2::{Domain, SockAddr, Socket, Type};
 /// The pause between two tries while the server's queue is full.
 const PAUSE: Duration = Duration::from_millis(5);
 
-/// Connects to the socket at `path` within `limit`. The stream blocks, as the one of `UnixStream::connect` does.
+/// Connects to the socket at `path`. The stream blocks, like the one returned by `UnixStream::connect`.
 ///
+/// The first attempt runs even when `limit` is zero. Retries run only while time remains.
 /// `UnixStream::connect` waits on Linux with no limit while the server's queue is full. Here that ends with
 /// [`ErrorKind::TimedOut`]. A path with a NUL character is [`ErrorKind::InvalidInput`]: on Linux, one that starts with NUL
 /// is a name outside the file system.
@@ -39,21 +40,27 @@ pub fn connect_unix(path: impl AsRef<Path>, limit: Duration) -> io::Result<UnixS
     Ok(UnixStream::from(OwnedFd::from(socket)))
 }
 
-/// Calls `connect` until it gives something else than [`ErrorKind::WouldBlock`], which means that the server's queue is
-/// full, or until `limit` is over.
-fn connect_within<T>(limit: Duration, mut connect: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+fn connect_within<T>(limit: Duration, connect: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let started = Instant::now();
+    retry(connect, || limit.saturating_sub(started.elapsed()), std::thread::sleep)
+}
+
+/// Calls `connect` until it gives something else than [`ErrorKind::WouldBlock`], which means that the server's queue is
+/// full, or until `remaining` is zero. It sleeps between the calls.
+fn retry<T>(mut connect: impl FnMut() -> io::Result<T>, mut remaining: impl FnMut() -> Duration, mut sleep: impl FnMut(Duration)) -> io::Result<T> {
     loop {
         match connect() {
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                let left = limit.saturating_sub(started.elapsed());
-                if left.is_zero() {
-                    return Err(io::Error::new(ErrorKind::TimedOut, "the server's queue of connections is full"));
-                }
-                std::thread::sleep(PAUSE.min(left));
-            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             result => return result,
         }
+        let left = remaining();
+        if !left.is_zero() {
+            sleep(PAUSE.min(left));
+            if !remaining().is_zero() {
+                continue;
+            }
+        }
+        return Err(io::Error::new(ErrorKind::TimedOut, "the server's queue of connections is full"));
     }
 }
 
@@ -71,11 +78,16 @@ mod tests {
     #[test]
     fn a_connect_is_tried_again_while_the_queue_is_full_and_until_the_limit() {
         let mut tries = 0;
-        let connected = connect_within(LONG, || {
-            tries += 1;
-            if tries < 3 { Err(ErrorKind::WouldBlock.into()) } else { Ok(tries) }
-        });
+        let connected = retry(
+            || {
+                tries += 1;
+                if tries < 3 { Err(ErrorKind::WouldBlock.into()) } else { Ok(tries) }
+            },
+            || LONG,
+            |_| {},
+        );
         assert_eq!(connected.unwrap(), 3);
+        assert_eq!(connect_within(Duration::ZERO, || Ok(1)).unwrap(), 1);
         let full = connect_within(Duration::ZERO, || Err::<(), _>(ErrorKind::WouldBlock.into()));
         assert_eq!(full.unwrap_err().kind(), ErrorKind::TimedOut);
 
@@ -85,6 +97,21 @@ mod tests {
             Err::<(), _>(ErrorKind::ConnectionRefused.into())
         });
         assert_eq!((refused.unwrap_err().kind(), tries), (ErrorKind::ConnectionRefused, 1), "only a full queue is worth another try");
+    }
+
+    #[test]
+    fn a_retry_is_skipped_when_the_sleep_uses_up_the_limit() {
+        let left = std::cell::Cell::new(PAUSE);
+        let mut tries = 0;
+        let result = retry(
+            || {
+                tries += 1;
+                if tries == 1 { Err(ErrorKind::WouldBlock.into()) } else { Ok(()) }
+            },
+            || left.get(),
+            |pause| left.set(left.get() - pause),
+        );
+        assert_eq!((result.unwrap_err().kind(), tries), (ErrorKind::TimedOut, 1));
     }
 
     #[test]

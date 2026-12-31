@@ -823,13 +823,30 @@ mod tests {
         }
     }
 
-    /// `craft_unix_connect` gives `TimedOut` when the server's queue stays full.
     #[test]
-    fn a_connect_that_reaches_its_limit_is_a_timeout_and_a_refused_one_is_not() {
-        assert_eq!(LinkError::from(std::io::Error::from(std::io::ErrorKind::TimedOut)), LinkError::Timeout);
+    fn a_connect_to_a_missing_socket_returns_an_io_error() {
         let nothing = sock_path("none");
         let missing = connect_unix(nothing.to_str().unwrap(), Duration::from_secs(5));
         assert!(matches!(missing, Err(LinkError::Io(_))), "{missing:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_to_a_full_queue_ends_with_the_time_limit() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+
+        let path = sock_path("full");
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        // On Linux, a backlog of zero leaves room for one connection.
+        listener.listen(0).unwrap();
+        let text = path.to_str().unwrap();
+        let _first = connect_unix(text, Duration::from_secs(5)).unwrap();
+        let second = connect_unix(text, Duration::from_millis(20));
+        assert!(matches!(second, Err(LinkError::Timeout)), "{second:?}");
+        let _accepted = listener.accept().unwrap();
+        assert!(connect_unix(text, Duration::from_secs(5)).is_ok(), "there is room again");
+        std::fs::remove_file(&path).unwrap();
     }
 
     struct Peer {

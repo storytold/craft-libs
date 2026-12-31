@@ -429,6 +429,7 @@ x-wasm-bindgen-test-0-3 = { package = "wasm-bindgen-test", version = "0.3", opti
 x-web-sys-0-3 = { package = "web-sys", version = "0.3", features = ["KeyboardEventInit", "MessageEventInit", "console"], optional = true }
 
 [target."cfg(target_os = \"linux\")".dependencies]
+x-socket2-0-6 = { package = "socket2", version = "0.6", optional = true }
 x-wayland-protocols-0-32 = { package = "wayland-protocols", version = "0.32", features = ["server", "staging"], optional = true }
 x-wayland-protocols-wlr-0-3 = { package = "wayland-protocols-wlr", version = "0.3", features = ["server"], optional = true }
 x-wayland-server-0-31 = { package = "wayland-server", version = "0.31", optional = true }

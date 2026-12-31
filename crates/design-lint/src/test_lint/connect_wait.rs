@@ -33,6 +33,8 @@ struct Held {
     name: String,
     /// Whether it holds options of `interprocess` with a limit.
     limited: bool,
+    /// Whether it holds the wait mode without a limit.
+    unbounded: bool,
 }
 
 struct Connects {
@@ -43,6 +45,15 @@ struct Connects {
 }
 
 impl Connects {
+    /// Whether `mode` names the wait mode of `interprocess` without a limit.
+    fn is_unbounded(&self, mode: &Expr) -> bool {
+        let Expr::Path(e) = bare(mode) else { return false };
+        if let Some(held) = e.path.get_ident().and_then(|name| self.locals.iter().rfind(|held| *name == held.name)) {
+            return held.unbounded;
+        }
+        full_path(&e.path, &self.imports).rsplit("::").next() == Some("Unbounded")
+    }
+
     fn report(&mut self, name: &syn::Ident) {
         self.findings.push(finding(
             UNBOUNDED_CONNECT,
@@ -58,7 +69,12 @@ impl Connects {
     fn is_limited(&self, mut options: &Expr) -> bool {
         loop {
             options = match bare(options) {
-                Expr::MethodCall(e) if e.method == "wait_mode" => return !Words::of(e.args.to_token_stream()).has("Unbounded"),
+                Expr::MethodCall(e) if e.method == "wait_mode" => {
+                    return !e.args.iter().any(|arg| match bare(arg) {
+                        Expr::Path(_) => self.is_unbounded(arg),
+                        _ => Words::of(arg.to_token_stream()).has("Unbounded"),
+                    });
+                }
                 Expr::MethodCall(e) => &e.receiver,
                 Expr::Path(e) => {
                     let Some(name) = e.path.get_ident() else { return false };
@@ -82,6 +98,7 @@ impl Connects {
         self.locals.truncate(other.len());
         for (held, other) in self.locals.iter_mut().zip(other) {
             held.limited &= other.limited;
+            held.unbounded |= other.unbounded;
         }
     }
 }
@@ -109,17 +126,20 @@ impl<'ast> Visit<'ast> for Connects {
     fn visit_local(&mut self, local: &'ast Local) {
         visit::visit_local(self, local);
         let limited = local.init.as_ref().is_some_and(|init| self.is_limited(&init.expr));
-        self.locals.extend(bound_names(&local.pat).into_iter().map(|name| Held { name: name.to_string(), limited }));
+        let unbounded = local.init.as_ref().is_some_and(|init| self.is_unbounded(&init.expr));
+        self.locals.extend(bound_names(&local.pat).into_iter().map(|name| Held { name: name.to_string(), limited, unbounded }));
     }
 
     fn visit_expr_assign(&mut self, e: &'ast ExprAssign) {
         visit::visit_expr_assign(self, e);
         let limited = self.is_limited(&e.right);
+        let unbounded = self.is_unbounded(&e.right);
         if let Expr::Path(local) = &*e.left
             && let Some(name) = local.path.get_ident()
             && let Some(held) = self.locals.iter_mut().rev().find(|held| *name == held.name)
         {
             held.limited = limited;
+            held.unbounded = unbounded;
         }
     }
 

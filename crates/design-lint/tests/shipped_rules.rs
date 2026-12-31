@@ -65,6 +65,7 @@ fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
         "",
         &[
             "options.wait_mode(ConnectWaitMode::Unbounded).connect_sync()",
+            "let mode = ConnectWaitMode::Unbounded; options.wait_mode(mode).connect_sync()",
             "let near = options().wait_mode(mode); let far = options(); far.connect_sync()",
             // The limit is set on one way to the connection, or on another local of the same name.
             "let mut o = options(); if slow { o = o.wait_mode(mode); } o.connect_sync()",
@@ -73,10 +74,21 @@ fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
             "let o = options(); { let o = options().wait_mode(mode); } o.connect_sync()",
         ],
     );
+    reports(
+        UNBOUNDED_CONNECT,
+        "use interprocess::ConnectWaitMode::{self as Wait, Unbounded as Forever};",
+        &[
+            "options.wait_mode(Forever).connect_sync()",
+            "let mode = Wait::Unbounded; options.wait_mode(mode).connect_sync()",
+            "let mode = Forever; { let mode = Wait::Timeout(limit); } options.wait_mode(mode).connect_sync()",
+        ],
+    );
     passes(
         "",
         &[
             "options.wait_mode(ConnectWaitMode::Timeout(limit)).connect_sync()",
+            "let mode = ConnectWaitMode::Timeout(limit); options.wait_mode(mode).connect_sync()",
+            "let mut mode = ConnectWaitMode::Unbounded; mode = ConnectWaitMode::Timeout(limit); options.wait_mode(mode).connect_sync()",
             "let near = options().wait_mode(mode); near.name(name).connect_sync()",
             "let mut o = options(); o = o.wait_mode(mode); o.connect_sync()",
             "let mut o = options(); if slow { o = o.wait_mode(long); } else { o = o.wait_mode(short); } o.connect_sync()",
@@ -143,6 +155,38 @@ fn a_png_decoded_before_its_palette_is_checked_is_found() {
             "let mut d = png::Decoder::new(bytes); let mut r = d.read_info()?; r.next_frame(&mut out)?;",
             "let d = png::Decoder::new(bytes); d.set_transformations(Transformations::IDENTITY); d.read_info()?.next_row()?;",
             "base64::decode(text)",
+        ],
+    );
+}
+
+#[test]
+fn palette_bindings_follow_their_scope_and_outer_readers_keep_their_configuration() {
+    let image = "use image::{ImageFormat, ImageReader};";
+    reports(
+        UNCHECKED_PALETTE,
+        image,
+        &[
+            "let r = ImageReader::new(bytes); { let r = other; } r.decode()",
+            "let r = ImageReader::new(bytes); if let Some(r) = other {} r.decode()",
+            "let r = ImageReader::new(bytes); if let Some(r) = other {} else { r.decode(); }",
+            "let r = ImageReader::new(bytes); if yes { let r = other; } r.decode()",
+            "let r = ImageReader::new(bytes); { let r = ImageReader::with_format(other, ImageFormat::Bmp); } r.decode()",
+            "let valid = other; { let valid = || craft_png::check_palette(bytes).is_ok(); } valid(); image::load_from_memory(bytes)",
+            "let valid = || craft_png::check_palette(bytes).is_ok(); match other { Some(valid) => { valid(); }, None => {} } image::load_from_memory(bytes)",
+            "let r = ImageReader::new(bytes); let decode = |r| r.decode(); r.decode()",
+            "let mut r = ImageReader::with_format(bytes, ImageFormat::Bmp); { r.set_format(ImageFormat::Png); } r.decode()",
+            "let mut d = png::Decoder::new(bytes); { d.set_transformations(png::Transformations::EXPAND); } d.read_info()?.next_row()?",
+        ],
+    );
+    passes(
+        image,
+        &[
+            "let r = ImageReader::with_format(bytes, ImageFormat::Bmp); { let r = ImageReader::new(other); } r.decode()",
+            "let r = ImageReader::new(bytes); match other { Some(r) => { r.decode(); }, None => {} }",
+            "let valid = || craft_png::check_palette(bytes).is_ok(); { let valid = other; } valid(); image::load_from_memory(bytes)",
+            "let valid = || craft_png::check_palette(bytes).is_ok(); if let Some(valid) = other {} valid(); image::load_from_memory(bytes)",
+            "let mut r = ImageReader::new(bytes); { r.set_format(ImageFormat::Bmp); let r = other; } r.decode()",
+            "let r = ImageReader::with_format(bytes, ImageFormat::Bmp); { let mut r = ImageReader::new(other); r.set_format(ImageFormat::Png); } r.decode()",
         ],
     );
 }

@@ -21,7 +21,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   connections stays full. On Linux, `UnixStream::connect` waits there with no limit.
 - `craft-ipp` waits at most 3 seconds and `craft-print` at most 1 second for the print server, the limits that both have
   for TCP. `compositor_offers_tablet` of `craft-wayland` waits at most 5 seconds and then returns `Some(false)`.
-- `craft-ipc` connects with the new crate and keeps its limits. It no longer needs `socket2` itself.
+- `craft-ipc` connects with the new crate and keeps its limits. Only its tests need `socket2` directly.
 
 ### craft-behavior, craft-pages, craft-ui-contract: a heading without a name is reported
 
