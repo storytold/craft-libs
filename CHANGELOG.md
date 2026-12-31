@@ -12,8 +12,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ExtentLayout` places such rows in one column, as a list or a tree, as `SpanLayout::sized` does for the same heights,
   without reading every row each time it is built.
 - `ListWindow` holds the scroll position of such a list by a row, not by a distance from the top, so rows that are
-  measured, added, removed or folded out of view never move the rows in view. It says which rows to build and which to
-  measure first, follows the end of a growing list, and keeps a dragged thumb under the pointer.
+  measured, added, removed or folded out of view never move the rows in view. It gives the rows to paint only when all of
+  them are measured, and otherwise the rows to measure, so nothing is painted at a guessed place. It scrolls the distance
+  asked over rows of unknown height, follows the end of a growing list only once the person goes there, keeps a dragged
+  thumb under the pointer, and saves and restores a position.
+- `craft_behavior::testing` has `moved_rows`, a check for the tests of lists drawn from a `ListWindow`: the rows in view
+  that moved without the person's doing.
 
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 

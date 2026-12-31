@@ -57,8 +57,10 @@ mod row_order;
 pub mod scroll;
 pub mod selection;
 pub mod sense;
+mod shared_store;
 pub mod sizing;
 pub mod spatial_layout;
+pub mod testing;
 pub mod typing;
 pub mod value;
 pub mod value_drag;
@@ -103,7 +105,9 @@ pub use item_source::{DisplayOrder, ItemSource, Keyed, Outline, SizeHint, keyed}
 pub use keys::{CopyKeys, DropOperation, KeyRole, ReorderKeys};
 pub use label_column::{LabelColumn, LabelPlacement};
 pub use layout_memory::SizeTween;
-pub use list_window::{BuiltRows, ListPosition, ListWindow, Overscan, PlacedRow, RevealAlign, RowAnchor, RowEntry};
+pub use list_window::{
+    BuiltRows, ListWindow, MeasureResult, MeasureWork, Measurement, Overscan, PlacedRow, RevealAlign, RowEntry, SavedPosition, WindowRows,
+};
 pub use middle_scroll::{MiddleButton, MiddleScroll};
 pub use monitor::{Monitor, MonitorKey};
 pub use motion::{MotionKind, MotionMode, Playback};

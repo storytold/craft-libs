@@ -144,6 +144,14 @@ impl ExtentIndex {
         }
     }
 
+    /// Gives every row of extent 0 the extent `least`. This goes through all the rows.
+    pub(crate) fn raise_zeros(&mut self, least: f32) {
+        let extents = self.root.extents();
+        if extents.contains(&0.0) {
+            *self = Self::new(extents.into_iter().map(|extent| if extent > 0.0 { extent } else { least }));
+        }
+    }
+
     /// Inserts one row per extent before row `at`, or after the last row where `at` is past it.
     pub fn insert(&mut self, at: usize, extents: impl IntoIterator<Item = f32>) {
         self.splice(at..at, extents);
@@ -249,6 +257,18 @@ impl Subtree {
                 branch.children.get(index).map_or(0.0, |child| child.extent(at))
             }
         }
+    }
+
+    /// The extents of all the rows.
+    fn extents(&self) -> Vec<f32> {
+        let (mut left, mut extents) = (vec![self], Vec::with_capacity(self.rows));
+        while let Some(tree) = left.pop() {
+            match &*tree.node {
+                Node::Leaf(rows) => extents.extend(rows),
+                Node::Branch(branch) => left.extend(branch.children.iter().rev()),
+            }
+        }
+        extents
     }
 
     /// The sum of the extents before row `at`.
