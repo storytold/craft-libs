@@ -29,7 +29,6 @@ pub fn reach_down_to(ui: &mut Ui, y: f32) {
 }
 
 /// A child `Ui` of `ui` built by `builder`: it takes no space in the parent.
-#[doc(hidden)]
-pub fn child(ui: &mut Ui, builder: egui::UiBuilder) -> Ui {
+pub(crate) fn child(ui: &mut Ui, builder: egui::UiBuilder) -> Ui {
     ui.new_child(builder)
 }

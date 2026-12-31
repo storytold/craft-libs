@@ -31,7 +31,6 @@ use crate::runtime::Shift;
 use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, focus_within};
 use crate::runtime::derived::derived;
 use crate::runtime::drag;
-use crate::runtime::egui::alloc;
 use crate::runtime::env::{BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{Facts, Remember as _};
@@ -1010,10 +1009,11 @@ impl StackedRail {
     /// the grip, has the same. The child takes its place among the ids in both shapes, so the view shown after it keeps
     /// its ids as the rail turns.
     fn ground(self, ui: &mut Ui, rect: Rect) {
-        let mut row = alloc::child(ui, UiBuilder::new().max_rect(rect));
-        if self.flat {
-            Stack::new().fill().surface(SurfaceKind::Chrome).pad(Pad::None).show(&mut row, |_, _| {});
-        }
+        in_room(ui, rect, |ui| {
+            if self.flat {
+                Stack::new().fill().surface(SurfaceKind::Chrome).pad(Pad::None).show(ui, |_, _| {});
+            }
+        });
     }
 
     /// Measures the host view of the group `members` at the width of `view`, where the rail shows, and keeps the heights
@@ -1031,7 +1031,7 @@ impl StackedRail {
         let Some(shown) = members.get(active) else { return };
         let ctx = ui.ctx().clone();
         let open = Rect::from_min_size(view.min, Vec2::new(view.width(), SizeLimits::BOUND));
-        let mut probe = alloc::child(ui, UiBuilder::new().max_rect(open).sizing_pass().invisible());
+        let mut probe = ui.new_child(UiBuilder::new().sizing_pass().invisible());
         let height = crate::runtime::measure::run(&ctx, || {
             in_room(&mut probe, open, |ui| {
                 scene.hosted_measure(shown, ui, |ui| panels.borrow_mut().group_view(members, active, ui, GroupAt::Measure(view.width()), body))
@@ -1345,6 +1345,19 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
         let spec = self.spec(panel);
         let grid = spec.rail_grid(&self.sizes).filter(|_| self.is_stacked(panel))?;
         Some(StackedRail { grid, flat: spec.rail_row != RailRow::Group && grid.lies_flat(width) })
+    }
+
+    /// The parts of a group's rect for its grip strip, `grip` points deep, and for the view the host shows: the strip is
+    /// at the start of a `flat` rail and on top of any other view. With no grip the strip is empty.
+    fn grip_and_view(&self, rect: Rect, grip: f32, flat: bool) -> (Rect, Rect) {
+        if flat {
+            let (strip, rest) = Flow::new(rect, self.rtl).take_start(grip.min(rect.width()));
+            (strip, rest.rect())
+        } else if grip > 0.0 {
+            rect.split_top_bottom_at_y(rect.top() + grip.min(rect.height()))
+        } else {
+            (Rect::NOTHING, rect)
+        }
     }
 
     /// Whether `panel` is alone in a group of the docked tree that lies above or below its neighbor.
@@ -3664,14 +3677,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let docked = grip > 0.0 && !look.in_window && look.flyout.is_none() && look.section.is_none();
         let stacked = docked.then(|| scene.rail_row(shown, rect.width() - grip)).flatten();
         let flat = stacked.is_some_and(|rail| rail.flat);
-        let (strip, view) = if flat {
-            let (strip, rest) = Flow::new(rect, scene.rtl).take_start(grip.min(rect.width()));
-            (strip, rest.rect())
-        } else if grip > 0.0 {
-            rect.split_top_bottom_at_y(rect.top() + grip.min(rect.height()))
-        } else {
-            (Rect::NOTHING, rect)
-        };
+        let (strip, view) = scene.grip_and_view(rect, grip, flat);
         // A docked group whose host view shows apart from the tree: the tree reserves its rect and the area shows the
         // view after the tree (`Pass::group_apart`), so a pointer the view follows runs the view and not the tree.
         let apart = !self.revealing_dock && !look.in_window && look.flyout.is_none() && panels.borrow().group_view_apart(members, active);
