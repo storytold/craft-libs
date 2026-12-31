@@ -458,8 +458,17 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         if library.delete(id).is_ok() {
             changed = true;
             if let Some(at) = left.saved.iter().position(|card| card.source == CardSource::Saved(id)) {
+                // The selection outline can match just the size and colour settings. An inferred
+                // pick may replace the draft only if all settings except its name still match.
+                let inferred = left.selected_saved.take().filter(|&row| {
+                    left.saved.get(row).is_some_and(|card| {
+                        let mut saved = card.settings.clone();
+                        saved.set_name(values.name().to_owned());
+                        &saved == values
+                    })
+                });
                 left.saved.remove(at);
-                if let Some(selected) = session.card.or(left.selected_saved.take()) {
+                if let Some(selected) = session.card.or(inferred) {
                     if selected == at {
                         session.card = left.saved.len().checked_sub(1).map(|last| at.min(last));
                         if let Some(next) = session.card {

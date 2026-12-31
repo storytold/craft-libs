@@ -11,6 +11,15 @@ use std::rc::Rc;
 
 #[trial]
 fn deleting_a_saved_row_matched_by_the_draft_loads_its_replacement() {
+    delete_inferred_row(false);
+}
+
+#[trial]
+fn deleting_a_saved_row_keeps_the_customized_artboard_setting() {
+    delete_inferred_row(true);
+}
+
+fn delete_inferred_row(customize: bool) {
     let mut first = DocumentOptions::default();
     first.size = PixelSize::new(840, 600);
     let mut second = first.clone();
@@ -25,9 +34,19 @@ fn deleting_a_saved_row_matched_by_the_draft_loads_its_replacement() {
         let _ = NewDocumentDialog::new(Bind::bound(&mut *held.borrow_mut())).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    if customize {
+        let button = fixture.by_label("Artboards").expect("artboards");
+        fixture.click(&button).idle(8);
+        assert!(options.borrow().artboard);
+    }
     let delete = fixture.by_label("Delete").expect("Delete for the matching row");
     fixture.click(&delete).idle(10);
-    assert_eq!(options.borrow().size.width, 920);
+    if customize {
+        assert!(options.borrow().artboard);
+        assert_eq!(options.borrow().size.width, 840);
+    } else {
+        assert_eq!(options.borrow().size.width, 920);
+    }
 }
 
 #[trial]
