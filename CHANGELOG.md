@@ -7957,6 +7957,11 @@ Breaking (migrate as shown):
   `profile_error`. It runs in the process, so apps no longer need a script host to read the monitor profile
   (storytold/photocraft#20947).
 
+### craft-ui-contract: a second click on a field closes its list
+
+- A click on the preset field while its list is open now closes it. The press gave the field the focus, the list closed
+  for the focus leaving, and the release of the same click opened it again.
+
 ### craft-ui-contract: inert components
 
 - New `Component::inert` method, `false` by default, so existing components are unchanged. A component that returns
