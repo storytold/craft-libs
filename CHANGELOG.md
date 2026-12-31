@@ -36,6 +36,44 @@ All crates share the workspace version. See [the versioning policy](docs/version
   give the area of a small shape far from the origin the wrong sign, and `outset` then moved its sides inward.
 - A PNG app icon with a palette that ends inside a color is refused before it is decoded.
 
+### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
+
+- `HostedShortcuts` answers `Ok` with the set that the user saved also when Cancel and the closing of the dialog's parent
+  come in the same pass. Before, the answer was `Cancel` and the app dropped the saved set.
+- Escape on an app tab closes the dialog when New Set, Rename, a chord in the New Shortcut field, or a conflict bar is
+  open on the hidden shortcuts page. Before, the first Escape cleared the hidden control and left the dialog open.
+- Reset All… on an app tab, and `ShortcutsDialog::review_import` while an app tab is shown, move the dialog to the
+  shortcuts page. Before, the question or the review stayed hidden, and the tabs and most buttons were disabled until
+  Escape. An import review now also announces its heading to assistive technology when it opens, and Escape closes it
+  before a New Set or Rename form under it.
+- In the command-list layout, the import review opens in place of the lists.
+- A Rename form or Delete question whose set is gone refuses the action even if another set takes the name. A Rename
+  form also keeps refusing on a second try or after an import gives another set that name.
+- A switch or copy that waits on Save Changes, and New Set with a set picked in Based on, are refused when that set is
+  gone, also when a new built-in or an imported set has its name.
+- The Import button is disabled in a read-only review.
+- The conflict bar stays hidden while a question or import review is open, and Escape closes the question or the review
+  before a chord that waits for Accept.
+- An import that is refused because there are too many sets reports `Outcome::Changed` when a set had to make way for a new
+  built-in one of the same name.
+
+### craft-problem-report: the text of a problem report
+
+- The new crate `craft-problem-report` makes one text of a summary, sections, histories, crash entries and logs, for each
+  app's Help menu. `FinishedReport::copy_text` has at most 60,000 characters and `file_text` at most 4 MiB. The text says
+  what was left out.
+- `Masks` replaces the home folder, folder and file names, the names of the user and the computer, names that the app
+  gives, web, e-mail and network addresses, keys, text in quotes and the names of devices. Earlier logs keep source
+  locations in backtraces and built-in known words in quotes. `ReportText::masked` tells where a mask was written.
+- `Log::read` and `Log::read_earlier` keep up to the first 64 KiB of a long log and the last 1 MiB or 256 KiB, respectively.
+  `Log::from_text` takes the whole text.
+- `FinishedReport::issue` fills in a new GitHub issue for signed-in and signed-out readers. It puts the description first,
+  followed by the kind, answers and up to 900 characters of whole summary fact lines. To fit the address, it drops summary
+  lines from the end before cutting the description.
+- `write_new` writes the report file and never replaces a file.
+- In `craft` the features are `problem-report` and `problem-report-diagnostics`. An app that passes a snapshot to
+  `Section::computer` also enables `platform-diagnostics`, which has the snapshot.
+
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
 - `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut

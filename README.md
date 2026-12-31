@@ -478,6 +478,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   `craft-print`'s RGB transport, application-managed.
 - [`craft-print`](crates/print/README.md): PDF submission to CUPS and Windows, printer discovery,
   duplex/copies/colour and driver preferences. PDF generation stays in each app.
+- [`craft-problem-report`](crates/problem-report/README.md): the text of a problem report for the Help menu:
+  summary, sections, masks for private names, size limits, a filled-in GitHub issue and the report file. It has
+  no interface and sends nothing. Partly from LightCraft.
 - [`craft-proof`](crates/proof/README.md): proofing per language (spelling, suggestions, grammar,
   hyphenation, a Hunspell reader, user words, Language packs). The word lists and patterns are
   craft-i18n's `language-data/`, embedded at build time from `CRAFT_I18N_DIR`: English and the
