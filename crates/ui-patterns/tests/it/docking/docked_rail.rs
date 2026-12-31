@@ -3,8 +3,8 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_theme::{AppSizes, SizeValue};
-use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, GroupAt, GroupDrag, PanelSpec, PanelSpecs};
+use craft_ui::contract::{Bind, BodyCx, Props as _, Role, Show as _, Tracked};
+use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, GroupAt, GroupDrag, GroupGrip, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 const RAIL: usize = 1;
 const CANVAS: usize = 2;
+const OTHER: usize = 3;
 
 /// More tools than one column of the room shows.
 const TOOLS: u8 = 20;
@@ -27,11 +28,17 @@ const TOOLS: u8 = 20;
 const ROOM: Vec2 = Vec2::new(600.0, 300.0);
 
 #[derive(craft_ui::contract::PlainData)]
-struct Specs;
+struct Specs {
+    tools: u8,
+}
 
 impl PanelSpecs<usize> for Specs {
     fn spec(&self, panel: &usize) -> PanelSpec {
-        if *panel == RAIL { PanelSpec::new("Toolbar").grid(DockGrid::rail(usize::from(TOOLS))) } else { PanelSpec::new("Canvas") }
+        match *panel {
+            RAIL => PanelSpec::new("Toolbar").grid(DockGrid::rail(usize::from(self.tools))),
+            CANVAS => PanelSpec::new("Canvas").canvas(),
+            _ => PanelSpec::new("Other panel"),
+        }
     }
 }
 
@@ -59,7 +66,9 @@ impl DockPanels<usize> for Panels {
 
     fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
         if !panels.contains(&RAIL) {
-            if let GroupAt::Show(rect) = at {
+            if panels == [CANVAS]
+                && let GroupAt::Show(rect) = at
+            {
                 self.canvas.set(rect);
             }
             return None;
@@ -99,7 +108,7 @@ fn area(
     hit_target: Option<f32>,
 ) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>, Rc<Cell<Rect>>) {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs { tools }));
     let slots = (0..tools).map(|id| ToolSlot::new(u32::from(id), vec![RailTool::new(id, EditCommands::Undo)])).collect();
     let canvas = Rc::new(Cell::new(Rect::NOTHING));
     let mut panels = Panels { hosted, slots: Tracked::new(slots), last: Tracked::new(LastUsed::default()), canvas: Rc::clone(&canvas) };
@@ -177,6 +186,39 @@ fn a_rail_the_dock_shows_itself_keeps_the_height_of_its_split() {
     let root = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![RAIL], 0), Node::tabs(vec![CANVAS], 0));
     let (_fixture, _, canvas) = area(root, (TOOLS, Hosted::ByDock), Direction::Ltr, None);
     assert!((canvas.get().top() - ROOM.y / 2.0).abs() < ROOM.y / 10.0, "the canvas starts halfway down: {:?}", canvas.get());
+}
+
+/// A rail sharing a tab group keeps the height saved for the split, even while the rail is active.
+#[trial]
+fn a_rail_sharing_a_tab_group_keeps_the_height_of_its_split() {
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![RAIL, OTHER], 0), Node::tabs(vec![CANVAS], 0));
+    let (fixture, _, canvas) = area(root, (5, Hosted::InTree), Direction::Ltr, None);
+    assert!(!fixture.by_role(Role::TOOLBAR).is_empty(), "the active rail shows");
+    assert!((canvas.get().top() - ROOM.y / 2.0).abs() < ROOM.y / 10.0, "the canvas starts halfway down: {:?}", canvas.get());
+}
+
+/// The marks follow the grip's placement even when the strip is longer across the other axis.
+#[trial]
+fn a_rail_grip_paints_its_marks_along_the_requested_axis() {
+    for (down, size) in [(false, Vec2::new(36.0, 48.0)), (true, Vec2::new(48.0, 36.0))] {
+        let strip = Rect::from_min_size(Pos2::new(40.0, 40.0), size);
+        let mut fixture = Fixture::new(move |ui| {
+            GroupGrip::new(DragUnit::Group(RAIL), PanelKey::of(&RAIL)).label("Toolbar").ticks(true).ticks_down(down).show_at(ui, strip);
+        });
+        fixture.room(ROOM).settle();
+        let ink = StyleCx::with_root(fixture.ctx(), |cx| cx.color(cx.tokens.color.line.grip).egui());
+        let marks = fixture
+            .frame_shapes()
+            .into_iter()
+            .find_map(|shape| {
+                let egui::Shape::Mesh(mesh) = &shape else { return None };
+                let rect = shape.visual_bounding_rect();
+                (strip.contains_rect(rect) && mesh.vertices.len() > 4 && mesh.vertices.iter().all(|vertex| vertex.color == ink)).then_some(rect)
+            })
+            .expect("the strip shows its marks");
+        let (along, across) = if down { (marks.height(), marks.width()) } else { (marks.width(), marks.height()) };
+        assert!(along > across, "the marks in {strip:?} run along {marks:?}, down {down}");
+    }
 }
 
 /// A rail docked beside the canvas keeps the whole height and the grip on top of its columns.

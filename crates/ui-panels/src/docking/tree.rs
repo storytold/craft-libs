@@ -70,8 +70,9 @@ impl<'a, P> FrameRules<'a, P> {
     }
 
     /// The least and the most height of a tool rail that is a row of the tree ([`stacked_leaves`]), its grip included:
-    /// it shows no tab strip, and a row taller than its buttons would leave empty room beside the canvas. `None` for a
-    /// panel that is no rail, which keeps the panel's `limits`.
+    /// it shows no tab strip, and a row taller than its buttons would leave empty room beside the canvas. The panel
+    /// keeps its `limits` for `None` or an invalid pair. Both heights must be finite and between zero and
+    /// [`SizeLimits::BOUND`], inclusive, with the least no greater than the most.
     #[must_use]
     pub fn rail_heights(mut self, heights: &'a dyn Fn(&P) -> Option<[f32; 2]>) -> Self {
         self.rail_heights = Some(heights);
@@ -447,7 +448,13 @@ struct Sizer<'r, 'a, P> {
 impl<'r, 'a, P> Sizer<'r, 'a, P> {
     fn new(root: &'r Node<P>, rules: &'r FrameRules<'a, P>, sizes: &'r DockSizes) -> Self {
         let rails = rules.rail_heights.map_or_else(Vec::new, |heights| {
-            stacked_leaves(root).into_iter().filter_map(|(node, panel)| heights(panel).map(|heights| (node, heights))).collect()
+            stacked_leaves(root)
+                .into_iter()
+                .filter_map(|(node, panel)| {
+                    let [least, most] = heights(panel)?;
+                    (0.0 <= least && least <= most && most <= SizeLimits::BOUND).then_some((node, [least, most]))
+                })
+                .collect()
         });
         Sizer { rules, sizes, rails }
     }
@@ -506,7 +513,7 @@ impl<'r, 'a, P> Sizer<'r, 'a, P> {
                 }
                 max = max.max(min);
                 if let Some([least, most]) = self.rail(node) {
-                    (min.y, max.y) = (least.min(bound), most.max(least).min(bound));
+                    (min.y, max.y) = (least, most);
                 // A hidden strip takes no room (`Node::Tabs::tabs_hidden`): the body starts at the group's top.
                 } else if !*tabs_hidden && !self.stripless(panels) {
                     min.y = (min.y + sizes.open_strip()).min(bound);

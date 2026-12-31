@@ -36,6 +36,8 @@ struct Palette {
     object_rows: usize,
     /// How many rows Hide's submenu has after its first.
     hide_rows: Cell<usize>,
+    /// Whether the palette sets a popup region around its menu.
+    menu_region: bool,
     /// The builder of the window [`Palette::dialog`], which the app opens with egui itself while this is set.
     dialog: RefCell<Option<ViewportBuilder>>,
     /// Whether the user switches to another app in each frame, after the main window's pass has asked the system whether the
@@ -52,12 +54,12 @@ impl Palette {
     /// The palette on `os` with Add and Object open, the system's focus in Object's window and the pointer off its rows.
     /// Returns Object's window too.
     fn with_object_open(os: Os) -> (Self, ViewportId) {
-        Self::with_object_of(os, 40, 40.0)
+        Self::with_object_of(os, 40, 40.0, false)
     }
 
     /// [`with_object_open`](Self::with_object_open) with `rows` rows below the submenus of Object, for the palette whose
-    /// window's top is at `top`.
-    fn with_object_of(os: Os, rows: usize, top: f32) -> (Self, ViewportId) {
+    /// window's top is at `top`. With `menu_region`, the palette sets a popup region of its own.
+    fn with_object_of(os: Os, rows: usize, top: f32, menu_region: bool) -> (Self, ViewportId) {
         let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
         let system = Arc::new(FakeSystem::new());
         let windows = Windows::with(InstallSpec::new(shell, system.clone()));
@@ -69,6 +71,7 @@ impl Palette {
             hide_enabled: Cell::new(true),
             object_rows: rows,
             hide_rows: Cell::default(),
+            menu_region,
             dialog: RefCell::default(),
             leaves: Cell::new(false),
         };
@@ -105,6 +108,21 @@ impl Palette {
         self.frame()
     }
 
+    fn with_menu_region(&self, ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+        if self.menu_region {
+            let region = Rect::from_min_size(Pos2::new(0.0, 8.0), Vec2::new(180.0, 100.0));
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(PopupRegion::new(Some(region)));
+                },
+                show,
+            );
+        } else {
+            show(ui);
+        }
+    }
+
     fn frame(&self) -> Out {
         self.windows.frame(vec![], vec![], |ui| {
             if self.leaves.get() {
@@ -115,16 +133,19 @@ impl Palette {
             let contained = |scope: &mut Overrides| {
                 scope.values.set(PopupRegion::new(Some(below_bars)));
             };
-            let palette = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            let menu = |ui: &mut Ui| {
                 let add = Button::new("Add").show(ui);
                 Menu::new("Add menu").opened_by(&add, Trigger::Click).show(ui, |ui, _| {
                     Menu::submenu_row(ui, "Object", |ui, _| {
                         MenuItem::new("Group").show(ui);
-                        Menu::submenu_row_enabled(ui, "Hide", self.hide_enabled.get(), |ui, _| {
-                            MenuItem::new("Selection").show(ui);
-                            for at in 0..self.hide_rows.get() {
-                                MenuItem::new(format!("Kind {at}")).show(ui);
-                            }
+                        // Object opens in a new window, so set a region there too for the Hide submenu.
+                        self.with_menu_region(ui, |ui| {
+                            Menu::submenu_row_enabled(ui, "Hide", self.hide_enabled.get(), |ui, _| {
+                                MenuItem::new("Selection").show(ui);
+                                for at in 0..self.hide_rows.get() {
+                                    MenuItem::new(format!("Kind {at}")).show(ui);
+                                }
+                            });
                         });
                         Menu::submenu_row(ui, "Lock", |ui, _| {
                             MenuItem::new("Layers").show(ui);
@@ -135,6 +156,7 @@ impl Palette {
                     });
                 });
             };
+            let palette = |ui: &mut Ui, _: &mut BodyCx<'_>| self.with_menu_region(ui, menu);
             with_env(ui, contained, |ui| Floating::palette().show(ui, palette));
             if let Some(builder) = &*self.dialog.borrow() {
                 ui.ctx().show_viewport_immediate(Self::dialog(), builder.clone(), |_, _| {});
@@ -181,21 +203,24 @@ impl Palette {
 }
 
 /// A submenu that opens from a palette's menu and has more rows than fit under its row is as tall as the room around the
-/// palette and stands inside it, though the window of the menu it opens from is short.
+/// palette and stands inside it, though the window of the menu it opens from is short and may set a popup region.
 #[trial]
 fn a_long_submenu_of_a_palettes_menu_takes_the_height_of_the_screen() {
     let rows =
         |out: &Out, window: ViewportId| (0..60).filter_map(|at| Palette::text(out, window, &format!("Kind {at}"))).fold(Rect::NOTHING, Rect::union);
     for os in [Os::Windows, Os::Linux, Os::Mac] {
-        for top in [40.0, 440.0] {
-            let (palette, object) = Palette::with_object_of(os, 6, top);
+        for (top, region) in [(40.0, false), (440.0, false), (40.0, true), (440.0, true)] {
+            let (palette, object) = Palette::with_object_of(os, 6, top, region);
             palette.hide_rows.set(60);
             let hide = palette.open_hide(object);
             let out = palette.run(PAST_THE_WAIT);
             let shown = rows(&out, hide);
-            assert!(shown.height() > 0.8 * MAIN.y, "{os:?}, palette at {top}: the rows take {shown:?}");
+            assert!(shown.height() > 0.8 * MAIN.y, "{os:?}, palette at {top}, region {region}: the rows take {shown:?}");
             let window = palette.windows.facts(hide).inner_rect.expect("the submenu's window is placed");
-            assert!(Rect::from_min_size(Pos2::ZERO, MAIN).contains_rect(window), "{os:?}, palette at {top}: the submenu is at {window:?}");
+            assert!(
+                Rect::from_min_size(Pos2::ZERO, MAIN).contains_rect(window),
+                "{os:?}, palette at {top}, region {region}: the submenu is at {window:?}"
+            );
         }
     }
 }

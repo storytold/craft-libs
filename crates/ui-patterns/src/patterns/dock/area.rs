@@ -1026,7 +1026,7 @@ impl StackedRail {
                 scene.hosted_measure(shown, ui, |ui| panels.borrow_mut().group_view(members, active, ui, GroupAt::Measure(view.width()), body))
             })
         });
-        let Some(height) = height else { return };
+        let Some(height) = height.filter(|height| height.is_finite() && *height >= 0.0) else { return };
         // A flat rail is as tall as its rows. Another one scrolls in less, down to one row.
         let grip = scene.sizes.grip;
         let one = self.grid.width(1) + grip;
@@ -3323,12 +3323,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
-    /// The grip strip on top of a tool rail the host shows itself: the dock's grip marks over a band that drags the
+    /// The grip strip of a tool rail the host shows itself: the dock's grip marks over a band that drags the
     /// group. A memoized view ([`rail_grip`]) held to the strip, so a frame whose input is elsewhere replays it, as the
     /// column bars and the groups' tab rows replay. A drag of it carries `size`, the group's size, which the group floats
     /// at, and the size its window opens at when the group takes up its steps ([`Self::stepped_out`]). Returns the
     /// grip's id.
-    fn rail_grip(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, (anchor, shown): (&P, &P), strip: Rect, size: Vec2) -> Option<Id> {
+    fn rail_grip(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, (anchor, shown): (&P, &P), strip: Rect, size: Vec2, flat: bool) -> Option<Id> {
         let scene = self.scene;
         let label = Label::from(scene.spec(shown).label.as_str().to_owned());
         // The grip is the group's bar source (`SourceKind::GroupBar`): it carries the host's key for it.
@@ -3339,6 +3339,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 unit: DragUnit::Group(anchor.clone()),
                 active: PanelKey::of(shown),
                 movable: scene.permissions(shown).movable,
+                flat,
                 label,
                 key,
                 sent: Outbox::new(&mut sent),
@@ -3749,7 +3750,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // A host view took the group: a rail's grip drags the group, as the band of a group's header does.
         let Some((output, stepped)) = output else {
             if strip.is_positive()
-                && let Some(node) = self.rail_grip(ui, body, (anchor, shown), strip, rect.size())
+                && let Some(node) = self.rail_grip(ui, body, (anchor, shown), strip, rect.size(), flat)
                 && reports
             {
                 self.report.sources.push(DockSource::new(SourceKind::GroupBar(anchor.clone()), strip, node));
@@ -6325,6 +6326,7 @@ struct RailGrip<'a, P> {
     unit: DragUnit<P>,
     active: PanelKey,
     movable: bool,
+    flat: bool,
     label: Label,
     /// The host's script name of the grip, from `DockPanels::source_key`.
     #[memo_props(hash = "a key text is a plain value")]
@@ -6336,8 +6338,12 @@ struct RailGrip<'a, P> {
 /// Returns the grip's id.
 fn rail_grip<P: Clone + Hash + Send + Sync + 'static>(props: &mut RailGrip<'_, P>, ui: &mut Ui) -> Id {
     let strip = ui.max_rect();
-    let grip =
-        GroupGrip::new(props.unit.clone(), props.active).ticks(true).movable(props.movable).ghost(props.label.clone()).label(props.label.clone());
+    let grip = GroupGrip::new(props.unit.clone(), props.active)
+        .ticks(true)
+        .ticks_down(props.flat)
+        .movable(props.movable)
+        .ghost(props.label.clone())
+        .label(props.label.clone());
     let grip = match &props.key {
         Some(key) => grip.automation_key(key.clone()),
         None => grip,
