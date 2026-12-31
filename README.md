@@ -397,6 +397,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-model-list`](crates/model-list/README.md): the list of models that a runner can offer for download, with
+  the exact revision, size, SHA-256 and license of each. The reader leaves out a bad entry with a reason. The `check`
+  feature has the program `model-list-check`, which asks the hosts whether the entries are right.
 - [`craft-model-store`](crates/model-store/README.md): the AI models that a program has installed. A worker
   process downloads the files, goes on after a cut-off, and checks the size and SHA-256 of each one before the
   model takes its place. The list of models and the program stay in the app. Native only.

@@ -1618,6 +1618,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-model-list",
  "craft-model-store",
  "craft-naming",
  "craft-native-crash",
@@ -2360,6 +2361,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-model-list",
  "craft-model-store",
  "craft-naming",
  "craft-native-crash",
@@ -4550,6 +4552,20 @@ dependencies = [
  "encoding_rs",
  "jiff",
  "proptest",
+]
+
+[[package]]
+name = "craft-model-list"
+version = "0.1.0"
+dependencies = [
+ "craft-http-server",
+ "craft-http-url",
+ "craft-model-list",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]
