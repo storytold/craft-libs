@@ -574,9 +574,10 @@ impl<V: NumberValue> Ruled<V> {
 
     /// Whether `text` is the number that the field shows for `start`, in any spelling (`4.0` for `4`), in a field that
     /// reads a number without a unit in another unit than the one it shows. Read as typed, it would change the value
-    /// though the number stays. With the unit in the text itself, a number without it is an edit.
+    /// though the number stays. With the unit in the text itself, a number without it is an edit. A parser of the host's
+    /// own reads every text its way.
     fn restates_shown(&self, text: &str, start: &V) -> bool {
-        if self.affixes.is_some() || self.mixed || !is_plain(text) || has_product_sign(text) {
+        if self.affixes.is_some() || self.mixed || self.inner.has_primary_reader() || !is_plain(text) || has_product_sign(text) {
             return false;
         }
         // A strict field reports a wrong decimal mark.
