@@ -241,6 +241,10 @@ fn convert_url(
         Some(v) => v,
         None => return Err(()),
     };
+    // Craft patch (limit of a drawing)
+    if cache.is_over_limit() || !cache.count_elements(node_with_primitives.descendants().count()) {
+        return Err(());
+    }
     let primitives = collect_children(
         &node_with_primitives,
         primitive_units,

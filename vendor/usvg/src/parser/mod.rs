@@ -37,7 +37,8 @@ pub enum Error {
     /// Compressed SVG must use the GZip algorithm.
     MalformedGZip,
 
-    /// We do not allow SVG with more than 1_000_000 elements for security reasons.
+    // Craft patch (limit of a drawing)
+    /// The drawing converts more elements than [`Options::max_elements`].
     ElementsLimitReached,
 
     /// SVG doesn't have a valid size.
