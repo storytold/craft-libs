@@ -57,22 +57,27 @@ pub(super) struct Volume {
     pub(super) free_bytes: Option<u64>,
 }
 
-/// The facts about `path`, or about the nearest folder above it that exists. This can wait for as long as a network share or a
+/// The facts about `path`, or about the nearest folder above it that exists. A link on the way whose target is missing leaves
+/// the volume unknown, since the folder of the link can be on another one. This can wait for as long as a network share or a
 /// drive needs.
 pub(super) fn read(path: &Path) -> Option<FolderFacts> {
     #[cfg(windows)]
     let _quiet = craft_win32::volume::NoPrompts::for_current_thread();
     let path = std::path::absolute(path).ok()?;
-    let mut existing = path.as_path();
+    // Without a separator at the end, which would make the system follow a link there and refuse a file.
+    let path = path.components().as_path();
+    let mut existing = path;
     // Any other error, such as that of a share that is gone, belongs to the volume that has the path.
     let metadata = loop {
         match std::fs::metadata(existing) {
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => existing = existing.parent()?,
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) && !is_link(existing) => {
+                existing = existing.parent()?;
+            }
             answer => break answer,
         }
     };
     let access_denied = metadata.as_ref().is_err_and(|error| error.kind() == ErrorKind::PermissionDenied);
-    let not_downloaded = metadata.as_ref().ok().filter(|_| existing == path.as_path()).and_then(not_downloaded);
+    let not_downloaded = metadata.as_ref().ok().filter(|_| existing == path).and_then(not_downloaded);
     let real = resolved(existing);
     let is_file = metadata.is_ok_and(|metadata| metadata.is_file());
     // The name of a file says nothing about the folder that it is in.
@@ -88,11 +93,16 @@ pub(super) fn resolved(path: &Path) -> Option<PathBuf> {
             let rest = path.strip_prefix(known).unwrap_or(Path::new(""));
             return Some(if rest.as_os_str().is_empty() { real } else { real.join(rest) });
         }
-        if std::fs::symlink_metadata(known).is_ok_and(|metadata| metadata.is_symlink()) {
+        if is_link(known) {
             return None;
         }
     }
     Some(path.to_path_buf())
+}
+
+/// Whether `path`, without a separator at its end, is itself a link, also one whose target is missing.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
 }
 
 /// The facts from the volume and from the names of the path, as it is given and with its links followed. `None` when nothing is

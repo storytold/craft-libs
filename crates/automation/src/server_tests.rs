@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use craft_control_protocol::connections::Connections;
 use craft_ui::runtime::windows::WindowHost;
-use craft_ui::testing::trial;
+use craft_ui::testing::{Frames, trial};
 use serde_json::{Value, json};
 
-use super::{LIMIT_REACHED, MAX_REFUSING, Refusals, ServeOptions, ServerLimits, accepted, seated, serve_connection, serve_on, serve_with};
+use super::{LIMIT_REACHED, MAX_REFUSING, Refusals, ServeOptions, ServerLimits, Waiting, accepted, seated, serve_connection, serve_on, serve_with};
+use crate::control::ControlRequest;
 use crate::security::{AuthStep, MAX_CONNECTIONS};
 
 // A failed accept must wait before retrying, without losing successful accepts between failures.
@@ -169,4 +170,18 @@ fn a_refusal_past_the_drain_cap_closes_without_a_drain() {
     let replacement = refusals.try_acquire();
     assert!(replacement.is_some(), "a finished drain frees its slot");
     assert!(refusals.try_acquire().is_none(), "reusing a slot still observes the cap");
+}
+
+// An app that holds a request back between short passes is drawn, although no pass runs when the server looks.
+#[trial]
+fn a_pass_that_ended_since_the_last_look_shows_a_drawn_window() {
+    let mut frames = Frames::new();
+    let host = WindowHost::of(&frames.ctx);
+    let (request, _replies) = ControlRequest::new("ping", json!({}));
+    let hour = Duration::from_secs(3600);
+    let mut waiting = Waiting { dispatch: request.dispatch, deadline: Instant::now() + hour, pickup: hour, host: &host, seen: host.drawing() };
+    assert!(!waiting.is_drawn(), "no pass has run");
+    frames.frame(vec![], |_| {});
+    assert!(waiting.is_drawn(), "a pass ended since the last look");
+    assert!(!waiting.is_drawn(), "none has ended since then");
 }
