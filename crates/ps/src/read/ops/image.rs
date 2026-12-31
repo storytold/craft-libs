@@ -116,7 +116,8 @@ fn samples(ip: &mut Interp, p: &Params, comps: usize) -> R<(Vec<u8>, bool)> {
     let plane = p.w * p.h;
     let mut planes: Vec<Vec<u8>> = vec![Vec::new(); comps];
     let sources: Vec<Obj> = p.sources.iter().take(comps).cloned().collect();
-    let mut ended = vec![false; comps];
+    // Where the files of a component that gave nothing stood once settled.
+    let mut ended: Vec<Option<Vec<usize>>> = vec![None; comps];
     let mut stalled = 0;
     while planes.iter().any(|pl| pl.len() < plane) && stalled < 2 {
         let mut progress = false;
@@ -139,11 +140,15 @@ fn samples(ip: &mut Interp, p: &Params, comps: usize) -> R<(Vec<u8>, bool)> {
                             None => break,
                         }
                     }
-                    // Once at its end, a file has nothing new to settle on each later row.
-                    if !(v.is_empty() && *ended) {
+                    // Once at its end, a file has nothing new to settle on each later row, unless
+                    // another component read on in a file beneath it.
+                    if !v.is_empty() {
                         ip.srcs.settle(*id);
+                        *ended = None;
+                    } else if ended.as_ref() != Some(&ip.srcs.positions(*id)) {
+                        ip.srcs.settle(*id);
+                        *ended = Some(ip.srcs.positions(*id));
                     }
-                    *ended = v.is_empty();
                     v
                 }
                 _ => return err("typecheck"),

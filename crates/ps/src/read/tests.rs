@@ -1009,10 +1009,12 @@ fn an_image_read_by_procedures_steps_over_the_end_markers_of_its_filters() {
         ("/ASCII85Decode filter /FlateDecode filter", a85(&flate)),
         ("/ASCII85Decode filter /LZWDecode filter", a85(&lzw)),
     ] {
-        // Read by procedures, by the operator itself, and as two images from one filter.
+        // Read by procedures, by the operator itself (all together, and a component at a time), and as
+        // two images from one filter.
         for draw in [
             "2 2 8 [2 0 0 -2 0 2] {f s readstring pop} dup dup dup true 4 colorimage",
             "2 2 8 [2 0 0 -2 0 2] f false 4 colorimage",
+            "2 2 8 [2 0 0 -2 0 2] f f f f true 4 colorimage",
             "2 { 2 1 8 [2 0 0 -1 0 1] {f s readstring pop} dup dup dup true 4 colorimage } repeat",
         ] {
             let (c, converted) = run(&format!(
@@ -1020,8 +1022,33 @@ fn an_image_read_by_procedures_steps_over_the_end_markers_of_its_filters() {
             ));
             assert!(converted.warnings.is_empty(), "{filters} {draw}: {:?}", converted.warnings);
             assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{filters} {draw}: {c}");
+            // Every sample is there, and none was taken twice or lost to the look ahead.
+            assert_eq!(image_samples(&converted.pdf), painted(draw, &samples), "{filters} {draw}");
         }
     }
+}
+
+/// The decoded samples of a PDF's image XObjects, in the order they were written.
+fn image_samples(pdf: &[u8]) -> Vec<u8> {
+    let find = |from: usize, what: &[u8]| pdf[from..].windows(what.len()).position(|w| w == what).map(|p| from + p);
+    let (mut out, mut at) = (Vec::new(), 0);
+    while let Some(image) = find(at, b"/Subtype /Image") {
+        let s = find(image, b"stream").unwrap() + 6;
+        let s = s + if pdf[s] == b'\r' { 2 } else { 1 };
+        let e = find(s, b"endstream").unwrap();
+        out.extend(miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[s..e]).unwrap());
+        at = e;
+    }
+    out
+}
+
+/// The samples as `draw` paints them: with a source per component, each gives a row of one component at a time, and the
+/// PDF holds the four components of each pixel together.
+fn painted(draw: &str, samples: &[u8]) -> Vec<u8> {
+    if draw.contains("false 4 colorimage") {
+        return samples.to_vec();
+    }
+    samples.chunks(8).flat_map(|row| (0..2).flat_map(move |x| (0..4).map(move |c| row[c * 2 + x]))).collect()
 }
 
 /// Only an end marker is stepped over: the rest of the data, or a program that follows data
@@ -1079,6 +1106,84 @@ fn looking_for_an_end_marker_does_not_exhaust_the_reads() {
     srcs.settle(filter);
     assert!(!srcs.exhausted);
     assert_eq!(srcs.position(file), Some(2));
+}
+
+/// A look ahead that stops short in a file beneath leaves the filters over it as they were, for
+/// every filter that can sit there: the data that follows is all still read.
+#[test]
+fn a_look_ahead_that_stops_short_in_a_filter_beneath_loses_nothing() {
+    use super::source::{FilterParams, Source, Sources};
+    let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>().into_bytes();
+    let gap = vec![b' '; 1 << 16];
+    let flate = miniz_oxide::deflate::compress_to_vec_zlib(b"\x00A\x00B\x80", 6);
+    let digits = a85(b"\x00A\x00B").replace("\r\n~>", "").into_bytes();
+    let (first, rest) = digits.split_at(5.min(digits.len()));
+    for (name, beneath, data) in [
+        // `00 41`, the whitespace, then another run and the end of the data.
+        ("hex", &[b"ASCIIHexDecode".as_slice()][..], [&b"0041"[..], &gap, b"004280>"].concat()),
+        ("half a digit pair", &[b"ASCIIHexDecode"], [&b"00410"[..], &gap, b"04280>"].concat()),
+        ("ascii85", &[b"ASCII85Decode"], [first, &gap, rest, b"J,~>"].concat()),
+        ("hex over a sub-file", &[b"SubFileDecode", b"ASCIIHexDecode"], [&b"0041"[..], &gap, b"004280>"].concat()),
+        ("flate over hex", &[b"ASCIIHexDecode", b"FlateDecode"], [hex(&flate), gap.clone(), b">".to_vec()].concat()),
+    ] {
+        // How much may still be read when the marker is looked for: far too little, just what the
+        // whitespace takes, and enough.
+        for left in [3, 100, 1 << 16, 1 << 20] {
+            let mut srcs = Sources::default();
+            let mut at = srcs.add(Source::bytes(data.clone()));
+            for f in beneath.iter().chain([&b"RunLengthDecode".as_slice()]) {
+                let (filter, _) = srcs.filter(at, f, &FilterParams::default(), usize::MAX).unwrap();
+                at = srcs.add(filter);
+            }
+            assert_eq!(srcs.read(at), Some(b'A'), "{name}");
+            srcs.max_read = srcs.read + left;
+            srcs.settle(at);
+            assert!(!srcs.exhausted, "{name}, {left} left");
+            srcs.max_read = u64::MAX;
+            assert_eq!([srcs.read(at), srcs.read(at)], [Some(b'B'), None], "{name}, {left} left");
+        }
+    }
+}
+
+/// The same for a look ahead that stops short inside an `eexec` section.
+#[test]
+fn a_look_ahead_that_stops_short_in_an_eexec_section_loses_nothing() {
+    use super::source::{FilterParams, Source, Sources};
+    let mut r = 55665u16;
+    let cipher: Vec<u8> = b"....41   42>Y"
+        .iter()
+        .map(|p| {
+            let c = p ^ (r >> 8) as u8;
+            r = (u16::from(c).wrapping_add(r)).wrapping_mul(52845).wrapping_add(22719);
+            c
+        })
+        .collect();
+    let data = cipher.iter().map(|c| format!("{c:02x}")).collect::<String>();
+    // Whitespace between the digits of the byte after `41`.
+    let data = [&data.as_bytes()[..13], &[b' '; 1 << 16], &data.as_bytes()[13..]].concat();
+    let mut srcs = Sources::default();
+    let file = srcs.add(Source::bytes(data));
+    let section = srcs.add(Source::eexec(file));
+    let (filter, _) = srcs.filter(section, b"ASCIIHexDecode", &FilterParams::default(), usize::MAX).unwrap();
+    let filter = srcs.add(filter);
+    assert_eq!(srcs.read(filter), Some(b'A'));
+    srcs.max_read = srcs.read + 1000;
+    srcs.settle(filter);
+    assert!(!srcs.exhausted);
+    srcs.max_read = u64::MAX;
+    assert_eq!([srcs.read(filter), srcs.read(filter)], [Some(b'B'), None]);
+    assert_eq!(srcs.read(section), Some(b'Y'));
+}
+
+/// A component at its end still steps over its marker when another component reads what stood
+/// before it in the file they share.
+#[test]
+fn a_component_that_ended_finds_its_marker_after_another_component_reads_on() {
+    let (c, converted) = run("/a currentfile /ASCIIHexDecode filter /RunLengthDecode filter def /k 0 def \
+         { 1 2 8 [1 0 0 -2 0 2] a { k 0 eq { /k 1 def currentfile 1 string readstring pop } { (X) } ifelse } (C) true 3 colorimage } exec\n\
+         80B>\n0 0 10 10 rectfill");
+    assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+    assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{c}");
 }
 
 /// A component whose data ended early is padded, without looking for its end marker again on
