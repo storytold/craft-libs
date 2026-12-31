@@ -622,6 +622,14 @@ pub struct HandTool {
     pub options: NavigationOptions,
     /// The view and pointer when the drag began.
     start: Option<(CanvasView, Pos2)>,
+    /// The view and pointer the drag maps from: `start`, rebased to the settled target when a wheel zoom lands
+    /// during the drag, so the next drag pans from the zoomed view instead of undoing it. `start` itself stays
+    /// the press-time view `cancel` restores.
+    base: Option<(CanvasView, Pos2)>,
+    /// The zoom the drag last emitted through [`ToolContext::pan_view`], or the settled target's zoom at the press
+    /// before any drag, so a zoom that lands between drags is told from an ease still running at the press and from
+    /// the drag's own emission of the displayed zoom.
+    seen_zoom: Option<f64>,
     /// The pointer at the previous drag pass: a drag step is the flick's input.
     last: Pos2,
     flick: FlickPan,
@@ -640,6 +648,8 @@ impl HandTool {
         Self {
             options,
             start: None,
+            base: None,
+            seen_zoom: None,
             last: Pos2::ZERO,
             flick: FlickPan::default(),
             birds_eye: None,
@@ -725,6 +735,19 @@ impl HandTool {
     fn drag_offset(offset: egui::Vec2, cx: &ToolContext<'_>) -> egui::Vec2 {
         cx.space().map_or(offset, |space| whole_device_pixels(offset, space.pixels_per_point))
     }
+
+    /// Rebases the drag mapping when the settled target's zoom moved since the last drag or release read it, to
+    /// `(target, last)`: the pan that follows applies from the last pointer, not the press, so it does not re-pan
+    /// what the drag already panned. A zoom still easing at the press leaves `start` the mapping, as before.
+    fn rebase_on_zoom(&mut self, cx: &ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let target = space.target();
+        let changed = self.seen_zoom.is_some_and(|seen| seen > 0.0 && (target.zoom - seen).abs() > 1e-6 * seen);
+        self.seen_zoom = Some(target.zoom);
+        if changed {
+            self.base = Some((target, self.last));
+        }
+    }
 }
 
 impl CanvasTool for HandTool {
@@ -761,6 +784,8 @@ impl CanvasTool for HandTool {
         // Use the retained center so a zero-distance pan cannot report display pixel alignment as movement.
         // During a zoom ease, a real drag still takes over from the currently displayed view.
         self.start = cx.space().map(|space| (if space.easing() { space.view } else { space.target() }, pointer.pos));
+        self.base = self.start;
+        self.seen_zoom = cx.space().map(|space| space.target().zoom);
         self.last = pointer.pos;
         self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
             cx.space()
@@ -789,13 +814,18 @@ impl CanvasTool for HandTool {
             cx.request_repaint();
             return;
         }
-        let Some((view, from)) = self.start else { return };
+        if self.start.is_none() {
+            return;
+        }
+        self.rebase_on_zoom(cx);
+        let Some((view, from)) = self.base.or(self.start) else { return };
         let delta = pointer.pos - self.last;
         self.last = pointer.pos;
         let mut next = view;
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         self.limit_pan(&view, &mut next, cx);
         cx.pan_view(next, self.scroll_all);
+        self.seen_zoom = Some(next.zoom);
         self.flick.drag(pointer.time, delta);
         if delta != egui::Vec2::ZERO {
             cx.request_repaint();
@@ -806,10 +836,15 @@ impl CanvasTool for HandTool {
         if let Some(mut overview) = self.birds_eye.take() {
             overview.move_to(pointer.pos);
             self.start = None;
+            self.base = None;
+            self.seen_zoom = None;
             cx.set_view(overview.restored());
             return;
         }
-        let Some((view, from)) = self.start.take() else { return };
+        let Some((start_view, start_from)) = self.start.take() else { return };
+        self.rebase_on_zoom(cx);
+        let (view, from) = self.base.take().unwrap_or((start_view, start_from));
+        self.seen_zoom = None;
         let mut next = view;
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         // The drag's own end, before the glide: the same limit the drag stops at.
@@ -836,6 +871,8 @@ impl CanvasTool for HandTool {
         if let Some((view, _)) = self.start.take() {
             cx.set_view(view);
         }
+        self.base = None;
+        self.seen_zoom = None;
         self.flick.stop();
     }
 

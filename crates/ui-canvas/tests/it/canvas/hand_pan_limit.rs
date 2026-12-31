@@ -15,7 +15,7 @@ use craft_ui::canvas::{
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Event, Key, Modifiers, Pos2, Rect};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2};
 
 /// The document of the issue's measured rows: 3000 by 2000 px.
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
@@ -109,6 +109,8 @@ fn middle(at: Pos2, pressed: bool) -> Event {
 struct Rig {
     fixture: Fixture,
     view: Rc<Cell<CanvasView>>,
+    /// The view to ease from on the next pass, set by [`ease_to`](Self::ease_to).
+    ease_from: Rc<Cell<Option<CanvasView>>>,
 }
 
 impl Rig {
@@ -129,11 +131,16 @@ impl Rig {
         let document = target.bounds().size();
         let start = CanvasView::new(VIEW, Point::new(document.width / 2.0, document.height / 2.0), zoom);
         let view = Rc::new(Cell::new(start));
-        let (shown_tool, shown_set, shown_view) = (Rc::clone(&tool), Rc::clone(&set), Rc::clone(&view));
+        let ease_from = Rc::new(Cell::new(None));
+        let (shown_tool, shown_set, shown_view, shown_ease) = (Rc::clone(&tool), Rc::clone(&set), Rc::clone(&view), Rc::clone(&ease_from));
         let mut fixture = Fixture::new(move |ui| {
             let current = shown_view.get();
             let mut reply = None;
-            let shown = Canvas::new("Document").document(target).navigation(navigation).view(current).show_at(ui, VIEW, |ui, body| {
+            let mut canvas = Canvas::new("Document").document(target).navigation(navigation).view(current);
+            if let Some(from) = shown_ease.take() {
+                canvas = canvas.ease_from(from, None);
+            }
+            let shown = canvas.show_at(ui, VIEW, |ui, body| {
                 if let Some(pass) = tool_pass(&body.env) {
                     let mut held = shown_set.borrow_mut();
                     let mut host = ToolHost::new();
@@ -146,11 +153,22 @@ impl Rig {
             shown_view.set(reply.as_ref().and_then(|reply| reply.view).or(shown.output.view).unwrap_or(current));
         });
         fixture.room(VIEW.size()).settle();
-        Rig { fixture, view }
+        Rig { fixture, view, ease_from }
     }
 
     fn view(&self) -> CanvasView {
         self.view.get()
+    }
+
+    /// Starts a zoom ease to `zoom` from the view shown and runs its first frame, leaving the ease running for the
+    /// next press. The target stays given after the first frame, so the ease keeps paying out.
+    fn ease_to(&mut self, zoom: f64) {
+        let from = self.view();
+        let mut target = from;
+        target.zoom = zoom;
+        self.ease_from.set(Some(from));
+        self.view.set(target);
+        self.tick(FRAME, Vec::new());
     }
 
     /// The view's rect the canvas gave back: the trials measure the issue's image area, so check the rig really has it.
@@ -583,4 +601,81 @@ fn a_wheel_scroll_with_overscroll_on_stops_at_the_scroll_bar_range() {
     let got = rig.view().center.y;
     let limit = past_start(Axis::Y, 1.0);
     assert!((got - limit).abs() <= SHOWN, "the wheel stops at the drag's limit: {got} against {limit}");
+}
+
+/// An Alt-wheel zoom during a Hand drag at the overscroll limit persists through the drag that follows it, and that
+/// drag still stops at the limit at the new zoom (photocraft#35359). The held drag stands at the limit, so a drag
+/// that recomputes from the press would lose the zoom, and one that ignores the limit would pass it.
+#[trial]
+fn alt_wheel_zoom_persists_during_a_hand_drag_at_the_overscroll_limit() {
+    let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
+    let (from, to) = gesture(Axis::X, true, full_drag(Axis::X));
+    // A first drag leaves the centre at 100, so the held drag that follows reaches the limit.
+    rig.drag(from, to, 7);
+    assert!((rig.view().center.x - 100.0).abs() < SHOWN, "the first drag leaves the centre at 100: {:?}", rig.view().center);
+    rig.press(from);
+    rig.drag_to(from, to, 7, FRAME);
+    let at_limit = rig.view().center.x;
+    assert!((at_limit - past_start(Axis::X, 1.0)).abs() < SHOWN, "the held drag stands at the limit: {at_limit}");
+    // The wheel zooms about the held pointer, through the canvas's own settle.
+    rig.tick(
+        FRAME,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::ALT,
+            source: MouseWheelSource::Wheel,
+        }],
+    );
+    let zoomed = rig.view();
+    assert!(zoomed.zoom > 1.0, "the Alt-wheel zooms while the drag is held: {zoomed:?}");
+    // Dragging further the same way must keep the zoom and stop at the limit at that zoom.
+    let further = to + Vec2::new(30.0, 0.0);
+    rig.drag_to(to, further, 3, FRAME);
+    let dragged = rig.view();
+    assert!((dragged.zoom - zoomed.zoom).abs() < 1e-9, "the drag keeps the wheel's zoom: {zoomed:?} -> {dragged:?}");
+    assert!(
+        dragged.center.x >= past_start(Axis::X, zoomed.zoom) - SHOWN,
+        "the drag stays at the limit at the new zoom: {dragged:?}, limit {}",
+        past_start(Axis::X, zoomed.zoom)
+    );
+    rig.release(further, FRAME);
+    let released = rig.view();
+    assert!((released.zoom - zoomed.zoom).abs() < 1e-9, "the release keeps the wheel's zoom: {zoomed:?} -> {released:?}");
+    assert!(
+        released.center.x >= past_start(Axis::X, zoomed.zoom) - SHOWN,
+        "the release stays at the limit at the new zoom: {released:?}, limit {}",
+        past_start(Axis::X, zoomed.zoom)
+    );
+}
+
+/// A press that interrupts a zoom ease takes over from the displayed zoom, and the drags that follow keep the
+/// cumulative whole-device-pixel rounding of the press: two moves of 10.4 points pan 10 then 21 points in total, not
+/// 10 then 10. The first drag emits the displayed zoom; mistaking that own emission for a fresh zoom would reset the
+/// anchor to the last pointer and lose the second move's fraction.
+#[trial]
+fn a_hand_drag_interrupting_a_zoom_ease_keeps_cumulative_whole_pixel_rounding() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.animated_zoom) = (true, false, true));
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    rig.ease_to(2.0);
+    let from = Pos2::new(500.0, VIEW.center().y);
+    let first = from + Vec2::new(10.4, 0.0);
+    let second = from + Vec2::new(20.8, 0.0);
+    rig.press(from);
+    rig.drag_to(from, first, 1, FRAME);
+    let after_first = rig.view();
+    assert!(after_first.zoom > 1.0 && after_first.zoom < 2.0, "the press interrupts the ease at the displayed zoom: {after_first:?}");
+    rig.drag_to(first, second, 1, FRAME);
+    let after_second = rig.view();
+    assert!((after_second.zoom - after_first.zoom).abs() < 1e-9, "the second drag keeps the interrupted zoom: {after_first:?} -> {after_second:?}");
+    let want = after_first.center.x - 11.0 / after_first.zoom;
+    assert!(
+        (after_second.center.x - want).abs() < 0.25,
+        "the second drag rounds from the press: {after_first:?} -> {after_second:?}, want centre x {want}"
+    );
+    rig.release(second, FRAME);
+    let released = rig.view();
+    assert!((released.zoom - after_first.zoom).abs() < 1e-9, "the release keeps the interrupted zoom: {after_first:?} -> {released:?}");
+    assert!((released.center.x - want).abs() < 0.25, "the release rounds from the press too: {after_second:?} -> {released:?}, want centre x {want}");
 }
