@@ -69,8 +69,37 @@ impl SettingsFiles for LocalStorageFiles {
     /// Copies the item to `<stem>.aside-<n>.<ext>` and removes it. A counter stands in for the native rule's
     /// timestamp, which the browser's `SystemTime` cannot give.
     fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
-        let from = key(path);
-        let Some(text) = self.items.get(&from)? else {
+        let copy = self.copy_aside(path)?;
+        self.items.remove(&key(path))?;
+        Ok(copy)
+    }
+
+    fn replace_damaged(&self, path: &Path, text: &str) -> io::Result<PathBuf> {
+        let copy = self.copy_aside(path)?;
+        if let Err(e) = self.write(path, text) {
+            // The damaged item is still in place, and each try makes a copy.
+            if let Err(left) = self.items.remove(&key(&copy)) {
+                log::warn!("settings: a copy of the damaged item stays after a failed save: {left}");
+            }
+            return Err(e);
+        }
+        Ok(copy)
+    }
+
+    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.put(&key(&crate::recovery::backup_path(path)), text)
+    }
+
+    /// Whether the items answer at all: the browser may block its storage.
+    fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        self.items.get(&key(dir)).map(|_| ())
+    }
+}
+
+impl LocalStorageFiles {
+    /// Copies the item of `path` to the first free `<stem>.aside-<n>.<ext>` and returns that path.
+    fn copy_aside(&self, path: &Path) -> io::Result<PathBuf> {
+        let Some(text) = self.items.get(&key(path))? else {
             return Err(io::Error::new(io::ErrorKind::NotFound, "nothing to move aside"));
         };
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("config");
@@ -82,18 +111,8 @@ impl SettingsFiles for LocalStorageFiles {
             }
             // The damaged text is kept whole even over the cap: it is the user's to recover.
             self.items.set(&key(&target), &text)?;
-            self.items.remove(&from)?;
             return Ok(target);
         }
         Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many damaged copies"))
-    }
-
-    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
-        self.put(&key(&crate::recovery::backup_path(path)), text)
-    }
-
-    /// Whether the items answer at all: the browser may block its storage.
-    fn check_writable(&self, dir: &Path) -> io::Result<()> {
-        self.items.get(&key(dir)).map(|_| ())
     }
 }
