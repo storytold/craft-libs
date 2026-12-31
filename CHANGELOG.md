@@ -12,6 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   focused control takes the wheel as before.
 - A wheel gesture that changes a number field without the keyboard focus announces the field's name and final value to
   assistive technology once, when the gesture ends. Before, nothing was announced.
+- A wheel turn that starts in the same pass as a binding refuses the turn before it stays an edit of its own. Before, it
+  was dropped without a commit or a cancel, and its value stayed even when the binding refused it.
 
 ### craft-print: a printer driver's options are complete and have readable names
 
