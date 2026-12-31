@@ -41,6 +41,8 @@ The published list can have at most 256 entries, because its workflow starts one
 
 An entry that breaks a rule is left out with its reasons, and the others stay. The address of a file has to be the one of its source, revision and path, so it cannot follow a branch. A format that can hold program code has no name in the list.
 
+A second address on `huggingface.co` needs a full commit id after `/resolve/`. For other hosts, only the moving names `main`, `master`, `head` and `latest` can be refused, and the SHA-256 decides whether the file is the same.
+
 The address of a license text can follow a branch. The check then finds a text that has changed since someone read it.
 
 ## The checks

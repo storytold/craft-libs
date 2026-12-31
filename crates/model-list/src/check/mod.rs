@@ -295,6 +295,8 @@ impl Checker {
 
     /// Downloads every file of `entry` from each of its addresses to the end, and compares the size,
     /// the SHA-256 and the format. It stores nothing.
+    ///
+    /// A file that needs an account is not downloaded and gives [`Outcome::NotChecked`].
     pub fn whole_files(&self, entry: &Entry) -> Vec<Line> {
         let mut lines = Vec::new();
         for file in &entry.files {

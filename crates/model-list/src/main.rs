@@ -1,6 +1,5 @@
 //! `model-list-check`: whether the entries of the model list are right. README.md describes it.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -13,4 +12,6 @@ fn main() -> std::io::Result<ExitCode> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn main() {}
+fn main() -> ExitCode {
+    ExitCode::from(2)
+}

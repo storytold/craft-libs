@@ -74,6 +74,7 @@ fn a_bad_entry_is_left_out_with_a_reason_and_the_others_stay() {
         ("/files/0/address", format!("http://huggingface.co/maker/model/resolve/{REVISION}/model.onnx").into(), "model.onnx: the address"),
         ("/files/0/address", format!("https://example.org/maker/model/resolve/{REVISION}/model.onnx").into(), "model.onnx: the address"),
         ("/files/0/second_address", "https://example.org/releases/latest/model.onnx".into(), "model.onnx: the second address follows"),
+        ("/files/0/second_address", moving("release").into(), "model.onnx: the second address on huggingface.co needs a full commit id"),
         ("/files/0/second_address", "https://user@example.org/v1/model.onnx".into(), "model.onnx: the second address is not"),
         ("/files/0/bytes", 0.into(), "model.onnx: the size 0"),
         ("/files/0/bytes", u64::MAX.into(), "model.onnx: the size"),
@@ -100,9 +101,31 @@ fn a_bad_entry_is_left_out_with_a_reason_and_the_others_stay() {
         assert!(found.contains(reason), "{place} = {value}: {found}");
     }
     assert!(reasons("no entry".into()).contains("invalid type"));
-    let second = ("/files/0/second_address", "https://example.org/v1/model.onnx".into());
+    let second = ("/files/0/second_address", "https://example.org/resolve/release/model.onnx".into());
     assert_eq!(read(&[with(std::slice::from_ref(&second))]).left_out, []);
+    let pinned = format!("https://huggingface.co/maker/other/resolve/{REVISION}/model.onnx");
+    assert_eq!(read(&[with(&[("/files/0/second_address", pinned.into())])]).left_out, []);
     assert!(reasons(with(&[second, ("/account_needed", true.into())])).contains("cannot have a second address"));
+}
+
+#[test]
+fn repeated_keys_leave_out_only_their_entry() {
+    let good = with(&[("/id", "other".into())]);
+    for (key, repeated, file) in
+        [("bytes", r#""bytes":1001,"bytes":"#, Some("model.onnx")), ("account_needed", r#""account_needed":true,"account_needed":"#, None)]
+    {
+        let bad = entry().to_string().replacen(&format!(r#""{key}":"#), repeated, 1);
+        let json = format!(r#"{{"version":1,"models":[{bad},{good}]}}"#);
+        let list = ModelList::read(json.as_bytes()).unwrap();
+        assert_eq!(list.entries.len(), 1);
+        assert_eq!(list.entries[0].id, "other");
+        assert_eq!(list.left_out.len(), 1);
+        assert_eq!(list.left_out[0].id.as_deref(), Some("model"));
+        assert_eq!(list.left_out[0].reasons.len(), 1);
+        let reason = &list.left_out[0].reasons[0];
+        assert_eq!(reason.file.as_deref(), file);
+        assert!(reason.text.contains(&format!("duplicate field `{key}`")), "{reason}");
+    }
 }
 
 #[test]
@@ -140,7 +163,7 @@ fn a_list_that_is_too_large_or_no_list_is_an_error() {
     let many = json!({ "version": 1, "models": vec![0; craft_model_list::MAX_ENTRIES + 1] }).to_string();
     assert!(matches!(ModelList::read(many.as_bytes()), Err(ListError::TooManyEntries { .. })));
     let deep = format!("{{\"version\":1,\"models\":[{}", "[".repeat(100_000));
-    for text in ["", "[]", "{\"models\":[]}", "<html>", &deep] {
+    for text in ["", "[]", "[1, []]", "{\"models\":[]}", "<html>", &deep] {
         assert!(matches!(ModelList::read(text.as_bytes()), Err(ListError::NotAList(_))));
     }
 }
@@ -150,6 +173,15 @@ fn the_second_entry_with_an_id_is_left_out() {
     let list = read(&[entry(), entry()]);
     assert_eq!((list.entries.len(), list.left_out.len()), (1, 1));
     assert_eq!((list.left_out[0].index, &*list.left_out[0].label()), (1, "model"));
+}
+
+#[test]
+fn an_entry_that_was_left_out_does_not_take_its_id() {
+    let bad = with(&[("/files/0/bytes", 0.into())]);
+    let list = read(&[bad, entry()]);
+    assert_eq!(list.left_out.len(), 1);
+    assert_eq!(list.left_out[0].index, 0);
+    assert_eq!(list.get("model").unwrap().files[0].bytes, 1000);
 }
 
 fn passed(revision: &str) -> Value {
@@ -196,8 +228,51 @@ fn entries_of_a_published_list_do_not_clash() {
     assert_eq!(second(&[("/name", "Second".into())]), [""; 0]);
     assert_eq!(second(&[]), ["second: an earlier entry has the same name `Model`"]);
     let clash = second(&[("/name", "Second".into()), ("/files/0/bytes", 1001.into())]);
-    assert_eq!(clash, ["second: model.onnx: an earlier entry gives another size or SHA-256 for the same address"]);
+    assert_eq!(clash, ["second: model.onnx: the same address has another size or SHA-256"]);
     assert_eq!(second(&[("/name", "Second".into()), ("/jobs", json!(["segmemt"]))]), ["second: `segmemt` is no known job type"]);
+}
+
+#[test]
+fn first_and_second_addresses_cannot_give_different_sizes_or_hashes() {
+    let first = file("model.onnx");
+    let mut second = file("other.onnx");
+    second["second_address"] = first["address"].clone();
+    second["bytes"] = 1001.into();
+    let list = read(&[with(&[("/files", json!([first, second]))])]);
+    assert!(list.left_out.is_empty());
+    let problems = list_problems(&list, ENGINES);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].1.file.as_deref(), Some("other.onnx"));
+
+    let mirror = "https://example.org/v1/model.onnx";
+    let first = with(&[("/files/0/second_address", mirror.into())]);
+    let second = with(&[
+        ("/id", "other".into()),
+        ("/name", "Other".into()),
+        ("/files/0", file("other.onnx")),
+        ("/files/0/second_address", mirror.into()),
+        ("/files/0/sha256", "2b".repeat(32).into()),
+    ]);
+    let list = read(&[first, second]);
+    assert!(list.left_out.is_empty());
+    let problems = list_problems(&list, ENGINES);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, "other");
+    assert_eq!(problems[0].1.file.as_deref(), Some("other.onnx"));
+}
+
+#[test]
+fn the_published_list_has_room_for_256_entries() {
+    let entries: Vec<_> = (0..257).map(|n| with(&[("/id", format!("model-{n}").into()), ("/name", format!("Model {n}").into())])).collect();
+    let list = read(&entries[..256]);
+    assert_eq!(list.entries.len(), 256);
+    assert!(list_problems(&list, ENGINES).is_empty());
+    let list = read(&entries);
+    assert_eq!(list.entries.len(), 257);
+    let problems = list_problems(&list, ENGINES);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, "list");
+    assert_eq!(problems[0].1.file, None);
 }
 
 #[test]

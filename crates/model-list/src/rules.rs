@@ -96,9 +96,11 @@ pub fn list_problems(list: &ModelList, engines: &[Engine<'_>]) -> Vec<(String, P
             add(Problem::of_entry(format!("`{job}` is no known job type")));
         }
         for file in &entry.files {
-            let first = addresses.entry(&file.address).or_insert(file);
-            if (first.bytes, &first.sha256) != (file.bytes, &file.sha256) {
-                add(Problem::of_file(&file.path, "an earlier entry gives another size or SHA-256 for the same address"));
+            for address in std::iter::once(file.address.as_str()).chain(file.second_address.as_deref()) {
+                let first = addresses.entry(address).or_insert(file);
+                if (first.bytes, &first.sha256) != (file.bytes, &file.sha256) {
+                    add(Problem::of_file(&file.path, "the same address has another size or SHA-256"));
+                }
             }
         }
         if entry.state == State::Shown {
@@ -214,8 +216,15 @@ fn files_problems(entry: &Entry, found: &mut Vec<Problem>) {
         need(file.address == entry.source.address(&file.path), "the address is not the one of the entry's source, revision and path".into());
         if let Some(second) = &file.second_address {
             need(!entry.account_needed, "a file that needs an account cannot have a second address".into());
-            need(https_host(second).is_some(), "the second address is not a plain https address".into());
+            let host = https_host(second);
+            need(host.is_some(), "the second address is not a plain https address".into());
             need(!follows_a_branch(second), "the second address follows a branch or the latest release".into());
+            if host == Some("huggingface.co") {
+                let path = second.strip_prefix("https://huggingface.co/").unwrap_or_default();
+                let mut parts = path.split(['?', '#']).next().unwrap_or_default().split('/').skip(2);
+                let pinned = parts.next() == Some("resolve") && parts.next().is_some_and(is_revision);
+                need(pinned, "the second address on huggingface.co needs a full commit id after `/resolve/`".into());
+            }
             need(*second != file.address, "the second address is the first one".into());
         }
     }

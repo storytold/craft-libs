@@ -190,7 +190,7 @@ impl OnnxFields {
     fn take(&mut self, number: u64) {
         match self.next {
             Next::Key => match (number >> 3, number & 7) {
-                (0, _) => self.broken = true,
+                (0 | 536_870_912.., _) => self.broken = true,
                 (_, 0) => self.next = Next::Value,
                 (_, 1) => self.skip = 8,
                 (field, 2) => self.next = Next::Length { graph: field == Self::GRAPH },
@@ -291,5 +291,14 @@ mod tests {
         assert_eq!(problem(Format::Onnx, &file, 7), None);
         file[10] = 2;
         assert!(problem(Format::Onnx, &file, 7).is_some());
+    }
+
+    #[test]
+    fn an_onnx_field_number_has_to_fit_in_29_bits() {
+        // The largest field number, with a varint value of 0, followed by a graph.
+        let largest = [0xf8, 0xff, 0xff, 0xff, 0x0f, 0, 0x3a, 1, 0xff];
+        let too_large = [0x80, 0x80, 0x80, 0x80, 0x10, 0, 0x3a, 1, 0xff];
+        assert_eq!(problem(Format::Onnx, &largest, 2), None);
+        assert!(problem(Format::Onnx, &too_large, 2).is_some());
     }
 }

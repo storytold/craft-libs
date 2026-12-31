@@ -120,7 +120,15 @@ fn choose(list: &ModelList, ids: &[String]) -> Result<Vec<Entry>, String> {
     if ids.is_empty() {
         return Ok(list.entries.clone());
     }
-    ids.iter().map(|id| list.get(id).cloned().ok_or_else(|| format!("the list has no usable entry `{id}`"))).collect()
+    let mut entries = Vec::new();
+    for id in ids {
+        if let Some(entry) = list.get(id) {
+            entries.push(entry.clone());
+        } else if !list.left_out.iter().any(|entry| entry.id.as_ref() == Some(id)) {
+            return Err(format!("the list has no usable entry `{id}`"));
+        }
+    }
+    Ok(entries)
 }
 
 fn read_file(path: &std::path::Path) -> Result<ModelList, String> {

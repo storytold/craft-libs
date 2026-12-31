@@ -10,7 +10,7 @@ use craft_http_server::{MAX_HEADERS, read_head};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::list::ModelList;
+use crate::list::{MAX_LIST_BYTES, ModelList};
 
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 const FILE: &str = "huggingface.co/maker/model/resolve/0123456789abcdef0123456789abcdef01234567/weights.safetensors";
@@ -229,6 +229,38 @@ fn an_entry_that_is_right_passes_with_one_line_for_each_thing() {
     assert_eq!(text, ["ok           model  page", "ok           model  license text", "ok           model  weights.safetensors"]);
     let files = checker.whole_files(&entry);
     assert_eq!(files.iter().map(|line| (&*line.item, &line.outcome)).collect::<Vec<_>>(), [(WEIGHTS, &Outcome::Right)]);
+}
+
+#[test]
+fn a_conversion_checks_the_page_and_license_text_of_the_original() {
+    const ORIGINAL_PAGE: &str = "huggingface.co/maker/original";
+    const ORIGINAL_LICENSE: &str = "example.org/original/LICENSE";
+    const ORIGINAL_TEXT: &[u8] = b"Give credit to the maker.\n";
+    let mut json = entry_json();
+    let mut license = json["license"].clone();
+    license["text"] = json!({ "address": format!("https://{ORIGINAL_LICENSE}"), "sha256": sha256(ORIGINAL_TEXT) });
+    json["converted"] = json!({
+        "by": "Converter",
+        "original": { "source": { "kind": "hugging-face", "repository": "maker/original", "revision": REVISION }, "license": license },
+    });
+    let entry = entry(&json);
+    let changed = b"The converted files need a separate agreement.\n";
+    let host = StandIn::start(move |address, before| match address {
+        ORIGINAL_PAGE => Reply::ok(b"<html>").with("Content-Type", "text/html"),
+        ORIGINAL_LICENSE => Reply::ok(if before == 0 { ORIGINAL_TEXT } else { changed }),
+        _ => right(address),
+    });
+    let (checker, _) = checker(&host, limits());
+    let lines = checker.links(&entry);
+    assert_eq!(
+        lines.iter().map(|line| line.item.as_str()).collect::<Vec<_>>(),
+        ["page", "license text", "page of the original", "license text of the original", WEIGHTS]
+    );
+    assert!(lines.iter().all(|line| line.outcome == Outcome::Right), "{lines:?}");
+
+    let mut expected = lines;
+    expected[3].outcome = Outcome::Failed(Fault::LicenseText { found: sha256(changed) });
+    assert_eq!(checker.links(&entry), expected);
 }
 
 #[test]
@@ -550,6 +582,41 @@ fn an_entry_that_was_left_out_fails_every_command() {
         assert_eq!(status, 1, "{command}");
         assert!(text.starts_with("WRONG        model  weights.safetensors: "), "{text}");
     }
+    for command in ["links", "files"] {
+        let (status, text) = program(&host, &entry, &[command, "model"]);
+        assert_eq!(status, 1, "{command}: {text}");
+        assert_eq!(text, program(&host, &entry, &[command]).1);
+        let (status, text) = program(&host, &entry, &[command, "other"]);
+        assert_eq!(status, 2, "{command}: {text}");
+        assert!(text.contains("`other`"), "{text}");
+    }
+}
+
+#[test]
+fn an_unreadable_list_stops_the_program_before_asking_a_host() {
+    let host = StandIn::start(|address, _| right(address));
+    let (checker, _) = checker(&host, limits());
+    let folder = tempfile::tempdir().unwrap();
+    let list = folder.path().join("models.json");
+    let missing = folder.path().join("missing.json");
+    let check = |list: &std::path::Path, args: &[&str], reason: &str| {
+        let args = ["--list".into(), list.as_os_str().to_owned()].into_iter().chain(args.iter().map(Into::into));
+        let mut out = Vec::new();
+        let status = run(args, &checker, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(status, 2, "{text}");
+        assert!(text.contains(reason), "{text}");
+    };
+    check(&missing, &["links"], "missing.json");
+    std::fs::write(&list, "no list").unwrap();
+    check(&list, &["links"], "this is not a model list");
+    let mut json = list_text(&entry_json()).into_bytes();
+    json.resize(MAX_LIST_BYTES + 1, b' ');
+    std::fs::write(&list, json).unwrap();
+    check(&list, &["links"], &format!("more than {MAX_LIST_BYTES}"));
+    std::fs::write(&list, list_text(&entry_json())).unwrap();
+    check(&list, &["ids", "--changed-from", missing.to_str().unwrap()], "missing.json");
+    assert!(host.asked.lock().unwrap().is_empty());
 }
 
 #[test]

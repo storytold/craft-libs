@@ -1,9 +1,10 @@
 //! Reading a list.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::entry::{Entry, ModelFile};
 use crate::rules::{Problem, entry_problems};
@@ -83,15 +84,18 @@ impl std::error::Error for ListError {}
 #[derive(Deserialize)]
 struct RawList {
     version: u32,
-    models: Vec<Value>,
+    models: Vec<Box<RawValue>>,
 }
 
 impl ModelList {
-    /// Reads a list. An entry that breaks a rule goes to [`ModelList::left_out`], and so does one
-    /// whose id an earlier entry already has.
+    /// Reads a list. An id belongs to the first entry that follows the rules. Entries that break a
+    /// rule or reuse an id go to [`ModelList::left_out`].
     pub fn read(json: &[u8]) -> Result<Self, ListError> {
         if json.len() > MAX_LIST_BYTES {
             return Err(ListError::TooLarge { bytes: json.len() });
+        }
+        if json.iter().copied().find(|&byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r')) != Some(b'{') {
+            return Err(ListError::NotAList("the list must be a JSON object".into()));
         }
         let raw: RawList = serde_json::from_slice(json).map_err(|err| ListError::NotAList(err.to_string()))?;
         if raw.version != VERSION {
@@ -101,21 +105,25 @@ impl ModelList {
             return Err(ListError::TooManyEntries { entries: raw.models.len() });
         }
         let mut list = Self::default();
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = HashSet::new();
         for (index, value) in raw.models.into_iter().enumerate() {
-            let read = Entry::deserialize(&value).map_err(|err| parse_problems(&value, &err)).and_then(|entry| {
-                let mut problems = entry_problems(&entry);
-                if ids.contains(&entry.id) {
-                    problems.push(Problem::of_entry("an earlier entry has the same id"));
+            let entry = match serde_json::from_str::<Entry>(value.get()) {
+                Ok(entry) => entry,
+                Err(err) => {
+                    list.left_out.push(unread_entry(index, &value, &err));
+                    continue;
                 }
-                if problems.is_empty() { Ok(entry) } else { Err(problems) }
-            });
-            match read {
-                Ok(entry) => {
-                    ids.insert(entry.id.clone());
-                    list.entries.push(entry);
-                }
-                Err(reasons) => list.left_out.push(LeftOut { index, id: printable_id(&value), reasons }),
+            };
+            let mut reasons = entry_problems(&entry);
+            if ids.contains(&entry.id) {
+                reasons.push(Problem::of_entry("an earlier entry has the same id"));
+            }
+            if reasons.is_empty() {
+                ids.insert(entry.id.clone());
+                list.entries.push(entry);
+            } else {
+                let id = is_printable(&entry.id).then_some(entry.id);
+                list.left_out.push(LeftOut { index, id, reasons });
             }
         }
         Ok(list)
@@ -127,24 +135,30 @@ impl ModelList {
     }
 }
 
-/// Why `value` is no entry. An error in a file names the file, which the error of the whole entry
-/// does not.
-fn parse_problems(value: &Value, err: &serde_json::Error) -> Vec<Problem> {
-    let files = value.get("files").and_then(Value::as_array).into_iter().flatten().take(crate::MAX_FILES);
+/// Names the files that could not be read.
+fn unread_entry(index: usize, value: &RawValue, err: &serde_json::Error) -> LeftOut {
+    let fields = serde_json::from_str::<HashMap<String, &RawValue>>(value.get()).ok();
+    let id = fields.as_ref().and_then(|fields| printable(fields.get("id")?));
+    let files = fields.as_ref().and_then(|fields| serde_json::from_str::<Vec<&RawValue>>(fields.get("files")?.get()).ok());
     let in_files: Vec<Problem> = files
+        .into_iter()
+        .flatten()
+        .take(crate::MAX_FILES)
         .enumerate()
         .filter_map(|(index, file)| {
-            let err = ModelFile::deserialize(file).err()?;
-            let path = file.get("path").and_then(Value::as_str).filter(|path| is_printable(path));
-            let name = path.map_or_else(|| format!("file {}", index.saturating_add(1)), str::to_owned);
+            let err = serde_json::from_str::<ModelFile>(file.get()).err()?;
+            let fields = serde_json::from_str::<HashMap<String, &RawValue>>(file.get()).ok();
+            let path = fields.as_ref().and_then(|fields| printable(fields.get("path")?));
+            let name = path.unwrap_or_else(|| format!("file {}", index.saturating_add(1)));
             Some(Problem::of_file(&name, short(&err.to_string())))
         })
         .collect();
-    if in_files.is_empty() { vec![Problem::of_entry(short(&err.to_string()))] } else { in_files }
+    let reasons = if in_files.is_empty() { vec![Problem::of_entry(short(&err.to_string()))] } else { in_files };
+    LeftOut { index, id, reasons }
 }
 
-fn printable_id(value: &Value) -> Option<String> {
-    value.get("id").and_then(Value::as_str).filter(|id| is_printable(id)).map(str::to_owned)
+fn printable(value: &RawValue) -> Option<String> {
+    serde_json::from_str::<String>(value.get()).ok().filter(|text| is_printable(text))
 }
 
 fn is_printable(text: &str) -> bool {
