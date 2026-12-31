@@ -20,7 +20,9 @@ use craft_behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerBut
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, HandTool, NavigationOptions, ToolAction, ToolContext, ToolPath, ToolPointer, ZoomTool};
 use craft_ui::canvas_controls::CanvasControlWords;
-use craft_ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip};
+use craft_ui::canvas_controls::brush::{
+    BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, ResizeAxes, ResizeChords,
+};
 use craft_ui::primitives::Draw;
 
 /// The seconds between the dabs of a tool that acts while the brush rests (PhotoCraft: 30 a
@@ -164,7 +166,7 @@ pub(super) fn default_cursor_options() -> BrushCursorOptions {
 ///   reports Cancel, then a Replay (the workspace adds it from the session).
 /// - The Freeze Lasso: an [`OutlineDraft`] of `DraftKind::Freehand`; the release closes it into a stroke with
 ///   `amount` 1, or 0 when Alt was held at the press; the workspace draws it with [`LassoLine`].
-/// - Alt + right-drag, or Control + Alt + drag ([`BrushResize::chord`]): a [`BrushResize`] with
+/// - Alt + right-drag, or Control + Alt + drag ([`ResizeChords::AltDrag`]): a [`BrushResize`] with
 ///   `BrushLevel::Density`, `max_diameter` 15000; horizontal travel sets the size, vertical the density; the
 ///   outline stays at the anchor; no stroke. Each update writes `settings.brush`.
 /// - The cursor: the brush outline's (`BrushCursor::cursor`), the crosshair for the lasso, none while resizing.
@@ -198,19 +200,18 @@ impl LiquifyCanvasTool<'_> {
         self.settings.brush.density = dimensions.level * 100.0;
     }
 
+    /// The resize's readout beside the circle's centre.
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
         let rows = self.canvas.resize.readout_rows(&cx.units(), &cx.words::<CanvasControlWords>());
-        if !rows.is_empty() {
-            cx.hud(rows);
-        }
+        self.canvas.resize.show_readout(cx, rows);
     }
 
-    fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+    fn begin_resize(&mut self, pointer: &ToolPointer, axes: ResizeAxes, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let brush = self.settings.brush;
         let options = BrushResizeOptions::new(LiquifyBrush::SIZE_MAX).level(BrushLevel::Density);
         let start = BrushDimensions::new(brush.size, brush.density / 100.0);
-        if self.canvas.resize.begin(&space.view, pointer.pos, start, &options).is_none() {
+        if self.canvas.resize.begin(&space.view, pointer.pos, axes, start, &options).is_none() {
             return ToolAction::Ignored;
         }
         self.canvas.resize_from = Some(brush);
@@ -262,14 +263,14 @@ impl CanvasTool for LiquifyCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/liquify_ui.rs:676 `brush_resize_gesture` (Alt with the
         // secondary button, or Ctrl and Alt). The primary button always paints (Alt reverses to
         // the alternate tool); the secondary starts the resize chord while Alt is held.
-        BrushResize::takes(button, mods)
+        ResizeChords::AltDrag.takes(button, mods)
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         // pc: crates/ui-egui/src/dialogs/liquify_ui.rs:693 `pointer` (Down), :682 `resized_brush`.
         let Some(space) = cx.space() else { return ToolAction::Ignored };
-        if BrushResize::chord(pointer.button, pointer.mods) {
-            return self.begin_resize(pointer, cx);
+        if let Some(axes) = ResizeChords::AltDrag.axes(pointer.button, pointer.mods) {
+            return self.begin_resize(pointer, axes, cx);
         }
         if pointer.button != PointerButton::Primary {
             return ToolAction::Ignored;
@@ -307,7 +308,7 @@ impl CanvasTool for LiquifyCanvasTool<'_> {
         // or the held dab).
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos, pointer.mods) {
                 self.apply_resize(step.dimensions);
             }
             self.show_readout(cx);
@@ -336,7 +337,7 @@ impl CanvasTool for LiquifyCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/liquify_ui.rs:714 (Up), :299 `close_lasso`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos, pointer.mods) {
                 self.apply_resize(step.dimensions);
             }
             self.canvas.resize_from = None;

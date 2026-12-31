@@ -27,6 +27,8 @@ struct Notched<'a, const COMMITS: bool> {
     value: Bind<'a, String>,
     phases: &'a RefCell<Vec<WheelPhase>>,
     at: &'a Cell<Pos2>,
+    /// Whether a pass had a press's gesture (`Cx::in_press_gesture`).
+    pressing: &'a Cell<bool>,
 }
 
 impl<const COMMITS: bool> Component for Notched<'_, COMMITS> {
@@ -60,14 +62,69 @@ impl<const COMMITS: bool> Component for Notched<'_, COMMITS> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.at.set(cx.rect.center());
-        let Some(wheel) = cx.take_wheel() else { return };
-        self.phases.borrow_mut().push(wheel.phase);
-        let next = (wheel.lines != Vec2::ZERO).then(|| format!("{}x", cx.value().cloned().unwrap_or_default()));
-        cx.wheel_run(wheel.phase, next);
+        if let Some(wheel) = cx.take_wheel() {
+            self.phases.borrow_mut().push(wheel.phase);
+            let next = (wheel.lines != Vec2::ZERO).then(|| format!("{}x", cx.value().cloned().unwrap_or_default()));
+            cx.wheel_run(wheel.phase, next);
+        }
+        self.pressing.set(self.pressing.get() || cx.in_press_gesture());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<String> {
         cx.edit_response()
+    }
+}
+
+/// A wheel run is no press's gesture, also in the pass that ends it: by the end of the wheel gesture, by an Escape and by
+/// a host that changed the value.
+#[trial]
+fn a_wheel_run_that_ends_in_a_pass_is_no_press_gesture() {
+    #[derive(Debug)]
+    enum End {
+        Wheel,
+        Escape,
+        Host,
+    }
+    for end in [End::Wheel, End::Escape, End::Host] {
+        let value = Rc::new(RefCell::new(String::from("a")));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (at, pressing) = (Rc::new(Cell::new(Pos2::ZERO)), Rc::new(Cell::new(false)));
+        let (shown, reported, place, pressed) = (value.clone(), events.clone(), at.clone(), pressing.clone());
+        let phases = RefCell::new(Vec::new());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let field = Notched::<false> { common: Common::new(), value: Bind::bound(&mut *held), phases: &phases, at: &place, pressing: &pressed };
+            reported.borrow_mut().extend(field.id_salt("notched").show(ui).events);
+        });
+        let mut root = RootEnv::new();
+        root.escape_leaves_fields = true;
+        fixture.root(root).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.frame(vec![moved(at.get())]);
+        fixture.frame(vec![wheel_lines(1.0)]);
+        assert_eq!(*value.borrow(), "ax", "premise: the focused field takes the notch");
+        events.borrow_mut().clear();
+        match end {
+            End::Wheel => {
+                fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            }
+            End::Escape => {
+                fixture.key(Key::Escape, Modifiers::NONE);
+            }
+            End::Host => {
+                *value.borrow_mut() = String::from("b");
+                fixture.idle(1);
+            }
+        }
+        let ended = events.borrow().clone();
+        let [event] = &ended[..] else { panic!("{end:?} ends the run once: {ended:?}") };
+        let expected = match end {
+            End::Wheel => matches!(event, EditEvent::Commit { after, .. } if after == "ax"),
+            End::Escape => matches!(event, EditEvent::Cancel { reason: CancelReason::Escape, .. }),
+            End::Host => matches!(event, EditEvent::Cancel { reason: CancelReason::HostChanged, .. }),
+        };
+        assert!(expected, "{end:?}: {event:?}");
+        assert!(!pressing.get(), "{end:?} ends a wheel run, not a press");
     }
 }
 
@@ -81,9 +138,9 @@ fn notch_then_escape<const COMMITS: bool>() -> (String, String, Vec<WheelPhase>,
     let (shown, seen, reported, place) = (value.clone(), phases.clone(), events.clone(), at.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let response =
-            Notched::<COMMITS> { common: Common::new(), value: Bind::bound(&mut *held), phases: &seen, at: &place }.id_salt("notched").show(ui);
-        reported.borrow_mut().extend(response.events);
+        let pressing = Cell::new(false);
+        let field = Notched::<COMMITS> { common: Common::new(), value: Bind::bound(&mut *held), phases: &seen, at: &place, pressing: &pressing };
+        reported.borrow_mut().extend(field.id_salt("notched").show(ui).events);
     });
     let mut root = RootEnv::new();
     root.escape_leaves_fields = true;
@@ -114,9 +171,9 @@ fn an_escape_in_the_pass_a_new_wheel_gesture_opens_leaves_that_gesture_its_run()
     let (shown, seen, reported, place) = (value.clone(), phases.clone(), events.clone(), at.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let response =
-            Notched::<false> { common: Common::new(), value: Bind::bound(&mut *held), phases: &seen, at: &place }.id_salt("notched").show(ui);
-        reported.borrow_mut().extend(response.events);
+        let pressing = Cell::new(false);
+        let field = Notched::<false> { common: Common::new(), value: Bind::bound(&mut *held), phases: &seen, at: &place, pressing: &pressing };
+        reported.borrow_mut().extend(field.id_salt("notched").show(ui).events);
     });
     let mut root = RootEnv::new();
     root.escape_leaves_fields = true;

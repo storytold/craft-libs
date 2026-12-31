@@ -31,19 +31,21 @@ pub(super) fn area(snapshot: &Snapshot) -> MonitorArea {
     MonitorArea::new(snapshot.image.origin, snapshot.image.size, snapshot.image.scale)
 }
 
-/// The style of a capture window and its view: no padding, and the loupe's inner margin.
+/// The style of a screen pick's capture window and its view: no padding, and the loupe's inner margin.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct CaptureStyle {
-    #[style(metrics)]
+pub struct CaptureStyle {
+    /// No padding: the window covers its monitor and the view the window.
+    #[style(metrics, closed = "the window covers its monitor and the view the window, which no metric changes")]
     metrics: Metrics,
-    /// The loupe's inner margin.
-    pad: f32,
+    /// The loupe's inner margin, and the space between its pixels and its text.
+    pub pad: f32,
     /// How far the loupe sits down and across from the pointer.
-    offset: f32,
+    pub offset: f32,
     /// The centre pixel's outline: the mark over its halo, so it reads on any image.
-    mark: StyleColor,
-    halo: StyleColor,
+    pub mark: StyleColor,
+    /// The line just outside the centre pixel's outline: `overlay.halo`.
+    pub halo: StyleColor,
 }
 
 impl CaptureStyle {
@@ -128,8 +130,8 @@ impl Container for CaptureWindow {
 #[derive(Debug)]
 pub(super) struct CaptureViewOutput {
     response: Response,
-    /// A primary click picked this desktop pixel (physical pixels).
-    pub picked: Option<Pos2>,
+    /// A primary click picked this pixel (x, y) of the view's own capture.
+    pub picked: Option<(usize, usize)>,
     /// A secondary click asked to cancel.
     pub cancelled: bool,
     /// Wheel notches up (positive) or down this pass.
@@ -156,7 +158,7 @@ pub(super) struct CaptureView<'a> {
     /// Screen pixels per captured pixel in the loupe.
     zoom: usize,
     hints: [Label; 2],
-    picked: Option<Pos2>,
+    picked: Option<(usize, usize)>,
     cancelled: bool,
     notches: i32,
 }
@@ -212,10 +214,7 @@ impl Component for CaptureView<'_> {
         }
         if let PressPhase::Release { start, pos, click: true, .. } = cx.press().phase {
             match start.button {
-                PointerButton::Primary => {
-                    let area = area(self.snapshot);
-                    self.picked = self.pixel(cx.rect, pos).map(|(x, y)| pos2((area.origin[0] + x as i32) as f32, (area.origin[1] + y as i32) as f32));
-                }
+                PointerButton::Primary => self.picked = self.pixel(cx.rect, pos),
                 PointerButton::Secondary => self.cancelled = true,
                 _ => {}
             }

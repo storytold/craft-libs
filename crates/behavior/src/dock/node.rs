@@ -40,6 +40,9 @@ pub enum Node<P> {
         panels: Vec<P>,
         /// Index into `panels` of the selected tab.
         active: usize,
+        /// The group's saved tab strip state ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tabs_hidden: bool,
     },
     /// An accordion keeps its open state and preferred heights when other panels move.
     #[non_exhaustive]
@@ -91,8 +94,9 @@ pub struct Floating<P> {
     /// The window's groups, top to bottom, and its collapsed state. Its `width` is unused: the window's width is
     /// `rect`'s.
     pub column: Column<P>,
-    /// The window's expanded area in logical points, in the application's viewport. Saved as
-    /// `[x, y, width, height]`.
+    /// The window's expanded area in logical points: in the application's viewport, or, for a dock that keeps its
+    /// windows in the app window (`DockConfig::native_windows` off), from its float area's top-left corner, so one
+    /// layout shows alike in areas at different places. Saved as `[x, y, width, height]`.
     pub rect: Rect,
     /// Where the window is on the desktop while it is in its own OS window: the record app windows keep too, placed
     /// with [`place`](crate::placement::place).
@@ -172,7 +176,7 @@ impl<P: PartialEq> PartialEq for Floating<P> {
 impl<P> Node<P> {
     /// A group of tabs with tab `active` selected.
     pub fn tabs(panels: Vec<P>, active: usize) -> Self {
-        Self::Tabs { panels, active }
+        Self::Tabs { panels, active, tabs_hidden: false }
     }
 
     /// Two children along `axis`, sharing the room by `size`.
@@ -291,7 +295,7 @@ pub(super) mod floating_serde {
         edge: Option<DockEdge>,
     }
 
-    /// One expanded column holding one group with no state of its own: what v1 can hold.
+    /// One expanded column holding one group with no state of its own (tabs shown): what v1 can hold.
     fn plain<P>(column: &Column<P>, group: &Group<P>) -> bool {
         column.width.is_none()
             && !column.iconic
@@ -301,6 +305,7 @@ pub(super) mod floating_serde {
             && group.height.is_none()
             && group.flyout_width.is_none()
             && group.flyout_offset.is_none()
+            && !group.tabs_hidden
     }
 
     impl<P: Serialize> Serialize for Floating<P> {
@@ -478,7 +483,7 @@ pub(super) mod floating_serde {
                     visit.push(*second);
                     visit.push(*first);
                 }
-                Node::Tabs { panels, active } => groups.push(Group::new(panels, active)),
+                Node::Tabs { panels, active, tabs_hidden } => groups.push(Group { tabs_hidden, ..Group::new(panels, active) }),
                 Node::Stack { entries } => groups.extend(entries.into_iter().map(super::StackEntry::into_group)),
                 Node::Dock { columns, .. } => groups.extend(columns.into_iter().flat_map(|column| column.groups)),
             }

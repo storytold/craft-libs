@@ -1,0 +1,27 @@
+[package]
+name = "craft-owner-only"
+description = "Files and folders that only their user can use: access lists on Windows and macOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The Windows security functions behind a safe API.
+craft-win32 = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The access control list of a file or folder (`acl_get_link_np`, `acl_set_link_np`) behind a safe API (MIT).
+exacl = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+# On macOS the path of an open file (`F_GETPATH`), since `exacl` takes paths only. On the other systems a change of mode
+# that follows no link (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+craft-testkit = { workspace = true }

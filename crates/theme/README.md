@@ -53,7 +53,9 @@ Text, state indicators, canvas overlays and data graphics have rules: text on su
 and solid fills (4.5, high contrast 7); focus rings, accent marks and a list's drop marker on its
 halo (3, high contrast 4.5); overlay strokes on their halo and the marquee on its dashes (3, high
 contrast 4.5); and the channel colours a curve editor draws (`data.red`, `data.green`, `data.blue`,
-`data.cyan`, `data.magenta`, `data.yellow`) on `surface.sunken` (3, high contrast 4.5). Hover, pressed, dividers, edges, knob faces and row selection fills have none, and
+`data.cyan`, `data.magenta`, `data.yellow`) on `surface.sunken` (3, high contrast 4.5). Panel edges (`line.border`),
+dividers (`line.divider`), and the edges of fields and selects (`line.control_edge`) have a rule in High contrast only
+(3), except for `line.control_edge` with distinct controls (below). Hover, pressed, knob faces and row selection fills have none, and
 neither have guide and smart-guide colours, which are the user's choice, nor `overlay.line`, the
 bare accent line of boxes, paths and meshes on the canvas. In standard contrast an unpinned colour is moved to the minimum and
 a failing pin is kept and reported, with every component pair it makes fail; in high contrast every colour is fixed, pins included.
@@ -83,10 +85,10 @@ High contrast and `Distinct` have no preserved-pin exceptions.
 |---|---|
 | `format` | the `craft-design-theme` v1 file: `parse`, `write`, `to_file`; every error with its path |
 | `builtins()` | seventeen `craft.*` themes, embedded from `themes/*.json` |
-| `selection` | `Selection`, `SuiteChoice`, `AppChoice` (an app's own theme, mode and size over the suite's), `AppDefaults` (with the app's `AppSizes`), `resolve_selection`: what the user picked, filled in and resolved against what the OS reports |
+| `selection` | `Selection`, `SuiteChoice` (the suite's choice or an app's own; `with_app` lays an app's over the suite's), `AppDefaults` (with the app's `AppSizes`), `resolve_selection`: what the user picked, filled in and resolved against what the OS reports |
 | `ThemeId`, `AppId`, `APP_DEFAULT`, `SUITE_DEFAULT` | ids `[a-z0-9][a-z0-9._-]{1,63}`; `craft.` is reserved for built-ins |
 
-The `craft-theme check <file>... [--json]` binary parses and validates theme files and prints
+`themecraft-cli check <file>... [--json]` parses and validates theme files and prints
 contrast warnings for every appearance. It exits 1 if any file has an error.
 
 The selection types and the enums they hold implement `Serialize`/`Deserialize`:

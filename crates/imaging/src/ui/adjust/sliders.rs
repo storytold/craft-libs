@@ -13,9 +13,10 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Value, decimals_for_step};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
-use craft_ui::form::{FieldGroup, SliderField};
-use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
+use craft_ui::form::{AfterSlider, FieldGroup, SliderField};
+use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, WordTemplate, with_env};
 use craft_ui::style::DataColor;
+use craft_ui::text::UnitPlacement;
 use craft_ui::value_drag::{SliderScale, TrackFace};
 use egui::{Response, Ui};
 
@@ -55,12 +56,30 @@ pub struct AdjustField {
     pub track: AdjustTrack,
     /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
     pub unreadable: Option<f64>,
+    /// Letters are refused as they are typed ([`NumberCodec::refuse_letters_but_marks`]).
+    refuse_letters: bool,
+    /// The value typed text the field cannot read commits as, on Tab, Enter or focus loss ([`Self::invalid_as`]).
+    invalid: Option<f64>,
+    /// A range hint for a row that displays a signed, unitless number.
+    signed_unitless_range_tip: Option<WordTemplate>,
 }
 
 impl AdjustField {
     /// A row with a plain track, no unit and the range's own step.
     pub fn new(key: &'static str, label: impl Into<Label>, range: RangeInclusive<f64>, default: f64) -> Self {
-        Self { key, label: label.into(), range, default, unit_kind: None, step: None, track: AdjustTrack::Plain, unreadable: None }
+        Self {
+            key,
+            label: label.into(),
+            range,
+            default,
+            unit_kind: None,
+            step: None,
+            track: AdjustTrack::Plain,
+            unreadable: None,
+            refuse_letters: false,
+            invalid: None,
+            signed_unitless_range_tip: None,
+        }
     }
 
     /// What the number counts.
@@ -91,6 +110,23 @@ impl AdjustField {
         self
     }
 
+    /// Letters are refused as they are typed or pasted ("a7" types as "7"); digits, `.` and `,` (whichever the locale
+    /// writes, so the other one still reaches the reader), `-` and the arithmetic operators still go in.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.refuse_letters = true;
+        self
+    }
+
+    /// Typed text the field cannot read as a number (a lone "-", a decimal with the mark the locale does not use, a
+    /// word) shows the field invalid while it is typed and commits as `x`, held in the range, when Tab, Enter or focus
+    /// loss ends the entry, whatever the row held before. Escape and cleared text keep the value, as without this option.
+    #[must_use]
+    pub fn invalid_as(mut self, x: f64) -> Self {
+        self.invalid = Some(x);
+        self
+    }
+
     /// The value the row stores for `x`: rounded to the places of its step.
     pub fn round(&self, x: f64) -> f64 {
         let scale = 10f64.powi(decimals_for_step(self.stride()) as i32);
@@ -118,15 +154,43 @@ impl AdjustField {
             .step(self.stride())
             .wheel_step(self.stride().max(0.01))
             .scale(scale);
+        if context.is_dialog() {
+            slider = slider.after_slider(AfterSlider::FocusNumber);
+        }
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
-        if let Some(unreadable) = self.unreadable {
-            // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`.
+        if self.unreadable.is_some() || self.refuse_letters {
+            // The locale's reader, as the field's own codec has it: words that are not numbers read as `unreadable` when
+            // it is set, and letters stay out of the text with `refuse_letters`.
             let reader = Env::of(ui).units().reader(self.unit_kind);
-            let codec = NumberCodec::new(reader, decimals_for_step(self.stride()))
-                .or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
+            let mut codec = NumberCodec::new(reader, decimals_for_step(self.stride()));
+            if let Some(unreadable) = self.unreadable {
+                codec =
+                    codec.or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
+            }
+            if self.refuse_letters {
+                codec = codec.refuse_letters_but_marks();
+            }
             slider = slider.number_codec(codec);
+        }
+        if self.invalid.is_some() {
+            // The field reports text it cannot read when Tab, Enter or focus loss ends it; the row then commits `invalid`.
+            slider = slider.invalid_entries();
+        }
+        if let Some(template) = &self.signed_unitless_range_tip {
+            // The bounds are written in the locale's digits and decimal mark, as the field writes its value, with at
+            // least the places each bound needs (`bound_decimals`): a coarser step would round a fractional bound to a
+            // number outside the range. A whole bound keeps no decimals.
+            let units = Env::of(ui).units();
+            let step_places = decimals_for_step(self.stride());
+            let bound = |n: f64| {
+                let places = bound_decimals(n);
+                units.number_ungrouped(n, places..=step_places.max(places))
+            };
+            let (min, max) = (bound(*self.range.start()), bound(*self.range.end()));
+            let tooltip = template.fill(&[("min", &min), ("max", &max)]);
+            slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip);
         }
         match &self.track {
             AdjustTrack::Colors(stops) if context.dynamic_color_sliders() => slider.track_face(TrackFace::new(ToneRamp::new(stops))),
@@ -152,10 +216,45 @@ impl AdjustField {
         ]
     }
 
+    /// Vibrance and Saturation for Properties: show signed values without a unit and put the range on the field and
+    /// slider tooltips. The values and the percent input syntax are the same as in [`Self::vibrance`], except that a
+    /// leading `+` is read as the sign of the typed number, so the `+21` the field shows can be typed back; in
+    /// [`Self::vibrance`] it adds the number to the value the edit started from.
+    pub fn vibrance_properties(words: &AdjustWords) -> Vec<AdjustField> {
+        let mut fields = Self::vibrance(words);
+        for field in &mut fields {
+            field.signed_unitless_range_tip = Some(words.range_tip.clone());
+        }
+        fields
+    }
+
     /// Posterize's row: Levels 2..255, default 4; key `levels`.
     pub fn posterize(words: &AdjustWords) -> Vec<AdjustField> {
         vec![AdjustField::new("levels", words.levels.clone(), 2.0..=255.0, 4.0)]
     }
+
+    /// Posterize's row as its dialog shows it: [`Self::posterize`], with letters refused as typed and text the field
+    /// cannot read (a lone "-", the decimal mark the locale does not use) committing as the lowest level, 2.
+    pub fn posterize_dialog(words: &AdjustWords) -> Vec<AdjustField> {
+        Self::posterize(words).into_iter().map(|field| field.refuse_letters().invalid_as(2.0)).collect()
+    }
+}
+
+/// The places after the decimal mark a range bound is written with: those of the shortest decimal that reads back as
+/// exactly `n`, so the tooltip never names a limit other than the row's own (written with fewer places, a bound can
+/// round to a number outside the range). Unlike `decimals_for_step` there is no tolerance relative to the size of the
+/// number, so a large bound keeps its fraction too.
+///
+/// Extreme values: a whole bound, however large, gets no places; a bound very near zero keeps every place its shortest
+/// form needs, leading zeros included, because rounding it to fewer would write a different number, possibly zero or
+/// one outside the range. That form has at most 17 significant digits, so the text stays finite and exact. An infinite
+/// or NaN bound gets none; the formatter writes it as `∞` or `NaN`.
+fn bound_decimals(n: f64) -> usize {
+    if !n.is_finite() {
+        return 0;
+    }
+    // `Display` for `f64` writes the shortest round-trip decimal and never uses an exponent.
+    n.to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len())
 }
 
 /// What an editor keeps between passes: the value its running gesture began with.
@@ -348,7 +447,11 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         set: impl Fn(&V, f64) -> V,
     ) {
         let context = self.context;
-        let mut edit = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui).edit;
+        let out = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui);
+        // Text the field could not read, let go by Tab, Enter or focus loss, commits as the row's `invalid_as` value;
+        // cleared text keeps the value.
+        let invalid = field.invalid.filter(|_| out.invalid_entry.is_some() && out.emptied.is_none());
+        let mut edit = out.edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
@@ -359,6 +462,12 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
             })
             .collect();
         self.push(cx, edit, |now, x| set(now, *x));
+        if let Some(x) = invalid {
+            // Rounded as a typed number is, then held in the range again: rounding can pass an end that has more places
+            // than the step.
+            let after = set(&self.landed(), field.clamp(field.round(field.clamp(x))));
+            self.set(cx, &field.label, after);
+        }
     }
 
     /// The pass's edit of the value. The response is the first part's until the caller puts the container's in

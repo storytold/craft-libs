@@ -130,7 +130,8 @@ app.
   its sign, multiplies by alpha again and leaves alpha linear. `srgb_to_linear` decodes a negative
   value the same way. Pixels with alpha of 1e-6 or less are left as they are. `try_render_cpu` renders and
   resolves by `Scene::ssaa`, and rejects a factor that does not divide the raster size before it
-  renders.
+  renders. At a factor of 1 the renderer's color and depth buffers become the result, so the resolve
+  allocates nothing.
 - **Auxiliary outputs.** `try_render_with_aux`, `try_resolve_aux` and `try_render_cpu_with_aux`
   return the same color as `try_render`, `try_resolve` and `try_render_cpu`, bit for bit, and
   `AuxPlanes`: three planes at the color's size, row-major from the top row, that describe one
@@ -158,6 +159,35 @@ app.
   `try_resolve_aux` takes no scene: it needs a factor that divides both sides, as `try_resolve`
   does, and planes that each hold width × height values. The other functions do not read
   `Scene::part_ids` and do not allocate the planes.
+- **Ray tracing.** With the `ray-trace` feature, `try_ray_trace(&scene, &options, &limits, &progress)`
+  renders the same `Scene` into the same `Target` with rays in place of rasterization and shadow
+  maps. `RayTraceOptions::samples` (1 to 4096, default 16) is the number of camera rays per pixel,
+  and each pixel is their mean, so `Scene::ssaa` can stay at 1. At every surface a sample draws, it
+  casts one ray to each light and to the environment light's dominant direction, for a light whose
+  `shadow` is 0 or more, and, when `ambient_distance` is above 0, one ray over the hemisphere of the
+  surface. A shadow caster within `ambient_distance` keeps the ambient and environment light of that
+  ray from the surface. `light_radius` (world units, for point and spot lights) and `light_angle`
+  (radians, for parallel lights and the environment) give the lights a size, and with it soft
+  shadows that widen with the distance from the caster; both default to 0, which gives sharp
+  shadows. They take the place of `shadow_diffusion`. Casters are the triangles whose material casts
+  shadows, with the alpha tests of the shadow maps, and `shadow_darkness` applies as in the
+  rasterizer. A shadows-only surface shows the strongest shadow of each sample. Facing, materials,
+  textures, the alpha test and the direct and environment light are the rasterizer's own code. The
+  transparent triangles can be in any order: a ray blends them by distance, and those that lie on one
+  another in no set order. Surfaces reflect the
+  environment image and do not reflect one another, light does not bounce between surfaces, and a
+  smooth-shaded mesh that casts shadows shows its flat triangles where the light grazes it. There
+  are no auxiliary outputs.
+  `progress` receives the finished and the total number of camera rays, at least once per 256 pixels,
+  and stops the render with `RenderError::Canceled` when it returns false. It is not called while the
+  triangle tree is built. An option out of range is `BadRayTraceOption`, a clip transform that cannot
+  be inverted is `BadTransform`, and `Limits::max_ray_work` (`MAX_RAY_WORK`, 2^38) bounds the rays,
+  the boxes of the triangle tree they open and the triangles they are tested on.
+  The memory for the tree (`craft-mesh-ops`' `Bvh`) is reserved fallibly. The same scene, options and
+  platform give the same image with or without `parallel`. Rays start at `f32` positions, measured
+  from the scene's center when it is far from the origin. A pixel smaller than an `f32` step of the
+  scene's extent can sample a neighboring position, and a caster closer to a surface than such a step
+  may not shadow it.
 - **Limits.** `Limits` caps the raster pixels (`MAX_RENDER_PIXELS`, 2^24), the triangles of a
   scene (`MAX_RENDER_TRIANGLES`, 2^24), its vertices, used or not (`MAX_RENDER_VERTICES`, 2^24), the lights
   (1024) and the coverage tests of the visibility, transparent and fallback passes (`MAX_RENDER_WORK`, 2^31).
@@ -189,14 +219,16 @@ app.
   pixel that is not finite, an alpha below 0 or above 1 (beyond 1e-4 of rounding), or a color whose
   division by alpha overflows, and changes no pixel then; the error names the first such pixel. The renderer holds 40 bytes per raster
   pixel (color, depth and visibility) and up to seven clipped triangles of about 140 bytes per
-  scene triangle. A band of 16 rows that has a discarded opaque pixel also holds 29 bytes per pixel
-  (a discard flag and a candidate fragment) while its opaque pixels are shaded. With auxiliary
+  scene triangle. That is the baseline: while its opaque pixels are shaded, each active band of 16
+  rows also holds a discard flag of 1 byte per pixel, and a band that has a discarded pixel holds a
+  candidate fragment of 28 bytes per pixel. With auxiliary
   outputs, each active band holds `size_of::<Option<AuxSurface>>()` bytes per pixel for depth
   comparisons (currently 56) and another 16 bytes per pixel during fallback shading for triangle
   indices and weights. The auxiliary planes hold
-  20 bytes more per raster pixel, and `try_render_cpu_with_aux` also holds 36 bytes per output pixel
-  for the resolve. The byte check reserves the 72 band bytes for every raster pixel, for a total
-  of 136 bytes per raster pixel plus 36 bytes per resolved output pixel. This sum must fit
+  20 bytes more per raster pixel, and at a factor above 1 `try_render_cpu_with_aux` also holds 36
+  bytes per output pixel for the resolve. The byte check is the same at every
+  factor: it reserves the 72 band bytes for every raster pixel, for a total of 136 bytes per raster
+  pixel plus 36 bytes per resolved output pixel. This sum must fit
   `isize::MAX` bytes, or the call returns `TooLarge` before it allocates. `try_render_with_aux`
   returns `BadPartIdCount`, `ReservedPartId` or `BadTransform` for the part IDs and view above, and
   `BadPixel` when an auxiliary depth overflows `f32`; `try_resolve_aux` returns `BadDataLength` for
@@ -243,7 +275,8 @@ app.
   `wasm32-unknown-unknown`. Every output is the same either way. When several bands of rows or
   shadow maps fail, the serial build returns the first one's error and the threaded build the
   error of one of them, and the `needed` count of `TooMuchWork` from the fallback search or the
-  shadow maps can differ, since each thread stops counting at its own point.
+  shadow maps can differ, since each thread stops counting at its own point. `ray-trace` adds
+  `try_ray_trace` and the dependency on `craft-mesh-ops`; `parallel` runs it on several threads too.
 
 ## Origin
 
@@ -259,6 +292,7 @@ and the tests allow 2e-6. Each test prints the
 FNV-1a hashes of both sides' outputs. Other valid scenes can differ
 through the changes listed below, for example where triangles leave the guard band or reach the
 far plane, where depth-range crossings lie within 1/4096 of an edge from its inside corner, where
+a corner's `1/w` overflows `f32`, where
 texture coordinates times the texture's width or height reach 2^23 in magnitude, where normals'
 squared lengths, squared distances from fragments to point and spot lights, or casters'
 light-space coordinates times a map's focal length overflow `f32`, where shadow-casting spot
@@ -420,6 +454,24 @@ list below). Changes from those files:
 - `Camera::apply` refuses an image axis whose clip row rounds to zero in `f32`.
 - Each error is a `CameraError` variant inside `RenderError::BadCamera` in place of PdfCraft's
   message string.
+
+The ray tracer in `src/ray.rs` is adapted from MaterialCraft's `crates/render/src/preview.rs`, at
+`90845e4bcf`: the sample positions in a pixel (`sample_offset`), the rays to a disc around a light
+(`light_open`), the cosine-weighted occlusion rays (`ambient_occlusion`) and the walk through
+transparent surfaces. The triangle tree is the one already in `craft-mesh-ops`. Changes from that
+file:
+
+- It renders a `Scene` with this crate's shading. MaterialCraft's renderer shades one mesh with its
+  own material models.
+- Each camera ray casts one ray per light and one ambient ray, spread over the pixel's samples with a
+  low-discrepancy sequence. MaterialCraft casts a fixed number per camera ray, by default 4 per light.
+- The size of the lights and the reach of the ambient rays are options in world units, in place of
+  fixed fractions of the scene's radius.
+- A ray blends every transparent surface it meets. MaterialCraft stops after 8.
+- A ray exactly through an edge that two triangles share meets one of them, by the rasterizer's
+  top-left rule.
+- Shadow and ambient rays start at the hit point rounded to `f32` away from the triangle, in place of
+  a lift by a fixed fraction of the scene's radius.
 
 ## Migration
 

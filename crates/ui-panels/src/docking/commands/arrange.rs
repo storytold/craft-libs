@@ -142,12 +142,13 @@ pub struct ArrangeSpace<D> {
     /// The active document.
     pub active: Option<D>,
     consolidate_in_pane_order: bool,
+    n_up_in_pane_order: bool,
 }
 
 impl<D> ArrangeSpace<D> {
     /// The document area `area`, new windows of `size` stepped by `step`, and the `active` document.
     pub fn new(area: Rect, size: Vec2, step: f32, active: Option<D>) -> Self {
-        ArrangeSpace { area, size, step, active, consolidate_in_pane_order: false }
+        ArrangeSpace { area, size, step, active, consolidate_in_pane_order: false, n_up_in_pane_order: false }
     }
 
     /// Consolidate All to Tabs joins the active pane first, then the remaining panes. The host
@@ -158,6 +159,14 @@ impl<D> ArrangeSpace<D> {
         self.consolidate_in_pane_order = true;
         self
     }
+
+    /// Keep existing panes when changing an n-up layout and split or join only what is needed.
+    /// The host supplies floating panes in back-to-front order.
+    #[must_use]
+    pub fn n_up_in_pane_order(mut self) -> Self {
+        self.n_up_in_pane_order = true;
+        self
+    }
 }
 
 /// What the host does after an arrangement changed the windows.
@@ -165,7 +174,10 @@ impl<D> ArrangeSpace<D> {
 #[non_exhaustive]
 pub enum Arranged {
     /// The document windows changed: the host applies `DocumentWindows::to_actions`, and lays the docked groups out
-    /// with `arrange_rects` for an n-up, Tile All or Tile arrangement.
+    /// for an n-up, Tile All or Tile arrangement: with `arrange_rects` while `DocumentWindows::columns` is empty, and
+    /// once panes closed (`columns` not empty, as New Window for Document leaves it) with `SplitAt::window_panes`,
+    /// which gives one rect per docked group in those columns. With fewer than two docked groups one pane fills the
+    /// document area: a close then leaves `columns` empty, and `arrange_rects` and `SplitAt::window_panes` give `None`.
     Windows,
     /// Every document view takes the active view's zoom, location and rotation, as flagged.
     #[non_exhaustive]
@@ -199,8 +211,16 @@ pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: 
         | Arrangement::ThreeUpStacked
         | Arrangement::FourUp
         | Arrangement::SixUp => {
-            windows.consolidate(active.as_ref());
-            windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            // From one tab strip the active document's pane keeps the rest and each other pane takes one document from
+            // the end. With the host's opt-in, panes split up already keep their order and only what the layout needs
+            // is joined or split; otherwise (and for the start states the opt-in does not cover) the documents are
+            // joined and cut into even runs.
+            if !windows.split_out_from_end(arrangement, active.as_ref())
+                && !(space.n_up_in_pane_order && windows.split_into_in_pane_order(arrangement, active.as_ref()))
+            {
+                windows.consolidate(active.as_ref());
+                windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            }
             windows.arrangement = Some(arrangement);
         }
         Arrangement::ConsolidateAllToTabs if space.consolidate_in_pane_order => windows.consolidate_in_pane_order(active.as_ref()),

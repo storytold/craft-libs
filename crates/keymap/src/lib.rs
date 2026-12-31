@@ -159,16 +159,17 @@ pub mod reserved;
 pub mod scope;
 
 pub use chord::foreign::Flavor;
-pub use chord::{Chord, Key, MAX_CHORD_TEXT, Mods, ParseError, Platform, PressKind, Trigger};
+pub use chord::{Button, Chord, Click, Key, MAX_CHORD_TEXT, Mods, ParseError, Platform, PressKind, Trigger};
 pub use command::{CommandRef, MAX_KEY};
 pub use commands::KeymapCommands;
-pub use editor::{DOUBLE_PRESS, EditSession, MAX_UNDO, MAX_UNDO_BYTES, Recorded, Recorder};
+pub use editor::{ClickRecorded, DOUBLE_PRESS, EditSession, MAX_UNDO, MAX_UNDO_BYTES, Recorded, Recorder};
 pub use import::{
     ContextRule, DecodedCode, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportPlan, ImportReport, NoneDefined, NotRead, Start, plan,
 };
 pub use keymap::{
     AssignError, Assigned, Binding, BindingError, CommandDef, CommandKind, Conflict, ConflictKind, DeleteKeys, Dispatch, DropReason, Holder, Keymap,
-    Lookup, MAX_BINDING_TEXT, MAX_BINDINGS, MAX_COMMANDS, MAX_CONFLICTS, ModalRule, Overrides, Policy, Problem, TypingRule, text_editing_chords,
+    KeymapBasis, Lookup, MAX_BINDING_TEXT, MAX_BINDINGS, MAX_COMMANDS, MAX_CONFLICTS, ModalRule, Overrides, Policy, Problem, TypingRule,
+    text_editing_chords,
 };
 pub use layout::{COMMON_SYMBOLS, KeyInput, Layout, SYMBOL_TABLE, SymbolLayout};
 pub use matcher::{Hit, Matcher, Press};
