@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui-widgets: a zoom typed with either decimal mark
+
+- `ZoomField::either_decimal_mark` (`NumberCodec::either_decimal_mark`) reads a zoom typed with `.` or `,` in every
+  locale, so "82,5" is 82.5 % and not 825 % where the decimal mark is a point. The default is off: the other mark is
+  dropped, as before.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer

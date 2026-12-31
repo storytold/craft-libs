@@ -26,6 +26,7 @@ const MESSAGE_DECIMALS: usize = 2;
 /// - A press on a part declared `holds_drafts` (the pasteboard, the title bar) keeps the typed zoom unapplied; the
 ///   next Enter applies it.
 /// - With [`ZoomField::colon_ratio`] on, typing also takes `:`, and the ratio `a:b` is read as `a/b` is.
+/// - With [`ZoomField::either_decimal_mark`] on, typing takes `.` and `,` whatever the locale's decimal separator.
 /// - With [`ZoomField::clamp_out_of_range`] on, an entry outside the zoom range, zero and negative ones included,
 ///   applies the nearest end when it is committed and reports [`InvalidZoom`] with the "A number between" message.
 ///   While it is typed it stays a draft, so the `0` of `0.25` keeps the view.
@@ -43,6 +44,7 @@ pub struct ZoomField {
     scale: ZoomScale,
     clamp_out_of_range: bool,
     colon_ratio: bool,
+    either_decimal_mark: bool,
 }
 
 /// What a zoom field's 100 % means.
@@ -82,6 +84,7 @@ impl ZoomField {
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
             colon_ratio: false,
+            either_decimal_mark: false,
         }
     }
 
@@ -100,6 +103,7 @@ impl ZoomField {
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
             colon_ratio: false,
+            either_decimal_mark: false,
         }
     }
 
@@ -124,6 +128,14 @@ impl ZoomField {
     #[must_use]
     pub fn colon_ratio(mut self, on: bool) -> Self {
         self.colon_ratio = on;
+        self
+    }
+
+    /// Typing takes both `.` and `,` as the decimal mark, so "82,5" is 82.5 % in every locale. Off (the default), the
+    /// mark that is not the locale's is dropped.
+    #[must_use]
+    pub fn either_decimal_mark(mut self, on: bool) -> Self {
+        self.either_decimal_mark = on;
         self
     }
 
@@ -204,6 +216,9 @@ impl ZoomField {
         let mut codec = env.units().zoom_codec().signed_zoom();
         if self.colon_ratio {
             codec = codec.colon_ratio();
+        }
+        if self.either_decimal_mark {
+            codec = codec.either_decimal_mark();
         }
         let mut field = NumberField::new(self.label, Bind::given(device.map(|device| scheme.percent(device))))
             .codec(codec)
