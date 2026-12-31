@@ -234,6 +234,16 @@ impl InventoryBuilder {
         Ok(())
     }
 
+    /// Add an Exif block decoded from a compressed or encoded form. Its previews can be longer than
+    /// the file, so its bytes extend the scan budget; `add_exif_at` charges them to the retained
+    /// limit, which bounds what all the blocks of a file can add.
+    fn add_decoded_exif(&mut self, tiff: &[u8], depth: usize) -> Result<(), InventoryError> {
+        for remaining in &mut self.scan_remaining {
+            *remaining = remaining.saturating_add(tiff.len());
+        }
+        self.add_exif_at(tiff, depth, None)
+    }
+
     fn remaining(&self) -> usize {
         self.limit.saturating_sub(self.retained)
     }
@@ -841,7 +851,8 @@ fn png_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
 /// Latin-1 chunks for it, and PNG readers accept it there), or an ImageMagick raw profile.
 fn png_text_inventory(kind: &[u8], data: &[u8], builder: &mut InventoryBuilder) -> Result<(), InventoryError> {
     const PROFILE: &[u8] = b"raw profile type ";
-    let Some(nul) = data.iter().position(|&byte| byte == 0) else { return Ok(()) };
+    let nul = data.iter().position(|&byte| byte == 0);
+    let nul = nul.ok_or_else(|| InventoryError::Incomplete("PNG text chunk has no keyword separator".into()))?;
     let (keyword, value) = (&data[..nul], &data[nul + 1..]);
     if keyword == b"XML:com.adobe.xmp" {
         let text = png_text_value(kind, value, builder.remaining())?;
@@ -864,7 +875,7 @@ fn png_text_inventory(kind: &[u8], data: &[u8], builder: &mut InventoryBuilder) 
             let text = std::str::from_utf8(xmp.unwrap_or(&profile)).map_err(|_| InventoryError::Unreadable("invalid PNG XMP text".into()))?;
             builder.add_standalone_xmp(text)
         }
-        b"exif" | b"app1" => builder.add_exif(crate::strip_exif_header(&profile)),
+        b"exif" | b"app1" => builder.add_decoded_exif(crate::strip_exif_header(&profile), 0),
         _ => Err(InventoryError::Unreadable("unknown PNG raw profile".into())),
     }
 }
@@ -967,7 +978,42 @@ fn raf_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         .filter(|&end| end <= bytes.len())
         .ok_or_else(|| InventoryError::Incomplete("RAF embedded JPEG is truncated".into()))?;
     let jpeg = bytes.get(offset..end).ok_or_else(|| InventoryError::Incomplete("RAF embedded JPEG is truncated".into()))?;
-    jpeg_inventory(jpeg)
+    let mut builder = InventoryBuilder::new(bytes.len());
+    jpeg_inventory_into(jpeg, 0, &mut builder)?;
+    builder.set_embedded_icc(crate::container::jpeg_segments(jpeg).icc)?;
+    raf_raw_block(bytes, &mut builder)?;
+    Ok(builder.finish())
+}
+
+/// The directories of a RAF raw block. It is a TIFF in current bodies, with the sensor fields in a
+/// directory that a private tag of IFD0 points to; in older ones it is sensor data alone.
+fn raf_raw_block(bytes: &[u8], builder: &mut InventoryBuilder) -> Result<(), InventoryError> {
+    const RAW_IFD: u16 = 0xf000;
+    let field = |at: usize| bytes.get(at..at + 4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let (offset, length) = (field(100), field(104));
+    if offset == 0 || length == 0 {
+        return Ok(());
+    }
+    let incomplete = |reason: &str| InventoryError::Incomplete(format!("RAF raw block {reason}"));
+    let block = offset.checked_add(length).and_then(|end| bytes.get(offset..end)).ok_or_else(|| incomplete("is truncated"))?;
+    if craft_tiff::Tiff::sniff(block).is_none() {
+        return Ok(());
+    }
+    let parsed = complete_tiff(block)?;
+    for ifd in parsed.all_ifds() {
+        // The block also holds the sensor data, so it is not kept as an Exif block.
+        if ifd.exif.is_some() || ifd.gps.is_some() {
+            return Err(incomplete("holds an Exif directory"));
+        }
+        builder.tiff_tags(ifd, parsed.order, None)?;
+        if let Some(entry) = ifd.get(RAW_IFD) {
+            let at = entry.value.get_u64(0).filter(|_| entry.count() == 1).ok_or_else(|| incomplete("has an invalid directory pointer"))?;
+            let raw = craft_tiff::inventory_ifd(block, at, parsed.order, 0, &craft_tiff::ParseOptions::default())
+                .map_err(|error| incomplete(&format!("directory: {error}")))?;
+            builder.tiff_tags(&raw, parsed.order, None)?;
+        }
+    }
+    Ok(())
 }
 
 fn cr3_preview_jpeg(body: &[u8]) -> Result<&[u8], InventoryError> {
@@ -998,6 +1044,16 @@ fn cr3_unwalked_previews<'a>(bytes: &'a [u8], from: usize, to: usize, previews: 
         previews.push((from + i + 8, body));
     }
     Ok(())
+}
+
+/// Refuse an XMP `uuid` box in `bytes[from..to]` (a range outside the media data) that is in neither
+/// of the places the box walk reads: the top level and `moov`.
+fn cr3_refuse_unwalked_xmp(bytes: &[u8], from: usize, to: usize, packets: &[(usize, &[u8])]) -> Result<(), InventoryError> {
+    let region = bytes.get(from..to).unwrap_or_default();
+    // A packet's payload starts right after its uuid.
+    let header = |window: &[u8]| window.starts_with(b"uuid") && window.ends_with(&XMP_UUID);
+    let hidden = region.windows(20).enumerate().any(|(i, window)| header(window) && !packets.iter().any(|&(at, _)| at == from + i + 20));
+    if hidden { Err(InventoryError::Incomplete("CR3 XMP box is in an unsupported place".into())) } else { Ok(()) }
 }
 
 fn cr3_timed_exif_blocks(sample: &[u8]) -> Result<Vec<&[u8]>, InventoryError> {
@@ -1085,6 +1141,11 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
                 trak_boxes.push(child);
                 continue;
             }
+            if child.uuid == Some(XMP_UUID) {
+                let payload = bytes.get(child.body..child.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 XMP box".into()))?;
+                xmp_raw.push((child.body, payload));
+                continue;
+            }
             if &child.kind != b"uuid" || child.uuid != Some(CANON_UUID) {
                 continue;
             }
@@ -1113,11 +1174,12 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         }
     }
     let mut outside_media = 0;
-    for media in top.iter().filter(|block| &block.kind == b"mdat") {
-        cr3_unwalked_previews(bytes, outside_media, media.body, &mut previews)?;
-        outside_media = media.end;
+    let media = top.iter().filter(|block| &block.kind == b"mdat").map(|block| (block.body, block.end));
+    for (start, end) in media.chain([(bytes.len(), bytes.len())]) {
+        cr3_unwalked_previews(bytes, outside_media, start, &mut previews)?;
+        cr3_refuse_unwalked_xmp(bytes, outside_media, start, &xmp_raw)?;
+        outside_media = end;
     }
-    cr3_unwalked_previews(bytes, outside_media, bytes.len(), &mut previews)?;
     for block in cmt.iter().flatten() {
         validate_tiff_block(block, "CR3 Exif block")?;
     }
@@ -1198,7 +1260,7 @@ fn jxl_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilder
     for block in boxes {
         let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed JPEG XL box".into()))?;
         match &block.kind {
-            b"Exif" => jxl_add_exif(builder, depth, payload)?,
+            b"Exif" => builder.add_exif_at(jxl_exif(payload)?, depth, None)?,
             b"xml " => jxl_add_xmp(builder, payload)?,
             b"brob" => {
                 let kind = payload.get(..4).ok_or_else(|| InventoryError::Unreadable("truncated JPEG XL brob box".into()))?;
@@ -1211,7 +1273,7 @@ fn jxl_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilder
                 let data =
                     unbrotli_limit(stream, limit).ok_or_else(|| InventoryError::Unreadable("invalid or oversized JPEG XL brotli metadata".into()))?;
                 if kind == b"Exif" {
-                    jxl_add_exif(builder, depth, &data)?;
+                    builder.add_decoded_exif(jxl_exif(&data)?, depth)?;
                 } else {
                     jxl_add_xmp(builder, &data)?;
                 }
@@ -1222,9 +1284,8 @@ fn jxl_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilder
     Ok(())
 }
 
-fn jxl_add_exif(builder: &mut InventoryBuilder, depth: usize, payload: &[u8]) -> Result<(), InventoryError> {
-    let tiff = exif_tiff(payload).ok_or_else(|| InventoryError::Unreadable("malformed JPEG XL Exif box".into()))?;
-    builder.add_exif_at(tiff, depth, None)
+fn jxl_exif(payload: &[u8]) -> Result<&[u8], InventoryError> {
+    exif_tiff(payload).ok_or_else(|| InventoryError::Unreadable("malformed JPEG XL Exif box".into()))
 }
 
 fn jxl_add_xmp(builder: &mut InventoryBuilder, payload: &[u8]) -> Result<(), InventoryError> {
@@ -1377,7 +1438,7 @@ mod tests {
             root.set_child(tags::EXIF_IFD, IfdBuilder::new().with(tags::MAKER_NOTE, Value::Undefined(note)));
             writer.write(&[root]).unwrap()
         };
-        assert!(inventory(&wrap(&directory[8..])).is_ok());
+        inventory(&wrap(&directory[8..])).unwrap();
         let mut malformed = directory[8..].to_vec();
         // Keep one readable entry and give the other an unknown TIFF field type.
         malformed[16..18].copy_from_slice(&u16::MAX.to_le_bytes());
@@ -1434,8 +1495,8 @@ mod tests {
         outer.extend(seg(0xe1, &[&b"Exif\0\0"[..], &inner].concat()));
         outer.extend([0xff, 0xd9]);
         assert_eq!(inventory(&wrap(outer)).unwrap().embedded.xmp.as_deref(), Some(packet.as_str()));
-        assert!(inventory(&wrap(vec![0, 0xd8, 0xff, 0xe0, 0, 2, 0xff, 0])).is_ok());
-        assert!(inventory(&wrap(vec![0xff, 0xd8, 0x12, 0x34])).is_ok());
+        inventory(&wrap(vec![0, 0xd8, 0xff, 0xe0, 0, 2, 0xff, 0])).unwrap();
+        inventory(&wrap(vec![0xff, 0xd8, 0x12, 0x34])).unwrap();
     }
 
     #[test]
@@ -1655,6 +1716,88 @@ mod tests {
                 assert!(inventory(&png(kind, "iptc", damaged.as_bytes())).is_err(), "{damaged:?}");
             }
         }
+    }
+
+    #[test]
+    fn png_text_without_a_keyword_separator_is_refused() {
+        for kind in [b"tEXt", b"zTXt", b"iTXt"] {
+            let png = |data: &[u8]| [b"\x89PNG\r\n\x1a\n".to_vec(), png_chunk(kind, data), png_chunk(b"IEND", &[])].concat();
+            assert!(matches!(inventory(&png(b"XML:com.adobe.xmp")), Err(InventoryError::Incomplete(_))));
+            assert_eq!(inventory(&png(b"Comment\0")), Ok(MetadataInventory::default()));
+        }
+    }
+
+    #[test]
+    fn previews_in_compressed_exif_are_scanned_beyond_the_file_size() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value};
+        use std::io::Write;
+        let packet = xmp("");
+        let jpeg = simple_jpeg(&packet);
+        let jpeg = [&jpeg[..2], &seg(0xfe, &[0; 4096]), &jpeg[2..]].concat();
+        let tiff = TiffWriter::new(ByteOrder::Little, false).write(&[IfdBuilder::new().with(0xc123, Value::Undefined(jpeg.clone()))]).unwrap();
+        let hex: String = tiff.iter().map(|b| format!("{b:02x}")).collect();
+        let text = miniz_oxide::deflate::compress_to_vec_zlib(format!("\nexif\n{}\n{hex}\n", tiff.len()).as_bytes(), 9);
+        let chunk = png_chunk(b"zTXt", &[&b"Raw profile type exif\0\0"[..], &text].concat());
+        let png = [b"\x89PNG\r\n\x1a\n".to_vec(), chunk, png_chunk(b"IEND", &[])].concat();
+        let mut brob = b"Exif".to_vec();
+        brotli::CompressorWriter::new(&mut brob, 4096, 9, 22).write_all(&[&[0; 4][..], &tiff].concat()).unwrap();
+        let brob = [&((brob.len() + 8) as u32).to_be_bytes()[..], b"brob", &brob].concat();
+        let jxl = [b"\0\0\0\x0cJXL \r\n\x87\n".to_vec(), brob].concat();
+        for file in [png, jxl] {
+            assert!(file.len() < jpeg.len());
+            assert_eq!(inventory(&file).unwrap().xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet]);
+        }
+    }
+
+    #[test]
+    fn raf_raw_block_metadata_is_collected_or_refused() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let (camera, hidden) = (xmp("n='camera'"), xmp("n='hidden'"));
+        let jpeg = simple_jpeg(&camera);
+        let raf = |block: &[u8], length: usize| {
+            let mut file = b"FUJIFILMCCD-RAW 0201FF000000TEST".to_vec();
+            file.resize(120, 0);
+            for (at, value) in [(84, 120), (88, jpeg.len()), (100, 120 + jpeg.len()), (104, length)] {
+                file[at..at + 4].copy_from_slice(&(value as u32).to_be_bytes());
+            }
+            [file, jpeg.clone(), block.to_vec()].concat()
+        };
+        let tiff = |root: IfdBuilder| TiffWriter::new(ByteOrder::Little, false).write(&[root]).unwrap();
+        let read = |block: &[u8]| inventory(&raf(block, block.len()));
+        let raw_ifd = |ifd: IfdBuilder| {
+            let mut root = IfdBuilder::new();
+            root.set_child(0xf000, ifd);
+            tiff(root)
+        };
+        let located = || IfdBuilder::new().with(tags::XMP, Value::Byte(hidden.clone().into_bytes()));
+        for block in [tiff(located()), raw_ifd(located())] {
+            let inv = read(&block).unwrap();
+            assert_eq!(inv.xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&camera, &hidden]);
+            assert!(matches!(inventory(&raf(&block, block.len() + 1)), Err(InventoryError::Incomplete(_))));
+        }
+        // Sensor fields alone, and the block of an older body that is not a TIFF, hold no metadata.
+        for block in [raw_ifd(IfdBuilder::new().with(0xf001, Value::Long(vec![6000]))), b"older sensor data".to_vec()] {
+            assert_eq!(read(&block).unwrap().xmp.len(), 1);
+        }
+        let mut exif = IfdBuilder::new();
+        exif.set_child(tags::EXIF_IFD, IfdBuilder::new().with(tags::ISO_SPEED, Value::Short(vec![100])));
+        for block in [tiff(exif.clone()), raw_ifd(exif), tiff(IfdBuilder::new().with(0xf000, Value::Long(vec![u32::MAX])))] {
+            assert!(matches!(read(&block), Err(InventoryError::Incomplete(_))));
+        }
+    }
+
+    #[test]
+    fn cr3_xmp_boxes_below_the_top_level_are_not_skipped() {
+        let packet = xmp("");
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
+        let file = |body: Vec<u8>| [bx(b"ftyp", b"crx \0\0\0\0crx "), body].concat();
+        let hidden = bx(b"uuid", &[&XMP_UUID[..], packet.as_bytes()].concat());
+        let inv = inventory(&file(bx(b"moov", &hidden))).unwrap();
+        assert_eq!(inv.xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet]);
+        for holder in [bx(b"moov", &bx(b"udta", &hidden)), bx(b"uuid", &[&[0x85; 16][..], &hidden].concat())] {
+            assert!(matches!(inventory(&file(holder)), Err(InventoryError::Incomplete(_))));
+        }
+        assert!(inventory(&file(bx(b"mdat", &hidden))).unwrap().xmp.is_empty());
     }
 
     #[test]

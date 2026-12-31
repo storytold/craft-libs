@@ -222,12 +222,14 @@ pub fn parse_ifd_at(data: &[u8], offset: u64, order: ByteOrder, base: u64, bigti
     ctx.ifd(offset, base, 0)
 }
 
-pub(crate) fn inventory_ifd(data: &[u8], offset: u64, order: ByteOrder, base: u64, opts: &ParseOptions) -> Result<Ifd> {
+/// Like [`parse_ifd_at`] for a directory that a private tag points to, but only when it is read whole:
+/// a damaged entry, a next directory or a child directory is an error.
+pub fn inventory_ifd(data: &[u8], offset: u64, order: ByteOrder, base: u64, opts: &ParseOptions) -> Result<Ifd> {
     let mut ctx = Ctx::new(data, order, false, opts);
     ctx.inventory = true;
     let (ifd, next) = ctx.ifd(offset, base, 0)?;
     if !ctx.complete || next != 0 || !ifd.sub_ifds.is_empty() || ifd.exif.is_some() || ifd.gps.is_some() || ifd.interop.is_some() {
-        return Err(TiffError::Invalid("incomplete maker-note directory".into()));
+        return Err(TiffError::Invalid("incomplete private directory".into()));
     }
     Ok(ifd)
 }

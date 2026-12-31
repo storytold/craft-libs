@@ -926,7 +926,7 @@ mod tests {
         jpeg.extend([0xff, 0xd9]);
         let track = trak(craw(16, 16, &bx(b"JPEG", &[])), (file.len() + 8) as u64, jpeg.len() as u32);
         file.extend(bx(b"mdat", &jpeg));
-        assert!(crate::inventory(&[file.clone(), bx(b"moov", &track)].concat()).is_ok());
+        crate::inventory(&[file.clone(), bx(b"moov", &track)].concat()).unwrap();
         file.extend(bx(b"moov", &track.repeat(2)));
         assert!(matches!(crate::inventory(&file), Err(crate::InventoryError::Incomplete(_))));
     }
