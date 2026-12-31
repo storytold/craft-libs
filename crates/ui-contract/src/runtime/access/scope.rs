@@ -11,6 +11,7 @@ use crate::runtime::inspect::Finding;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{self, sub};
 use crate::runtime::pass_state;
+use crate::runtime::tip::Tooltip;
 use craft_behavior::PressState;
 use craft_theme::{Flags, variant::Tone};
 use egui::{Context, Id, Rect, Vec2};
@@ -55,6 +56,12 @@ pub struct FieldLabel {
     /// The label shows as a node of its own. A hidden label and one drawn inside its control have none: they name
     /// their control by their text alone.
     pub shown: bool,
+    /// The container's tooltip, which a control inside with none of its own reports as its hint.
+    pub tooltip: Option<Tooltip>,
+    /// The container is enabled.
+    pub(crate) enabled: bool,
+    /// A caption that shows (`shown`) paints the label's text itself, not a glyph or a shorter text in its place.
+    pub(crate) paints_text: bool,
 }
 
 impl FieldLabel {
@@ -73,6 +80,9 @@ impl FieldLabel {
             is_link: false,
             status: false,
             shown: true,
+            tooltip: None,
+            enabled: true,
+            paints_text: false,
         }
     }
 
@@ -80,6 +90,13 @@ impl FieldLabel {
     #[must_use]
     pub fn shown(mut self, shown: bool) -> Self {
         self.shown = shown;
+        self
+    }
+
+    /// The container's tooltip, for the controls the label covers.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: Option<Tooltip>) -> Self {
+        self.tooltip = tooltip;
         self
     }
 
@@ -229,10 +246,11 @@ pub(crate) struct ResetFact {
     pub default: Option<String>,
 }
 
-/// The open scopes, and how many controls (nodes that are no static display) have registered, in a scope or outside
-/// every scope, since the context started: a region shows controls when the count grows while it runs.
+/// The open scopes, how many controls (nodes that are no static display) have registered, in a scope or outside every
+/// scope, since the context started, and the id, enabled state and tooltip of the field whose caption runs
+/// ([`with_caption_tip`]). A region shows controls when the count grows while it runs.
 #[derive(Default)]
-pub(crate) struct Stack(Vec<Scope>, usize);
+pub(crate) struct Stack(Vec<Scope>, usize, Option<(Id, bool, Tooltip)>);
 
 /// How many controls have registered so far ([`Stack`]): read before and after a region runs.
 pub(crate) fn controls_registered(ctx: &Context) -> usize {
@@ -250,6 +268,61 @@ pub(crate) fn outside<R>(ctx: &Context, body: impl FnOnce() -> R) -> R {
     let open = pass_state::with::<Stack, _>(ctx, |stack| std::mem::take(&mut stack.0));
     let out = body();
     pass_state::with::<Stack, _>(ctx, |stack| stack.0 = open);
+    out
+}
+
+/// The tooltip of the field around the running component, as the component shows it (`tooltip::run`).
+pub(crate) struct FieldTip {
+    /// The field's id.
+    pub field: Id,
+    /// The field is enabled, whatever the component that shows its tooltip is.
+    pub enabled: bool,
+    /// The field's label, where its caption paints that text; `None` for any other caption, and while the caption itself
+    /// runs.
+    pub label: Option<String>,
+    /// The field's tooltip, or the one its caption shows for a disabled leaf child.
+    pub tooltip: Tooltip,
+}
+
+/// The tooltip of the nearest field around the running component that has one. The field shows it under the pointer,
+/// but a control that takes the pointer covers the field, so a control inside with no tooltip of its own reports it as
+/// its hint, and shows it there ([`field_tip`]). With it, whether the field is enabled: a disabled one gives its
+/// disabled text.
+pub(crate) fn field_tooltip(ctx: &Context) -> Option<(Tooltip, bool)> {
+    pass_state::with::<Stack, _>(ctx, |stack| {
+        stack.0.iter().rev().find_map(|scope| match &scope.kind {
+            Kind::Label(label) => label.tooltip.clone().map(|tooltip| (tooltip, label.enabled)),
+            Kind::Merge => None,
+        })
+    })
+}
+
+/// The tooltip the running component shows for the field around it: the one its caption runs with ([`with_caption_tip`]),
+/// else the [`field_tooltip`].
+pub(crate) fn field_tip(ctx: &Context) -> Option<FieldTip> {
+    pass_state::with::<Stack, _>(ctx, |stack| {
+        if let Some((field, enabled, tooltip)) = &stack.2 {
+            return Some(FieldTip { field: *field, enabled: *enabled, label: None, tooltip: tooltip.clone() });
+        }
+        stack.0.iter().rev().find_map(|scope| match &scope.kind {
+            Kind::Label(label) => label.tooltip.clone().map(|tooltip| FieldTip {
+                field: scope.container,
+                enabled: label.enabled,
+                label: (label.shown && label.paints_text).then(|| label.text.clone()),
+                tooltip,
+            }),
+            Kind::Merge => None,
+        })
+    })
+}
+
+/// Runs `body`, which shows the caption of `field`, with the field's `tooltip`: the caption shows before its field's scope
+/// opens, and it takes the pointer from the field.
+pub(crate) fn with_caption_tip<R>(ctx: &Context, (field, enabled): (Id, bool), tooltip: Option<Tooltip>, body: impl FnOnce() -> R) -> R {
+    let caption = tooltip.map(|tooltip| (field, enabled, tooltip));
+    let outer = pass_state::with::<Stack, _>(ctx, |stack| std::mem::replace(&mut stack.2, caption));
+    let out = body();
+    pass_state::with::<Stack, _>(ctx, |stack| stack.2 = outer);
     out
 }
 

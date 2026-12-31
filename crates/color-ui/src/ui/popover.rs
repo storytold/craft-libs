@@ -1,14 +1,14 @@
 //! `ColorPopover`: a colour well that opens a Compact colour picker in a popover.
 
 use craft_behavior::EditEvents;
-use craft_behavior::overlay::{Align, Side};
+use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
 use craft_ui::contract::overlay::{Anchor, Dismiss, DragBounds, Place};
 use craft_ui::contract::{Bind, Outcome, Pattern, Props, Remember as _, SaveKey, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{HeaderAction, HeaderStrength, TitleRow};
 use egui::{Response, Ui};
@@ -244,6 +244,10 @@ fn popover(
     let mut shell = Popover::new(label.clone(), open).opened_by(opener);
     if kind == ColorPopoverKind::Window {
         let title = label.clone();
+        // The picker's area does not shrink with the room, so a window with less room than it takes beside the panel
+        // hangs from the well.
+        let tokens = &Env::of(ui).tokens;
+        let least = tokens.size.plot.width + tokens.size.control.md + 2.0 * tokens.space.pad.regular;
         shell = shell
             .header(move |ui, cx| {
                 let shown = TitleRow::new(title.clone()).strength(HeaderStrength::Bar).actions([HeaderAction::Close]).show(ui);
@@ -253,7 +257,10 @@ fn popover(
             })
             // The hex field takes the first Escape (its draft); the next one closes the window.
             .escape(true)
-            .overlay(|overlay| overlay.place(Place::anchored(Anchor::Panel, Side::Start, Align::Start)).drag_bounds(DragBounds::TitleVisible))
+            .overlay(|overlay| {
+                let place = Place::anchored(Anchor::Panel, Side::Start, Align::Start);
+                overlay.place(place).min_width(MinWidth::Points(least)).drag_bounds(DragBounds::TitleVisible)
+            })
             .resizable(true);
     }
     if let Some(dismiss) = dismiss {

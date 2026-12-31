@@ -101,6 +101,10 @@ pub struct SwatchPalette<'a> {
     other: Option<(String, Label)>,
     /// The recent row: its caption and colours.
     recent: Option<(Label, &'a [Srgba])>,
+    /// A fixed number of cells to a row, passed on to its `SwatchTable`.
+    per_row: Option<usize>,
+    /// The prefix of the swatches' automation keys, passed on to its `SwatchTable` as `cell_keys`.
+    cell_keys: Option<Arc<str>>,
     drawn: Option<DrawnFn<'a>>,
 }
 
@@ -176,6 +180,8 @@ impl<'a> SwatchPalette<'a> {
             drag: None,
             other: None,
             recent: None,
+            per_row: None,
+            cell_keys: None,
             drawn: None,
         }
     }
@@ -198,8 +204,17 @@ impl<'a> SwatchPalette<'a> {
             drag: None,
             other: None,
             recent: None,
+            per_row: None,
+            cell_keys: None,
             drawn: None,
         }
+    }
+
+    /// Keys each swatch for automation as `prefix` followed by its index (`menu.color5`), passed on to its
+    /// `SwatchTable` as `cell_keys`.
+    pub fn cell_keys(mut self, prefix: impl Into<Arc<str>>) -> Self {
+        self.cell_keys = Some(prefix.into());
+        self
     }
 
     /// Supplies the kind of each swatch by its index in the palette. Entries without a kind use
@@ -243,6 +258,12 @@ impl<'a> SwatchPalette<'a> {
     /// host's other content sets the width and the cells wrap to it.
     pub fn follow_width(mut self, on: bool) -> Self {
         self.follow_width = on;
+        self
+    }
+
+    /// The grid holds `columns` cells per row, passed on to its `SwatchTable` as `per_row`.
+    pub fn per_row(mut self, columns: usize) -> Self {
+        self.per_row = Some(columns);
         self
     }
 
@@ -301,6 +322,8 @@ impl<'a> SwatchPalette<'a> {
             drag,
             other,
             recent,
+            per_row,
+            cell_keys,
             drawn,
         } = self;
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
@@ -330,6 +353,12 @@ impl<'a> SwatchPalette<'a> {
                     .space(SpaceAction::ActivateLead)
                     .primary_picks(false)
                     .selection(Bind::bound(&mut current));
+                if let Some(prefix) = &cell_keys {
+                    table = table.cell_keys(Arc::clone(prefix));
+                }
+                if let Some(columns) = per_row {
+                    table = table.per_row(columns);
+                }
                 if let Some(kinds) = swatch_kinds {
                     table = table.marks(move |&at| {
                         let marks = CellMarks::default();

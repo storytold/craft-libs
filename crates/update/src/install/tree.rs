@@ -1,8 +1,9 @@
 //! The release `/usr/local`-style tree: placement and removal.
 
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek};
 
-use super::{App, Path, PathBuf, single_top_folder};
+use super::{App, Checked, Path, PathBuf, single_top_folder};
 
 // Bound entry count and cumulative unpacked bytes to prevent decompression bombs (CWE-409).
 const MAX_ENTRIES: usize = 50_000;
@@ -14,11 +15,10 @@ const MAX_TAR_BYTES: u64 = MAX_UNPACKED_BYTES + (1 << 30);
 /// whole while the iterator advances, before the loop below sees any entry size.
 const MAX_METADATA_BYTES: u64 = 1 << 20;
 
-/// Walks the headers of the tarball `file` without unpacking anything, and refuses a
-/// metadata record (PAX `x`/`g`, GNU `L`/`K`) past [`MAX_METADATA_BYTES`]. A damaged
-/// archive passes: unpacking reports it.
-fn check_metadata(file: &Path) -> Result<(), String> {
-    let gz = std::fs::File::open(file).map_err(|e| e.to_string())?;
+/// Walks the headers of the tarball `gz` from its current position without unpacking anything,
+/// and refuses a metadata record (PAX `x`/`g`, GNU `L`/`K`) past [`MAX_METADATA_BYTES`]. An
+/// archive that ends early passes: unpacking reports it.
+fn check_metadata(gz: &File) -> Result<(), String> {
     let mut tar = flate2::read::GzDecoder::new(gz).take(MAX_TAR_BYTES);
     let mut header = [0u8; 512];
     while tar.read_exact(&mut header).is_ok() && header.iter().any(|b| *b != 0) {
@@ -43,12 +43,44 @@ fn header_size(field: &[u8]) -> Option<u64> {
     if digits.is_empty() { Some(0) } else { u64::from_str_radix(digits, 8).ok() }
 }
 
-/// Unpacks `file` and returns a staging folder laid out like `/usr/local`.
-pub fn unpack(app: &App, file: &Path, staging: &Path) -> Result<PathBuf, String> {
-    check_metadata(file)?;
-    let _ = std::fs::remove_dir_all(staging);
+/// Removes an unpacked release, if there is one. The archive sets each folder's mode, and a folder
+/// its owner can't list or write can't be emptied, so those folders get owner access back first.
+pub fn remove_staging(staging: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::remove_dir_all(staging).is_ok() {
+        return Ok(());
+    }
+    let mut pending = vec![staging.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
+            continue;
+        }
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                pending.push(entry.path());
+            }
+        }
+    }
+    match std::fs::remove_dir_all(staging) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Unpacks `download` into `staging` and returns the folder in it that is laid out like
+/// `/usr/local`. What an earlier install left in `staging` is removed first, and it is an error
+/// when that fails. Both passes over the archive read one copy of the download that has no name
+/// and matched the SHA-256, so a change to the download afterwards has no effect.
+pub fn unpack(app: &App, download: &Checked, staging: &Path) -> Result<PathBuf, String> {
+    remove_staging(staging).map_err(|e| format!("couldn't empty {} ({e})", staging.display()))?;
     std::fs::create_dir_all(staging).map_err(|e| format!("couldn't create {} ({e})", staging.display()))?;
-    let gz = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    // Next to `staging` and not in it: some network drives show a removed file until it is closed.
+    let beside = staging.parent().ok_or("the staging folder isn't in a folder")?;
+    let mut gz = download.unnamed_copy(beside)?;
+    check_metadata(&gz)?;
+    gz.rewind().map_err(|e| e.to_string())?;
     // Never past what `check_metadata` read.
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz).take(MAX_TAR_BYTES));
     archive.set_preserve_permissions(true);

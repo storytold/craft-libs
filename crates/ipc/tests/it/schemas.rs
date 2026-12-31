@@ -180,6 +180,42 @@ fn schema_and_rust_agree_on_edge_cases() {
     }
 }
 
+/// Which `created` texts a record may hold, and that a load and save writes the same bytes. The years span all that four
+/// digits can say, in the proleptic Gregorian calendar.
+#[test]
+fn created_keeps_its_bytes_and_its_verdict() {
+    let cases = [
+        ("1969-12-31T23:59:59.999999999Z", true, "last moment before 1970"),
+        ("1969-07-20T20:17:40-04:00", true, "before 1970 with an offset"),
+        ("1970-01-01T00:00:00+14:00", true, "an offset that puts the moment before 1970"),
+        ("1904-02-29T12:00:00.5+05:45", true, "leap day before 1970 with a fraction and an offset"),
+        ("1582-10-10T00:00:00Z", true, "a day the Gregorian reform skipped"),
+        ("0000-02-29T00:00:00Z", true, "leap day of year 0"),
+        ("0001-01-01T00:00:00+23:59", true, "first day of year 1 with the largest offset"),
+        ("9999-12-31T23:59:60.0-23:59", true, "last day of year 9999 in a leap second"),
+        ("2026-10-11t15:04:05.000000000000000000001z", true, "lowercase letters and a 21 digit fraction"),
+        ("2026-10-11T15:04:05.120-00:00", true, "a fraction that ends in 0 and a negative zero offset"),
+        ("1969-02-29T23:59:59.999999999Z", false, "29 February before 1970"),
+        ("0100-02-29T00:00:00Z", false, "29 February in the century year 100"),
+        ("9999-06-31T00:00:00.25-05:30", false, "31 June of year 9999"),
+        ("1969-11-31T00:00:00+02:00", false, "31 November before 1970"),
+        ("1970-01-00T00:00:00Z", false, "day 0"),
+        ("1970-00-01T00:00:00Z", false, "month 0"),
+        ("1970-13-01T00:00:00Z", false, "month 13"),
+        ("1969-12-31T23:59:59.Z", false, "a fraction without digits"),
+        ("1969-12-31T23:59:59+24:00", false, "an offset of 24 hours"),
+        ("1969-12-31T23:59:59", false, "no offset"),
+    ];
+    for (created, want, why) in cases {
+        let stored = format!(
+            r#"{{"v":1,"link_id":"550e8400-e29b-41d4-a716-446655440000","target_app":"effectcraft","target_project":"/p/a.fx","target_comp":"comp-1","result_path":"/r/a.png","result_epoch":3,"format":{{"w":4,"h":2,"alpha":true}},"created":"{created}"}}"#
+        );
+        let record: LinkRecord = serde_json::from_str(&stored).unwrap();
+        assert_eq!(record.validate().is_ok(), want, "{why}: {created}");
+        assert_eq!(serde_json::to_string(&record).unwrap(), stored, "{why}");
+    }
+}
+
 const MONIKER_BASE: &str = "craft://photocraft/9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f/image/";
 
 fn with_moniker(still: &Value, id: &str) -> Value {

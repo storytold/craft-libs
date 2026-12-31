@@ -29,6 +29,7 @@ mod windows_lcid;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_font_cmap::CharacterMap;
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
 use skrifa::raw::tables::layout::{CoverageTable, FeatureList, FeatureParams, FeatureRecord};
 use skrifa::raw::{ReadError, TableProvider};
@@ -707,7 +708,7 @@ fn read_coverage(table: &CoverageTable, set: &mut BTreeSet<u16>, budget: &mut Bu
 /// Nominal glyph → its lowest character (enough for samples), from the first 2^17 mappings.
 fn reverse_cmap(font: &FontRef) -> BTreeMap<u16, char> {
     let mut out = BTreeMap::new();
-    for (cp, gid) in font.charmap().mappings().take(1 << 17) {
+    for (cp, gid) in CharacterMap::new(font).mappings().take(1 << 17) {
         #[cfg(test)]
         name_tests::REVERSE_CMAP_VISITS.set(name_tests::REVERSE_CMAP_VISITS.get() + 1);
         let (Some(c), Ok(g)) = (char::from_u32(cp), u16::try_from(gid.to_u32())) else { continue };

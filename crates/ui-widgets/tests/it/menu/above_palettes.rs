@@ -22,11 +22,19 @@ use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportCommand, ViewportId,
 /// A floating palette in a window of its own.
 #[derive(craft_ui::contract::Component)]
 #[component(container)]
-struct Floating {
+pub(crate) struct Floating {
     #[common]
     common: Common,
     #[container]
     props: ContainerProps,
+}
+
+impl Floating {
+    /// The palette of the trials here: a tool window titled `palette`.
+    pub(crate) fn palette() -> Self {
+        let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::tool());
+        Floating { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("palette")
+    }
 }
 
 impl Component for Floating {
@@ -107,8 +115,7 @@ impl Bar {
                 MenuTitle::new("Edit", |ui| row(ui, "Undo")),
             ];
             MenuBar::new("Main menu", titles).in_view(true).show(ui);
-            let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::tool());
-            let _ = Floating { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("palette").show(ui, |_, _| {});
+            let _ = Floating::palette().show(ui, |_, _| {});
         });
         self.shown.set(Some(palette_shown(&out, self.shown.get())));
         out
@@ -251,6 +258,29 @@ fn a_menu_above_a_palette_fades_out_in_the_main_window_alone_on_windows() {
     });
     // The frame that reads Escape still shows the open menu.
     assert!(windows <= 2 && linux > 4, "the window shows for {windows} frames after Escape on Windows, {linux} elsewhere");
+}
+
+/// Whether an opaque fill that `window` paints in `out` reaches all four corners of the window.
+pub(crate) fn fills_corners(windows: &Windows, out: &Out, window: ViewportId) -> bool {
+    let size = windows.facts(window).inner_rect.expect("the window has a place").size();
+    let (_, shapes) = out.shapes.iter().rev().find(|(id, _)| *id == window).expect("the window paints");
+    shapes.iter().any(|shape| {
+        let egui::Shape::Rect(fill) = shape else { return false };
+        let square = fill.corner_radius == egui::CornerRadius::ZERO && fill.blur_width == 0.0;
+        square && fill.fill.is_opaque() && fill.rect.contains_rect(Rect::from_min_size(Pos2::ZERO, size))
+    })
+}
+
+/// The window that shows a rounded menu above a palette is filled up to its corners on Windows, where an unpainted part
+/// of a window is black. Elsewhere the corners stay clear.
+#[trial]
+fn a_menu_above_a_palette_leaves_no_corner_of_its_window_unpainted_on_windows() {
+    for (os, filled) in [(Os::Windows, true), (Os::Linux, false), (Os::Mac, false)] {
+        let bar = Bar::on(os, Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(700.0, 500.0)));
+        let out = bar.open_file();
+        let (menu, _) = Bar::lifted_at(&out, "Save");
+        assert_eq!(fills_corners(&bar.windows, &out, menu), filled, "{os:?}");
+    }
 }
 
 /// With a menu open above a palette, the pointer moving from the menu's window onto another title of the bar opens that

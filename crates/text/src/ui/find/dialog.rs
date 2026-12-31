@@ -504,6 +504,22 @@ impl StackDialog for FindReplaceDialog {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values, the
+    /// search options, the checks and whether the first input waits for the keyboard as they were before the first:
+    /// going back to the tab that was shown is no change of tab.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.fields(), self.options, self.checks.clone(), self.focus_input_pending);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                let (values, options, checks, focus_input_pending) = before;
+                self.apply(values);
+                (self.options, self.checks, self.focus_input_pending) = (options, checks, focus_input_pending);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
         let words = Env::of(ui).words::<FindLabels>();
         let (word, tab) = (self.word, self.tab);

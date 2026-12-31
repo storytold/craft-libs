@@ -107,6 +107,10 @@ The `ui` feature adds `policy::apply` (the frame decision on an `egui::ViewportB
 `desktop::fits`. Without it, the crate is pure decision and bookkeeping logic with no egui
 dependency.
 
+`caps_lock(backend)` tells whether Caps Lock is on. On native Wayland only the window with the keyboard is told, so
+the `wayland` feature adds `watch_caps_lock(window)` (Linux): while the returned watch lives, `caps_lock` answers for
+that window. The feature links libwayland-client.
+
 ### macOS traffic lights
 
 `mac::measure` measures the zoom button of a titled full-size-content window and returns the
@@ -146,7 +150,7 @@ craft-ui-shell's `AppSpec::new` passes it to `ShellInfo::double_click`.
 ## The application menu bar
 
 `native_menu` makes the platform's own menu bar (macOS, feature `appkit`, built on muda) from a plain
-description: `Bar` of `Menu`s of `Node`s (`Item { id, label, enabled, checked, shortcut }`, submenus,
+description: `Bar` of `Menu`s of `Node`s (`Item { id, label, enabled, checked, mixed, shortcut }`, submenus,
 separators, and the platform's own items such as Services and Zoom). `NativeBar::install` makes it the
 application's menu bar, `NativeBar::apply` keeps it in step (a changed `structure` key rebuilds, a changed
 `windows` key rebuilds only the Windows menu, anything else updates in place; `NativeBar::failed` reports a

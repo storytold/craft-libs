@@ -5,16 +5,21 @@
 
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, EditEvent, PixelSize};
+use craft_theme::{Contrast, Mode, ModeChoice, Rgba, contrast_ratio, format, text_contrast_min};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
+use craft_ui::contract::overlay::end_popups;
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::overlay::close_popups;
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Key, Mesh, Modifiers, Pos2, Shape, TextureId, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[trial]
 fn the_menu_key_on_the_focused_canvas_asks_for_the_pasteboard_menu_at_the_views_centre() {
@@ -311,6 +316,31 @@ fn a_double_press_on_a_renaming_name_begins_a_rename_that_commits_once_or_cancel
     assert!(locked.is_empty(), "a frame that does not rename begins nothing: {locked:?}");
 }
 
+/// A rename whose field the host closes ends with one cancel and commits nothing, and the name can be renamed again.
+#[trial]
+fn a_rename_whose_field_the_host_closes_cancels_and_the_name_renames_again() {
+    for close in [end_popups, close_popups] {
+        let (events, _) = rename_events("Artboard 1", |fixture| {
+            type_over(fixture, "Renamed");
+            close(fixture.ctx());
+            // Longer than a run of clicks lasts, so the next two presses are a double press of their own.
+            fixture.idle(60).settle();
+            let name = fixture.by_label("Artboard 1").expect("the page's name");
+            fixture.click(&name).click(&name).settle();
+        });
+        let steps: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Begin { .. } => Some("begin"),
+                EditEvent::Commit { .. } => Some("commit"),
+                EditEvent::Cancel { .. } => Some("cancel"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steps, ["begin", "cancel", "begin"], "the close cancels the first rename and the second begins: {events:?}");
+    }
+}
+
 #[trial]
 fn the_rename_field_opens_over_the_name_and_clear_of_its_page() {
     for zoom in [1.0, 2.0] {
@@ -436,6 +466,104 @@ fn touching_pages_paint_no_shadow_or_page_over_their_neighbor() {
                 .collect();
             assert!(!shadows.is_empty(), "the pages cast shadows");
             assert!(shadows.iter().all(|&at| at < first), "every shadow lies under both pages");
+        }
+    }
+}
+
+/// The ink `name` is painted in.
+fn ink_of(shapes: &[Shape], name: &str) -> Color32 {
+    let found = shapes.iter().find_map(|shape| match shape {
+        Shape::Text(text) if text.galley.text() == name => Some(text.override_text_color.unwrap_or_else(|| {
+            text.galley.job.sections.first().map(|section| section.format.color).filter(|c| *c != Color32::PLACEHOLDER).unwrap_or(text.fallback_color)
+        })),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("{name} is painted"))
+}
+
+/// The inks of the active and the other page name on a canvas with the pasteboard `color`, in `mode`.
+fn name_inks(color: PasteboardColor, mode: Mode) -> [Color32; 2] {
+    name_inks_in(color, |fixture| {
+        fixture.theme(mode, Contrast::Standard);
+    })
+}
+
+/// The same inks in the theme `look` sets.
+fn name_inks_in(color: PasteboardColor, look: impl FnOnce(&mut Fixture)) -> [Color32; 2] {
+    let room = vec2(400.0, 300.0);
+    let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, room), Point::new(200.0, 150.0), 1.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let pages = [
+            PageFrame::new(Rect::new(20.0, 40.0, 180.0, 280.0)).name("One").active(true),
+            PageFrame::new(Rect::new(220.0, 40.0, 380.0, 280.0)).name("Two").active(false),
+        ];
+        Canvas::new("Document").view(view).pasteboard(color).show(ui, |ui, body| {
+            let _ = Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect);
+        });
+    });
+    look(&mut fixture);
+    fixture.room(room).settle();
+    let shapes = fixture.frame_shapes();
+    ["One", "Two"].map(|name| ink_of(&shapes, name))
+}
+
+/// Page names are small text drawn straight on the pasteboard, so both of their inks keep the text minimum on whatever
+/// colour it has, the middle greys that neither of the theme's text inks reads on included.
+#[trial]
+fn page_names_read_on_every_pasteboard_colour() {
+    let greys = [0x40, 0x6c, 0x80, 0x93, 0xd6].map(|grey| PasteboardColor::Custom(DataColor::new(Color32::from_gray(grey))));
+    let presets = [PasteboardColor::Black, PasteboardColor::DarkGray, PasteboardColor::MediumGray, PasteboardColor::LightGray];
+    for color in greys.into_iter().chain(presets) {
+        let ground = color.fill().expect("a set colour").0;
+        for mode in [Mode::Light, Mode::Dark] {
+            let inks = name_inks(color, mode);
+            let ratios = inks.map(|ink| contrast_ratio(Rgba(ink.to_array()), Rgba(ground.to_array())));
+            for ((name, ink), ratio) in ["One", "Two"].into_iter().zip(inks).zip(ratios) {
+                assert!(ratio >= text_contrast_min(Contrast::Standard), "{mode:?}: {name} in {ink:?} on {ground:?} is {ratio:.2}:1");
+            }
+            assert!(
+                ratios[1] <= ratios[0] + 1e-9,
+                "{mode:?}: the other name ({:.2}:1) is no stronger than the active one ({:.2}:1) on {ground:?}",
+                ratios[1],
+                ratios[0]
+            );
+        }
+    }
+}
+
+/// A pasteboard colour that lets everything through is judged by what shows through it, not as black.
+#[trial]
+fn page_names_on_a_clear_pasteboard_colour_keep_the_inks_of_the_surround() {
+    let clear = PasteboardColor::Custom(DataColor::new(Color32::TRANSPARENT));
+    for mode in [Mode::Light, Mode::Dark] {
+        assert_eq!(name_inks(clear, mode), name_inks(PasteboardColor::Default, mode), "{mode:?}");
+    }
+}
+
+/// A theme whose text inks let most of a white pasteboard through: black, painted as a light grey.
+const FAINT_INKS: &str = r##"{
+    "schema": "craft-design-theme", "schema_version": 1,
+    "id": "trial.faint-inks", "name": "Faint inks",
+    "seeds": {
+        "neutral": "#808080", "accent": "#3366CC",
+        "status": { "good": "#00AA00", "warn": "#DDAA00", "bad": "#CC0000", "info": "#0066CC" }
+    },
+    "light": { "surface.canvas": "#FFFFFF", "text.normal": "#00000060", "text.muted": "#00000040" }
+}"##;
+
+/// A translucent text ink is judged as it is painted, not by its own channels.
+#[trial]
+fn page_names_in_translucent_theme_inks_read_as_painted() {
+    let theme = Arc::new(format::parse(FAINT_INKS.as_bytes()).expect("the trial's theme parses").theme);
+    let ground = Color32::WHITE;
+    for color in [PasteboardColor::Default, PasteboardColor::Custom(DataColor::new(ground))] {
+        let inks = name_inks_in(color, |fixture| {
+            fixture.root(RootEnv::new().library_theme(theme.clone()).mode(ModeChoice::Light));
+        });
+        for (name, ink) in ["One", "Two"].into_iter().zip(inks) {
+            let painted = ground.blend(ink);
+            let ratio = contrast_ratio(Rgba(painted.to_array()), Rgba(ground.to_array()));
+            assert!(ratio >= text_contrast_min(Contrast::Standard), "{name} in {ink:?} is painted {painted:?}, {ratio:.2}:1");
         }
     }
 }

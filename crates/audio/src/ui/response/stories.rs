@@ -1,7 +1,8 @@
 //! Stories of `ResponsePlot`: a parametric equaliser's plot, a graphic equaliser's and a transfer plot.
 
-use super::{NODE, PlotAxis, PlotCurve, PlotKind, PlotNode, ResponsePlot};
+use super::{NODE, PlotAxis, PlotCurve, PlotInk, PlotKind, PlotNode, ResponsePlot};
 use craft_behavior::Mixed;
+use craft_keymap::Mods;
 use craft_ui::contract::Show as _;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -28,6 +29,13 @@ fn bump(frequency: f64) -> Option<f64> {
     (frequency > 25.0).then(|| 6.0 * (-(frequency / 1_000.0).ln().powi(2)).exp())
 }
 
+/// An effect editor's curve in the accent (`PlotInk::Accent`), as an equaliser draws the response the user shapes,
+/// rather than a series ink.
+#[story(ResponsePlot<'static>, covers = [], drive = Drive::Never, title = "Curve in the accent")]
+fn response_accent_curve(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    ResponsePlot::new("Response", PlotAxis::LogFrequency, -12.0..=12.0).curve(PlotCurve::new(bump, 0)).ink(PlotInk::Accent).show(ui).into()
+}
+
 /// The nine nodes of a parametric equaliser, two of them off, on the editor's taller plot (`PlotKind::Editor`); a drag
 /// of a node changes its value.
 #[story(ResponsePlot<'static>, covers = [Default], drive = Drive::DragChild(Grip::new(NODE)))]
@@ -51,6 +59,22 @@ fn response_parametric_eq(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// One equaliser band whose Shift+drag scrubs its width (its Q): with Shift held the ring stays put and a drag up
+/// narrows the band, down widens it.
+#[story(ResponsePlot<'static>, covers = [], drive = Drive::DragChild(Grip::new(NODE)))]
+fn response_band_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (state, at) = data.value_at("band", (Mixed::each([1_000.0, 6.0]), 0.7_f64));
+    let (point, q) = state;
+    let node = PlotNode::new("band", "Band 1", at.bind(point)).width(at.bind(q), Mods::SHIFT);
+    ResponsePlot::new("Band", PlotAxis::LogFrequency, -24.0..=24.0)
+        .y_step(12.0)
+        .kind(PlotKind::Editor)
+        .curve(PlotCurve::new(bump, 0))
+        .nodes(vec![node])
+        .show(ui)
+        .into()
+}
+
 /// The curve alone, over a plot of ±24 dB.
 #[story(ResponsePlot<'static>, covers = [], drive = Drive::Never)]
 fn response_graphic_eq(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
@@ -69,6 +93,25 @@ fn response_transfer(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         .series(1)
         .corner_labels(("out".into(), "in".into()))
         .curve(PlotCurve::new(knee, 0))
+        .show(ui)
+        .into()
+}
+
+/// An output scope's trace (`PlotKind::Trace`): 256 samples of a decaying tone over their index, a control high with
+/// no grid, labels or nodes; the curve reads linearly between the samples.
+#[story(ResponsePlot<'static>, covers = [], drive = Drive::Never)]
+fn response_plot_trace(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    const SAMPLES: usize = 256;
+    let samples: Vec<f64> = (0..SAMPLES).map(|i| (i as f64 * 0.3).sin() * (-(i as f64) / 160.0).exp()).collect();
+    let at = move |index: f64| {
+        let low = index.floor().clamp(0.0, (SAMPLES - 1) as f64) as usize;
+        let high = (low + 1).min(SAMPLES - 1);
+        let along = index - low as f64;
+        Some(samples[low] + (samples[high] - samples[low]) * along)
+    };
+    ResponsePlot::new("Output scope", PlotAxis::Linear(0.0..=(SAMPLES - 1) as f64), -1.0..=1.0)
+        .kind(PlotKind::Trace)
+        .curve(PlotCurve::new(at, 0))
         .show(ui)
         .into()
 }

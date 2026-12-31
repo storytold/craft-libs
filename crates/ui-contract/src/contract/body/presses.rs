@@ -2,8 +2,8 @@
 
 use super::BodyHooks;
 use super::window::MOVE_BAND;
-use crate::contract::cx::BodyCx;
-use crate::contract::cx::CxCore;
+use crate::contract::Container;
+use crate::contract::cx::{BodyCx, Cx, CxCore};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer;
@@ -92,6 +92,14 @@ impl BodyCx<'_> {
     }
 }
 
+impl<C: Container> Cx<'_, C> {
+    /// [`BodyCx::surface_pressed`] for the container's own `finish`, which runs with or without a header, a footer or
+    /// an open body: whether the primary press of this pass went down on the container's own surface.
+    pub fn surface_pressed(&self) -> bool {
+        self.core.memory.recall::<SurfacePress>(sub(sub(self.core.id, "body"), "surface_press")).pressed
+    }
+}
+
 impl BodyHooks<'_> {
     /// Records for the container's hooks whether this pass's primary press went down on its own surface
     /// (`BodyCx::surface_pressed`): no shape of last pass under the press takes it, nor a component's text widget
@@ -148,7 +156,9 @@ impl BodyHooks<'_> {
         let ctx = core.ctx.clone();
         let double = band.press.double_pressed() && {
             let pass = pointer::pass_pointer(&ctx);
-            pass.frame.as_ref().and_then(|frame| frame.press).is_some_and(|press| {
+            // When the first release and second press share a frame, the press machine reports Down a pass
+            // later. Its own origin still identifies the press even when the current frame has only a release.
+            band.press.phase.start().is_some_and(|press| {
                 let under = pointer::under_at(&ctx, press.origin, pass.press_targets);
                 under.press.click.is_none_or(|(_, root)| root == core.id)
                     && under.hover_top.is_none_or(|(winner, _)| !pointer::idle_control(&ctx, winner.owner))

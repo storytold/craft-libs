@@ -19,12 +19,16 @@
         "dialog_title": 36.0,
         "options": 42.0,
         "options_narrow": 36.0,
+        "overview": 18.0,
         "status": 30.0,
         "tab": 30.0,
         "tab_large": 38.0,
         "title": 38.0
       },
       "button": 30.0,
+      "card": {
+        "width": 360.0
+      },
       "checker": 4.0,
       "control": {
         "md": 30.0,
@@ -86,6 +90,13 @@
         },
         "short": 120.0,
         "strip": 98.0,
+        "strip_large": 76.0,
+        "strip_master_large": 84.0,
+        "strip_master_narrow": 50.0,
+        "strip_master_wide": 64.0,
+        "strip_name": 64.0,
+        "strip_narrow": 38.0,
+        "strip_wide": 54.0,
         "track": 144.0
       },
       "page": {
@@ -116,6 +127,10 @@
         "editor": 180.0,
         "grown": 525.0,
         "height": 180.0,
+        "key_row": 13.0,
+        "key_row_least": 8.0,
+        "key_row_most": 28.0,
+        "lane": 64.0,
         "width": 300.0
       },
       "pointer_tip": {

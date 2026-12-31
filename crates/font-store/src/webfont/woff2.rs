@@ -5,10 +5,13 @@
 //! `loca` offsets whose glyphs can pass what those offsets address at four-byte alignment is
 //! rebuilt with long offsets. After it runs, those glyphs are packed again at
 //! two-byte alignment with short offsets, the format the `glyf` header's indexFormat names
-//! (<https://www.w3.org/TR/WOFF2/#conform-mustRecordLocaOffsets>). In a collection, a transformed
+//! (<https://www.w3.org/TR/WOFF2/#conform-mustRecordLocaOffsets>). When the longer form of such a
+//! font can pass the most bytes `wuff` writes, the tables no step reads are left out of what
+//! `wuff` is given, and put back when the glyphs are packed. In a collection, a transformed
 //! `hmtx` table of a font that shares a transformed `glyf` table with an earlier font is filled in
 //! from the rebuilt `glyf` table after `wuff` runs (<https://www.w3.org/TR/WOFF2/#collection_dir_format>).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use skrifa::raw::tables::compute_checksum;
@@ -19,6 +22,11 @@ const HEADER: usize = 48;
 const GLYF_HEADER: usize = 36;
 /// The largest `glyf` table short `loca` offsets address: each offset is half the byte offset in 16 bits.
 const SHORT_GLYF_MAX: usize = 2 * 0xffff;
+/// The largest font `wuff` rebuilds.
+const MAX_REBUILT: u64 = 128 * 1024 * 1024;
+/// The bytes `wuff` is given in place of a table [`Prepared::hold_back`] leaves out. They are not
+/// zero, so that every stand-in has an offset of its own in the output.
+const STAND_IN: usize = 4;
 
 /// The tags of flag values 0 to 62 in a table directory entry
 /// (<https://www.w3.org/TR/WOFF2/#table_dir_format>).
@@ -239,6 +247,8 @@ struct Prepared<'a> {
     rebuilds: Vec<HmtxRebuild>,
     /// The transformed `hmtx` tables to fill in after `wuff` runs.
     shared: Vec<SharedHmtx>,
+    /// The tables left out of the stream `wuff` is given, which [`shorten_loca`] puts back.
+    held: BTreeSet<usize>,
 }
 
 /// A transformed `hmtx` table of a font that shares a transformed `glyf` table with an earlier
@@ -284,6 +294,7 @@ impl<'a> Prepared<'a> {
             short: BTreeSet::new(),
             rebuilds: Vec::new(),
             shared: Vec::new(),
+            held: BTreeSet::new(),
         };
         let mut glyphs = BTreeMap::new();
         for font in &container.fonts {
@@ -391,8 +402,33 @@ impl<'a> Prepared<'a> {
         Ok(())
     }
 
+    /// Leaves the tables no step reads out of the stream `wuff` is given when a font has long
+    /// offsets for a time and the output can take more than `most` bytes with them. The font with
+    /// short offsets can still fit. [`shorten_loca`] puts the tables back.
+    fn hold_back(&mut self, container: &Container<'_>, most: u64) {
+        if self.short.is_empty() || self.bound(container.directories) <= most {
+            return;
+        }
+        // A table is found in the output by its tag, so nothing is held when a font repeats one.
+        let repeats = |font: &Vec<usize>| font.iter().map(|&index| container.tables[index].tag).collect::<BTreeSet<_>>().len() != font.len();
+        if container.fonts.iter().any(repeats) {
+            return;
+        }
+        for (index, table) in container.tables.iter().enumerate() {
+            // `wuff` copies every table that is not transformed, and reads these two.
+            let read = matches!(&table.tag, b"head" | b"hhea");
+            if read || table.transformed() || table.stored as usize <= STAND_IN {
+                continue;
+            }
+            self.lengths[index] = STAND_IN;
+            self.original[index] = STAND_IN as u64;
+            self.output[index] = STAND_IN as u64;
+            self.held.insert(index);
+        }
+    }
+
     /// Rebuilds the `hmtx` tables [`Self::hmtx`] recorded for [`Self::rebuild`], by table index,
-    /// with zeros in place of the ones recorded for [`fill_shared_hmtx`].
+    /// with zeros in place of the ones recorded for [`fill_shared_hmtx`] and of the held tables.
     fn rebuild(&self) -> Result<BTreeMap<usize, Vec<u8>>, Woff2BoundedDecodeError> {
         let mut rebuilt = BTreeMap::new();
         for rebuild in &self.rebuilds {
@@ -402,6 +438,9 @@ impl<'a> Prepared<'a> {
         }
         for shared in &self.shared {
             rebuilt.insert(shared.hmtx, vec![0; self.lengths[shared.hmtx]]);
+        }
+        for &index in &self.held {
+            rebuilt.insert(index, vec![0; STAND_IN]);
         }
         Ok(rebuilt)
     }
@@ -517,27 +556,28 @@ pub(super) fn decode(bytes: &[u8], next: usize, limit: usize, estimate: bool) ->
         return Err(invalid());
     }
     let mut stream = decode_brotli(container.compressed, container.stream_size)?;
-    let prepared = Prepared::new(&container, &stream)?;
-    let bound = prepared.bound(container.directories);
-    if estimate && bound > limit as u64 {
+    let mut prepared = Prepared::new(&container, &stream)?;
+    if estimate && prepared.bound(container.directories) > limit as u64 {
         return Err(Woff2BoundedDecodeError::TooLarge);
     }
     let total = prepared.lengths.iter().try_fold(0_usize, |sum, &length| sum.checked_add(length)).ok_or(Woff2BoundedDecodeError::TooLarge)?;
     if total > limit {
         return Err(Woff2BoundedDecodeError::TooLarge);
     }
+    prepared.hold_back(&container, MAX_REBUILT);
+    let total = prepared.lengths.iter().sum();
+    let bound = prepared.bound(container.directories);
     let rebuilt = prepared.rebuild()?;
     let normalized = prepared.container(bytes, &container, u32::try_from(bound).unwrap_or(u32::MAX)).ok_or_else(invalid)?;
     let short = container.fonts.iter().map(|font| font.iter().any(|index| prepared.short.contains(index))).collect::<Vec<_>>();
     let shared = prepared.shared;
-    // The rebuilt font holds long offsets until `shorten_loca` runs. When it is within the
-    // 2 * (glyphs + 1) bytes those offsets add of `wuff`'s own 128 MiB limit, `wuff` rejects it.
+    let held = prepared.held;
     for at in prepared.patches {
         stream.get_mut(at..at + 2).ok_or_else(invalid)?.copy_from_slice(&1_u16.to_be_bytes());
     }
     // The stream is handed over as it is unless a table in it was rebuilt.
     let data = if rebuilt.is_empty() {
-        stream
+        std::mem::take(&mut stream)
     } else {
         let mut data = Vec::with_capacity(total);
         for (index, table) in container.tables.iter().enumerate() {
@@ -549,16 +589,45 @@ pub(super) fn decode(bytes: &[u8], next: usize, limit: usize, estimate: bool) ->
         data
     };
     let mut data = Some(data);
+    #[expect(clippy::disallowed_methods, reason = "`data` is decompressed and within `limit`, and a rebuilt font over 128 MiB is an error")]
     let font = wuff::decompress_woff2_with_custom_brotli(&normalized, &mut |_, size| {
         data.take().filter(|data| data.len() == size).ok_or_else(|| Woff2DecodeError.into())
     })
     .map_err(|_| invalid())?;
     let font = if shared.is_empty() { font } else { fill_shared_hmtx(font, &shared).ok_or_else(invalid)? };
-    let font = if short.contains(&true) { shorten_loca(&font, &short).ok_or_else(invalid)? } else { font };
+    let font = if short.contains(&true) {
+        let held = held_tables(&container, &held, &stream).ok_or_else(invalid)?;
+        // With `estimate`, the bound has shown that the font is within the limit.
+        shorten_loca(&font, &short, &held, limit).ok_or_else(invalid)?
+    } else {
+        font
+    };
     if font.len() > limit {
         return Err(Woff2BoundedDecodeError::TooLarge);
     }
     Ok(font)
+}
+
+/// A table [`Prepared::hold_back`] left out of the stream `wuff` was given.
+struct HeldTable<'a> {
+    /// The position in the file's font order of a font that holds the table.
+    font: usize,
+    tag: [u8; 4],
+    data: &'a [u8],
+}
+
+/// The tables `held` lists by index, once for each font that holds them, with their data from the
+/// decompressed `stream`.
+fn held_tables<'a>(container: &Container<'_>, held: &BTreeSet<usize>, stream: &'a [u8]) -> Option<Vec<HeldTable<'a>>> {
+    let mut tables = Vec::new();
+    for (font, indices) in container.fonts.iter().enumerate() {
+        for index in indices.iter().filter(|index| held.contains(index)) {
+            let table = container.tables.get(*index)?;
+            let data = stream.get(table.offset..table.offset.checked_add(table.stored as usize)?)?;
+            tables.push(HeldTable { font, tag: table.tag, data });
+        }
+    }
+    Some(tables)
 }
 
 /// One table record of an output font.
@@ -600,8 +669,10 @@ fn directories(font: &[u8]) -> Option<Vec<(usize, Vec<Record>)>> {
 }
 
 /// Packs the glyphs of the fonts `short` marks at two-byte alignment with short `loca` offsets,
-/// lays out the tables again and updates the table records and checksums.
-fn shorten_loca(font: &[u8], short: &[bool]) -> Option<Vec<u8>> {
+/// puts the `held` tables back in place of their stand-ins, lays out the tables again and updates
+/// the table records and checksums. A font of more than `limit` bytes is refused before it is
+/// copied.
+fn shorten_loca(font: &[u8], short: &[bool], held: &[HeldTable<'_>], limit: usize) -> Option<Vec<u8>> {
     let fonts = directories(font)?;
     if fonts.len() != short.len() {
         return None;
@@ -609,7 +680,12 @@ fn shorten_loca(font: &[u8], short: &[bool]) -> Option<Vec<u8>> {
     // A table is known by its offset and length: an empty table can share its offset with the
     // table after it.
     let key = |record: &Record| (record.offset, record.length);
-    let mut replaced: BTreeMap<(usize, usize), Vec<u8>> = BTreeMap::new();
+    let mut replaced: BTreeMap<(usize, usize), Cow<'_, [u8]>> = BTreeMap::new();
+    for table in held {
+        let (_, records) = fonts.get(table.font)?;
+        let stand_in = records.iter().find(|record| record.tag == table.tag)?;
+        replaced.insert(key(stand_in), Cow::Borrowed(table.data));
+    }
     for ((_, records), _) in fonts.iter().zip(short).filter(|(_, short)| **short) {
         let find = |tag: &[u8; 4]| records.iter().find(|record| &record.tag == tag);
         let (glyf, loca) = (find(b"glyf")?, find(b"loca")?);
@@ -618,18 +694,24 @@ fn shorten_loca(font: &[u8], short: &[bool]) -> Option<Vec<u8>> {
         }
         let table = |record: &Record| font.get(record.offset..record.offset.checked_add(record.length)?);
         let (packed, offsets) = short_tables(table(glyf)?, table(loca)?)?;
-        replaced.insert(key(glyf), packed);
-        replaced.insert(key(loca), offsets);
+        replaced.insert(key(glyf), Cow::Owned(packed));
+        replaced.insert(key(loca), Cow::Owned(offsets));
     }
     let tables: BTreeSet<(usize, usize)> = fonts.iter().flat_map(|(_, records)| records).map(key).collect();
     let header = fonts.iter().map(|(start, records)| start + 12 + 16 * records.len()).max()?;
-    let mut out = font.get(..header)?.to_vec();
+    let length = |key: &(usize, usize)| replaced.get(key).map_or(key.1, |data| data.len());
+    let size = tables.iter().fold(header, |sum, key| sum.next_multiple_of(4).saturating_add(length(key))).checked_next_multiple_of(4)?;
+    if size > limit {
+        return None;
+    }
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(font.get(..header)?);
     let mut moved = BTreeMap::new();
     for &(offset, length) in &tables {
         out.resize(out.len().next_multiple_of(4), 0);
         let replacement = replaced.get(&(offset, length));
         let data = match replacement {
-            Some(data) => data.as_slice(),
+            Some(data) => data.as_ref(),
             None => font.get(offset..offset.checked_add(length)?)?,
         };
         moved.insert((offset, length), (out.len(), replacement.map(|data| (data.len(), compute_checksum(data)))));
@@ -796,12 +878,16 @@ mod tests {
     use skrifa::raw::tables::glyf::Glyph;
     use skrifa::{FontRef, GlyphId, Tag};
 
-    use super::super::{decode_woff2, decode_woff2_bounded};
+    use super::super::{BROTLI_STREAMS, decode_woff2, decode_woff2_bounded};
     use super::*;
 
     /// A Brotli stream that stores `data` in uncompressed meta-blocks (RFC 7932, section 9.2).
     fn stored_brotli(data: &[u8]) -> Vec<u8> {
-        let mut bits: Vec<bool> = vec![false];
+        stored_brotli_with_window(data, 0, 1)
+    }
+
+    fn stored_brotli_with_window(data: &[u8], header_bits: usize, header_bit_count: usize) -> Vec<u8> {
+        let mut bits = Vec::new();
         let mut out = Vec::new();
         let flush = |bits: &mut Vec<bool>, out: &mut Vec<u8>| {
             for byte in bits.chunks(8) {
@@ -810,6 +896,7 @@ mod tests {
             bits.clear();
         };
         let push = |bits: &mut Vec<bool>, value: usize, count: usize| bits.extend((0..count).map(|index| value >> index & 1 == 1));
+        push(&mut bits, header_bits, header_bit_count);
         for chunk in data.chunks(1 << 16) {
             push(&mut bits, 0, 1);
             push(&mut bits, 0, 2);
@@ -932,19 +1019,129 @@ mod tests {
     /// offsets with the origLength `loca_length` and a transformed `hmtx` table. Each glyph
     /// rebuilds to 17 bytes. The `maxp` entry sits between `glyf` and `loca`.
     fn short_loca(glyphs: u16, loca_length: u32) -> Vec<u8> {
+        short_loca_with(glyphs, loca_length, &[])
+    }
+
+    /// [`short_loca`] with more tables: the flags and the data of each.
+    fn short_loca_with(glyphs: u16, loca_length: u32, more: &[(u8, &[u8])]) -> Vec<u8> {
         let glyf = transformed_glyf(glyphs);
         let (head, hhea, maxp) = (head(false), hhea(1), maxp(glyphs));
-        woff2(
-            &[
+        let mut tables: Vec<Table<'_>> = vec![
+            (1, 54, None, &head),
+            (2, 36, None, &hhea),
+            (0x43, 2 * u32::from(glyphs) + 2, Some(3), &[3, 0x01, 0xf4]),
+            (10, 0, Some(glyf.len() as u32), &glyf),
+            (4, 6, None, &maxp),
+            (11, loca_length, Some(0), &[]),
+        ];
+        tables.extend(more.iter().map(|&(flags, data)| (flags, data.len() as u32, None, data)));
+        woff2(&tables, None)
+    }
+
+    /// The bytes a table of `font` that takes four bytes can have within the limit.
+    fn largest_table(font: &[u8]) -> usize {
+        MAX_REBUILT as usize - (font.len() - 4)
+    }
+
+    /// Checks that each table record of `face` has the checksum of its data. `head` is left out:
+    /// its record leaves out the adjustment.
+    fn assert_checksums(face: &FontRef<'_>, tables: usize) {
+        let records = face.table_directory.table_records();
+        assert_eq!(records.len(), tables);
+        for record in records.iter().filter(|record| record.tag() != Tag::new(b"head")) {
+            let sum = face.table_data(record.tag()).map(|data| compute_checksum(data.as_bytes()));
+            assert_eq!(sum, Some(record.checksum()), "{}", record.tag());
+        }
+    }
+
+    #[test]
+    fn a_font_at_the_size_limit_keeps_its_short_offsets() -> Result<(), Box<dyn std::error::Error>> {
+        // With long offsets and four-byte alignment, the font takes about 29 KB more than with
+        // short offsets, which is past the limit.
+        let glyphs = 7281;
+        let file = |sbix: &[u8]| short_loca_with(glyphs, 2 * (u32::from(glyphs) + 1), &[(37, sbix), (12, &[7; 6])]);
+        let small = decode_woff2(&file(&[0x5a; 4]))?;
+        let mut sbix = vec![0x5a; largest_table(&small)];
+        sbix[0] = 1;
+        let font = decode_woff2(&file(&sbix))?;
+        assert_eq!((font.len(), font.capacity()), (MAX_REBUILT as usize, MAX_REBUILT as usize));
+        assert_eq!(compute_checksum(&font), SFNT_CHECKSUM);
+        let (face, small) = (FontRef::new(&font)?, FontRef::new(&small)?);
+        assert_checksums(&face, 8);
+        assert!(face.table_data(Tag::new(b"sbix")).is_some_and(|data| data.as_bytes() == sbix));
+        for tag in [b"glyf", b"loca", b"hmtx", b"prep"] {
+            let data = |face: &FontRef<'_>| face.table_data(Tag::new(tag)).map(|data| data.as_bytes().to_vec());
+            assert!(data(&small).is_some_and(|small| Some(small) == data(&face)), "{}", Tag::new(tag));
+        }
+        drop(font);
+
+        // Four bytes more are past the limit.
+        sbix.extend_from_slice(&[0; 4]);
+        assert!(decode_woff2(&file(&sbix)) == Err(Woff2DecodeError));
+        Ok(())
+    }
+
+    #[test]
+    fn a_collection_at_the_size_limit_keeps_the_tables_of_each_font() -> Result<(), Box<dyn std::error::Error>> {
+        // Two faces share the glyphs and the sbix table, and each has its own prep table. A third
+        // face stores a glyf table unchanged, which takes most of the file.
+        let glyphs = 7281;
+        let glyf = transformed_glyf(glyphs);
+        let (head, hhea, maxp) = (head(false), hhea(1), maxp(glyphs));
+        let file = |stored: &[u8]| {
+            let tables: [Table<'_>; _] = [
                 (1, 54, None, &head),
                 (2, 36, None, &hhea),
-                (0x43, 2 * u32::from(glyphs) + 2, Some(3), &[3, 0x01, 0xf4]),
-                (10, 0, Some(glyf.len() as u32), &glyf),
                 (4, 6, None, &maxp),
-                (11, loca_length, Some(0), &[]),
-            ],
-            None,
-        )
+                (10, 0, Some(glyf.len() as u32), &glyf),
+                (11, 2 * (u32::from(glyphs) + 1), Some(0), &[]),
+                (37, 9, None, &[3; 9]),
+                (12, 8, None, &[1; 8]),
+                (12, 8, None, &[2; 8]),
+                (0xca, stored.len() as u32, None, stored),
+                (0xcb, 16, None, &[4; 16]),
+            ];
+            woff2_fonts(&tables, None, &[&[0, 1, 2, 3, 4, 5, 6], &[0, 1, 2, 3, 4, 5, 7], &[0, 1, 2, 8, 9]])
+        };
+        let stored = vec![0x5a; largest_table(&decode_woff2(&file(&[0x5a; 4]))?)];
+        let font = decode_woff2(&file(&stored))?;
+        assert_eq!(font.len(), MAX_REBUILT as usize);
+        for (index, prep) in [(0, [1; 8]), (1, [2; 8])] {
+            let face = FontRef::from_index(&font, index)?;
+            assert_checksums(&face, 7);
+            for (tag, expected) in [(b"sbix", &[3; 9][..]), (b"prep", &prep[..])] {
+                assert_eq!(face.table_data(Tag::new(tag)).map(|data| data.as_bytes().to_vec()), Some(expected.to_vec()), "face {index}");
+            }
+            assert_eq!(face.loca(false)?.len(), usize::from(glyphs), "face {index}");
+        }
+        let face = FontRef::from_index(&font, 2)?;
+        assert_checksums(&face, 5);
+        assert!(face.table_data(Tag::new(b"glyf")).is_some_and(|data| data.as_bytes() == stored));
+        assert_eq!(face.table_data(Tag::new(b"loca")).map(|data| data.as_bytes().to_vec()), Some(vec![4; 16]));
+        Ok(())
+    }
+
+    #[test]
+    fn only_tables_no_step_reads_are_held_back() -> Result<(), Box<dyn std::error::Error>> {
+        let held = |glyphs: u16, more: &[(u8, &[u8])], over: bool| -> Result<Vec<usize>, Box<dyn std::error::Error>> {
+            let file = short_loca_with(glyphs, 2 * (u32::from(glyphs) + 1), more);
+            let container = Container::parse(&file, file.len()).ok_or("no container")?;
+            let stream = decode_brotli(container.compressed, container.stream_size)?;
+            let mut prepared = Prepared::new(&container, &stream)?;
+            let bound = prepared.bound(container.directories);
+            prepared.hold_back(&container, bound - u64::from(over));
+            Ok(prepared.held.into_iter().collect())
+        };
+        // maxp and the added tables, without the one of four bytes: it is as large as its stand-in.
+        let more: [(u8, &[u8]); 3] = [(37, &[1; 9]), (12, &[2; 4]), (9, &[3; 5])];
+        assert_eq!(held(7281, &more, true)?, [4, 6, 8]);
+        // The output fits, or the glyphs never have long offsets.
+        let nothing: [usize; 0] = [];
+        assert_eq!(held(7281, &more, false)?, nothing);
+        assert_eq!(held(1000, &more, true)?, nothing);
+        // Two tables of a font have the same tag.
+        assert_eq!(held(7281, &[(37, &[1; 9]), (37, &[2; 9])], true)?, nothing);
+        Ok(())
     }
 
     /// A transformed `glyf` table of `glyphs` one-point glyphs at (1, 1) with short `loca`
@@ -1019,11 +1216,65 @@ mod tests {
     }
 
     #[test]
+    fn brotli_large_window_extension_is_refused() {
+        let payload = b"font";
+        let normal = stored_brotli(payload);
+        let max_standard = stored_brotli_with_window(payload, 0b1111, 4);
+        assert_eq!(decode_brotli(&normal, payload.len()).as_deref(), Ok(payload.as_slice()));
+        assert_eq!(decode_brotli(&max_standard, payload.len()).as_deref(), Ok(payload.as_slice()));
+        for window in [24_usize, 25] {
+            // The extension marker takes one byte, followed by the six-bit window value.
+            let extended = stored_brotli_with_window(payload, 0x11 | (window << 8), 14);
+            assert_eq!(decode_brotli(&extended, payload.len()), Err(Woff2DecodeError), "a window of {window} bits");
+        }
+    }
+
+    #[test]
     fn the_limit_applies_before_the_stream_is_decompressed() {
         let table = [0; 1000];
         let damaged = woff2(&[(7, 1000, None, &table)], Some(&[0xff; 8]));
         assert_eq!(decode_woff2_bounded(&damaged, 999), Err(Woff2BoundedDecodeError::TooLarge));
         assert_eq!(decode_woff2_bounded(&damaged, 4096), Err(invalid()));
+    }
+
+    /// Every reader of a WOFF2 file refuses a declared size past a limit before it allocates the output or decompresses the
+    /// stream. The streams are damaged, so a size within the limits costs one attempt that fails.
+    #[test]
+    fn no_reader_decompresses_a_stream_past_a_limit() {
+        type Fails = fn(&[u8]) -> bool;
+        let readers: &[(&str, Fails)] = &[
+            ("decode_woff2", |file| decode_woff2(file).is_err()),
+            ("decode_woff2_bounded", |file| decode_woff2_bounded(file, usize::MAX).is_err()),
+            ("preflight_font", |file| crate::preflight_font(file).is_err()),
+            ("inspect_font", |file| crate::inspect_font(file).is_err()),
+            ("font_character_coverage", |file| crate::font_character_coverage(file, 0, usize::MAX).is_err()),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("a preview", |file| crate::preview::decode(file).is_err()),
+        ];
+        let streams = |read: Fails, file: &[u8]| {
+            let before = BROTLI_STREAMS.get();
+            assert!(read(file));
+            BROTLI_STREAMS.get() - before
+        };
+        let declaring = |size: usize, stored: usize| woff2(&[(7, size as u32, None, &[])], Some(&vec![0xff; stored]));
+
+        // 100 times the size of the file. Both sizes take two bytes in the directory.
+        let ratio = 100 * declaring(6000, 8).len();
+        // 128 MiB, declared by a file that is large enough for the ratio.
+        let most = 128 << 20;
+        for &(name, read) in readers {
+            for (limit, stored) in [(ratio, 8), (most, 1_400_000)] {
+                assert_eq!(streams(read, &declaring(limit, stored)), 1, "{name} at {limit}");
+                assert_eq!(streams(read, &declaring(limit + 1, stored)), 0, "{name} past {limit}");
+            }
+        }
+
+        // The limit of the caller.
+        let file = declaring(1000, 8);
+        assert_eq!(streams(|file| decode_woff2_bounded(file, 1000).is_err(), &file), 1);
+        assert_eq!(streams(|file| decode_woff2_bounded(file, 999).is_err(), &file), 0);
+        assert_eq!(streams(|file| crate::font_character_coverage(file, 0, 1000).is_err(), &file), 1);
+        assert_eq!(streams(|file| crate::font_character_coverage(file, 0, 999).is_err(), &file), 0);
     }
 
     #[test]

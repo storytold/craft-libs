@@ -4,6 +4,7 @@ use super::opener::{Opener, Trigger};
 use super::place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
 use crate::contract::{POPOVER_PAD, POPUP_PAD, Pad};
 use crate::runtime::access::PopupKind;
+use crate::runtime::env::{EnclosingPanel, Env, Label};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::motion::{MotionSpec, spec};
 use crate::runtime::overlay::{Backdrop, LayerRole, Rank};
@@ -13,6 +14,7 @@ use craft_behavior::{GesturePhase, OwnerClass};
 use egui::emath::TSTransform;
 use egui::{Align2, Context, Id, Pos2, Rect, Response, Vec2};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// What a press outside the layer and its anchor does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,7 +84,8 @@ pub struct Dismiss {
     pub outside: Outside,
     /// Enter pressed inside and left untaken.
     pub enter: bool,
-    /// Focus moved out of the layer's scope.
+    /// Focus moved out of the layer's scope. While a primary press on the layer's opener holds the focus, the layer stays
+    /// open for the click to answer; it closes in the pass after the release if the click left it open.
     pub focus_left: bool,
     /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
     pub opener_escape: OpenerEscape,
@@ -221,6 +224,7 @@ pub struct Overlay {
     pub keys: OwnerClass,
     /// Its focus scope.
     pub focus: FocusPolicy,
+    pub(super) pane_boundary_label: Option<Label>,
     /// Its dismissal rules.
     pub dismiss: Dismiss,
     /// Open and close motion.
@@ -296,6 +300,13 @@ pub struct Overlay {
     pub most_width: Option<crate::contract::LeastWidth>,
     /// `most_width` in points, as the theme the layer opens in names it (`opened_in`).
     pub(crate) most_points: Option<f32>,
+    /// Whether an `OverlayFit::Content` layer opened in a panel is as wide as that panel, `space.pad.regular` in from
+    /// each side, whatever its content and `most_width` ask for. It does nothing outside a panel or for a layer of
+    /// another fit.
+    pub fill_panel: bool,
+    /// The width in screen points of a layer that is as wide as its `bounds`: set where `fill_panel` found its panel
+    /// (`filling`).
+    pub(crate) fill_width: Option<f32>,
     /// The least height of an `OverlayFit::ContentCapped` layer's cap, in points: the cap is the fit's share of the
     /// window or this, whichever is taller, within the safe rect. A dropdown whose fixed parts fill its share keeps
     /// room for a row of its list this way. `None` caps at the share.
@@ -335,6 +346,7 @@ impl Overlay {
             rank,
             keys,
             focus,
+            pane_boundary_label: None,
             dismiss: Dismiss::new(),
             motion: spec::OPEN_FADE,
             opener: None,
@@ -360,6 +372,8 @@ impl Overlay {
             off_edge: false,
             most_width: None,
             most_points: None,
+            fill_panel: false,
+            fill_width: None,
             cap_floor: None,
             opening_height: None,
             opens_at_size: false,
@@ -398,9 +412,10 @@ impl Overlay {
         match &mut mapped.place {
             Place::Float(FloatPlace { pos: Some(pos), .. }) => *pos = to_screen * *pos,
             // An offset is a vector: it scales with the layer's space and does not translate.
-            Place::Anchored { offset, clear, .. } => {
+            Place::Anchored { offset, clear, avoid, .. } => {
                 *offset = offset.map(|by| to_screen.scaling * by);
                 *clear = clear.map(|rect| to_screen * rect);
+                *avoid = avoid.map(|rect| to_screen * rect);
             }
             _ => {}
         }
@@ -413,6 +428,7 @@ impl Overlay {
 
     /// A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window,
     /// taking focus in. It closes when the focus moves out of it. Its content stands `POPOVER_PAD` in from the edges.
+    /// Opened from a palette window, it stays open while the user works in another app, where a menu and a dropdown close.
     pub fn popover() -> Overlay {
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::Content, OwnerClass::Popup, FocusPolicy::POPUP);
         overlay.dismiss = Dismiss::new().focus_left(true);
@@ -489,6 +505,13 @@ impl Overlay {
     /// rank the passive one has. A window that shows the layer follows it too.
     pub(super) fn takes_pointer(&self) -> bool {
         self.rank != Rank::Tooltip && !self.passive_input
+    }
+
+    /// Whether the layer, shown in a popup window of its own, closes once no window of the app has the focus: a menu or
+    /// a list of choices that closes on outside presses. A popover ([`OwnerClass::Popup`]) holds controls the user is
+    /// working with, so it stays open with the panel it was opened from, as it does inside the main window.
+    pub(super) fn closes_when_app_away(&self) -> bool {
+        self.rank == Rank::Popup && self.keys != OwnerClass::Popup && matches!(self.dismiss.outside, Outside::Close | Outside::Absorb)
     }
 
     /// A modal: centred, content capped.
@@ -571,6 +594,13 @@ impl Overlay {
         self
     }
 
+    /// The corner grips show a mark ([`Resize::corner_marks`]). Call it after [`Self::resizable`] or
+    /// [`Self::resize_edges`], which set the grips afresh.
+    pub fn resize_corner_marks(mut self) -> Overlay {
+        self.resize.corner_marks = true;
+        self
+    }
+
     /// The caller sizes the layer or OS window from the resizes its grips report ([`Resize::by_caller`]).
     pub fn sized_by_caller(mut self) -> Overlay {
         self.resize.by_caller = true;
@@ -646,10 +676,24 @@ impl Overlay {
     }
 
     /// Fits a remembered resizable layer to its current limits and room for this pass, preserving the saved size so
-    /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops.
+    /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops. A layer
+    /// capped from its content that opted in and has no grips shows at its content's size instead.
     pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
         self.fit_saved_layer_size_to_room = on;
         self
+    }
+
+    /// Whether a saved size is fitted to the current room: the layer opted in, and it sizes from a size the user can
+    /// keep (a resizable one, or one capped from its content).
+    pub(crate) fn fits_saved_size_to_room(&self) -> bool {
+        self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::Resizable | OverlayFit::ContentCapped(_))
+    }
+
+    /// Whether the layer shows at the size its content gives, not at one saved before: it opted into a saved size, is
+    /// capped from its content and has no grips (a `Dialog::new` that is `resizable(false)`), so the user could not change
+    /// the saved one. The saved size stays stored.
+    pub(crate) fn leaves_saved_size(&self) -> bool {
+        self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::ContentCapped(_)) && self.resize.edges == ResizeEdges::NONE
     }
 
     /// Places the layer at `rect` in its parent's space. The container reports the moves and resizes the user makes
@@ -705,12 +749,35 @@ impl Overlay {
         self
     }
 
-    /// The narrowest the layer may be beside an anchor `anchor_width` wide, on the side its place prefers (below for
-    /// a layer that is not anchored).
     /// Sets the most width of a content-sized layer, from a size role: its content elides or wraps to it.
     pub fn most_width(mut self, role: crate::contract::LeastWidth) -> Overlay {
         self.most_width = Some(role);
         self
+    }
+
+    /// Sets whether a content-sized layer opened in a panel is as wide as the panel ([`Overlay::fill_panel`]).
+    pub fn fill_panel(mut self, on: bool) -> Overlay {
+        self.fill_panel = on;
+        self
+    }
+
+    /// The overlay kept in the column of `panel`, `pad` of the panel's points in from each side, and as wide as it, for
+    /// one that fills its panel. Its own bounds still hold it. `None` for any other overlay, and where that leaves no
+    /// column.
+    pub(crate) fn filling(&self, panel: &EnclosingPanel, pad: f32) -> Option<Overlay> {
+        if !self.fill_panel || self.fit != OverlayFit::Content {
+            return None;
+        }
+        let column = Rect::from_x_y_ranges(panel.rect.x_range().shrink(pad * panel.point), egui::Rangef::EVERYTHING);
+        let column = self.bounds.map_or(column, |bounds| bounds.intersect(column));
+        if !column.is_positive() {
+            return None;
+        }
+        let mut filling = self.clone();
+        filling.bounds = Some(column);
+        filling.most_width = None;
+        filling.fill_width = Some(column.width() * panel.scale);
+        Some(filling)
     }
 
     /// The least height of a content-capped layer's cap, in points (the `cap_floor` field). A floor that is not
@@ -730,21 +797,27 @@ impl Overlay {
 
     /// The most a layer sized from its content takes of a safe rect of size `room`, by its fit: the share a
     /// content-capped layer takes, or the whole rect. A resizable layer with no size of its own takes its opening
-    /// height, raised to its minimum height within the room. If the opening share would leave no more than the
-    /// screen inset `gap` above and below it, it takes the whole rect.
+    /// height, raised to its minimum height within the room. The height is at least that of the tallest rect whose
+    /// opening share leaves no more than the screen inset `gap` above and below it: such a rect, and a shorter one, is
+    /// taken whole, and a taller one never gives a shorter layer.
     pub(crate) fn capped_size(&self, room: Vec2, gap: f32) -> Vec2 {
         match (self.fit, self.opening_height) {
             (OverlayFit::ContentCapped(share), _) => Vec2::new(room.x * share.x, self.capped_height(share.y, room.y)),
             (OverlayFit::Resizable, Some(share)) if self.size.is_none() && self.placed_at.is_none() => {
-                let opening = room.y * share;
-                let height = if room.y - opening > 2.0 * gap { opening.max(self.size_limits.min.y).min(room.y) } else { room.y };
-                Vec2::new(room.x, height)
+                let taken_whole = if share < 1.0 { 2.0 * gap / (1.0 - share) } else { room.y };
+                let height = (room.y * share).max(taken_whole).max(self.size_limits.min.y);
+                Vec2::new(room.x, height.min(room.y))
             }
             _ => room,
         }
     }
 
+    /// The narrowest the layer may be beside an anchor `anchor_width` wide, on the side its place prefers (below for
+    /// a layer that is not anchored): the width of its bounds when it fills them.
     pub(crate) fn least_width(&self, anchor_width: f32) -> f32 {
+        if let Some(width) = self.fill_width {
+            return width;
+        }
         let side = match &self.place {
             Place::Anchored { side, .. } => *side,
             _ => Side::Below,
@@ -812,6 +885,27 @@ impl Overlay {
     pub fn focus(mut self, focus: FocusPolicy) -> Overlay {
         self.focus = focus;
         self
+    }
+
+    /// Gives a floating pane its own F6 destination and the title announced on entry.
+    #[doc(hidden)]
+    pub fn pane_boundary(mut self, label: impl Into<Label>) -> Self {
+        self.pane_boundary_label = Some(label.into());
+        self
+    }
+
+    /// The title F6 announces on entry to the pane ([`Overlay::pane_boundary`]), in the words of `env`; `None` for a
+    /// layer that is no such pane or has an empty title.
+    pub(in crate::contract) fn pane_title(&self, env: &Env) -> Option<Arc<str>> {
+        let label = self.pane_boundary_label.as_ref()?.resolved(&env.words);
+        (!label.as_str().is_empty()).then(|| Arc::from(label.as_str()))
+    }
+
+    /// Marks the open scope `id` of this layer as a pane boundary when the layer is one ([`Overlay::pane_boundary`]).
+    pub(in crate::contract) fn mark_pane(&self, ctx: &Context, id: Id) {
+        if self.pane_boundary_label.is_some() {
+            crate::runtime::focus::mark_pane_boundary(ctx, id);
+        }
     }
 
     /// The collection in a dropdown that takes its opener's list keys (`FocusPolicy::list`). A dropdown that holds a
@@ -887,6 +981,9 @@ pub struct PlacementChange {
     pub pointer: Option<Pos2>,
     /// What changed the rect.
     pub kind: PlacementKind,
+    /// The gesture is a resize: a grip, or the keyboard Size mode. False for a move, also where the layer's size differs
+    /// from the one the move began at because its room or its content changed.
+    pub resizes: bool,
     /// The move continues a press that went down outside the overlay and was handed to its move band
     /// ([`Overlay::continue_move`]): a drag the host began elsewhere (a panel's tab) that the layer carries on.
     pub continued: bool,
@@ -910,6 +1007,18 @@ pub(crate) mod opening_height_tests {
         assert_eq!(capped.x, room.x, "the opening cap only limits height");
         let short = Vec2::new(room.x, gap);
         assert_eq!(overlay.capped_size(short, gap), short, "a window without room for gaps offers its whole height");
+    }
+
+    #[trial]
+    fn a_dialog_never_opens_taller_in_a_shorter_window() {
+        let overlay = Overlay::dialog().fit(OverlayFit::Resizable);
+        let gap = 20.0;
+        let height = |room: f32| overlay.capped_size(Vec2::new(OPENING_ROOM.x, room), gap).y;
+        for room in 1..1200 {
+            let (short, tall) = (height(room as f32), height(room as f32 + 1.0));
+            assert!(short <= tall, "a window {room} high opens the dialog {short} high, one a point higher {tall}");
+            assert!(tall <= room as f32 + 1.0, "the dialog stays inside a window {} high: {tall}", room + 1);
+        }
     }
 
     #[trial]

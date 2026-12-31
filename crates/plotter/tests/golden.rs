@@ -175,6 +175,21 @@ fn bbox_only_traces_the_rectangle_with_the_first_tool() {
     assert_eq!(lines(gpgl::encode(&j)), "M0,0 D0,100 D100,100 D100,0 D0,0 M100,0");
 }
 
+/// A path of many points goes out as several short instructions, one command each, that draw the same points.
+#[test]
+fn hpgl_splits_a_long_path() {
+    let path: Vec<(f64, f64)> = (0..500).map(|n| (f64::from(n), f64::from(n % 7))).collect();
+    let program = hpgl::encode(&job(vec![path], None, None)).unwrap();
+    let transcript = program.transcript();
+    assert!(transcript.iter().all(|c| c.len() <= 255));
+    let downs: Vec<&str> = transcript.iter().filter_map(|c| c.strip_prefix("PD")?.strip_suffix(';')).collect();
+    assert!(downs.len() > 1);
+    let numbers: Vec<i64> = downs.iter().flat_map(|d| d.split(',')).map(|n| n.parse().unwrap()).collect();
+    // 40 units to the mm, y up from the lowest point.
+    let want: Vec<i64> = (1..500).flat_map(|n| [n * 40, (6 - n % 7) * 40]).collect();
+    assert_eq!(numbers, want);
+}
+
 #[test]
 fn hpgl_program() {
     let p = hpgl::encode(&job(design(), None, None)).unwrap();

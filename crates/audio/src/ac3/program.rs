@@ -195,7 +195,8 @@ mod tests {
     fn explicit_map_overrides_dependent_acmod_speaker_order() -> std::result::Result<(), Box<dyn std::error::Error>> {
         use super::super::encoder::{Codec, CodingMode, Config, Encoder};
         let config = Config { codec: Codec::Eac3, mode: CodingMode::Surround71, lfe: true, sample_rate: 48_000, bitrate_kbps: 640 };
-        let mut encoder = Encoder::new(config)?;
+        // The decoder seeds its dither from each syncframe's check words, which the edit changes.
+        let mut encoder = Encoder::new(config)?.without_dither();
         let source: Vec<Vec<f32>> = (0..8).map(|c| (0..1536).map(|n| ((n as f32) * (0.01 + c as f32 * 0.017)).sin() * 0.2).collect()).collect();
         let packets = encoder.push(&source.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
         let packet = packets.first().ok_or("encoder did not emit the complete frame")?;

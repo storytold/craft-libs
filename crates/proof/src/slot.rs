@@ -42,7 +42,6 @@ pub(crate) trait Slot: Sync {
     /// See [`DictSlot::reload`].
     fn reload(&self);
     /// See [`DictSlot::names`].
-    #[cfg(test)]
     fn names(&self) -> &'static [&'static str];
 }
 
@@ -63,7 +62,6 @@ impl<D: Dictionary> Slot for DictSlot<D> {
         DictSlot::reload(self);
     }
 
-    #[cfg(test)]
     fn names(&self) -> &'static [&'static str] {
         DictSlot::names(self)
     }
@@ -107,7 +105,6 @@ impl<D: Dictionary> DictSlot<D> {
     }
 
     /// The file names the dictionary may have, the usual one first.
-    #[cfg(test)]
     pub(crate) fn names(&self) -> &'static [&'static str] {
         self.names
     }

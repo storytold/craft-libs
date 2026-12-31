@@ -233,6 +233,24 @@ fn grid_fixed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     })
 }
 
+const EVEN: [ColumnWidth; 6] = [ColumnWidth::Even; 6];
+
+/// A grid of even columns: a row of parameter captions of different lengths, each column as wide as the longest.
+#[story(Grid, covers = [])]
+fn grid_even(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const CAPTIONS: [&str; 6] = ["Rate", "Feedback", "Mix", "Low cut frequency", "Gain", "Width"];
+    outlined(ui, |ui| {
+        Grid::new(&EVEN)
+            .pad(Pad::Regular)
+            .show(ui, |ui, _| {
+                for caption in CAPTIONS {
+                    Text::new(caption).show(ui);
+                }
+            })
+            .into()
+    })
+}
+
 const TOP: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::Content];
 
 /// A grid whose cells stand at the top of their row: a short column of words beside a taller one starts level with it.

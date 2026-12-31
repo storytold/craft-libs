@@ -1,6 +1,6 @@
 # craft-ical
 
-iCalendar (RFC 5545) building blocks, read and written. Times are `chrono` values; instants are
+iCalendar (RFC 5545) building blocks, read and written. Times are `jiff::civil` values; instants are
 `i64` seconds since 1970-01-01T00:00:00Z.
 
 - **`lines`**: `Lines` unfolds a text (CRLF, LF or CR; a byte order mark is skipped);
@@ -50,7 +50,7 @@ nearest end.
 MailCraft `crates/ical` (`lines.rs`, `values.rs`, `rrule.rs`, `zones.rs`) at
 [a44a450](https://github.com/UCS-Care-Group/mailcraft/commit/a44a45013d1c6396229c40ab60172d1882b368d5),
 by Martin Ball and the MailCraft contributors (MIT OR Apache-2.0), with their tests. MailCraft's
-own date types are replaced by `chrono`, its time-zone database by the `ZoneRules` trait (the
+own date types are replaced by `jiff`'s, its time-zone database by the `ZoneRules` trait (the
 writer's tests use rule zones built in the test), and its recurrence model by `Recurrence`.
 MailCraft's event and to-do reader and writer (`read.rs`, `write.rs`), and the matching of a
 `TZID` against its zone database, stay in MailCraft as the mapping onto its model.

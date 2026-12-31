@@ -1,18 +1,23 @@
 //! The motion service (13): tweens over one clock, the motion table, and one repaint request per viewport.
 
+mod feedback;
+
 use crate::runtime::egui::{memory as store, pass, repaint};
 use crate::runtime::env::MotionPolicy;
 use crate::runtime::frame::{self, PerViewport};
+use crate::runtime::inputs::Input;
 use crate::runtime::memory::{self, MemoryStage};
 use craft_behavior::{MotionKind, Playback};
 use craft_theme::Motion;
 use egui::{Context, Id, Pos2, Rect, Vec2};
+pub use feedback::{ControlMotion, Transition};
 use std::hash::Hash;
 
 /// Which token of `MotionTokens` gives a spec its duration and curve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token {
     Hover,
+    Check,
     Open,
     Move,
     Caret,
@@ -50,7 +55,7 @@ impl MotionSpec {
     fn motion(self, policy: &MotionPolicy) -> Motion {
         let tokens = &policy.tokens;
         match self.token {
-            Token::Hover => tokens.hover,
+            Token::Hover | Token::Check => tokens.hover,
             Token::Open => tokens.open,
             Token::Move => tokens.r#move,
             Token::Caret => tokens.caret,
@@ -67,7 +72,7 @@ pub mod spec {
     /// Hover and press feedback.
     pub const HOVER: MotionSpec = MotionSpec::new(Token::Hover, MotionKind::Fade, Curve::Tween);
     /// A check, a toggle or a selection turning on or off.
-    pub const CHECK: MotionSpec = MotionSpec::new(Token::Hover, MotionKind::Fade, Curve::Tween);
+    pub const CHECK: MotionSpec = MotionSpec::new(Token::Check, MotionKind::Fade, Curve::Tween);
     /// A popup's opacity.
     pub const OPEN_FADE: MotionSpec = MotionSpec::new(Token::Open, MotionKind::Fade, Curve::Tween);
     /// A popup's travel while it opens.
@@ -87,9 +92,6 @@ pub mod spec {
     /// A text caret's blink.
     pub const BLINK: MotionSpec = MotionSpec::new(Token::Caret, MotionKind::Blink, Curve::Tween);
 }
-
-/// How long a blinking caret shows or hides its stroke, in seconds: the platform's usual caret rate.
-const BLINK_HALF_PERIOD: f64 = 0.53;
 
 /// A value a tween can run over.
 pub trait Interpolate: Copy + PartialEq + Send + Sync + 'static {
@@ -281,6 +283,14 @@ pub(crate) fn layer_fading(ctx: &Context, base: Id) -> bool {
         .is_some_and(|tween| !tween.is_settled() || tween.target() > 0.0 || tween.shown() > 0.0)
 }
 
+/// Ends the open tween of the overlay layer `id` closed, with no fade: its hosts skip it from now on until it opens.
+pub(crate) fn close_layer(ctx: &Context, id: Id) {
+    let slot = memory::sub(memory::sub(id, "presence"), ("anim", "open"));
+    if store::take::<Tween<f32>>(ctx, slot).is_some() {
+        store::put(ctx, slot, Tween::at(0.0_f32));
+    }
+}
+
 /// The open-close presence of an overlay layer `base` that no component context drives: the overlay host reads it.
 /// A layer that is closed and fully faded out answers without opening a stage.
 pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionPolicy, open: bool, spec: MotionSpec) -> Presence {
@@ -299,10 +309,18 @@ pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionP
     presence
 }
 
+/// Ends the overlay layer `base` with no exit: it forgets its openness, so its next opening starts as its first one did.
+pub(crate) fn end_layer(ctx: &Context, base: Id) {
+    let _ = store::take::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open")));
+    // A record of a run that found the layer up does not hold for the next one.
+    note_unsettled(ctx);
+}
+
 /// Moves `tween` toward `target` at `now` by `spec` under `policy`, or sets it there where the mode does not run
 /// `spec`'s kind. Every named tween, keyed or not, and the read of a keyed exit step through here.
 fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, target: T, spec: MotionSpec, now: f64) {
-    if policy.mode.playback(spec.kind) != Playback::Run {
+    let check = policy.controls.filter(|_| spec == spec::CHECK);
+    if policy.mode.playback(spec.kind) != Playback::Run || (check.is_some() && policy.mode != craft_behavior::MotionMode::Full) {
         *tween = Tween::at(target);
         return;
     }
@@ -315,7 +333,16 @@ fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, ta
             Curve::Tween | Curve::Follow => tween.retarget(target, now),
         }
     }
-    tween.step(now, spec.motion(policy), spec.curve);
+    // A check level may be fractional (a lamp). Keep the direction chosen at retargeting
+    // for the whole transition, including the frame that reaches its endpoint.
+    if let Some(profile) = check
+        && let Some(level) = (tween as &dyn std::any::Any).downcast_ref::<Tween<f32>>()
+    {
+        let curve = if level.to < level.from { profile.exit } else { profile.enter };
+        tween.transition(now, curve);
+    } else {
+        tween.step(now, spec.motion(policy), spec.curve);
+    }
 }
 
 /// The slot of the keyed presence `name` of the component `base`.
@@ -349,9 +376,32 @@ pub(crate) fn peek_exiting<P: Clone + Send + Sync + 'static>(
         .collect()
 }
 
-/// The hover, press and on tweens of one component.
-#[derive(Clone)]
-pub(crate) struct StateTweens([Tween<f32>; 3]);
+/// The hover, press, on and focus tweens of one component or button face.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct StateTweens([Tween<f32>; 4]);
+
+impl StateTweens {
+    /// Sets the on value to its end with no animation.
+    pub(crate) fn set_on(&mut self, on: bool) {
+        let [_, _, tween, _] = &mut self.0;
+        *tween = Tween::at(f32::from(u8::from(on)));
+    }
+}
+
+// Remember the origin of focus for each face until its painted focus has faded out.
+#[derive(Clone, Copy, PartialEq)]
+struct ChildFeedback {
+    tweens: StateTweens,
+    keyboard: bool,
+}
+
+/// A profile can disappear while its group or row stays alive. The next profiled paint
+/// must start at the current targets, even if selection changed in the meantime.
+pub(crate) fn forget_child_feedback(stage: &MemoryStage, id: Id) {
+    if !stage.is_peek() && store::peek_copy::<ChildFeedback>(stage.ctx(), id).is_some() {
+        store::take::<ChildFeedback>(stage.ctx(), id);
+    }
+}
 
 /// Everything an `Animate` call needs from the context type that makes it.
 pub(crate) struct Driver<'a> {
@@ -367,20 +417,34 @@ impl Driver<'_> {
     }
 
     pub(crate) fn anim<T: Interpolate>(&self, name: &'static str, target: T, spec: MotionSpec) -> T {
-        self.run(name, target, spec)
+        self.run(name, target, spec, None)
     }
 
-    /// The pipeline's state values (`hover`, `press`, `on`), stepped in `tweens`, which the component's `Shown`
+    /// The pipeline's state values (`hover`, `press`, `on`, `focus`), stepped in `tweens`, which the component's `Shown`
     /// record keeps; `None` the first pass, which starts at the targets. A sizing pass's stage keeps nothing, so it
     /// steps a copy.
-    pub(crate) fn state_anims(&self, tweens: &mut Option<StateTweens>, targets: [bool; 3], specs: [MotionSpec; 3]) -> [f32; 3] {
+    pub(crate) fn state_anims(&self, tweens: &mut Option<StateTweens>, targets: [bool; 4], immediate: bool, open: bool) -> [f32; 4] {
         let ctx = self.stage.ctx();
         let now = frame::clock(ctx);
         let tweens = tweens.get_or_insert_with(|| StateTweens(targets.map(|on| Tween::at(f32::from(u8::from(on))))));
-        let mut shown = [0.0; 3];
+        let mut shown = [0.0; 4];
+        if let Some(profile) = self.policy.controls {
+            let animate = !immediate && self.policy.mode == craft_behavior::MotionMode::Full;
+            let delays = [profile.hover_delay, if open { 0 } else { profile.press_delay }, 0, 0];
+            for (i, tween) in tweens.0.iter_mut().enumerate() {
+                if animate {
+                    profile.advance(ctx, tween, targets[i], delays[i], now, self.stage.is_peek());
+                } else {
+                    *tween = Tween::at(f32::from(u8::from(targets[i])));
+                }
+                shown[i] = tween.shown();
+            }
+            return shown;
+        }
+        let specs = [spec::HOVER, spec::HOVER, spec::CHECK, spec::HOVER];
         for (at, tween) in tweens.0.iter_mut().enumerate() {
             let target = f32::from(u8::from(targets[at]));
-            if self.policy.mode.playback(specs[at].kind) == Playback::Run {
+            if at != 3 && self.policy.mode.playback(specs[at].kind) == Playback::Run {
                 if tween.target() != target {
                     tween.retarget(target, now);
                 }
@@ -396,9 +460,51 @@ impl Driver<'_> {
         shown
     }
 
+    /// The keyboard indication can appear while focus is already held by a pointer.
+    pub(crate) fn ring_mix(&self, tween: &mut Option<Tween<f32>>, visible: bool, immediate: bool) -> f32 {
+        let value = f32::from(u8::from(visible));
+        if !immediate
+            && self.policy.mode == craft_behavior::MotionMode::Full
+            && let Some(profile) = self.policy.controls
+        {
+            let tween = tween.get_or_insert_with(|| Tween::at(value));
+            let ctx = self.stage.ctx();
+            profile.advance(ctx, tween, visible, 0, frame::clock(ctx), self.stage.is_peek());
+            return tween.shown();
+        }
+        *tween = Some(Tween::at(value));
+        value
+    }
+
+    /// A face or member has no shown record. Its stage owns the tweens keyed by the child id, so removing
+    /// the owner also drops them. Stable buttons only read their slot, and sizing never changes it.
+    pub(crate) fn child_feedback(&self, targets: [bool; 4], immediate: bool, open: bool, keyboard: bool) -> ([f32; 4], bool) {
+        let ctx = self.stage.ctx();
+        let before = store::peek_copy::<ChildFeedback>(ctx, self.base);
+        // Snap an existing slot even while feedback is immediate. A newly seen immediate row
+        // needs neither a slot nor an owner, and a sizing pass never writes back.
+        if immediate && before.is_none() {
+            return (targets.map(|v| f32::from(u8::from(v))), keyboard);
+        }
+        let mut tweens = before.map(|feedback| feedback.tweens);
+        let shown = self.state_anims(&mut tweens, targets, immediate, open);
+        let keyboard = if targets[3] { keyboard } else { shown[3] > 0.0 && before.is_some_and(|feedback| feedback.keyboard) };
+        let after = tweens.map(|tweens| ChildFeedback { tweens, keyboard });
+        if !self.stage.is_peek()
+            && before != after
+            && let Some(feedback) = after
+        {
+            if before.is_none() {
+                memory::adopt::<ChildFeedback>(ctx, self.stage.owner(), self.base);
+            }
+            store::put(ctx, self.base, feedback);
+        }
+        (shown, keyboard)
+    }
+
     /// A sizing pass evaluates a copy and stores nothing: it must not retarget a running tween or adopt a slot
     /// for an owner that registers no pass.
-    fn run<T: Interpolate>(&self, name: &'static str, target: T, spec: MotionSpec) -> T {
+    fn run<T: Interpolate>(&self, name: &'static str, target: T, spec: MotionSpec, presence: Option<(Transition, T)>) -> T {
         let ctx = self.stage.ctx();
         let id = self.slot(name);
         let sizing = self.stage.is_peek();
@@ -414,10 +520,19 @@ impl Driver<'_> {
                 if !sizing {
                     memory::adopt::<Tween<T>>(ctx, self.stage.owner(), id);
                 }
-                Tween::at(target)
+                Tween::at(presence.map_or(target, |(_, initial)| initial))
             }
         };
-        self.advance(&mut tween, target, spec, now);
+        if let Some((timing, _)) = presence {
+            if tween.target() != target {
+                tween.retarget(target, now);
+            }
+            if !tween.is_settled() {
+                tween.transition(now, timing);
+            }
+        } else {
+            self.advance(&mut tween, target, spec, now);
+        }
         let shown = tween.shown();
         if !sizing {
             if !tween.is_settled() {
@@ -443,7 +558,23 @@ impl Driver<'_> {
     /// The presence of the unkeyed `name`: the one-key case of `presence_keyed`, kept in a plain tween slot because
     /// the overlay host reads a layer's openness there (`layer_fading`).
     pub(crate) fn presence(&self, name: &'static str, open: bool, spec: MotionSpec) -> Presence {
-        Presence::at(self.anim_bool(name, open, spec), open)
+        let target = f32::from(u8::from(open));
+        let timing = self.policy.controls.filter(|_| spec == spec::OPEN_FADE || spec == spec::OPEN_RISE).map(|profile| {
+            if self.policy.mode != craft_behavior::MotionMode::Full {
+                return (Transition::new(0, [0; 4]), target);
+            }
+            let disclosure = spec == spec::OPEN_RISE;
+            let curve = if !open {
+                profile.exit
+            } else if disclosure {
+                profile.expand
+            } else {
+                profile.enter
+            };
+            // The first mount of a disclosure already has its saved height. A new popup enters from closed.
+            (curve, if disclosure { target } else { 0.0 })
+        });
+        Presence::at(self.run(name, target, spec, timing), open)
     }
 
     /// The slot of a component's keyed presence `name`.
@@ -560,17 +691,28 @@ impl Driver<'_> {
         loop_phase(self.stage.ctx(), self.policy, period, tick)
     }
 
-    /// Whether a caret that last moved or was typed at `restart` shows its stroke now. It shows solid for a
-    /// half period after `restart`, then alternates; a mode whose Blink row is solid never hides it.
+    /// Whether a caret that last moved or was typed at `restart` shows its stroke now. It shows for the policy's
+    /// first phase after `restart`, then hides and shows in turn. A mode whose Blink row is solid never hides it, and
+    /// neither does a steady caret; both ask for no pass.
     pub(crate) fn blink(&self, restart: f64) -> bool {
+        let ctx = self.stage.ctx();
+        // Before the returns below: a view whose caret is steady runs again when the system starts to blink it.
+        crate::runtime::replay::note_input(ctx, Input::Caret);
         if self.policy.mode.playback(spec::BLINK.kind()) != Playback::Run {
             return true;
         }
-        let now = frame::clock(self.stage.ctx());
-        let since = (now - restart).max(0.0);
-        let step = (since / BLINK_HALF_PERIOD).floor();
-        self.wake_at(restart + (step + 1.0) * BLINK_HALF_PERIOD);
-        step % 2.0 == 0.0
+        let Some((shown, hidden)) = self.policy.caret.phases() else { return true };
+        let now = frame::clock(ctx);
+        let period = (shown + hidden).as_secs_f64();
+        let mut turn = ((now - restart).max(0.0) / period).floor();
+        // The division can round a pass that runs just as a turn begins into the turn before it.
+        if now >= restart + (turn + 1.0) * period {
+            turn += 1.0;
+        }
+        let hides_at = restart + turn * period + shown.as_secs_f64();
+        let visible = now < hides_at;
+        self.wake_at(if visible { hides_at } else { restart + (turn + 1.0) * period });
+        visible
     }
 
     pub(crate) fn now(&self) -> f64 {
@@ -642,7 +784,8 @@ pub trait Animate: crate::runtime::memory::sealed::Sealed {
     /// the mode asks for the still frame.
     fn phase(&self, period: f64, tick: Option<f64>) -> Option<f32>;
     /// Whether a caret last moved at `restart` (a pass time) shows now: solid right after `restart`, then
-    /// blinking; always solid where the motion table's Blink row is solid.
+    /// blinking at the system's rate; always solid where the system's caret is steady or the
+    /// motion table's Blink row is solid, which it is under reduced motion.
     fn blink(&self, restart: f64) -> bool;
     /// The pass's time in seconds, read once per frame.
     fn now(&self) -> f64;

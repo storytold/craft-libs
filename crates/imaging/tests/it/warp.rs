@@ -1,17 +1,20 @@
 //! The warp grid, its options-bar group and the mesh model.
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::{CancelReason, CanvasView, EditEvent};
+use craft_host::{AppInfo, Host};
 use craft_imaging::ui::warp::{
     CylinderValues, CylinderWarp, GUIDE_LINES_MAX, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpGrid, WarpGridChoice, WarpGuides,
     WarpGuidesShow, WarpMesh, WarpSplit, WarpStyleEntry,
 };
-use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
+use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
+use craft_ui::menu::Menu;
+use craft_ui::testing::{Fixture, Target, ToolFixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A move of the pointer, in points.
 fn shift(dx: f32, dy: f32) -> Vec2 {
@@ -42,6 +45,7 @@ struct Harness {
     seen: Rc<RefCell<Vec<Seen>>>,
     edit: Rc<Cell<Option<WarpEdit>>>,
     picked: Rc<Cell<Option<usize>>>,
+    by_keyboard: Rc<Cell<bool>>,
 }
 
 fn harness(mesh: WarpMesh) -> Harness {
@@ -49,15 +53,21 @@ fn harness(mesh: WarpMesh) -> Harness {
 }
 
 fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuides>) -> Harness {
+    harness_of(mesh, rotation, flip, guides, false)
+}
+
+/// [`harness_in`], its points the keyboard's alone with `by_keyboard`.
+fn harness_of(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuides>, by_keyboard: bool) -> Harness {
     let id = Rc::new(Cell::new(Id::NULL));
     let mesh = Rc::new(RefCell::new(mesh));
     let view = Rc::new(Cell::new(None));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let edit = Rc::new(Cell::new(None));
     let picked = Rc::new(Cell::new(None));
-    let shown = (Rc::clone(&id), Rc::clone(&mesh), Rc::clone(&view), Rc::clone(&seen), Rc::clone(&edit), Rc::clone(&picked));
+    let by_keyboard = Rc::new(Cell::new(by_keyboard));
+    let shown = (Rc::clone(&id), Rc::clone(&mesh), Rc::clone(&view), Rc::clone(&seen), Rc::clone(&edit), Rc::clone(&picked), Rc::clone(&by_keyboard));
     let mut fixture = Fixture::new(move |ui| {
-        let (id, mesh, view, seen, edit, picked) = &shown;
+        let (id, mesh, view, seen, edit, picked, by_keyboard) = &shown;
         let room = ui.available_rect_before_wrap();
         let centre = Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0);
         let shown_view = CanvasView::new(room, centre, 1.0).rotation(rotation).flip_x(flip);
@@ -65,6 +75,9 @@ fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuid
         let canvas = Canvas::new("Document").view(shown_view).show(ui, |ui, body| {
             let mut held = mesh.borrow_mut();
             let mut grid = WarpGrid::new("Warp", Bind::bound(&mut *held), RECT);
+            if by_keyboard.get() {
+                grid = grid.points_by_keyboard();
+            }
             if let Some(guides) = guides {
                 grid = grid.guides(guides);
             }
@@ -87,7 +100,7 @@ fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuid
         }
     });
     fixture.settle();
-    Harness { fixture, mesh, view, seen, edit, picked }
+    Harness { fixture, mesh, view, seen, edit, picked, by_keyboard }
 }
 
 /// Presses at `from`, moves to `to` in four steps and releases.
@@ -185,9 +198,8 @@ fn shift_drag_keeps_the_group_when_enter_is_pressed() {
 fn enter_can_select_anchors_for_a_keyboard_group_move() {
     let before = WarpMesh::identity(RECT, 3, 3);
     let mut h = harness(before.clone());
-    // Give the grid focus and use Enter to remove and then re-add its initial anchor.
+    // The click picks anchor 0 and gives the grid focus. Enter is the canvas tool's then, so the anchor stays selected.
     h.click(h.screen(before.points[0]), Modifiers::NONE);
-    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
     h.fixture.key(egui::Key::Enter, Modifiers::NONE);
     for _ in 0..3 {
         h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
@@ -300,6 +312,97 @@ fn a_press_on_the_surface_pulls_it_at_its_parameters() {
     let off = h.screen(Point::new(40.0, 40.0));
     h.drag(off, off + shift(10.0, 0.0));
     assert_eq!(h.edit.get(), None);
+}
+
+/// How many anchors and handles of the mesh have a square or a round point drawn on them.
+fn points_drawn(h: &mut Harness) -> usize {
+    let mesh = h.mesh();
+    let points: Vec<Pos2> = (0..mesh.points.len())
+        .filter(|&index| mesh.anchor_of(index) == Some(index))
+        .flat_map(|anchor| std::iter::once(anchor).chain(mesh.handles(anchor).into_iter().map(|(index, _)| index)))
+        .map(|index| h.screen(mesh.points[index]))
+        .collect();
+    let shapes = h.fixture.frame_shapes();
+    let drawn = |at: Pos2| {
+        shapes.iter().any(|shape| match shape {
+            egui::Shape::Rect(square) => square.rect.width() < 20.0 && square.rect.center().distance(at) < 1.0,
+            egui::Shape::Circle(circle) => circle.center.distance(at) < 1.0,
+            _ => false,
+        })
+    };
+    points.into_iter().filter(|&at| drawn(at)).count()
+}
+
+/// A preset style's grid drew its four corners beside the bend handle, and the pointer took them (storytold/photocraft#29157).
+#[trial]
+fn points_by_keyboard_neither_show_nor_drag_under_the_pointer() {
+    // Outside the mesh and on it, both within the corner's reach.
+    for (by_keyboard, off) in [(false, -3.0), (false, 3.0), (true, -3.0), (true, 3.0)] {
+        let before = WarpMesh::identity(RECT, 1, 1);
+        let mut h = harness_of(before.clone(), 0.0, false, None, by_keyboard);
+        assert_eq!(points_drawn(&mut h) == 0, by_keyboard, "at rest");
+        let at = h.screen(before.points[0]) + shift(off, off);
+        h.fixture.frame(vec![pointer::moved(at)]);
+        h.fixture.frame(Vec::new());
+        assert_eq!(points_drawn(&mut h) == 0, by_keyboard, "under a hovering pointer");
+        h.drag(at, at - shift(20.0, 20.0));
+        assert_eq!(h.mesh() == before, by_keyboard, "a drag from the corner");
+        let held = h.mesh();
+        h.fixture.hold(Modifiers::SHIFT);
+        h.drag(h.at_fraction(0.5, 0.5), h.at_fraction(0.6, 0.6));
+        h.fixture.hold(Modifiers::NONE);
+        assert!(h.mesh() == held, "a Shift-drag in the middle pulls nothing");
+        h.drag(h.at_fraction(0.5, 0.5), h.at_fraction(0.6, 0.6));
+        assert!(h.mesh() != before, "a drag in the middle pulls the surface");
+    }
+}
+
+/// The host turned the points over to the keyboard while the pointer held a corner.
+#[trial]
+fn points_by_keyboard_ends_a_point_drag_the_pointer_already_owns() {
+    let before = WarpMesh::identity(RECT, 1, 1);
+    let mut h = harness_of(before.clone(), 0.0, false, None, false);
+    let from = h.screen(before.points[0]);
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(10.0, 10.0))]);
+    h.fixture.frame(vec![pointer::moved(from + shift(20.0, 20.0))]);
+    h.by_keyboard.set(true);
+    h.fixture.frame(vec![pointer::moved(from + shift(40.0, 40.0))]);
+    h.fixture.frame(vec![pointer::release(from + shift(40.0, 40.0))]);
+    h.fixture.frame(Vec::new());
+    assert!(h.mesh() == before, "the corner does not follow the pointer once the keyboard has it");
+    assert_eq!(h.count(Seen::Commit), 0, "and the drag is not committed");
+}
+
+/// A Shift press on the surface does nothing under `points_by_keyboard`, the keyboard's selection included.
+#[trial]
+fn points_by_keyboard_keeps_the_selection_on_a_shift_press() {
+    let before = WarpMesh::identity(RECT, 1, 1);
+    let mut h = harness_of(before.clone(), 0.0, false, None, false);
+    let anchors: Vec<usize> = before.anchors().collect();
+    h.click(h.screen(before.points[anchors[0]]), Modifiers::NONE);
+    h.click(h.screen(before.points[anchors[3]]), Modifiers::SHIFT);
+    h.by_keyboard.set(true);
+    h.click(h.at_fraction(0.5, 0.5), Modifiers::SHIFT);
+    h.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    let nudged = h.mesh();
+    let moved: Vec<bool> = anchors.iter().map(|&anchor| nudged.points[anchor] != before.points[anchor]).collect();
+    assert!(moved[0] && moved[3] && !moved[1] && !moved[2], "both selected corners move: {moved:?}");
+}
+
+#[trial]
+fn points_by_keyboard_show_the_point_the_keyboard_is_on() {
+    let before = WarpMesh::identity(RECT, 1, 1);
+    let mut h = harness_of(before.clone(), 0.0, false, None, true);
+    // The canvas is the first Tab stop, the grid in it the second.
+    h.fixture.key(Key::Tab, Modifiers::NONE);
+    h.fixture.key(Key::Tab, Modifiers::NONE);
+    h.fixture.frame(Vec::new());
+    assert_eq!(h.picked.get(), Some(0), "Tab from the canvas reaches the first corner");
+    assert_eq!(points_drawn(&mut h), 3, "the corner and its two handles");
+    h.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[0].x > before.points[0].x, "and the arrows move it");
 }
 
 #[trial]
@@ -685,6 +788,58 @@ fn the_listed_grids_keep_their_sizes_and_other_meshes_read_custom() {
     assert_eq!(WarpGridChoice::of(&uneven()), WarpGridChoice::Custom, "an uneven split stays Custom");
 }
 
+/// The open style list over `styles`: each row's name, whether a separator stands above it, and whether an icon stands
+/// before its name. The select reads a style that no row has: the chosen row's check mark would stand before its name
+/// like an icon and hide a missing one.
+fn style_list(styles: Vec<WarpStyleEntry>, on_type: bool) -> Vec<(String, bool, bool)> {
+    let mut fixture = Fixture::new(move |ui| {
+        let fields = WarpFields::new(&styles, WarpFieldValues::new("unlisted"));
+        let _ = if on_type { fields.on_type() } else { fields }.show(ui);
+    });
+    fixture.settle();
+    let warp = fixture.by_label("Warp").expect("the style select");
+    fixture.click(&warp);
+    fixture.settle();
+    let rows: Vec<(String, egui::Rect)> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .iter()
+        .map(|row| (fixture.tree().name_of(row.node).unwrap_or_default().to_owned(), row.rect))
+        .collect();
+    let (texts, shapes) = (fixture.texts(), fixture.shape_bounds());
+    let mut above = None;
+    rows.into_iter()
+        .map(|(name, row)| {
+            let label = texts.iter().find(|run| run.text == name && row.contains_rect(run.rect)).expect("the row shows its name").rect;
+            // No style is chosen (the fixture's style is in no row), so no check mark stands before a name: a shape there is an icon.
+            let icon = shapes
+                .iter()
+                .any(|shape| row.contains_rect(*shape) && shape.right() <= label.left() && label.left() - shape.right() < label.height());
+            let ruled = above.replace(row.bottom()).is_some_and(|bottom| row.top() - bottom > 1.0);
+            (name, ruled, icon)
+        })
+        .collect()
+}
+
+/// The style list shows each style's icon and a separator before each group. A group whose first style is not offered
+/// over type starts at its next one, and no separator opens the list (storytold/photocraft#29007).
+#[trial]
+fn the_style_list_shows_its_icons_and_groups() {
+    let icon = craft_ui::primitives::IconSpec::disc;
+    let styles = vec![
+        WarpStyleEntry::new("none", "None").over_type(false),
+        WarpStyleEntry::new("custom", "Custom").starts_group(true),
+        WarpStyleEntry::new("arc", "Arc").preset(true).icon(icon()),
+        WarpStyleEntry::new("cylinder", "Cylinder").starts_group(true).over_type(false).icon(icon()),
+        WarpStyleEntry::new("flag", "Flag").preset(true).icon(icon()),
+    ];
+    let row = |name: &str, ruled: bool, icon: bool| (name.to_owned(), ruled, icon);
+    assert_eq!(
+        style_list(styles.clone(), false),
+        [row("None", false, false), row("Custom", true, false), row("Arc", false, true), row("Cylinder", true, true), row("Flag", false, true)]
+    );
+    assert_eq!(style_list(styles, true), [row("Custom", false, false), row("Arc", false, true), row("Flag", true, true)]);
+}
+
 /// Over a type layer the Warp group shows no Split tools, greys Grid, and lists a style marked
 /// greyed over type (Custom) disabled, with the styles not offered over type (None) left out
 /// (PhotoCraft #12499).
@@ -712,6 +867,98 @@ fn over_type_the_group_hides_split_greys_grid_and_lists_custom_greyed() {
     assert!(custom.iter().all(|key| tree.is_disabled_key(*key)), "and greyed");
     assert!(named("Arc").iter().any(|key| !tree.is_disabled_key(*key)), "a preset stays enabled");
     assert!(named("None").is_empty(), "None is not offered over type");
+}
+
+/// The group over an Arc at Bend 50 whose host keeps what lands, with numbers written as in `region`.
+fn kept_fields(region: &str) -> (Fixture, Rc<RefCell<WarpFieldValues>>) {
+    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag(region));
+    let host = Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build();
+    let mut start = WarpFieldValues::new("arc");
+    start.bend = 50.0;
+    let values = Rc::new(RefCell::new(start));
+    let kept = Rc::clone(&values);
+    let styles = [WarpStyleEntry::new("arc", "Arc").preset(true)];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut values = kept.borrow_mut();
+        for edit in WarpFields::new(&styles, values.clone()).show(ui).edits {
+            match edit {
+                WarpFieldsEdit::Bend(event) => values.bend = event.landed().copied().unwrap_or(values.bend),
+                WarpFieldsEdit::Horizontal(event) => values.horizontal = event.landed().copied().unwrap_or(values.horizontal),
+                WarpFieldsEdit::Vertical(event) => values.vertical_distortion = event.landed().copied().unwrap_or(values.vertical_distortion),
+                _ => {}
+            }
+        }
+    });
+    // Wide enough for the whole row: the three number fields stand at its end.
+    fixture.host(Arc::new(host)).room(Vec2::new(1200.0, 200.0)).settle();
+    (fixture, values)
+}
+
+/// The number field named `label`, with the number it shows, its unit aside.
+fn number_field(fixture: &Fixture, label: &str) -> (Target, String) {
+    let tree = fixture.tree();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| tree.name_of(field.node) == Some(label));
+    let field = field.unwrap_or_else(|| panic!("the {label} field"));
+    let text = tree.value_of(field.node).unwrap_or_default().trim_end_matches('%').trim().to_owned();
+    (field, text)
+}
+
+#[trial]
+fn bend_and_the_distortions_keep_and_show_one_decimal() {
+    for (region, mark) in [("en-US", "."), ("de-DE", ",")] {
+        let (mut fixture, values) = kept_fields(region);
+        let names = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .iter()
+            .map(|field| fixture.tree().name_of(field.node).unwrap_or_default().to_owned())
+            .collect::<Vec<_>>();
+        let [bend, horizontal, vertical] = names.as_slice() else { panic!("three number fields, got {names:?}") };
+        for (name, start) in [(bend, "50.0"), (horizontal, "0.0"), (vertical, "0.0")] {
+            assert_eq!(number_field(&fixture, name).1, start.replace('.', mark), "{region}: {name} at the start");
+            let table = [
+                ("12.5", 12.5),
+                ("-20.5", -20.5),
+                ("12.34", 12.3),
+                ("12.36", 12.4),
+                ("100.04", 100.0),
+                ("-100.04", -100.0),
+                ("150", 100.0),
+                ("-150", -100.0),
+                ("30", 30.0),
+            ];
+            for (typed, kept) in table {
+                let (field, _) = number_field(&fixture, name);
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed.replace('.', mark)).key(Key::Enter, Modifiers::NONE).settle();
+                let held = values.borrow();
+                let got = if name == bend {
+                    held.bend
+                } else if name == horizontal {
+                    held.horizontal
+                } else {
+                    held.vertical_distortion
+                };
+                assert_eq!(got, kept, "{region}: {typed} typed into {name}");
+                assert_eq!(number_field(&fixture, name).1, format!("{kept:.1}").replace('.', mark), "{region}: {typed} typed into {name}");
+            }
+            // A typed number that Escape drops leaves the value kept before it (30 after the table) and what is shown.
+            let (field, _) = number_field(&fixture, name);
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&"77.7".replace('.', mark)).key(Key::Escape, Modifiers::NONE).settle();
+            let got = {
+                let held = values.borrow();
+                if name == bend {
+                    held.bend
+                } else if name == horizontal {
+                    held.horizontal
+                } else {
+                    held.vertical_distortion
+                }
+            };
+            assert_eq!(got, 30.0, "{region}: Escape after typing into {name} keeps the value");
+            assert_eq!(number_field(&fixture, name).1, "30.0".replace('.', mark), "{region}: Escape after typing into {name} shows the value");
+        }
+    }
 }
 
 /// The bend handle over a bend that starts at 50: the handle sits 1.2 units above (190, 80) per unit of Bend, the
@@ -860,9 +1107,10 @@ fn the_bend_handle_follows_the_pointer_along_its_axis() {
 // -- the thin guide lines inside the cells (photocraft #12501) --
 
 /// One pass of a grid over `mesh` with the host's `guides`, as the open paths it stroked: the line
-/// width, its colour and the points of the run. The anchor squares are rects, so an open path is a
-/// patch boundary or a thin guide curve.
+/// width, its colour and the points of the run. The anchor squares are rects and the arms are left out
+/// ([`mesh_lines`]), so an open path is a patch boundary or a thin guide curve.
 fn guide_shapes(mesh: WarpMesh, guides: Option<WarpGuides>) -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
+    let shown = mesh.clone();
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let centre = Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0);
@@ -875,11 +1123,23 @@ fn guide_shapes(mesh: WarpMesh, guides: Option<WarpGuides>) -> Vec<(f32, egui::C
         });
     });
     fixture.settle();
+    mesh_lines(&mut fixture, &shown)
+}
+
+/// The open paths of the last pass without the arms: the straight runs from an anchor of `mesh` to one
+/// of its handles, in a view at scale 1.
+fn mesh_lines(fixture: &mut Fixture, mesh: &WarpMesh) -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
+    let arms: Vec<Vec2> = mesh
+        .anchors()
+        .flat_map(|anchor| mesh.handles(anchor).into_iter().map(move |(index, _)| mesh.points[index] - mesh.points[anchor]))
+        .map(|arm| shift(arm.x as f32, arm.y as f32))
+        .collect();
+    let is_arm = |points: &[Pos2]| matches!(points, [from, to] if arms.iter().any(|arm| (*to - *from - *arm).length() < 0.01));
     fixture
         .frame_shapes()
         .iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Path(path) if !path.closed => match path.stroke.color {
+            egui::Shape::Path(path) if !path.closed && !is_arm(&path.points) => match path.stroke.color {
                 egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color, path.points.clone())),
                 _ => None,
             },
@@ -953,18 +1213,9 @@ fn the_while_dragging_show_mode_draws_the_lines_only_while_a_press_drags() {
     // One curve each way, so the pass counts stay plain.
     let guides = WarpGuides { show: WarpGuidesShow::WhileDragging, density: Some(1), ..WarpGuides::default() };
     let mut h = harness_in(WarpMesh::identity(RECT, 1, 1), 0.0, false, Some(guides));
-    let open = |h: &mut Harness| -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
-        h.fixture
-            .frame_shapes()
-            .iter()
-            .filter_map(|shape| match shape {
-                egui::Shape::Path(path) if !path.closed => match path.stroke.color {
-                    egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color, path.points.clone())),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect()
+    let open = |h: &mut Harness| {
+        let mesh = h.mesh();
+        mesh_lines(&mut h.fixture, &mesh)
     };
     let at = h.screen(RECT.center());
     h.fixture.frame(vec![pointer::moved(at)]);
@@ -1027,4 +1278,150 @@ fn a_grid_the_host_says_nothing_about_keeps_its_own_guides() {
     // `WarpGuides` with nothing in it changes nothing.
     assert_eq!(guide_shapes(one.clone(), None), guide_shapes(one.clone(), Some(WarpGuides::default())), "an empty request paints as before");
     assert_eq!(guide_shapes(cut.clone(), None), guide_shapes(cut, Some(WarpGuides::default())), "on a cut mesh too");
+}
+
+/// How many of the handles of `mesh` have a round point drawn on them with no pointer over the canvas.
+fn handles_at_rest(mesh: WarpMesh, near_pointer: bool) -> usize {
+    let view = Rc::new(Cell::new(None));
+    let (shown_mesh, shown_view) = (mesh.clone(), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let canvas_view = CanvasView::new(room, RECT.center(), 1.0);
+        shown_view.set(Some(canvas_view));
+        let _ = Canvas::new("Document").view(canvas_view).show(ui, |ui, body| {
+            // `preset` says how a split cuts the mesh, not which handles show.
+            let grid = WarpGrid::new("Warp", Bind::given(shown_mesh.clone()), RECT).preset();
+            if near_pointer { grid.handles_near_pointer() } else { grid }.show_at(ui, body.rect)
+        });
+    });
+    fixture.settle();
+    let view = view.get().expect("drawn");
+    let shapes = fixture.frame_shapes();
+    let round_at = |at: Pos2| shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.center.distance(at) < 1.0));
+    let handles = mesh.anchors().flat_map(|anchor| mesh.handles(anchor));
+    handles.filter(|&(index, _)| round_at(view.to_screen(mesh.points[index]))).count()
+}
+
+/// The uncut mesh of a free warp showed only its corners until the pointer came near (storytold/photocraft#28591).
+#[trial]
+fn an_uncut_mesh_shows_its_edge_handles_without_a_pointer() {
+    let one = WarpMesh::identity(RECT, 1, 1);
+    assert_eq!(handles_at_rest(one.clone(), false), 8, "both handles of all four corners");
+    assert_eq!(handles_at_rest(one, true), 0, "the host can keep them for a near pointer");
+    assert_eq!(handles_at_rest(WarpMesh::identity(RECT, 3, 3), false), 0, "and so does a cut mesh");
+}
+
+/// A canvas tool that takes every key it is offered, so a test sees which ones reach it.
+#[derive(Default)]
+struct KeyTaker {
+    seen: Vec<ToolKey>,
+}
+
+impl CanvasTool for KeyTaker {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Ignored
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+        self.seen.push(key.clone());
+        true
+    }
+
+    fn paint(&self, _: &craft_ui::primitives::Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the tool's form")
+    }
+}
+
+/// How many Enters reach the canvas's tool after `act` on a 3 x 3 grid; `act` gets the fixture and the anchors' places.
+fn enters_reaching_the_tool(act: impl FnOnce(&mut Fixture, &dyn Fn(usize) -> Pos2)) -> usize {
+    let mesh = Rc::new(RefCell::new(WarpMesh::identity(RECT, 3, 3)));
+    let view = Rc::new(Cell::new(None));
+    let (shown_mesh, shown_view) = (Rc::clone(&mesh), Rc::clone(&view));
+    let mut canvas = ToolFixture::with_view(
+        "Document",
+        KeyTaker::default(),
+        |rect| CanvasView::new(rect, Point::new(190.0, 140.0), 1.0),
+        move |ui, body| {
+            if let Some(space) = canvas_space(&body.env) {
+                shown_view.set(Some(space.view));
+            }
+            let shown = WarpGrid::new("Warp", Bind::bound(&mut *shown_mesh.borrow_mut()), RECT).show_at(ui, body.rect);
+            let _ = Menu::context("Warp menu", &shown.mesh.response).pick(ui, &[Entry::new((), "A row")]);
+        },
+    );
+    canvas.fixture().settle();
+    let (view, start) = (view.get().expect("drawn"), mesh.borrow().clone());
+    act(canvas.fixture(), &|index| view.to_screen(start.points[index]));
+    assert!(canvas.fixture().focused_stop().is_some(), "the grid has the keyboard");
+    canvas.fixture().key(Key::Enter, Modifiers::NONE).settle();
+    canvas.tool().seen.iter().filter(|key| matches!(key, ToolKey::Submit)).count()
+}
+
+/// Enter applies a transform from its canvas tool, so an anchor the pointer picked leaves it there: the anchor took it to
+/// toggle itself in the selection, and the warp could not be applied (storytold/photocraft#15605).
+#[trial]
+fn enter_after_a_pointer_pick_reaches_the_canvas_tool() {
+    let drag = |index: usize| enters_reaching_the_tool(|fixture, at| drag_frames(fixture, at(index), at(index) + shift(20.0, 10.0)));
+    assert_eq!(drag(0), 1, "after a corner drag");
+    assert_eq!(drag(33), 1, "after an interior anchor's drag");
+    let nudged = enters_reaching_the_tool(|fixture, at| {
+        drag_frames(fixture, at(33), at(33) + shift(20.0, 10.0));
+        fixture.key(Key::ArrowRight, Modifiers::NONE);
+    });
+    assert_eq!(nudged, 1, "after a drag and an arrow");
+    let clicked = enters_reaching_the_tool(|fixture, at| {
+        fixture.click_at(at(33));
+        fixture.hold(Modifiers::SHIFT);
+        fixture.click_at(at(36));
+        fixture.hold(Modifiers::NONE);
+    });
+    assert_eq!(clicked, 1, "after a Shift-click");
+    let marquee = enters_reaching_the_tool(|fixture, at| {
+        let inset = shift(15.0, 10.0);
+        fixture.hold(Modifiers::SHIFT);
+        drag_frames(fixture, at(33) - inset, at(66) + inset);
+        fixture.hold(Modifiers::NONE);
+    });
+    assert_eq!(marquee, 1, "after a selection rectangle");
+    let menu = enters_reaching_the_tool(|fixture, at| {
+        let to = at(33) + shift(20.0, 10.0);
+        drag_frames(fixture, at(33), to);
+        fixture.frame(vec![pointer::secondary(to, true)]);
+        fixture.frame(vec![pointer::secondary(to, false)]).settle();
+        assert!(fixture.by_label("A row").is_some(), "the menu is open");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_label("A row").is_none(), "the menu is closed");
+    });
+    assert_eq!(menu, 1, "after a drag and a context menu closed with Escape");
+}
+
+/// An anchor reached by keyboard still takes Enter for the selection, also when the pointer picked the one before it.
+#[trial]
+fn enter_on_an_anchor_reached_by_keyboard_stays_with_the_grid() {
+    let reached = enters_reaching_the_tool(|fixture, at| {
+        fixture.click_at(at(0));
+        for _ in 0..3 {
+            fixture.key(Key::PageDown, Modifiers::NONE);
+        }
+    });
+    assert_eq!(reached, 0);
+    // The middle button picks no point, so a press of it changes nothing.
+    let middle = enters_reaching_the_tool(|fixture, at| {
+        fixture.click_at(at(0));
+        for _ in 0..3 {
+            fixture.key(Key::PageDown, Modifiers::NONE);
+        }
+        fixture.frame(vec![pointer::moved(at(3))]);
+        fixture.frame(vec![pointer::middle(at(3), true)]);
+        fixture.frame(vec![pointer::middle(at(3), false)]).settle();
+    });
+    assert_eq!(middle, 0, "after a middle press on it");
 }

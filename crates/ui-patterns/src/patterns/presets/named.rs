@@ -20,6 +20,7 @@ use crate::contract::{
 };
 use crate::display::Divider;
 use crate::form::Field;
+use crate::layout::fits_one_line_narrowed;
 use crate::layout_components::Row;
 use crate::list::RowTest;
 use crate::menu::{Menu, MenuItem};
@@ -267,6 +268,9 @@ enum Ask {
 ///   Delete icon buttons, then the file entries, after the picker, with Rename… as the picker's context menu and the
 ///   prompt on its own line under the row: the field, its placeholder naming it, and Save (OK for a rename), with
 ///   Escape to close it.
+/// - **Narrow rooms.** The `Menu` button, and the Save and Delete icon buttons of `Icons`, stay on the picker's line: the
+///   picker narrows for them and its name elides, and they wrap only where the picker at its least leaves them no room.
+///   Text buttons and file entries, and a Delete after them, wrap.
 /// - **Keys.** F2 on the picker renames a user preset ([`NamedPresetCommands`] has the keys).
 #[must_use = "show the row with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -354,19 +358,77 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             // `Icons` draws the prompt on its own line under the row; the other styles keep it inside their row.
             let below = style == NamedPresetStyle::Icons;
             let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common, key: &key, own_line: below };
+            // The `Icons` row's Delete follows its file entries under `DeleteLast`.
+            let delete_last = files.is_some() && Env::of(ui).get::<NamedPresetIconOrder>() == NamedPresetIconOrder::DeleteLast;
+            let delete_icon = |ui: &mut Ui| {
+                let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
+                let _ = keyed(delete, key("delete")).show(ui);
+            };
             Row::new().wrap(true).show(ui, |ui, row| {
+                // Under `Icons` the prompt below runs after the buttons, so Save cannot follow its open state in the
+                // same pass: Save stays enabled and asks for a new name again while a prompt is open.
+                let idle = below || naming.is_none();
+                for (command, enabled) in
+                    [(NamedPresetCommands::New, idle), (NamedPresetCommands::Rename, user.is_some()), (NamedPresetCommands::Delete, user.is_some())]
+                {
+                    row.publish(command, CommandState::new().enabled(enabled));
+                }
                 let mut field: Option<Response> = None;
-                // The row's body runs more than once in a pass: each run shows its own copy of the picker.
-                if let Some(picker) = picker.as_mut() {
-                    let out = picker.reborrowed().show(ui);
-                    field = Some(out.edit.response.clone());
-                    if let Some(key) = out.picked {
-                        if naming.as_ref().and_then(|draft| draft.target.as_ref()).is_some_and(|target| *target != key) {
-                            *naming = None;
+                let mut line = |ui: &mut Ui| {
+                    // The row's body runs more than once in a pass: each run shows its own copy of the picker.
+                    if let Some(picker) = picker.as_mut() {
+                        let out = picker.reborrowed().show(ui);
+                        field = Some(out.edit.response.clone());
+                        if let Some(key) = out.picked {
+                            if naming.as_ref().and_then(|draft| draft.target.as_ref()).is_some_and(|target| *target != key) {
+                                *naming = None;
+                            }
+                            events.push(NamedPresetEvent::Apply(key));
                         }
-                        events.push(NamedPresetEvent::Apply(key));
+                        from_picker.extend(out.events);
                     }
-                    from_picker.extend(out.events);
+                    match style {
+                        NamedPresetStyle::Buttons => {}
+                        NamedPresetStyle::Icons => {
+                            // Both buttons run their command, whose published state disables Delete for a built-in
+                            // preset or no row.
+                            let save = IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New)
+                                .label(words.save_as_new.clone())
+                                .keeps_name(true);
+                            let _ = keyed(save, key("save")).show(ui);
+                            if !delete_last {
+                                delete_icon(ui);
+                            }
+                        }
+                        NamedPresetStyle::Menu => {
+                            let more = IconButton::new(IconId::new("more")).label(words.more.clone()).show(ui);
+                            let _ = Menu::new(words.more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
+                                let _ = keyed(MenuItem::command(NamedPresetCommands::New).label(words.save_as_new.clone()), key("save")).show(ui);
+                                let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
+                                let _ = keyed(MenuItem::command(NamedPresetCommands::Delete), key("delete")).show(ui);
+                                let Some(files) = files else { return };
+                                let commands = files.commands();
+                                if !commands.is_empty() {
+                                    Divider::horizontal().show(ui);
+                                }
+                                for command in commands {
+                                    let item = MenuItem::command(command).enabled(files.enabled(command, held.as_ref()));
+                                    let _ = keyed(item, file_part(command).and_then(key)).show(ui);
+                                }
+                            });
+                        }
+                    }
+                };
+                if style == NamedPresetStyle::Buttons {
+                    line(ui);
+                } else {
+                    // The picker and the style's own icon buttons stay on one line: in a narrow panel the picker
+                    // narrows, and its name elides, before a button leaves its line. They wrap only where the picker
+                    // at its least leaves the buttons no room.
+                    let fits = fits_one_line_narrowed(ui, row.id.with("line"), |ui| {
+                        Row::new().show(ui, |ui, _| line(ui));
+                    });
+                    Row::new().wrap(!fits).show(ui, |ui, _| line(ui));
                 }
 
                 if !below
@@ -375,14 +437,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 {
                     *naming = None;
                 }
-
-                // Under `Icons` the prompt below runs after the buttons, so Save cannot follow its open state in the
-                // same pass: Save stays enabled and asks for a new name again while a prompt is open.
-                let idle = below || naming.is_none();
-                for (command, enabled) in
-                    [(NamedPresetCommands::New, idle), (NamedPresetCommands::Rename, user.is_some()), (NamedPresetCommands::Delete, user.is_some())]
-                {
-                    row.publish(command, CommandState::new().enabled(enabled));
+                // A pick or the prompt closed the name field in this pass: New… is enabled again at once.
+                if !idle && naming.is_none() {
+                    row.publish(NamedPresetCommands::New, CommandState::new().enabled(true));
                 }
                 let mut asked: Vec<Ask> = Vec::new();
                 match style {
@@ -397,20 +454,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                         }
                     }
                     NamedPresetStyle::Icons => {
-                        // Both buttons run their command, whose published state disables Delete for a built-in
-                        // preset or no row and Save while the prompt is open.
-                        let save = IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New)
-                            .label(words.save_as_new.clone())
-                            .keeps_name(true);
-                        let _ = keyed(save, key("save")).show(ui);
-                        let delete_last = Env::of(ui).get::<NamedPresetIconOrder>() == NamedPresetIconOrder::DeleteLast;
+                        file_buttons(ui, files, held.as_ref(), &key, true);
                         if delete_last {
-                            file_buttons(ui, files, held.as_ref(), &key, true);
-                        }
-                        let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
-                        let _ = keyed(delete, key("delete")).show(ui);
-                        if !delete_last {
-                            file_buttons(ui, files, held.as_ref(), &key, true);
+                            delete_icon(ui);
                         }
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
@@ -418,23 +464,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                             });
                         }
                     }
-                    NamedPresetStyle::Menu => {
-                        let more = IconButton::new(IconId::new("more")).label(words.more.clone()).show(ui);
-                        let _ = Menu::new(words.more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
-                            let _ = keyed(MenuItem::command(NamedPresetCommands::New).label(words.save_as_new.clone()), key("save")).show(ui);
-                            let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
-                            let _ = keyed(MenuItem::command(NamedPresetCommands::Delete), key("delete")).show(ui);
-                            let Some(files) = files else { return };
-                            let commands = files.commands();
-                            if !commands.is_empty() {
-                                Divider::horizontal().show(ui);
-                            }
-                            for command in commands {
-                                let item = MenuItem::command(command).enabled(files.enabled(command, held.as_ref()));
-                                let _ = keyed(item, file_part(command).and_then(key)).show(ui);
-                            }
-                        });
-                    }
+                    NamedPresetStyle::Menu => {}
                 }
                 while let Some((command, _)) = row.take_command::<NamedPresetCommands>() {
                     asked.push(match command {

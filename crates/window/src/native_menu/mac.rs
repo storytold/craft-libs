@@ -2,6 +2,7 @@
 //! off). This module only builds and updates the `NSMenu`s.
 //!
 //! - A radio item is a check item: AppKit menus have no radio look.
+//! - muda has no mixed state, so the dash is set on AppKit's own item, found in the main menu once the item is there.
 //! - A structure change rebuilds the menu bar; labels, enabled and checked are updated in place.
 //!   A change of the windows key rebuilds only the Windows menu: AppKit adds its own items to that
 //!   menu (window tiling, the window list), so muda can't insert rows there by position.
@@ -14,8 +15,11 @@
 //!   it back to the app's state.
 //! - The platform items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window) are
 //!   AppKit's predefined ones, titled by the caller.
-//! - While a menu is open, changes wait until it closes: replacing or changing an `NSMenu` while
-//!   AppKit tracks it can leave the displayed menu stranded.
+//! - While a menu is open, a rebuild waits until it closes: replacing an `NSMenu` while AppKit tracks
+//!   it can leave the displayed menu stranded. Labels, enabled and checked can change in place
+//!   ([`Installed::update_in_place`]); AppKit redraws an open menu's items when they change.
+//! - `wake` runs when tracking ends, and with [`Options::wake_on_open`] when it begins too, so the app runs a frame
+//!   while the menu is open.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,8 +30,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use objc2::rc::Retained;
 use objc2::{ClassType, MainThreadMarker, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSPanel};
+use objc2_app_kit::{NSApplication, NSControlStateValueMixed, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSPanel};
 use objc2_foundation::{NSBundle, NSLocale, NSObjectProtocol, NSString};
 
 use super::{AppMenu, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
@@ -51,14 +56,16 @@ pub(super) fn take_menu_began() -> bool {
     BEGAN.swap(false, Ordering::Relaxed)
 }
 
-/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking ends so the
-/// app applies the changes it held back while the menu was open.
-fn observe_tracking(wake: Wake) {
+/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking ends, so the
+/// app applies the changes it held back while the menu was open. With `on_open`, `wake` runs when tracking begins
+/// too, so the app runs a frame while the menu is open and can bring its items' state up to date.
+fn observe_tracking(wake: Wake, on_open: bool) {
     craft_appkit::observe_menu_tracking(Arc::new(move |tracking| {
         TRACKING.store(tracking, Ordering::Relaxed);
         if tracking {
             BEGAN.store(true, Ordering::Relaxed);
-        } else {
+        }
+        if !tracking || on_open {
             wake();
         }
     }));
@@ -208,6 +215,8 @@ enum Handle {
 #[derive(Clone)]
 struct Entry {
     handle: Handle,
+    /// AppKit's item of a mixed check item: muda's handle can only tick or clear it.
+    mixed: Option<Retained<NSMenuItem>>,
     label: String,
     enabled: bool,
 }
@@ -239,7 +248,7 @@ impl Installed {
             INSTALLED.store(false, Ordering::SeqCst);
             return None;
         }
-        observe_tracking(wake);
+        observe_tracking(wake, options.wake_on_open);
         Some(installed)
     }
 
@@ -267,6 +276,9 @@ impl Installed {
                 }
             }
             menu.init_for_nsapp();
+            for (at, m) in bar.menus.iter().enumerate() {
+                mark_mixed(&mut entries, at, m);
+            }
             // Only once the menu is NSApp's: muda looks the submenus up in the installed main menu.
             for (kind, sub) in special {
                 match kind {
@@ -323,6 +335,7 @@ impl Installed {
                 let _ = menu.insert(&old, at);
                 return Err(e);
             }
+            mark_mixed(&mut entries, at, spec);
             if self.options.window_list {
                 sub.set_as_windows_menu_for_nsapp();
             }
@@ -348,6 +361,23 @@ impl Installed {
         if self.window.as_ref().map(|w| w.2) != Some(bar.windows) {
             rebuilt = self.rebuild_window(bar);
         }
+        self.set_items(bar);
+        rebuilt
+    }
+
+    /// [`Installed::apply`] when it would rebuild nothing; false, changing nothing, when it would.
+    pub(super) fn update_in_place(&mut self, bar: &Bar) -> bool {
+        // A bar without a Windows menu has no window list to rebuild: the same structure means the incoming bar has
+        // none either.
+        if self.menu.is_none() || bar.structure != self.structure || self.window.as_ref().is_some_and(|w| w.2 != bar.windows) {
+            return false;
+        }
+        self.set_items(bar);
+        true
+    }
+
+    /// Set the label, enabled and checked state of every native item `bar` describes.
+    fn set_items(&mut self, bar: &Bar) {
         let items: HashMap<&str, &Item> = bar.items().into_iter().map(|it| (it.id.as_str(), it)).collect();
         for (id, e) in &mut self.entries {
             let Some(it) = items.get(id.as_str()) else { continue };
@@ -368,13 +398,16 @@ impl Installed {
             }
             // Compare with AppKit's own state: muda flips a check item when it's chosen, and the
             // app's state wins (a radio item chosen again stays selected).
-            if let (Handle::Check(h), Some(c)) = (&e.handle, it.checked)
+            if let Some(native) = &e.mixed {
+                if native.state() != NSControlStateValueMixed {
+                    native.setState(NSControlStateValueMixed);
+                }
+            } else if let (Handle::Check(h), Some(c)) = (&e.handle, it.checked)
                 && h.is_checked() != c
             {
                 h.set_checked(c);
             }
         }
-        rebuilt
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -454,11 +487,54 @@ fn append(entries: &mut Entries, sub: &Submenu, nodes: &[Node]) -> muda::Result<
                         Handle::Plain(h)
                     }
                 };
-                entries.insert(it.id.clone(), Entry { handle, label: it.label.clone(), enabled: it.enabled });
+                entries.insert(it.id.clone(), Entry { handle, mixed: None, label: it.label.clone(), enabled: it.enabled });
             }
         }
     }
     Ok(())
+}
+
+/// Give the mixed items of `m`, the top-level menu at `at` of the installed main menu, their dash.
+fn mark_mixed(entries: &mut Entries, at: usize, m: &Menu) {
+    let main = MainThreadMarker::new().and_then(|mtm| NSApplication::sharedApplication(mtm).mainMenu());
+    if let Some(menu) = main.and_then(|main| main.itemAtIndex(isize::try_from(at).ok()?)?.submenu()) {
+        mark_mixed_in(entries, &menu, &m.children);
+    }
+}
+
+/// [`mark_mixed`] for the entries `nodes` of `menu`. Both have the same order, but AppKit adds items of its own to some
+/// menus, so each entry is the next item with its title.
+fn mark_mixed_in(entries: &mut Entries, menu: &NSMenu, nodes: &[Node]) {
+    let mut from = 0;
+    let mut next = |title: &str| {
+        let (at, item) =
+            (from..menu.numberOfItems()).filter_map(|i| Some((i, menu.itemAtIndex(i)?))).find(|(_, it)| it.title().to_string() == title)?;
+        from = at + 1;
+        Some(item)
+    };
+    for n in nodes {
+        match n {
+            Node::Item(it) => {
+                if let Some(native) = next(&it.label)
+                    && it.mixed
+                    && let Some(e) = entries.get_mut(&it.id)
+                {
+                    native.setState(NSControlStateValueMixed);
+                    e.mixed = Some(native);
+                }
+            }
+            Node::Submenu { label, children } => {
+                if let Some(sub) = next(label).and_then(|it| it.submenu()) {
+                    mark_mixed_in(entries, &sub, children);
+                }
+            }
+            // Taken too, so an app's item with the same title after it is not mistaken for it.
+            Node::Platform { title, .. } => {
+                next(title);
+            }
+            Node::Separator => {}
+        }
+    }
 }
 
 /// `&` marks a mnemonic in muda labels.

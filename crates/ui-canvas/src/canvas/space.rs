@@ -52,6 +52,7 @@ pub struct CanvasSpace {
     canvas: Option<egui::Id>,
     pasteboard: PasteboardColor,
     precise: bool,
+    whole_pixel_smart_lines: bool,
     zoom_scheme: ZoomScheme,
     space_held: bool,
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
@@ -82,6 +83,7 @@ impl CanvasSpace {
             canvas: None,
             pasteboard: PasteboardColor::Default,
             precise: false,
+            whole_pixel_smart_lines: false,
             zoom_scheme: ZoomScheme::PHOTOSHOP,
             space_held: false,
             picture: None,
@@ -160,6 +162,18 @@ impl CanvasSpace {
     pub fn with_precise(mut self, precise: bool) -> Self {
         self.precise = precise;
         self
+    }
+
+    #[must_use]
+    pub(crate) fn with_whole_pixel_smart_lines(mut self, whole: bool) -> Self {
+        self.whole_pixel_smart_lines = whole;
+        self
+    }
+
+    /// Whether smart lines are drawn on whole pixels in place of centred on the edge they mark
+    /// ([`Canvas::whole_pixel_smart_lines`](super::Canvas::whole_pixel_smart_lines)).
+    pub fn whole_pixel_smart_lines(&self) -> bool {
+        self.whole_pixel_smart_lines
     }
 
     /// Whether pointers over the canvas show their precise cursor (a crosshair) in this pass: Preferences > Cursors >
@@ -242,6 +256,18 @@ impl CanvasSpace {
     /// The pasteboard colour set once on the canvas: the pasteboard and the crop shield read it from the space.
     pub fn pasteboard(&self) -> PasteboardColor {
         self.pasteboard
+    }
+
+    /// The colour the canvas's [`Pasteboard`](super::Pasteboard) shows at the screen point `pos`, as drawn: its fill or
+    /// the pattern over it, a page's shadow or border line, and the outline of the picture on it. What lies over the
+    /// canvas (a cursor, a control, a panel) is never in it. Before the canvas's body has painted, a sample reads the
+    /// pass before; a tool that runs after the body reads this pass's. `None` on a page, where the pasteboard is left
+    /// uncovered, outside the canvas and once the pasteboard is no longer shown.
+    pub fn surround_color_at(&self, ctx: &egui::Context, pos: Pos2) -> Option<egui::Color32> {
+        if !self.view.rect.contains(pos) {
+            return None;
+        }
+        super::drawn_surround::color_at(ctx, self.canvas?, pos, self.pixels_per_point)
     }
 
     /// Appends `shapes` to the canvas's picture slot, so they paint under every canvas control of the body, in show

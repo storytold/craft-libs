@@ -42,6 +42,8 @@ craft-gpu-providers = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # The noop backend opens devices without a GPU in the tests.
 wgpu = { workspace = true, features = ["noop"] }
+# Ends a test whose call waits for another thread that never lets it go on.
+craft-testkit = { workspace = true }
 
 [[example]]
 name = "gray_filters"

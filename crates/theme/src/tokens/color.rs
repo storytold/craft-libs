@@ -62,6 +62,15 @@ pub struct SurfaceColors {
     /// Window chrome: title bars, toolbars, option bars, rulers and scrollbar tracks; follows
     /// `panel` unless pinned.
     pub chrome: Rgba,
+    /// The bar across a window's top: the title bar with its menus. Follows `chrome` unless pinned, as the three
+    /// bars below do.
+    pub menu_bar: Rgba,
+    /// The bar of the current tool's settings. Follows `chrome` unless pinned.
+    pub options_bar: Rgba,
+    /// The bar or column of tools. Follows `chrome` unless pinned.
+    pub tool_bar: Rgba,
+    /// The bar across a window's bottom. Follows `chrome` unless pinned.
+    pub status_bar: Rgba,
     /// The backdrop of a time lane, behind the clips and keys laid out along it: a timeline's tracks, the keyframe
     /// lanes beside property rows. Follows `panel` unless pinned.
     pub lane: Rgba,
@@ -114,7 +123,7 @@ pub struct TextColors {
     pub muted: Rgba,
     /// Placeholders and hints; still held to the text minimum.
     pub faint: Rgba,
-    /// Disabled text; exempt from contrast minimums.
+    /// Disabled text; exempt from contrast minimums at standard contrast, held to 4.5:1 at high contrast.
     pub disabled: Rgba,
     /// The check, dash and dot marks on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`:
     /// white or black, whichever reads better, unless pinned. No text stands on the indicator accent, so the marks are
@@ -315,6 +324,12 @@ pub struct DataColors {
     pub yellow: Rgba,
     /// The plot behind an RGB histogram: dark in every theme.
     pub scope: Rgba,
+    /// A piano's white keys: light in every theme and mode, as a piano's are, whatever the theme's knobs and panels.
+    pub key_white: Rgba,
+    /// A piano's black keys: dark in every theme and mode, standing over `key_white`.
+    pub key_black: Rgba,
+    /// A timeline's playhead: its line, its head and its mark in an overview. Follows `accent.indicator` unless pinned.
+    pub playhead: Rgba,
 }
 
 /// Custom window caption (title bar) colours: the window's close button, a real per-theme value.
@@ -383,6 +398,10 @@ impl ColorTokens {
                 page: c,
                 panel: c,
                 chrome: c,
+                menu_bar: c,
+                options_bar: c,
+                tool_bar: c,
+                status_bar: c,
                 lane: c,
                 title: c,
                 raised: c,
@@ -463,7 +482,20 @@ impl ColorTokens {
                 checker_light: c,
                 checker_dark: c,
             },
-            data: DataColors { series: [c; 8], red: c, green: c, blue: c, luma: c, cyan: c, magenta: c, yellow: c, scope: c },
+            data: DataColors {
+                series: [c; 8],
+                red: c,
+                green: c,
+                blue: c,
+                luma: c,
+                cyan: c,
+                magenta: c,
+                yellow: c,
+                scope: c,
+                key_black: c,
+                key_white: c,
+                playhead: c,
+            },
             caption: CaptionColors { close_hover: c, close_text: c },
             bevel: BevelColors { light: c, midlight: c, shadow: c, dark: c },
         }
@@ -522,6 +554,14 @@ color_tokens! {
     SurfacePanel = "surface.panel" => surface.panel;
     /// `surface.chrome`
     SurfaceChrome = "surface.chrome" => surface.chrome;
+    /// `surface.menu_bar`
+    SurfaceMenuBar = "surface.menu_bar" => surface.menu_bar;
+    /// `surface.options_bar`
+    SurfaceOptionsBar = "surface.options_bar" => surface.options_bar;
+    /// `surface.tool_bar`
+    SurfaceToolBar = "surface.tool_bar" => surface.tool_bar;
+    /// `surface.status_bar`
+    SurfaceStatusBar = "surface.status_bar" => surface.status_bar;
     /// `surface.lane`
     SurfaceLane = "surface.lane" => surface.lane;
     /// `surface.title`
@@ -746,6 +786,12 @@ color_tokens! {
     DataYellow = "data.yellow" => data.yellow;
     /// `data.scope`
     DataScope = "data.scope" => data.scope;
+    /// `data.key_white`
+    DataKeyWhite = "data.key_white" => data.key_white;
+    /// `data.key_black`
+    DataKeyBlack = "data.key_black" => data.key_black;
+    /// `data.playhead`
+    DataPlayhead = "data.playhead" => data.playhead;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_text`
@@ -765,8 +811,8 @@ impl ColorToken {
     /// (`surface.*` except `scrim` and `shadow`); those must be opaque.
     pub const fn is_opaque_surface(self) -> bool {
         use ColorToken::{
-            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfacePage,
-            SurfacePanel, SurfaceRaised, SurfaceSunken,
+            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfaceMenuBar,
+            SurfaceOptionsBar, SurfacePage, SurfacePanel, SurfaceRaised, SurfaceStatusBar, SurfaceSunken, SurfaceToolBar,
         };
         matches!(
             self,
@@ -775,6 +821,10 @@ impl ColorToken {
                 | SurfaceCanvasPattern
                 | SurfacePage
                 | SurfaceChrome
+                | SurfaceMenuBar
+                | SurfaceOptionsBar
+                | SurfaceToolBar
+                | SurfaceStatusBar
                 | SurfaceLane
                 | SurfacePanel
                 | SurfaceRaised

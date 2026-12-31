@@ -90,7 +90,7 @@ pub fn try_acquire(config: &LockConfig) -> Result<Option<Held>, Error> {
     std::fs::create_dir_all(dir).map_err(|e| Error::Lock(format!("{}: {e}", dir.display())))?;
     for slot in 0..config.slots {
         let path = slot_path(dir, slot);
-        let file = no_wait().create(true).truncate(false).write(true).open(&path).map_err(|e| Error::Lock(format!("{}: {e}", path.display())))?;
+        let file = craft_atomic::open_lock_file(&path).map_err(|e| Error::Lock(format!("{}: {e}", path.display())))?;
         match file.try_lock() {
             Ok(()) => return Ok(Some(Held { _file: file, owner: record_owner(&path, &config.owner_label) })),
             Err(TryLockError::WouldBlock) => continue,
@@ -131,7 +131,7 @@ pub fn holders(config: &LockConfig) -> Result<Vec<String>, Error> {
 }
 
 /// Open options that do not wait on a FIFO under a name in a shared lock directory. On Unix the open
-/// returns at once, and a write open of a FIFO with no reader fails.
+/// returns at once.
 #[cfg(unix)]
 fn no_wait() -> OpenOptions {
     use std::os::unix::fs::OpenOptionsExt;

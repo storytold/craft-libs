@@ -81,6 +81,10 @@ craft_ui::words! {
         restore_the_default_for_label: template "keyboardShortcuts.restoreTheDefaultForLabel" = "Restore the default for {label}";
         label_chord: template "keyboardShortcuts.labelChord" = "{label}: {chord}";
         label_press_keys: template "keyboardShortcuts.labelPressKeys" = "{label}: press keys";
+        /// The hint of a command's row and its shortcut cell (LoopCraft's shortcut cells).
+        record_hint: "keyboardShortcuts.recordHint" = "Click, then press the new keys. Esc cancels, Delete clears";
+        /// The hint of the search field.
+        search_hint: "keyboardShortcuts.searchHint" = "Type part of a command's name or menu to find it";
         now_used_by_label: template "keyboardShortcuts.nowUsedByLabel" = "Now used by {label}";
         categories: "keyboardShortcuts.categories" = "Categories:";
 
@@ -143,6 +147,7 @@ craft_ui::words! {
         key_text_is_not_a_shortcut: template "keyboardShortcuts.keyTextIsNotAShortcut" = "{key}: “{text}” is not a shortcut ({error})";
         key_text_is_reserved_by_the: template "keyboardShortcuts.keyTextIsReservedByThe" = "{key}: {text} is reserved by the system";
         key_the_scope_in_text_is: template "keyboardShortcuts.keyTheScopeInTextIs" = "{key}: the scope in “{text}” is unknown";
+        key_text_cannot_be_held: template "keyboardShortcuts.keyTextCannotBeHeld" = "{key}: “{text}” cannot be used as a hold shortcut for this command";
         key_listed_more_than_once: template "keyboardShortcuts.keyListedMoreThanOnce" = "{key}: listed more than once";
         key_part_of_the_entry_was: template "keyboardShortcuts.keyPartOfTheEntryWas" = "{key}: part of the entry was dropped";
         // Sets.
@@ -266,12 +271,15 @@ use craft_keymap::{CommandDef, Key, Platform, Trigger};
 use craft_ui::display::{ChordWrite, DisplayWords, Kbd};
 use craft_ui::runtime::env::Env;
 
+use crate::shortcuts::rows::{PathPart, path_parts};
+
 /// What the dialog says in one pass: its words, the Host's command labels and the interface direction.
 pub(crate) struct Say {
     words: Arc<ShortcutWords>,
     keys: Arc<DisplayWords>,
     host: Option<Arc<Host>>,
     rtl: bool,
+    language: String,
     folder: Folder,
 }
 
@@ -289,7 +297,9 @@ impl Say {
 
     fn of_env(env: &Env) -> Say {
         let view = env.view();
-        Say { words: view.words(), keys: view.words(), host: view.host().cloned(), rtl: view.direction().is_rtl(), folder: env.folder() }
+        let host = view.host().cloned();
+        let language = host.as_deref().map_or("en", Host::language_code).to_owned();
+        Say { words: view.words(), keys: view.words(), host, rtl: view.direction().is_rtl(), language, folder: env.folder() }
     }
 
     /// The words of `host`'s interface language, for code without a `Ui`: what [`Say::of`] reads in a scope under
@@ -297,7 +307,13 @@ impl Say {
     pub(crate) fn of_host(host: &Arc<Host>) -> Say {
         let words = host.words();
         let rtl = host.i18n().is_some_and(|i18n| i18n.rtl(host.lang()));
-        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(host.language_code()) }
+        let language = host.language_code().to_owned();
+        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(&language), language }
+    }
+
+    /// The code of the interface language the words and labels are in.
+    pub(crate) fn language(&self) -> &str {
+        &self.language
     }
 
     /// The folder that folds search text in the dialog's language.
@@ -310,20 +326,28 @@ impl Say {
         &self.words
     }
 
-    /// A command's label.
+    /// A command's label: the Host's, or as written when the main menu path ends in it and marks it as a name of the
+    /// user's own ([`CommandDef::own_names`]).
     pub(crate) fn command(&self, b: &CommandDef) -> String {
+        let own = path_parts(b, 0).last().is_some_and(|part| part.own && part.text == b.label);
         match &self.host {
-            Some(host) => host.commands().label(&b.command.id, &b.label),
-            None => b.label.clone(),
+            Some(host) if !own => host.commands().label(&b.command.id, &b.label),
+            _ => b.label.clone(),
         }
     }
 
-    /// A menu path part or a scope name: the Host's catalog row for it, if any.
+    /// The app's own name for a menu, a group or a scope: the Host's catalog row for it, if any. A menu path part goes
+    /// through [`Say::part`].
     pub(crate) fn segment<'a>(&'a self, s: &'a str) -> Cow<'a, str> {
         match self.host.as_deref().and_then(|host| Some(host.i18n()?.t(host.lang(), s))) {
             Some(text) => text.into(),
             None => s.into(),
         }
+    }
+
+    /// A menu path part: a name of the user's own as written, the app's as [`Say::segment`] gives it.
+    pub(crate) fn part<'a>(&'a self, part: PathPart<'a>) -> Cow<'a, str> {
+        if part.own { part.text.into() } else { self.segment(part.text) }
     }
 
     /// Extra lines for a command's tooltip.

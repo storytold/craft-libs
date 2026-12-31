@@ -1,5 +1,6 @@
 //! The screen tests of craft-imaging, folded into the lib's test target.
 
+pub(crate) mod adjust_children;
 pub(crate) mod adjust_editors;
 pub(crate) mod adjust_tone;
 pub(crate) mod adjustment_kinds;
@@ -10,6 +11,7 @@ pub(crate) mod brightness_contrast_limits;
 pub(crate) mod channel_mixer_monochrome;
 pub(crate) mod channels_delete;
 pub(crate) mod channels_memo;
+pub(crate) mod channels_reveal;
 pub(crate) mod channels_shortcut_labels;
 pub(crate) mod channels_shortcuts;
 pub(crate) mod channels_spot_label_style;
@@ -47,8 +49,11 @@ pub(crate) mod levels_dialog_layout;
 pub(crate) mod liquify;
 pub(crate) mod live_preview;
 pub(crate) mod marquee_shift_shorter_side;
+pub(crate) mod momentary_zoom;
 pub(crate) mod perspective_warp;
+pub(crate) mod photo_filter_dialog_labels;
 pub(crate) mod pin_warp;
+pub(crate) mod posterize_levels_text;
 pub(crate) mod raw_develop;
 pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_grid;

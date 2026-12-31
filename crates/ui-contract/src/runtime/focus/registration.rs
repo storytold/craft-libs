@@ -5,7 +5,7 @@ use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
 use craft_behavior::{KeyRole, PartRef};
-use egui::{Context, Id};
+use egui::{Context, Id, Pos2, Rect};
 
 /// A stop as registered at step 7 of the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub struct Stop {
     pub name: Option<&'static str>,
     /// The roving group the stop belongs to.
     pub group: Option<Id>,
+    /// The column this stop belongs to for spatial Up and Down.
+    pub(crate) column: Option<Id>,
     /// The roving group of the innermost body the stop sits in, whether or not the stop joined it.
     pub body: Option<Id>,
     /// The arena root the stop is shown in (a canvas whose body holds it), whether or not it joined the arena: a text
@@ -56,6 +58,7 @@ impl Stop {
             default: false,
             name: None,
             group: None,
+            column: None,
             body: None,
             arena: None,
             host: false,
@@ -214,19 +217,22 @@ impl Group {
 
 /// The innermost open `KeepAnchor` layer opened from the stop `opener`, the collection the layer names for its
 /// opener's list keys (`FocusPolicy::list`) and the layer's policy. `None` while no such layer is open, or it names no
-/// collection or one that registered no stop in the last pass (a list not shown leaves the keys with the opener). A
+/// collection or one that registered no stop (a list not shown leaves the keys with the opener). Routing reads the
+/// preceding pass's scopes, and the end hook reads the scopes just drawn to prepare the next pass's claims. A
 /// layer playing its exit fade is closed: the opener keeps its keys, so an Enter right after Escape opens the list
 /// again instead of activating the row of the list that is leaving.
 pub(crate) fn dropdown_target(ctx: &Context, opener: StopKey) -> Option<(Id, Id, FocusPolicy)> {
     with(ctx, |state| {
-        let layer = *state.last_scope_order.iter().rev().find(|id| {
-            state
-                .last_scopes
-                .get(*id)
-                .is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener == Some(opener))
+        let (order, scopes, stops) = if state.in_pass {
+            (&state.last_scope_order, &state.last_scopes, &state.last_stops)
+        } else {
+            (&state.scope_order, &state.scopes, &state.stops)
+        };
+        let layer = *order.iter().rev().find(|id| {
+            scopes.get(*id).is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener == Some(opener))
         })?;
-        let policy = state.last_scopes.get(&layer)?.policy;
-        let shown = |list: &Id| state.last_stops.iter().any(|rec| rec.stop.id == *list);
+        let policy = scopes.get(&layer)?.policy;
+        let shown = |list: &Id| stops.iter().any(|rec| rec.stop.id == *list);
         policy.list.filter(shown).map(|list| (layer, list, policy))
     })
 }
@@ -245,9 +251,11 @@ fn drive_slot(field: Id) -> Id {
     sub(field, "drives")
 }
 
-/// Records that the text field `field` drives the collection `list` in this pass.
+/// Records that the text field `field` drives the collection `list` in this pass. A settled view's replay records it
+/// again, so the list keys still reach the list after passes that did not run the field.
 #[doc(hidden)]
 pub fn drive(ctx: &Context, field: Id, list: Id, empty: bool) {
+    crate::runtime::replay::journal(ctx, || (field, list, empty), |ctx, &(field, list, empty)| drive(ctx, field, list, empty));
     let slot = drive_slot(field);
     store::put(ctx, slot, Drive { list, empty, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<Drive>(ctx, field, slot);
@@ -273,6 +281,7 @@ fn tree_slot(collection: Id) -> Id {
 /// Records whether the collection `collection` navigates as a tree in this pass: the item step writes it from its
 /// layout, and the key router reads it for the text field that drives the collection.
 pub(crate) fn record_tree(ctx: &Context, collection: Id, tree: bool) {
+    crate::runtime::replay::journal(ctx, || (collection, tree), |ctx, &(collection, tree)| record_tree(ctx, collection, tree));
     let slot = tree_slot(collection);
     store::put(ctx, slot, TreeFact { tree, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<TreeFact>(ctx, collection, slot);
@@ -298,6 +307,7 @@ fn lead_slot(collection: Id) -> Id {
 /// Records whether the collection `collection` has a lead row in this pass: the item step writes it, and the key
 /// router reads it for the text field that drives the collection.
 pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
+    crate::runtime::replay::journal(ctx, || (collection, lead), |ctx, &(collection, lead)| record_lead(ctx, collection, lead));
     let slot = lead_slot(collection);
     store::put(ctx, slot, LeadFact { lead, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<LeadFact>(ctx, collection, slot);
@@ -308,4 +318,30 @@ pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
 pub(crate) fn lacks_lead(ctx: &Context, collection: Id) -> bool {
     store::peek_clone::<LeadFact>(ctx, lead_slot(collection))
         .is_some_and(|fact| !fact.lead && fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
+}
+
+/// Where a focused collection showed its lead row, from the collection's top left corner; `None` for a lead row its
+/// rows scrolled out.
+#[derive(Clone, Copy)]
+struct ShownLead(Option<Rect>);
+
+fn shown_lead_slot(collection: Id) -> Id {
+    sub(collection, "shown_lead")
+}
+
+/// Records what the focused collection `collection`, whose rect starts at `at`, shows of its lead row. The place is
+/// kept relative to the collection, so it holds while a memoized view replays the collection elsewhere.
+pub(crate) fn record_shown_lead(ctx: &Context, collection: Id, at: Pos2, shown: Option<Rect>) {
+    let slot = shown_lead_slot(collection);
+    store::put(ctx, slot, ShownLead(shown.map(|rect| rect.translate(-at.to_vec2()))));
+    crate::runtime::memory::adopt::<ShownLead>(ctx, collection, slot);
+}
+
+/// What the focused component `id`, shown at `rect`, last showed of the row its focus is on (`record_shown_lead`):
+/// `rect` for a component that is no collection, `None` for a lead row scrolled out in the collection.
+pub(crate) fn shown_lead(ctx: &Context, id: Id, rect: Rect) -> Option<Rect> {
+    match store::peek_copy::<ShownLead>(ctx, shown_lead_slot(id)) {
+        Some(ShownLead(shown)) => shown.map(|shown| shown.translate(rect.min.to_vec2())),
+        None => Some(rect),
+    }
 }

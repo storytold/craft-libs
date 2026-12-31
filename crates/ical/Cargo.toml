@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-chrono = { workspace = true }
+jiff = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

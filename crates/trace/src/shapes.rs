@@ -58,10 +58,10 @@ pub(crate) fn recognise(sp: &SubPath, hard: bool) -> Option<TracedShape> {
     if n < 8 || !pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
         return None;
     }
-    // Area, middle and second moments of the polygon through them.
+    // Area, middle and second moments of the polygon through them. The first two are measured from the first point.
     let (mut area2, mut cx, mut cy) = (0.0, 0.0, 0.0);
     for i in 0..n {
-        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let (a, b) = (pts[i] - pts[0], pts[(i + 1) % n] - pts[0]);
         let cross = a.x * b.y - b.x * a.y;
         area2 += cross;
         cx += (a.x + b.x) * cross;
@@ -71,7 +71,7 @@ pub(crate) fn recognise(sp: &SubPath, hard: bool) -> Option<TracedShape> {
     if area < 20.0 {
         return None;
     }
-    let c = Point::new(cx / (3.0 * area2), cy / (3.0 * area2));
+    let c = Point::new(pts[0].x + cx / (3.0 * area2), pts[0].y + cy / (3.0 * area2));
     let (mut ixx, mut iyy, mut ixy) = (0.0, 0.0, 0.0);
     for i in 0..n {
         let (a, b) = (pts[i] - c, pts[(i + 1) % n] - c);
@@ -267,6 +267,16 @@ mod tests {
                 }
                 other => panic!("{sides} sides: {other:?}"),
             }
+        }
+    }
+
+    /// The products of coordinates there round by more than the area of the circle.
+    #[test]
+    fn a_circle_far_from_the_origin_keeps_its_middle_and_its_radius() {
+        let c = Point::new(1e8, 1e8);
+        match is(TracedShape::Ellipse { center: c, rx: 20.0, ry: 20.0, rotation: 0.0 }) {
+            Some(TracedShape::Ellipse { center, rx, .. }) => assert!(center.distance(c) < 0.05 && (rx - 20.0).abs() < 0.05, "{center:?} {rx}"),
+            other => panic!("{other:?}"),
         }
     }
 

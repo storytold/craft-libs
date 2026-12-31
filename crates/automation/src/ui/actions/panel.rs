@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use craft_behavior::GestureId;
 use craft_keymap::{Chord, Key, Mods, Platform};
 use craft_ui::contract::{NoValue, Outcome, Props as _, ShowContainer as _, SweepApply};
 use craft_ui::layout_components::Stack;
@@ -25,6 +26,14 @@ pub trait ActionsHost {
     /// catalogue.
     fn step_label(&self, step: &ActionStep) -> String;
 
+    /// Whether playback can show a dialog for step `step` of `action` (indices in the list): a step without one has no
+    /// dialog cell and does not count in the dialog cell of its action or set. Asked for every step of a shown row in
+    /// each pass, so an app with a costly answer keeps it until the list's revision moves. True by default.
+    fn has_dialog(&self, action: usize, step: usize) -> bool {
+        let _ = (action, step);
+        true
+    }
+
     /// The action's keyboard shortcut, if it has one (the app's `actions.play:<name>`
     /// override). None by default.
     fn shortcut(&self, action: &Action) -> Option<ShortcutChoice> {
@@ -44,8 +53,8 @@ pub trait ActionsHost {
         &[]
     }
 
-    /// An action is playing: the panel takes no edits (renames, moves, toggles) while it plays.
-    /// False by default.
+    /// An action is playing: the panel takes no edits (renames, moves, toggles) while it plays. The cancel of a toggle
+    /// sweep that began before it still reaches the app. False by default.
     fn playing(&self) -> bool {
         false
     }
@@ -199,7 +208,9 @@ fn key_in(names: &[&str], index: usize) -> Option<String> {
     Some(if earlier == 0 && !name.contains('\u{1f}') { name.to_owned() } else { format!("\u{1f}{}\u{1f}{name}", earlier + 1) })
 }
 
-/// Which step cells the rows show.
+/// Which step cells the rows show. A row without a cell that others of its kind have keeps the cell's room.
+/// The names of sets, of the actions in a set and of the steps in an action each start at the same place, unless the
+/// panel is so narrow that a row's indent gives way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum StepCells {
@@ -208,6 +219,9 @@ pub enum StepCells {
     IncludeAndDialog,
     /// The include cell only: the dialog column is left out of the cells and the list's columns.
     Include,
+    /// The include cell and the dialog cell, with a dialog cell on action and set rows as well: on when every step below
+    /// that has a dialog shows it, mixed when some do. A row with no such step has no dialog cell.
+    IncludeAndGroupDialog,
 }
 
 /// A function-key shortcut chosen in the context menu (Photoshop's Action Options).
@@ -306,7 +320,14 @@ pub enum ActionsEvent {
     /// as they were before it. The host groups one sweep as one undo step. The cell's column
     /// [`INCLUDE_COLUMN`](super::INCLUDE_COLUMN) of a step row is
     /// [`ActionList::set_step`], of an action row [`ActionList::set_all`];
-    /// [`DIALOG_COLUMN`](super::DIALOG_COLUMN) of a step row is [`ActionList::set_dialog`].
+    /// [`DIALOG_COLUMN`](super::DIALOG_COLUMN) of a step row is [`ActionList::set_dialog`], of an action or set row
+    /// ([`StepCells::IncludeAndGroupDialog`]) the same for each step below that has a dialog ([`ActionsHost::has_dialog`]).
+    /// A mixed action or set cell counts as off, so its `Restore` carries `false`: the host keeps the flags of the steps
+    /// below and puts those back. One sweep can flip a step and then the action or set that holds it, so the host keeps
+    /// the flags of an action from before the first `Flip` of the sweep that changes one of them. A sweep that is
+    /// canceled after the app began to play still reports a `Restore` for each cell it reported a `Flip` for. The panel
+    /// does not report that a sweep ended: the host drops the kept flags at the next press, once the button is up, and
+    /// when anything else changes the list, whose rows may then have other indices.
     Toggle(craft_ui::contract::SweepStep<ActionSelection>),
     /// The context menu's Color ([`ActionList::set_color`]).
     #[non_exhaustive]
@@ -438,11 +459,13 @@ pub(super) struct Session {
     /// cell (Photoshop); the dialog column ignores Alt.
     pub(super) include: SweepApply,
     pub(super) dialog: SweepApply,
+    /// The gestures of the running sweep's cells that the app was told to change.
+    pub(super) pressed: BTreeSet<GestureId>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { menu: None, revealed: None, include: SweepApply::show_only(), dialog: SweepApply::new() }
+        Session { menu: None, revealed: None, include: SweepApply::show_only(), dialog: SweepApply::new(), pressed: BTreeSet::new() }
     }
 }
 

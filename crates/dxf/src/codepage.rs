@@ -308,7 +308,7 @@ fn johab_hangul(code: u16) -> Option<char> {
 
 /// The `$DWGCODEPAGE` value of an ASCII DXF file.
 fn ascii_code_page(bytes: &[u8]) -> Option<&[u8]> {
-    ascii_header_value(bytes, b"$DWGCODEPAGE", b"3")
+    ascii_header_value(bytes, CODE_PAGE_NAME, b"3")
 }
 
 impl Decoder {
@@ -327,9 +327,178 @@ impl Decoder {
 /// this rule: a pre-R2007 binary file has no way to escape to UTF-8, so its strings are read
 /// from the code page (see [`BinaryText::string`]).
 pub(crate) fn decode_text(bytes: &[u8], d: Decoder) -> Cow<'_, str> {
+    decode_word(bytes, || d)
+}
+
+fn decode_word(bytes: &[u8], fallback: impl FnOnce() -> Decoder) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
         Ok(s) => Cow::Borrowed(s),
-        Err(_) => decode(bytes, d),
+        Err(_) => decode(bytes, fallback()),
+    }
+}
+
+/// Resolves a declared code page and warns on an unknown name.
+fn named_decoder(name: Option<&[u8]>) -> Decoder {
+    let Some(name) = name else { return Decoder::Utf8 };
+    let name = String::from_utf8_lossy(name);
+    decoder(&name).unwrap_or_else(|| {
+        log::warn!("DXF: unknown code page {}; reading the text as ANSI_1252", loggable(&name));
+        Decoder::Utf8
+    })
+}
+
+/// How the lines of an ASCII DXF file are decoded when they are read one at a time: the same text
+/// as [`decode_ascii_file`] gives for the whole file.
+pub(crate) struct AsciiText {
+    decoder: Decoder,
+    /// Every line comes from the code page, also one that is valid UTF-8.
+    code_page_only: bool,
+    /// Where the declared code page took effect during the scan.
+    words: Option<(u64, Decoder)>,
+}
+
+impl AsciiText {
+    pub(crate) fn line<'a>(&self, bytes: &'a [u8]) -> Cow<'a, str> {
+        if self.code_page_only { decode(bytes, self.decoder) } else { decode_text(bytes, self.decoder) }
+    }
+
+    /// Decodes a group code as the scan did at this offset.
+    pub(crate) fn word<'a>(&self, bytes: &'a [u8], start: u64) -> Cow<'a, str> {
+        decode_word(bytes, || self.words.filter(|(at, _)| start >= *at).map_or(Decoder::Utf8, |(_, decoder)| decoder))
+    }
+}
+
+/// The header variable that names the file's code page.
+pub(crate) const CODE_PAGE_NAME: &[u8] = b"$DWGCODEPAGE";
+
+/// Where an [`AsciiScan`] is with [`CODE_PAGE_NAME`].
+pub(crate) enum CodePagePlace {
+    /// It was read, or the header ended without it.
+    Settled,
+    /// Its name was read: its value comes next.
+    Next,
+    /// A later line can still have its name.
+    Unnamed,
+}
+
+/// Learns from the lines of an ASCII DXF file, given in order, how its text is encoded.
+pub(crate) struct AsciiScan {
+    utf8: bool,
+    ascii: bool,
+    percent: bool,
+    header: bool,
+    code_page: HeaderLines,
+    code_page_at: Option<u64>,
+    acadver: HeaderLines,
+    legacy: Option<Decoder>,
+}
+
+impl Default for AsciiScan {
+    fn default() -> Self {
+        Self {
+            utf8: true,
+            ascii: true,
+            percent: false,
+            header: true,
+            code_page: HeaderLines::Name(CODE_PAGE_NAME, b"3"),
+            code_page_at: None,
+            acadver: HeaderLines::Name(b"$ACADVER", b"1"),
+            legacy: None,
+        }
+    }
+}
+
+impl AsciiScan {
+    pub(crate) fn line(&mut self, bytes: &[u8], group_end: u64) {
+        if !bytes.is_ascii() {
+            self.ascii = false;
+            self.utf8 = self.utf8 && std::str::from_utf8(bytes).is_ok();
+        }
+        self.percent = self.percent || bytes.contains(&b'%');
+        let line = bytes.trim_ascii();
+        if !self.header || line.is_empty() {
+            return;
+        }
+        self.code_page.line(line);
+        if self.code_page.value().is_some() {
+            self.code_page_at.get_or_insert(group_end);
+        }
+        self.acadver.line(line);
+        self.header = line != b"ENDSEC";
+    }
+
+    /// Whether every line so far is valid UTF-8.
+    pub(crate) fn is_utf8(&self) -> bool {
+        self.utf8
+    }
+
+    /// Takes note of text that is not valid UTF-8 in a line that [`Self::line`] does not get.
+    pub(crate) fn leave_utf8(&mut self) {
+        (self.utf8, self.ascii) = (false, false);
+    }
+
+    /// Where the lines so far leave the header variable that names the file's code page.
+    pub(crate) fn code_page_place(&self) -> CodePagePlace {
+        match self.code_page {
+            HeaderLines::Code(_) | HeaderLines::Value if self.header => CodePagePlace::Next,
+            HeaderLines::Name(..) if self.header => CodePagePlace::Unnamed,
+            _ => CodePagePlace::Settled,
+        }
+    }
+
+    /// Decodes a group code or section word during the scan.
+    pub(crate) fn word<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, str> {
+        decode_word(bytes, || self.legacy_decoder())
+    }
+
+    fn legacy_decoder(&mut self) -> Decoder {
+        match self.code_page.value() {
+            Some(name) => *self.legacy.get_or_insert_with(|| named_decoder(Some(name))),
+            None => Decoder::Utf8,
+        }
+    }
+
+    /// Chooses the decoder for the second reading.
+    pub(crate) fn text(&mut self) -> AsciiText {
+        let (decoder, code_page_only) = if self.utf8 {
+            let dos864 = self.ascii && self.percent && names_pre_2007_dos864(self.code_page.value(), self.acadver.value());
+            (if dos864 { Decoder::Dos864 } else { Decoder::Utf8 }, dos864)
+        } else {
+            let decoder = self.legacy_decoder();
+            (decoder, decoder.is_east_asian())
+        };
+        AsciiText { decoder, code_page_only, words: self.code_page_at.zip(self.legacy) }
+    }
+}
+
+/// Looks for a header variable as [`ascii_header_value`] does, one line at a time.
+enum HeaderLines {
+    /// The line with this variable's name, which a group of this code follows.
+    Name(&'static [u8], &'static [u8]),
+    /// The name was found: the group code comes next.
+    Code(&'static [u8]),
+    /// The group code was the right one: the value comes next.
+    Value,
+    /// The value, or `None` when another group follows the name.
+    Read(Option<Vec<u8>>),
+}
+
+impl HeaderLines {
+    fn line(&mut self, line: &[u8]) {
+        *self = match self {
+            HeaderLines::Name(name, code) if line.eq_ignore_ascii_case(name) => HeaderLines::Code(code),
+            HeaderLines::Code(code) if line == *code => HeaderLines::Value,
+            HeaderLines::Code(_) => HeaderLines::Read(None),
+            HeaderLines::Value => HeaderLines::Read(Some(line.to_vec())),
+            HeaderLines::Name(..) | HeaderLines::Read(_) => return,
+        };
+    }
+
+    fn value(&self) -> Option<&[u8]> {
+        match self {
+            HeaderLines::Read(value) => value.as_deref(),
+            _ => None,
+        }
     }
 }
 
@@ -347,16 +516,7 @@ pub(crate) fn decode_ascii_file(bytes: &[u8]) -> Cow<'_, str> {
         }
         return decode(bytes, Decoder::Dos864);
     }
-    let d = match ascii_code_page(bytes) {
-        Some(name) => {
-            let name = String::from_utf8_lossy(name);
-            decoder(&name).unwrap_or_else(|| {
-                log::warn!("DXF: unknown code page {}; reading the text as ANSI_1252", loggable(&name));
-                Decoder::Utf8
-            })
-        }
-        None => Decoder::Utf8,
-    };
+    let d = named_decoder(ascii_code_page(bytes));
     if d.is_east_asian() {
         return decode(bytes, d);
     }
@@ -371,15 +531,19 @@ pub(crate) fn decode_ascii_file(bytes: &[u8]) -> Cow<'_, str> {
 
 /// True for an ASCII-only file whose header names `DOS864` and is not R2007+ (which is UTF-8).
 fn is_pre_2007_dos864(bytes: &[u8]) -> bool {
-    bytes.is_ascii()
-        && ascii_code_page(bytes).is_some_and(|n| n.eq_ignore_ascii_case(b"DOS864"))
-        && !ascii_header_value(bytes, b"$ACADVER", b"1").is_some_and(|v| Version::for_acadver(&String::from_utf8_lossy(v)).is_some_and(Version::utf8))
+    bytes.is_ascii() && names_pre_2007_dos864(ascii_code_page(bytes), ascii_header_value(bytes, b"$ACADVER", b"1"))
+}
+
+/// True for the header values of a file in DOS 864 that is not R2007+: its `$DWGCODEPAGE` and `$ACADVER`.
+fn names_pre_2007_dos864(code_page: Option<&[u8]>, acadver: Option<&[u8]>) -> bool {
+    code_page.is_some_and(|n| n.eq_ignore_ascii_case(b"DOS864"))
+        && !acadver.is_some_and(|v| Version::for_acadver(&String::from_utf8_lossy(v)).is_some_and(Version::utf8))
 }
 
 /// The text state of a binary DXF file, learnt from the header as the tags go by: `$ACADVER`
 /// (R2007+ strings are UTF-8) and `$DWGCODEPAGE` (the code page of older files). Both come
 /// first in the HEADER section and are ASCII, so every later string is decoded right.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct BinaryText {
     /// The header variable whose value comes next (after a group 9).
     var: Option<HeaderVar>,
@@ -404,6 +568,11 @@ impl BinaryText {
     /// not: every string of an East Asian code page is decoded from that code page.
     pub(crate) fn code_page_pass() -> Self {
         Self { code_page_only: true, ..Self::default() }
+    }
+
+    /// Goes on as at the place where the state was `at`, in this pass over the file.
+    pub(crate) fn go_to(&mut self, at: Self) {
+        *self = Self { code_page_only: self.code_page_only, ..at };
     }
 
     /// True when the file declared a multi-byte East Asian code page and its non-ASCII strings are
