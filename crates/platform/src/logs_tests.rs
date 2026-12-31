@@ -884,6 +884,16 @@ fn a_reused_pid_starts_its_instance_log_over() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_whose_name_is_no_text_has_an_identity() {
+    let identity = process_start();
+    std::fs::write("/proc/self/comm", b"\xff) 1").expect("set the name");
+    let stat = std::fs::read("/proc/self/stat").expect("read stat");
+    assert!(stat.windows(6).any(|part| part == b"(\xff) 1)"), "the test needs a name that is not UTF-8");
+    assert!(identity.is_some() && process_start() == identity);
+}
+
 // A restart whose marker could not be written, or holds no process identity (what a hand-over
 // writes where `process_start` is `None`), starts a new instance log but keeps the earlier run's
 // records in `<stem>-<pid>.<n>.log`, which pruning counts like other finished logs.

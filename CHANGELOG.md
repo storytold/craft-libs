@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui, craft-ipc, craft-platform, craft-control: the `ui-snapshot` feature builds alone, and process names on Linux need not be UTF-8
+
+- `ui-snapshot` of `craft`, and `snapshot` of `craft-ui`, compile without `suite` of `craft-ui`. Before, the build failed.
+- On Linux, a program whose name has bytes that are not UTF-8 finds its runtime folder in `craft-ipc`, continues its log
+  after a restart in `craft-platform`, and has its start time in the token file of `craft-control`. Before, `craft-ipc`
+  returned an error, the restarted program began a new log, and a token file whose process number was used again did not
+  count as stale.
+- `craft-design-lint`: `test-lint` has the new rule `file/process-text`. It reports `read_to_string` on the files `status`,
+  `stat`, `comm`, `cmdline` and `environ` of a process in `/proc`. A `// file/process-text: allow(<reason>)` marker exempts
+  a call.
+
 ### craft-ui-contract: a scroll bar's thumb stays with the pointer past the end of its track
 
 - A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the
