@@ -4,6 +4,7 @@
 //! A secondary click on a grid cell reports that cell ([`GlyphsPanelOutput::menu`]); the app opens
 //! the menu from the grid response.
 
+mod search;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -14,10 +15,10 @@ use std::sync::Arc;
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Selection};
 use craft_host::Section;
 use craft_theme::{ControlSize, TypeRole};
-use craft_ui::buttons::IconButton;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
-    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _, Scroll,
-    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Politeness, Props,
+    Remember as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, announce,
 };
 use craft_ui::display::{Elide, Shade, Spinner, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
@@ -29,13 +30,17 @@ use craft_ui::primitives::ContentPainterCx;
 use craft_ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::style::{DataColor, StyleCx, SurfaceKind};
+use craft_ui::text::TextField;
 use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom, ZoomStep};
 use egui::{ColorImage, Context, Rect, Response, Ui};
 use serde::{Deserialize, Serialize};
 
 use crate::panel::browse::SCAN_POLL_SECONDS;
 use crate::picker::{read_bind, write_bind};
+use search::{Found, HeldNames, Names, Query};
+pub use search::{GlyphNames, ReadGlyphNames};
 
 craft_ui::words! {
     /// The panel's words, English by default.
@@ -98,6 +103,20 @@ craft_ui::words! {
         letterlike: "glyphs.categoryLetterlike" = "Letterlike Symbols";
         scripts: "glyphs.categoryScripts" = "Superscripts and Subscripts";
         ornaments: "glyphs.categoryOrnaments" = "Ornaments";
+        /// The search field's name, also shown in it while it is empty.
+        search: "glyphs.search" = "Search Glyphs";
+        /// The search field's tooltip.
+        search_tip: "glyphs.searchTip" = "Find a glyph by its name, code point (U+0041), glyph ID (gid 36) or character";
+        /// Shown in place of the grid when the search finds nothing.
+        not_found: "glyphs.notFound" = "No glyphs found";
+        /// The button under it, which empties the search field.
+        clear_search: "glyphs.clearSearch" = "Clear Search";
+        /// Shown while the names of the font's glyphs are read for a search.
+        reading_names: "glyphs.readingNames" = "Reading glyph names…";
+        /// Shown while the search goes on without the names.
+        names_unread: "glyphs.namesUnread" = "The glyph names could not be read";
+        /// The count in the footer with one of the two texts above: `{count}` the count word, `{note}` the text.
+        count_note: template "glyphs.countNote" = "{count}  ·  {note}";
     }
 }
 
@@ -254,6 +273,15 @@ pub trait GlyphSource: Send + Sync {
     fn alternates(&self, family: &str, style: &str, cell: GlyphCell) -> Vec<GlyphCell> {
         let _ = (family, style, cell);
         Vec::new()
+    }
+    /// What reads the glyph IDs and names of the face for the panel's [search](GlyphsPanel::search). The panel asks
+    /// when the search first needs a face, when its [`revision`](GlyphSource::revision) changes, and when the face
+    /// falls out of the four most recently searched faces. If the read failed, a change to the search also retries it.
+    /// The panel runs the reader as a host job and lists the matches it can find meanwhile. With `None`, the default,
+    /// the search finds a character by itself and its code point, and an unencoded glyph by its ID.
+    fn names(&self, family: &str, style: &str) -> Option<ReadGlyphNames> {
+        let _ = (family, style);
+        None
     }
 }
 
@@ -514,6 +542,20 @@ struct CategoryPreview(Option<String>);
 #[derive(Clone, Copy, Default)]
 struct RecentToStart(bool);
 
+/// The last search and whether it still needs to select its best match.
+#[derive(Clone, Default)]
+struct LastSearch {
+    query: Option<Query>,
+    font: GlyphFont,
+    revision: u64,
+    category: String,
+    best_pending: bool,
+}
+
+/// The search whose result was announced last, and the text of it.
+#[derive(Clone, Default)]
+struct Said(Option<(Query, String)>);
+
 /// The tile selections of the main grid and the recently used row, and the host's last mark.
 #[derive(Clone, Default)]
 struct Marked {
@@ -530,32 +572,36 @@ struct Marked {
     row_turn: u64,
     /// The category the grid's selection counts in.
     category: String,
-    /// The recents the selections were made in, and the panel's face at that time.
+    /// The recents the row's selection was made in, and the panel's face at that time.
     shown: Arc<Vec<(GlyphCell, GlyphFont)>>,
     face: GlyphFont,
+    /// The recents the grid's selection was made in, and the panel's face at that time.
+    listed: Arc<Vec<(GlyphCell, GlyphFont)>>,
+    listed_face: GlyphFont,
+}
+
+/// Moves the `selection` of a list of recents that was `old` in the face `old_face` to the same glyph of `new` in `face`.
+fn keep_recent(
+    selection: &mut Selection<usize>,
+    (old, old_face): (&[(GlyphCell, GlyphFont)], &GlyphFont),
+    (new, face): (&[(GlyphCell, GlyphFont)], (&str, &str)),
+) {
+    let Some(lead) = selection.lead else { return };
+    let now = old.get(lead).and_then(|(cell, font)| {
+        let find = |face: (&str, &str)| new.iter().position(|(c, f)| c == cell && f.face() == face);
+        // An entry without a font of its own went along with the panel's.
+        find(font.face()).or_else(|| (font == old_face).then(|| find(face)).flatten())
+    });
+    *selection = now.map(Selection::single).unwrap_or_default();
 }
 
 impl Marked {
-    /// Keeps the selections on their glyphs: they are positions, and the recents or the category changed under them.
+    /// Keeps the row's selection on its glyph: it is a position, and the recents changed under it. Another category lets
+    /// the grid's selection go.
     fn follow(&mut self, category: &str, recent: &Arc<Vec<(GlyphCell, GlyphFont)>>, face: (&str, &str)) {
         if self.shown != *recent {
-            let (old, old_face) = (std::mem::replace(&mut self.shown, Arc::clone(recent)), std::mem::take(&mut self.face));
-            let now = |at: usize| {
-                let (cell, font) = old.get(at)?;
-                let find = |face: (&str, &str)| recent.iter().position(|(c, f)| c == cell && f.face() == face);
-                // An entry without a font of its own went along with the panel's.
-                find(font.face()).or_else(|| (*font == old_face).then(|| find(face)).flatten())
-            };
-            let keep = |selection: &mut Selection<usize>| {
-                if let Some(lead) = selection.lead {
-                    *selection = now(lead).map(Selection::single).unwrap_or_default();
-                }
-            };
-            keep(&mut self.recent);
-            if self.category == RECENT_CATEGORY {
-                keep(&mut self.selection);
-                self.on = self.on.filter(|_| self.selection.lead.is_some());
-            }
+            keep_recent(&mut self.recent, (&self.shown, &self.face), (recent, face));
+            self.shown = Arc::clone(recent);
         }
         if self.face.face() != face {
             self.face = GlyphFont::new(face.0, face.1);
@@ -563,6 +609,19 @@ impl Marked {
         if self.category != category {
             self.category = category.to_owned();
             (self.selection, self.on) = (Selection::default(), None);
+        }
+    }
+
+    /// Keeps the grid's selection on its glyph where the grid lists recent glyphs, `listed`: a glyph used, another font
+    /// or a search changes the list under it.
+    fn follow_listed(&mut self, listed: &Arc<Vec<(GlyphCell, GlyphFont)>>, face: (&str, &str)) {
+        if self.listed != *listed {
+            keep_recent(&mut self.selection, (&self.listed, &self.listed_face), (listed, face));
+            self.on = self.on.filter(|_| self.selection.lead.is_some());
+            self.listed = Arc::clone(listed);
+        }
+        if self.listed_face.face() != face {
+            self.listed_face = GlyphFont::new(face.0, face.1);
         }
     }
 
@@ -635,6 +694,16 @@ impl Marked {
             self.clear_row(ctx);
         }
         self.on = cells.get(at).copied().or(self.on);
+    }
+
+    /// Selects the first of the `cells` a search found, which are listed best match first. The glyph selected before stays
+    /// remembered while there are none.
+    fn select_best(&mut self, cells: &[GlyphCell], ctx: &Context) {
+        let Some(best) = cells.first() else { return };
+        self.selection = Selection::single(0);
+        self.on = Some(*best);
+        self.grid_turn += 1;
+        self.clear_row(ctx);
     }
 
     /// Takes the selection from the row, which is drawn already.
@@ -911,6 +980,13 @@ fn show_font_controls(ui: &mut Ui, env: &Env, id: egui::Id, family_name: Option<
 ///   [`family_types`](GlyphsPanel::family_types) the font list marks each family with its type.
 ///   [`font_lists_enabled(false)`](GlyphsPanel::font_lists_enabled) greys both. The lists fill the panel's width: they
 ///   share a line where both have room, and else each takes a line.
+/// - With [`search`](GlyphsPanel::search) a search field over the grid lists, as its text is typed, the glyphs of the
+///   category that match: the character `A`, its code point `U+0041` or `0041`, the glyph id `36` or `gid 36`, or a part
+///   of the glyph's name. The typed character, code point or id comes first, then whole names, starts of names and other
+///   parts of names. A recent glyph of another font than the panel's is found by its character and code point only. The
+///   best match is selected. Up, Down, Page Up, Page Down and Enter go from the field to the grid. A space alone
+///   leaves the grid unfiltered. `U+0020` finds the space. Escape empties the field first. A search that finds nothing
+///   says so with a button that empties the field. The number of glyphs found is announced.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct GlyphsPanel<'a> {
@@ -944,9 +1020,14 @@ pub struct GlyphsPanel<'a> {
     /// pass its marked cell changes.
     #[prop]
     reveal: Option<GlyphCell>,
-    /// Shown in place of the grid when the category has no cells.
+    /// Shown in place of the grid when the category has no cells, even while a search is typed.
     #[prop(into)]
     empty: Option<Label>,
+    /// The text of a search field over the grid, which finds glyphs of the shown category by character, code point, glyph
+    /// id and [name](GlyphSource::names). The app keeps the text, so another font or category leaves it. Without it
+    /// the panel has no search field.
+    #[prop]
+    search: Option<Bind<'a, String>>,
 }
 
 impl<'a> GlyphsPanel<'a> {
@@ -972,6 +1053,7 @@ impl<'a> GlyphsPanel<'a> {
             marked: None,
             reveal: None,
             empty: None,
+            search: None,
         }
     }
 
@@ -991,6 +1073,7 @@ impl<'a> GlyphsPanel<'a> {
             marked: marked_cell,
             reveal: reveal_cell,
             empty,
+            mut search,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<GlyphsWords>();
@@ -1247,16 +1330,78 @@ impl<'a> GlyphsPanel<'a> {
             // at, so a source that moves on mid-pass cannot give an old glyph id the new revision.
             let revision = source.revision();
             let shows_recent = category == RECENT_CATEGORY;
-            let cells = if shows_recent {
-                Arc::new(recent.iter().map(|(cell, _)| *cell).collect())
-            } else {
-                category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &category)
-            };
-            if !shows_recent {
-                marked.follow_cells(&cells, face, revision);
+
+            // Up, Down, Page Up, Page Down and Enter go from the search field to the grid.
+            let search_id = picker_ids.with("search");
+            let grid_id = picker_ids.with("glyph-grid");
+            let typed = search.as_mut().map(|search| {
+                let held = read_bind(search, cx).unwrap_or_default();
+                let mut text = held.clone();
+                TextField::search(words.search.clone(), Bind::bound(&mut text))
+                    .placeholder(words.search.clone())
+                    .tooltip(words.search_tip.clone())
+                    .drives(grid_id)
+                    .sizing(Sizing::FillWidth)
+                    .id(search_id)
+                    .show(ui);
+                if text != held {
+                    write_bind(search, cx, text, "Search glyphs");
+                    read_bind(search, cx).unwrap_or_default()
+                } else {
+                    held
+                }
+            });
+            let query = typed.as_deref().and_then(|typed| Query::new(typed));
+            let last_search = cx.memory::<LastSearch>();
+            let query_changed = last_search.query != query;
+            if query_changed || last_search.font.face() != face || last_search.revision != revision || last_search.category != category {
+                last_search.query.clone_from(&query);
+                last_search.font.family.clone_from(&face_family);
+                last_search.font.style.clone_from(&face_style);
+                last_search.revision = revision;
+                last_search.category.clone_from(&category);
+                last_search.best_pending = query.is_some();
             }
+            let best_pending = last_search.best_pending;
+            let names = match &query {
+                Some(_) if ui.is_sizing_pass() => cx.memory::<HeldNames>().known(face, revision),
+                Some(_) => cx.memory::<HeldNames>().of(source, env.view().host(), face, revision, query_changed),
+                None => Names::None,
+            };
+            if matches!(names, Names::Reading) {
+                // The job wakes nothing: the panel looks again after the poll interval.
+                craft_ui::runtime::frame::request_repaint_after(&ctx, SCAN_POLL_SECONDS);
+            }
+
+            // The recents the grid lists, where it lists them.
+            let listed = match &query {
+                Some(query) if shows_recent => Arc::new(cx.memory::<Found>().recent(query, &names, &recent, face)),
+                _ => Arc::clone(&recent),
+            };
+            let (cells, unsearched) = if shows_recent {
+                marked.follow_listed(&listed, face);
+                (Arc::new(listed.iter().map(|(cell, _)| *cell).collect()), recent.len())
+            } else {
+                let all = category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &category);
+                let cells = match &query {
+                    Some(query) => cx.memory::<Found>().cells(query, &names, &all),
+                    None => Arc::clone(&all),
+                };
+                marked.follow_cells(&cells, face, revision);
+                (cells, all.len())
+            };
+            // Select the best match when it first appears or when the selection is lost.
+            let nothing_selected = marked.selection.lead.is_none() && marked.recent.lead.is_none();
+            let select_best = query.is_some() && !cells.is_empty() && (best_pending || nothing_selected);
+            if select_best {
+                marked.select_best(&cells, &ctx);
+                cx.memory::<LastSearch>().best_pending = false;
+            }
+            let turned = query_changed || select_best;
+            // A category without cells says so itself, whatever the search is.
+            let found_nothing = query.is_some() && cells.is_empty() && (unsearched > 0 || empty.is_none());
             // The face a grid row is shown in: a recent glyph's own, else the panel's.
-            let face_at = |key: usize| recent.get(key).filter(|_| shows_recent).map_or(face, |(_, font)| font.face());
+            let face_at = |key: usize| listed.get(key).filter(|_| shows_recent).map_or(face, |(_, font)| font.face());
             let font_at = |key: usize| GlyphFont::new(face_at(key).0, face_at(key).1);
             // Of a recent character in several fonts, the one in the panel's.
             let index_of = |cell: GlyphCell| {
@@ -1265,8 +1410,27 @@ impl<'a> GlyphsPanel<'a> {
             };
             let in_row = marked.recent.lead.and_then(|at| recent.get(at)).map(|(cell, _)| *cell);
             let marked_at = marked.take_mark(marked_cell, reveal_cell == marked_cell, &cells, in_row, index_of, &ctx);
+            let turned_to = turned.then(|| marked.selection.lead.unwrap_or(0));
             let selected = marked.selection.clone();
             match &empty {
+                _ if found_nothing && matches!(names, Names::Reading) => {
+                    Row::new().id(picker_ids.with("reading")).show(ui, |ui, _| {
+                        Spinner::new().label(words.reading_names.clone()).show(ui);
+                        Text::new(words.reading_names.clone()).shade(Shade::Muted).show(ui);
+                    });
+                }
+                _ if found_nothing => {
+                    Text::new(words.not_found.clone()).shade(Shade::Muted).show(ui);
+                    let clear = Button::new(words.clear_search.clone()).id(picker_ids.with("clear-search")).show(ui);
+                    if clear.clicks > 0
+                        && let Some(search) = &mut search
+                    {
+                        write_bind(search, cx, String::new(), "Search glyphs");
+                        // The button goes with the text: the field takes the focus it had.
+                        focus::request(&ctx, FocusTarget::Id(search_id));
+                        craft_ui::runtime::frame::request_repaint(&ctx);
+                    }
+                }
                 Some(text) if cells.is_empty() => {
                     Text::new(text.clone()).shade(Shade::Muted).show(ui);
                 }
@@ -1275,7 +1439,7 @@ impl<'a> GlyphsPanel<'a> {
                         let cell = cells[*key];
                         let shown_in = face_at(*key);
                         let info = source.describe(shown_in.0, shown_in.1, cell);
-                        let mut tile = match recent.get(*key).filter(|_| shows_recent) {
+                        let mut tile = match listed.get(*key).filter(|_| shows_recent) {
                             Some(entry) => recent_tile(&ctx, source, &words, face, entry, &info),
                             None => cell_tile(&ctx, source, &words, face, cell, &info),
                         }
@@ -1290,18 +1454,19 @@ impl<'a> GlyphsPanel<'a> {
                     };
                     let grid = || {
                         TileGrid::<usize>::new(words.grid.clone())
+                            .id(grid_id)
                             .thumb_size(ThumbSize::Medium)
                             .zoom(GridZoom::Fixed(size))
                             .caption(CaptionPlace::None)
                             .select(SelectMode::Single)
                     };
                     let height = grid_height(ui, grid().column_width(ui));
-                    let stamp = list_stamp(&category, &recent).wrapping_add(marked.grid_turn);
+                    let stamp = list_stamp(&category, &listed).wrapping_add(marked.grid_turn);
                     let reveal_at = marked_at.filter(|_| reveal_cell == marked_cell).or_else(|| reveal_cell.and_then(index_of));
                     let rest = Row::new().id(picker_ids.with("grid")).fill_width().least_height(LeastHeight::Points(height)).room_height(height);
                     let shown = rest.show(ui, |ui, _| {
                         let mut grid = grid().selection(Bind::bound(&mut marked.selection)).rows_stamp(stamp);
-                        if let Some(at) = reveal_at {
+                        if let Some(at) = reveal_at.or(turned_to) {
                             grid = grid.reveal(at);
                         }
                         grid.show_items(ui, &Cells(&cells), &mut |key, _| tile(key))
@@ -1398,6 +1563,28 @@ impl<'a> GlyphsPanel<'a> {
             // Footer: the selection, the count, the zoom and the glyph scale.
             let n = cells.len() as u64;
             let count = words.count.text(n, &env.format().integer(n));
+            let note = match names {
+                Names::Reading => Some(&words.reading_names),
+                Names::Unread => Some(&words.names_unread),
+                Names::None | Names::Read(_) => None,
+            };
+            let noted = |count: String| match note {
+                Some(note) => words.count_note.fill(&[("count", &count), ("note", note.as_str())]),
+                None => count,
+            };
+            // The focus stays in the search field while the grid changes, so the result is announced: once the names are
+            // read, and again for another text or another result.
+            if !matches!(names, Names::Reading) {
+                let result = query.map(|query| (query, noted(if found_nothing { words.not_found.as_str().to_owned() } else { count.clone() })));
+                let said = cx.memory::<Said>();
+                if said.0 != result {
+                    if let Some((_, text)) = &result {
+                        announce(&ctx, text.clone(), Politeness::Polite);
+                    }
+                    said.0 = result;
+                }
+            }
+            let count = noted(count);
             let in_grid = marked.selection.lead.and_then(|lead| Some((*cells.get(lead)?, face_at(lead))));
             let in_row = || marked.recent.lead.and_then(|lead| recent.get(lead)).map(|(cell, font)| (*cell, font.face()));
             let info = selection_text(&words, source, in_grid.or_else(in_row), count);

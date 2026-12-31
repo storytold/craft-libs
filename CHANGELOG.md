@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: a search field in the Glyphs panel
+
+- `GlyphsPanel::search` takes the text of a search field over the grid. As the text is typed the grid lists the glyphs
+  of the shown category that match: a character, its code point (`U+0041` or `0041`), a glyph ID (`36` or `gid 36`) or a
+  part of a glyph name. A space alone leaves the grid unfiltered. `U+0020` finds the space. The best match is selected.
+  Up, Down, Page Up, Page Down and Enter go from the field to the grid. Enter inserts the selected match, and Escape
+  empties the field. Without a search binding the panel has no search field.
+- `GlyphSource::names` gives the panel a function that fills a `GlyphNames` with the glyph IDs and names of a face. The
+  panel runs it as a host job and keeps the names of the four most recently searched faces. A source without it is
+  searched by character and code point, and by the ID of a glyph that no character maps to.
+
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
 
 - `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
