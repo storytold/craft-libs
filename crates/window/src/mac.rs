@@ -323,3 +323,18 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
         false
     }
 }
+
+/// Calls `on_reopen`, on the main thread, for each click on the app's Dock icon, and each time the app is opened again
+/// while it runs, for the life of the app. Does nothing off macOS, without `appkit` or off the main thread.
+/// The app must leave the reopen Apple event to this handler. Registering it replaces an independent handler.
+pub fn on_dock_reopen(on_reopen: impl Fn() + 'static) {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    if let Some(handler) = craft_appkit::reopen::on_reopen(on_reopen) {
+        thread_local! {
+            static OWNER: std::cell::RefCell<Option<craft_appkit::reopen::ReopenHandler>> = const { std::cell::RefCell::new(None) };
+        }
+        OWNER.with(|owner| owner.replace(Some(handler)));
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    let _ = on_reopen;
+}

@@ -1444,8 +1444,10 @@ fn a_held_close_brings_the_root_window_forward() {
         for _ in 0..2 {
             frame();
         }
+        assert!(craft_quit::on_menu_event(&windows.ctx, craft_quit::QUIT_MENU_ID));
         windows.root_info(behind(vec![ViewportEvent::Close]));
         let out = frame();
+        assert!(!craft_quit::take_quit_asked(&windows.ctx), "a held close must retire its Quit reason");
         let sent: Vec<&ViewportCommand> = out.commands.iter().filter(|(id, _)| *id == ViewportId::ROOT).map(|(_, command)| command).collect();
         assert_eq!(held.get(), 1, "{backend:?}: the app held the close once");
         assert!(sent.contains(&&ViewportCommand::CancelClose), "{backend:?}: the window stays open: {sent:?}");
@@ -1507,6 +1509,26 @@ fn modal_frame(windows: &Windows) -> Out {
 /// asked for attention).
 fn raised_child(out: &Out) -> bool {
     out.commands.iter().any(|(id, command)| *id == child() && *command == ViewportCommand::Minimized(false))
+}
+
+#[trial]
+fn a_modal_refuses_quit_and_retires_its_reason() {
+    let windows = Windows::new();
+    for _ in 0..4 {
+        modal_frame(&windows);
+    }
+    for peers in [true, false] {
+        craft_quit::set_peer_windows(&windows.ctx, peers);
+        assert!(craft_quit::on_menu_event(&windows.ctx, craft_quit::QUIT_MENU_ID));
+        if peers {
+            assert!(!craft_ui::runtime::windows::take_peer_quit(&windows.ctx));
+        } else {
+            windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+            modal_frame(&windows);
+            craft_ui::runtime::windows::logic(&windows.ctx);
+        }
+        assert!(!craft_quit::take_quit_asked(&windows.ctx));
+    }
 }
 
 /// A modal in one window blocks the others: the pointer over them shows the blocked cursor, and a close request on

@@ -1,6 +1,6 @@
 //! The AppKit calls that need `unsafe`, behind a safe API: observing when a menu starts and stops tracking, the
 //! Save panel calls in `save_panel`, the Core Graphics display calls in `display`, the local event monitor for pen
-//! tablet fields in `tablet`, the Accessibility framework's settings in `accessibility`, the source of a drag to
+//! tablet fields in `tablet`, the Dock icon's reopen event in `reopen`, the Accessibility framework's settings in `accessibility`, the source of a drag to
 //! another app in `drag_out`, and CoreText's font list and its change notice in `fonts`. macOS only; the crate is empty
 //! elsewhere.
 //!
@@ -21,6 +21,7 @@ pub mod accessibility;
 pub mod display;
 pub mod drag_out;
 pub mod fonts;
+pub mod reopen;
 pub mod save_panel;
 pub mod tablet;
 

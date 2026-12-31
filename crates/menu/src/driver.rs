@@ -65,6 +65,9 @@ pub struct Gate {
     pub recording_shortcut: bool,
     /// A text field has the keys.
     pub text_editing: bool,
+    /// No window is open (an app that keeps running with none, on macOS): a key equivalent has no window to go to,
+    /// so it runs as a click.
+    pub no_window: bool,
 }
 
 impl Gate {
@@ -83,6 +86,12 @@ impl Gate {
     /// A text field has the keys.
     pub fn text_editing(mut self, on: bool) -> Gate {
         self.text_editing = on;
+        self
+    }
+
+    /// No window is open.
+    pub fn no_window(mut self, on: bool) -> Gate {
+        self.no_window = on;
         self
     }
 
@@ -182,6 +191,13 @@ impl Dispatch {
             return Event::Handled(c.clone());
         }
         event
+    }
+
+    /// Only a shortcut that would otherwise reach a window as a key becomes a click here.
+    pub(crate) fn converts_to_click(&self, command: &CommandRef, shortcut: Option<&Chord>, layout: bool, mods: Mods) -> bool {
+        let gate = self.lock().gate;
+        let event = |gate| chosen_event(command, shortcut, layout, Some(mods), gate);
+        gate.no_window && matches!(event(gate.no_window(false)), Event::Key(_)) && matches!(event(gate), Event::Click(_))
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -658,6 +674,8 @@ pub(crate) fn chosen_event(command: &CommandRef, chord: Option<&Chord>, layout_s
         .map(|c| Chord::new(held, c.key))
         .filter(|c| recording || !gate.text_editing || text_editing_key(c));
     match pressed {
+        // AppKit sometimes picks a row with the wrong Shift modifier.
+        Some(key) if gate.no_window && !recording && Some(&key) == chord => Event::Click(command.clone()),
         Some(chord) => Event::Key(chord),
         None => Event::Click(command.clone()),
     }

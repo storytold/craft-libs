@@ -420,6 +420,14 @@ impl Backend for Native {
             if let Some(t) = target {
                 let h = chosen.held;
                 let mods = Mods { cmd: h.command, ctrl: h.control, alt: h.option, shift: h.shift };
+                // Layout shortcuts and Return on a menu row already ran as clicks.
+                if chosen.key_down
+                    && Builtin::of(&t.command).is_none()
+                    && dispatch.converts_to_click(&t.command, t.chord.as_ref(), t.layout_shortcut, mods)
+                    && (chosen.repeat || matches!(frame::window_input(&ctx), frame::WindowInput::Dropped))
+                {
+                    return;
+                }
                 let event = match dispatch.chosen(&t.command, t.chord.as_ref(), t.layout_shortcut, chosen.key_down, mods, t.alternate.as_ref()) {
                     Event::Key(chord) if chosen.repeat => Event::Repeat(chord),
                     event => event,

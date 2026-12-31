@@ -60,6 +60,11 @@ impl Runtime {
     pub const fn current() -> Runtime {
         if cfg!(target_arch = "wasm32") { Runtime::Web } else { Runtime::Native }
     }
+
+    /// Whether this runtime can use the desktop window model. Native tablets use a single window.
+    pub const fn is_desktop(self) -> bool {
+        matches!(self, Runtime::Native) && !cfg!(any(target_os = "ios", target_os = "android"))
+    }
 }
 
 /// The windowing backend a native Linux window opens on; elsewhere the platform's own, which counts as `X11`.

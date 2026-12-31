@@ -95,7 +95,7 @@ fn dequeue(nsapp: &NSApplication, event: &NSEvent) -> Retained<NSEvent> {
     got
 }
 
-fn key_down(chars: &str, code: u16, flags: NSEventModifierFlags) -> Retained<NSEvent> {
+fn key_down(chars: &str, code: u16, flags: NSEventModifierFlags, repeat: bool) -> Retained<NSEvent> {
     let s = NSString::from_str(chars);
     NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyDown,
@@ -106,7 +106,7 @@ fn key_down(chars: &str, code: u16, flags: NSEventModifierFlags) -> Retained<NSE
         None,
         &s,
         &s,
-        false,
+        repeat,
         code,
     )
     .expect("a key event")
@@ -133,6 +133,9 @@ fn bar(documents: usize) -> MenuBar {
     let mut bar = sample::sample(false, true);
     if let Some(view) = bar.menus.iter_mut().find(|m| m.role == MenuRole::View) {
         view.children.push(Node::Item(Item::new("view.rulers", "Rulers").shortcut(sample::chord("Cmd+R"))));
+        let mut assigned = Item::new("view.layout", "Layout").shortcut(sample::chord("Cmd+L"));
+        assigned.layout_shortcut = true;
+        view.children.push(Node::Item(assigned));
         view.children.push(Node::Item(Item::new("layer.mergeVisible", "Merge Visible").alternate(Alternate::new(Mods::ALT, "layer.stampVisible"))));
     }
     for n in 1..documents {
@@ -191,7 +194,7 @@ fn closed_menus_with_a_stale_state(case: Case) {
     assert_eq!(enabled("View", "Rulers"), update, "{}: only the option enables a disabled row for its key equivalent", case.arg());
 
     // ⌘R reaches egui only with the option: AppKit doesn't pass a disabled item's key equivalent on.
-    let press = dequeue(&nsapp, &key_down("r", 15, NSEventModifierFlags::Command));
+    let press = dequeue(&nsapp, &key_down("r", 15, NSEventModifierFlags::Command, false));
     main_menu(&nsapp).performKeyEquivalent(&press);
     let (seen, clicks) = pass(&mut menu, &mut frames);
     let expected: &[_] = if update { &[(egui::Key::R, true, true), (egui::Key::R, false, true)] } else { &[] };
@@ -244,13 +247,22 @@ fn menu_bar() {
     assert!(new_enabled(&main_menu(&nsapp)), "New is enabled again");
 
     // A key equivalent: ⌘R reaches egui as the key press ⌘R, once, and is no click.
-    let press = dequeue(&nsapp, &key_down("r", 15, NSEventModifierFlags::Command));
+    let press = dequeue(&nsapp, &key_down("r", 15, NSEventModifierFlags::Command, false));
     assert!(main_menu(&nsapp).performKeyEquivalent(&press), "⌘R is View › Rulers' key equivalent");
     let (seen, clicks) = pass(&mut menu, &mut frames);
     let keys = keys(&seen);
     // AppKit took only the key-down, and egui-winit passes on no key-up of it: the menu adds the release.
     assert_eq!(keys, [(egui::Key::R, true, true), (egui::Key::R, false, true)], "the key press and its release");
     assert!(clicks.is_empty(), "a key equivalent is no click: {clicks:?}");
+
+    // A repeat of a converted shortcut is suppressed. Layout shortcuts already ran as clicks.
+    menu.set_gate(Gate::default().no_window(true));
+    for (chars, code, expected) in [("r", 15, vec![]), ("l", 37, vec![CommandRef::new("view.layout")])] {
+        let press = dequeue(&nsapp, &key_down(chars, code, NSEventModifierFlags::Command, true));
+        assert!(main_menu(&nsapp).performKeyEquivalent(&press));
+        assert_eq!(pass(&mut menu, &mut frames).1, expected, "repeating ⌘{chars} without a window");
+    }
+    menu.set_gate(Gate::default());
 
     // A click: View › Rulers chosen with the mouse comes back as a click, and no key press reaches egui.
     let view = submenu(&main_menu(&nsapp), "View");
@@ -262,11 +274,17 @@ fn menu_bar() {
     assert_eq!(clicks, [CommandRef::new("view.rulers")], "the click");
 
     // ↩ inside the open menu is a key-down without ⌘: still a click.
-    dequeue(&nsapp, &key_down("\r", 36, NSEventModifierFlags::empty()));
+    dequeue(&nsapp, &key_down("\r", 36, NSEventModifierFlags::empty(), false));
     view.performActionForItemAtIndex(rulers);
     let (seen, clicks) = pass(&mut menu, &mut frames);
     assert!(!seen.iter().any(|e| matches!(e, egui::Event::Key { .. })), "↩ in the menu is a click: {seen:?}");
     assert_eq!(clicks, [CommandRef::new("view.rulers")], "↩ on Rulers");
+
+    menu.set_gate(Gate::default().no_window(true));
+    dequeue(&nsapp, &key_down("\r", 36, NSEventModifierFlags::empty(), true));
+    view.performActionForItemAtIndex(rulers);
+    assert_eq!(pass(&mut menu, &mut frames).1, [CommandRef::new("view.rulers")], "a repeating Return is still a click");
+    menu.set_gate(Gate::default());
 
     // A row with an alternate: a plain click runs the row's command, a click with ⌥ held runs the alternate.
     let merge = index(&view, "Merge Visible");
