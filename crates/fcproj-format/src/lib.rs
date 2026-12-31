@@ -21,7 +21,7 @@ pub type Migration = fn(Value) -> Result<Value, String>;
 /// edit a shipped one.
 pub const MIGRATIONS: &[Migration] = &[
     v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14,
-    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22,
+    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22, v22_to_v23,
 ];
 
 /// The schema version this build writes (and the newest it reads).
@@ -29,6 +29,10 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32 + 1;
 
 /// Oldest schema this build can still upgrade.
 pub const OLDEST_SCHEMA: u32 = 1;
+
+/// Documents from this schema on have the current shape and only lack what was added since, so
+/// they are read as they are.
+const SAME_SHAPE_FROM: u32 = 22;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {
@@ -190,7 +194,15 @@ struct EnvelopeIgnoringThumbnail<P> {
 }
 /// Serialize the current envelope, with optional editor view and caller-provided generator.
 pub fn encode<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generator: String, pretty: bool) -> Vec<u8> {
-    let envelope = EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator, project, view };
+    encode_at(project, view, generator, pretty, SCHEMA_VERSION)
+}
+
+/// [`encode`], stamped `schema_version` (at most [`SCHEMA_VERSION`]). For a project that uses
+/// nothing a later schema added: builds that read up to that version still open its file. The
+/// caller says so; the project is not looked at.
+pub fn encode_at<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generator: String, pretty: bool, schema_version: u32) -> Vec<u8> {
+    let schema_version = schema_version.clamp(OLDEST_SCHEMA, SCHEMA_VERSION);
+    let envelope = EnvelopeOut { format: FORMAT_ID, schema_version, generator, project, view };
     let result = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
     result.unwrap_or_default()
 }
@@ -248,7 +260,7 @@ fn parse_value_ignoring_thumbnail(bytes: &[u8]) -> Result<Value, serde_json::Err
 /// Decode an envelope, migrating older documents while retaining the current-version fast path.
 pub fn decode<P: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(EnvelopeIn<P>, u32), FormatError> {
     let found = detect_bytes(bytes)?;
-    if found == SCHEMA_VERSION {
+    if found >= SAME_SHAPE_FROM {
         match serde_json::from_slice::<EnvelopeIn<P>>(bytes) {
             Ok(env) => return Ok((env, found)),
             Err(first_err) => {
@@ -480,10 +492,30 @@ fn v21_to_v22(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
+/// v22 → v23: a keyframe may keep the slope of the limbs of its curve (`in_slope`, `out_slope`,
+/// `split`). Without them nothing changes, so a project that has none can still be written as v22;
+/// older builds must refuse one that has them instead of dropping the slopes when saving.
+fn v22_to_v23(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_file_stamped_with_an_older_schema_reads_and_says_that_version() {
+        let project = json!({"items": {}, "root": {}});
+        let write = |version| encode_at(&project, None::<&Value>, "test".into(), false, version);
+        let older = write(SCHEMA_VERSION - 1);
+        let (env, found) = decode::<Value>(&older).unwrap();
+        assert_eq!((found, detect_bytes(&older).unwrap()), (SCHEMA_VERSION - 1, SCHEMA_VERSION - 1));
+        assert_eq!(env.project, project);
+        // never a version this build could not read back
+        assert_eq!(detect_bytes(&write(SCHEMA_VERSION + 5)).unwrap(), SCHEMA_VERSION);
+        assert_eq!(write(SCHEMA_VERSION), encode(&project, None::<&Value>, "test".into(), false));
+    }
 
     #[test]
     fn legacy_and_current_envelopes_preserve_values() {
