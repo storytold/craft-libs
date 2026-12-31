@@ -15,7 +15,7 @@ use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{Event, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
 
-use super::above_palettes::{Floating, fills_corners};
+use super::above_palettes::{Floating, fills_corners, rounded_root};
 
 /// More frames than the app waits for a focus on its way between two of its windows.
 const PAST_THE_WAIT: usize = 40;
@@ -157,7 +157,8 @@ impl Palette {
 fn a_menu_of_a_palette_leaves_no_corner_of_its_window_unpainted_on_windows() {
     for (os, filled) in [(Os::Windows, true), (Os::Linux, false), (Os::Mac, false)] {
         let (palette, object) = Palette::with_object_open(os);
-        assert_eq!(fills_corners(&palette.windows, &palette.frame(), object), filled, "{os:?}");
+        palette.windows.root_env(rounded_root());
+        assert_eq!(fills_corners(&palette.windows, &palette.run(4), object), filled, "{os:?}");
     }
 }
 
