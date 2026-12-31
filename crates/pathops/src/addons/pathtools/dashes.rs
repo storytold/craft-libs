@@ -19,6 +19,7 @@ pub enum Piece {
 }
 
 /// How [`divide_dashes`] measures.
+/// A boundary within a billionth of a point of an anchor is placed at that anchor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DashSpec {
     /// Each dash's length (pt), more than 0.

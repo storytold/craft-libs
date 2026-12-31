@@ -10,8 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   from the path as it is, and an anchor between two such segments keeps its kind. Before, the handles were calculated
   again and could differ in their last digits, or overflow when they were extremely far away, and a corner anchor whose
   handles are in line became smooth. An end of the result still moves onto the cut point or stop beside it.
-- The Pathfinder's Outline, `divide_dashes`, the merge of a shared edge and a sliced parametric shape no longer
-  calculate the handles of uncut segments again either.
+- The Pathfinder's Outline, `divide_dashes`, slicing a parametric shape, and the step that cuts the two edges for a
+  shared-edge merge all keep the original handles on uncut segments.
 
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 

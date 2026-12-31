@@ -269,8 +269,7 @@ fn points_and_stretches_of_a_line_stay_on_it() {
     }
 }
 
-/// A stretch that ends at anchors has exactly their points, also on a curve whose handles are so far away
-/// that its formula overflows.
+/// A stretch between anchors keeps their points and handles, even when the curve's formula overflows.
 #[test]
 fn a_stretch_between_anchors_keeps_their_points() {
     use craft_pathops::addons::pathtools::slice;
@@ -282,8 +281,12 @@ fn a_stretch_between_anchors_keeps_their_points() {
     ];
     let sp = SubPath::new(anchors, false);
     for (stretch, want) in [((0.0, 1.0), [p(0.0, 0.0), p(1.0, 0.0)]), ((1.0, 2.0), [p(1.0, 0.0), p(9.0, 0.0)])] {
-        let points: Vec<Point> = slice(&sp, stretch).anchors.iter().map(|a| a.p).collect();
+        let piece = slice(&sp, stretch);
+        let points: Vec<Point> = piece.anchors.iter().map(|a| a.p).collect();
         assert_eq!(points, want, "{stretch:?}");
+        if stretch.0 == 0.0 {
+            assert_eq!(piece.segment(0), sp.segment(0));
+        }
     }
 }
 

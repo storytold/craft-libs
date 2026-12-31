@@ -752,7 +752,7 @@ impl Joints {
                     out.line_to(p1);
                 } else {
                     // The handles move with the anchors.
-                    let c = seg.to_cubic().subsegment(t0..t1);
+                    let c = crate::addons::pathtools::part(&seg.to_cubic(), t0, t1);
                     out.curve_to(c.p1 + (p0 - c.p0), c.p2 + (p1 - c.p3), p1);
                 }
             }

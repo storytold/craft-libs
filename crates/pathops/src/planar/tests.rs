@@ -2872,6 +2872,24 @@ fn joining_touches_keeps_every_contact() {
 }
 
 #[test]
+fn joining_a_touch_keeps_the_handle_at_the_other_end() {
+    use super::touch::join_touches;
+    let mut line = BezPath::new();
+    line.move_to((-10.0, 0.0));
+    line.line_to((0.0, 0.0));
+    let (start, handle, end) = (Point::new(1e-5, 0.0), Point::new(12.0, 0.1), Point::new(20.0, 10.0));
+    let mut curve = BezPath::new();
+    curve.move_to(start);
+    curve.curve_to((5.0, 10.0), handle, end);
+
+    assert!(join_touches([&mut line, &mut curve], 1e-6));
+    let [kurbo::PathEl::MoveTo(moved), kurbo::PathEl::CurveTo(_, kept, fixed)] = curve.elements() else { panic!("{curve:?}") };
+    assert_ne!(*moved, start);
+    assert_eq!(*fixed, end);
+    assert_eq!([kept.x.to_bits(), kept.y.to_bits()], [handle.x.to_bits(), handle.y.to_bits()]);
+}
+
+#[test]
 fn joining_two_outlines_moves_no_anchor_past_the_tolerance() {
     use super::touch::join_touches;
     // The tip is 1.527e-5 from the slanted edge, and the edge's end as far along from there: the
