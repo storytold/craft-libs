@@ -27,10 +27,12 @@ const HANDLE: u64 = 1;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SymmetryHandlesStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    /// A press within this radius of the centre or the rotation handle takes it.
-    hit: f32,
+    /// A press within this radius of the centre or the rotation handle takes it: `size.hit.target`. Change it with the
+    /// marks of [`SymmetryOverlay`](super::SymmetryOverlay)'s style.
+    pub hit: f32,
 }
 
 /// The drag a part is held with, kept from the press to the release.

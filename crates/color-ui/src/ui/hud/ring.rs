@@ -34,15 +34,18 @@ pub(super) fn value_at(ring: &WheelGeometry, values: &ModelValues, at: Pos2) -> 
     Some(out)
 }
 
-/// The style of the ring.
+/// The style of the hue ring round the square of a [`ColorHud`](super::ColorHud).
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(super) struct HueRingStyle {
+#[non_exhaustive]
+pub struct HueRingStyle {
+    /// Padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the HUD gives the ring its rect and its band, whatever the padding and the least size say")]
     metrics: Metrics,
-    /// The edges of the band.
-    edge: StyleColor,
-    /// The marker on the band.
-    knob: MarkerLook,
+    /// The edges of the band, inside and outside.
+    pub edge: StyleColor,
+    /// The marker on the band at the picked hue.
+    pub knob: MarkerLook,
 }
 
 /// The look of the HUD's ring: it shows the hue and takes no input, which the HUD's picking content does.

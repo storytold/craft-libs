@@ -2914,12 +2914,14 @@ fn run_spread<R>(
     let room = ui.available_rect_before_wrap().size();
     // Half a point: less than a pixel shows at any scale the box runs.
     let overflows = |spread: &Spread| spread.natural > room.x + 0.5;
-    let ((inner, spread), rect, short) = crate::contract::keeping_ids(&ctx, || {
+    // A draft: another sweep replaces it in a short row, and what this one cut is then nothing the row shows.
+    let first = || {
         let mut first = laid_out_child(ui, layout);
         let (inner, spread) = run(&mut first, env, (None, SpreadRooms::Rest), SpreadSweep::Place, body);
         let short = spread.as_ref().is_some_and(|spread| spread.count >= 2 && room.x.is_finite() && (spread.cut || overflows(spread)));
-        (((inner, spread), first.min_rect(), short), short)
-    });
+        ((inner, spread), first.min_rect(), short)
+    };
+    let (((inner, spread), rect, short), _) = crate::contract::draft(&ctx, first, |(_, _, short)| !short);
     let (inner, spread, short) = if short {
         let probe = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui) -> R, sweep: SpreadSweep| {
             let env = env.derive_local(|scoped| {
@@ -3579,13 +3581,26 @@ pub(crate) fn report_view_held_cell(ctx: &egui::Context, env: &Env, widths: egui
         }
     }
     let Some((grid, column)) = grid_sized_cell(ctx, env) else { return };
-    pass_state::with::<HeldCells, _>(ctx, |held| {
-        let Some(sweep) = held.0.get_mut(&grid) else { return };
+    let was = pass_state::with::<HeldCells, _>(ctx, |held| {
+        let sweep = held.0.get_mut(&grid)?;
         if sweep.widths.len() <= column {
             sweep.widths.resize(column + 1, egui::Rangef::NOTHING);
         }
-        sweep.widths[column] = sweep.widths[column].union(widths);
+        let was = sweep.widths[column];
+        sweep.widths[column] = was.union(widths);
+        Some(was)
     });
+    // A measuring run that is taken back (`layout_memory::draft`) told the sweep of a width nothing shows at.
+    if let Some(was) = was.filter(|_| layout_memory::drafting(ctx)) {
+        let undo = move |ctx: &egui::Context| {
+            pass_state::with::<HeldCells, _>(ctx, |held| {
+                if let Some(width) = held.0.get_mut(&grid).and_then(|sweep| sweep.widths.get_mut(column)) {
+                    *width = was;
+                }
+            });
+        };
+        layout_memory::note_undo(ctx, Box::new(undo));
+    }
 }
 
 /// Whether one of the `widths` that collections measured at differs from the `width` of their column. A fraction of a

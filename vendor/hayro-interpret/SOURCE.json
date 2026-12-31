@@ -182,7 +182,7 @@
       "path": "src/color.rs",
       "source_sha256": "799ce29bb5e59c8fc94db202873e48c2047dd35962e6f26efd215156c47158c1",
       "source_git_blob": "56bb04f24c04ba33ab6bf99c02a24735670959ad",
-      "sha256": "13ffe10c7d2bfaffdcedf2fb3c39be21b1ee6db61cdcbafba293c7b7b0b294a3"
+      "sha256": "39374aa6d556b58134d0b1e69846fd51c53954b6af378e5bb20215973b14d878"
     },
     {
       "path": "src/context.rs",
@@ -416,7 +416,7 @@
       "path": "src/pattern.rs",
       "source_sha256": "17b49a465275c20e6645dea9443f2cb3a64c594925fd860e74b80b44d5344e37",
       "source_git_blob": "9295f51709f8915951d7b9afca9411651d65a1f8",
-      "sha256": "936ebbe7e13ab485584e976c2d46699003162feece4a3e18b40d88c089f5bc84"
+      "sha256": "5af80b4ca829927ddfed3d91358bfb054deab0225cb0060cadac19f227391e52"
     },
     {
       "path": "src/self_draw_tests.rs",

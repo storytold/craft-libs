@@ -64,12 +64,42 @@ jobs:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
           fallback: cargo-install
       - run: cargo test -p craft-web-host --locked --target wasm32-unknown-unknown
-      # The other crates' wasm32-only test files. scripts/test-wasm-test-targets.py fails when one is missing here.
+      # The other crates' wasm32-only test files; the job below has one more. scripts/test-wasm-test-targets.py fails when one is missing here.
       # Each runs even when an earlier one fails, so one run names every broken file.
       - run: cargo test -p craft-settings --lib --locked --target wasm32-unknown-unknown
         if: ${{ !cancelled() && steps.runner.outcome == 'success' }}
       - run: cargo test -p craft-platform --lib --features browser --locked --target wasm32-unknown-unknown
         if: ${{ !cancelled() && steps.runner.outcome == 'success' }}
+  web-access:
+    timeout-minutes: 30
+    name: UI access tree WASM tests
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      WASM_BINDGEN_TEST_TIMEOUT: 120
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        shell: bash
+        run: |
+          runner_version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "version=$runner_version" >> "$GITHUB_OUTPUT"
+      # As in the job above.
+      - name: Install the matching WASM test runner
+        uses: step-security/taiki-e-install-action@v2.90.11
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+          fallback: cargo-install
       # The Workspace gate's build profiles.
       - run: cargo test -p craft-ui-contract --test web_access --locked --target wasm32-unknown-unknown --config .config/cargo-dev.toml --config .config/cargo-ci.toml
-        if: ${{ !cancelled() && steps.runner.outcome == 'success' }}

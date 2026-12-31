@@ -360,9 +360,9 @@ fn following_stops_past_the_limit_and_allows_the_closing_point() {
 fn a_small_polygon_far_from_the_origin_keeps_its_area() {
     let corners = |at: f64| [(at, at), (at + 5.0, at), (at + 5.0, at + 5.0), (at, at + 5.0)].map(|(x, y)| Point::new(x, y));
     for at in [0.0, 1e9] {
-        assert_eq!(signed_area(&corners(at)), 25.0, "at {at}");
+        assert_eq!(polygon_area(&corners(at)), 25.0, "at {at}");
     }
-    assert_eq!(signed_area(&[]), 0.0);
+    assert_eq!(polygon_area(&[]), 0.0);
 }
 
 #[test]

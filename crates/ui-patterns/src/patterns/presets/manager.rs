@@ -1,5 +1,5 @@
 //! `PresetManager`: a dialog body for managing the presets of several kinds: a kind select over the presets of that
-//! kind, with rename and delete, and the host's own action buttons.
+//! kind, with rename and delete, the host's own action buttons and the host's own menu at the top right of the list.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -11,17 +11,20 @@ use super::model::{PresetRow, PresetRowMenu};
 use super::source::{PresetFns, PresetSource};
 use super::state::{PresetState, PresetView};
 use super::words::PresetWords;
-use crate::contract::{Bind, Entry, MemoKey, MemoProps, NoValue, Outcome, Pattern, Props, Show as _, ShowContainer as _};
+use crate::buttons::IconButton;
+use crate::contract::{Bind, Entry, MemoKey, MemoProps, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Trigger};
 use crate::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::layout_components::Stack;
+use crate::menu::Menu;
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::{DialogRole, FooterButton};
-use craft_behavior::{Mixed, Selection, Value};
+use craft_behavior::{IconId, Mixed, Selection, Value};
 use egui::{Response, Ui};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::cell::Cell;
 use std::hash::Hash;
 
 /// The most presets the list shows before it scrolls: the dialog body scrolls too, so the list keeps its own scroll
@@ -38,23 +41,26 @@ pub struct PresetManagerTaken<G, K> {
     pub events: Vec<PresetEvent<K>>,
     /// The indices of the action buttons pressed, in order.
     pub actions: Vec<usize>,
+    /// The values of the host's menu entries picked, in order.
+    pub menu: Vec<usize>,
 }
 
 impl<G, K> Default for PresetManagerTaken<G, K> {
     fn default() -> Self {
-        PresetManagerTaken { kind: None, events: Vec::new(), actions: Vec::new() }
+        PresetManagerTaken { kind: None, events: Vec::new(), actions: Vec::new(), menu: Vec::new() }
     }
 }
 
 impl<G, K> PresetManagerTaken<G, K> {
     /// Adds what a later pass took: its kind pick replaces an earlier one, its events and presses follow.
     fn absorb(&mut self, later: PresetManagerTaken<G, K>) {
-        let PresetManagerTaken { kind, events, actions } = later;
+        let PresetManagerTaken { kind, events, actions, menu } = later;
         if kind.is_some() {
             self.kind = kind;
         }
         self.events.extend(events);
         self.actions.extend(actions);
+        self.menu.extend(menu);
     }
 }
 
@@ -82,6 +88,9 @@ impl<G, K> Outcome for PresetManagerOutput<G, K> {
 ///
 /// Each kind keeps its own view state in the dialog's memory. The host replaces `rows` when `taken.kind` changes.
 /// Without a `selection`, a picked row is reported in `taken.events` but is not kept selected.
+///
+/// With [`menu`](Self::menu) entries, a menu button at the top right of the list lists them (reset and replace,
+/// preset sets), separators included; a pick comes out in `taken.menu`.
 #[must_use = "show the manager with `show`"]
 #[derive(Pattern, Props)]
 #[pattern(probe(PresetManager<'static, u32, u32>))]
@@ -93,6 +102,10 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// The host's buttons: a label and a tooltip each.
     #[prop]
     actions: Vec<(Label, Option<Label>)>,
+    /// The host's menu, opened from a button at the top right of the list: its entries in order, with separators
+    /// between groups. A picked entry's value comes out in `taken.menu`. Without entries the button is not shown.
+    #[prop]
+    menu: Vec<Entry<usize>>,
     /// What the list shows when `rows` is empty.
     #[prop(into)]
     empty: Option<Label>,
@@ -129,6 +142,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
             kind,
             source,
             actions: Vec::new(),
+            menu: Vec::new(),
             empty: None,
             open: None,
             selection: None,
@@ -139,7 +153,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
 
     /// Shows the manager.
     pub fn show(self, ui: &mut Ui) -> PresetManagerOutput<G, K> {
-        let PresetManager { title, kinds, mut kind, source, actions, empty, open, mut selection, row_items, host_version } = self;
+        let PresetManager { title, kinds, mut kind, source, actions, menu, empty, open, mut selection, row_items, host_version } = self;
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let empty = empty.unwrap_or_else(|| words.manager_empty.clone());
@@ -163,6 +177,8 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
             })
             .chain(std::iter::once(FooterButton::new(words.done.clone(), DialogRole::Accept)));
 
+        // The entry picked in the host's menu, in either run of the body.
+        let menu_pick = Cell::new(None);
         let mut dialog = Dialog::new(title.clone()).buttons(buttons);
         if let Some(open) = open {
             dialog = dialog.opened(open);
@@ -176,10 +192,24 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
                 .show(ui, |ui, _| {
                     let browser = PresetBrowser::new(title.clone(), Bind::<PresetState<K>>::kept(), source)
                         .view_lock(PresetView::List)
-                        .toolbar(false)
                         .empty(empty.clone())
                         .max_rows(LIST_ROWS)
                         .footer(PresetFooterOptions::new().can_delete(true));
+                    let browser = if menu.is_empty() {
+                        browser.toolbar(false)
+                    } else {
+                        // The toolbar holds only the menu button, at its reading end: the top right of the list.
+                        browser.toolbar(true).search(false).tools(|ui: &mut Ui| {
+                            let opener = IconButton::new(IconId::new("settings"))
+                                .label(words.menu.clone())
+                                .tooltip(words.menu.clone())
+                                .popup(PopupKind::Menu)
+                                .show(ui);
+                            if let Some(picked) = Menu::new(words.menu.clone()).opened_by(&opener, Trigger::Click).pick(ui, &menu).picked {
+                                menu_pick.set(Some(picked));
+                            }
+                        })
+                    };
                     let browser = match row_items.as_ref() {
                         Some(items) => browser.row_menu(PresetRowMenu::Host).row_menu_needs_row(true).row_items(move |key: &K| items.items(key)),
                         None => browser,
@@ -206,7 +236,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
         PresetManagerOutput {
             response: shown.output.response,
             closed: shown.output.closed,
-            taken: PresetManagerTaken { kind: kind_pick, events, actions },
+            taken: PresetManagerTaken { kind: kind_pick, events, actions, menu: menu_pick.get().into_iter().collect() },
         }
     }
 }
@@ -222,6 +252,7 @@ pub struct HostedPresetManager<G> {
     /// The host's rows of the picked kind, with their pictures; `None` lists `names` alone.
     rows: Option<Vec<PresetRow<usize>>>,
     actions: Vec<(Label, Option<Label>)>,
+    menu: Vec<Entry<usize>>,
     /// The rows of every preset's row menu; empty keeps the standard menu.
     row_items: Vec<Entry<String>>,
     /// The version of `row_items`: a hash of them, so it is new with each change of them, and a manager closed and
@@ -248,6 +279,7 @@ impl<G: Value> HostedPresetManager<G> {
             names: Vec::new(),
             rows: None,
             actions: Vec::new(),
+            menu: Vec::new(),
             row_items: Vec::new(),
             rows_version: 0,
             selection: Selection::default(),
@@ -294,6 +326,12 @@ impl<G: Value> HostedPresetManager<G> {
         self.actions = actions;
     }
 
+    /// Sets the host's menu entries, with separators between groups. A pick is reported by the entry's value in
+    /// [`PresetManagerTaken::menu`]. Without entries the menu button is not shown.
+    pub fn menu(&mut self, menu: Vec<Entry<usize>>) {
+        self.menu = menu;
+    }
+
     /// The kind the manager shows.
     pub fn kind(&self) -> &G {
         &self.kind
@@ -313,12 +351,12 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let HostedPresetManager { title, kinds, kind, names, rows, actions, row_items, rows_version, selection, queued, .. } = self;
+        let HostedPresetManager { title, kinds, kind, names, rows, actions, menu, row_items, rows_version, selection, queued, .. } = self;
         let source = match rows {
             Some(rows) => PresetSource::listed(rows.as_slice()),
             None => PresetSource::new(&*names, PresetFns::new(name_rows)),
         };
-        let mut manager = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source).actions(actions.clone());
+        let mut manager = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source).actions(actions.clone()).menu(menu.clone());
         let items: &Vec<Entry<String>> = row_items;
         if !items.is_empty() {
             manager = manager.selection(Bind::bound(&mut *selection)).row_items(move |_: &usize| items.clone()).host_version(*rows_version);
@@ -346,7 +384,17 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         Some(fields)
     }
 
+    /// `kind` picks a kind; `menu` picks the enabled menu entry of that value, as a click on it does.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if field == "menu" {
+            let picked = value.as_u64().and_then(|at| usize::try_from(at).ok());
+            let entry = picked.and_then(|at| self.menu.iter().find(|entry| entry.is_enabled() && entry.value() == Some(&at)));
+            let Some(at) = entry.and_then(Entry::value).copied() else {
+                return Err(format!("`menu` can't take {value}: no enabled menu entry has that value"));
+            };
+            self.queued.menu.push(at);
+            return Ok(());
+        }
         if field != "kind" {
             return Err(format!("unknown field `{field}`"));
         }
@@ -362,16 +410,19 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         Ok(())
     }
 
-    /// Every field or none: a refused field puts back the kind, the selection and the queued kind pick. The default
-    /// would restore by setting `kind` again, which clears the selection, and `selected` is not a field to set.
+    /// Every field or none: a refused field puts back the kind, the selection, the queued kind pick and the queued menu
+    /// picks. The default would restore by setting `kind` again, which clears the selection, and neither `selected` nor
+    /// a menu pick is a field to set back.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
-        let before = (self.kind.clone(), self.selection.clone(), self.queued.kind.clone());
-        for (field, value) in fields {
-            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                (self.kind, self.selection, self.queued.kind) = before;
-                return Err(refusal);
-            }
+        let before = (self.kind.clone(), self.selection.clone(), self.queued.kind.clone(), self.queued.menu.len());
+        let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
+        if set.is_err() {
+            let (kind, selection, queued_kind, menu_picks) = before;
+            self.kind = kind;
+            self.selection = selection;
+            self.queued.kind = queued_kind;
+            self.queued.menu.truncate(menu_picks);
         }
-        Ok(())
+        set
     }
 }

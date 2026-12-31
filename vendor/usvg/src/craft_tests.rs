@@ -589,6 +589,171 @@ fn a_written_filter_keeps_its_subregions() {
     assert_eq!(subregions(&read), subregions(&tree), "{written}");
 }
 
+/// A light written without its input would shine on the result of the primitive before it.
+#[cfg(feature = "writer")]
+#[test]
+fn a_written_light_keeps_its_input() {
+    use crate::filter::{Input, Kind};
+
+    let light = r#"><feDistantLight azimuth="9" elevation="9"/></"#;
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        &format!(
+            r#"<feDiffuseLighting in="a"{light}feDiffuseLighting>
+            <feSpecularLighting in="a"{light}feSpecularLighting>
+            <feSpecularLighting in="SourceAlpha"{light}feSpecularLighting>
+            <feDiffuseLighting{light}feDiffuseLighting>"#
+        ),
+    );
+    let inputs = |tree: &Tree| -> Vec<Input> {
+        (tree.filters()[0].primitives().iter())
+            .filter_map(|primitive| match primitive.kind() {
+                Kind::DiffuseLighting(light) => Some(light.input().clone()),
+                Kind::SpecularLighting(light) => Some(light.input().clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let expected = inputs(&tree);
+    assert_eq!(expected.len(), 4);
+    assert_eq!(expected[0], Input::Reference("a".to_string()));
+    let written = tree.to_string(&crate::WriteOptions::default());
+    let read = Tree::from_str(&written, &Options::default()).unwrap();
+    assert_eq!(inputs(&read), expected, "{written}");
+    assert_eq!(subregions(&read), subregions(&tree), "{written}");
+}
+
+/// The tree of a drawing with `definitions` whose `art` is in a viewport of 100 by 100, twice in one of
+/// 40 by 40 and in another of that size.
+fn in_two_viewports(definitions: &str, art: &str) -> Tree {
+    let (tree, ..) = parse(&format!(
+        r#"<defs>{definitions}</defs>
+        <svg width="100" height="100" viewBox="0 0 100 100">{art}</svg>
+        <svg width="100" height="100" viewBox="0 0 40 40">{art}{art}</svg>
+        <svg width="100" height="100" viewBox="-1 -1 40 40">{art}</svg>"#
+    ));
+    tree
+}
+
+/// The attributes that apply the definition of each kind to a square.
+const USES: [&str; 6] = [
+    r##"fill="url(#l)""##,
+    r##"fill="url(#r)""##,
+    r##"fill="url(#p)""##,
+    r##"clip-path="url(#c)""##,
+    r##"mask="url(#m)""##,
+    r##"filter="url(#f)""##,
+];
+
+/// The definitions that [`USES`] applies, each with percentages of the viewport.
+fn definitions_with_percentages() -> String {
+    let units = "userSpaceOnUse";
+    format!(
+        r#"<linearGradient id="l" gradientUnits="{units}" x2="50%"><stop/><stop offset="1" stop-color="red"/></linearGradient>
+        <radialGradient id="r" gradientUnits="{units}"><stop/><stop offset="1" stop-color="red"/></radialGradient>
+        <pattern id="p" patternUnits="{units}" width="50%" height="9"><rect width="9" height="9"/></pattern>
+        <clipPath id="c"><rect width="50%" height="9"/></clipPath>
+        <mask id="m" maskUnits="{units}" x="0" y="0" width="50%" height="9"><rect width="9" height="9" fill="white"/></mask>
+        <filter id="f" filterUnits="{units}" x="0" y="0" width="50%" height="9"><feFlood/></filter>"#
+    )
+}
+
+/// A definition with percentages is converted once for each size of viewport it is used in.
+#[test]
+fn a_shared_definition_has_the_lengths_of_each_viewport() {
+    let art: String = USES
+        .iter()
+        .map(|by| format!(r#"<rect width="9" height="9" {by}/>"#))
+        .collect();
+    let tree = in_two_viewports(&definitions_with_percentages(), &art);
+    let expected = [50.0, 20.0];
+    let of_gradients: Vec<f32> = tree.linear_gradients().iter().map(|g| g.x2()).collect();
+    assert_eq!(of_gradients, expected);
+    let of_gradients: Vec<f32> = tree.radial_gradients().iter().map(|g| g.cx()).collect();
+    assert_eq!(of_gradients, expected);
+    let of_patterns: Vec<f32> = tree.patterns().iter().map(|p| p.rect().width()).collect();
+    assert_eq!(of_patterns, expected);
+    // The viewports have clip paths of their own.
+    let of_clip_paths: Vec<f32> = (tree.clip_paths().iter())
+        .map(|c| c.root().bounding_box())
+        .filter(|b| b.height() == 9.0)
+        .map(|b| b.width())
+        .collect();
+    assert_eq!(of_clip_paths, expected);
+    let of_masks: Vec<f32> = tree.masks().iter().map(|m| m.rect().width()).collect();
+    assert_eq!(of_masks, expected);
+    let of_filters: Vec<f32> = tree.filters().iter().map(|f| f.rect().width()).collect();
+    assert_eq!(of_filters, expected);
+    assert_eq!(tree.filters()[0].id(), "f");
+}
+
+/// The new id of a definition is not the id of a shape, so a written drawing keeps the definition when it
+/// is read again.
+#[cfg(feature = "writer")]
+#[test]
+fn a_new_id_of_a_shared_definition_is_not_the_id_of_a_shape() {
+    let ids = [
+        "linearGradient1",
+        "radialGradient1",
+        "pattern1",
+        "clipPath1",
+        "mask1",
+        "filter1",
+    ];
+    let shapes = |with_ids: bool| -> String {
+        (USES.iter().zip(ids))
+            .map(|(by, id)| {
+                let id = if with_ids { id } else { "" };
+                format!(r#"<rect id="{id}" width="9" height="9" {by}/>"#)
+            })
+            .collect()
+    };
+    let (tree, ..) = parse(&format!(
+        r#"<defs>{}</defs>
+        <svg width="100" height="100" viewBox="0 0 100 100">{}</svg>
+        <svg width="100" height="100" viewBox="0 0 40 40">{}</svg>"#,
+        definitions_with_percentages(),
+        shapes(true),
+        shapes(false)
+    ));
+    let of_definitions = |tree: &Tree| -> Vec<Vec<String>> {
+        vec![
+            (tree.linear_gradients().iter().map(|g| g.id().to_string())).collect(),
+            (tree.radial_gradients().iter().map(|g| g.id().to_string())).collect(),
+            (tree.patterns().iter().map(|p| p.id().to_string())).collect(),
+            (tree.clip_paths().iter().map(|c| c.id().to_string())).collect(),
+            (tree.masks().iter().map(|m| m.id().to_string())).collect(),
+            (tree.filters().iter().map(|f| f.id().to_string())).collect(),
+        ]
+    };
+    let made = of_definitions(&tree);
+    for (made, id) in made.iter().zip(ids) {
+        assert!(made.len() >= 2, "{id}: {made:?}");
+        assert!(!made.iter().any(|made| made == id), "{id}: {made:?}");
+    }
+    let written = tree.to_string(&crate::WriteOptions::default());
+    let read = Tree::from_str(&written, &Options::default()).unwrap();
+    let counts = |ids: Vec<Vec<String>>| ids.iter().map(Vec::len).collect::<Vec<_>>();
+    assert_eq!(counts(of_definitions(&read)), counts(made), "{written}");
+}
+
+/// A definition without percentages is shared by all viewports, unless one that it uses has some.
+#[test]
+fn a_definition_is_shared_by_the_viewports_that_do_not_change_it() {
+    let gradient = |x2: &str| {
+        format!(
+            r#"<linearGradient id="l" gradientUnits="userSpaceOnUse" x2="{x2}"><stop/><stop offset="1" stop-color="red"/></linearGradient>"#
+        )
+    };
+    let mask = r##"<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="9" height="9"><rect width="9" height="9" fill="url(#l)"/></mask>"##;
+    let art = r##"<rect width="9" height="9" fill="url(#l)"/><rect width="9" height="9" mask="url(#m)"/>"##;
+    for (x2, count) in [("9", 1), ("9%", 2)] {
+        let tree = in_two_viewports(&format!("{}{mask}", gradient(x2)), art);
+        let counts = (tree.linear_gradients().len(), tree.masks().len());
+        assert_eq!(counts, (count, count), "{x2}");
+    }
+}
+
 /// The options set how many elements a drawing may have, and an SVG image in it gets the same number.
 #[test]
 fn a_drawing_may_have_as_many_elements_as_its_options_say() {
@@ -621,6 +786,189 @@ fn a_drawing_may_have_as_many_elements_as_its_options_say() {
         );
     }
     assert_eq!(Options::default().max_elements, 1_000_000);
+}
+
+/// Whether a drawing with `definitions` and `art` stays within `max_elements`.
+fn fits(definitions: &str, art: &str, max_elements: usize) -> bool {
+    content_fits(&format!("<defs>{definitions}</defs>{art}"), max_elements)
+}
+
+/// Whether a drawing with `content` in its `svg` stays within `max_elements`.
+fn content_fits(content: &str, max_elements: usize) -> bool {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{content}</svg>"#
+    );
+    let options = Options {
+        max_elements,
+        ..Options::default()
+    };
+    match Tree::from_str(&svg, &options) {
+        Ok(_) => true,
+        Err(crate::Error::ElementsLimitReached) => false,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// `count` viewports of different sizes with a square each that `by` applies a definition to.
+fn in_viewports(count: usize, by: &str) -> String {
+    (1..=count)
+        .map(|size| {
+            format!(r#"<svg viewBox="0 0 {size} 9"><rect width="9" height="9" {by}/></svg>"#)
+        })
+        .collect()
+}
+
+/// A drawing with as many elements as allowed is read when each is converted once: a definition that is not
+/// in a `defs` counts once, and text after the last element does not count.
+#[test]
+fn an_element_that_is_converted_once_counts_once() {
+    let units = "userSpaceOnUse";
+    let size = r#"x="0" y="0" width="9" height="9""#;
+    let square = format!("<rect {size}/>");
+    let definitions = [
+        format!(r#"<pattern id="p" patternUnits="{units}" {size}>{square}</pattern>"#),
+        format!(r#"<clipPath id="c">{square}</clipPath>"#),
+        format!(r#"<mask id="m" maskUnits="{units}" {size}>{square}</mask>"#),
+        format!(r#"<filter id="f" filterUnits="{units}" {size}><feFlood/></filter>"#),
+    ];
+    for (by, definition) in USES[2..].iter().zip(&definitions) {
+        // The `svg`, the definition, what is in it, and the `rect` that uses it.
+        let drawing = format!("{definition}<rect {size} {by}/>");
+        assert!(content_fits(&drawing, 4), "{definition}");
+    }
+    assert!(content_fits("<text>a</text>", 2));
+    let clip = r#"<clipPath id="c"><text>a</text></clipPath>"#;
+    let drawing = format!("<rect {size} {}/>{clip}", USES[3]);
+    assert!(content_fits(&drawing, 4));
+}
+
+/// The content of a definition counts for each size of viewport it is converted in. One that all the
+/// viewports share counts once.
+#[test]
+fn the_elements_of_a_definition_count_in_each_viewport() {
+    let units = "userSpaceOnUse";
+    let content = r#"<rect width="9" height="9"/>"#.repeat(50);
+    let floods = "<feFlood/>".repeat(50);
+    for (by, kind) in USES[2..]
+        .iter()
+        .zip(["pattern", "clipPath", "mask", "filter"])
+    {
+        let definition = |width: &str| {
+            let size = format!(r#"x="0" y="0" width="{width}" height="9""#);
+            match kind {
+                "pattern" => {
+                    format!(r#"<pattern id="p" patternUnits="{units}" {size}>{content}</pattern>"#)
+                }
+                "clipPath" => {
+                    format!(r#"<clipPath id="c"><rect {size}/>{content}</clipPath>"#)
+                }
+                "mask" => format!(r#"<mask id="m" maskUnits="{units}" {size}>{content}</mask>"#),
+                _ => format!(r#"<filter id="f" filterUnits="{units}" {size}>{floods}</filter>"#),
+            }
+        };
+        let art = in_viewports(10, by);
+        assert!(fits(&definition("50"), &art, 200), "{kind}");
+        assert!(!fits(&definition("50%"), &art, 200), "{kind}");
+        assert!(fits(&definition("50%"), &art, 600), "{kind}");
+    }
+}
+
+/// The content of a definition in units of the shape's box, and of a marker, counts for each use.
+#[test]
+fn the_elements_of_a_definition_count_for_each_shape_that_has_its_own() {
+    let content = r#"<rect width="9" height="9"/>"#.repeat(50);
+    let boxes = |by: &str| format!(r#"<rect width="9" height="9" {by}/>"#).repeat(10);
+    let cases = [
+        (
+            format!(r#"<pattern id="d" width="1" height="1">{content}</pattern>"#),
+            boxes(r##"fill="url(#d)""##),
+        ),
+        (
+            format!(r#"<clipPath id="d" clipPathUnits="objectBoundingBox">{content}</clipPath>"#),
+            boxes(r##"clip-path="url(#d)""##),
+        ),
+        (
+            format!(r#"<mask id="d">{content}</mask>"#),
+            boxes(r##"mask="url(#d)""##),
+        ),
+        (
+            format!(r#"<filter id="d">{}</filter>"#, "<feFlood/>".repeat(50)),
+            boxes(r##"filter="url(#d)""##),
+        ),
+        (
+            format!(r#"<marker id="d" markerWidth="9" markerHeight="9">{content}</marker>"#),
+            r##"<path d="M0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9" stroke="red" marker-mid="url(#d)"/>"##.to_string(),
+        ),
+    ];
+    for (definition, art) in &cases {
+        assert!(!fits(definition, art, 200), "{definition}");
+        assert!(fits(definition, art, 700), "{definition}");
+    }
+}
+
+/// A copied pattern counts what is in its SVG images. What is in a text that is not drawn does not count.
+#[test]
+fn a_copy_counts_the_content_of_an_svg_image_and_not_of_a_hidden_text() {
+    let art = r##"<rect width="9" height="9" fill="url(#d)"/>"##.repeat(10);
+    let pattern =
+        |content: &str| format!(r#"<pattern id="d" width="1" height="1">{content}</pattern>"#);
+    let drawing = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{}</svg>"#,
+        r#"<rect width="9" height="9"/>"#.repeat(50)
+    );
+    let image = format!(
+        r#"<image width="9" height="9" href="data:image/svg+xml,{}"/>"#,
+        drawing.replace('<', "&lt;").replace('"', "'")
+    );
+    assert!(!fits(&pattern(&image), &art, 200));
+    assert!(fits(&pattern(&image), &art, 700));
+
+    let spans = "<tspan>a</tspan>".repeat(50);
+    let hidden = format!(r#"<rect width="9" height="9"/><text display="none">{spans}</text>"#);
+    let masks = format!(r#"<mask id="d">{hidden}</mask>"#);
+    let art = r##"<rect width="9" height="9" mask="url(#d)"/>"##.repeat(10);
+    assert!(fits(&masks, &art, 200));
+}
+
+/// Definitions that use each other end at the limit, also when their copies would multiply at each level.
+#[test]
+fn nested_definitions_end_at_the_limit() {
+    let masks = |levels: usize| -> String {
+        (0..levels)
+            .map(|i| {
+                let by = format!(r##"mask="url(#m{})""##, i + 1);
+                let content = format!(r#"<rect width="9" height="9" {by}/>"#).repeat(10);
+                format!(r#"<mask id="m{i}">{content}</mask>"#)
+            })
+            .collect::<String>()
+            + &format!(r#"<mask id="m{levels}"><rect width="9" height="9"/></mask>"#)
+    };
+    let art = r##"<rect width="9" height="9" mask="url(#m0)"/>"##;
+    assert!(fits(&masks(2), art, 1_000));
+    assert!(!fits(&masks(12), art, 1_000));
+}
+
+/// The gradients that have the stops of one element share them, whatever number of elements is allowed.
+#[test]
+fn the_stops_of_a_gradient_are_not_copied() {
+    let stops = r#"<stop/><stop offset="1" stop-color="red"/>"#;
+    let boxes: String = (1..=5)
+        .map(|size| format!(r##"<rect width="{size}" height="9" fill="url(#b)"/>"##))
+        .collect();
+    let (tree, ..) = parse(&format!(
+        r##"<linearGradient id="a">{stops}</linearGradient>
+        <linearGradient id="b" href="#a"/>
+        <linearGradient id="l" gradientUnits="userSpaceOnUse" x2="50%" href="#a"/>
+        {}{boxes}"##,
+        in_viewports(3, USES[0])
+    ));
+    let gradients = tree.linear_gradients();
+    // One for each of the three viewports and one for each of the five boxes.
+    assert_eq!(gradients.len(), 8);
+    let first = gradients[0].stops();
+    assert_eq!(first.len(), 2);
+    let shared = (gradients.iter()).filter(|g| std::ptr::eq(g.stops(), first));
+    assert_eq!(shared.count(), 8);
 }
 
 /// The options set how many rules and declarations the style sheets of a drawing keep, and an SVG
@@ -673,6 +1021,7 @@ fn two_fonts_are_merged_where_both_end_a_cluster() {
             .map(|&(run, start, cluster_len)| Glyph {
                 id: crate::GlyphId(id),
                 byte_idx: ByteIndex::new(start),
+                first_char: None,
                 run,
                 cluster_len,
                 text: String::new(),

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_keymap::{Binding, CommandRef, Overrides, Platform, Policy};
+use craft_keymap::{Binding, CommandRef, Overrides, Platform, Policy, Profiles};
 use craft_menu::shortcuts::{HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -85,6 +85,29 @@ fn the_hold_column_records_a_hold_and_cancel_restores_the_setting() {
     assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)), "the dialog closed with OK");
     assert!(rig.shared.borrow().holds.as_ref().is_some_and(|h| h.on), "OK leaves the edited setting for the app to save");
     assert!(rig.shared.borrow().km.holds(), "and the keymap's holds as the setting says");
+}
+
+/// Escape after Save keeps the shortcut in the stored set and puts the hold setting, which is no part of a set, back as
+/// it was when the dialog opened.
+#[trial]
+fn escape_after_save_keeps_the_set_and_restores_the_hold_setting() {
+    let mut profiles = Profiles::default();
+    profiles.save_as("Mine", Overrides::new(), &fixture::builtins()).expect("room for a set");
+    let mut rig = Rig::mac_with_sets_and_holds(profiles, setting(false));
+    rig.click("Hold Shortcuts");
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Save");
+    assert!(rig.shared.borrow().holds.as_ref().is_some_and(|h| h.on), "Save leaves the switch on");
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(!rig.is_open());
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)) && !rig.has_outcome(|o| matches!(o, Outcome::Cancel)));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    let shared = rig.shared.borrow();
+    let stored = shared.sets.as_ref().and_then(|(p, _)| p.sets().get("Mine")).and_then(|set| set.get("file.save"));
+    assert_eq!(stored.map(<[String]>::to_vec), Some(vec!["F2".to_owned()]), "the set keeps what Save stored");
+    assert_eq!(shared.holds, Some(setting(false)), "the hold setting goes back");
+    assert!(!shared.km.holds(), "and the keymap's holds with it");
 }
 
 /// The row cache is keyed on the overrides, which the switch does not change: the rows follow the switch all the

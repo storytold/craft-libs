@@ -23,7 +23,9 @@ use syn::{
     Attribute, BinOp, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, FnArg, Item, Lit, Local, Macro, Member, Pat, Signature, Stmt, Token, UnOp,
 };
 
-use super::{Body, CLOSURES_DEEP, LocalClosure, SHORT_LIMIT, Words, evaluated_macro_args, finding, is_test_fn, peel};
+use super::{
+    Body, CLOSURES_DEEP, LocalClosure, LocalId, SHORT_LIMIT, Scope, StdMem, Words, evaluated_macro_args, finding, is_drop, is_test_fn, peel,
+};
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
 
@@ -82,13 +84,16 @@ pub(super) struct Declared {
     parameters: HashMap<String, Vec<bool>>,
     /// The free functions.
     functions: HashSet<String>,
+    std_mem: StdMem,
 }
 
 impl Declared {
     pub(super) fn of(tree: &syn::File) -> Self {
-        let mut declared = Self::default();
+        let mut declared = Self { std_mem: StdMem::of(tree), ..Self::default() };
         declared.visit_file(tree);
-        settle(std::mem::take(&mut declared.open), &mut declared.durations);
+        for (name, length) in settle(std::mem::take(&mut declared.open), &|name| declared.durations.get(name).copied()) {
+            declared.durations.entry(name).or_insert(length);
+        }
         declared
     }
 
@@ -114,7 +119,7 @@ impl<'ast> Visit<'ast> for Declared {
         if self.depth > 0 {
             return;
         }
-        if let Some(duration) = duration(&item.expr, &self.durations) {
+        if let Some(duration) = duration(&item.expr, &|name| self.durations.get(name).copied()) {
             self.durations.insert(item.ident.to_string(), duration);
         } else if Words::of(item.ty.to_token_stream()).has("Duration") {
             self.open.push((item.ident.to_string(), (*item.expr).clone()));
@@ -139,18 +144,19 @@ impl<'ast> Visit<'ast> for Declared {
     }
 }
 
-/// Adds the constants in `open` that are a duration to those in `known`, whatever their order. A name that `known` has stays.
-fn settle(mut open: Vec<(String, Expr)>, known: &mut HashMap<String, Duration>) {
+/// The constants in `open` that are a duration, whatever their order. `known` gives the other ones, which come first.
+fn settle(mut open: Vec<(String, Expr)>, known: &dyn Fn(&str) -> Option<Duration>) -> HashMap<String, Duration> {
+    let mut found: HashMap<String, Duration> = HashMap::new();
     // Each round knows one more constant or is the last one.
     loop {
         let left = open.len();
         open.retain(|(name, value)| {
-            let Some(length) = duration(value, known) else { return true };
-            known.entry(name.clone()).or_insert(length);
+            let Some(length) = duration(value, &|name| known(name).or_else(|| found.get(name).copied())) else { return true };
+            found.entry(name.clone()).or_insert(length);
             false
         });
         if open.len() == left {
-            return;
+            return found;
         }
     }
 }
@@ -187,7 +193,8 @@ pub(super) fn calls(sig: &Signature, block: &Block, body: &Body, owner: Option<&
 
 /// Whether `#[should_panic]` can take the panic of an `unwrap` or an `expect` after a limit that ran out: it names no
 /// message, the words of such an `unwrap`, or a text of the test itself, such as `"a reply"` in `.expect("a reply")`. The
-/// text of a `panic!` that is a statement of the test is not that of a limit.
+/// text of a `panic!` that the test reaches in any case is not that of a limit. One in a branch can be, as in
+/// `let Ok(reply) = peer.reply_within(limit) else { panic!("a reply") };`.
 fn expects_the_panic(attrs: &[Attribute], block: &Block) -> bool {
     let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("should_panic")) else { return false };
     let named = Words::of(attr.meta.to_token_stream()).strings;
@@ -196,10 +203,17 @@ fn expects_the_panic(attrs: &[Attribute], block: &Block) -> bool {
     lower.split(|c: char| !c.is_alphanumeric()).any(|word| word == "time" || word == "timed")
         || ENDED.iter().any(|ended| lower.contains(&ended.to_lowercase()))
         || UNWRAPS.iter().any(|own| own.contains(message.as_str()))
-        || block.stmts.iter().filter(|stmt| !matches!(stmt, Stmt::Macro(stmt) if is_panic(&stmt.mac))).any(|stmt| {
-            let texts = Words::of(stmt.to_token_stream()).strings;
-            texts.iter().any(|text| text.contains(message.as_str()))
-        })
+        || has_text(block, message)
+}
+
+/// Whether a statement of a block, or of a plain block in it, has a text with `message` in it, other than a `panic!`.
+fn has_text(block: &Block, message: &str) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        Stmt::Macro(stmt) if is_panic(&stmt.mac) => false,
+        Stmt::Expr(Expr::Macro(e), _) if is_panic(&e.mac) => false,
+        Stmt::Expr(Expr::Block(e), _) => has_text(&e.block, message),
+        stmt => Words::of(stmt.to_token_stream()).strings.iter().any(|text| text.contains(message)),
+    })
 }
 
 /// The findings of a function of test code. The caller knows whether it does real work.
@@ -212,7 +226,9 @@ pub(super) fn check(attrs: &[Attribute], sig: &Signature, block: &Block, declare
     }
     let mut flow = Flow {
         declared,
-        durations: declared.durations.clone(),
+        scope: Scope::default(),
+        // The function has not declared them itself.
+        durations: declared.durations.iter().map(|(name, length)| ((name.clone(), 0), *length)).collect(),
         held: HashMap::new(),
         outcomes: HashMap::new(),
         reads: HashSet::new(),
@@ -221,7 +237,7 @@ pub(super) fn check(attrs: &[Attribute], sig: &Signature, block: &Block, declare
         test: is_test_fn(attrs),
         inside: 0,
         running: 0,
-        shadowed: Vec::new(),
+        assigned: Vec::new(),
         needed: Limits::new(),
         ended: Limits::new(),
     };
@@ -243,8 +259,8 @@ type Place = (usize, usize);
 /// second place is its own too.
 type Limits = BTreeMap<(Place, Place), Span>;
 
-/// The constants and locals that are a duration, by name.
-type Durations = HashMap<String, Duration>;
+/// The constants and locals that are a duration.
+type Durations = HashMap<LocalId, Duration>;
 
 /// What an assertion or a pattern expects of a result.
 #[derive(Clone, Copy, PartialEq)]
@@ -284,45 +300,50 @@ struct Outcome {
     error: bool,
 }
 
-/// What a name stood for before a block declared another local with it.
-struct Shadowed {
-    name: String,
-    duration: Option<Duration>,
-    held: Option<Limits>,
-    outcome: Option<Outcome>,
-    closure: Option<Rc<LocalClosure<Durations>>>,
-}
-
-/// What the locals stand for at one place of a function.
+/// What the locals hold at one place of a function.
 #[derive(Clone)]
 struct State {
-    durations: HashMap<String, Duration>,
-    held: HashMap<String, Limits>,
-    outcomes: HashMap<String, Outcome>,
+    durations: Durations,
+    held: HashMap<LocalId, Limits>,
+    outcomes: HashMap<LocalId, Outcome>,
+}
+
+/// The locals that the branches of an `if` assign.
+struct Branches {
+    then: HashSet<LocalId>,
+    other: HashSet<LocalId>,
+    /// Whether there is an `else`.
+    has_other: bool,
+}
+
+impl Branches {
+    fn both_set(&self, local: &LocalId) -> bool {
+        self.then.contains(local) && self.other.contains(local)
+    }
 }
 
 struct Flow<'a> {
     declared: &'a Declared,
-    /// The constants and locals that are a duration.
-    durations: HashMap<String, Duration>,
+    scope: Scope,
+    durations: Durations,
     /// The locals that hold a limit: a struct with one, or a socket that got one.
-    held: HashMap<String, Limits>,
+    held: HashMap<LocalId, Limits>,
     /// The locals that hold the result of work under a limit.
-    outcomes: HashMap<String, Outcome>,
+    outcomes: HashMap<LocalId, Outcome>,
     /// The limits that are set for the reads of a socket.
     reads: HashSet<Place>,
     /// Where the values of each field are, in struct expressions and assignments: from the first place up to the second.
     fields: HashMap<String, Vec<(Place, Place)>>,
     /// The closures that a `let` gave a local, which run where the function calls them.
-    closures: HashMap<String, Rc<LocalClosure<Durations>>>,
+    closures: HashMap<LocalId, Rc<LocalClosure<Durations>>>,
     /// Whether the function is a test, which an error that it returns fails.
     test: bool,
     /// How many closures and `async` blocks are around the current node. A `return` in one is not that of the function.
     inside: usize,
     /// How many closures in locals are read where the function names them, one in another.
     running: usize,
-    /// What the locals of the blocks around the current node hide, in order.
-    shadowed: Vec<Shadowed>,
+    /// The local of each assignment so far, in order.
+    assigned: Vec<LocalId>,
     /// The limits that something has to finish within.
     needed: Limits,
     /// The limits that the test expects to end the work.
@@ -330,8 +351,18 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
+    /// The length of a duration, with what the names in it stand for here.
+    fn length(&self, expr: &Expr) -> Option<Duration> {
+        duration(expr, &|name| self.durations.get(&self.scope.local(name)).copied())
+    }
+
     fn is_short(&self, expr: &Expr) -> bool {
-        is_short(duration(expr, &self.durations))
+        is_short(self.length(expr))
+    }
+
+    /// The local or constant that an expression is, or is a part of.
+    fn owner(&self, expr: &Expr) -> Option<LocalId> {
+        root(expr).map(|name| self.scope.local(&name))
     }
 
     fn state(&self) -> State {
@@ -350,29 +381,31 @@ impl Flow<'_> {
     /// Goes on after the branches of an `if`: `then` is the state after the first one, and the current state is that after
     /// the other, or the one `before` both when there is no other. A short limit of either one can hold. The test can also
     /// look at a value in the condition and replace it, as in `if result.is_err() { result = again(); }`. Such a value is
-    /// the last one that a branch set, and so is each result when there is no other branch.
-    fn join(&mut self, before: &State, then: State, condition: &Words, both: bool) {
-        for (name, limits) in then.held {
-            self.held.entry(name).or_default().extend(limits);
+    /// the one that a branch set, unless both did, and so is each result when there is no other branch.
+    fn join(&mut self, then: State, condition: &Words, branches: &Branches) {
+        for (local, limits) in then.held {
+            self.held.entry(local).or_default().extend(limits);
         }
-        let names: HashSet<String> = then.durations.keys().chain(self.durations.keys()).cloned().collect();
-        for name in names {
-            let (first, second) = (then.durations.get(&name).copied(), self.durations.get(&name).copied());
-            let keeps = if condition.has(&name) {
-                second != before.durations.get(&name).copied()
+        let locals: HashSet<LocalId> = then.durations.keys().chain(self.durations.keys()).cloned().collect();
+        for local in locals {
+            let (first, second) = (then.durations.get(&local).copied(), self.durations.get(&local).copied());
+            let keeps = if condition.has(&local.0) && !branches.both_set(&local) {
+                branches.other.contains(&local)
             } else {
                 !is_short(first) || is_short(second) && second < first
             };
-            restore(&mut self.durations, &name, if keeps { second } else { first });
+            set_or_remove(&mut self.durations, local, if keeps { second } else { first });
         }
-        for (name, first) in then.outcomes {
-            let keys = |outcome: Option<&Outcome>| outcome.map(|outcome| outcome.limits.keys().copied().collect::<Vec<_>>()).unwrap_or_default();
-            let set = keys(self.outcomes.get(&name)) != keys(before.outcomes.get(&name));
-            let second = self.outcomes.entry(name.clone()).or_default();
-            if both && !condition.has(&name) {
-                second.limits.extend(first.limits);
-                second.error |= first.error;
-            } else if !set {
+        for (local, first) in then.outcomes {
+            let second = self.outcomes.entry(local.clone()).or_default();
+            if branches.has_other && !condition.has(&local.0) || branches.both_set(&local) {
+                // Only the limits of a result matter: one branch can have the error of its work, which no limit fails.
+                if first.error == second.error {
+                    second.limits.extend(first.limits);
+                } else if second.error {
+                    *second = first;
+                }
+            } else if !branches.other.contains(&local) {
                 *second = first;
             }
         }
@@ -380,42 +413,38 @@ impl Flow<'_> {
 
     /// Reads the closure in the local `name` where the function names it, with the state there. `args`: what a call gives it.
     fn run(&mut self, name: &str, args: &Punctuated<Expr, Token![,]>) {
-        // Without the closure, a function of its name in its body is not taken for it.
-        let Some(local) = self.closures.remove(name) else { return };
+        let Some(local) = self.closures.get(&self.scope.local(name)).cloned() else { return };
         if self.running == CLOSURES_DEEP {
-            self.closures.insert(name.to_owned(), local);
             return;
         }
-        let LocalClosure { closure, copies } = &*local;
-        let around = copies.clone().map(|copies| std::mem::replace(&mut self.durations, copies));
-        let given: HashSet<String> = args.iter().filter_map(root).collect();
-        let mut names = Names::default();
-        closure.inputs.iter().for_each(|input| names.visit_pat(input));
-        let outer = self.shadowed.len();
-        // A parameter is another value than the local of its name, unless the call gives it that one.
-        for name in names.0.into_iter().filter(|name| !given.contains(name)) {
-            self.declare(name, None, Limits::new(), Outcome::default());
+        let LocalClosure { closure, names, copies } = &*local;
+        let given: Vec<LocalId> = args.iter().filter_map(|arg| self.owner(arg)).collect();
+        let outer = std::mem::replace(&mut self.scope.names, names.clone());
+        let around = copies.clone().map(|copies| (std::mem::replace(&mut self.durations, copies), self.assigned.len()));
+        let mut parameters = Names::default();
+        closure.inputs.iter().for_each(|input| parameters.visit_pat(input));
+        for name in parameters.0 {
+            // A parameter is another value than the local of its name, unless the call gives it that one.
+            if let Some(local) = given.iter().find(|(local, _)| *local == name) {
+                if let Some((durations, _)) = &around {
+                    // The call gives it the length of now, not the copy that the closure took.
+                    set_or_remove(&mut self.durations, local.clone(), durations.get(local).copied());
+                }
+                self.scope.names.insert(name, local.1);
+            } else {
+                self.declare(&name, None, Limits::new(), Outcome::default());
+            }
         }
         self.inside += 1;
         self.running += 1;
         self.visit_expr(&closure.body);
         self.running -= 1;
         self.inside -= 1;
-        self.uncover(outer);
-        if let Some(durations) = around {
+        self.scope.names = outer;
+        if let Some((durations, assigned)) = around {
+            // It has set its own copies.
             self.durations = durations;
-        }
-        self.closures.insert(name.to_owned(), local);
-    }
-
-    /// Ends the locals that are declared since there were `outer` of them.
-    fn uncover(&mut self, outer: usize) {
-        while self.shadowed.len() > outer {
-            let Some(Shadowed { name, duration, held, outcome, closure }) = self.shadowed.pop() else { break };
-            restore(&mut self.durations, &name, duration);
-            restore(&mut self.held, &name, held);
-            restore(&mut self.outcomes, &name, outcome);
-            restore(&mut self.closures, &name, closure);
+            self.assigned.truncate(assigned);
         }
     }
 
@@ -439,20 +468,22 @@ impl Flow<'_> {
     }
 
     /// Declares a local or a constant in the current block.
-    fn declare(&mut self, name: String, length: Option<Duration>, held: Limits, outcome: Outcome) {
-        let duration = match length {
-            Some(length) => self.durations.insert(name.clone(), length),
-            None => self.durations.remove(&name),
-        };
-        let held = self.held.insert(name.clone(), held);
-        let outcome = self.outcomes.insert(name.clone(), outcome);
-        let closure = self.closures.remove(&name);
-        self.shadowed.push(Shadowed { name, duration, held, outcome, closure });
+    fn declare(&mut self, name: &str, length: Option<Duration>, held: Limits, outcome: Outcome) -> LocalId {
+        let local = self.scope.declare(name);
+        set_or_remove(&mut self.durations, local.clone(), length);
+        self.held.insert(local.clone(), held);
+        self.outcomes.insert(local.clone(), outcome);
+        local
+    }
+
+    /// The local that a path names, if it is a name alone.
+    fn named(&self, path: &syn::ExprPath) -> Option<LocalId> {
+        Some(self.scope.local(&path.path.get_ident()?.to_string()))
     }
 
     /// What a local holds of the result of work under a limit.
     fn told_by(&self, path: &syn::ExprPath) -> Option<&Outcome> {
-        self.outcomes.get(&path.path.get_ident()?.to_string())
+        self.outcomes.get(&self.named(path)?)
     }
 
     /// Whether an expression is the error of a result, or a part of the error.
@@ -482,7 +513,7 @@ impl Flow<'_> {
 
     /// Gives a socket its one limit for reads. The sockets in the fields of a struct have one each.
     fn limit_reads(&mut self, target: &Expr, limits: Limits, args: &Punctuated<Expr, Token![,]>) {
-        let Some(owner) = root(target) else { return };
+        let Some(owner) = self.owner(target) else { return };
         self.reads.extend(limits.keys().map(|(limit, _)| *limit));
         let mut held = self.held.remove(&owner).unwrap_or_default();
         match peel(target) {
@@ -535,7 +566,7 @@ impl Flow<'_> {
                 } else {
                     let mut limits = self.limits(expr);
                     if !READS.contains(&first_word(&name)) {
-                        let socket = root(&call.receiver).and_then(|name| self.held.get(&name));
+                        let socket = self.owner(&call.receiver).and_then(|local| self.held.get(&local));
                         limits.retain(|key, _| !(self.reads.contains(&key.0) && socket.is_some_and(|held| held.contains_key(key))));
                     }
                     of_call(expr, limits)
@@ -563,7 +594,7 @@ impl Flow<'_> {
     fn carried(&self, expr: &Expr) -> Limits {
         match peel(expr) {
             Expr::Struct(_) => self.limits(expr),
-            Expr::Path(path) => path.path.get_ident().and_then(|name| self.held.get(&name.to_string())).cloned().unwrap_or_default(),
+            Expr::Path(path) => self.named(path).and_then(|local| self.held.get(&local)).cloned().unwrap_or_default(),
             Expr::MethodCall(call) if ["by_ref", "clone", "expect", "try_clone", "unwrap"].iter().any(|same| call.method == same) => {
                 self.carried(&call.receiver)
             }
@@ -621,8 +652,8 @@ impl Flow<'_> {
 
     /// Notes that a local holds more limits.
     fn hold(&mut self, target: &Expr, limits: Limits) {
-        if let Some(name) = root(target).filter(|_| !limits.is_empty()) {
-            self.held.entry(name).or_default().extend(limits);
+        if let Some(local) = self.owner(target).filter(|_| !limits.is_empty()) {
+            self.held.entry(local).or_default().extend(limits);
         }
     }
 
@@ -684,7 +715,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
     fn visit_item(&mut self, _: &'ast Item) {}
 
     fn visit_block(&mut self, block: &'ast Block) {
-        let outer = self.shadowed.len();
+        let (outer, declared) = (self.scope.names.clone(), self.scope.declared);
         // A constant counts in the whole block, also above its line.
         let constants = block.stmts.iter().filter_map(|stmt| match stmt {
             Stmt::Item(Item::Const(item)) => Some((item.ident.to_string(), (*item.expr).clone())),
@@ -692,11 +723,17 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         });
         let constants: Vec<(String, Expr)> = constants.collect();
         for (name, _) in &constants {
-            self.declare(name.clone(), None, Limits::new(), Outcome::default());
+            self.declare(name, None, Limits::new(), Outcome::default());
         }
-        settle(constants, &mut self.durations);
+        let lengths = settle(constants, &|name| self.durations.get(&self.scope.local(name)).copied());
+        self.durations.extend(lengths.into_iter().map(|(name, length)| (self.scope.local(&name), length)));
         visit::visit_block(self, block);
-        self.uncover(outer);
+        self.scope.names = outer;
+        // The locals of the block end with it.
+        self.durations.retain(|local, _| local.1 <= declared);
+        self.held.retain(|local, _| local.1 <= declared);
+        self.outcomes.retain(|local, _| local.1 <= declared);
+        self.closures.retain(|local, _| local.1 <= declared);
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
@@ -713,13 +750,14 @@ impl<'ast> Visit<'ast> for Flow<'_> {
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         let Expr::Path(path) = peel(&call.func) else { return visit::visit_expr_call(self, call) };
-        let name = path.path.get_ident().map(ToString::to_string).unwrap_or_default();
         // `drop(clear)` calls nothing.
-        if name == "drop" && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
+        if is_drop(&path.path, &self.declared.std_mem) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
             return;
         }
         call.args.iter().for_each(|arg| self.visit_expr(arg));
-        self.run(&name, &call.args);
+        if let Some(name) = path.path.get_ident() {
+            self.run(&name.to_string(), &call.args);
+        }
     }
 
     /// Another function that gets a closure can call it.
@@ -734,11 +772,13 @@ impl<'ast> Visit<'ast> for Flow<'_> {
             && let (Some(name), Expr::Closure(closure)) = (bound_name(&local.pat), peel(&init.expr))
         {
             // What it sets counts where the function calls it, if it does.
-            let before = self.state();
+            let (before, assigned) = (self.state(), self.assigned.len());
             self.visit_expr_closure(closure);
             self.go_on_from(before);
-            self.declare(name.clone(), None, Limits::new(), Outcome::default());
-            self.closures.insert(name, LocalClosure::new(closure, &self.durations));
+            self.assigned.truncate(assigned);
+            let closure = LocalClosure::new(closure, &self.scope, &self.durations);
+            let local = self.declare(&name, None, Limits::new(), Outcome::default());
+            self.closures.insert(local, closure);
             return;
         }
         visit::visit_local(self, local);
@@ -753,11 +793,11 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         // An unwrapped value still tells how the work ended: `Client::next_event` gives `Ok(None)` after its limit.
         let error = self.is_error(&init.expr) || init.diverge.is_some() && Words::of(local.pat.to_token_stream()).has("Err");
         let outcome = Outcome { limits: self.outcome(&init.expr), error };
-        let length = duration(&init.expr, &self.durations);
+        let length = self.length(&init.expr);
         let mut names = Names::default();
         names.visit_pat(&local.pat);
         for name in names.0 {
-            self.declare(name, length, held.clone(), outcome.clone());
+            self.declare(&name, length, held.clone(), outcome.clone());
         }
     }
 
@@ -765,15 +805,16 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         visit::visit_expr_assign(self, e);
         match &*e.left {
             Expr::Path(path) => {
-                let Some(name) = path.path.get_ident().map(ToString::to_string) else { return };
+                let Some(local) = self.named(path) else { return };
                 let outcome = Outcome { limits: self.outcome(&e.right), error: self.is_error(&e.right) };
-                self.held.insert(name.clone(), self.carried(&e.right));
-                self.outcomes.insert(name.clone(), outcome);
-                let length = duration(&e.right, &self.durations);
-                restore(&mut self.durations, &name, length);
+                self.held.insert(local.clone(), self.carried(&e.right));
+                self.outcomes.insert(local.clone(), outcome);
+                self.assigned.push(local.clone());
+                let length = self.length(&e.right);
+                set_or_remove(&mut self.durations, local, length);
             }
             Expr::Field(field) => {
-                let (Some(owner), Member::Named(name)) = (root(&e.left), &field.member) else { return };
+                let (Some(owner), Member::Named(name)) = (self.owner(&e.left), &field.member) else { return };
                 let name = name.to_string();
                 let set = (names_a_limit(&name) && self.is_short(&e.right)).then(|| limit(&e.right));
                 let mut held = self.held.remove(&owner).unwrap_or_default();
@@ -803,9 +844,10 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         if !e.else_branch.as_ref().is_some_and(|(_, other)| self.fails(other)) {
             self.passes_without(&e.cond);
         }
-        let before = self.state();
+        let (before, start) = (self.state(), self.assigned.len());
         self.visit_block(&e.then_branch);
-        let then = self.go_on_from(before.clone());
+        let then = self.go_on_from(before);
+        let middle = self.assigned.len();
         if let Some((_, other)) = &e.else_branch {
             self.visit_expr(other);
         }
@@ -817,7 +859,10 @@ impl<'ast> Visit<'ast> for Flow<'_> {
             self.go_on_from(then);
             return;
         }
-        self.join(&before, then, &Words::of(e.cond.to_token_stream()), e.else_branch.is_some());
+        let set = |assigned: &[LocalId]| assigned.iter().cloned().collect();
+        let branches =
+            Branches { then: set(&self.assigned[start..middle]), other: set(&self.assigned[middle..]), has_other: e.else_branch.is_some() };
+        self.join(then, &Words::of(e.cond.to_token_stream()), &branches);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
@@ -866,7 +911,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
 
 /// The names that a pattern binds.
 #[derive(Default)]
-struct Names(Vec<String>);
+pub(super) struct Names(pub(super) Vec<String>);
 
 impl<'ast> Visit<'ast> for Names {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
@@ -950,7 +995,7 @@ impl<'ast> Visit<'ast> for Mentions<'_> {
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-        if let Some(limits) = path.path.get_ident().and_then(|name| self.flow.held.get(&name.to_string())) {
+        if let Some(limits) = self.flow.named(path).and_then(|local| self.flow.held.get(&local)) {
             self.found.extend(limits.clone());
         }
     }
@@ -978,11 +1023,11 @@ fn of_call(call: &Expr, limits: Limits) -> Limits {
     limits.into_iter().map(|((limit, _), span)| ((limit, call), span)).collect()
 }
 
-/// Puts back what a name stood for.
-fn restore<T>(names: &mut HashMap<String, T>, name: &str, value: Option<T>) {
-    match value {
-        Some(value) => _ = names.insert(name.to_owned(), value),
-        None => _ = names.remove(name),
+/// Gives a local the length of a duration, or takes away the one that it had.
+fn set_or_remove(durations: &mut Durations, local: LocalId, length: Option<Duration>) {
+    match length {
+        Some(length) => _ = durations.insert(local, length),
+        None => _ = durations.remove(&local),
     }
 }
 
@@ -1115,10 +1160,10 @@ fn is_short(duration: Option<Duration>) -> bool {
 
 /// The length of a duration that the source gives: `Duration::from_millis(650)`, a product of one and a number, a
 /// constant or a local with one, `Some(..)` of one, and a time that is this much later than another, as in
-/// `Instant::now() + LIMIT`.
-fn duration(expr: &Expr, known: &HashMap<String, Duration>) -> Option<Duration> {
+/// `Instant::now() + LIMIT`. `known` gives the length of a constant or a local by its name.
+fn duration(expr: &Expr, known: &dyn Fn(&str) -> Option<Duration>) -> Option<Duration> {
     match peel(expr) {
-        Expr::Path(path) => known.get(&path.path.segments.last()?.ident.to_string()).copied(),
+        Expr::Path(path) => known(&path.path.segments.last()?.ident.to_string()),
         Expr::Binary(e) if matches!(e.op, BinOp::Mul(_)) => {
             let times = |duration: &Expr, factor: &Expr| scaled(self::duration(duration, known)?.as_secs_f64(), number(factor)?);
             times(&e.left, &e.right).or_else(|| times(&e.right, &e.left))

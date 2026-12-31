@@ -26,6 +26,8 @@ sha2 = "0.10.9"
 [target.'cfg(unix)'.dependencies]
 # O_NONBLOCK and O_NOFOLLOW for opens that must not wait on a FIFO or follow a symlink. Constants only.
 libc = "0.2"
+# Connects without blocking, for the time limit of a connection (MIT OR Apache-2.0).
+socket2 = "0.6.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The record, lock, socket and cache files and their folders, without an inherited access control list.
@@ -34,6 +36,8 @@ craft-owner-only.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The record, lock and cache files and their folders, for the user and SYSTEM only.
 craft-platform.workspace = true
+# Tells an empty pipe from a closed one.
+craft-win32.workspace = true
 widestring = "1"
 
 [dev-dependencies]

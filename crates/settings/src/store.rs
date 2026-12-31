@@ -19,6 +19,7 @@ use crate::files::LocalStorageFiles;
 use crate::files::SettingsFiles;
 use crate::migrate::{self, LegacyFile, Upgrade};
 use crate::paths::{self, Location, Portable, Probe};
+use crate::recovery::backup_path;
 
 mod sections;
 
@@ -113,8 +114,8 @@ pub struct SettingsStore<T: Settings> {
     dir: Option<PathBuf>,
     path: Option<PathBuf>,
     doc: DocumentMut,
-    /// The document as this store last read it from disk or wrote it, before any migration run
-    /// here; the common ancestor of the three-way merge in `save`.
+    /// The common ancestor of the three-way merge in `save`: the document as last read or
+    /// written, or as it would be saved after recovery.
     base: DocumentMut,
     files: Arc<dyn SettingsFiles>,
     value: T,
@@ -160,7 +161,7 @@ impl<T: Settings> SettingsStore<T> {
     pub fn open_with(options: OpenOptions<T>) -> (Self, LoadReport) {
         let portable = Portable { markers: T::PORTABLE_MARKERS, dir: T::PORTABLE_DIR };
         let resolved = paths::resolve_named(T::APP_ID, T::FOLDER_NAME, &portable, &options.location, &options.probe);
-        let (mut store, mut report) = Self::unloaded(resolved, options.files, options.debounce);
+        let (mut store, mut report) = Self::unloaded(resolved.clone(), options.files, options.debounce);
 
         let (Some(dir), Some(path)) = (store.dir.clone(), store.path.clone()) else {
             return (store, report);
@@ -176,6 +177,25 @@ impl<T: Settings> SettingsStore<T> {
             return (store, report);
         }
         store.load(&path, &options.legacy, Damaged::MoveAside, &mut report);
+        // Write back the recovered settings only if the file still needs them.
+        if report.restored_from.is_some() && !store.is_read_only() {
+            let lock = store.files.lock(&path);
+            let needed = matches!(store.contents(&path), Ok(Contents::Blank | Contents::Damaged | Contents::Missing));
+            if needed {
+                if let Err(e) = store.save_locked(&path) {
+                    log::warn!("settings: the values from the backup are not written back: {e}");
+                }
+                report.broken_moved_to = store.moved_aside.pop();
+            }
+            // A program that takes no lock can replace the file after that look by one that this build must not overwrite.
+            // The save then makes the store read-only, and loading the file again puts the reason in the report.
+            if !needed || store.is_read_only() {
+                // Loading can take the lock to move a damaged file aside.
+                drop(lock);
+                (store, report) = Self::unloaded(resolved, store.files, store.debounce);
+                store.load(&path, &options.legacy, Damaged::MoveAside, &mut report);
+            }
+        }
         (store, report)
     }
 
@@ -183,7 +203,7 @@ impl<T: Settings> SettingsStore<T> {
     /// second process, or a read before the application's store opens. It takes the same load path, and touches
     /// nothing on disk: no folder is created, none is probed by writing (a portable folder that its permissions show as read-only falls back to the platform
     /// folder, as in `open_with`), a
-    /// damaged `config.toml` reads as defaults and stays where it is, and with no `config.toml` the legacy files are
+    /// blank or damaged `config.toml` reads as its backup, or as defaults without a good one, and stays where it is, and with no `config.toml` the legacy files are
     /// imported in memory only.
     pub fn read(options: &OpenOptions<T>) -> (T, LoadReport) {
         let portable = Portable { markers: T::PORTABLE_MARKERS, dir: T::PORTABLE_DIR };
@@ -205,6 +225,7 @@ impl<T: Settings> SettingsStore<T> {
             source: Source::Defaults,
             broken_moved_to: None,
             damaged: None,
+            restored_from: None,
             section_errors: Vec::new(),
             migrated_from: None,
             read_only: None,
@@ -255,9 +276,9 @@ impl<T: Settings> SettingsStore<T> {
         self.read_only.is_some()
     }
 
-    /// Damaged `config.toml` files found and moved aside while saving (someone broke the file
-    /// while the app was running). Drains the list; show these to the user like
-    /// [`LoadReport::broken_moved_to`].
+    /// Drains the paths where damaged `config.toml` contents were kept when a save replaced the file.
+    /// The built-in file backends keep a copy on success and leave `config.toml` in place on failure.
+    /// Failed saves add no path. See [`LoadReport::broken_moved_to`].
     pub fn take_moved_aside(&mut self) -> Vec<PathBuf> {
         std::mem::take(&mut self.moved_aside)
     }
@@ -372,37 +393,57 @@ impl<T: Settings> SettingsStore<T> {
         report.read_only = Some(reason);
     }
 
-    /// Reads the file if it happens to be readable, so a read-only store still shows the
-    /// user's values instead of defaults.
+    /// Reads the file if it happens to be readable, or its backup when the file is blank or damaged, so a
+    /// read-only store still shows the user's values instead of defaults.
     fn load_best_effort(&mut self, report: &mut LoadReport) {
-        if let Some(path) = &self.path
-            && let Ok(Some(text)) = self.read_file(path)
-            && let Ok(mut doc) = document::parse(&text)
-        {
-            let base = doc.clone();
-            // A failed migration leaves the document half-upgraded; show defaults instead.
-            let Ok(upgraded) = migrate::upgrade::<T>(&mut doc) else {
-                return;
-            };
-            let (value, errors) = document::deserialize_sections::<T>(&doc);
-            self.value = value;
-            self.doc = doc;
-            self.base = base;
-            self.seen_text = Some(text);
-            report.source = Source::File;
-            report.section_errors = errors;
-            if let Upgrade::Migrated { from } = upgraded {
-                report.migrated_from = Some(from);
-            }
+        let Some(path) = &self.path else {
+            return;
+        };
+        let backup = backup_path(path);
+        let (mut doc, text, restored_from) = match self.contents(path) {
+            Ok(Contents::Good(doc, text)) => (*doc, text, None),
+            Ok(own @ (Contents::Blank | Contents::Damaged)) => match self.contents(&backup) {
+                Ok(Contents::Good(doc, text)) => (*doc, text, Some(backup)),
+                _ if matches!(own, Contents::Blank) => (DocumentMut::new(), String::new(), None),
+                _ => return,
+            },
+            Ok(Contents::Missing) | Err(_) => return,
+        };
+        let base = doc.clone();
+        // A failed migration leaves the document half-upgraded; show defaults instead.
+        let Ok(upgraded) = migrate::upgrade::<T>(&mut doc) else {
+            return;
+        };
+        let (value, errors) = document::deserialize_sections::<T>(&doc);
+        self.value = value;
+        self.doc = doc;
+        self.base = base;
+        self.seen_text = Some(text);
+        report.source = Source::File;
+        report.restored_from = restored_from;
+        report.section_errors = errors;
+        if let Upgrade::Migrated { from } = upgraded {
+            report.migrated_from = Some(from);
         }
     }
 
     /// Loads `config.toml` at `path`, or with none the first of the `legacy` files that imports. An imported or
     /// upgraded value marks the store dirty, so an opened store saves it.
     fn load(&mut self, path: &Path, legacy: &[LegacyFile<T>], damaged: Damaged, report: &mut LoadReport) {
-        match self.read_file(path) {
-            Ok(Some(text)) => self.load_text(path, &text, damaged, report),
-            Ok(None) => {
+        match self.contents(path) {
+            Ok(Contents::Good(doc, text)) => self.adopt(*doc, &text, report),
+            Ok(Contents::Blank) => {
+                if !self.restore(path, report) {
+                    self.adopt(DocumentMut::new(), "", report);
+                }
+            }
+            Ok(Contents::Damaged) => {
+                report.damaged = Some(path.to_path_buf());
+                if !self.restore(path, report) && damaged == Damaged::MoveAside {
+                    self.move_damaged_aside(path, report);
+                }
+            }
+            Ok(Contents::Missing) => {
                 if let Some((value, errors, from)) = migrate::import_legacy(&*self.files, legacy, &mut report.section_errors) {
                     self.value = value;
                     self.dirty = true;
@@ -414,20 +455,54 @@ impl<T: Settings> SettingsStore<T> {
         }
     }
 
-    fn load_text(&mut self, path: &Path, text: &str, damaged: Damaged, report: &mut LoadReport) {
-        let mut doc = match document::parse(text) {
-            Ok(doc) => doc,
-            Err(_) => {
-                report.damaged = Some(path.to_path_buf());
-                if damaged == Damaged::MoveAside {
-                    match self.files.move_aside(path) {
-                        Ok(moved) => report.broken_moved_to = Some(moved),
-                        Err(e) => self.set_read_only(report, ReadOnlyReason::CannotMoveAside(e)),
+    /// Takes the values from the backup of the blank or damaged file at `path` and marks the store dirty, so an
+    /// opened store writes them back; that save moves a damaged file aside. A backup that exists but cannot be used
+    /// makes the store read-only, so no later save replaces it. `false` when there is no backup, or it is blank or
+    /// damaged too.
+    fn restore(&mut self, path: &Path, report: &mut LoadReport) -> bool {
+        let backup = backup_path(path);
+        match self.contents(&backup) {
+            Ok(Contents::Good(doc, text)) => {
+                self.adopt(*doc, &text, report);
+                // A failed migration keeps the defaults.
+                if report.source == Source::File {
+                    // A good file written during recovery takes precedence over the backup.
+                    let mut base = self.doc.clone();
+                    if merge_into(&mut base, &self.value).is_ok() {
+                        set_schema_version(&mut base, T::SCHEMA_VERSION);
+                        self.base = base;
                     }
+                    self.seen_text = None;
+                    report.restored_from = Some(backup);
+                    self.dirty = true;
                 }
-                return;
+                true
             }
-        };
+            Ok(_) => false,
+            Err(e) => {
+                self.set_read_only(report, ReadOnlyReason::Unreadable(backup_unreadable(&e)));
+                true
+            }
+        }
+    }
+
+    /// Moves the damaged file at `path` aside. The files' lock is held and the file read again first, because another
+    /// process may have replaced it by a good one, which is loaded.
+    fn move_damaged_aside(&mut self, path: &Path, report: &mut LoadReport) {
+        let _lock = self.files.lock(path);
+        match self.contents(path) {
+            Ok(Contents::Damaged) => match self.files.move_aside(path) {
+                Ok(moved) => report.broken_moved_to = Some(moved),
+                Err(e) => self.set_read_only(report, ReadOnlyReason::CannotMoveAside(e)),
+            },
+            Ok(Contents::Good(doc, text)) => self.adopt(*doc, &text, report),
+            Ok(Contents::Missing | Contents::Blank) => {}
+            Err(e) => self.set_read_only(report, ReadOnlyReason::Unreadable(e)),
+        }
+    }
+
+    /// Upgrades and repairs `doc`, parsed from `text`, and takes the values from it.
+    fn adopt(&mut self, mut doc: DocumentMut, text: &str, report: &mut LoadReport) {
         let base = doc.clone();
         match migrate::upgrade::<T>(&mut doc) {
             Ok(Upgrade::Current) => {}
@@ -463,9 +538,14 @@ impl<T: Settings> SettingsStore<T> {
             return Ok(());
         };
         // Held from the disk check to the write, so another process saving at the same moment waits instead of
-        // writing over the changes this save merges in. An early return releases it.
-        let lock = self.files.lock(&path);
-        let (on_disk, theirs) = self.check_disk(&path)?;
+        // writing over the changes this save merges in.
+        let _lock = self.files.lock(&path);
+        self.save_locked(&path)
+    }
+
+    /// The save itself, for a store that can write. The caller holds the files' lock.
+    fn save_locked(&mut self, path: &Path) -> Result<(), SettingsError> {
+        let (on_disk, theirs) = self.check_disk(path)?;
         // The merge is staged on a copy and only kept once the file is written, so a save that fails leaves the
         // document, the value and the baseline as they were, and the next save merges the disk again.
         let mut doc = self.doc.clone();
@@ -481,12 +561,13 @@ impl<T: Settings> SettingsStore<T> {
             return Err(SettingsError::Io(too_large()));
         }
         match on_disk {
-            OnDisk::Keep => {}
-            OnDisk::Backup(old) => self.files.write_backup(&path, &old)?,
-            OnDisk::MoveAside => self.moved_aside.push(self.files.move_aside(&path)?),
+            OnDisk::Keep => self.files.write(path, &text)?,
+            OnDisk::Backup(old) => {
+                self.files.write_backup(path, &old)?;
+                self.files.write(path, &text)?;
+            }
+            OnDisk::MoveAside => self.moved_aside.push(self.files.replace_damaged(path, &text)?),
         }
-        self.files.write(&path, &text)?;
-        drop(lock);
         self.doc = doc;
         if let Some(theirs) = theirs {
             let (ours, _) = document::deserialize_sections::<T>(&self.doc);
@@ -513,17 +594,21 @@ impl<T: Settings> SettingsStore<T> {
     /// and its document, upgraded to this build's schema, when another instance or a hand edit
     /// changed it since this store last read or wrote it.
     ///
-    /// `save` holds the files' lock ([`SettingsFiles::lock`]) around this check and its write, so two
-    /// processes saving at once take turns, and merges this store's changes since its base into that
-    /// document ([`merge_changes`]), so the other writer's comments, unknown keys and settings survive.
+    /// The caller of `save_locked` holds the files' lock ([`SettingsFiles::lock`]) across this check
+    /// and the write. `save_locked` merges this store's changes since its base into the disk document
+    /// ([`merge_changes`]), so the other writer's comments, unknown keys and settings survive.
     /// The lock is advisory and waits a bounded time; past that the save goes ahead. A file that no longer parses is moved aside (the edit
     /// is kept, the previous backup stays), and a file from a newer build, one whose migration
     /// fails, or one larger than [`MAX_CONFIG_BYTES`] makes the store read-only instead of
     /// overwriting it, the same as at startup.
     fn check_disk(&mut self, path: &Path) -> Result<(OnDisk, Option<DocumentMut>), SettingsError> {
-        let text = match self.read_file(path) {
-            Ok(Some(text)) => text,
-            Ok(None) => return Ok((OnDisk::Keep, None)),
+        let (mut doc, text) = match self.contents(path) {
+            Ok(Contents::Good(doc, text)) => (*doc, text),
+            // A blank file parses as an empty document, and adopting that below would replace this store's document,
+            // with every comment and unknown key the app does not manage. It is not an edit to adopt: keep what this
+            // store loaded, and leave the file and its backup alone.
+            Ok(Contents::Missing | Contents::Blank) => return Ok((OnDisk::Keep, None)),
+            Ok(Contents::Damaged) => return Ok((OnDisk::MoveAside, None)),
             // Same as at startup: leave the oversized file untouched and stop saving.
             Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
                 let why = ReadOnlyReason::Unreadable(e).to_string();
@@ -531,16 +616,6 @@ impl<T: Settings> SettingsStore<T> {
                 return Err(SettingsError::ReadOnly(why));
             }
             Err(e) => return Err(e.into()),
-        };
-        // A blank file still parses, so adopting it below would replace this store's document --
-        // and with it every comment and unknown key the app does not manage -- with an empty one;
-        // blank text is never written as a backup either, so the content would be lost. A blank
-        // file is not an edit to adopt: keep what this store loaded and leave the file alone.
-        if text.trim().is_empty() {
-            return Ok((OnDisk::Keep, None));
-        }
-        let Ok(mut doc) = document::parse(&text) else {
-            return Ok((OnDisk::MoveAside, None));
         };
         let changed = self.seen_text.as_deref() != Some(text.as_str());
         if changed {
@@ -562,6 +637,24 @@ impl<T: Settings> SettingsStore<T> {
         Ok((OnDisk::Backup(text), changed.then_some(doc)))
     }
 
+    /// Reads and parses the settings file or backup at `path`. An error is a failed read, not a damaged file.
+    fn contents(&self, path: &Path) -> io::Result<Contents> {
+        let text = match self.read_file(path) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(Contents::Missing),
+            // Not UTF-8, as when a file is cut off inside a character.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(Contents::Damaged),
+            Err(e) => return Err(e),
+        };
+        if text.trim().is_empty() {
+            return Ok(Contents::Blank);
+        }
+        Ok(match document::parse(&text) {
+            Ok(doc) => Contents::Good(Box::new(doc), text),
+            Err(_) => Contents::Damaged,
+        })
+    }
+
     /// Reads the file at `path` through the store's files. Text larger than [`MAX_CONFIG_BYTES`]
     /// fails with `ErrorKind::FileTooLarge`, from any [`SettingsFiles`]; `DiskFiles` stops
     /// reading at the limit, so an oversized file is not read into memory.
@@ -572,6 +665,18 @@ impl<T: Settings> SettingsStore<T> {
         }
         Ok(text)
     }
+}
+
+/// What a settings file or its backup holds; see [`SettingsStore::contents`].
+enum Contents {
+    /// There is no file.
+    Missing,
+    /// Nothing but white space.
+    Blank,
+    /// Not UTF-8 or not TOML.
+    Damaged,
+    /// The parsed document and its text.
+    Good(Box<DocumentMut>, String),
 }
 
 /// What a save does with the file on disk before writing; see [`SettingsStore::check_disk`].
@@ -587,6 +692,11 @@ enum OnDisk {
 /// The `ErrorKind::FileTooLarge` error for a file larger than [`MAX_CONFIG_BYTES`].
 pub(crate) fn too_large() -> io::Error {
     io::Error::new(io::ErrorKind::FileTooLarge, format!("file is larger than {MAX_CONFIG_BYTES} bytes"))
+}
+
+/// `e`, from reading the backup, with a message that says which file it is about.
+fn backup_unreadable(e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("it is blank or damaged, and its backup cannot be read: {e}"))
 }
 
 /// What a store with no file holds as its base: the defaults, so only a change from them counts

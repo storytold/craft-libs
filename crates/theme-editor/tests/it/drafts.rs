@@ -1,7 +1,7 @@
 //! Draft records: written on the timer, read back by the next run with the source, stamp, base and draft they held.
 
 use crate::fixtures::library_session;
-use craft_host::{InlineJobs, Jobs, ManualJobs, NoPickFiles};
+use craft_host::{FileError, Files, InlineJobs, Jobs, ManualJobs, NoPickFiles, PendingPick, PickId, PickRequest, Picked, WriteIntent};
 use craft_settings::{DiskFiles, SettingsFiles};
 use craft_theme::edit::{Edit, PinSlot};
 use craft_theme::{ColorToken, Mode, Rgba};
@@ -47,6 +47,43 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     assert!(written.contains("kept by every write"), "an unknown key of the loaded file survives the write: {written}");
 }
 
+/// The file system, on which no file may be read.
+#[derive(Default)]
+struct DeniedReads(NoPickFiles);
+
+impl Files for DeniedReads {
+    fn pick(&self, request: PickRequest) -> PickId {
+        self.0.pick(request)
+    }
+    fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.0.take_answer(id)
+    }
+    fn forget(&self, id: PickId) {
+        self.0.forget(id);
+    }
+    fn pending_pick(&self) -> Option<PendingPick> {
+        self.0.pending_pick()
+    }
+    fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        Err(FileError::PermissionDenied(path.to_owned()))
+    }
+    fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
+        self.0.write(path, bytes, intent)
+    }
+    fn last_folder(&self, purpose: &str) -> Option<PathBuf> {
+        self.0.last_folder(purpose)
+    }
+    fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
+        self.0.save(request, bytes)
+    }
+    fn can_pick(&self) -> bool {
+        self.0.can_pick()
+    }
+    fn browser_saves(&self) -> bool {
+        self.0.browser_saves()
+    }
+}
+
 /// A record in the recovery folder that cannot be read is noted and stays for a later restore. One that another window of
 /// the app removed since the folder was listed is no fault.
 #[trial]
@@ -55,20 +92,9 @@ fn a_restore_notes_a_draft_file_it_cannot_read() {
     let mut sessions = Sessions::default();
     sessions.open(library_session()).edit(panel(70)).unwrap();
     Drafts::open(dir.path()).unwrap().flush(&sessions);
-    let record = |entry: io::Result<std::fs::DirEntry>| {
-        let path = entry.unwrap().path();
-        (path.extension() == Some(craft_theme_editor::drafts::EXTENSION.as_ref())).then_some(path)
-    };
-    let record = std::fs::read_dir(dir.path()).unwrap().find_map(record).expect("the draft's record");
-    let aside = dir.path().join("aside");
-    std::fs::rename(&record, &aside).unwrap();
-    // Reading a folder as a file fails on every system.
-    std::fs::create_dir(&record).unwrap();
     let mut drafts = Drafts::open(dir.path()).unwrap();
-    assert!(drafts.restore(&NoPickFiles::default()).is_empty(), "the record cannot be read");
+    assert!(drafts.restore(&DeniedReads::default()).is_empty(), "the record cannot be read");
     assert!(drafts.take_note().is_some(), "the failed read is noted");
-    std::fs::remove_dir(&record).unwrap();
-    std::fs::rename(&aside, &record).unwrap();
     assert!(drafts.restore(&craft_host::ScriptedFiles::default()).is_empty(), "a file service that does not find the record");
     assert_eq!(drafts.take_note(), None, "a record that is gone is not noted");
     assert_eq!(drafts.restore(&NoPickFiles::default()).len(), 1, "a later restore brings the draft back");
@@ -1554,6 +1580,25 @@ fn a_discard_keeps_an_equal_draft_another_window_wrote_since() {
     assert!(records_in(&memory).contains_key("zinc-theme"), "the other window's record is still there");
 }
 
+/// The last draft that is discarded while the item is blank stays discarded, though the item's backup still has it.
+#[trial]
+fn a_draft_discarded_from_a_blank_item_does_not_come_back_from_the_backup() {
+    let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+    for blank in ["", " \n"] {
+        let memory = Arc::new(craft_settings::testing::MemoryFiles::new());
+        let (_, zinc) = write_the_zinc_draft(&memory);
+        let mut drafts = in_memory(&memory);
+        let restored: Vec<SessionKey> = drafts.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(restored, vec![zinc.clone()], "the draft is restored");
+        let text = memory.text(&config).expect("the item");
+        memory.put_bytes(craft_settings::recovery::backup_path(&config), text);
+        memory.put_bytes(&config, blank);
+        drafts.discard(zinc);
+        assert_eq!(drafts.take_note(), None, "the removal is written: {blank:?}");
+        assert_eq!(restored_keys(&memory), Vec::new(), "the draft stays away: {blank:?}");
+    }
+}
+
 /// When another window removes the newer of a theme file's two records after this window opened the item, the older one
 /// under the bare theme id is restored.
 #[trial]
@@ -1660,18 +1705,25 @@ fn a_file_record_under_the_bare_id_is_restored_beside_a_damaged_one_under_the_fi
     assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![own], "it is under the file's key");
 }
 
-/// An item that is damaged before the restore reads it again says nothing about the records, so the draft is restored.
+/// An item that is damaged or blank before the restore reads it again says nothing about the records, so the draft is
+/// restored as this window read it, also when the item has an older backup.
 #[trial]
 fn a_restore_keeps_the_draft_when_the_item_is_damaged_before_it() {
-    let elsewhere = tempfile::tempdir().unwrap();
-    let path = elsewhere.path().join("copy.json");
-    let (memory, _, file) = raced_legacy_record(&path);
-    let id = library_session().id().as_str().to_owned();
-    let mut late = in_memory(&memory);
-    memory.put_bytes(Path::new(DIR).join(craft_settings::store::CONFIG_FILE), b"records = [[".to_vec());
-    let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
-    assert_eq!(restored, vec![file], "the draft is restored");
-    assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![file_key(&id, &path)], "the record is under the file's key");
+    let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+    for (text, backup) in [("records = [[", None), ("records = [[", Some("schema_version = 1\n")), ("", None), ("", Some("schema_version = 1\n"))] {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("copy.json");
+        let (memory, _, file) = raced_legacy_record(&path);
+        let id = library_session().id().as_str().to_owned();
+        let mut late = in_memory(&memory);
+        memory.put_bytes(&config, text);
+        if let Some(backup) = backup {
+            memory.put_bytes(craft_settings::recovery::backup_path(&config), backup);
+        }
+        let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(restored, vec![file], "the draft is restored: {text:?} {backup:?}");
+        assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![file_key(&id, &path)], "the record is under the file's key");
+    }
 }
 
 /// An item whose records do not decode says nothing about them either: the draft is restored, and its record is written

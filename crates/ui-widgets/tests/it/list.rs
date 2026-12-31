@@ -1379,6 +1379,31 @@ fn picks_in(seen: &Events) -> usize {
     seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Selection { .. })).count()
 }
 
+/// With `menu_moves_lead(false)` neither a secondary nor a middle press on a row moves the lead, also where they pick.
+#[trial]
+fn only_a_primary_press_moves_the_lead_where_a_menu_does_not() {
+    use craft_ui::testing::pointer;
+    for moves in [true, false] {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Brushes").menu_moves_lead(moves).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let leads = |fixture: &mut Fixture, row: usize, button: fn(egui::Pos2, bool) -> egui::Event| {
+            let at = fixture.by_label(NAMES[row]).expect("the row").rect.center();
+            seen.borrow_mut().clear();
+            fixture.frame(vec![pointer::moved(at), button(at, true)]).frame(vec![button(at, false)]).idle(1);
+            seen.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, .. } if *key == row))
+        };
+        assert_eq!(leads(&mut fixture, 1, pointer::middle), moves, "a middle press");
+        assert_eq!(leads(&mut fixture, 2, pointer::secondary), moves, "a secondary press");
+    }
+}
+
 /// A list with `primary_picks` picks a row on a primary press only: a secondary press asks for the row's menu and
 /// leaves the selection, and a middle press picks nothing. Without it, the secondary press picks the row it lands on.
 #[trial]
@@ -2244,7 +2269,7 @@ fn a_link_in_a_cell_is_as_wide_as_its_text_and_a_press_past_it_acts_on_the_row()
 /// A row's label band takes the toggle columns it leaves empty next to it, up to the nearest toggle it fills: a row
 /// without toggles starts its label at the row's start, a row with the first toggle only starts it inside the second
 /// column, and a row with both starts it past them. A row without toggles that keeps its label in the label column
-/// starts it past them too.
+/// starts it past them too. A row that keeps a toggle column empty starts its label as a row with that toggle does.
 #[trial]
 fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
     use craft_behavior::{ColumnKey, ColumnWidth};
@@ -2254,13 +2279,13 @@ fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
     const INCLUDE: ColumnKey = ColumnKey::new("include");
     const DIALOG: ColumnKey = ColumnKey::new("dialog");
     const NAME: ColumnKey = ColumnKey::new("name");
-    const LABELS: [&str; 4] = ["Set", "Action", "Step", "Tip"];
+    const LABELS: [&str; 6] = ["Set", "Action", "Step", "Tip", "Empty action", "Plain step"];
     let ends = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
     let held = ends.clone();
     let mut fixture = Fixture::new(move |ui| {
         let toggle = |key| ColumnSpec::toggle(key, "", ToggleColumn::default());
         let columns = vec![toggle(INCLUDE), toggle(DIALOG), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
-        let keys = [0_usize, 1, 2, 3];
+        let keys = [0_usize, 1, 2, 3, 4, 5];
         let source = keyed(&keys, |key: &usize| *key);
         let _ = List::new("Actions").columns(columns).show_items(ui, &source, &mut |key, icx| {
             let end = |column| icx.cell(&column).map_or(0.0, |cell| cell.right());
@@ -2271,11 +2296,13 @@ fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
                 0 => row,
                 1 => row.toggle(check(INCLUDE)),
                 2 => row.toggle(check(INCLUDE)).toggle(check(DIALOG)),
-                _ => row.in_label_column(),
+                3 => row.in_label_column(),
+                4 => row.keep_column(INCLUDE),
+                _ => row.toggle(check(INCLUDE)).keep_column(DIALOG),
             }
         });
     });
-    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.room(Vec2::new(300.0, 300.0));
     fixture.settle();
     let shapes = fixture.frame_shapes();
     let start = |label: &str| {
@@ -2292,6 +2319,99 @@ fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
     assert!(start("Action") > include && start("Action") < dialog, "a row with the first toggle starts its label in the second column");
     assert!(start("Step") > dialog, "a row with both toggles starts its label past them");
     assert!(start("Tip") > dialog, "a row that keeps its label in the label column leaves the toggle columns empty");
+    assert_eq!(start("Empty action"), start("Action"), "a row that keeps the first toggle column starts its label as one with that toggle");
+    assert_eq!(start("Plain step"), start("Step"), "a row that keeps the second toggle column starts its label past both");
+}
+
+/// Empty toggle columns outside the label span take as much room from wrapped lines as filled columns do.
+#[trial]
+fn wrapped_lines_respect_empty_toggle_columns_outside_the_label_span() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    const FIRST: ColumnKey = ColumnKey::new("first");
+    const SECOND: ColumnKey = ColumnKey::new("second");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const LABELS: [&str; 4] = ["Both", "Kept", "In name", "First"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let toggle = |key| ColumnSpec::toggle(key, "", ToggleColumn::default());
+        let columns = vec![toggle(FIRST), toggle(SECOND), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let check = |column| ToggleCell::check(column, ToggleState::On, "Include {row}");
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone());
+            match key {
+                0 => row.toggle(check(FIRST)).toggle(check(SECOND)),
+                1 => row.keep_column(SECOND),
+                2 => row.in_label_column(),
+                _ => row.toggle(check(FIRST)),
+            }
+        });
+    });
+    fixture.room(Vec2::new(170.0, 600.0)).settle();
+    let [both, kept, in_name, first] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+    assert!(both > first, "spanning the empty toggle column leaves fewer wrapped lines");
+    assert_eq!(kept, both, "keeping the second column leaves both columns outside the label span");
+    assert_eq!(in_name, both, "confining the label to its own column leaves both toggle columns outside its span");
+}
+
+/// A row outside a collection that keeps a column empty starts its label where the row with a toggle in that column does.
+#[trial]
+fn a_row_on_its_own_keeps_a_column_empty() {
+    use craft_behavior::ColumnKey;
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::ToggleCell;
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let start = |dress: fn(ListRow<'static>) -> ListRow<'static>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let (origin, height) = (ui.cursor().min, 24.0);
+            let cells = [
+                (EYE, egui::Rect::from_min_size(origin, Vec2::splat(height))),
+                (NAME, egui::Rect::from_min_size(origin + Vec2::new(height, 0.0), Vec2::new(200.0, height))),
+            ];
+            dress(ListRow::new("Layer 1").cells(&cells)).show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 100.0)).settle();
+        fixture.texts().iter().find(|text| text.text == "Layer 1").expect("the label shows").rect.left()
+    };
+    let toggled = start(|row| row.toggle(ToggleCell::eye(EYE, true)));
+    assert_eq!(start(|row| row.keep_column(EYE)), toggled, "the kept column stays empty");
+    assert_eq!(start(|row| row.keep_column(EYE).keep_column(EYE)), toggled, "keeping it twice takes no more room");
+    let bare = start(|row| row);
+    assert!(bare < toggled, "without it the label starts in the first column");
+    assert_eq!(start(|row| row.keep_column(ColumnKey::new("hidden"))), bare, "a column the row does not list changes nothing");
+}
+
+/// A kept toggle column after the label takes as much room from the label's wrapped lines as a toggle in it does.
+#[trial]
+fn a_kept_column_after_the_label_stays_empty() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::ToggleCell;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const LABELS: [&str; 3] = ["Shown", "Kept", "Bare"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)), ColumnSpec::toggle(EYE, "", ToggleColumn::default())];
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone());
+            match key {
+                0 => row.toggle(ToggleCell::eye(EYE, true)),
+                1 => row.keep_column(EYE),
+                _ => row,
+            }
+        });
+    });
+    fixture.room(Vec2::new(140.0, 600.0)).settle();
+    let [shown, kept, bare] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+    assert_eq!(kept, shown, "the kept column leaves the lines as narrow as a toggle does");
+    assert!(kept > bare, "without it the lines take the column's room");
 }
 
 /// In a list of toggle columns only, the label takes the room past the last column: it shows whole, as measure counts
@@ -4117,6 +4237,40 @@ fn document_rows_take_the_documents_size_and_alignment() {
     assert!(start.center().x < start_row.center().x, "a start-aligned label starts at the row's start: {start:?} in {start_row:?}");
     assert!(plain.center().x < plain_row.center().x, "a row of UI text keeps its label at the start: {plain:?} in {plain_row:?}");
     assert!((centred.center().x - centred_row.center().x).abs() < 1.0, "a centred label centres on the row: {centred:?} in {centred_row:?}");
+}
+
+/// A row of document text shows its further shortcuts only when its whole label fits beside them, measured at the
+/// document's size and where its alignment puts it. The first shortcut always shows.
+#[trial]
+fn a_document_row_keeps_its_whole_label_before_its_further_shortcuts() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::list::DocumentRows;
+    use craft_ui::primitives::HAlign;
+    const LABEL: &str = "Quarterly figures";
+    const KEYS: [&str; 3] = ["Ctrl+Shift+F1", "Ctrl+Shift+F2", "Ctrl+Shift+F3"];
+    for align in [HAlign::Start, HAlign::Center] {
+        // The shortcuts that show in a list `width` wide, and whether the whole label does.
+        let shown_in = |width: f32| {
+            let mut fixture = Fixture::new(move |ui| {
+                let keys = [0_usize];
+                let source = keyed(&keys, |key: &usize| *key);
+                let list = List::new("Fields").document_rows(DocumentRows::new(FontRef::proportional(), 32.0, align));
+                let chords = KEYS.map(|key| (key.to_owned(), key.to_owned()));
+                let _ = list.show_items(ui, &source, &mut |_, _| ListRow::new(LABEL).trailing_chords(chords.clone()));
+            });
+            fixture.room(Vec2::new(width, 300.0));
+            fixture.settle();
+            let shown = KEYS.iter().filter(|key| painted_at(&fixture.frame_shapes(), key).is_some()).count();
+            let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label paints");
+            (shown, !label.elided && label.clip.expand(0.5).contains_rect(label.rect))
+        };
+        let seen: Vec<(usize, bool)> = (0..60).map(|at| shown_in(200.0 + 20.0 * at as f32)).collect();
+        assert_eq!(seen.first(), Some(&(1, false)), "{align:?}: a narrow row keeps the first shortcut");
+        assert_eq!(seen.last(), Some(&(3, true)), "{align:?}: a wide row shows everything");
+        let cut: Vec<_> = seen.iter().filter(|(shown, whole)| *shown > 1 && !whole).collect();
+        assert_eq!(cut, Vec::<&(usize, bool)>::new(), "{align:?}: {seen:?}");
+        assert!(seen.is_sorted_by_key(|(shown, _)| *shown), "{align:?}: {seen:?}");
+    }
 }
 
 /// The texts among `names` the latest frame painted, top to bottom.

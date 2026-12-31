@@ -2666,7 +2666,7 @@ mod tests {
 
     use crate::{
         curve,
-        geom::Point,
+        geom::{Point, signed_area},
         perturbation::{
             F64Perturbation, Perturbation, PointPerturbation, f64_perturbation, perturbation,
             realize_perturbation,
@@ -3120,10 +3120,9 @@ mod tests {
     }
 
     fn total_area(contours: &crate::topology::Contours) -> f64 {
-        use kurbo::Shape;
         contours
             .contours()
-            .map(|c| c.path.area())
+            .map(|c| signed_area(&c.path))
             .sum::<f64>()
             .abs()
     }
@@ -3165,10 +3164,7 @@ mod tests {
         }
         let mut wave = BezPath::new();
         closed_polygon(&mut wave, &points);
-        let expected = {
-            use kurbo::Shape;
-            wave.area().abs()
-        };
+        let expected = signed_area(&wave).abs();
 
         let out = crate::binary_op(
             &wave,
@@ -3284,8 +3280,8 @@ mod tests {
                 assert!((0..=5).contains(w), "winding number {w} on {idx:?}");
             }
         }
-        assert_eq!(top.contours(|w| *w != 0).contours().count(), 1);
-        assert!(top.contours(|w| *w == 5).contours().count() > 0);
+        assert_eq!(top.try_contours(|w| *w != 0).unwrap().contours().count(), 1);
+        assert!(top.try_contours(|w| *w == 5).unwrap().contours().count() > 0);
         let bbox = top.bounding_box();
         let corners = [(bbox.x0, 450.0), (bbox.y0, 450.0), (bbox.x1, 550.0), (bbox.y1, 550.0)];
         for (got, want) in corners {
@@ -3362,7 +3358,7 @@ mod tests {
         .unwrap();
         let top =
             crate::topology::Topology::<i32>::from_path(&path, 1.3655076163260652e-2).unwrap();
-        assert_eq!(top.contours(|w| *w != 0).contours().count(), 4);
+        assert_eq!(top.try_contours(|w| *w != 0).unwrap().contours().count(), 4);
     }
 
     #[test]
@@ -3440,12 +3436,15 @@ mod tests {
             let contour_paths = |path: &BezPath| -> Vec<BezPath> {
                 Topology::from_path(path, 1e-6)
                     .unwrap()
-                    .contours(|w| *w != 0)
+                    .try_contours(|w| *w != 0)
+                    .unwrap()
                     .contours()
                     .map(|c| c.path.clone())
                     .collect()
             };
-            assert_eq!(contour_paths(&path), contour_paths(&shape));
+            let expected = contour_paths(&shape);
+            assert_eq!(expected.len(), 1);
+            assert_eq!(contour_paths(&path), expected);
         }
     }
 
@@ -3494,7 +3493,7 @@ mod tests {
                 .collect();
 
             let top = Topology::from_path(&input, 1e-6).unwrap();
-            let contours = top.contours(|w| *w != 0);
+            let contours = top.try_contours(|w| *w != 0).unwrap();
             for i in 0..64 {
                 for j in 0..64 {
                     let p = kurbo::Point::new(i as f64 / 8.0 + 0.0137, j as f64 / 8.0 + 0.0291);
@@ -3573,11 +3572,11 @@ mod tests {
         assert_stored_at_most(&path, 2 * n as usize);
 
         let top = crate::topology::Topology::<i32>::from_path(&path, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         assert_eq!(contours.contours().count(), n as usize);
         let area: f64 = contours
             .contours()
-            .map(|c| kurbo::Shape::area(&c.path).abs())
+            .map(|c| signed_area(&c.path).abs())
             .sum();
         assert!((area - f64::from(n) * 1500.0).abs() < 1e-3, "area {area}");
     }
@@ -3643,7 +3642,7 @@ mod tests {
         assert_stored_at_most(&path, 2 * n as usize);
 
         let top = crate::topology::Topology::<i32>::from_path(&path, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         assert_eq!(contours.contours().count(), n as usize);
     }
 
@@ -4163,7 +4162,6 @@ mod tests {
     #[test]
     fn removal_scan_skips_segments_that_end() {
         use crate::{BinaryOp, FillRule, binary_op_with_eps, topology::Topology};
-        use kurbo::Shape as _;
 
         fn poly(pts: &[(f64, f64)]) -> BezPath {
             let mut path = BezPath::new();
@@ -4190,7 +4188,7 @@ mod tests {
 
         let out =
             binary_op_with_eps(&a, &b, FillRule::NonZero, BinaryOp::Intersection, eps).unwrap();
-        let area: f64 = out.contours().map(|c| c.path.area()).sum();
+        let area: f64 = out.contours().map(|c| signed_area(&c.path)).sum();
         assert!(
             (area.abs() - 1.125).abs() < 1e-4,
             "intersection area {area}"

@@ -1,6 +1,7 @@
 use super::index::{RectIndex, segment_footprint};
 use super::map::{build, filled_faces};
 use super::*;
+use crate::addons::pathtools::slice;
 use crate::boolean::fill_bezpath;
 use crate::pathfinder::Found;
 use crate::{FilledSweep, PathOpsError};
@@ -437,8 +438,9 @@ fn on_one_line(sp: &SubPath) -> bool {
 /// that runs all the way round takes its subpath. Where the subpath crosses itself, only the pass
 /// the piece runs along goes, so the loop of one curve can be cut out of it. With `fill_closes`, open subpaths that enclose an
 /// area ([`encloses_area`]) run on round an invisible, straight closing edge, as the Shape Builder
-/// sees a filled path: a piece may run over it, and it never comes back as a visible segment. None when
-/// the piece doesn't lie on `path` within `tol`.
+/// sees a filled path: a piece may run over it, and it never comes back as a visible segment. Where
+/// several subpaths pass the middle of the piece, it is cut from the nearest one that it lies on from
+/// end to end. None when it lies on none of them within `tol`.
 pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) -> Option<PathData> {
     let n = piece.segment_count();
     if n == 0 {
@@ -458,7 +460,7 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
     }
     // Each subpath as the piece may run along it: round its closing edge when it has one.
     let mid_on = |g: &SubPath| nearest_u(g, mid).filter(|(_, d)| *d <= tol);
-    let (si, geom, um) = path
+    let mut near: Vec<(usize, SubPath, f64, f64)> = path
         .subpaths
         .iter()
         .enumerate()
@@ -472,77 +474,23 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
             }
             Some((i, g, at.0, at.1))
         })
-        .min_by(|x, y| x.3.total_cmp(&y.3))
-        .map(|(i, g, u, _)| (i, g, u))?;
-    let len = geom.segment_count() as f64;
-    let real = path.subpaths.get(si)?.segment_count() as f64;
-    // Where the piece runs: from a point a little way in from each of its ends, whose order round
-    // `mid` gives the way it runs, on out to the end itself.
-    let inner = |k: usize, t: f64| nearest_u(&geom, piece.segment(k).eval(t)).filter(|(_, d)| *d <= tol).map(|(u, _)| u);
-    let fwd = |from: f64, to: f64| if geom.closed { (to - from).rem_euclid(len) } else { to - from };
-    // The parameter the run starts at, and how far on it ends (at most once round a ring).
-    let run = |((p0, i0), (p1, i1)): ((Point, f64), (Point, f64))| {
-        let (before, after) = (run_end(&geom, p0, i0, false, tol)?, run_end(&geom, p1, i1, true, tol)?);
-        Some((before, (i0 - before) + fwd(i0, i1) + (after - i1))).filter(|(_, on)| *on >= 0.0)
-    };
+        .collect();
+    near.sort_by(|x, y| x.3.total_cmp(&y.3));
+    if near.is_empty() {
+        return None;
+    }
     // A closed piece of one curve has a closing segment with no length.
     let long = |k: &usize| arclen(*k) > 1e-9;
-    let (head, tail) = ((0..n).find(long)?, (0..n).rev().find(long)?);
-    // Where the subpath touches itself, another run can join the same ends: the one to cut lies on
-    // the piece. Compare points on every segment with nearby segments of the other run.
-    let index = |sp: &SubPath| {
-        let segs = (0..sp.segment_count()).map(|k| PathSeg::Cubic(sp.segment(k))).map(|seg| (kurbo::Shape::bounding_box(&seg), seg));
-        RectIndex::with_footprint(segs.collect(), |r, seg, cell| {
-            // The cells of a nearly level or upright run have almost no height or width. A segment
-            // crosses few of them along it, so it is cut into 64 pieces at most.
-            let footprint = segment_footprint(r, seg, cell.max(r.width().max(r.height()) / 64.0));
-            #[cfg(test)]
-            super::index::note_work(footprint.len());
-            footprint
-        })
-    };
-    let piece_index = index(piece);
-    let follows = |sp: &SubPath, other: &RectIndex<PathSeg>| {
-        use kurbo::ParamCurveNearest;
-        let near = |p: Point| other.any_at(p, 2.0 * tol, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= 2.0 * tol);
-        (0..sp.segment_count()).all(|k| [0.25, 0.5, 0.75].into_iter().all(|t| near(sp.segment(k).eval(t))))
-    };
-    let fits = |(from, on): (f64, f64)| {
-        let from = if geom.closed { from.rem_euclid(len) } else { from };
-        let Some(candidate) = span(&geom, from, from + on.min(len)) else { return false };
-        let mut bp = BezPath::new();
-        candidate.to_bezpath_into(&mut bp);
-        let along = bp.perimeter(1e-6);
-        // Allow for both endpoint offsets and refitting the curves.
-        (along - length).abs() <= 2.0 * tol + 0.01 * length && follows(&candidate, &piece_index) && follows(piece, &index(&candidate))
-    };
-    let mut found = None;
-    for (s, t) in [(0.25, 0.75), (0.1, 0.9), (0.4, 0.6)] {
-        let (Some(ia), Some(ib)) = (inner(head, s), inner(tail, t)) else { continue };
-        let onward = if geom.closed { fwd(ia, um) <= fwd(ia, ib) } else { ia <= ib };
-        let mut ways = [((a, ia), (b, ib)), ((b, ib), (a, ia))];
-        if !onward {
-            ways.reverse();
-        }
-        if let Some(r) = ways.into_iter().filter_map(run).find(|&r| fits(r)) {
-            found = Some(r);
-            break;
-        }
-    }
-    if found.is_none() {
-        use kurbo::ParamCurveNearest;
-        use std::iter;
-        // Search both ways from the middle, including other passes through it.
-        // Leave the piece uncut if no run fits within the retracing limit.
-        const MAX_PASSES: usize = 16;
-        let passes = (0..geom.segment_count())
-            .filter(|&k| geom.segment(k).nearest(mid, 1e-9).distance_sq.sqrt() <= tol)
-            .take(MAX_PASSES)
-            .flat_map(|k| [run_end(&geom, mid, k as f64, true, tol), run_end(&geom, mid, k as f64 + 1.0, false, tol)])
-            .flatten();
-        found = iter::once(um).chain(passes).flat_map(|u| [((a, u), (b, u)), ((b, u), (a, u))]).filter_map(run).find(|&r| fits(r));
-    }
-    let (before, on) = found?;
+    let long = [(0..n).find(long)?, (0..n).rev().find(long)?];
+    let wanted = CutPiece { piece, ends: [a, b], mid, long, length, index: segment_index(piece), tol };
+    let (si, geom, (before, on)) = near.into_iter().enumerate().find_map(|(nth, (i, g, u, _))| {
+        // The curves of the piece are refit, so it can be a little farther from the nearest one. Another one must be
+        // the piece, not a path that runs beside it.
+        let run = wanted.run_on(&g, u, if nth == 0 { 2.0 * tol } else { tol })?;
+        Some((i, g, run))
+    })?;
+    let len = geom.segment_count() as f64;
+    let real = path.subpaths.get(si)?.segment_count() as f64;
     // The parameter spans of `geom` that stay (unrolled past the end of a ring).
     let keep: Vec<(f64, f64)> = if geom.closed {
         // What stays runs on round from the piece's far end. A piece that goes all the way round
@@ -565,6 +513,105 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
     subpaths.extend(keep.into_iter().filter_map(|(u0, u1)| span(&geom, u0, u1)).filter(has_length).map(|sp| snap_ends(sp, [a, b], tol)));
     subpaths.extend(path.subpaths.iter().skip(si + 1).cloned());
     Some(PathData::new(subpaths))
+}
+
+/// The segments of `sp` by the places they cross.
+fn segment_index(sp: &SubPath) -> RectIndex<PathSeg> {
+    let segs = (0..sp.segment_count()).map(|k| PathSeg::Cubic(sp.segment(k))).map(|seg| (kurbo::Shape::bounding_box(&seg), seg));
+    RectIndex::with_footprint(segs.collect(), |r, seg, cell| {
+        // The cells of a nearly level or upright run have almost no height or width. A segment
+        // crosses few of them along it, so it is cut into 64 pieces at most.
+        let footprint = segment_footprint(r, seg, cell.max(r.width().max(r.height()) / 64.0));
+        #[cfg(test)]
+        super::index::note_work(footprint.len());
+        footprint
+    })
+}
+
+/// The piece that [`cut_out`] looks for on each subpath near it.
+struct CutPiece<'a> {
+    piece: &'a SubPath,
+    ends: [Point; 2],
+    /// A point well inside the piece.
+    mid: Point,
+    /// The first and the last segment with a length.
+    long: [usize; 2],
+    length: f64,
+    /// The segments of `piece`.
+    index: RectIndex<PathSeg>,
+    tol: f64,
+}
+
+impl CutPiece<'_> {
+    /// Where the piece runs along `geom`, which passes its middle at the parameter `um`: the parameter
+    /// the run starts at, and how far on it ends (at most once round a ring). None when no run of `geom`
+    /// lies on the piece, within `reach`, from end to end.
+    fn run_on(&self, geom: &SubPath, um: f64, reach: f64) -> Option<(f64, f64)> {
+        use kurbo::ParamCurveNearest;
+        // Search at most this many other passes through the middle.
+        const MAX_PASSES: usize = 16;
+        let Self { mid, tol, .. } = *self;
+        let ([a, b], [head, tail]) = (self.ends, self.long);
+        let len = geom.segment_count() as f64;
+        // From a point a little way in from each end of the piece, whose order round `mid` gives the
+        // way it runs, on out to the end itself.
+        let inner = |k: usize, t: f64| nearest_u(geom, self.piece.segment(k).eval(t)).filter(|(_, d)| *d <= tol).map(|(u, _)| u);
+        let fwd = |from: f64, to: f64| if geom.closed { (to - from).rem_euclid(len) } else { to - from };
+        let run = |((p0, i0), (p1, i1)): ((Point, f64), (Point, f64))| {
+            let (before, after) = (run_end(geom, p0, i0, false, tol)?, run_end(geom, p1, i1, true, tol)?);
+            Some((before, (i0 - before) + fwd(i0, i1) + (after - i1))).filter(|(_, on)| *on >= 0.0)
+        };
+        for (s, t) in [(0.25, 0.75), (0.1, 0.9), (0.4, 0.6)] {
+            let (Some(ia), Some(ib)) = (inner(head, s), inner(tail, t)) else { continue };
+            let onward = if geom.closed { fwd(ia, um) <= fwd(ia, ib) } else { ia <= ib };
+            let mut ways = [((a, ia), (b, ib)), ((b, ib), (a, ia))];
+            if !onward {
+                ways.reverse();
+            }
+            if let Some(found) = ways.into_iter().filter_map(run).find(|&r| self.fits(geom, r, reach)) {
+                return Some(found);
+            }
+        }
+        // Search both ways from the middle, including other passes through it.
+        // Leave the piece uncut if no run fits within the retracing limit.
+        let passes = (0..geom.segment_count())
+            .filter(|&k| geom.segment(k).nearest(mid, 1e-9).distance_sq.sqrt() <= tol)
+            .take(MAX_PASSES)
+            .flat_map(|k| [run_end(geom, mid, k as f64, true, tol), run_end(geom, mid, k as f64 + 1.0, false, tol)])
+            .flatten();
+        let ways = std::iter::once(um).chain(passes).flat_map(|u| [((a, u), (b, u)), ((b, u), (a, u))]);
+        ways.filter_map(run).find(|&r| self.fits(geom, r, reach))
+    }
+
+    /// Does the run of `geom` that starts at `from` and goes on for `on` lie on the piece, within `reach`?
+    /// Where `geom` touches itself, another run can join the same ends.
+    fn fits(&self, geom: &SubPath, (from, on): (f64, f64), reach: f64) -> bool {
+        let len = geom.segment_count() as f64;
+        let from = if geom.closed { from.rem_euclid(len) } else { from };
+        let Some(candidate) = span(geom, from, from + on.min(len)) else { return false };
+        let mut bp = BezPath::new();
+        candidate.to_bezpath_into(&mut bp);
+        let along = bp.perimeter(1e-6);
+        // Allow for both endpoint offsets and refitting the curves.
+        (along - self.length).abs() <= 2.0 * self.tol + 0.01 * self.length
+            && follows(&candidate, &self.index, reach)
+            && follows(self.piece, &segment_index(&candidate), reach)
+    }
+}
+
+/// Are the ends of every segment of `sp`, and three points between them, within `reach` of a segment of `other`?
+/// The distance of a cubic from a straight line is a cubic in its parameter too, so with these five places a segment
+/// has no room to stray far between two of them.
+fn follows(sp: &SubPath, other: &RectIndex<PathSeg>, reach: f64) -> bool {
+    use kurbo::ParamCurveNearest;
+    let near = |p: Point, reach: f64| other.any_at(p, reach, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= reach);
+    // `run_end` finds the ends of a run to 1e-9.
+    let is_near_end = |p: Point| near(p, reach + 1e-9);
+    let on = |k: usize| {
+        let seg = sp.segment(k);
+        is_near_end(seg.p0) && is_near_end(seg.p3) && [0.25, 0.5, 0.75].into_iter().all(|t| near(seg.eval(t), reach))
+    };
+    (0..sp.segment_count()).all(on)
 }
 
 /// Where a run along `sp` that ends at `p` ends: the closest parameter on the first pass of `sp`
@@ -749,19 +796,14 @@ fn snap_ends(mut sp: SubPath, to: [Point; 2], tol: f64) -> SubPath {
 }
 
 /// The run of `sp` from parameter `u0` to `u1` (`u0 < u1`, unrolled past the end of a closed one),
-/// open.
-fn span(sp: &SubPath, u0: f64, u1: f64) -> Option<SubPath> {
-    let n = sp.segment_count();
-    if n == 0 || !(u0.is_finite() && u1.is_finite()) {
+/// open ([`slice`]). A part of a segment that is only rounding, before the first anchor or past the
+/// last, is left out. None when the run has no length.
+pub(super) fn span(sp: &SubPath, u0: f64, u1: f64) -> Option<SubPath> {
+    if !(u0.is_finite() && u1.is_finite()) {
         return None;
     }
-    let first = u0.floor().max(0.0) as usize;
-    let last = (u1.ceil().max(0.0) as usize).min(first + 2 * n);
-    let segs: Vec<Seg> = (first..last)
-        .filter_map(|k| {
-            let (t0, t1) = ((u0 - k as f64).clamp(0.0, 1.0), (u1 - k as f64).clamp(0.0, 1.0));
-            (t1 - t0 > 1e-12).then(|| Seg { c: sp.segment(k % n).subsegment(t0..t1), line: sp.segment_is_line(k % n) })
-        })
-        .collect();
-    segs_to_subpath(&segs, false)
+    let u0 = if u0.ceil() - u0 <= 1e-12 { u0.ceil() } else { u0 };
+    let u1 = if u1 - u1.floor() <= 1e-12 { u1.floor() } else { u1 };
+    let run = slice(sp, (u0.clamp(0.0, f64::MAX), u1));
+    (run.segment_count() > 0).then_some(run)
 }

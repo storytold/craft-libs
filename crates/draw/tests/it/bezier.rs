@@ -4,18 +4,20 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Size, Vec2};
 use craft_behavior::{CanvasView, EditEvent, PartKey};
 use craft_draw::ui::{
-    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandleStyle, HandlesShown, Knot,
-    KnotRef, PathEdit, PathMode, PathOptionsSettings, PathSelection, PathTool, PenMode, SegmentMark,
+    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierStyle, BezierTool, EditPath, EditSubpath, HandleSide, HandleStyle,
+    HandlesShown, Knot, KnotRef, PathEdit, PathMode, PathOptionsSettings, PathSelection, PathTool, PenMode, SegmentMark,
 };
 use craft_keymap::Mods;
 use craft_ui::canvas::{Canvas, Guide, Momentary, NavigationOptions, Snap, ToolHost, tool_pass};
 use craft_ui::canvas_controls::Guides;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::primitives::cancel_press_of;
+use craft_ui::primitives::{HandleShape, cancel_press_of};
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::{Adjust, StyleColor};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Id, Pos2, Vec2 as ScreenVec, vec2};
-use std::cell::RefCell;
+use egui::{Color32, Id, Pos2, Vec2 as ScreenVec, vec2};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn p(x: f64, y: f64) -> Point {
@@ -3888,6 +3890,42 @@ fn a_press_on_an_anchor_takes_it_over_a_shown_handle_end_within_reach() {
     assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "a handle drag keeps the selection");
 }
 
+/// A slow drag smaller than slop moves a handle's end by the drag, also from beside its middle, where a click does
+/// nothing, a slow one included; a slow click on an anchor picks it and moves nothing.
+#[trial]
+fn a_slow_press_drags_a_handle_and_picks_an_anchor() {
+    let slowly = |off: ScreenVec, by: ScreenVec| {
+        let mut h = harness(vec![path_a()]);
+        h.update(|state| state.selection = sel(1, &[(0, 2)]));
+        let handle = h.screen(p(290.0, 100.0));
+        h.fixture.drag_slowly_at(handle + off, by).settle();
+        match h.last_change() {
+            None => None,
+            Some(PathEdit::MoveHandle { side: HandleSide::Out, to, .. }) => Some(to),
+            other => panic!("a move of the handle: {other:?}"),
+        }
+    };
+    let (off, drift) = (vec2(3.0, 0.0), vec2(0.0, 1.0));
+    assert_eq!(slowly(off, ScreenVec::ZERO), None, "a slow click moves nothing");
+    let (centred, beside) = (slowly(ScreenVec::ZERO, drift).expect("a move"), slowly(off, drift).expect("a move"));
+    assert!((centred - beside).hypot() < 0.01, "the handle moves by the drift alone: {beside:?}, {centred:?} from its middle");
+
+    let by = vec2(2.0, 2.0);
+    let mut h = harness(vec![path_a()]);
+    h.update(|state| state.selection = sel(1, &[(0, 2)]));
+    let handle = h.screen(p(290.0, 100.0));
+    h.fixture.drag_at(handle, by).settle();
+    assert_eq!(h.last_change(), None, "a click moves nothing");
+    h.fixture.advance(1.0).drag_slowly_at(handle, by).settle();
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { side: HandleSide::Out, .. })), "{:?}", h.last_change());
+
+    let mut h = harness(vec![path_a()]);
+    let anchor = h.screen(p(160.0, 60.0));
+    h.fixture.drag_slowly_at(anchor, by).settle();
+    assert_eq!(h.last_change(), None, "a slow click moves nothing");
+    assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "it picks the anchor");
+}
+
 /// [`two_paths`] under a Convert Point that moves hidden anchors, with the second path's anchors hidden.
 fn hidden_convert() -> Harness {
     let mut h = two_paths();
@@ -3958,5 +3996,59 @@ fn other_drags_from_a_hidden_anchor_still_convert() {
         let at = h.screen(at);
         h.drag(at, vec2(60.0, 25.0));
         assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })), "{enabled} {path} {mods:?}");
+    }
+}
+
+static DIAMONDS: Adjust<BezierStyle> = Adjust::new("test.diamonds", |style, _| {
+    for look in [&mut style.anchor, &mut style.control] {
+        look.shape = Some(HandleShape::Diamond);
+        look.stroke_width = 6.0;
+        look.stroke = StyleColor(Color32::BLUE);
+    }
+    (style.halo, style.halo_width) = (StyleColor(Color32::RED), HALO);
+});
+const HALO: f32 = 2.0;
+
+/// The halo of a diamond is as wide as the style says, past the rim of a hollow mark and past a solid handle end, which
+/// has no rim.
+#[trial]
+fn a_diamonds_halo_shows_past_its_rim() {
+    let (anchor, end) = (p(200.0, 150.0), p(100.0, 150.0));
+    for handles in [HandleStyle::Solid, HandleStyle::Hollow] {
+        let marks = Rc::new(Cell::new([Pos2::ZERO; 2]));
+        let shown = Rc::clone(&marks);
+        let knots = vec![Knot::smooth(anchor, p(300.0, 150.0)), Knot::corner(p(200.0, 300.0))];
+        let mut paths = vec![EditPath::new(1, vec![EditSubpath::new(knots, false)])];
+        let options = PathOptionsSettings { handles, ..PathOptionsSettings::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), anchor, 1.0);
+            shown.set([anchor, end].map(|at| view.to_screen(at)));
+            with_env(
+                ui,
+                |scope| _ = scope.adjust(&DIAMONDS),
+                |ui| {
+                    Canvas::new("Document").view(view).show(ui, |ui, body| {
+                        let selection = sel(1, &[(0, 0)]);
+                        let _ = BezierOverlay::new("Paths", Bind::bound(&mut paths), &selection).path_options(&options).show_at(ui, body.rect);
+                    });
+                },
+            );
+        });
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        for mark in marks.get() {
+            // How far the halo, or the mark over it, reaches square to a diamond's edge.
+            let reach = |halo: bool| {
+                shapes
+                    .iter()
+                    .filter_map(|shape| if let egui::Shape::Mesh(mesh) = shape { Some(&mesh.vertices) } else { None })
+                    .flatten()
+                    .filter(|vertex| vertex.pos.distance(mark) < 30.0 && vertex.color.is_opaque() && (vertex.color == Color32::RED) == halo)
+                    .map(|vertex| (vertex.pos - mark).dot(vec2(1.0, -1.0).normalized()))
+                    .fold(0.0, f32::max)
+            };
+            let (over, halo) = (reach(false), reach(true));
+            assert!(over > 0.0 && (halo - over - HALO).abs() < 0.1, "{handles:?} at {mark:?}: the halo reaches {halo}, the mark {over}");
+        }
     }
 }

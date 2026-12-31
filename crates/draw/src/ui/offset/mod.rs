@@ -87,15 +87,22 @@ impl OffsetHandle {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OffsetHandlesStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    line: StyleColor,
-    radius: f32,
-    stem: f32,
-    hit: f32,
-    dash: f32,
+    pub focus: FocusLook,
+    /// The dashed offset contours, the stems and the handles: `overlay.line`.
+    pub line: StyleColor,
+    /// The radius of a handle's circle or diamond, in points.
+    pub radius: f32,
+    /// How far a handle stands out from the path, in points: the length of its stem.
+    pub stem: f32,
+    /// The hit radius of a handle: `size.hit.target`. Change it with `radius`.
+    pub hit: f32,
+    /// The length of a dash of an offset contour, and of the gap after it: `stroke.dash_gap`.
+    pub dash: f32,
 }
 
 /// What [`OffsetHandles`] returns.
@@ -257,8 +264,10 @@ impl Component for OffsetHandles<'_> {
             }
         }
         *cx.press_slot::<Grip>() = held;
-        // An assistive technology `SetValue` request sets its handle's value. One during a drag is dropped.
+        // An assistive technology `SetValue` request sets its handle's value. One during a drag is dropped, and so is one
+        // for a handle that is no longer over the outline.
         let asked = shown.iter().enumerate().find_map(|(at, handle)| Some((at, cx.intents().take_set_value_at(HANDLE.at(handle.key))?)));
+        let asked = asked.filter(|(at, _)| cx.part_if_declared(HANDLE.at(shown[*at].key)).is_some());
         if let Some((at, value)) =
             asked.filter(|(at, value)| cx.resolved.enabled && !cx.resolved.read_only && *value != shown[*at].value && cx.gesture().is_none())
         {
@@ -319,10 +328,11 @@ impl Component for OffsetHandles<'_> {
         }
     }
 
-    /// A slider per handle; under the control's automation key the handle at `i` in the list is `<key>.offset.<i>`.
+    /// A slider per handle over the outline; under the control's automation key the handle at `i` in the list is
+    /// `<key>.offset.<i>`.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(handles) = cx.value() else { return };
-        for (i, handle) in handles.iter().enumerate() {
+        for (i, handle) in handles.iter().enumerate().filter(|(_, handle)| cx.part_if_declared(HANDLE.at(handle.key)).is_some()) {
             let node = access.node(HANDLE.at(handle.key), Role::SLIDER);
             node.automation_key(&format!("offset.{i}"));
             node.name = Name::Text(handle.name.as_str().to_owned());
