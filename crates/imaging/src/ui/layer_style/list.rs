@@ -194,6 +194,7 @@ pub(super) fn effect_list(
             EffectRow::Styles => ListRow::new(words.styles.clone()).cells(icx.cells()),
             EffectRow::Blending => ListRow::new(words.blending_options.clone()).cells(icx.cells()),
             EffectRow::Absent(kind) => ListRow::new(words.effect(*kind).clone())
+                .tooltip(Label::from(words.apply_effect.fill(&[("effect", words.effect(*kind).as_str())])))
                 .cells(icx.cells())
                 .toggle(ToggleCell::check(CHECK, ToggleState::of(false), words.effect(*kind).clone()))
                 .ink(RowInk::Dimmed),
@@ -201,6 +202,7 @@ pub(super) fn effect_list(
                 let Some(instance) = draft.style.effect(*id) else { return ListRow::new(Label::Empty) };
                 let name = instance_name(draft, words, units, instance.kind, *id);
                 let mut row = ListRow::new(words.effect(instance.kind).clone())
+                    .tooltip(Label::from(words.apply_effect.fill(&[("effect", words.effect(instance.kind).as_str())])))
                     .accessible_name(name.as_str())
                     .cells(icx.cells())
                     .toggle(ToggleCell::check(CHECK, ToggleState::of(instance.on), name.clone()));

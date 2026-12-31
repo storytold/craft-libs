@@ -28,6 +28,7 @@ craft_ui::words! {
         outer_glow: "layerStyle.effectOuterGlow" = "Outer Glow";
         drop_shadow: "layerStyle.effectDropShadow" = "Drop Shadow";
         /// The `+` button's accessible name; `{effect}` is the effect's name.
+        apply_effect: template "layerStyle.applyEffect" = "Apply {effect} Effect";
         add_instance: template "layerStyle.addInstance" = "Add another {effect}";
         /// The `−` button's accessible name.
         remove_instance: template "layerStyle.removeInstance" = "Remove this {effect}";
