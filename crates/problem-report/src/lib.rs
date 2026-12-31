@@ -1,3 +1,4 @@
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 //! The text of a problem report, for each app's Help menu.
 //!
 //! An app fills a [`Report`] with the kind of problem, what the person wrote, a summary, [`Section`]s and [`Log`]s, and gives
