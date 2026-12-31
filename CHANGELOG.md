@@ -13,6 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   fields started at another place in the widths where the column fit the form and not the cell. In those widths the
   labels of the other fields now wrap in a narrower column. Linked fields whose own cell cannot hold a caption beside its
   number box no longer narrow the column.
+- The link of `LinkedFields` keeps its width where a style or a rect makes the fields higher than their content, and it
+  stays centered. Before, it grew with the lines, and a form around the fields could measure itself again in every frame.
 - New `ColumnLead::cells(count, past)` says that a composite shows its labels in cells narrower than itself.
   `MeasureCx::label_column_with_control_min` takes a `ColumnLead` or a number of points as its lead.
 - A `ListRow` with columns measures its wrapped lines and its label field beside the trailing items that fit its label
