@@ -1690,7 +1690,9 @@ pub fn bisector(screen: &BoxState, i: usize) -> emath::Vec2 {
 /// The closed polygon `corners` moved `by` points outward, each corner along its mitre (kept
 /// within four times `by` at a sharp corner). Either winding works.
 pub fn outset(corners: &[emath::Pos2; 4], by: f32) -> [emath::Pos2; 4] {
-    let area: f32 = (0..4).map(|i| corners[i].x * corners[(i + 1) % 4].y - corners[(i + 1) % 4].x * corners[i].y).sum();
+    // Twice the area, from the diagonals.
+    let (a, b) = (corners[2] - corners[0], corners[3] - corners[1]);
+    let area = a.x * b.y - b.x * a.y;
     let side = if area >= 0.0 { 1.0 } else { -1.0 };
     let normal = |a: emath::Pos2, b: emath::Pos2| {
         let d = (b - a).normalized();

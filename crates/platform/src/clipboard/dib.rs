@@ -121,6 +121,9 @@ fn promote_alpha(dib: &mut [u8]) {
 /// `bytes` in `format` decoded to at most `limit` bytes of RGBA8, at most [`MAX_SIDE`] pixels a
 /// side. The size is read from the header first, so a bitmap over the limit is never decoded.
 fn decode(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Decoded {
+    if craft_png::check_palette(bytes).is_err() {
+        return Decoded::Unreadable;
+    }
     let reader = || {
         let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
         let mut limits = image::Limits::default();
@@ -179,9 +182,6 @@ pub(super) fn dib_image(dib: &[u8], limit: u64) -> Decoded {
 
 /// A PNG another app put on the clipboard, at most `limit` bytes of RGBA8.
 pub(super) fn png_image(png: &[u8], limit: u64) -> Decoded {
-    if craft_png::check_palette(png).is_err() {
-        return Decoded::Unreadable;
-    }
     decode(png, image::ImageFormat::Png, limit)
 }
 
