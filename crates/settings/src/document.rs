@@ -1,6 +1,7 @@
 //! TOML document handling: `schema_version`, per-section parsing and comment-preserving merges.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
@@ -247,6 +248,82 @@ pub(crate) fn expand_inline_tables(table: &mut Table) {
     }
 }
 
+/// A successful serde read need not have kept every key: a table can be mistaken for a datetime.
+/// Compare with the parsed document, not with a second potentially lossy decode.
+pub(crate) fn check_section(table: &dyn TableLike, section: &toml::Table) -> io::Result<()> {
+    if represents_table(table, section) {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "the settings section would change on read"))
+    }
+}
+
+fn represents_table(table: &dyn TableLike, section: &toml::Table) -> bool {
+    table.len() == section.len() && table.iter().all(|(key, item)| section.get(key).is_some_and(|v| represents_item(item, v)))
+}
+
+fn represents_item(item: &Item, value: &toml::Value) -> bool {
+    match (item, value) {
+        (Item::Table(a), toml::Value::Table(b)) => represents_table(a, b),
+        (Item::ArrayOfTables(a), toml::Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(table, v)| v.as_table().is_some_and(|values| represents_table(table, values)))
+        }
+        (Item::Value(v), _) => represents_value(v, value),
+        _ => false,
+    }
+}
+
+fn represents_value(value: &Value, expected: &toml::Value) -> bool {
+    match (value, expected) {
+        (Value::String(a), toml::Value::String(b)) => a.value() == b,
+        (Value::Integer(a), toml::Value::Integer(b)) => a.value() == b,
+        // TOML serialisation can normalise a NaN. Snapshot comparisons still use the exact bits.
+        (Value::Float(a), toml::Value::Float(b)) => a.value().to_bits() == b.to_bits() || (a.value().is_nan() && b.is_nan()),
+        (Value::Boolean(a), toml::Value::Boolean(b)) => a.value() == b,
+        (Value::Datetime(a), toml::Value::Datetime(b)) => a.value() == b,
+        (Value::Array(a), toml::Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| represents_value(a, b)),
+        (Value::InlineTable(a), toml::Value::Table(b)) => represents_table(a, b),
+        _ => false,
+    }
+}
+
+/// Apply a section replacement to the current document. Leave unchanged entries, including
+/// their original spelling, comments and order, in place. Unlike `merge_into`, the section owns every key.
+pub(crate) fn edit_section(into: &mut dyn TableLike, fresh: &dyn TableLike, section: &toml::Table) {
+    let removed: Vec<_> = into.iter().map(|(key, _)| key).filter(|key| !section.contains_key(*key)).map(str::to_owned).collect();
+    for key in removed {
+        into.remove(&key);
+    }
+    for (key, item) in fresh.iter() {
+        let Some(value) = section.get(key) else { continue };
+        let Some(old) = into.get_mut(key) else {
+            into.insert(key, item.clone());
+            continue;
+        };
+        if let (Some(previous), Some(new), Some(values)) = (old.as_table_like_mut(), item.as_table_like(), value.as_table()) {
+            edit_section(previous, new, values);
+            keep_empty(old);
+        } else if !represents_item(old, value) {
+            replace_item(old, item);
+        }
+    }
+}
+
+/// Keep an empty table explicit, with a header or inline as `{}`. A dotted or implicit table
+/// prints through its entries, so once the last is gone the table would disappear.
+pub(crate) fn keep_empty(item: &mut Item) {
+    let Some(table) = item.as_table_like() else { return };
+    if !table.is_empty() {
+        return;
+    }
+    if let Some(table) = item.as_table_mut() {
+        table.set_dotted(false);
+        table.set_implicit(false);
+    } else if let Some(table) = item.as_inline_table_mut() {
+        table.set_dotted(false);
+    }
+}
+
 fn merge_tables(into: &mut dyn TableLike, from: &dyn TableLike) {
     for (key, item) in from.iter() {
         match into.get_mut(key) {
@@ -255,14 +332,7 @@ fn merge_tables(into: &mut dyn TableLike, from: &dyn TableLike) {
                     merge_tables(existing, fresh);
                 }
             }
-            Some(existing) => {
-                // Keep the spacing and trailing comment of the line being replaced.
-                let mut fresh = item.clone();
-                if let (Some(old), Some(new)) = (existing.as_value(), fresh.as_value_mut()) {
-                    *new.decor_mut() = old.decor().clone();
-                }
-                *existing = fresh;
-            }
+            Some(existing) => replace_item(existing, item),
             None => {
                 into.insert(key, item.clone());
             }
@@ -281,7 +351,8 @@ fn merge_tables(into: &mut dyn TableLike, from: &dyn TableLike) {
 ///   [`MergeRule::ByKey`], the default, tables merge key by key: a key in both `base` and `theirs`
 ///   recurses; a key removed on disk and unchanged here stays removed; any other key of `ours` is
 ///   written (`ours` wins at the leaf, scalars and arrays replaced whole); a key `base` had and
-///   `ours` dropped is removed. [`MergeRule::Whole`], [`MergeRule::Recent`] and
+///   `ours` dropped is removed, and a table this leaves empty is kept explicit (a header or `{}`).
+///   [`MergeRule::Whole`], [`MergeRule::Recent`] and
 ///   [`MergeRule::Entries`] say how their item merges instead.
 /// - Comments and formatting of `theirs` stay, as in [`merge_into`].
 ///
@@ -290,11 +361,31 @@ fn merge_tables(into: &mut dyn TableLike, from: &dyn TableLike) {
 /// instance's choice (PhotoCraft's `without_stale_migration`).
 // pc: crates/ui-egui/src/prefs/prefs_ui/save.rs:151 merge_changes, :134 without_stale_migration, :115 write_prefs
 pub fn merge_changes<T: Settings>(base: &DocumentMut, ours: &DocumentMut, theirs: &mut DocumentMut) {
+    merge_with_sections::<T>(base, ours, theirs, &[]);
+}
+
+/// Like [`merge_changes`], returning the pending sections that still differ from the same migrated,
+/// default-filled base. An undone edit leaves the section to the other writer, who may have removed it.
+pub(crate) fn merge_with_sections<'a, T: Settings>(
+    base: &DocumentMut,
+    ours: &DocumentMut,
+    theirs: &mut DocumentMut,
+    pending: &'a [String],
+) -> Vec<&'a str> {
     if same_table(base.as_table(), ours.as_table()) {
-        return;
+        return Vec::new();
     }
     let base = as_read::<T>(&migrated_base::<T>(base, theirs));
     merge_changed_tables::<T>(base.as_table(), ours.as_table(), theirs.as_table_mut(), &mut Vec::new());
+    pending
+        .iter()
+        .filter(|key| match (base.get(key), ours.get(key)) {
+            (Some(before), Some(after)) => !same_item(before, after),
+            (None, None) => false,
+            _ => true,
+        })
+        .map(String::as_str)
+        .collect()
 }
 
 /// `doc` with each key `T` reads and `doc` lacks filled in as `T` reads it.
@@ -356,7 +447,10 @@ fn merge_changed_items<T: Settings>(base: &Item, ours: &Item, theirs: &mut Item,
     };
     match rule {
         MergeRule::ByKey => match (base.as_table_like(), ours.as_table_like(), theirs.as_table_like_mut()) {
-            (Some(base), Some(ours), Some(theirs)) => merge_changed_tables::<T>(base, ours, theirs, path),
+            (Some(base), Some(ours), Some(merged)) => {
+                merge_changed_tables::<T>(base, ours, merged, path);
+                keep_empty(theirs);
+            }
             _ => replace_item(theirs, ours),
         },
         MergeRule::Whole => replace_item(theirs, ours),
@@ -536,8 +630,12 @@ fn anchored(lists: &EntryLists, first: &[EntryId], second: &[EntryId]) -> Vec<Va
 /// Replaces `theirs` with `ours`, keeping the spacing and trailing comment of a replaced value.
 fn replace_item(theirs: &mut Item, ours: &Item) {
     let mut fresh = ours.clone();
-    if let (Some(old), Some(new)) = (theirs.as_value(), fresh.as_value_mut()) {
-        *new.decor_mut() = old.decor().clone();
+    if let Some(old) = theirs.as_value() {
+        // The slot can be inside an inline table. As on insertion, even a table must then be a value.
+        fresh.make_value();
+        if let Some(new) = fresh.as_value_mut() {
+            *new.decor_mut() = old.decor().clone();
+        }
     }
     *theirs = fresh;
 }
@@ -562,7 +660,8 @@ fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::String(a), Value::String(b)) => a.value() == b.value(),
         (Value::Integer(a), Value::Integer(b)) => a.value() == b.value(),
-        (Value::Float(a), Value::Float(b)) => a.value() == b.value(),
+        // An unchanged NaN must not count as our edit and overwrite a later change on disk.
+        (Value::Float(a), Value::Float(b)) => a.value().to_bits() == b.value().to_bits(),
         (Value::Boolean(a), Value::Boolean(b)) => a.value() == b.value(),
         (Value::Datetime(a), Value::Datetime(b)) => a.value() == b.value(),
         (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same_value(a, b)),

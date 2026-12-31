@@ -18,7 +18,9 @@ pub use files::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
-pub use services::{AppIconSource, AppInfo, Commands, InlineJobs, Jobs, ManualJobs, MemorySections, NoCommands, Section, SectionStore, Wake};
+pub use services::{
+    AppIconSource, AppInfo, Commands, InlineJobs, Jobs, ManualJobs, MemorySections, NoCommands, Section, SectionStore, Wake, same_section,
+};
 #[cfg(feature = "ui")]
 pub use ui::HostScope;
 

@@ -7,7 +7,7 @@ mod local_storage;
 pub use items::Items;
 #[cfg(target_arch = "wasm32")]
 pub use items::LocalStorage;
-pub use local_storage::LocalStorageFiles;
+pub use local_storage::{LocalStorageFiles, LocalStorageSections};
 
 use std::any::Any;
 use std::io;

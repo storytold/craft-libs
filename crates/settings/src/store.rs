@@ -133,6 +133,9 @@ pub struct SettingsStore<T: Settings> {
     merged_change: bool,
     /// Files that were damaged on disk at save time and moved aside; see [`SettingsStore::take_moved_aside`].
     moved_aside: Vec<PathBuf>,
+    /// Sections edited through [`SharedSettings`](crate::SharedSettings) since the last save. A save that merges
+    /// another writer's file checks that each one still different from the base reads back whole; see `section_changed`.
+    pending_sections: Vec<String>,
 }
 
 impl<T: Settings> std::fmt::Debug for SettingsStore<T> {
@@ -225,6 +228,7 @@ impl<T: Settings> SettingsStore<T> {
             retry_at: None,
             seen_text: None,
             moved_aside: Vec::new(),
+            pending_sections: Vec::new(),
             merged_change: false,
         };
         (store, report)
@@ -367,6 +371,15 @@ impl<T: Settings> SettingsStore<T> {
         self.last_change = Some(now);
     }
 
+    /// Schedules a save for a section edit and notes its key. The edit checked the section in this store's
+    /// document; a save that merges another writer's file checks the merged text for it again, before writing.
+    fn section_changed(&mut self, key: &str, now: Instant) {
+        if !self.pending_sections.iter().any(|pending| pending == key) {
+            self.pending_sections.push(key.to_owned());
+        }
+        self.mark_changed(now);
+    }
+
     fn set_read_only(&mut self, report: &mut LoadReport, reason: ReadOnlyReason) {
         self.read_only = Some(reason.to_string());
         report.read_only = Some(reason);
@@ -465,21 +478,24 @@ impl<T: Settings> SettingsStore<T> {
         // Held from the disk check to the write, so another process saving at the same moment waits instead of
         // writing over the changes this save merges in. An early return releases it.
         let lock = self.files.lock(&path);
-        let (on_disk, theirs) = self.check_disk(&path)?;
+        let (on_disk, mut theirs) = self.check_disk(&path)?;
         // The merge is staged on a copy and only kept once the file is written, so a save that fails leaves the
         // document, the value and the baseline as they were, and the next save merges the disk again.
         let mut doc = self.doc.clone();
         merge_into(&mut doc, &self.value).map_err(|e| SettingsError::Serialize(e.to_string()))?;
         set_schema_version(&mut doc, T::SCHEMA_VERSION);
-        let theirs = theirs.map(|mut theirs| {
-            merge_changes::<T>(&self.base, &doc, &mut theirs);
-            theirs
-        });
-        let text = document::render(theirs.as_ref().unwrap_or(&doc));
+        let pending = match &mut theirs {
+            Some(other) => document::merge_with_sections::<T>(&self.base, &doc, other, &self.pending_sections),
+            None => Vec::new(),
+        };
+        let saved = theirs.as_ref().unwrap_or(&doc);
+        let text = document::render(saved);
         // A file over the limit would not be read back at the next start; keep the old file.
         if text.len() as u64 > MAX_CONFIG_BYTES {
             return Err(SettingsError::Io(too_large()));
         }
+        // A merge can change an edited section again. Check the result before touching the backup or file.
+        sections::check_saved(saved, &text, &pending)?;
         match on_disk {
             OnDisk::Keep => {}
             OnDisk::Backup(old) => self.files.write_backup(&path, &old)?,
@@ -501,6 +517,7 @@ impl<T: Settings> SettingsStore<T> {
         }
         self.base = self.doc.clone();
         self.seen_text = Some(text);
+        self.pending_sections.clear();
         self.dirty = false;
         self.written = true;
         self.failures = 0;
