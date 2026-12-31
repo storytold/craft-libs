@@ -3,10 +3,10 @@
 //! Reads `CARTESIAN_POINT`, `POLY_LOOP`, and linear boundary-representation faces
 //! (`VERTEX_POINT`, `EDGE_CURVE`, `ORIENTED_EDGE`, `EDGE_LOOP`, `FACE_OUTER_BOUND`) into a
 //! [`Scene`] within [`Limits`]. Declared STEP length units (SI prefixes and conversion-based
-//! units such as inches) are normalized to metres on read so round-trips through [`write`]
+//! units such as inches) are normalized to metres on read so round-trips through [`write()`]
 //! (which declares `SI_UNIT($,.METRE.)`) preserve physical size; unsupported or conflicting
 //! length units are refused with [`Error::Unsupported`]. Curved B-Rep edges that require analytic
-//! surface tessellation are refused with [`Error::Unsupported`]. [`write`] serializes every mesh
+//! surface tessellation are refused with [`Error::Unsupported`]. [`write()`] serializes every mesh
 //! of a [`Scene`] into an ISO 10303-21 ASCII stream: each triangle becomes a `POLY_LOOP` inside a
 //! `FACE_OUTER_BOUND` and `ADVANCED_FACE` on a `PLANE`, and the faces form an `OPEN_SHELL` in a
 //! `SHELL_BASED_SURFACE_MODEL` with its shape representation.

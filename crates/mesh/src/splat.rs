@@ -8,7 +8,7 @@
 //!
 //! [`read`] decodes the particle positions and vertex colours (converted to linear RGBA, matching
 //! [`Mesh::colors`]) into a [`Scene`] of one mesh with positions and colours and no parts (a point
-//! cloud: splat records carry no connectivity), within [`Limits`]. [`write`] serializes every
+//! cloud: splat records carry no connectivity), within [`Limits`]. [`write()`] serializes every
 //! placed vertex of a [`Scene`] as a 32-byte `.splat` record.
 //!
 //! Moved from `encoderCraft`'s `encodercraft-spatial-io::splat` module.
