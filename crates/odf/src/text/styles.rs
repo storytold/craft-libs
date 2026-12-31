@@ -476,6 +476,8 @@ pub(super) struct ParaLook {
     /// paragraph is in, by its ODF name; the formatting above is then only what the automatic
     /// styles over it add.
     pub(super) named: Option<String>,
+    /// An empty outline level in its chain cancels its parent's ([`NamedStyle::body_text`]).
+    pub(super) body_text: bool,
     /// The paragraph's left indent over its whole style chain, points: where tab stops are
     /// measured from when they are measured from the indent.
     pub(super) tab_origin: f32,
@@ -1791,10 +1793,13 @@ impl Styles {
         let mut kind_at = chain.len();
         // The nearest outline level; a style with one is no kind's style: its look is its own.
         let mut outline = None;
+        let mut body_text = false;
         for (i, (n, s)) in chain.iter().enumerate() {
             // An empty outline level cancels the parent's: no heading kind from here up.
             if s.no_outline {
                 kind_at = chain.len();
+                // A level stated nearer than the empty one still stands.
+                body_text = outline.is_none();
                 break;
             }
             kind_at = i;
@@ -1871,6 +1876,7 @@ impl Styles {
             borders,
             shading,
             named,
+            body_text,
             contextual,
             rtl,
             tab_origin,

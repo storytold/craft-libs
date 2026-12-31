@@ -444,8 +444,9 @@ fn an_empty_outline_level_keeps_a_style_based_on_a_heading_out_of_the_outline() 
     let styles = format!(
         r#"<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:default-outline-level="1"/><style:style style:name="Contents_20_Heading" style:display-name="Contents Heading" style:family="paragraph" style:parent-style-name="Heading_20_1" style:default-outline-level=""/>{NUMBERED}"#
     );
-    let body = r#"<text:p text:style-name="Contents_20_Heading">Contents</text:p><text:h text:style-name="Heading_20_1" text:outline-level="1">Scope</text:h><text:h text:style-name="Heading_20_1" text:outline-level="1">Method</text:h>"#;
+    let body = r#"<text:p text:style-name="Contents_20_Heading">Contents</text:p><text:h text:style-name="Heading_20_1" text:outline-level="1">Scope</text:h><text:h text:style-name="Contents_20_Heading" text:outline-level="1">Method</text:h>"#;
     let d = in_custom_style(&styles, body);
+    // A heading in that style states its own level, so it is numbered.
     let want = vec![None, Some(0), Some(0)];
     assert_eq!(number_levels(&d), want);
     let title = d.body[0].as_para().unwrap().props.clone();
