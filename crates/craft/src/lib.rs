@@ -215,6 +215,8 @@ pub use craft_gpu_wgpu as gpu_wgpu;
 pub use craft_gpu_yuv as gpu_yuv;
 #[cfg(feature = "gridcraft-format")]
 pub use craft_gridcraft_format as gridcraft_format;
+#[cfg(feature = "guard")]
+pub use craft_guard as guard;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
 #[cfg(feature = "haptics")]
@@ -329,6 +331,8 @@ pub use craft_midi as midi;
 pub use craft_mime as mime;
 #[cfg(feature = "model-list")]
 pub use craft_model_list as model_list;
+#[cfg(feature = "model-store")]
+pub use craft_model_store as model_store;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
 #[cfg(feature = "native-crash")]
