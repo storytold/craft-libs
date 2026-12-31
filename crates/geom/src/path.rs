@@ -875,12 +875,17 @@ fn side(from: Point, to: Point) -> Side {
     [difference(to.x, from.x), difference(to.y, from.y)]
 }
 
-/// The powers of two that the x and the y of `sides` are divided by where their products are too large or too small for
-/// an `f64` and can still add up to a number that is not. `None` for usual sizes, which need none.
-fn extreme_scale(sides: &[Side; 3]) -> Option<[i32; 2]> {
-    let [x, y] = [0, 1].map(|axis| sides.iter().map(|side| side[axis].0.abs()).fold(0.0, f64::max));
-    let is_usual = x == 0.0 || y == 0.0 || !x.is_finite() || !y.is_finite() || (1e-200..=1e200).contains(&(x * y));
-    (!is_usual).then(|| [x, y].map(|largest| (largest.log2() as i32).clamp(-1022, 1022)))
+/// The products above this are added up apart from the others, as numbers that are smaller by [`LARGE_POWER`] powers of
+/// two: they can be too large for an `f64` where their sum is not.
+const LARGE: f64 = 1e200;
+/// Small enough for the sum of the largest products, and the parts of one just above [`LARGE`] are still exact.
+const LARGE_POWER: i32 = 1100;
+
+/// The powers of two that the x and the y of `sides` are divided by where their products are too small for an `f64` and
+/// can still add up to a number that is not. `None` for other sizes, which need none.
+fn small_scale([x, y]: [f64; 2]) -> Option<[i32; 2]> {
+    let is_small = x > 0.0 && y > 0.0 && x * y < 1e-200;
+    is_small.then(|| [x, y].map(|largest| (largest.log2() as i32).clamp(-1022, 1022)))
 }
 
 impl AreaSum {
@@ -906,7 +911,19 @@ impl AreaSum {
     fn cubic(&mut self, curve: CubicBez) {
         self.line(curve.p0, curve.p3);
         let mut sides = [curve.p1, curve.p2, curve.p3].map(|p| side(curve.p0, p));
-        let scale = extreme_scale(&sides);
+        let [x, y] = [0, 1].map(|axis| sides.iter().map(|side| side[axis].0.abs()).fold(0.0, f64::max));
+        if x.is_finite() && y.is_finite() && x * y > LARGE {
+            let [a, b, c] = sides;
+            let (mut between, mut large) = (ExactSum::default(), ExactSum::default());
+            for (a, b, times) in [(a, b, 0.25), (a, c, 0.25), (b, c, 0.5)] {
+                between.add_cross_apart(&mut large, a, b, times);
+            }
+            large.scale_up(LARGE_POWER);
+            self.area.add_part(&between, 0.75, 1.25);
+            self.area.add_part(&large, 0.75, 1.25);
+            return;
+        }
+        let scale = small_scale([x, y]);
         for (axis, power) in scale.into_iter().flatten().enumerate() {
             let by = 2_f64.powi(-power);
             for side in &mut sides {
@@ -934,6 +951,23 @@ impl ExactSum {
     fn add_cross(&mut self, a: Side, b: Side, times: f64) {
         self.add_product(a[0], b[1], times);
         self.add_product(a[1], b[0], -times);
+    }
+
+    /// Adds `times`, a power of two, times the cross product of `a` and `b`. The parts of it above [`LARGE`] go to `large`,
+    /// which holds numbers that are smaller by [`LARGE_POWER`] powers of two, so that a small part beside them stays exact.
+    fn add_cross_apart(&mut self, large: &mut Self, a: Side, b: Side, times: f64) {
+        for (a, b, times) in [(a[0], b[1], times), (a[1], b[0], -times)] {
+            for (x, y) in [(a.0, b.0), (a.0, b.1), (a.1, b.0), (a.1, b.1)] {
+                if (x * y).abs() > LARGE {
+                    // The larger factor of such a product is above 1e100, so no part of it is lost here.
+                    let (more, less) = if x.abs() < y.abs() { (y, x) } else { (x, y) };
+                    let more = more * 2_f64.powi(-LARGE_POWER / 2) * 2_f64.powi(-LARGE_POWER / 2);
+                    large.add_product((more, 0.0), (less, 0.0), times);
+                } else {
+                    self.add_product((x, 0.0), (y, 0.0), times);
+                }
+            }
+        }
     }
 
     /// Adds `of` times `times`, divided by `over`.
@@ -1659,6 +1693,13 @@ mod tests {
             signed_area(&path)
         };
         assert_eq!(of_curve((1.0, 20.0), (1e308, 0.0), (0.0, 10.0)), 1.5);
+        // The small product beside them is the whole area, in each axis and with either factor the small one.
+        for tiny in [1e-100, 1e-290] {
+            let area = of_curve((tiny, 20.0), (1e308, 0.0), (0.0, 10.0));
+            assert!((area / (1.5 * tiny) - 1.0).abs() < 1e-9, "{area}");
+            let turned = of_curve((20.0, tiny), (0.0, 1e308), (10.0, 0.0));
+            assert_eq!(turned, -area);
+        }
         let area = of_curve((0.0, 1e155), (0.0, -4.9e154), (1e155, 0.0));
         assert!((area / -3e307 - 1.0).abs() < 1e-9, "{area}");
         let least = f64::from_bits(1);
