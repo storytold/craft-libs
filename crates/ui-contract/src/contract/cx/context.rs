@@ -10,7 +10,7 @@ use crate::primitives::{PaintRecord, TextLayout};
 use crate::runtime::commands::{self, CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::focus::{self};
-use crate::runtime::keys::Intents;
+use crate::runtime::keys::{Intents, MadeBy};
 use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
 use crate::style::{Ink, StateSet};
 use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
@@ -165,8 +165,10 @@ pub struct CxCore<'a> {
     pub(crate) cause: Option<crate::contract::EditCause>,
     /// The step of the key press or notch whose edits are queued now (`Cx::note_step`).
     pub(crate) step: Option<f64>,
-    /// The cause and step of each event of the pass, by index; kept only with a `before_edit` hook.
-    pub(crate) causes: Vec<(crate::contract::EditCause, Option<f64>)>,
+    /// What made each event of the pass and its step, by index; kept only with a `before_edit` hook.
+    pub(crate) causes: Vec<(MadeBy, Option<f64>)>,
+    /// An assistive tool changed the text of the text part in this pass, which commits it.
+    pub(crate) text_by_access: bool,
     /// A `before_edit` hook replaced a value applied as it was typed: the open draft stands for the replacement.
     pub(crate) retyped: bool,
     /// The component adopted edits of a control it shows in this pass.

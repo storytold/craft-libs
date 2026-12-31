@@ -57,6 +57,7 @@ pub(crate) use input::{
     stirred, take_menu_keys, take_nav,
 };
 pub use intents::Intents;
+pub(crate) use intents::MadeBy;
 #[doc(hidden)]
 pub use intents::hand_over_activation;
 #[doc(hidden)]

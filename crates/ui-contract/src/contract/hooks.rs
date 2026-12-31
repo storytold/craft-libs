@@ -36,10 +36,10 @@ pub struct EditAsk<'a, V> {
     pub old: Option<&'a V>,
     /// What made it.
     pub cause: EditCause,
-    /// What one key press or notch adds at these modifiers, in the value's unit, for a number field's edit by a key or
+    /// What one key press or notch adds at `mods`, in the value's unit, for a number field's edit by a key or
     /// the wheel. `None` for any other edit, for a field whose steps lie on no grid and for other controls.
     pub step: Option<f64>,
-    /// The modifiers held.
+    /// The modifiers of the key press or wheel turn that made it, else those held.
     pub mods: Mods,
 }
 
@@ -120,11 +120,19 @@ impl Hooks {
 
 /// The hooks every control takes.
 pub trait HookProps: Component {
-    /// Asks `hook` about each key, action, click and typed text before the control reads it. Pasted text and the text of
-    /// an input method are not asked about.
+    /// Asks `hook` about each key, action, click and typed text before the control reads it, in the order they came.
+    /// Pasted text and the text of an input method are not asked about. Where the system sends the composed text as typed
+    /// text in the pass that ends the composition, the hook gets it as typed.
     ///
     /// The hook hears the input of this control, not that of a control it holds: one on a `SliderField` hears nothing of
     /// what is typed in its number field. Set the hook on the control inside, with a `Change` for the area.
+    ///
+    /// In a group, the group reads some of its members' input itself, and a member's hook doesn't hear that: the key that
+    /// activates a `Radio` of a `RadioGroup`, or a click on a tab of a `TabStrip` and on its close button. Decide on the
+    /// group's edit instead (`before_edit` on the group), or on what the group reports.
+    ///
+    /// A replacement keeps the modifiers held: `Intent::SubmitForce` in place of a plain key does not submit a multi-line
+    /// text whose submit key is Command+Enter. Take the key with `App` and submit in the app.
     ///
     /// A mouse click, a screen reader's click and the key that activates the control all arrive as
     /// [`Intent::Activate`], and the hook can't tell them apart.
@@ -148,6 +156,10 @@ pub trait HookProps: Component {
     /// This is how an app corrects a value. The text stays as typed until the edit ends, and then shows the corrected
     /// value; a drag runs on through the corrected values. A rule must accept its own corrections, so for a value it gave
     /// it gives that value again: it is asked about the text once more when the edit ends.
+    ///
+    /// A value the rule let through stays decided until the control proposes another one. A rule that the app changes
+    /// while a drag rests, or before the Enter after a typed value, counts from the next value on: an app that narrows its
+    /// rule corrects its own value too. A drag let go at a refused value keeps the last value the rule let through.
     ///
     /// Correct a value on the control the user edits. A control that shows another control over its own value and adopts
     /// its edits, such as one that holds a number field or a slider (`SliderField`, `UnitSelect`, `LinkedFields`,

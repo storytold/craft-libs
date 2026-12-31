@@ -604,7 +604,7 @@ A component one app needs starts in that app. When a second app needs it, it mov
 
 Import `HookProps` from `craft_ui::contract` to set `before_input` and `before_edit` on any control. A hook only decides, because a pass can run twice. Your app acts on the control's response. A hook captures plain copies of what it needs, or an `Arc` of an atomic or a mutex if it must record something.
 
-**Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text nor the text of an input method. It hears the input of its own control, not that of a control inside: a hook on a `SliderField` hears nothing of what is typed in its number field.
+**Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text nor the text of an input method. It hears the input of its own control, not that of a control inside: a hook on a `SliderField` hears nothing of what is typed in its number field. A member of a group doesn't hear what the group reads for it, such as the key that activates a `Radio` or a click on a tab: decide on the group's edit, or on what the group reports.
 
 ```rust
 /// Up and Down step the number to the next whole one, and its text is selected, so the next digit replaces it.
@@ -641,7 +641,7 @@ for taken in input_for_app(&out.edit.response) {
 NumberField::new("Angle", Bind::bound(angle)).before_edit(|edit| EditReply::Use(edit.new.map(|new| (new / 5.0).round() * 5.0)))
 ```
 
-- The rule must accept its own corrections: given a value it returned, it returns the same value. It is asked again when the edit ends.
+- The rule must accept its own corrections: given a value it returned, it returns the same value. It is asked again when the edit ends with another value than the last one it decided on. A rule that your app changes in between counts from the next value on.
 - **Correct a value on the control the user edits, not on one around it.** The rule for every control that shows another control over its own value and adopts its edits: its own `before_edit` can refuse, for typed values and for drags, but it can't correct. A refused Enter there puts back the value from before the edit. A correction there breaks the edit off. Typing 4 and 2 gives 50, not 40, because the 4 becomes "5" and the 2 makes it "52". A drag ends at its first corrected value. A debug build logs a warning. `SliderField`, `UnitSelect`, `LinkedFields` and `LevelsEditor` are such controls. A `NumberField` with a popup slider is not: the rule on the field covers its slider.
 - For those controls, set the rule on each control inside, with a `Change`. A `SliderField` needs two, one for its number field and one for its slider:
 
@@ -661,7 +661,7 @@ with_env(ui, |scope| _ = scope.change(&TYPED).change(&DRAGGED), |ui| {
 ```
 
 - A control without a value of its own, such as `ZoomField` or `ConstraintFields`, has no edits to ask about. Set the rule on the number fields inside.
-- `edit.old` is the value before, `edit.mods` the modifiers held, and `edit.cause` says what made the edit: typing, a key, the wheel, the pointer, a screen reader or something else.
+- `edit.old` is the value before, `edit.mods` the modifiers of the key press or wheel turn that made it (else those held), and `edit.cause` says what made the edit: typing, a key, the wheel, the pointer, a screen reader or something else.
 - `edit.step` is what one key press or wheel notch adds in a number field. Other edits have none.
 - The control's own check, `Bind::check`, runs after the hook. Nothing else does: a value the hook gives is not held to the control's range, so a rule that can leave it clamps its result. In a number control, a number that is not finite refuses the edit. In a control whose value is its own type, such as a curve, the rule must keep its numbers finite itself.
 
@@ -677,6 +677,7 @@ NumberField::new("Width", Bind::bound(width)).unit_kind(UnitKind::Inches).value_
 ```
 
 - `decimals` gives the least and most decimals. The field's keys and wheel follow them: Alt+Up under "12%" goes to 13, not to a hidden 12.1. A field with decimals or a codec of its own keeps those, as do the fields of `UnitSelect` and `ZoomField` and the sizes of `ConstraintFields`.
+- The text doesn't change where a step lands: Shift+Up goes from 201 to 210, the next multiple of ten. For 211, set `NumberField::shift_adds_ten`, or `bar_steps` to have the plain arrows add to the value as it is too.
 - `SliderField`, `UnitSelect`, `LinkedFields`, `ZoomField` and `ConstraintFields` have `value_text` too. It sets the text of their number fields, not what a screen reader reads for a slider.
 - `NumberField::text_options` changes an option of the field's text that has no setter on the field, such as `text.keeps_rejected = true`.
 

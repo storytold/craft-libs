@@ -1,14 +1,16 @@
 //! A `before_edit` rule under a running drag, in each control that drags a value, and the answers that refuse an edit.
 
-use super::hooks::{press, turned, typed};
+use super::hooks::{Log, focused, press, turned, typed};
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, Change, EditReply, EditResponse, HookProps, Props as _, Role, Show as _, Validity};
+use craft_ui::contract::{Bind, Change, EditAsk, EditCause, EditReply, EditResponse, HookProps, Props as _, Role, Show as _, Validity};
 use craft_ui::form::{SliderField, SliderFieldLayout};
 use craft_ui::runtime::env::{Message, with_env};
+use craft_ui::testing::focus::set_value;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{NumberField, PopupSliderEscape};
+use craft_ui::text::{NumberField, PopupSliderEscape, TextField};
 use craft_ui::value_drag::{AngleDial, DialDrag, PointPicker, RangeSlider, Slider, ThumbRow};
+use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -377,4 +379,127 @@ fn a_refused_step_keeps_the_values_own_validity() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert!(seen.borrow().iter().all(|refused| *refused), "{:?}", seen.borrow());
+}
+
+/// Refuses past 40, but for the other half of a pair, which stays near 90.
+fn to_forty(value: f64) -> Option<f64> {
+    (value <= 40.0 || value >= 85.0).then_some(value)
+}
+
+/// A slider field whose own rule refuses past 40.
+fn slider_field_to_forty(ui: &mut Ui, value: &mut f64) -> Vec<EditEvent<f64>> {
+    let out = SliderField::new("Size", Bind::bound(value), 0.0..=100.0).before_edit(|edit| reply(to_forty(*edit.new))).show(ui);
+    out.edit.events.iter().cloned().collect()
+}
+
+/// A drag let go in the frame that moves it to a refused value keeps the last value the rule let through, as one that
+/// rests there first does.
+#[trial]
+fn a_release_at_a_refused_value_keeps_the_drag() {
+    for control in CONTROLS {
+        if matches!(control, Control::PopupSliderOfArea | Control::SliderField | Control::StackedSliderField) {
+            continue;
+        }
+        let mut trial = Trial::new(control, Mixed::Same(10.0), to_forty);
+        trial.press();
+        for share in [0.1, 0.2] {
+            trial.fixture.frame(vec![moved(trial.from + trial.along * share)]).idle(2);
+        }
+        let last = trial.value();
+        assert_ne!(last, Mixed::Same(10.0), "{control:?}");
+        trial.fixture.frame(vec![moved(trial.from + trial.along * 0.7), button(trial.from + trial.along * 0.7, false)]).settle();
+        if control == Control::RestoringPopupSlider {
+            trial.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert_eq!((trial.value(), trial.count("Cancel")), (last, 0), "{control:?}: {:?}", trial.kinds.borrow().kinds);
+    }
+}
+
+/// The same for a rule on a control that shows the slider and adopts its edits.
+#[trial]
+fn a_release_at_a_refused_value_keeps_the_drag_of_a_slider_field() {
+    let (value, heard) = (Rc::new(RefCell::new(10.0)), Rc::new(RefCell::new(Vec::new())));
+    let (held, events) = (value.clone(), heard.clone());
+    let mut fixture = Fixture::new(move |ui| events.borrow_mut().extend(slider_field_to_forty(ui, &mut held.borrow_mut())));
+    fixture.settle();
+    let rect = fixture.by_role(Role::SLIDER).first().expect("the slider").rect;
+    let at = |share: f32| rect.lerp_inside(vec2(share, 0.5));
+    fixture.frame(vec![moved(at(0.1))]).frame(vec![button(at(0.1), true)]).frame(vec![moved(at(0.2))]).frame(vec![moved(at(0.3))]);
+    let last = *value.borrow();
+    assert!((20.0..=40.0).contains(&last), "{last}");
+    fixture.frame(vec![moved(at(0.7)), button(at(0.7), false)]).settle();
+    assert_eq!(*value.borrow(), last, "{:?}", heard.borrow());
+}
+
+/// A screen reader's value beside an arrow key of the same frame: each edit says what made it.
+#[trial]
+fn a_value_set_beside_a_key_is_assistive() {
+    let asked = Log::new();
+    let heard = asked.clone();
+    let mut value = 10.0;
+    let mut fixture = Fixture::new(move |ui| {
+        let heard = heard.clone();
+        let hook = move |edit: &EditAsk<'_, f64>| {
+            heard.push((edit.cause, *edit.new));
+            if edit.cause == EditCause::Assistive { EditReply::Refuse } else { EditReply::Accept }
+        };
+        Slider::new(Bind::bound(&mut value), 0.0..=100.0).label("Size").before_edit(hook).show(ui);
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).settle();
+    let id = fixture.focused_stop().expect("the slider").0;
+    asked.take();
+    fixture.frame([press(Key::ArrowRight), vec![set_value(id, 50.0)]].concat()).settle();
+    assert_eq!(asked.take(), [(EditCause::Key, 11.0), (EditCause::Assistive, 50.0)]);
+}
+
+/// Text a screen reader sets or inserts is no typing.
+#[trial]
+fn text_a_screen_reader_gives_is_assistive() {
+    let asked = Log::new();
+    let heard = asked.clone();
+    let mut text = "a".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let heard = heard.clone();
+        let field = TextField::new("Name", Bind::bound(&mut text)).id_salt("name");
+        let _ = field
+            .before_edit(move |edit| {
+                heard.push(edit.cause);
+                EditReply::Accept
+            })
+            .show(ui);
+    });
+    fixture.settle();
+    let at = fixture.by_label("Name").expect("the field");
+    fixture.click(&at).settle();
+    let id = fixture.focused_stop().expect("the field").0;
+    for (action, events) in
+        [("typing", typed("b")), ("set", vec![access_text(id, Action::SetValue)]), ("insert", vec![access_text(id, Action::ReplaceSelectedText)])]
+    {
+        fixture.frame(events).settle();
+        let causes = asked.take();
+        let expected = if action == "typing" { EditCause::Typing } else { EditCause::Assistive };
+        assert!(!causes.is_empty() && causes.iter().all(|cause| *cause == expected), "{action}: {causes:?}");
+    }
+}
+
+/// A step says the modifiers of its own key press, also when Shift is up again before the frame ends.
+#[trial]
+fn a_step_says_the_modifiers_of_its_press() {
+    let asked = Log::new();
+    let heard = asked.clone();
+    let (mut fixture, _) = focused(10.0, move |field| {
+        let heard = heard.clone();
+        field.step(1.0).before_edit(move |edit| {
+            heard.push((edit.step, edit.mods.shift));
+            EditReply::Accept
+        })
+    });
+    let key = |pressed, modifiers| egui::Event::Key { key: Key::ArrowUp, physical_key: None, pressed, repeat: false, modifiers };
+    fixture.frame(vec![key(true, Modifiers::SHIFT), key(false, Modifiers::NONE)]).settle();
+    assert_eq!(asked.take(), [(Some(10.0), true)]);
+}
+
+fn access_text(id: egui::Id, action: Action) -> egui::Event {
+    let request = ActionRequest { action, target_tree: TreeId::ROOT, target_node: id.accesskit_id(), data: Some(ActionData::Value("cd".into())) };
+    egui::Event::AccessKitActionRequest(request)
 }

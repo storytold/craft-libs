@@ -439,6 +439,7 @@ fn blank_core<'a>(
         cause: None,
         step: None,
         causes: Vec::new(),
+        text_by_access: false,
         retyped: false,
         adopted: false,
         settles_child: false,

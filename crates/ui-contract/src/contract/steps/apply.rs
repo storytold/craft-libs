@@ -9,6 +9,7 @@ use crate::contract::run::ErasedPass;
 use crate::contract::values::Checked;
 use crate::contract::{BindMut, Component, Cx, EditCause, Validity};
 use crate::runtime::egui::sizing;
+use crate::runtime::keys::MadeBy;
 use crate::runtime::reads::{self, BindKey};
 use crate::style::StyleView;
 use craft_behavior::{Applied, CancelReason, EditEvent, Gesture, GestureId, Mixed, Value};
@@ -93,6 +94,10 @@ struct EditHooks<'p, V> {
     mods: Mods,
     /// What they left of the running gesture's last proposal in an earlier pass.
     accepted: Option<V>,
+    /// What the hooks and the check left of the last proposal in this apply.
+    proposed: Option<V>,
+    /// A pointer button went up in this pass.
+    released: bool,
 }
 
 impl<'p, V: Value> EditHooks<'p, V> {
@@ -104,23 +109,39 @@ impl<'p, V: Value> EditHooks<'p, V> {
     fn of(core: &mut CxCore<'p>) -> Option<Self> {
         let hooks = core.resolved.hooks.filter(|hooks| hooks.asks_edit())?;
         let slot = Self::slot(core);
-        Some(EditHooks { hooks, mods: crate::runtime::pointer::mods(&core.ctx), accepted: core.memory.recall::<Accepted<V>>(slot).0 })
+        Some(EditHooks {
+            hooks,
+            mods: crate::runtime::pointer::mods(&core.ctx),
+            accepted: core.memory.recall::<Accepted<V>>(slot).0,
+            proposed: None,
+            released: crate::runtime::pointer::frame_raw(&core.ctx).release.is_some(),
+        })
     }
 
-    /// Asks the hooks about event `at`, whose value was `old` before it, then the binding's check. `proposed`: an event
-    /// before it in this apply was a proposal.
-    fn checked(
-        &self,
-        bind: &mut BindMut<'_, V>,
-        core: &mut CxCore<'_>,
-        (at, event): (usize, &mut EditEvent<V>),
-        old: Option<&V>,
-        proposed: bool,
-    ) -> Checked<V> {
+    /// What the refused commit `event` leaves of a drag that ends: the last value the hooks let through, if it changed
+    /// anything. The release of a pointer can bring a new value with it, which is refused as it is on the way there; a
+    /// typed value refused at Enter still gives back the value from before the edit. `cause`: what made the commit.
+    fn kept(&self, event: &EditEvent<V>, adopted: bool, cause: EditCause) -> Option<V> {
+        let EditEvent::Commit { before, .. } = event else { return None };
+        let last = self.proposed.as_ref().or(self.accepted.as_ref())?;
+        // A control that adopts the edits of one it shows doesn't know what made them.
+        let dragged = self.released && (adopted || cause == EditCause::Pointer);
+        (dragged && *before != Mixed::Same(last.clone())).then(|| last.clone())
+    }
+
+    /// Asks the hooks about event `at`, whose value was `old` before it, then the binding's check.
+    fn checked(&mut self, bind: &mut BindMut<'_, V>, core: &mut CxCore<'_>, (at, event): (usize, &mut EditEvent<V>), old: Option<&V>) -> Checked<V> {
+        let (MadeBy { cause, mods }, step) = core.causes.get(at).copied().unwrap_or_default();
         // A gesture's commit of the value its last proposal left has been through the hooks.
-        let settled = matches!(&*event, EditEvent::Commit { after, .. } if !proposed && self.accepted.as_ref() == Some(after));
-        let (cause, step) = core.causes.get(at).copied().unwrap_or_default();
-        let edited = if settled { Edited::Keep { changed: false } } else { ask_edit(self.hooks, event, old, cause, step, self.mods) };
+        let settled = matches!(&*event, EditEvent::Commit { after, .. } if self.proposed.is_none() && self.accepted.as_ref() == Some(after));
+        let mut edited =
+            if settled { Edited::Keep { changed: false } } else { ask_edit(self.hooks, event, old, cause, step, mods.unwrap_or(self.mods)) };
+        if matches!(edited, Edited::Cancel)
+            && let Some(last) = self.kept(event, core.adopted, cause)
+            && let EditEvent::Commit { after, .. } = &mut *event
+        {
+            (*after, edited) = (last, Edited::Keep { changed: true });
+        }
         let corrected = matches!((&edited, &*event), (Edited::Keep { changed: true }, EditEvent::Update { value, .. }) if Some(value) != old);
         if cfg!(debug_assertions) && corrected && core.adopted && !core.settles_child {
             warn_of_correction(core.resolved.label);
@@ -133,8 +154,15 @@ impl<'p, V: Value> EditHooks<'p, V> {
             Edited::Drop => Checked::Drop(old.map_or(Validity::Ok, |old| bind.validity(old))),
         };
         // A dropped event leaves the list, and its cause with it.
-        if matches!(checked, Checked::Drop(_)) && at < core.causes.len() {
+        let dropped = matches!(checked, Checked::Drop(_));
+        if dropped && at < core.causes.len() {
             core.causes.remove(at);
+        }
+        match &*event {
+            EditEvent::Update { value, .. } if !dropped => self.proposed = Some(value.clone()),
+            // Another gesture begins.
+            EditEvent::Begin { .. } => (self.accepted, self.proposed) = (None, None),
+            _ => {}
         }
         checked
     }
@@ -203,17 +231,17 @@ fn apply_binding<V: Value>(
     // `effective` again, and the refusal is its validity for the pass, so the app learns of it. A proposal, a cancel and
     // a commit that changes nothing replace no refused `Set`; `refused_set` carries the refusal to the pass's other apply.
     let mut refusal = None;
-    let hooks = EditHooks::of(core);
+    let mut hooks = EditHooks::of(core);
     let hooked = hooks.is_some();
     // A cancel of this apply left the value mixed or empty.
     let mut emptied = false;
     let mut at = from;
     while at < state.events.len() {
         rebase(&mut state.events[at], effective.as_ref(), &mut begun);
-        let checked = match &hooks {
+        let checked = match &mut hooks {
             Some(hooks) => {
                 let old = held_before(effective.as_ref(), shown_before_edits.as_ref());
-                hooks.checked(&mut bind, core, (at, &mut state.events[at]), old, last_update.is_some())
+                hooks.checked(&mut bind, core, (at, &mut state.events[at]), old)
             }
             None => bind.checked(&mut state.events[at]),
         };

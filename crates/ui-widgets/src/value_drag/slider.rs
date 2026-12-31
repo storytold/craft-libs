@@ -816,7 +816,6 @@ impl Component for Slider<'_> {
         } else {
             cx.take_value_wheel()
         };
-        let set_value = cx.intents().take_set_value().filter(|_| !pressing);
         while let Some((mv, mods)) = cx.intents().take_move() {
             if pressing {
                 continue;
@@ -841,7 +840,7 @@ impl Component for Slider<'_> {
                 cx.set(next);
             }
         }
-        if let Some(next) = set_value {
+        if let Some(next) = cx.intents().take_set_value().filter(|_| !pressing) {
             if cx.in_wheel_run() {
                 cx.commit();
             }

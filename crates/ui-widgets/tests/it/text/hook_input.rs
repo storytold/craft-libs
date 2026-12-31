@@ -4,6 +4,7 @@ use super::hooks::{Log, focused, press, shown_text, typed};
 use craft_behavior::{Granularity, Intent, MoveMods, NavMove};
 use craft_ui::contract::{Bind, EditCause, EditReply, HookProps as _, InputReply, Props as _, Role, Show as _, input_for_app};
 use craft_ui::form::SliderField;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
 use craft_ui::value_drag::{ScalarKeyPolicy, ScalarKeyTrigger, Slider};
@@ -211,4 +212,30 @@ fn the_keys_of_a_slider_row_pass_the_hook() {
         assert_eq!((value.get() > 50.0, taken.get()), expected, "{reply:?}: {}", value.get());
         assert_eq!(value.get() < 50.0, matches!(reply, InputReply::Instead(_)), "{reply:?}: {}", value.get());
     }
+}
+
+/// A text and a key of one frame are asked about in the order they came.
+#[trial]
+fn inputs_are_asked_about_in_the_order_they_came() {
+    let mut typing = typing("ab", |_, nth| if nth == 1 { InputReply::App } else { InputReply::Control });
+    typing.fixture.frame([typed("x"), vec![down(Key::Backspace)]].concat()).settle();
+    assert_eq!(typing.asked.take(), [Intent::Text("x".into()), Intent::delete(false, Granularity::Unit)]);
+    assert_eq!((typing.text.borrow().as_str(), typing.taken.borrow().as_slice()), ("a", [Intent::Text("x".into())].as_slice()));
+}
+
+/// A screen reader's click on a text field that the app takes is reported once.
+#[trial]
+fn a_screen_readers_click_on_a_text_is_reported_once() {
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let heard = taken.clone();
+    let mut text = "ab".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let field = TextField::new("Name", Bind::bound(&mut text)).id_salt("name");
+        let out = field.before_input(|input| if *input.intent == Intent::Activate { InputReply::App } else { InputReply::Control }).show(ui);
+        heard.borrow_mut().extend(input_for_app(&out.response));
+    });
+    fixture.settle();
+    let node = fixture.by_label("Name").expect("the field");
+    fixture.access(AccessActionKind::Click, &node).settle();
+    assert_eq!(*taken.borrow(), [Intent::Activate]);
 }

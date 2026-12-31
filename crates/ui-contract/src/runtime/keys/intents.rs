@@ -71,7 +71,21 @@ pub struct Intents {
     /// Whether an assistive tool gave each of `items` a hook replaced, with its index.
     replaced: Vec<(usize, bool)>,
     /// What gave the last move, value or wheel share taken, for the edit it makes.
+    pub(crate) made_by: MadeBy,
+}
+
+/// What an edit comes from, for the app's `before_edit` hook.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MadeBy {
     pub(crate) cause: EditCause,
+    /// The modifiers of its key press or wheel turn; `None` when it has none of its own, so the pass's count.
+    pub(crate) mods: Option<Mods>,
+}
+
+impl MadeBy {
+    pub(crate) fn of(cause: EditCause) -> Self {
+        MadeBy { cause, mods: None }
+    }
 }
 
 /// A move the router gave a scalar row.
@@ -103,16 +117,26 @@ enum Verdict {
 
 impl Intents {
     /// Asks `hook` about each untaken item, in arrival order, and marks what it decides. The hook gets the item, its
-    /// modifiers and its place among the pass's events. The moves of a scalar row follow.
+    /// modifiers and its place among the pass's events. The items of no one event follow, then the moves of a scalar row.
     pub(crate) fn ask(&mut self, mut hook: impl FnMut(&Intent, Mods, Option<usize>) -> InputReply) {
         self.verdicts = vec![Verdict::Component; self.items.len()];
         self.replaced.clear();
-        for at in 0..self.items.len() {
-            if self.items[at].1 {
-                continue;
+        let source_of = |sources: &[Option<Source>], at: usize| sources.get(at).copied().flatten();
+        let mut order: Vec<usize> = (0..self.items.len()).filter(|at| !self.items[*at].1).collect();
+        order.sort_by_key(|at| source_of(&self.sources, *at).map_or(usize::MAX, |source| source.place));
+        for at in order {
+            let source = source_of(&self.sources, at);
+            let reply = hook(&self.items[at].0, source.map_or(Mods::NONE, |source| source.mods), source.map(|source| source.place));
+            // An AccessKit Click is noted beside its intent for the parts, and goes where the intent goes.
+            let clicks = match &self.items[at].0 {
+                Intent::Activate => true,
+                Intent::Access(request) => request.action == AccessAction::Click,
+                _ => false,
+            };
+            if clicks && !matches!(reply, InputReply::Control | InputReply::ControlOnly) {
+                self.access_click = None;
             }
-            let source = self.sources.get(at).copied().flatten();
-            match hook(&self.items[at].0, source.map_or(Mods::NONE, |source| source.mods), source.map(|source| source.place)) {
+            match reply {
                 InputReply::Control => {}
                 InputReply::ControlOnly => self.verdicts[at] = Verdict::Taken,
                 InputReply::App => (self.items[at].1, self.verdicts[at]) = (true, Verdict::Taken),
@@ -331,7 +355,7 @@ impl Intents {
     pub fn take_scalar_move(&mut self) -> Option<(NavMove, MoveMods)> {
         let scalar = self.scalar_moves.iter_mut().find(|scalar| !scalar.taken)?;
         scalar.taken = true;
-        self.cause = if scalar.assistive { EditCause::Assistive } else { EditCause::Key };
+        self.made_by = MadeBy::of(if scalar.assistive { EditCause::Assistive } else { EditCause::Key });
         Some(scalar.movement)
     }
 
@@ -377,8 +401,10 @@ impl Intents {
         if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
             self.took_arrows.push(mv);
         }
-        self.cause = if self.is_assistive(at) { EditCause::Assistive } else { EditCause::Key };
-        let pressed = self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods);
+        let source = self.sources.get(at).copied().flatten();
+        let cause = if self.is_assistive(at) { EditCause::Assistive } else { EditCause::Key };
+        self.made_by = MadeBy { cause, mods: source.map(|source| source.mods) };
+        let pressed = source.map_or(Mods::NONE, |source| source.mods);
         Some((mv, mods, keyed, pressed))
     }
 
@@ -500,7 +526,7 @@ impl Intents {
         match self.set_value {
             Some((target, value)) if target == part => {
                 self.set_value = None;
-                self.cause = EditCause::Assistive;
+                self.made_by = MadeBy::of(EditCause::Assistive);
                 Some(value)
             }
             _ => None,
@@ -638,7 +664,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         whole_reset: routed.whole_reset,
         verdicts: Vec::new(),
         replaced: Vec::new(),
-        cause: Default::default(),
+        made_by: Default::default(),
     }
 }
 

@@ -666,10 +666,13 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             state.draft = Some(text);
             state.dirty = true;
             state.end = Some(End::Blur);
+            core.text_by_access = true;
         } else if let Some(text) = text_access::requested_insert(&request)
             && !read_only
         {
-            selected |= insert_access(&ctx, state, widget, decl, place, edits, &text);
+            let inserted = insert_access(&ctx, state, widget, decl, place, edits, &text);
+            core.text_by_access |= inserted;
+            selected |= inserted;
         }
         let current = displayed(state, &decl.shown);
         let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
@@ -1411,7 +1414,8 @@ pub(crate) fn run<C: Component>(
         line_break: done.line_break,
     };
     cx.core.texts = Some((part.key, Box::new(recorded)));
-    let cause = cx.core.cause.replace(crate::contract::EditCause::Typing);
+    let by = if cx.core.text_by_access { crate::contract::EditCause::Assistive } else { crate::contract::EditCause::Typing };
+    let cause = cx.core.cause.replace(by);
     apply_events(cx, resolved.events);
     cx.core.cause = cause;
     cx.core.memory.shown::<TextMemory>(done.state_id).text.seen = shown_copy(cx);

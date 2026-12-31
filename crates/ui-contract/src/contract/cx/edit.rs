@@ -3,6 +3,7 @@
 use super::context::{Cx, CxCore};
 use crate::contract::{Component, EditResponse, Pointer as _, Validity, ValueOf};
 use crate::primitives::Adopted;
+use crate::runtime::keys::MadeBy;
 use crate::runtime::memory::{MemoryStage, sub};
 use craft_behavior::{
     CancelReason, EditEvent, Gesture, GestureId, GestureNote, GesturePhase, Mixed, PartRef, PointerButton, PressCancel, PressPhase, Sense, Value,
@@ -65,10 +66,17 @@ impl CxCore<'_> {
     }
 
     /// What makes an edit queued now.
+    fn made_by(&self) -> MadeBy {
+        let taken = self.intents.made_by;
+        // A cause noted for the edits queued now is that of the last intent taken only where the two agree.
+        let mods = taken.mods.filter(|_| self.cause.is_none_or(|cause| cause == taken.cause));
+        MadeBy { cause: self.edit_cause(), mods }
+    }
+
     fn edit_cause(&self) -> crate::contract::EditCause {
         use crate::contract::EditCause;
         let pressed = |press: craft_behavior::PressState| !matches!(press.phase, PressPhase::Idle | PressPhase::Hover);
-        match (self.cause, self.intents.cause) {
+        match (self.cause, self.intents.made_by.cause) {
             (Some(cause), _) => cause,
             (None, EditCause::Other) if self.activation.as_ref().is_some_and(|activation| activation.by_key) => {
                 if self.intents.activated_by_access() { EditCause::Assistive } else { EditCause::Key }
@@ -253,7 +261,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     pub(crate) fn queue(&mut self, event: EditEvent<V>) {
         self.record_shown_before_edits();
         if self.core.asks_edit() {
-            let cause = (self.core.edit_cause(), self.core.step);
+            let cause = (self.core.made_by(), self.core.step);
             self.core.causes.resize(self.events.len(), Default::default());
             self.core.causes.push(cause);
         }

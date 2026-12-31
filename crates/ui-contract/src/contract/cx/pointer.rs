@@ -170,7 +170,7 @@ impl Pointer for CxCore<'_> {
         }
         if !self.wheel_blocked() {
             if wheel.scroll != Vec2::ZERO {
-                self.intents.cause = crate::contract::EditCause::Wheel;
+                self.intents.made_by = crate::runtime::keys::MadeBy { cause: crate::contract::EditCause::Wheel, mods: Some(wheel.mods) };
             }
             return Some(wheel);
         }
