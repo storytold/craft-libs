@@ -47,7 +47,10 @@ fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
         "use std::os::unix::net::{self, UnixStream as Stream};",
         &["Stream::connect_addr(&at)", "net::UnixStream::connect(path)"],
     );
-    reports(UNBOUNDED_CONNECT, "", &["std::os::unix::net::UnixStream::connect(path)", "let s = options.connect_sync()?;"]);
+    reports(UNBOUNDED_CONNECT, "", &["std::os::unix::net::UnixStream::connect(path)"]);
+    reports(UNBOUNDED_CONNECT, "", &["let s = interprocess::local_socket::ConnectOptions::new().connect_sync()?;"]);
+    passes("", &["let s = options.connect_sync()?;", "let name = \"interprocess\"; options.connect_sync()"]);
+    passes("use other::interprocess::Options;", &["Options::new().connect_sync()"]);
 
     passes(
         std,
@@ -62,8 +65,9 @@ fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
     passes("use uds_windows::UnixStream;", &["UnixStream::connect(path)"]);
     reports(
         UNBOUNDED_CONNECT,
-        "",
+        "use interprocess::ConnectWaitMode;",
         &[
+            "let s = options.connect_sync()?;",
             "options.wait_mode(ConnectWaitMode::Unbounded).connect_sync()",
             "let mode = ConnectWaitMode::Unbounded; options.wait_mode(mode).connect_sync()",
             "let near = options().wait_mode(mode); let far = options(); far.connect_sync()",
@@ -84,7 +88,7 @@ fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
         ],
     );
     passes(
-        "",
+        "use interprocess::ConnectWaitMode;",
         &[
             "options.wait_mode(ConnectWaitMode::Timeout(limit)).connect_sync()",
             "let mode = ConnectWaitMode::Timeout(limit); options.wait_mode(mode).connect_sync()",
@@ -93,6 +97,31 @@ fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
             "let mut o = options(); o = o.wait_mode(mode); o.connect_sync()",
             "let mut o = options(); if slow { o = o.wait_mode(long); } else { o = o.wait_mode(short); } o.connect_sync()",
             "let o = options().wait_mode(mode); { let o = options(); } o.connect_sync()",
+        ],
+    );
+}
+
+#[test]
+fn a_local_wait_mode_can_come_from_a_branch_or_block() {
+    let imports = "use interprocess::ConnectWaitMode::{self as Wait, Unbounded as Forever};";
+    reports(
+        UNBOUNDED_CONNECT,
+        imports,
+        &[
+            "let mode = if slow { Forever } else { Wait::Timeout(limit) }; options.wait_mode(mode).connect_sync()",
+            "let mode = match kind { Kind::Near => Wait::Timeout(limit), Kind::Far => Forever }; options.wait_mode(mode).connect_sync()",
+            "let mode = { use interprocess::ConnectWaitMode::Unbounded as Mode; let inner = Mode; inner }; options.wait_mode(mode).connect_sync()",
+            "let mut mode = Wait::Timeout(limit); mode = if slow { Wait::Timeout(limit) } else { Forever }; options.wait_mode(mode).connect_sync()",
+            "let mut mode = Wait::Timeout(limit); mode = match kind { Kind::Near => Forever, Kind::Far => mode }; options.wait_mode(mode).connect_sync()",
+            "let mut mode = Wait::Timeout(limit); mode = { Forever }; options.wait_mode(mode).connect_sync()",
+        ],
+    );
+    passes(
+        imports,
+        &[
+            "let mode = if slow { Wait::Timeout(long) } else { Wait::Timeout(short) }; options.wait_mode(mode).connect_sync()",
+            "let mut mode = Forever; mode = match kind { Kind::Near => Wait::Timeout(long), Kind::Far => Wait::Timeout(short) }; options.wait_mode(mode).connect_sync()",
+            "let mode = { let unused = Forever; Wait::Timeout(limit) }; options.wait_mode(mode).connect_sync()",
         ],
     );
 }
@@ -133,6 +162,10 @@ fn a_png_decoded_before_its_palette_is_checked_is_found() {
             "match kind { Kind::Png => check_palette(bytes)?, Kind::Any => image::load_from_memory(bytes)? }",
             "let check = craft_png::check_palette; image::load_from_memory(bytes)",
             "let valid = || craft_png::check_palette(bytes).is_ok(); image::load_from_memory(bytes)",
+            "register(|| craft_png::check_palette(bytes)); image::load_from_memory(bytes)",
+            "let job = Job { check: || craft_png::check_palette(bytes) }; image::load_from_memory(bytes)",
+            "bytes.map(|b| craft_png::check_palette(b)); image::load_from_memory(bytes)",
+            "register(|| { image::load_from_memory(bytes)?; craft_png::check_palette(bytes) });",
             "ImageReader::with_format(bytes, ImageFormat::Bmp).with_guessed_format()?.decode()",
             "tiny_skia::Pixmap::decode_png(bytes)",
             "image::codecs::ico::IcoDecoder::new(bytes)",
@@ -145,6 +178,9 @@ fn a_png_decoded_before_its_palette_is_checked_is_found() {
             "craft_png::check_palette(bytes)?; image::load_from_memory(bytes)",
             "if craft_png::check_palette(bytes).is_err() { return None; } image::load_from_memory(bytes)",
             "if is_icon { check_icon_palettes(bytes)?; } ImageReader::with_format(bytes, format).decode()",
+            "match kind { Kind::Png => check_palette(bytes)?, Kind::Any => {} } image::load_from_memory(bytes)",
+            "craft_png::check_palette(bytes)?; register(|| image::load_from_memory(bytes));",
+            "register(|| { craft_png::check_palette(bytes)?; image::load_from_memory(bytes) });",
             "let valid = || craft_png::check_palette(bytes).is_ok(); if !valid() { return None; } image::load_from_memory(bytes)",
             "#[cfg(test)] let shown = image::load_from_memory(bytes);",
             "check_icon_palettes(bytes)?; image::codecs::ico::IcoDecoder::new(bytes)",

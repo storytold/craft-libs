@@ -140,6 +140,17 @@ impl Decodes {
             _ => {}
         }
     }
+
+    /// Visits the closure with the current palette state and returns whether it adds a check.
+    fn closure_checks(&mut self, e: &ExprClosure) -> bool {
+        let (before, locals) = (self.checked, self.locals.len());
+        for pat in &e.inputs {
+            self.bind(pat, None, false);
+        }
+        visit::visit_expr_closure(self, e);
+        self.locals.truncate(locals);
+        std::mem::replace(&mut self.checked, before) && !before
+    }
 }
 
 impl<'ast> Visit<'ast> for Decodes {
@@ -163,24 +174,24 @@ impl<'ast> Visit<'ast> for Decodes {
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
-        let before = self.checked;
-        visit::visit_local(self, local);
         let value = local.init.as_ref().map(|init| &*init.expr);
         // A closure held in a local counts as a check when the local is called.
-        let checks = matches!(value.map(bare), Some(Expr::Closure(_))) && self.checked && !before;
+        let checks = if let Some(Expr::Closure(closure)) = value.map(bare) {
+            self.visit_pat(&local.pat);
+            let checks = self.closure_checks(closure);
+            if let Some((_, diverge)) = local.init.as_ref().and_then(|init| init.diverge.as_ref()) {
+                self.visit_expr(diverge);
+            }
+            checks
+        } else {
+            visit::visit_local(self, local);
+            false
+        };
         self.bind(&local.pat, value, checks);
-        if checks {
-            self.checked = before;
-        }
     }
 
     fn visit_expr_closure(&mut self, e: &'ast ExprClosure) {
-        let locals = self.locals.len();
-        for pat in &e.inputs {
-            self.bind(pat, None, false);
-        }
-        visit::visit_expr_closure(self, e);
-        self.locals.truncate(locals);
+        self.closure_checks(e);
     }
 
     fn visit_expr_let(&mut self, e: &'ast ExprLet) {
