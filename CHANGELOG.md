@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: glyphs with their own colors in the Glyphs panel
+
+- `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
+  layers has. The Glyphs panel and `glyph_painter` then paint the picture as it is. The default is `false`: the picture
+  takes the text color, as before.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
