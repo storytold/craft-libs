@@ -320,7 +320,7 @@ mod tests {
         assert!(opened.caps.nv12(), "{}", opened.caps);
         assert!(!opened.caps.shader_f16() && !opened.caps.timestamps(), "only the features asked for: {}", opened.caps);
         assert!(opened.notices.is_empty(), "{:?}", opened.notices);
-        assert!(opened.health.is_ok());
+        assert!(opened.health.is_ok(), "{:?}", opened.health.fault());
         // the craft-gpu caps name only the features the device was opened with
         let caps = opened.device_caps();
         assert_eq!(caps.features, ["TEXTURE_FORMAT_NV12"]);
@@ -403,7 +403,7 @@ mod tests {
         );
         // limits within the adapter's still open
         let within = Request { limits: Some(Limits::downlevel_defaults()), ..Default::default() };
-        assert!(open(&instance, None, &Preference::Software, &within).is_ok());
+        open(&instance, None, &Preference::Software, &within).unwrap();
     }
 
     #[test]

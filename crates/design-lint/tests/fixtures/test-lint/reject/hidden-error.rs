@@ -24,6 +24,7 @@ fn a_name_that_the_message_does_not_show() {
     assert!(r.is_ok(), "input: {}", "{r:?}");
     assert!(r.is_ok(), "{}", stringify!(r));
     assert!(r.is_ok(), "{}", matches!(r, Err(_)));
+    assert!(r.is_ok(), "{:?}", r.as_ref().ok());
 }
 
 #[test]

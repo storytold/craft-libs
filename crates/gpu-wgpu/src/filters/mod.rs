@@ -644,7 +644,7 @@ mod tests {
         assert!(worker.probe_pending.is_some(), "cancellation after submission keeps the fence");
         assert!(!worker.supports_fused_math(&|| true));
         assert!(worker.probe_pending.is_some(), "a canceled retry leaves the earlier fence pending");
-        assert!(worker.health.is_ok());
+        assert!(worker.health.is_ok(), "{:?}", worker.health.fault());
         for opacity in [0.1, 0.2713, 0.8] {
             let step = GrayFilter::Blend { foreground: 0, background: 1, opacity, precision: Precision::U16 };
             let plan = FilterPlan::new(2, &[step], 2).unwrap();

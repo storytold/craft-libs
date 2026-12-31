@@ -248,9 +248,9 @@ impl Shows {
         }
     }
 
-    /// Whether `call` only asks if the result is `Ok`, which is known when the assertion fails.
+    /// Whether `call` leaves out the error: `is_ok()`, `is_err()` and `ok()` give the same for each error.
     fn only_asks(&self, call: &ExprMethodCall) -> bool {
-        (call.method == "is_ok" || call.method == "is_err") && self.is_result(original(&call.receiver))
+        ["is_ok", "is_err", "ok"].iter().any(|name| call.method == name) && self.is_result(original(&call.receiver))
     }
 }
 

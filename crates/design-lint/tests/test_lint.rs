@@ -40,7 +40,7 @@ const RULES: [(&str, &str, &[usize]); 18] = [
     (SYSTEM_HELPER, "system-helper.rs", &[3, 16, 19, 32, 43]),
     (REPLAY_COUNT, "replay-count.rs", &[27, 49, 66]),
     (SOCKET_WAIT, "socket-wait.rs", &[12, 27, 28, 41, 50]),
-    (HIDDEN_ERROR, "hidden-error.rs", &[5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 33, 35, 40, 41, 47]),
+    (HIDDEN_ERROR, "hidden-error.rs", &[5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 34, 36, 41, 42, 48]),
     (PROGRAM_PATH, "program-path.rs", &[3, 7, 13, 21, 27]),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
@@ -3149,6 +3149,8 @@ fn a_hidden_error_counts_in_test_code_without_a_marker() {
     let hidden = "    assert!(parse(1).is_ok());\n";
     let shipped = format!("fn ships() {{\n{hidden}}}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{\n    {hidden}    }}\n}}\n");
     assert_eq!(hits_at("crates/x/src/lib.rs", &shipped), [(HIDDEN_ERROR, 8)]);
+    let own = "impl Health {\n    pub fn is_ok(&self) -> bool {\n        self.0.is_none()\n    }\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", &format!("{shipped}{own}")), []);
     let test = |marker: &str| format!("#[test]\nfn t() {{\n{marker}{hidden}}}\n");
     assert_eq!(hits(&test("    // test/hidden-error: allow(the error is `()`)\n"), &[]), []);
     assert_eq!(hits(&test("    // test/hidden-error: allow()\n"), &[]), [(TEST_MARKER, 3), (HIDDEN_ERROR, 4)]);
@@ -3199,6 +3201,8 @@ fn the_path_of_a_program_from_the_build_needs_a_lookup_at_run_time() {
     ] {
         assert_eq!(hits(&with(program, lookup), &[]), [(PROGRAM_PATH, 1)], "{program}: {lookup}");
     }
+    let joined = "fn tool() -> PathBuf {\n    var_os(\"CARGO_BIN_EXE_tool\").unwrap_or_else(|| env!(concat!(\"CARGO_BIN_EXE_\", \"tool\")).into()).into()\n}\n";
+    assert_eq!(hits(joined, &[]), []);
     // The name of the variable can be in a constant that the lookup names.
     let keyed = |key: &str, lookup: &str| {
         hits(

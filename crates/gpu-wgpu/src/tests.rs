@@ -476,7 +476,8 @@ mod device_from_craft_gpu_device {
         let Backing::Device(d) = &backing else { panic!("a device backing") };
         assert_eq!(caps, craft_gpu_device::device_caps(&d.device));
         assert!(caps.software, "{caps:?}");
-        assert!(d.health.is_ok() && d.health.device_status().is_ok());
+        assert!(d.health.is_ok(), "{:?}", d.health.fault());
+        d.health.device_status().unwrap();
         // no adapter at all: the staging path
         assert!(native::create_device_on(&[empty]).is_none());
     }

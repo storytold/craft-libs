@@ -259,7 +259,8 @@
 //!   (`"{result:?}"`, or `"{:?}", result.err()`). The same call in the message runs again and can return another error, so
 //!   it does not count. The result of `catch_unwind(..)` or of the `join()` of a thread passes, also through a local,
 //!   since the message of the panic is in the log already. So does a test with `#[should_panic]`. The rule reads the
-//!   functions of a `proptest!`, and skips other macros whose arguments it cannot read as expressions;
+//!   functions of a `proptest!`, and skips other macros whose arguments it cannot read as expressions and files that
+//!   declare an `is_ok` of their own;
 //! - `test/program-path`: `env!("CARGO_BIN_EXE_my-tool")` or `option_env!` of it, the path of a program of the package on
 //!   the machine that compiled the test. Tests that run from an archive on another machine do not find it there. It passes
 //!   as the fallback of a lookup of the same program at run time: in a function that names its `NEXTEST_BIN_EXE_` variable,
@@ -753,7 +754,8 @@ impl FileScan {
         facts.limits = src.contains("Duration").then(|| short_limit::Declared::of(tree));
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
-        facts.asks_is_ok = src.contains("is_ok");
+        // A file that declares an `is_ok` of its own calls it on a type without an error.
+        facts.asks_is_ok = src.contains("is_ok") && !src.contains("fn is_ok(");
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
         let (unrun, unrun_functions) = harness::check(tree, file.gap);
         outside_tests.extend(unrun);

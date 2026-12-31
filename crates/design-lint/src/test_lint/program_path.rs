@@ -51,8 +51,13 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     findings
 }
 
-/// The name of a program, if known. A lookup with an unknown name can find any program.
+/// The name of a program, if known.
 type Program = Option<String>;
+
+/// Whether `programs` can hold `program`. One with an unknown name can be any program.
+fn holds(programs: &HashSet<Program>, program: &Program) -> bool {
+    programs.contains(program) || programs.contains(&None) || (program.is_none() && !programs.is_empty())
+}
 
 fn program_of(variable: &str, start: &str) -> Option<Program> {
     variable.strip_prefix(start).map(program)
@@ -97,10 +102,8 @@ impl Unit {
     }
 
     fn looks_up(&self, program: &Program) -> bool {
-        self.read.contains(program)
-            || self.read.contains(&None)
-            || self.nextest.contains(program)
-            || self.nextest.contains(&None)
+        holds(&self.read, program)
+            || holds(&self.nextest, program)
             || program.as_ref().is_some_and(|name| name.contains('-') && self.nextest.contains(&Some(name.replace('-', "_"))))
     }
 
@@ -110,8 +113,7 @@ impl Unit {
 
     /// Whether it reads the variable of `program` whose name the constant `key` holds.
     fn asks_for(&self, key: &Self, program: &Program) -> bool {
-        key.constant.as_ref().is_some_and(|constant| self.keys.contains(constant))
-            && (key.named.contains(program) || key.named.contains(&None) || key.looks_up(program))
+        key.constant.as_ref().is_some_and(|constant| self.keys.contains(constant)) && (holds(&key.named, program) || key.looks_up(program))
     }
 
     /// Reads tokens and not expressions, since the path can be in the arguments of any macro.

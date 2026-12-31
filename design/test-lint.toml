@@ -414,18 +414,6 @@
 ["crates/gif/src/frames.rs"]
 "test/hidden-error" = 1
 
-["crates/gpu-device/src/health.rs"]
-"test/hidden-error" = 2
-
-["crates/gpu-device/src/open.rs"]
-"test/hidden-error" = 2
-
-["crates/gpu-wgpu/src/filters/mod.rs"]
-"test/hidden-error" = 1
-
-["crates/gpu-wgpu/src/tests.rs"]
-"test/hidden-error" = 1
-
 ["crates/gpu-yuv/src/job_tests.rs"]
 "test/hidden-error" = 4
 
@@ -1518,9 +1506,6 @@
 
 ["crates/xml/tests/it/hostile.rs"]
 "test/hidden-error" = 15
-
-["crates/xtask/src/assets/tests.rs"]
-"test/hidden-error" = 3
 
 ["crates/xtask/src/fetch.rs"]
 "test/hidden-error" = 1

@@ -183,7 +183,7 @@ fn invalid_policies_are_errors() {
     ] {
         assert!(matches!(check(&[], "", &p, |_| true), Err(Error::Policy(_))), "{p:?}");
     }
-    assert!(validate(&COMMON).is_ok());
+    validate(&COMMON).unwrap();
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn names_git_cannot_produce_are_errors() {
 fn names_rows_cannot_spell_are_errors() {
     assert!(matches!(parse_ls_files(b"assets\\icon.png\0"), Err(Error::GitName(_))));
     assert!(matches!(parse_ls_files(b"C:icon.png\0"), Err(Error::GitName(_))));
-    assert!(parse_ls_files(b"assets/c:/icon.png\0").is_ok());
+    parse_ls_files(b"assets/c:/icon.png\0").unwrap();
 }
 
 #[test]
@@ -433,7 +433,8 @@ mod lightcraft {
         assert!(p.iter().any(|m| m.contains("Vendor-Foo.otf`: the file name contains `vendor`")));
         assert!(p.iter().any(|m| m.contains("OFL-Foo.txt")));
         assert!(!p.iter().any(|m| m.starts_with("`assets/fonts/Foo-Bold.ttf") || m.starts_with("`crates/scenes") || m.starts_with("`src/")));
-        assert!(check(&files[..1], MD, &LIGHT, |f| f == "assets/fonts/OFL-Foo.txt").unwrap().is_ok());
+        let report = check(&files[..1], MD, &LIGHT, |f| f == "assets/fonts/OFL-Foo.txt").unwrap();
+        assert!(report.is_ok(), "{report:?}");
     }
 
     #[test]
