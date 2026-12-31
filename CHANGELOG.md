@@ -5696,12 +5696,16 @@ default, and without them everything is drawn as before.
   control another input in its place. Pasted text and input-method text are not asked about.
 - `before_edit` on every control asks about each edit before it is applied: the app accepts it, gives another value or
   refuses it. `EditAsk` holds the old and new value, the cause and, for a number field's step, its size. The text a user
-  is typing stays when a hook changes its value. The control's own check (`Bind::check`) runs after the hook.
+  is typing in a number field stays when a hook on that field changes its value. The control's own check
+  (`Bind::check`) runs after the hook.
 - `ValueText` is an app's way to read and write a number, such as "1p6": `value_text` on `NumberField`, `SliderField`,
   `UnitSelect`, `LinkedFields`, `ZoomField` and `ConstraintFields`. Sums, ranges and steps stay the field's.
+  `ValueText::decimals` sets how many decimals the field shows, and its steps follow: no step leaves a hidden 12.1 under
+  "12%".
+- `select_text` has a field's whole text selected in its next pass, for an app that set the number itself.
 - `NumberField::text_options` changes the options of the field's text part that have no setter on the field.
 - A `Change` sets each of these for an area; what a control sets itself is nearer and wins. A control without a hook works
-  as before.
+  as before. The guide has a sample for each ("Your app's rules in a shared control").
 
 ### craft-ui: five layouts that kept another size than they drew
 

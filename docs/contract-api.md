@@ -240,6 +240,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::SpanLayout`: re-export of `craft_behavior::item_layout::SpanLayout`.
 - `craft_behavior::SpatialLayout`: re-export of `craft_behavior::spatial_layout::SpatialLayout`.
 - `craft_behavior::SurroundingUnit`: re-export of `craft_behavior::editor::SurroundingUnit`.
+- `craft_behavior::TextCx`: re-export of `craft_behavior::value_text::TextCx`.
 - `craft_behavior::TextPos`: re-export of `craft_behavior::intent::TextPos`.
 - `craft_behavior::ThumbEnd`: re-export of `craft_behavior::scroll::ThumbEnd`.
 - `craft_behavior::TickLabels`: `pub enum TickLabels { Distance, Signed }`. How a ruler writes the number at a labelled tick.
@@ -256,6 +257,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Validity`: re-export of `craft_behavior::value::Validity`.
 - `craft_behavior::Value`: re-export of `craft_behavior::value::Value`.
 - `craft_behavior::ValueDrag`: re-export of `craft_behavior::value_drag::ValueDrag`.
+- `craft_behavior::ValueText`: re-export of `craft_behavior::value_text::ValueText`.
 - `craft_behavior::ViewHistory`: `pub struct ViewHistory<K>`. The places a window jumped between, oldest first, with the one it shows now.
   - `pub const LIMIT: usize`. Entries kept; the oldest go first.
   - `pub fn leave(&mut self, place: ViewPlace<K>)`. The view is about to jump away from `place`: its entry keeps the centre and zoom the jump left it at, so Go Back returns there.
@@ -2094,6 +2096,21 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub fn at(&self, pos: Pos2, rtl: bool) -> Option<f64>`. The value at `pos` on an absolute drag's track, in the range: what a press there sets. `None` for a relative drag, whose value comes from travel, not from a place.
 - `craft_behavior::value_drag::wrap_value`: `pub fn wrap_value(value: f64, low: f64, period: f64) -> f64`. `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it.
 
+## `craft_behavior::value_text`
+
+`ValueText`: an app's own way to read and write the number of a field.
+
+- `craft_behavior::value_text::TextCx`: `pub struct TextCx<'a> { pub start: Option<f64> }`. What a [`ValueText`] knows of the field, and the field's own way to fall back on.
+  - `pub fn read(&self, text: &str) -> Option<f64>`. The number `text` stands for as the field reads it by itself: units, sums, the user's decimal mark.
+  - `pub fn write(&self, value: f64) -> String`. `value` as the field writes it by itself, without the unit.
+  - `pub fn number(&self, value: f64, decimals: RangeInclusive<usize>) -> String`. `value` with the user's decimal mark and between the least and most places of `decimals`, zeros written only up to the least.
+  - `pub fn editing(&self) -> bool`. In `write`, whether the text is the one an edit starts from, rather than the one the field shows at rest.
+  - `pub fn own_decimals(&self) -> bool`. Whether the field was built with decimals or a codec of its own, rather than its unit's usual decimals.
+- `craft_behavior::value_text::ValueText`: `pub struct ValueText`. How an app reads and writes a number's text, in place of the field's own way.
+  - `pub const fn new(id: &'static str, read: fn(&str, &TextCx<'_>) -> Option<f64>, write: fn(f64, &TextCx<'_>) -> String) -> Self`. The text form `id`, `"app.name"` and unique in the app. `read` gets the trimmed text, never empty; `None` means it is no value. `write` gives the text of a value.
+  - `pub const fn unit(mut self, unit: fn(&str, &TextCx<'_>) -> String) -> Self`. `unit` gives the unit to show in place of the one the field would write after the number, with its space (" pt", "%").
+  - `pub const fn decimals(mut self, decimals: fn(&TextCx<'_>) -> Option<RangeInclusive<usize>>) -> Self`. `decimals` gives the least and most decimals the field shows, zeros written only up to the least; `None` leaves the unit's usual ones. [`TextCx::write`] and the field's steps follow them, so a step changes a digit the text shows: under a whole "12%" Alt with Up or the wheel steps by one, not by a tenth.
+
 ## `craft_behavior::wheel`
 
 Wheel gesture values, as craft-behavior's copy of egui's types so the wheel split is egui-free.
@@ -2684,6 +2701,9 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn begin(&mut self)`. Opens a gesture.
   - `fn commit(&mut self)`. Commits the proposed value.
   - `fn cancel(&mut self, reason: CancelReason)`. Cancels the running gesture.
+- `craft_ui::contract::EditAsk`: `pub struct EditAsk<'a, V> { pub new: &'a V, pub old: Option<&'a V>, pub cause: EditCause, pub step: Option<f64>, pub mods: Mods }`. An edit about to be applied.
+- `craft_ui::contract::EditCause`: `pub enum EditCause { Typing, Key, Wheel, Pointer, Assistive, Other }`. What made an edit.
+- `craft_ui::contract::EditReply`: `pub enum EditReply<V> { Accept, Use(V), Refuse }`. What happens to the edit.
 - `craft_ui::contract::EditResponse`: `pub struct EditResponse<T> { pub empty_backspace: bool, pub response: Response, pub events: EditEvents<T>, pub submitted: bool, pub submit_mods: craft_keymap::Mods, pub activation_mods: craft_keymap::Mods, pub left_by_tab: Option<bool>, pub text_lost_focus: bool, pub escaped: bool, pub rejected: bool, pub unparsed: bool, pub validity: Validity<T>, pub shown: Option<Mixed<Arc<T>>>, pub value_text: Option<String>, pub tab: Option<bool>, pub up_down: Option<bool>, pub caret: Option<usize>, pub line_break: Option<LineBreak>, pub hover: Hover }`. The output of a component that edits a value.
   - `pub fn lifted(response: Response, events: EditEvents<T>, shown: Option<Mixed<Arc<T>>>) -> Self`. The response of a composite that edits one value through several child components: `events` are the edits of the whole value the composite lifted from its children's events, `shown` the value it showed after the pass, and `response` its own.
   - `pub fn value(&self) -> Option<&T>`. The latest value the pass's events carry: a proposal, a commit or a set; `None` when nothing was edited or no event carries one (a gesture's begin or cancel).
@@ -2843,6 +2863,9 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn new(bind: Bind<'a, T>) -> Self`. Holds `bind`.
   - `pub fn read(&mut self, cx: &mut impl StageAccess) -> Option<T>`. The bound value; `None` while a mixed or kept binding holds none.
   - `pub fn write(&mut self, cx: &mut impl StageAccess, before: &T, after: T, name: &str)`. Replaces `before` with `after`, the edit named `name`.
+- `craft_ui::contract::HookProps`: `pub trait HookProps: Component`. The hooks every control takes.
+  - `fn before_input(mut self, hook: impl Fn(&InputAsk<'_>) -> InputReply + 'static) -> Self`. Asks `hook` about each key, action, click and typed text before the control reads it.
+  - `fn before_edit(mut self, hook: impl Fn(&EditAsk<'_, ValueOf<Self>>) -> EditReply<ValueOf<Self>> + 'static) -> Self`. Asks `hook` about each edit before it is applied.
 - `craft_ui::contract::Hosted`: `pub trait Hosted<H: Component>`. A hosted leaf of a host `H`, erased.
   - `fn measure(&mut self, cx: &MeasureCx<'_, H>, key: HostedKey, proposal: Proposal) -> Vec2`. The leaf's size at `proposal`, as `show` will show it under `key`.
   - `fn show(self: Box<Self>, ui: &mut PaintUi<'_>, key: HostedKey, rect: Rect)`. Shows the leaf at `rect` under `key` and hands its output on.
@@ -2852,6 +2875,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::HoverKeys`: re-export of `craft_ui::runtime::keys::HoverKeys`.
 - `craft_ui::contract::HoverLead`: `pub enum HoverLead { Off, Lead, LeadAndSelection }`. What the pointer moving over the rows changes.
 - `craft_ui::contract::Input`: re-export of `craft_behavior::input::Input`.
+- `craft_ui::contract::InputAsk`: `pub struct InputAsk<'a> { pub intent: &'a Intent, pub mods: Mods, pub draft: Option<&'a str> }`. One key, action, click or typed text on its way to a control.
+- `craft_ui::contract::InputReply`: `pub enum InputReply { Control, ControlOnly, App, Around, Instead(Intent) }`. Who gets the input.
 - `craft_ui::contract::InsideLabel`: `pub struct InsideLabel`. What a control shows in its slot for a side label with `FieldLayout::Inside` (`EnvView::inside_label`): the glyph, the label's tooltip and whether a drag on the slot scrubs.
   - `pub const PART: PartKey`. The part a control declares its slot as (`PartsCx::label_part`).
   - `pub fn icon(&self) -> Option<&IconSpec<'static>>`. The glyph's icon, for an icon glyph.
@@ -3374,6 +3399,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::clicked`: `pub fn clicked(response: &Response) -> bool`. Whether `response` reports a click, by pointer or by keyboard activation.
 - `craft_ui::contract::commit_rename`: `pub fn commit_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id)`. Ends the collection's open rename with the name typed in its field, as Enter does, at its next item step: before the step that ends a rename whose item is no longer shown without one.
 - `craft_ui::contract::drafts_parse`: `pub fn drafts_parse(ctx: &egui::Context, scope: egui::Id) -> bool`. Whether every currently registered text draft in `scope` (a dialog's) parses, including replayed components.
+- `craft_ui::contract::input_for_app`: `pub fn input_for_app(response: &egui::Response) -> Vec<Intent>`. The input a `before_input` hook of the control took for the app ([`InputReply::App`]) in the running pass, in arrival order.
 - `craft_ui::contract::item_node`: `pub fn item_node<K: std::hash::Hash>(id: Id, key: &K) -> Id`. The access node of the item `key` of the members collection `id` (a tab strip, a swatch table): the sub-node of its item part, which [`focused_node`](crate::runtime::access::focused_node) reports while the item is the lead of the focused collection.
 - `craft_ui::contract::item_node_in`: `pub fn item_node_in<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id`. The access node of the item `key` of the members collection `id`, as [`item_node`].
 - `craft_ui::contract::item_part_open`: `pub fn item_part_open(ctx: &Context, item: Id, part: impl Into<craft_behavior::PartRef>) -> bool`. Whether a menu or popover hung from the part `part` of the item `item` (`ItemCx::part_opener`) is open: an item keeps such a part shown while its menu is.
@@ -3396,6 +3422,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::scroll_step`: `pub fn scroll_step(ctx: &Context, owner: Id, view: Rect, units: &[Rect], right: bool) -> bool`. Steps the scrolling body `owner` by one of its units: toward the right of the screen (`right`) or the left. `view` is the rect the body shows this pass and `units` the rects of the units its content is made of (a ribbon's groups), in any order.
 - `craft_ui::contract::scrolled_down_around`: `pub fn scrolled_down_around(ui: &Ui) -> Option<f32>`. How far down the innermost scrolling body around `ui` is scrolled in this pass, in points; `None` outside every scrolling body.
 - `craft_ui::contract::section_part`: `pub fn section_part<K: std::hash::Hash>(key: &K) -> craft_behavior::PartRef`. The part of a collection that stands for the section row `key` (`ItemSource::section_stop`): the item step builds no row for it, so the access node that AccessKit focus goes to while the section holds the lead, and the pointer part over it, are this part of the collection.
+- `craft_ui::contract::select_text`: `pub fn select_text(response: &egui::Response)`. Has a field's whole text selected at the start of its next pass, so what is typed then replaces it: an app that set the field's value itself, or opened its list. `response` is that of the control whose text it is, such as a `NumberField` or a `TextField`; a control that holds a field inside has no text of its own, and nothing happens.
 - `craft_ui::contract::selection_click_of`: `pub fn selection_click_of(response: &egui::Response, part: impl Into<PartRef>) -> Option<crate::runtime::pointer::SelectionClick>`. Reads the selection part's primary click from its component's response in the running pass.
 - `craft_ui::contract::show_item`: `pub fn show_item<C>(ui: &mut Ui, rect: Rect, item: C, at: crate::runtime::access::SetPosition) -> C::Output where C: super::Component + super::Props + super::Show,`. Shows `item` in `rect` as the item at `at` of a set, with the item facts a collection installs.
 - `craft_ui::contract::show_item_in_flow`: `pub fn show_item_in_flow<C>(ui: &mut Ui, item: C, at: crate::runtime::access::SetPosition) -> C::Output where C: super::Component + super::Props + super::Show,`. Shows `item` in the flow of `ui` as the item at `at` of a set, taking the room the flow gives it.
@@ -5067,6 +5094,7 @@ The theme styles' `right_to_left`, colors and font coverage transfer function.
   - `pub fn own_icons(mut self, list: &'static crate::style::OwnIcons) -> Self`. Draws the app's own icons of `list` in the scope, over those of the scopes around it.
 - `craft_ui::runtime::env::UnitKind`: `pub enum UnitKind { Pixels, Percent, Degrees, Points, Times, Inches, Centimetres, Millimetres, Picas, PixelsPerInch, PixelsPerCentimetre, Minutes, Columns, LinesPerInch, LinesPerCentimetre, Feet, FeetInches, Yards, Metres, Q, Ha, Letters, Hyphens, Seconds, Frames, FramesPerSecond, Decibels, PerInch, Milliseconds }`. What a number counts.
   - `pub const LENGTHS: [UnitKind; 5]`. The lengths a unit choice offers. [`per_inch`] answers for more kinds (feet, yards, metres, Q, Ha), which a typed number still reads.
+  - `pub fn of(cx: &craft_behavior::TextCx<'_>) -> Option<UnitKind>`. The unit of the field an app's `ValueText` reads or writes for; `None` for one without a unit kind.
   - `pub const fn decimals(self) -> RangeInclusive<usize>`. The digits after the decimal mark a number of this kind shows by default, at most.
   - `pub const fn step(self) -> f64`. What one arrow press, wheel notch or scrub point changes a number of this kind by, where the control that shows the kind steps by the kind's rule.
   - `pub const POINTS_PER_INCH: f64`. The points in an inch of PostScript points, the default of Points and Picas.
