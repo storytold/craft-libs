@@ -5,13 +5,16 @@ use std::rc::Rc;
 
 use craft_audio::ui::controls::Fader;
 use craft_audio::ui::meter::{ChannelLevel, MeterBridge, MeterLook};
-use craft_audio::ui::mixer::{ChannelStrip, NameTurn, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter};
+use craft_audio::ui::mixer::{
+    ChannelStrip, NameTurn, RouteCablesStyle, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter,
+};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Switch, SwitchLook};
 use craft_ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::runtime::env::{Env, with_env};
+use craft_ui::runtime::env::{Env, Overrides, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
 use craft_ui::value_drag::{AngleDial, DialSize};
@@ -545,7 +548,7 @@ fn desk_row(count: usize, routes: Vec<StripRoute>) -> DeskRow {
 /// stops (journeys 3 and 14: `mixer.1.select` after the row scrolled to strip 6).
 #[trial]
 fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
-    let DeskRow { mut fixture, reveal, revealing, scroll, .. } = desk_row(43, Vec::new());
+    let DeskRow { mut fixture, reveal, revealing, scroll, rects } = desk_row(43, Vec::new());
     let solo = |fixture: &Fixture| fixture.by_label("Solo 42").map(|node| node.rect);
     assert!(solo(&fixture).is_none() && !revealing.get(), "the far strip's control has no node, and nothing reveals");
     reveal.set(Some(42));
@@ -560,7 +563,9 @@ fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
     assert!(!revealing.get(), "the reveal ends");
     let view = keyed(&fixture, "mixer.scroll").expect("the strips' view");
     let control = solo(&fixture).expect("the pass that ends the reveal gives the strip's control its node");
-    assert!(view.contains(control.center()), "and the control shows in the view: {control:?} in {view:?}");
+    let strip = rects.borrow()[42];
+    assert!(view.expand(0.5).contains_rect(strip), "and the whole strip shows in the view: {strip:?} in {view:?}");
+    assert!(strip.contains(control.center()), "with the control on it: {control:?} on {strip:?}");
 
     // Back the other way: a strip before the view (journey 14).
     let first = |fixture: &Fixture| fixture.by_label("Solo 1").map(|node| node.rect);
@@ -577,7 +582,9 @@ fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
     }
     assert!(!revealing.get() && scroll.get() < far, "the row scrolls back: {far} then {}", scroll.get());
     let control = first(&fixture).expect("the strip before the view runs once revealed");
-    assert!(view.contains(control.center()), "and its control shows in the view: {control:?} in {view:?}");
+    let strip = rects.borrow()[1];
+    assert!(view.expand(0.5).contains_rect(strip), "and the whole strip shows in the view: {strip:?} in {view:?}");
+    assert!(strip.contains(control.center()), "with its control on it: {control:?} on {strip:?}");
 
     // A short way: the row scrolled just past strip 1 (journey 14's offset).
     fixture.frame(vec![pointer::moved(view.center()), sideways_wheel(-41.0)]).settle();
@@ -1216,7 +1223,7 @@ fn walk_faders(memo: bool) {
         } else {
             keyed(fixture, "mixer.scroll").expect("the strips' view")
         };
-        assert!(view.expand(0.5).contains(fader.center()), "{key} shows in the view: {fader:?} in {view:?}");
+        assert!(view.expand(0.5).contains_rect(fader), "{key} shows in the view: {fader:?} in {view:?}");
     };
     focused_in_view(&fixture, 0);
     for index in 1..STRIPS {
@@ -1575,5 +1582,39 @@ fn a_short_docked_strip_leaves_its_dial_under_the_pan_out_and_keeps_its_fader_pe
         assert!(!peak.intersects(inner) && !send.intersects(inner), "{layout:?}: the peak and the send keep clear of the fader");
         fixture.room(Vec2::new(400.0, 900.0)).settle();
         assert!(rect(&fixture, "Width 1").is_some(), "{layout:?}: with room again the dial comes back");
+    }
+}
+
+/// A change of a scope's settings.
+type Change = fn(&mut Overrides);
+
+static LOW_RAIL: Adjust<RouteCablesStyle> = Adjust::new("test.low-rail", |style, _| style.send_rail += 20.0);
+static BIG_DOT: Adjust<RouteCablesStyle> = Adjust::new("test.big-dot", |style, _| style.dot = 15.0);
+
+/// The band under a row holds the rail an app moved down and the dots it enlarged.
+#[trial]
+fn the_band_of_the_routes_grows_with_its_rails_and_dots() {
+    let row = |change: Change| {
+        let height = Rc::new(Cell::new(0.0));
+        let seen = Rc::clone(&height);
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().show(ui, |ui, _| {
+                with_env(ui, change, |ui| {
+                    let routes = vec![StripRoute { from: 1, to: 0, kind: RouteKind::Send, level: 1.0 }];
+                    let out = StripRow::new("Mixer").routes(routes).show(ui, &[0, 1], |ui, index| {
+                        ChannelStrip::new(format!("A{index}"), format!("Channel {index}")).show(ui);
+                    });
+                    seen.set(out.response.rect.height());
+                });
+            });
+        });
+        fixture.room(Vec2::new(400.0, 900.0)).settle();
+        height.get()
+    };
+    let shared = row(|_| {});
+    let rows: [(&str, Change, f32); 2] = [("rail", |scope| _ = scope.adjust(&LOW_RAIL), 19.0), ("dot", |scope| _ = scope.adjust(&BIG_DOT), 10.0)];
+    for (name, change, by) in rows {
+        let grown = row(change) - shared;
+        assert!(grown >= by, "{name}: the row grows by {grown}");
     }
 }

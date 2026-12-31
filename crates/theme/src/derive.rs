@@ -185,8 +185,8 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
         before_pass,
         anchors: anchors.report(),
         moves,
-        pairs_before: measure(&before_pass, &rules, high),
-        pairs: measure(&c, &rules, high),
+        pairs_before: measure(&before_pass, &rules, high, &held),
+        pairs: measure(&c, &rules, high, &held),
     };
     (c, steps)
 }
@@ -603,7 +603,8 @@ fn fix_rule(c: &mut ColorTokens, pass: &Pass, rule: &PairRule, done: &[PairRule]
             c.set(fg, c.get(other));
         }
     }
-    let s = Step { pass, bgs: rule.bgs, min: minimum(rule, high), done };
+    let bgs: Vec<Bg> = shown_bgs(rule, pinned).collect();
+    let s = Step { pass, bgs: &bgs, min: minimum(rule, high), done };
     // With correction enabled, a fill may move when text alone cannot reach `min`.
     let moves_fills = pass.correct_pins && !rule.on_solid;
     for round in 0..2 {
@@ -787,7 +788,7 @@ fn fix_on_solid(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut Moves
         let (mut trial, mut m) = (*c, moves.clone());
         trial.set(fg, extreme);
         move_solids(&mut trial, s, fg, &mut m);
-        let fails = measure(&trial, s.done, s.pass.high).iter().filter(|m| !m.passes()).count();
+        let fails = measure(&trial, s.done, s.pass.high, s.pass.pinned).iter().filter(|m| !m.passes()).count();
         if best.as_ref().is_none_or(|(f, ..)| fails < *f) {
             best = Some((fails, trial, m));
         }
@@ -798,15 +799,21 @@ fn fix_on_solid(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut Moves
     }
 }
 
-/// Every pair of `rules`, one per foreground and background token. Both halo backdrops report
-/// as one pair, with the lower ratio.
-fn measure(c: &ColorTokens, rules: &[PairRule], high: bool) -> Vec<ContrastCheck> {
+/// The backgrounds of `rule` a theme with these pins shows: all but the [bars](values::BARS) it does not set, whose colour
+/// the rule's chrome pair already measures.
+fn shown_bgs(rule: &PairRule, pinned: &BTreeSet<ColorToken>) -> impl Iterator<Item = Bg> {
+    rule.bgs.iter().copied().filter(|bg| !matches!(bg, Bg::Token(t) if values::BARS.contains(t) && !pinned.contains(t)))
+}
+
+/// Every pair of `rules`, one per foreground and background token a theme with these pins shows ([`shown_bgs`]). Both
+/// halo backdrops report as one pair, with the lower ratio.
+fn measure(c: &ColorTokens, rules: &[PairRule], high: bool, pinned: &BTreeSet<ColorToken>) -> Vec<ContrastCheck> {
     let mut out: Vec<ContrastCheck> = Vec::new();
     for rule in rules {
         let minimum = minimum(rule, high);
         for &fg in rule.fgs {
             let (f, start) = (c.get(fg), out.len());
-            for &bg in rule.bgs {
+            for bg in shown_bgs(rule, pinned) {
                 let r = ratio(f, bg_color(c, bg));
                 let bg = bg_token(bg);
                 match out.iter_mut().skip(start).find(|m| m.bg == bg) {

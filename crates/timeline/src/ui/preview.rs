@@ -79,14 +79,19 @@ pub enum OutlineAround {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewStyle {
+    /// The least size. The frame is fitted in the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The status line under the frame.
     #[style(text)]
-    status: TextLook,
-    outline: Option<StyleColor>,
-    around: OutlineAround,
-    letterbox: Letterbox,
+    pub status: TextLook,
+    /// The colour of the preview's outline, `None` for no outline: its tone, or `line.focus_weak` round the whole view.
+    pub outline: Option<StyleColor>,
+    /// Whether the outline runs round the fitted frame or round the whole view.
+    pub around: OutlineAround,
+    /// Whether black bars fill the room round the frame or the surface under the preview shows. A preview with no frame
+    /// is the same in both.
+    pub letterbox: Letterbox,
 }
 
 /// A preview panel: the frame fitted on black (or on the surface under the app's [`Letterbox::Surface`]) and, under it, a status line in the caption role ("Movie.mov \u{b7}
@@ -200,7 +205,7 @@ impl Component for FramePreview<'_> {
         let rect = cx.rect;
         // Owned, so the provider below may borrow `self` mutably.
         let status = self.status_text().map(str::to_owned);
-        let run = status.as_deref().map(|text| TextRun::new(text).role(cx.style.status.role).color(cx.resolve(&cx.style.status.color)).elide());
+        let run = status.as_deref().map(|text| TextRun::new(text).look(&cx.style.status).color(cx.resolve(&cx.style.status.color)).elide());
         let line = run.as_ref().map(|run| ui.draw().layout(run, rect.width()).size());
         let strip = line.map_or(0.0, |line| line.y);
         let area = Rect::from_min_max(rect.min, pos2(rect.max.x, (rect.max.y - strip).max(rect.min.y)));

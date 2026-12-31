@@ -4,6 +4,7 @@ use super::measure::MeasureCx;
 use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
 use crate::contract::{Component, Tooltip, ValueOf};
 use crate::primitives::sensing::PartDecl;
+use crate::primitives::{LayoutRun, TextLayout};
 use crate::runtime::focus::{ActivateKeys, FocusShape};
 use crate::runtime::memory::{MemoryStage, Slot};
 use craft_behavior::{
@@ -332,13 +333,13 @@ impl PartBuilder<'_> {
         self
     }
 
-    /// The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press on it toggles
-    /// the popup, so press, drag and release over a row picks it, and a click leaves it open (`on_click` acts on the
-    /// release instead), AccessKit Expand and Collapse on its sub-node open and close it, Alt+Down from the part (or from
-    /// the component when no toggling part is focused) opens the first toggled popup that is closed and Alt+Up closes
-    /// the open ones, and the sub-node reports `expanded`. The component declares the sub-node with `Access::node`; a
-    /// component's one toggling part with no sub-node (a corner mark) leaves `expanded`, Expand and Collapse to the
-    /// component's own node.
+    /// The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press of the primary
+    /// button on it toggles the popup, so press, drag and release over a row picks it, and a click leaves it open
+    /// (`on_click` acts on the release instead), AccessKit Expand and Collapse on its sub-node open and close it,
+    /// Alt+Down from the part (or from the component when no toggling part is focused) opens the first toggled popup
+    /// that is closed and Alt+Up closes the open ones, and the sub-node reports `expanded`. The component declares the
+    /// sub-node with `Access::node`; a component's one toggling part with no sub-node (a corner mark) leaves `expanded`,
+    /// Expand and Collapse to the component's own node.
     pub fn toggles(self, popup: &'static str) -> Self {
         self.toggles_at(popup, 0)
     }
@@ -485,6 +486,13 @@ impl<C: Component> PartsCx<'_, C> {
         self.stage.map_or_else(T::default, |(stage, id)| stage.recall::<T>(id))
     }
 
+    /// The rows of `layout` as [`Draw::galley`](crate::primitives::Draw::galley) paints them on this layer, for parts that
+    /// lie on its words: `TextLayout::row_lines`, but where the zoom of the layer puts the letters. The rows of a turned
+    /// run are given as they lie before the turn.
+    pub fn painted_lines(&self, layout: &TextLayout) -> Vec<(String, Rect, Vec<LayoutRun>)> {
+        layout.painted_lines(self.measure.ui.ctx(), self.measure.ui.layer_id())
+    }
+
     /// Declares a part; a repeated part is named with its index: `cx.part(POINT.at(id), shape)`.
     pub fn part(&mut self, part: impl Into<PartRef>, shape: impl Into<HitShape>) -> PartBuilder<'_> {
         let part = part.into();
@@ -506,7 +514,7 @@ impl<C: Component> PartsCx<'_, C> {
     /// `Scrub::by_label` scrubs with, in edit too. Declares nothing without an inside label.
     pub fn label_part(&mut self, rect: Rect) {
         let Some(inside) = self.measure.env.inside_label() else { return };
-        let sense = if inside.scrubs() { Sense::CLICK | Sense::DRAG } else { Sense::HOVER };
+        let sense = if inside.scrubs() { Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS } else { Sense::HOVER };
         let tooltip = inside.tooltip().cloned();
         let builder = self
             .part(crate::contract::InsideLabel::PART, rect)
@@ -534,8 +542,9 @@ impl<C: Component> PartsCx<'_, C> {
         self.scroll_with(key, rect, axis, span, crate::style::min_thumb(self.measure.tokens));
     }
 
-    /// [`scroll`](Self::scroll) for a bar whose look keeps its thumb at least `min_thumb` long.
-    pub(crate) fn scroll_with(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan, min_thumb: f32) {
+    /// [`scroll`](Self::scroll) for a bar whose look keeps its thumb at least `min_thumb` long
+    /// (`ScrollBarLook::min_thumb`), so the thumb a press takes is the painted one.
+    pub fn scroll_with(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan, min_thumb: f32) {
         let rtl = self.flow.is_rtl();
         let thumb = crate::primitives::ScrollBar::thumb(min_thumb, rect, axis, rtl, &span);
         self.part(key, rect)

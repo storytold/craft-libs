@@ -111,6 +111,12 @@ impl<B> Reopen<B> {
         self.handle.is_none() && self.failed.is_some()
     }
 
+    /// Drops the open handle without starting a retry wait.
+    #[cfg(any(test, all(unix, not(target_os = "macos"), feature = "clipboard-system")))]
+    pub fn discard(&mut self) {
+        self.handle = None;
+    }
+
     /// Drops the open handle after it stopped working at `at` (`why` says how), and waits before
     /// [`get`](Self::get) opens another, as after a failure to open. The wait starts at
     /// [`FIRST_WAIT`] and doubles with each retirement, up to [`MAX_WAIT`], until
@@ -130,5 +136,22 @@ impl<B> Reopen<B> {
     /// [`FIRST_WAIT`] again.
     pub fn healthy(&mut self) {
         self.retired = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_discarded_handle_can_reopen_immediately() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let mut cache = Reopen::new(&LOGGED);
+        let now = Instant::now();
+
+        assert_eq!(cache.get(Asker::Probe, || now, || Ok("first"), |_| "test").copied(), Some("first"));
+        cache.discard();
+        assert!(cache.opened().is_none());
+        assert_eq!(cache.get(Asker::Probe, || now, || Ok("second"), |_| "test").copied(), Some("second"));
     }
 }
