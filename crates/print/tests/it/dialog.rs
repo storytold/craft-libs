@@ -757,6 +757,44 @@ fn a_document_print_preview_stays_visible_beside_tall_controls() {
     }
 }
 
+/// In a dialog too low for its rows, the wheel scrolls them and changes no number: over Copies, which has the focus as
+/// the dialog opens, and over another row once a click has put the focus in Copies (photocraft#34880).
+#[trial]
+fn the_wheel_scrolls_the_settings_and_never_changes_the_copies() {
+    for layout in [PrintLayout::Image, PrintLayout::Document, PrintLayout::Panes] {
+        for (clicked, over) in [(false, "Copies"), (true, "Row 3")] {
+            let settings = Rc::new(RefCell::new(Settings { copies: 5, ..Settings::default() }));
+            let held = Rc::clone(&settings);
+            let mut fields = DialogFields::default();
+            let printers = vec![Printer::new("Office")];
+            let rows = (0..24).map(|i| Param::number(format!("row-{i}"), format!("Row {i}"), 50.0, 1.0, 0)).collect();
+            let sections = vec![PrintSection::new("More settings", rows)];
+            let mut fixture = Fixture::new(move |ui| {
+                let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+                let _ = PrintDialog::new(Bind::bound(&mut *held.borrow_mut()), &printers, Bind::bound(&mut fields))
+                    .sheet(&sheet)
+                    .layout(layout)
+                    .sections(&sections)
+                    .ready(true)
+                    .show(ui);
+            });
+            fixture.room(Vec2::new(1000.0, 520.0)).settle();
+            let row = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{layout:?}: {label}"));
+            let copies = row(&fixture, "Copies");
+            if clicked {
+                let other = row(&fixture, "Row 0");
+                fixture.click(&other).click(&copies).settle();
+            }
+            assert_eq!(fixture.tree().focused_key(), copies.node, "{layout:?}, Copies has the focus");
+            let at = row(&fixture, over).center();
+            fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::wheel_lines(-2.0)]).settle();
+            assert_eq!(settings.borrow().copies, 5, "{layout:?}, the wheel over {over}");
+            let moved = copies.rect.top() - row(&fixture, "Copies").rect.top();
+            assert!(moved > 20.0, "{layout:?}, the wheel over {over} scrolls the settings: {moved}");
+        }
+    }
+}
+
 /// A message standing in for the sheet is read out as text where it is painted, inside the preview.
 #[trial]
 fn a_message_in_place_of_the_sheet_is_in_the_access_tree() {
