@@ -369,12 +369,10 @@ pub(super) fn raster_preset_card(preset: &DocumentPreset, cx: &CardCx<'_, Docume
     if preset.in_inches() && !matches!(cx.values.unit, UnitKind::Pixels | UnitKind::Percent) {
         settings.unit = cx.values.unit;
     }
-    DocumentCard::new(
-        preset_title(&preset, cx.setup, cx.words, cx.preset_words),
-        size_line(&settings, cx.words, cx.units),
-        settings,
-        CardSource::Preset { artboard: Some(preset.artboard) },
-    )
+    let title = preset_title(&preset, cx.setup, cx.words, cx.preset_words);
+    let size = size_line(&settings, cx.words, cx.units);
+    let detail = cx.words.preset_detail.fill(&[("title", title.as_str()), ("size", &size)]);
+    DocumentCard::new(title, size, settings, CardSource::Preset { artboard: Some(preset.artboard) }).tooltip(detail)
 }
 
 /// The row of a saved preset. The dialog sets the source to the library's id; it restores everything but the name
