@@ -54,6 +54,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In `craft` the features are `problem-report` and `problem-report-diagnostics`. An app that passes a snapshot to
   `Section::computer` also enables `platform-diagnostics`, which has the snapshot.
 
+### craft-ui-canvas, craft-ui-contract: an option closes the hand while it pans the view
+
+- `NavigationOptions::grabbing_hand` closes the painted hand from the press of the Hand tool, selected or held, to its
+  release or cancel, and during a middle-button pan, which shows the system's closed hand otherwise. An app's own
+  `HandPointers` apply to both. It is off by default. Set it on the options of the canvas, the Hand tool and the
+  momentary tools.
+- A middle-button pan that began over the canvas's content keeps the closed hand while the pointer rests. It showed the
+  pointer under it in such a pass. `CanvasOutput::auto_scrolling` is now true during such a pan too.
+- A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
+  instead of the arrow.
+
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
 - `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut

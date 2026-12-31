@@ -130,8 +130,8 @@ use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, S
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
     Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
-    Metrics, Mixed, MultiTap, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit,
-    ZoomScheme,
+    Metrics, Mixed, MultiTap, PaintedCursor, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource,
+    WheelUnit, ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
 use navigate::{MiddleAutoscroll, PanRest, turn_about};
@@ -1152,7 +1152,7 @@ impl<'a> Canvas<'a> {
         self.snap.clone().map(|snap| snap.at(&view, os))
     }
 
-    /// Pans a captured middle press or one that began over content. The second value reports a held captured pan.
+    /// Pans a captured middle press or one that began over content. The second value reports a held pan of either.
     fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool, motion: &mut ViewMotion) -> (Option<Vec2>, bool) {
         let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         let captured = middle && self.middle_pans(on_region);
@@ -1180,11 +1180,17 @@ impl<'a> Canvas<'a> {
             };
             (delta, false)
         };
-        if held_pan || held_content {
+        if self.navigation.grabbing_hand {
+            // Bridge the release pass until the tool host can show its cursor again.
+            let released_here = matches!(press.phase, PressPhase::Release { .. }) && cx.parts_hover_pos().is_some();
+            if held_content || (captured && (press.phase.button_down() || released_here)) {
+                cx.cursor(PaintedCursor::Grabbing, CursorPriority::Drag);
+            }
+        } else if held_pan || held_content {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan)
+        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan || held_content)
     }
 
     /// A middle press over content may not reach the background arena. The innermost canvas at the press
@@ -1238,8 +1244,11 @@ impl<'a> Canvas<'a> {
                 hit_owners: hits.into_iter().map(|(id, _)| id).collect(),
             });
         }
-        let (Some(content), Some(at)) = (motion.middle_content.as_mut(), input.pos) else {
+        let Some(content) = motion.middle_content.as_mut() else {
             return (released / scale, false);
+        };
+        let Some(at) = input.pos else {
+            return (released / scale, content.last_drag_pos.is_some());
         };
         // A part holding this button owns it even when it doesn't belong to the canvas background.
         if content.last_drag_pos.is_none() && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
@@ -1255,7 +1264,8 @@ impl<'a> Canvas<'a> {
         } else {
             Vec2::ZERO
         };
-        ((released + delta) / scale, delta != Vec2::ZERO)
+        // A pan that began holds the view until the release, also in a pass in which the pointer rests.
+        ((released + delta) / scale, content.last_drag_pos.is_some())
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
