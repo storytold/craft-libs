@@ -19,6 +19,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A popup opened in a palette window is measured in the monitor's work area, where it is placed. Before, a
   `PopupRegion` of the main window cut a long submenu to a few rows.
 
+### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
+
+- In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another
+  layout change brings under a still pointer takes the wheel only after the pointer moves or presses. Until then the
+  wheel goes on scrolling the panel. Before, the first turn after a pause of 0.3 seconds changed the control's value. A
+  focused control takes the wheel as before.
+- A wheel gesture that changes a number field without the keyboard focus announces the field's name and final value to
+  assistive technology once, when the gesture ends. Before, nothing was announced.
+- A wheel turn that starts in the same pass as a binding refuses the turn before it stays an edit of its own. Before, it
+  was dropped without a commit or a cancel, and its value stayed even when the binding refused it.
+
+### craft-metafile: a WMF keeps the picture that only its embedded EMF has
+
+- A WMF that carries the EMF it was converted from is drawn from that EMF when the conversion left out a picture with
+  alpha. Word processors save such a WMF for a file embedded as an icon. Before, only the caption was drawn. The WMF's
+  own drawing stays when the EMF is cut short, reaches a limit or has records or images that cannot be read.
+- An EMF drawn in place of a WMF without a placeable header fills the WMF's window. Before, a WMF that draws nothing
+  itself gave the size in points where its `UnitFacts` say logical units. An EMF that states no size in points fills a
+  placeable WMF in the same way.
+
 ### craft-design-lint: `test-lint` checks sockets, PNG palettes, areas of polygons and vendored copies
 
 - New rule `socket/unbounded-connect`: a connection to a Unix socket that waits with no limit while the server's queue is
