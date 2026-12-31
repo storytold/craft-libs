@@ -95,10 +95,9 @@ impl ReadLimits {
         let room = |elements: &dyn Fn(&[u8]) -> usize| all(elements) <= self.elements_total as u64;
         let fits = |b: &[u8]| xml::within(b, xml::limits(self.elements));
         !parts.chunks
-            // An element takes at least four bytes (`<a/>`), so most documents need no count. The
-            // last one reads the XML, but builds nothing. A part over the limit is refused, and
-            // takes nothing.
-            && (room(&|b| b.len() / 4)
+            // Most documents are too small to need a count. The last one reads the XML, but builds
+            // nothing. A part over the limit is refused, and takes nothing.
+            && (room(&|b| xml::elements_by_size(b, xml::limits(self.elements).max_depth))
                 || room(&xml::elements_at_most)
                 || room(&|b| xml::count_within(b, xml::limits(self.elements)).unwrap_or(0)))
             && parts.list.iter().all(|(name, b)| !name.ends_with(".xml") || parts.kept.contains(name) || fits(b))
@@ -903,8 +902,11 @@ mod tests {
         let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
         let fonts = format!(r#"<w:fonts xmlns:w="{ns}">{}</w:fonts>"#, r#"<w:font w:name="F"/>"#.repeat(plain * 2));
         let data = format!("<data>{}</data>", "<a/>".repeat(plain * 2));
-        // The reader takes the first before the styles, the second between them and the header.
-        for (name, bytes) in [(FONT_TABLE_PART, fonts.into_bytes()), (item, data.into_bytes())] {
+        // In UTF-16BE, the start tags of these look like end tags to a search for the bytes `</`.
+        let names = format!(r#"<w:fonts xmlns:w="{ns}">{}</w:fonts>"#, "<\u{2F00}/>".repeat(plain * 2));
+        let names = [0xFE, 0xFF].into_iter().chain(names.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        // The reader takes the font table before the styles, the item between them and the header.
+        for (name, bytes) in [(FONT_TABLE_PART, fonts.into_bytes()), (item, data.into_bytes()), (FONT_TABLE_PART, names)] {
             let file = with_part(&file, name, &bytes);
             let (doc, whole, warned) = open(&file, &READ_LIMITS).unwrap();
             assert!(warned.is_empty(), "{warned:?}");

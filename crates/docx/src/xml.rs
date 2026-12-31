@@ -472,17 +472,31 @@ pub(crate) fn parse_as_written_strict(bytes: &[u8]) -> Result<craft_xml::El, Doc
 
 /// Whether a parse within `limits` takes `bytes`, as far as size goes.
 pub(crate) fn within(bytes: &[u8], limits: craft_xml::Limits) -> bool {
-    // An element takes at least four bytes (`<a/>`), an attribute five (` a=""`), and an element
-    // with text beside it five for two nodes, so all but huge parts need no count.
-    let elements = bytes.len() / 4;
+    // There are at most twice as many nodes as this, and no more attributes, so all but huge parts
+    // need no count.
+    let elements = elements_by_size(bytes, limits.max_depth);
     (elements <= limits.max_elements.min(limits.max_nodes / 2) && elements <= limits.max_attrs_total) || count_within(bytes, limits).is_some()
+}
+
+/// At least as many elements as a parse to `max_depth` builds from `bytes`, XML or not, in any
+/// encoding, going by the size alone.
+pub(crate) fn elements_by_size(bytes: &[u8], max_depth: usize) -> usize {
+    // An element that is closed takes at least four characters (`<a/>`). One left open at the end
+    // of damaged XML may take two, as the lenient parser reads `<>`, but only one for each level can
+    // be. A character takes a byte or more.
+    let open = max_depth.saturating_mul(2).min(bytes.len());
+    bytes.len().saturating_add(open).div_ceil(4)
 }
 
 /// At least as many elements as any parse builds from `bytes`, XML or not, for the cost of one look
 /// at each byte: every element has a `<` that no `/` follows.
 pub(crate) fn elements_at_most(bytes: &[u8]) -> usize {
+    // UTF-16 has a zero byte beside each `<`, and the `/` byte may be half of the first character
+    // of a name (U+2F00 in big-endian), so there every `<` byte counts. This takes for UTF-16 all
+    // that `craft_xml::to_utf8` does, and more: a mark, or a zero byte in the first two characters.
+    let utf16 = matches!(bytes, [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..]) || bytes.iter().take(4).any(|b| *b == 0);
     let next = bytes.iter().skip(1).map(Some).chain([None]);
-    bytes.iter().zip(next).filter(|(b, next)| **b == b'<' && *next != Some(&b'/')).count()
+    bytes.iter().zip(next).filter(|(b, next)| **b == b'<' && (utf16 || *next != Some(&b'/'))).count()
 }
 
 /// The number of elements of `bytes`, `None` when a parse within `limits` would refuse them for
@@ -710,6 +724,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every text of up to four of these characters after a start tag, in each encoding the parser
+    /// takes: neither estimate is ever too low, and the count is the parser's. The bytes of U+2F00
+    /// are those of `/` and a zero.
+    #[test]
+    fn no_text_has_more_elements_than_estimated() {
+        let mut texts = vec![String::from("<a>")];
+        let mut last = texts.clone();
+        for _ in 0..4 {
+            last = last.iter().flat_map(|t| ['<', '>', '/', 'a', '\u{2F00}', ' ', '"'].map(|c| format!("{t}{c}"))).collect();
+            texts.extend_from_slice(&last);
+        }
+        let mut most = 0;
+        for text in &texts {
+            let le = || text.encode_utf16().flat_map(u16::to_le_bytes);
+            let be = || text.encode_utf16().flat_map(u16::to_be_bytes);
+            let encodings: [(&str, Vec<u8>); 6] = [
+                ("UTF-8", text.as_bytes().to_vec()),
+                ("UTF-8 with a mark", [0xEF, 0xBB, 0xBF].into_iter().chain(text.bytes()).collect()),
+                ("UTF-16LE", le().collect()),
+                ("UTF-16LE with a mark", [0xFF, 0xFE].into_iter().chain(le()).collect()),
+                ("UTF-16BE", be().collect()),
+                ("UTF-16BE with a mark and an odd byte", [0xFE, 0xFF].into_iter().chain(be()).chain(*b"<").collect()),
+            ];
+            for (encoding, bytes) in &encodings {
+                let Ok((_, count)) = parse_counted(bytes, MAX_ELEMENTS) else { continue };
+                assert!(elements_at_most(bytes) >= count, "{encoding}: {text}");
+                assert!(elements_by_size(bytes, MAX_DEPTH + 1) >= count, "{encoding}: {text}");
+                assert_eq!(count_within(bytes, limits(MAX_ELEMENTS)), Some(count), "{encoding}: {text}");
+                assert!(within(bytes, limits(count)) && !within(bytes, limits(count - 1)), "{encoding}: {text}");
+                most = most.max(count);
+            }
+        }
+        assert_eq!(most, 3);
+        // As many left open as the parser takes.
+        let open = "<>".repeat(MAX_DEPTH);
+        assert_eq!(parse_counted(open.as_bytes(), MAX_ELEMENTS).unwrap().1, MAX_DEPTH);
+        assert!(elements_by_size(open.as_bytes(), MAX_DEPTH + 1) >= MAX_DEPTH);
+        assert!(!within(open.as_bytes(), limits(MAX_DEPTH - 1)));
     }
 
     /// End tags are not elements; without that a text of short runs would look twice its size.
