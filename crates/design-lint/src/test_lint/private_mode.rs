@@ -675,8 +675,9 @@ fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
 /// The names that a file's imports and constants declare outside test code, wherever they are in the file.
 #[derive(Default)]
 struct Names {
-    /// The imports, each with its whole path and its name in the file, until [`Self::read_imports`] sorts them.
-    imports: Vec<(Vec<String>, String)>,
+    /// The imports, each with its whole path and its name in the file, until [`Self::read_imports`] sorts them, and whether
+    /// the path starts with `::`.
+    imports: Vec<(Vec<String>, String, bool)>,
     /// The names that imports give [`MODULES`], and those of them that the file declares.
     modules: HashSet<String>,
     /// The names of [`MODULES`] that imports give other modules.
@@ -722,19 +723,19 @@ impl Names {
     /// that imports give are not looked up in them: a module can use the name of another one's import for something else.
     fn read_imports(&mut self) {
         let imports = std::mem::take(&mut self.imports);
-        self.renamed = imports.iter().filter_map(|(path, local)| path.last().filter(|name| *name != local)).cloned().collect();
-        self.platforms.extend(imports.iter().filter(|(path, _)| *path == ["craft_platform"]).map(|(_, local)| local.clone()));
+        self.renamed = imports.iter().filter_map(|(path, local, _)| path.last().filter(|name| *name != local)).cloned().collect();
+        self.platforms.extend(imports.iter().filter(|(path, ..)| *path == ["craft_platform"]).map(|(_, local, _)| local.clone()));
         // Whether `std` is another module comes first, and then `io`, since a type can be imported from them.
         let rank = |local: &str| if ROOTS.contains(&local) { 0 } else { 1 + usize::from(local != IO) };
         for at in 0..=2 {
-            for (path, local) in imports.iter().filter(|(_, local)| rank(local) == at) {
+            for (path, local, absolute) in imports.iter().filter(|(_, local, _)| rank(local) == at) {
                 let is_root = matches!(path.as_slice(), [root] if ROOTS.contains(&root.as_str()));
-                if !is_root && !path.split_last().is_some_and(|(_, module)| self.is_standard(module, false)) {
+                if !is_root && !path.split_last().is_some_and(|(_, module)| self.is_standard(module, *absolute)) {
                     self.declares(local);
                 }
             }
         }
-        for (path, local) in imports {
+        for (path, local, _) in imports {
             let Some((name, module)) = path.split_last() else { continue };
             if MODULES.contains(&name.as_str()) && self.is_of_platform(module) {
                 self.modules.insert(local);
@@ -860,18 +861,29 @@ impl Names {
     /// bits of its mode alone, as in `meta.mode() & 0o077 == 0`, or whether more bits are those of a mode that gives them
     /// none, as in `meta.mode() & 0o777 == 0o600`. The order of such modes, as in `meta.mode() & 0o7777 >= 0o4000` and in
     /// `meta.mode() & 0o4077 >= 0o4000`, goes by the higher bits, except that `meta.mode() & 0o777 <= 0` is
-    /// `meta.mode() & 0o777 == 0`.
-    fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr) -> bool {
+    /// `meta.mode() & 0o777 == 0`, and that `meta.mode() & 0o4077 > 0o4000` needs one of the lower bits too. In
+    /// `meta.mode() & 0o10077 > 0o4000` they decide nothing, since no mode has the bit of the limit there. `first`:
+    /// `masked` is the left side of `op`.
+    fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr, first: bool) -> bool {
         let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(masked) else { return false };
         let limit = self.bits(expected);
         // Every value that the source gives for it counts, since a constant can have another one in another module.
         let every = |holds: fn(u32) -> bool| !limit.is_empty() && limit.iter().all(|bits| holds(*bits));
         let is_exact = every(|bits| bits == 0) || matches!(op, BinOp::Eq(_) | BinOp::Ne(_));
-        let goes_by_higher_bits = !is_exact && every(|bits| bits > PERMISSIONS);
+        // The order splits the modes after the limit, or before it: `> 0o4000` and `<= 0o4000` after 0o4000, and `>= 0o4000`
+        // and `< 0o4000` after 0o3777.
+        let past = if first { matches!(op, BinOp::Gt(_) | BinOp::Le(_)) } else { matches!(op, BinOp::Lt(_) | BinOp::Ge(_)) };
+        // Whether two modes that differ in the bits of others alone can be on two sides of that place. Both have its higher
+        // bits then, as far as the mask leaves them.
+        let splits_others = |mask: u32, bits: u32| {
+            let last = if past { Some(bits) } else { bits.checked_sub(1) };
+            last.is_some_and(|last| last & !PERMISSIONS & !mask == 0 && last & PERMISSIONS < OTHERS)
+        };
+        let goes_by_others = |mask: u32| is_exact || limit.is_empty() || limit.iter().any(|bits| splits_others(mask, *bits));
         let gives_none = is_exact && limit.iter().any(|bits| bits & OTHERS == 0);
         let has_their_bits = |mask: &Expr| {
             let of_others = |bits: &u32| {
-                let alone = bits & PERMISSIONS == OTHERS && !(goes_by_higher_bits && *bits > PERMISSIONS);
+                let alone = bits & PERMISSIONS == OTHERS && (*bits <= PERMISSIONS || goes_by_others(*bits));
                 alone || bits & OTHERS == OTHERS && gives_none
             };
             self.bits(mask).iter().any(of_others)
@@ -895,7 +907,7 @@ impl<'ast> Visit<'ast> for Names {
             Item::Type(item) => match &*item.ty {
                 syn::Type::Path(of) if of.path.segments.last().is_some_and(|of| of.ident == item.ident) => {
                     let path = of.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-                    self.imports.push((path, item.ident.to_string()));
+                    self.imports.push((path, item.ident.to_string(), of.path.leading_colon.is_some()));
                     None
                 }
                 _ => Some(&item.ident),
@@ -929,7 +941,8 @@ impl<'ast> Visit<'ast> for Names {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        self.imports.extend(imported(&item.tree, &[]));
+        let absolute = item.leading_colon.is_some();
+        self.imports.extend(imported(&item.tree, &[]).into_iter().map(|(path, local)| (path, local, absolute)));
     }
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
@@ -1003,7 +1016,7 @@ fn reads_mode(e: &Expr) -> bool {
 
 /// What a `use` tree after the path `before` imports: the whole path of each name, `*` last for a glob, and the name it
 /// gets in the file. `self` in braces stands for the module before it.
-fn imported(tree: &syn::UseTree, before: &[String]) -> Vec<(Vec<String>, String)> {
+pub(super) fn imported(tree: &syn::UseTree, before: &[String]) -> Vec<(Vec<String>, String)> {
     let path_to = |name: &str| [before, &[name.to_owned()]].concat();
     match tree {
         syn::UseTree::Path(p) => imported(&p.tree, &path_to(&p.ident.to_string())),
@@ -1404,7 +1417,9 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if self.system == System::MacOs
             && self.has_modes()
             && matches!(e.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_))
-            && [(&e.left, &e.right), (&e.right, &e.left)].into_iter().any(|(one, other)| self.names.asks_for_access_of_others(one, &e.op, other))
+            && [(&e.left, &e.right, true), (&e.right, &e.left, false)]
+                .into_iter()
+                .any(|(one, other, first)| self.names.asks_for_access_of_others(one, &e.op, other, first))
             && let Some(function) = self.current()
         {
             function.places.push(Place { what: What::Existing, span: e.span() });

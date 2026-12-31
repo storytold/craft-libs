@@ -19,7 +19,9 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprBinary, ExprCall, ExprClosure, ExprMethodCall, Item, ItemFn, Local, Macro, Pat, PatIdent, PatType, Signature, Type};
 
-use super::{CLOSURES_DEEP, LocalClosure, LocalId, REPLAY_COUNT, Scope, Words, evaluated_macro_args, finding, is_drop, is_test_fn, macro_args, peel};
+use super::{
+    CLOSURES_DEEP, LocalClosure, LocalId, REPLAY_COUNT, Scope, StdMem, Words, evaluated_macro_args, finding, is_drop, is_test_fn, macro_args, peel,
+};
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
 
@@ -64,7 +66,7 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     if counters.values().all(HashSet::is_empty) {
         return Vec::new();
     }
-    let kit = file.kit();
+    let kit = file.kit(StdMem::of(tree));
     let mut findings = Vec::new();
     for test in file.found.iter().filter(|function| function.test) {
         let reached = file.reached(test);
@@ -170,6 +172,7 @@ struct Kit {
     makers: HashSet<String>,
     /// The functions of the file that run a frame.
     runners: HashSet<String>,
+    std_mem: StdMem,
 }
 
 impl Kit {
@@ -192,9 +195,9 @@ impl<'a> Functions<'a> {
     }
 
     /// What runs frames in the file.
-    fn kit(&self) -> Kit {
+    fn kit(&self, std_mem: StdMem) -> Kit {
         let types = KIT.into_iter().filter(|name| !self.structs.contains(*name)).collect();
-        let mut kit = Kit { types, modules: self.modules.clone(), makers: HashSet::new(), runners: HashSet::new() };
+        let mut kit = Kit { types, modules: self.modules.clone(), makers: HashSet::new(), runners: HashSet::new(), std_mem };
         kit.makers = self.names(|function| matches!(&function.sig.output, syn::ReturnType::Type(_, ty) if kit.has(ty)));
         loop {
             let runners = self.names(|function| {
@@ -596,6 +599,13 @@ impl<'a> Counts<'a> {
         self.closure_runs = closure_runs;
     }
 
+    /// Reads code whose patterns bind names for that code alone.
+    fn scoped(&mut self, read: impl FnOnce(&mut Self)) {
+        let outer = self.scope.names.clone();
+        read(self);
+        self.scope.names = outer;
+    }
+
     /// Notes that a local can have another value now, which this rule does not follow.
     fn change(&mut self, local: &Expr) {
         if let Expr::Path(path) = peel(local)
@@ -625,6 +635,33 @@ impl<'ast> Visit<'ast> for Counts<'_> {
                 self.locals.insert(local, held);
             }
         }
+    }
+
+    /// The names of `if let` are those of the condition and the first branch.
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.scoped(|counts| {
+            counts.visit_expr(&e.cond);
+            counts.visit_block(&e.then_branch);
+        });
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        self.scoped(|counts| visit::visit_expr_while(counts, e));
+    }
+
+    fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+        self.visit_expr(&e.expr);
+        self.scoped(|counts| {
+            counts.visit_pat(&e.pat);
+            counts.visit_block(&e.body);
+        });
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.scoped(|counts| visit::visit_arm(counts, arm));
     }
 
     /// The frames of a closure run where the test calls it, if it does.
@@ -700,7 +737,7 @@ impl<'ast> Visit<'ast> for Counts<'_> {
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         let Expr::Path(path) = &*call.func else { return visit::visit_expr_call(self, call) };
         // `drop(refresh)` calls nothing.
-        if is_drop(&path.path) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
+        if is_drop(&path.path, &self.kit.std_mem) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
             return;
         }
         call.args.iter().for_each(|arg| self.visit_expr(arg));
