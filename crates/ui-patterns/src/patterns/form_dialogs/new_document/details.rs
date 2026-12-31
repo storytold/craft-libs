@@ -446,7 +446,7 @@ fn pixel_aspect_label<'w>(words: &'w NewDocumentWords, id: &str) -> &'w Label {
 
 /// The Save Document Preset pane in place of the details: its header, the name (the proposed one selected, so typing
 /// replaces it) and Save Preset and Cancel. Enter in the name saves the preset and never creates the document; Cancel
-/// goes back to the details.
+/// goes back to the details, and so does Escape in the name or on a button of the pane, without closing the dialog.
 fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &Read<'_, S>, right: &mut Right) {
     let words = read.words;
     let cancel = Env::of(ui).words::<CommonWords>().cancel.clone();
@@ -475,21 +475,31 @@ fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &
             right.save = true;
         }
         if (shown.escaped || focus::is_focused(ui.ctx(), shown.response.id)) && cx.take_cancel() {
-            session.naming = None;
-            session.name_tried = false;
-            session.focus_save_icon = true;
+            escape_save_pane(session);
         } else if session.focus_preset_name {
             focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
         }
     });
     session.focus_preset_name = false;
-    Row::new().show(ui, |ui, _| {
-        if clicked(&Button::new(words.save_preset.clone()).id_salt("save").show(ui)) {
+    Row::new().show(ui, |ui, cx| {
+        let save = Button::new(words.save_preset.clone()).id_salt("save").show(ui);
+        if clicked(&save) {
             right.save = true;
         }
-        if clicked(&Button::new(cancel.clone()).id_salt("cancel-save").show(ui)) {
+        let cancel = Button::new(cancel.clone()).id_salt("cancel-save").show(ui);
+        if clicked(&cancel) {
             session.naming = None;
             session.name_tried = false;
         }
+        if [save.response.id, cancel.response.id].into_iter().any(|id| focus::is_focused(ui.ctx(), id)) && cx.take_cancel() {
+            escape_save_pane(session);
+        }
     });
+}
+
+/// Escape in the Save Document Preset pane: drops the name, and focus goes to the save icon when the details show again.
+fn escape_save_pane<S: DocumentSettings>(session: &mut Session<S>) {
+    session.naming = None;
+    session.name_tried = false;
+    session.focus_save_icon = true;
 }

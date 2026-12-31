@@ -4,7 +4,7 @@ use craft_ui::patterns::form_dialogs::{DocumentOptions, NewDocumentDialog};
 use craft_ui::patterns::presets::{GroupPath, PresetLibrary};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[trial]
@@ -25,6 +25,38 @@ fn delete_removes_the_selected_preset_after_a_secondary_click() {
 #[trial]
 fn shift_down_then_enter_still_creates_from_the_keyboard_lead() {
     after_secondary_click(Some(Key::ArrowDown));
+}
+
+/// A right-click or a middle click on another built-in card keeps the entered size and the picked card.
+#[trial]
+fn other_buttons_on_a_built_in_card_keep_the_details() {
+    for button in [pointer::secondary, pointer::middle] {
+        let options = Rc::new(RefCell::new(DocumentOptions::default()));
+        let created = Rc::new(Cell::new(None));
+        let (shown, made) = (options.clone(), created.clone());
+        let mut tab = "print".to_owned();
+        let mut fixture = Fixture::new(move |ui| {
+            let dialog = NewDocumentDialog::new(Bind::bound(&mut *shown.borrow_mut())).tab(Bind::bound(&mut tab)).show(ui);
+            if let Some(result) = dialog.result {
+                made.set(Some(result.options.size));
+            }
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let center = |fixture: &Fixture, title: &str| fixture.texts().iter().find(|line| line.text == title).expect("the card").rect.center();
+        let at = center(&fixture, "Letter");
+        fixture.click_at(at).idle(10);
+        fixture.advance(1.0).settle();
+        let letter = options.borrow().size;
+        options.borrow_mut().size = PixelSize::new(321, 123);
+        fixture.idle(4);
+        let kept = options.borrow().clone();
+        let at = center(&fixture, "A4");
+        fixture.frame(vec![pointer::moved(at), button(at, true)]);
+        fixture.frame(vec![button(at, false)]).idle(10);
+        assert_eq!(*options.borrow(), kept);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(10);
+        assert_eq!(created.get(), Some(letter), "Enter creates from the card picked before");
+    }
 }
 
 fn after_secondary_click(key: Option<Key>) {
