@@ -13,7 +13,7 @@ use craft_ui::fonts::{
     load,
 };
 use craft_ui::primitives::FontsMeasure;
-use craft_ui::testing::trial;
+use craft_ui::testing::{Frames, trial};
 use egui::epaint::text::{GlyphRasterizer, LineBreak, LineBreaker};
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontPriority};
 use std::path::PathBuf;
@@ -413,17 +413,29 @@ fn a_stack_installed_again_with_other_later_faces_measures_with_them() {
 /// old face, so there is no measure that a height could be kept under.
 #[trial]
 fn a_face_refitted_as_a_pass_begins_has_no_measure_in_that_pass() {
-    let mut app = on_demand(&OnDemandFaces::new(Files::new()));
-    settle(&mut app, &[TextSpec::new("漢")]);
-    let mut definitions = app.frames.ctx.fonts(|fonts| fonts.definitions().clone());
-    let inter = definitions.font_data.get_mut("Inter").expect("the face of the interface");
-    Arc::make_mut(inter).tweak.scale *= 0.5;
-    load(&app.frames.ctx, definitions);
-    let mut known = Vec::new();
-    for _ in 0..3 {
-        known.push(app.pass(|measure, _| measure.identity().is_some()).0);
+    // The hooks of a pass run in the order in which the app installed the fonts and the runtime.
+    for fonts_first in [false, true] {
+        let shelf = OnDemandFaces::new(Files::new());
+        let fonts = stack(BARE).on_demand_from(&shelf);
+        let frames = if fonts_first {
+            let ctx = Context::default();
+            fonts.install(&ctx);
+            Frames::over(ctx)
+        } else {
+            Frames::new()
+        };
+        let mut app = App::on(frames, BARE, &fonts);
+        settle(&mut app, &[TextSpec::new("漢")]);
+        let mut definitions = app.frames.ctx.fonts(|fonts| fonts.definitions().clone());
+        let inter = definitions.font_data.get_mut("Inter").expect("the face of the interface");
+        Arc::make_mut(inter).tweak.scale *= 0.5;
+        load(&app.frames.ctx, definitions);
+        let mut known = Vec::new();
+        for _ in 0..3 {
+            known.push(app.pass(|measure, _| measure.identity().is_some()).0);
+        }
+        assert_eq!(known, [false, true, true], "with the fonts first: {fonts_first}");
     }
-    assert_eq!(known, [false, true, true]);
 }
 
 fn egui_face(name: &str) -> FontData {

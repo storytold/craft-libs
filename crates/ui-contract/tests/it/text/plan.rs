@@ -122,12 +122,16 @@ impl App {
     }
 
     pub(super) fn with_fonts(setup: Setup, fonts: &UiFonts<'_>) -> Self {
+        Self::on(Frames::new(), setup, fonts)
+    }
+
+    /// The app on `frames`, whose context may have its fonts already.
+    pub(super) fn on(mut frames: Frames, setup: Setup, fonts: &UiFonts<'_>) -> Self {
         let catalogs = ["tr", "de", "ar"].map(|code| (code.to_owned(), String::new(), "\tCut\tCut it\n".to_owned()));
         let (i18n, _) = I18n::from_owned(catalogs, &["tr", "de", "ar"]);
         let i18n = Arc::new(i18n);
         let language = i18n.from_code(setup.language).expect("a language of the app");
         let host = Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(i18n).jobs(Arc::new(InlineJobs)).build();
-        let mut frames = Frames::new();
         frames.host(Arc::new(host.with_lang(language)));
         let mut root = RootEnv::new().direction(setup.direction);
         root.text_size = setup.text_size;
