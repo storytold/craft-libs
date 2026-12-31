@@ -1222,7 +1222,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let style = &cx.style;
         if let Some(plan) = self.laid.as_ref() {
             match style.separator {
-                IconGroupSeparator::Grip => plan.grips.iter().for_each(|(_, strip)| style.grip.paint_in(ui, *strip)),
+                IconGroupSeparator::Grip => plan.grips.iter().for_each(|(_, strip)| style.grip.paint_in(ui, *strip, false)),
                 IconGroupSeparator::Rule => {
                     let xs = plan.body.x_range().shrink(style.rule_inset);
                     // In the middle of the room from a group's last icon to the next group's first.

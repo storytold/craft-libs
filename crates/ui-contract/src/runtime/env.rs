@@ -1409,10 +1409,14 @@ impl Env {
     }
 
     /// This env's container scope on top of `root`, the root env of the viewport the scope now runs in: the scale,
-    /// active state, window facts and OS are the viewport's, everything else stays.
+    /// active state, window facts and OS are the viewport's, everything else stays. A [`PopupRegion`] goes: it is a rect
+    /// of the opener's window, so in this one it would hold popups to a place that has nothing to do with it.
     pub(crate) fn rebase(&self, root: &Env) -> Env {
         self.derive(|s| {
             let inherited = s.inherited_mut();
+            if inherited.values.get::<PopupRegion>().0.is_some() {
+                inherited.values.set(PopupRegion(None));
+            }
             inherited.scale = root.scale;
             inherited.active = root.active;
             inherited.shell = root.shell.clone();

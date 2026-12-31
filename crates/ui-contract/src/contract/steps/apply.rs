@@ -117,7 +117,11 @@ fn apply_binding<V: Value>(
                     state.events[at] = EditEvent::cancel(id, CancelReason::Refused, Some(before));
                     let dead = core.press_held();
                     let gesture = core.memory.shown::<Gesture<V>>(slot);
-                    *gesture = gesture.ended(dead);
+                    // A gesture that began in this pass after the refused one runs on: a wheel turn that starts as the
+                    // last one ends.
+                    if !gesture.is_running() || gesture.id == id {
+                        *gesture = gesture.ended(dead);
+                    }
                 }
             }
             Checked::Drop(validity) => {
@@ -136,6 +140,8 @@ fn apply_binding<V: Value>(
             EditEvent::Begin { before, .. } => {
                 emitted = Some(before.clone());
                 began = true;
+                // The last proposal of a gesture that ended in this pass is not the new gesture's.
+                last_update = None;
             }
             EditEvent::Update { value, .. } => {
                 last_update = Some(value.clone());
