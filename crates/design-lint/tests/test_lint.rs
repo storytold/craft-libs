@@ -2480,6 +2480,19 @@ fn a_dropped_closure_goes_by_the_mem_that_its_call_can_name() {
         (format!("use std::mem; {}", in_module("use super::super::mem;")), false),
         (format!("use std::mem; {}", in_module("")), false),
         (format!("use std::mem as memory; {}", in_module("use super::memory as mem;")), false),
+        (format!("use std::*;\n{}", test("")), true),
+        (format!("use core::*;\n{}", test("")), true),
+        (format!("{of_block}{}", test("use std::{fs::File, *};")), true),
+        (format!("use std::*; {}", in_module("use super::*;")), true),
+        (format!("use std::*; {}", in_module("use super::mem;")), true),
+        // The import of the block goes before what is around it, and a module or an import of the name before a glob.
+        (format!("use other::mem;\n{}", test("use std::*;")), true),
+        (format!("use std::*;\n{}", test("mod mem { pub fn drop(run: impl FnOnce()) { run() } }")), false),
+        (format!("use std::*; mod mem {{ pub fn drop(run: impl FnOnce()) {{ run() }} }}\n{}", test("")), false),
+        (format!("use std::*; use other::mem;\n{}", test("")), false),
+        (format!("fn other_function() {{ use std::*; }}\n{}", test("")), false),
+        (format!("use std::*; {}", in_module("")), false),
+        (format!("use std::fs::*;\n{}", test("")), false),
         // Code that does not compile, whose name leads back to itself.
         (format!("use self::mem;\n{}", test("")), false),
     ] {

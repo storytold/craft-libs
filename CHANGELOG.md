@@ -6,8 +6,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
-- The area of a path that starts far from the origin keeps the small parts of its curves, a shape as thin as the least
-  number keeps its area, and the area of a very large curve is finite where the numbers can hold it.
+- `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
+  a path is the nearest number to the true one, also for a curve with a point far away, a shape as thin as the least
+  number and a very large curve.
 - A union with a path that fills nothing keeps the points of the others.
 - A union with a finer precision than the default keeps a curve apart from a line close beside it.
 - A piece that a cut takes from a path keeps the exact points of the path's anchors.
@@ -43,7 +44,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `contract/dialog-id` follows a `Ui` that a branch gives to a local, a comparison of a constant with a value from
   runtime, and loops with a struct pattern or quoted tokens in a macro.
-- `test/short-limit` and `test/replay-count` take `mem::drop` for that of the standard library only with its import.
+- `test/short-limit` and `test/replay-count` take `mem::drop` for that of the standard library only with its import,
+  which can be `use std::*`.
   `test/short-limit` keeps the limit of one branch when the other has an error, and `test/replay-count` keeps a count
   that a pattern hides for one branch.
 - `test/socket-wait` follows a copy of the reference to a scope. `test/committed-text` tells a module in braces from one

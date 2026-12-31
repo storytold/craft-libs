@@ -26,11 +26,6 @@ ROOT = Path(__file__).resolve().parent.parent
 OWN_LIMIT = {"house-rules"}
 EXPRESSION = re.compile(r"\$\{\{.*\}\}")
 CACHE = re.compile(r"\s*(?:- )?(?P<quote>[\"']?)uses(?P=quote):\s*(?:&[\w-]+\s+)?[\"']?actions/cache(?P<part>/save)?@")
-# The part of a line before a value in quotes or one written as `{..}` or `[..]`, with its dash, key and anchor.
-BEFORE_VALUE = re.compile(r"\s*(?:- +)*(?:(?:\"[^\"]*\"|'[^']*'|[\w./-]+)\s*:\s+)?(?:[&!]\S*\s+)*(?=[\[{\"'])")
-# The rest of a text in quotes with its last quote, and a word outside quotes in `{..}` or `[..]`.
-QUOTED = {'"': re.compile(r'((?:[^"\\]|\\.)*)"'), "'": re.compile(r"((?:[^']|'')*)'")}
-WORD = re.compile(r"(?:[^\s,\[\]{}:]|:(?=[^\s,\[\]{}]))+")
 SAVES_FOR = ("github.ref == 'refs/heads/main' && ", "github.event_name != 'pull_request' && ")
 
 
@@ -131,64 +126,20 @@ def entry_findings(workflows):
     return found
 
 
-def flow_tokens(lines, literal):
-    """(line index, kind, text) of each part of the values written as `{..}` or `[..]` and of each value in quotes: a `mark`
-    such as `{`, a `word`, a text in quotes as `quoted`, and `inside` for a line that starts within one. `literal` holds the
-    indexes of the lines in block scalars."""
-    quote, depth = "", 0
-    for index, line in enumerate(lines):
-        if index in literal:
-            continue
-        at, follows_quote = 0, False
-        if quote:
-            yield index, "inside", ""
-        elif not depth:
-            before = BEFORE_VALUE.match(line)
-            if before is None:
-                continue
-            at = before.end()
-        while at < len(line):
-            char = line[at]
-            if quote:
-                rest = QUOTED[quote].match(line, at)
-                if rest is None:
-                    break
-                quote, at, follows_quote = "", rest.end(), True
-                yield index, "quoted", rest[1]
-            elif char in QUOTED:
-                quote, at = char, at + 1
-            elif char == "#" and (at == 0 or line[at - 1].isspace()):
-                break
-            elif char.isspace():
-                at += 1
-            elif char in "{[]}," or char == ":" and (follows_quote or WORD.match(line, at) is None):
-                depth += (char in "{[") - (char in "]}")
-                at, follows_quote = at + 1, False
-                yield index, "mark", char
-            else:
-                word = WORD.match(line, at)
-                at, follows_quote = word.end(), False
-                yield index, "word", word[0]
-            if not quote and not depth:
-                break
-
-
-def flow_caches(lines, literal):
-    """The indexes of the lines whose key `uses` in a mapping such as `{key: value, ..}` saves files, and of those that start
-    inside a text in quotes. The condition of such a step is not read, and an alias there can stand for any action."""
-    found, inside = set(), set()
+def flow_caches(lines):
+    """The indexes of the lines whose key `uses` in a mapping such as `{key: value, ..}` saves files. The condition of such a
+    step is not read, and an alias there can stand for any action."""
+    found = set()
     last, after_colon = (0, ""), False
-    for index, kind, text in flow_tokens(lines, literal):
-        if kind == "inside":
-            inside.add(index)
-        elif kind == "mark":
+    for index, kind, text in SEEDS.tokens(lines):
+        if kind == "mark":
             after_colon = text == ":"
-        elif kind == "quoted" or text[0] not in "&!":
+        elif kind == "quoted" or kind == "word" and text[0] not in "&!":
             saves = kind == "word" and text[0] == "*" or re.match(r"actions/cache(?:/save)?@", text)
             if after_colon and last[1] == "uses" and saves:
                 found.add(last[0])
             last, after_colon = (index, text), False
-    return found, inside
+    return found
 
 
 def file_findings(text):
@@ -196,13 +147,12 @@ def file_findings(text):
     raw, found = text.splitlines(), []
     expanded = list(SEEDS.expanded(raw, SEEDS.anchors_of(raw)))
     lines = [line for _, line in expanded]
-    literal = SEEDS.literal_lines(lines)
-    flows, inside_quotes = flow_caches(lines, literal)
+    literal, flows = SEEDS.literal_lines(lines), flow_caches(lines)
     for index, (source, line) in enumerate(expanded):
         if index in flows:
             found.append((source + 1, "write each key of this step on its own line, so that its condition can be checked"))
             continue
-        if index in literal or index in inside_quotes or line.lstrip().startswith("#"):
+        if index in literal or line.lstrip().startswith("#"):
             continue
         match = CACHE.match(line)
         if match is None:
@@ -351,6 +301,23 @@ class WorkflowLimits(unittest.TestCase):
                 # The step after it is read.
                 self.assertEqual([number for number, _ in file_findings(f"{head}      - {step}\n      - uses: actions/cache@v6\n")],
                                  [5 + step.count("\n")])
+
+    def test_a_step_with_quotes_in_its_text_is_read(self):
+        head = "jobs:\n  a:\n    steps:\n"
+        cache = "        uses: actions/cache@v6\n        with: {path: target, key: example}\n"
+        for above in (  # Text in quotes that looks like the start of a script, whose lines would reach the key below it.
+                      "name: \"Example\n          run: |\n            text\"", "name: \"Example\n run: |\n  text\"",
+                      "name: 'Example\n          run: >-\n            it''s'", "name: 'It''s\n          text'","env: {NOTE: \"Build\n run: |\n  text\"}",
+                      # A quote within a plain value, also in the next line of one.
+                      "env: {NOTE: Build \"cache}", "env: {NOTE: Build 'cache, 'KEY': \"a, }\"}", "env: {NOTE: Build\n          \"cache}",
+                      "env: {NOTE: [it's, a \"b], KEY: c}", "name: Build \"cache", "name: Build\n          \"cache", "name:\n          Build\n          'cache",
+                      # A value in quotes after an anchor or a tag, and a script with an odd quote.
+                      "env: {NOTE: &note \"a: }\", KEY: !!str '{'}", "&name name: \"Example\n          text\"", "run: |\n          echo \"it's"):
+            with self.subTest(above):
+                self.assertEqual([number for number, _ in file_findings(f"{head}      - {above}\n{cache}")], [5 + above.count("\n")])
+                # An alias is read there too.
+                text = f"{head}      - uses: &save actions/cache/save@v6\n        if: {SAVES_FOR[0]}true\n      - {above}\n        uses: *save\n"
+                self.assertEqual([number for number, _ in file_findings(text)], [7 + above.count("\n")])
 
     def test_a_condition_stands_on_one_line(self):
         head = "jobs:\n  a:\n    steps:\n      - uses: actions/cache/save@v6\n"

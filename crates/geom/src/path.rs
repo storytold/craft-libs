@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::EPS;
 use crate::anchors::Anchors;
+use crate::exact_sum::ExactSum;
 
 /// Fill rule for paths and compound paths.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -820,6 +821,7 @@ fn area_of_elements(elements: impl Iterator<Item = PathEl>) -> f64 {
     let mut from: Option<Point> = None;
     for el in elements {
         let Some(to) = el.end_point() else {
+            area.close();
             from = from.map(|_| area.start);
             continue;
         };
@@ -838,179 +840,57 @@ fn area_of_elements(elements: impl Iterator<Item = PathEl>) -> f64 {
     area.total()
 }
 
-/// Adds up the area that closed outlines enclose. Each subpath is measured from its start, so one far from
-/// the origin has small products, and the line that closes it adds no area. The products of a subpath
-/// that goes far away nearly cancel, so the rounding errors of the coordinates, the products and their
-/// sum are added up beside them: Ogita, Rump and Oishi, "Accurate Sum and Dot Product",
-/// <https://doi.org/10.1137/030601818>.
+/// Adds up the area that closed outlines enclose, exactly: the products of a subpath that goes far away nearly cancel, and
+/// the small area that is left must not be lost to their rounding. The sum holds 60 times the area, for which each cross
+/// product of two points counts a whole number of times.
 #[derive(Default)]
 struct AreaSum {
     /// Where the subpath being added starts.
     start: Point,
-    /// The area inside the straight lines between the ends of the segments, and between those and the curves.
-    area: ExactSum,
-}
-
-/// A sum of products, with what rounding leaves out of it.
-#[derive(Default)]
-struct ExactSum {
-    sum: f64,
-    /// What rounding left out of `sum`.
-    lost: f64,
-    /// The products of what rounding left out of two coordinates, which are small beside `lost`.
-    least: f64,
-}
-
-/// `a - b`, and what rounding left out of it.
-fn difference(a: f64, b: f64) -> (f64, f64) {
-    let rounded = a - b;
-    let taken = a - rounded;
-    (rounded, (a - (rounded + taken)) + (taken - b))
-}
-
-/// The x and the y of a vector between two points, each with what rounding left out of it.
-type Side = [(f64, f64); 2];
-
-fn side(from: Point, to: Point) -> Side {
-    [difference(to.x, from.x), difference(to.y, from.y)]
-}
-
-/// The products above this are added up apart from the others, as numbers that are smaller by [`LARGE_POWER`] powers of
-/// two: they can be too large for an `f64` where their sum is not.
-const LARGE: f64 = 1e200;
-/// Small enough for the sum of the largest products, and the parts of one just above [`LARGE`] are still exact.
-const LARGE_POWER: i32 = 1100;
-
-/// The powers of two that the x and the y of `sides` are divided by where their products are too small for an `f64` and
-/// can still add up to a number that is not. `None` for other sizes, which need none.
-fn small_scale([x, y]: [f64; 2]) -> Option<[i32; 2]> {
-    let is_small = x > 0.0 && y > 0.0 && x * y < 1e-200;
-    is_small.then(|| [x, y].map(|largest| (largest.log2() as i32).clamp(-1022, 1022)))
+    /// Where its last segment ends. `None` before the first one: a subpath without a segment has no area.
+    end: Option<Point>,
+    sixtieths: ExactSum,
 }
 
 impl AreaSum {
+    /// Ends the subpath before this one and starts the next at `at`.
     fn start(&mut self, at: Option<Point>) {
+        self.close();
         self.start = at.unwrap_or_default();
     }
 
+    /// Adds the line from the end of the subpath to its start.
+    fn close(&mut self) {
+        if let Some(end) = self.end.take() {
+            self.sixtieths.add_cross(end, self.start, 30);
+        }
+    }
+
     fn line(&mut self, from: Point, to: Point) {
-        self.area.add_cross(side(self.start, from), side(self.start, to), 0.5);
+        self.sixtieths.add_cross(from, to, 30);
+        self.end = Some(to);
     }
 
-    /// Adds a quadratic curve: its line, and a third of the cross product of the vectors from its start to its other
-    /// points, which is the area between the two.
+    /// Adds a quadratic curve: half of p0×p2 for its line, and a third of (p1 - p0)×(p2 - p0) for the area between the two.
     fn quad(&mut self, from: Point, handle: Point, to: Point) {
-        self.line(from, to);
-        let mut between = ExactSum::default();
-        between.add_cross(side(from, handle), side(from, to), 0.5);
-        self.area.add_part(&between, 1.0, 1.5);
+        self.sixtieths.add_cross(from, handle, 20);
+        self.sixtieths.add_cross(handle, to, 20);
+        self.sixtieths.add_cross(from, to, 10);
+        self.end = Some(to);
     }
 
-    /// Adds a cubic curve: its line, and the area between the two. With the vectors a, b and c from its start to its
-    /// other points, that is 3/20 of a×b + a×c + 2 b×c.
-    fn cubic(&mut self, curve: CubicBez) {
-        self.line(curve.p0, curve.p3);
-        let mut sides = [curve.p1, curve.p2, curve.p3].map(|p| side(curve.p0, p));
-        let [x, y] = [0, 1].map(|axis| sides.iter().map(|side| side[axis].0.abs()).fold(0.0, f64::max));
-        if x.is_finite() && y.is_finite() && x * y > LARGE {
-            let [a, b, c] = sides;
-            let (mut between, mut large) = (ExactSum::default(), ExactSum::default());
-            for (a, b, times) in [(a, b, 0.25), (a, c, 0.25), (b, c, 0.5)] {
-                between.add_cross_apart(&mut large, a, b, times);
-            }
-            large.scale_up(LARGE_POWER);
-            self.area.add_part(&between, 0.75, 1.25);
-            self.area.add_part(&large, 0.75, 1.25);
-            return;
+    /// Adds a cubic curve: half of p0×p3 for its line, and the area between the two. With the vectors a, b and c from its
+    /// start to its other points, that is 3/20 of a×b + a×c + 2 b×c.
+    fn cubic(&mut self, CubicBez { p0, p1, p2, p3 }: CubicBez) {
+        for (a, b, times) in [(p0, p1, 18), (p0, p2, 9), (p0, p3, 3), (p1, p2, 9), (p1, p3, 9), (p2, p3, 18)] {
+            self.sixtieths.add_cross(a, b, times);
         }
-        let scale = small_scale([x, y]);
-        for (axis, power) in scale.into_iter().flatten().enumerate() {
-            let by = 2_f64.powi(-power);
-            for side in &mut sides {
-                side[axis] = (side[axis].0 * by, side[axis].1 * by);
-            }
-        }
-        let [a, b, c] = sides;
-        let mut between = ExactSum::default();
-        between.add_cross(a, b, 0.25);
-        between.add_cross(a, c, 0.25);
-        between.add_cross(b, c, 0.5);
-        if let Some([x, y]) = scale {
-            between.scale_up(x + y);
-        }
-        self.area.add_part(&between, 0.75, 1.25);
+        self.end = Some(p3);
     }
 
-    fn total(&self) -> f64 {
-        self.area.total()
-    }
-}
-
-impl ExactSum {
-    /// Adds `times`, a power of two, times the cross product of `a` and `b`.
-    fn add_cross(&mut self, a: Side, b: Side, times: f64) {
-        self.add_product(a[0], b[1], times);
-        self.add_product(a[1], b[0], -times);
-    }
-
-    /// Adds `times`, a power of two, times the cross product of `a` and `b`. The parts of it above [`LARGE`] go to `large`,
-    /// which holds numbers that are smaller by [`LARGE_POWER`] powers of two, so that a small part beside them stays exact.
-    fn add_cross_apart(&mut self, large: &mut Self, a: Side, b: Side, times: f64) {
-        for (a, b, times) in [(a[0], b[1], times), (a[1], b[0], -times)] {
-            for (x, y) in [(a.0, b.0), (a.0, b.1), (a.1, b.0), (a.1, b.1)] {
-                if (x * y).abs() > LARGE {
-                    // The larger factor of such a product is above 1e100, so no part of it is lost here.
-                    let (more, less) = if x.abs() < y.abs() { (y, x) } else { (x, y) };
-                    let more = more * 2_f64.powi(-LARGE_POWER / 2) * 2_f64.powi(-LARGE_POWER / 2);
-                    large.add_product((more, 0.0), (less, 0.0), times);
-                } else {
-                    self.add_product((x, 0.0), (y, 0.0), times);
-                }
-            }
-        }
-    }
-
-    /// Adds `of` times `times`, divided by `over`.
-    fn add_part(&mut self, of: &Self, times: f64, over: f64) {
-        let product = of.sum * times;
-        let part = product / over;
-        self.add(part);
-        let left = of.sum.mul_add(times, -product) + (of.lost + of.least) * times;
-        self.lost += ((-part).mul_add(over, product) + left) / over;
-    }
-
-    /// Multiplies the sum with two to the power of `power`, in two steps since one can be out of range.
-    fn scale_up(&mut self, power: i32) {
-        let half = power / 2;
-        for part in [&mut self.sum, &mut self.lost, &mut self.least] {
-            *part = *part * 2_f64.powi(half) * 2_f64.powi(power - half);
-        }
-    }
-
-    /// Adds `area` to the sum, and what rounding leaves out of that beside it.
-    fn add(&mut self, area: f64) {
-        let sum = self.sum + area;
-        let added = sum - self.sum;
-        self.lost += (self.sum - (sum - added)) + (area - added);
-        self.sum = sum;
-    }
-
-    /// Adds `by`, a power of two, times the product of two rounded numbers, each with what rounding left out of it.
-    fn add_product(&mut self, a: (f64, f64), b: (f64, f64), by: f64) {
-        // Taking the part of a factor and not of the product keeps the largest areas within an `f64`. It is exact for
-        // the larger one: a part of the least numbers above zero can be zero.
-        let ((x, lost_x), (y, lost_y)) = if a.0.abs() < b.0.abs() { (b, a) } else { (a, b) };
-        let (x, lost_x) = (x * by, lost_x * by);
-        let product = x * y;
-        self.add(product);
-        self.lost += x.mul_add(y, -product) + (x * lost_y + lost_x * y);
-        self.least += lost_x * lost_y;
-    }
-
-    fn total(&self) -> f64 {
-        // An area too large for an `f64` is infinite, and nothing is known of its rounding then.
-        let lost = if self.sum.is_finite() { self.lost + self.least } else { 0.0 };
-        self.sum + lost
+    fn total(mut self) -> f64 {
+        self.close();
+        self.sixtieths.divided_by(60)
     }
 }
 
@@ -1704,6 +1584,73 @@ mod tests {
         assert!((area / -3e307 - 1.0).abs() < 1e-9, "{area}");
         let least = f64::from_bits(1);
         assert_eq!(of_curve((least, 0.0), (0.0, 2.0), (0.0, 2.0)), least);
+    }
+
+    /// Curves with areas of a few least numbers, and with points so far apart that the products differ by hundreds of
+    /// powers of ten. The areas are those of exact rational arithmetic, rounded once.
+    #[test]
+    fn the_area_of_a_curve_is_the_nearest_number() {
+        let least = f64::from_bits(1);
+        let mut quad = BezPath::new();
+        quad.move_to((0.0, 0.0));
+        quad.quad_to((least, 0.0), (0.0, 17.0));
+        quad.close_path();
+        assert_eq!(signed_area(&quad), 6.0 * least);
+        for (points, want) in [
+            ([(0.0, 0.0), (least, 0.0), (0.0, 17.0), (0.0, 0.0)], 3.0 * least),
+            ([(1e105, 1e105), (-2.0, -2.0), (-1.0, 2.0), (-1.0, 0.0)], -0.6),
+            ([(7.6e-160, 7.6e-160), (-3.5e-160, -3.5e-160), (9.0, -3.5e-160), (9.0, 9.0)], 24.3),
+            ([(0.0, 1e105), (4.6e-300, -1e105), (0.0, -1e105), (5.1, 4.6e-300)], 4.589999999999999e105),
+            ([(-1e60, 5.5e-300), (-1e60, 0.0), (1e60, 5.5e-300), (-7.8e-300, 5.5e-300)], 2.475e-240),
+        ] {
+            let [p0, p1, p2, p3] = points;
+            let mut path = BezPath::new();
+            path.move_to(p0);
+            path.curve_to(p1, p2, p3);
+            path.close_path();
+            assert_eq!(signed_area(&path), want, "{points:?}");
+        }
+    }
+
+    /// Whole coordinates have a whole number of sixtieths as their area, which an `i128` holds.
+    #[test]
+    fn the_area_of_whole_coordinates_is_their_whole_number_of_sixtieths() {
+        use proptest::prelude::*;
+        type Whole = (i64, i64);
+        fn cross(a: Whole, b: Whole, from: Whole) -> i128 {
+            let [ax, ay, bx, by] = [a.0 - from.0, a.1 - from.1, b.0 - from.0, b.1 - from.1].map(i128::from);
+            ax * by - ay * bx
+        }
+        // The nearest number to a sixtieth of `sixtieths`: the last bit of the quotient tells whether anything is left.
+        fn of_sixtieths(sixtieths: i128) -> f64 {
+            let size = sixtieths.unsigned_abs();
+            let shift = size.leading_zeros().min(127);
+            let shifted = size << shift;
+            let quotient = (shifted / 60) | u128::from(shifted % 60 != 0);
+            quotient as f64 * 2_f64.powi(-(shift as i32)) * sixtieths.signum() as f64
+        }
+        let whole = || prop_oneof![-9i64..9, -(1i64 << 45)..1i64 << 45];
+        let point = move || (whole(), whole());
+        let points = (point(), point(), point(), point(), point(), point(), point());
+        proptest!(ProptestConfig::with_cases(2000), |((start, a, b, c, d, e, f) in points, x in -400i32..400, y in -400i32..400)| {
+            let at = |p: Whole| Point::new(p.0 as f64 * 2_f64.powi(x), p.1 as f64 * 2_f64.powi(y));
+            let mut path = BezPath::new();
+            path.move_to(at(start));
+            path.line_to(at(a));
+            path.quad_to(at(b), at(c));
+            path.curve_to(at(d), at(e), at(f));
+            path.close_path();
+            let lines = cross(start, a, start) + cross(a, c, start) + cross(c, f, start);
+            let curves = 20 * cross(b, c, a) + 9 * (cross(d, e, c) + cross(d, f, c) + 2 * cross(e, f, c));
+            prop_assert_eq!(signed_area(&path), of_sixtieths(30 * lines + curves) * 2_f64.powi(x) * 2_f64.powi(y));
+        });
+    }
+
+    /// A segment after `Z` starts a subpath of its own, at the start of the one before.
+    #[test]
+    fn a_subpath_that_goes_on_after_it_closes_adds_its_area() {
+        let path = BezPath::from_svg("M1 1 L6 1 L6 3 Z L1 3 L-1 1 Z").unwrap();
+        assert_eq!(signed_area(&path), 5.0 + 2.0);
     }
 
     #[test]

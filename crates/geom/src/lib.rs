@@ -14,6 +14,7 @@ pub mod arc;
 pub mod bez;
 pub mod corners;
 pub mod curvature;
+mod exact_sum;
 pub mod hit;
 pub mod path;
 pub mod projective;

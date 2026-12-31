@@ -2389,8 +2389,9 @@ struct MemScope {
     is_block: bool,
     /// What its imports and modules give the name.
     named: Vec<MemFrom>,
-    /// The modules whose names it takes with `use super::*`.
-    globs: Vec<usize>,
+    /// What it takes every name of: the standard library with `use std::*`, and a module with `use super::*`. A name that
+    /// `named` gives goes before these.
+    globs: Vec<MemFrom>,
 }
 
 /// What an import or a module gives the name `mem`.
@@ -2426,16 +2427,16 @@ impl StdMem {
     /// those before it, so this ends.
     fn is_standard_in(&self, scope: usize) -> Option<bool> {
         let scope = self.scopes.get(scope)?;
+        let given_by = |from: &MemFrom| match from {
+            MemFrom::Std => Some(true),
+            MemFrom::Other => Some(false),
+            MemFrom::Module(module) => self.is_standard_in(*module),
+        };
         if !scope.named.is_empty() {
-            let is_standard = |from: &MemFrom| match from {
-                MemFrom::Std => true,
-                MemFrom::Other => false,
-                MemFrom::Module(module) => self.is_standard_in(*module) == Some(true),
-            };
-            return Some(scope.named.iter().all(is_standard));
+            return Some(scope.named.iter().all(|from| given_by(from) == Some(true)));
         }
         let around = scope.around.filter(|_| scope.is_block);
-        scope.globs.iter().copied().chain(around).find_map(|scope| self.is_standard_in(scope))
+        scope.globs.iter().find_map(given_by).or_else(|| self.is_standard_in(around?))
     }
 
     /// The module that a scope belongs to, which is the scope itself where it is one.
@@ -2475,7 +2476,8 @@ impl<'ast> Visit<'ast> for StdMem {
             let relative = self.relative(&path);
             let Some(scope) = self.scopes.get_mut(self.current) else { return };
             match relative {
-                Some((module, ["*"])) => scope.globs.push(module),
+                Some((module, ["*"])) => scope.globs.push(MemFrom::Module(module)),
+                None if matches!(path.as_slice(), ["std" | "core", "*"]) => scope.globs.push(MemFrom::Std),
                 Some((module, ["mem"])) if name == "mem" => scope.named.push(MemFrom::Module(module)),
                 _ if name != "mem" => {}
                 _ if matches!(path.as_slice(), ["std" | "core", "mem"]) => scope.named.push(MemFrom::Std),
