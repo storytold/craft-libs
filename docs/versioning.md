@@ -41,6 +41,9 @@ release line is intentional:
   changing public APIs, incompatible persisted representations, feature/default changes,
   dropping a supported target, raising the minimum Rust version, or upgrading a dependency
   such as egui when its exposed types become incompatible. Explain the before/after and migration.
+- **Style fields:** the public fields of component styles (types that derive `ComponentStyle`) are open but not
+  stable. Any release can rename, retype or remove one; the changelog names each such field and what replaces it. See
+  [the customization ladder](craft-framework.md#46-customization-ladder).
 - **`1.0.0`:** a separate decision that the public contracts are ready for long-term stability.
   After that, breaking changes require a major release; compatible additions use minor releases.
 

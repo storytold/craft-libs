@@ -20,23 +20,25 @@ pub(crate) mod stories;
 /// The style of the banner: the well's padding, the name line and the sample band.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct FontPreviewBannerStyle {
+pub struct FontPreviewBannerStyle {
+    /// The least size. The well fills its whole rect; `pad` is the room round the name and the sample.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// Around the name and the sample, inside the well: `space.pad.regular`.
-    pad: f32,
+    pub pad: f32,
     /// Between the name and the sample: `space.gap.tight`.
-    gap: f32,
+    pub gap: f32,
     /// The name's line: the caption role's line height.
+    #[style(closed = "the name is set in the caption role, whose line height this is; a `TokenAdjust` changes both")]
     name_line: f32,
     /// The name's ink: `text.faint`.
-    name: StyleColor,
-    /// The sample band: the large thumbnail side (`size.thumb.lg`).
-    band: f32,
-    /// The sample's ink: `text.normal`.
-    ink: StyleColor,
+    pub name: StyleColor,
+    /// The height of the sample band, which the sample's size follows: the large thumbnail side (`size.thumb.lg`).
+    pub band: f32,
+    /// The sample's ink: `text.normal`; black on the white paper of `on_white`.
+    pub ink: StyleColor,
     /// The note on the white paper of `on_white`: black, as the sample is there.
-    paper_note: StyleColor,
+    pub paper_note: StyleColor,
 }
 
 /// Which face the banner previews, apart from the name it shows (two families can show the same name): the face's

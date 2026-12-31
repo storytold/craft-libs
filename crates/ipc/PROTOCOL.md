@@ -19,7 +19,8 @@ protocol.
   `events.subscribe`. Per-subscriber queue of 256; on overflow the server sends
   `{"event":"events.overflow","seq":n,"data":{"since":<seq>}}` and drops events until the client
   catches up.
-- **Bulk connection** (new): a second connection to the same endpoint, used only for frames (section 6).
+- **Bulk connection** (new): a second connection to the same endpoint, used only for frames (section 6)
+  and pictures (section 6.1).
 - **Connection limit**: 16 concurrent authenticated connections per app. Bulk connections count. A
   peer past that limit gets one line `{"ok":false,"error":"too many control connections"}` and a
   close. Up to 4 connections may wait to authenticate. When another connects, the one that has
@@ -79,6 +80,8 @@ this array. Defined names:
 |---|---|
 | `hub` | The peer is a browser or launcher hub. It owns no document, it only reads and opens assets (section 9). |
 | `assets` | The peer answers `link.resolve` and `asset.describe` itself, on the connection thread (section 4). |
+| `pictures` | The peer takes pictures from a client (section 6.1). |
+| `runner` | The peer does jobs for the apps. The methods are in `crates/runner/PROTOCOL.md`. |
 
 A client that does not know a cap ignores it.
 
@@ -233,6 +236,37 @@ contracts. `engine.commands` now also lists plugin commands and carries a `schem
    that breaks it is refused by the server and by the client.
 5. Errors: header `{"req","error":"..."}` with `payload_len` 0.
 All integers little endian. Tickets expire when the control connection closes.
+
+### 6.1 Pictures from the client
+
+A server that was started with `Server::start_with_pictures` takes pictures from a client, and gives
+back pictures that it made from them. It lists `pictures` in `caps`. A server without this forwards
+`picture.open` and `picture.close` to the app like any other method.
+
+1. Control connection: `picture.open {"w","h","stride","format":"rgba8_premul"|"gray8","len"}` ->
+   `{"ticket":"<32 hex>"}`. `w` and `h` are at least 1, `stride` is at least one row (`w` times 4 bytes for
+   `rgba8_premul`, `w` bytes for `gray8`), and `len` is `stride * h` and at most 256 MiB. The server
+   compares them before it answers. A connection has at most 8 open pictures; the next one gets `busy`.
+2. New connection: `auth`, then `bulk.attach` with the ticket, as in section 6. Several connections
+   can attach to one ticket.
+3. Client picture record: `'CFPT' | u32 header_len | u64 payload_len | header JSON | payload`, header
+   `{"req","w","h","stride","format"}`. Both `CFPT` and `CFRQ` require an unsigned integer `req`.
+   The server compares the header and `payload_len` with the announcement before it reserves memory.
+   The answer is a `CFRM` record with the header `{"req"}` and
+   `payload_len` 0, sent when the app has the whole picture. A ticket takes one picture. After a
+   transfer that ended early, or that the app refused, the client can send it again.
+4. Client request for a result: `CFRQ` with the header `{"req","id"}`. `id` names a result that the app
+   made from the picture. The answer is a `CFRM` record with the header `{"req","w","h","stride","format"}`
+   and the pixels. The client compares the header and `payload_len` with the size and format it expects
+   before it reserves memory.
+5. Errors: `CFRM` with the header `{"req","error":"..."}` and `payload_len` 0. After an error about the
+   header of a picture record the server closes the connection, because it has not read the payload.
+6. Control connection: `picture.close {"ticket"}` -> `{}`. Only the control connection that opened a
+   ticket can close it. The ticket also closes when that connection ends. The server then closes the
+   connections that are attached to the ticket. A result already being written may finish.
+
+By default, the server allows 10 s plus 1 s for each 8 MiB to receive a picture or send a result.
+Rows are from the top.
 
 ## 7. Error codes (in `error` objects for new methods)
 

@@ -920,7 +920,7 @@ fn show_groups(ui: &mut Ui, arrangement: PageArrangement, groups: &[ShownGroup],
     let mut heights = [0.0_f32; 2];
     let mut columns: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
     for (at, spec) in groups.iter().enumerate() {
-        let height = Stack::new().id_salt(("measure", at)).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
+        let height = Stack::new().id_salt(("measure", at)).with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
         let column = match spec.column {
             Some(GroupColumn::First) => 0,
             Some(GroupColumn::Second) => 1,
