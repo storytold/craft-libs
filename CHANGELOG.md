@@ -4,10 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-image-codecs: JPEG XL files with grain beside blank areas can be opened
+### craft-image-codecs: JPEG XL export writes readable files for grain beside blank areas
 
-- A picture with film grain, a photo or a hatch beside a large blank area could be exported to a JPEG XL file that no
-  program could open, and the export reported success. These files now open with the pixels that were exported.
+- A picture with film grain, a photo or a hatch beside a large blank area could be exported to a JPEG XL file that did
+  not open, and the export reported success. New exports open with the pixels that were exported. A damaged file from an
+  earlier version stays damaged: export the picture again.
 - The crate pins `zune-jpegxl` 0.5.3, which needs `zune-core` 0.5.4. An app that takes this version updates both in its
   `Cargo.lock`. No public item changes.
 

@@ -55,7 +55,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | OpenEXR | yes | yes | F16, F32 | Y, YA, RGB, RGBA | yes | no | no | no | no | no | no | `exr` |
 | Radiance HDR | yes | yes | F32 | RGB | no | no | no | no | no | no | yes (RGBE) | `image` |
 | FITS | yes | yes | U8, U16, F32 | Gray, RGB | no | no | no | no | no | yes (header cards) | no | built in |
-| JPEG XL (.jxl) | **no** (see #2868) | yes | U8, U16 | Gray, RGB, RGBA (GrayA expands to RGBA) | yes | no (bare codestream) | no | no | no | no | no | `zune-jpegxl` |
+| JPEG XL (.jxl) | **no** (needs the `jxl` feature) | yes | U8, U16 | Gray, RGB, RGBA (GrayA expands to RGBA) | yes | no (bare codestream) | no | no | no | no | no | `zune-jpegxl` |
 | DPX | yes | yes | U8, U16 (10/12-bit code values read and written exactly through U16) | Gray, RGB, RGBA | yes | no | no | no | no | DPX header fields only (creator, project, copyright, creation time, transfer, colorimetric, frame position, frame rate, time code) | no | built in |
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
@@ -139,8 +139,9 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   and alpha samples. The expansion is not a native GrayA layout. No ICC, EXIF,
   XMP or DPI container boxes are written; the
   document pipeline converts tagged images to sRGB and reports metadata loss.
-  Reading remains in the separate #2868 PR. The `ASYMMETRIC_EXCEPTIONS`
-  entry stays until import is merged.
+  The `jxl` feature, which is off by default, adds reading. The
+  `ASYMMETRIC_EXCEPTIONS` entry covers builds that have only one of `jxl` and
+  `jxl-encode`.
 
 * **DDS** (through [`craft-dds`](../dds/README.md), whose `DdsCompression` and `DdsOptions` are
   re-exported). The top mip level of a 2D texture: uncompressed pixels described by channel masks
