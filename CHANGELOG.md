@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: saving an opened ODT with thousands of styles no longer reads the written parts once for each style
+
+- `text::export` of a document read from an ODT looks up the definitions its unedited paragraphs need in each written
+  part after reading the part once. Before, it read the part again for each definition: a file with 8,000 paragraph
+  styles in use took about 4.4 seconds to save in a release build, and now takes about 1 second. The file written is
+  the same, byte for byte.
+- The time left still grows with the square of the number of styles in use, on a first export as well as on import:
+  `StyleSheet::get` in craft-wordmodel searches the list of styles for each paragraph (storytold/craft-libs#13341).
+
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 
 - In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another

@@ -1000,3 +1000,62 @@ fn rewriting_shared_style_names_scales_linearly_in_name_lookups() {
     assert!(small > 0);
     assert!(large <= 8 * small, "name lookups grew faster than the input: {small} -> {large}");
 }
+
+/// A few dozen of the file's styles in chains, a character style and a list style sharing a
+/// paragraph style's name, and a name XML spells with a reference: each is written once, as read.
+#[test]
+fn styles_in_chains_and_namesakes_are_each_written_once_as_read() {
+    let mut defs: Vec<String> = vec![r#"<style:style style:name="Standard" style:family="paragraph" style:class="text"/>"#.into()];
+    let mut used: Vec<String> = Vec::new();
+    for chain in 0..6 {
+        for link in 0..6 {
+            let parent = if link == 0 { "Standard".to_string() } else { format!("Chain{chain}_{}", link - 1) };
+            defs.push(format!(
+                r#"<style:style style:name="Chain{chain}_{link}" style:family="paragraph" style:parent-style-name="{parent}" style:class="odd"><style:paragraph-properties fo:margin-left="{link}mm"/><style:text-properties fo:font-size="{}pt"/></style:style>"#,
+                9 + chain
+            ));
+            used.push(format!("Chain{chain}_{link}"));
+        }
+    }
+    defs.push(r#"<style:style style:name="O&apos;Brien" style:family="paragraph" style:parent-style-name="Chain0_5" style:class="odd"/>"#.into());
+    used.push("O&apos;Brien".into());
+    defs.push(r#"<style:style style:name="Chain0_0" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>"#.into());
+    defs.push(
+        r#"<text:list-style style:name="Chain0_0"><text:list-level-style-bullet text:level="1" text:bullet-char="-"/></text:list-style>"#.into(),
+    );
+    let used: Vec<&str> = used.iter().map(String::as_str).collect();
+    let d = opened(&defs.concat(), &used);
+    let saved = export(&d).unwrap();
+    // And saved again from what was written.
+    let again = export(&import(&saved).unwrap()).unwrap();
+    for saved in [&saved, &again] {
+        let (s, c) = (styles_of(saved), content_of(saved));
+        for def in &defs {
+            assert_eq!(s.matches(def.as_str()).count(), 1, "{def} in {s}");
+            assert_eq!(c.matches(def.as_str()).count(), 0, "{def} in {c}");
+        }
+        assert_eq!(s.matches(r#"<style:style style:name="Chain"#).count(), 37, "no other definition of them: {s}");
+        assert_eq!(s.matches("<text:list-style ").count(), 1, "{s}");
+    }
+}
+
+/// Each part is read once for the definitions kept paragraphs need, not once for each of them
+/// (storytold/craft-libs#13341: a file of thousands of styles took the square of that to save).
+#[test]
+fn saving_many_styles_as_read_reads_each_part_once() {
+    let read = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("Custom{i}")).collect();
+        let defs: String = names
+            .iter()
+            .map(|n| format!(r#"<style:style style:name="{n}" style:family="paragraph" style:class="odd"><style:text-properties fo:font-size="9pt"/></style:style>"#))
+            .collect();
+        let d = opened(&defs, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        crate::text::kept::TAGS_READ.with(|t| t.set(0));
+        let saved = styles_of(&export(&d).unwrap());
+        assert_eq!(saved.matches(r#"style:class="odd""#).count(), n, "each as read");
+        crate::text::kept::TAGS_READ.with(|t| t.get())
+    };
+    let (small, large) = (read(100), read(800));
+    assert!(small > 0);
+    assert!(large <= 10 * small, "start tags read grew faster than the styles: {small} -> {large}");
+}

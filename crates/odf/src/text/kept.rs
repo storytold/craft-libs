@@ -191,17 +191,66 @@ fn space(q: &str, family: &str) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many start tags [`defined`] and [`Defined::of`] have read on this thread (tests: a
+    /// part is read once, however many definitions are looked for in it).
+    pub(super) static TAGS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether `xml` (a part WordCraft wrote) already defines what `def` (a kept definition) does:
 /// an element of its kind by its name (a list style and a paragraph style may share one).
 pub(super) fn defined(xml: &str, def: &str) -> bool {
-    let head = def.split('>').next().unwrap_or("");
-    let el = head.trim_start_matches('<').split([' ', '/', '\t', '\n', '\r']).next().unwrap_or("");
-    let name = ["style:name", "draw:name"].into_iter().find_map(|a| Some((a, raw_attr(head, a)?)));
-    let (Some((attr, name)), false) = (name, el.is_empty()) else { return false };
+    let Some((el, attr, name)) = def_name(def) else { return false };
     let open = format!("<{el} ");
     xml.match_indices(&open).any(|(i, _)| {
+        #[cfg(test)]
+        TAGS_READ.with(|n| n.set(n.get().saturating_add(1)));
         xml.get(i..).and_then(|t| t.split('>').next()).is_some_and(|tag| raw_attr(tag, attr).is_some_and(|n| attr_text(n) == attr_text(name)))
     })
+}
+
+/// What a definition defines, from its start tag: its element, the attribute that names it and
+/// the name as written. `None` for one without a name.
+fn def_name(def: &str) -> Option<(&str, &'static str, &str)> {
+    let head = def.split('>').next().unwrap_or("");
+    let el = head.trim_start_matches('<').split([' ', '/', '\t', '\n', '\r']).next().unwrap_or("");
+    let (attr, name) = ["style:name", "draw:name"].into_iter().find_map(|a| Some((a, raw_attr(head, a)?)))?;
+    (!el.is_empty()).then_some((el, attr, name))
+}
+
+/// What a part WordCraft wrote defines, read once: [`defined`] for many definitions against one
+/// part reads the part for each, which for a file of thousands of styles took the time of the
+/// save (storytold/craft-libs#13341).
+pub(super) struct Defined {
+    /// Each named element of the part: its element, naming attribute and name as it reads.
+    names: std::collections::HashSet<(String, &'static str, String)>,
+}
+
+impl Defined {
+    /// What `xml` defines. [`Defined::has`] then answers as [`defined`] does for `xml`.
+    pub(super) fn of(xml: &str) -> Self {
+        let mut names = std::collections::HashSet::new();
+        for (i, _) in xml.match_indices('<') {
+            // A start tag of element `el`, as `defined` finds one: `<el ` (an element's name
+            // has no `>` in it, so one before the space is another tag's end).
+            let tag = xml.get(i..).and_then(|t| t.split('>').next()).unwrap_or("");
+            let Some(el) = tag.get(1..).and_then(|t| t.split_once(' ')).map(|(el, _)| el) else { continue };
+            #[cfg(test)]
+            TAGS_READ.with(|n| n.set(n.get().saturating_add(1)));
+            for attr in ["style:name", "draw:name"] {
+                if let Some(n) = raw_attr(tag, attr) {
+                    names.insert((el.to_string(), attr, attr_text(n).into_owned()));
+                }
+            }
+        }
+        Defined { names }
+    }
+
+    /// Whether the part defines what `def` (a kept definition) does.
+    pub(super) fn has(&self, def: &str) -> bool {
+        def_name(def).is_some_and(|(el, attr, name)| self.names.contains(&(el.to_string(), attr, attr_text(name).into_owned())))
+    }
 }
 
 /// An attribute's value as it reads, however XML spells it (`O'Brien`, `O&apos;Brien`).
@@ -282,7 +331,13 @@ fn with_as_read(
 ) -> String {
     let (kids, content) = children(xml, container, group);
     let Some((from, to)) = content else { return xml.to_string() };
-    let ours = |k: &str| kids.iter().find(|(key, _)| key == k).and_then(|(_, (a, b))| xml.get(*a..*b));
+    // The first child by each key, found without reading the list for each of the file's
+    // definitions (storytold/craft-libs#13341).
+    let mut first: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();
+    for (key, range) in &kids {
+        first.entry(key).or_insert(*range);
+    }
+    let ours = |k: &str| first.get(k).and_then(|(a, b)| xml.get(*a..*b));
     let prefix = (format!("{group}:"), format!("{group}~"));
     let mut body = String::new();
     for k in order.iter().filter(|k| k.starts_with(&prefix.0) || k.starts_with(&prefix.1)) {
@@ -1059,6 +1114,51 @@ mod tests {
         // One is defined where an element of its kind has the name, not the other kind.
         let ours = r#"<office:styles><style:style style:name="N" style:family="paragraph"/></office:styles>"#;
         assert!(defined(ours, &d["common:N"]) && !defined(ours, &d["common:N|list"]));
+    }
+
+    #[test]
+    fn a_part_read_once_defines_what_each_search_of_it_finds() {
+        // Names spelled another way, in either quote, spaced; another kind's and another
+        // attribute's namesakes; tags that only start like the element; markup cut short.
+        let parts = [
+            r#"<office:styles><style:style style:name="N" style:family="paragraph"/><style:style  style:family="text" style:name = 'O&apos;Brien'><a/></style:style><text:list-style style:name="L"/><draw:gradient draw:name="G" draw:display-name="N"/><style:style-x style:name="X"/><style:style
+style:name="Line"/><style:stylestyle:name="Joined"/><number:date-style style:name="A&amp;B"/></office:styles>"#,
+            r#"<style:style style:name="Cut" style:family"#,
+            r#"<style:style>text style:name="Text" <<style:style style:name="Twice"/><style:style style:name="Twice"/>"#,
+            "",
+        ];
+        let defs = [
+            r#"<style:style style:name="N" style:family="paragraph"/>"#,
+            r#"<style:style style:name="O'Brien" style:family="text">"#,
+            r#"<style:style style:family="text" style:name="O&#39;Brien"/>"#,
+            r#"<text:list-style style:name="N"/>"#,
+            r#"<text:list-style style:name='L'><text:list-level-style-number text:level="1"/></text:list-style>"#,
+            r#"<draw:gradient draw:name="G"/>"#,
+            r#"<draw:gradient draw:name="N"/>"#,
+            r#"<draw:gradient style:name="G"/>"#,
+            r#"<style:style-x style:name="X"/>"#,
+            r#"<style:style style:name="X"/>"#,
+            r#"<style:style style:name="Line"/>"#,
+            "<style:style\tstyle:name=\"Line\"/>",
+            r#"<style:style style:name="Joined"/>"#,
+            r#"<number:date-style style:name="A&#38;B"/>"#,
+            r#"<style:style style:name="Cut"/>"#,
+            r#"<style:style style:name="Text"/>"#,
+            r#"<style:style style:name="Twice"/>"#,
+            r#"<<style:style style:name="Twice"/>"#,
+            r#"<style:default-style style:family="paragraph"/>"#,
+            r#"< style:name="N"/>"#,
+            "",
+        ];
+        let mut found = 0;
+        for xml in parts {
+            let read = Defined::of(xml);
+            for def in defs {
+                assert_eq!(read.has(def), defined(xml, def), "{def} in {xml}");
+                found += usize::from(read.has(def));
+            }
+        }
+        assert!(found >= 10, "the samples have definitions that are found, and others: {found}");
     }
 
     #[test]

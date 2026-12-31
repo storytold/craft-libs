@@ -1012,7 +1012,12 @@ fn with_kept_defs(
         xml.insert_str(at, &missing);
     }
     let add = |xml: &mut String, close: &str, defs: &std::collections::BTreeMap<String, std::sync::Arc<str>>| {
-        let missing: String = defs.iter().filter(|(_, d)| !super::kept::defined(xml, d)).map(|(_, d)| &**d).collect();
+        if defs.is_empty() {
+            return;
+        }
+        // Read once, not once for each definition (storytold/craft-libs#13341).
+        let defined = super::kept::Defined::of(xml);
+        let missing: String = defs.iter().filter(|(_, d)| !defined.has(d)).map(|(_, d)| &**d).collect();
         if missing.is_empty() {
             return;
         }
