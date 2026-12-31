@@ -208,9 +208,10 @@ pub struct EdgeBand {
     pub narrowed: bool,
 }
 
-/// The bands of the outer edges `config.drop_edges` allows, for the leaves of a layout as drawn, each as its tree path
-/// and rect. An edge area is the node `Layout::edge_path` names, with `canvas` marking the panels it narrows to. Without side zones the band is the
-/// edge band, with them the side edge band; either is at most a quarter of the area.
+/// The bands of the outer edges that take a frame (`DockConfig::takes_frame_at`), for the leaves of a layout as drawn, each
+/// as its tree path and rect. An edge area is the node `Layout::edge_path` names, with `canvas` marking the panels it
+/// narrows to. Without side zones the band is the edge band, with them the side edge band; either is at most a quarter of
+/// the area.
 pub fn edge_bands<P: Clone + Eq + Hash>(
     layout: &Layout<P>,
     leaves: &[(Vec<bool>, Rect)],
@@ -222,7 +223,7 @@ pub fn edge_bands<P: Clone + Eq + Hash>(
     let Some(root) = layout.root.as_ref() else { return Vec::new() };
     [DockSide::Top, DockSide::Bottom, DockSide::Start, DockSide::End]
         .into_iter()
-        .filter(|side| config.drop_edges.contains(*side))
+        .filter(|side| config.takes_frame_at(*side))
         .filter_map(|side| {
             let path = layout.edge_path(side, canvas);
             node_at(root, &path)?;
@@ -309,6 +310,8 @@ pub struct RowBand<P> {
     pub below: P,
     /// The strip along the canvas's bottom edge, down to the row, that takes the drop.
     pub band: Rect,
+    /// The line between the canvas and the row, a rect without height.
+    pub line: Rect,
 }
 
 /// The bands of the boundaries between the canvases and the rows under them, for the leaves of a layout as drawn (each
@@ -339,12 +342,13 @@ pub fn row_bands<P: Clone + Eq + Hash>(
         // A rect contains its bottom line, so the band stops short of the line the strip starts on.
         let bottom = top.max(above.bottom()).next_down();
         let band = Rect::from_x_y_ranges(above.x_range(), (above.bottom() - depth)..=bottom);
-        Some(RowBand { canvas: shown.clone(), below, band })
+        let line = Rect::from_x_y_ranges(above.x_range(), egui::Rangef::point(above.bottom().midpoint(bottom)));
+        Some(RowBand { canvas: shown.clone(), below, band, line })
     };
     tree_panels(root).into_iter().filter(|panel| canvas(panel) && accepts(panel)).filter_map(band_under).collect()
 }
 
 /// Registers the band as the dock's spot for a new row under the canvas, for the next pass's drops.
 pub fn register_row_band<P: Clone + PartialEq + Debug + Send + Sync + 'static>(ctx: &Context, dock: Id, row: &RowBand<P>) {
-    DockTargets::<P>::register(ctx, dock, DockSpot::row(row.canvas.clone(), row.below.clone()), row.band);
+    DockTargets::<P>::register_band(ctx, dock, DockSpot::row(row.canvas.clone(), row.below.clone()), row.band, row.line, row.band.height());
 }

@@ -56,8 +56,21 @@ pub fn paint_galley_flags(
     mark: FlagMark,
     width: f32,
 ) {
+    paint_flags_at_scale(painter, origin, angle, (galley, 1.0), flags, mark, width);
+}
+
+/// [`paint_galley_flags`] for a galley laid out at `scale` times the sizes it shows at in `painter`'s layer.
+pub(super) fn paint_flags_at_scale(
+    painter: &egui::Painter,
+    origin: Pos2,
+    angle: f32,
+    (galley, scale): (&egui::Galley, f32),
+    flags: &[(Range<usize>, Color32)],
+    mark: FlagMark,
+    width: f32,
+) {
     let (sin, cos) = angle.sin_cos();
-    let turn = |p: Pos2| origin + vec2(cos * p.x - sin * p.y, sin * p.x + cos * p.y);
+    let turn = |p: Pos2| origin + vec2(cos * p.x - sin * p.y, sin * p.x + cos * p.y) / scale;
     let mut start = 0;
     for row in &galley.rows {
         let end = start + row.glyphs.len();

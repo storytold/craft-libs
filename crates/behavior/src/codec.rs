@@ -887,6 +887,11 @@ impl NumberCodec {
         self.decimals
     }
 
+    /// Whether [`Self::parse_with`] supplies the entire grammar, independent of the edit's start value.
+    pub fn has_primary_reader(&self) -> bool {
+        self.primary.is_some()
+    }
+
     /// The reader the codec parses with.
     pub fn reader(&self) -> &Reader {
         &self.reader

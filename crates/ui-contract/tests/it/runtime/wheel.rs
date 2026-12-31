@@ -893,7 +893,7 @@ fn the_shares_of_two_turns_in_a_pass_scroll_by_their_own_notches() {
 /// When the notches of two turns come in a share each, the last notch of the first turn steps the control in the gesture
 /// it ends, so it stays in that gesture's undo step, and the next turn's notch begins one of its own. Notches that go the
 /// same way under the same modifiers are one share, which begins the later gesture. A notch back does not cancel the one
-/// before it, which can be at a limit.
+/// before it, which can be at a limit. A turn that begins with only part of a notch starts with its first whole one.
 #[trial]
 fn the_notches_of_two_turns_in_a_pass_step_in_order() {
     let (go, end) = (TouchPhase::Move, TouchPhase::End);
@@ -912,6 +912,21 @@ fn the_notches_of_two_turns_in_a_pass_step_in_order() {
             "a notch back in the next pass",
             vec![vec![down(0.5, end, plain), down(1.0, go, shift)], vec![down(-1.0, go, shift)]],
             vec![last, (-10.0, WheelPhase::Start), (10.0, WheelPhase::Move)],
+        ),
+        (
+            "part of a notch",
+            vec![vec![down(0.5, end, plain), down(0.25, go, plain)], vec![down(0.75, go, plain)], vec![down(1.0, go, plain)]],
+            vec![last, (-1.0, WheelPhase::Start), (-1.0, WheelPhase::Move)],
+        ),
+        (
+            "part of a notch, and a third turn that begins as it is whole",
+            vec![vec![down(0.5, end, plain), down(0.25, go, plain)], vec![down(0.75, end, plain), down(-1.0, go, plain)]],
+            vec![last, (-1.0, WheelPhase::Start), (1.0, WheelPhase::Start)],
+        ),
+        (
+            "a notch under Shift and part of a notch",
+            vec![vec![down(0.5, end, plain), down(1.0, end, shift), down(0.25, go, plain)], vec![down(0.75, go, plain)]],
+            vec![last, (-10.0, WheelPhase::Start), (-1.0, WheelPhase::Start)],
         ),
     ] {
         let passes: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();

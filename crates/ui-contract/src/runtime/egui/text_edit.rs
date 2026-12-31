@@ -14,6 +14,8 @@ use std::ops::Range;
 /// One text editing widget.
 pub(crate) struct Edit<'a> {
     pub id: Id,
+    /// The component that shows the widget: the widget's state outlives it for a while (`text_fields`).
+    pub owner: Id,
     pub rect: Rect,
     /// The buffer; `None` shows `text` read-only.
     pub text: &'a mut String,
@@ -36,6 +38,10 @@ pub(crate) struct Edit<'a> {
     pub role: TypeRole,
     /// The text size in points in place of the role's (`TextOptions::size`).
     pub size: Option<f32>,
+    /// How heavy the text is set (`TextOptions::weight`).
+    pub weight: Option<crate::style::TextWeight>,
+    /// A factor on the size (`TextOptions::scale`).
+    pub scale: f32,
     /// A multi-line text starts at the top of the rect (`TextOptions::top`).
     pub top: bool,
     pub ink: Color32,
@@ -59,8 +65,7 @@ pub(crate) struct Edit<'a> {
     /// is not clipped to `rect`.
     pub galley: Option<std::sync::Arc<egui::Galley>>,
     /// The screen y of the baseline a single line without a laid-out galley sits on: its control's line's, which a
-    /// text in another face (mono digits) shares. `None` centres the line's row on the rect's centre line, and a text
-    /// whose size is the caller's own is centred there whatever this says.
+    /// text in another face (mono digits) shares. `None` centres the line's row on the rect's centre line.
     pub baseline: Option<f32>,
     /// How far a multi-line text taller than `rect` is scrolled up inside it, in points; the text part owns the offset
     /// (`text_adapter`), and a single line or a laid-out galley ignores it.
@@ -111,6 +116,7 @@ pub(crate) struct Shown {
 pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) -> Shown {
     let Edit {
         id,
+        owner,
         rect,
         text,
         read_only,
@@ -126,6 +132,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         inline_underline,
         role,
         size,
+        weight,
+        scale,
         top,
         ink,
         filter,
@@ -146,23 +154,25 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         cut,
         idle,
     } = edit;
+    super::text_fields::note(ui.ctx(), owner, id);
     let cut = cut.filter(|_| !multiline && galley.is_none());
     // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
     // Behind selected text and the selected text itself: the selected-text roles every text surface reads.
     let selection = (tokens.color.state.text_selection, tokens.color.state.text_selection_ink);
     let facts = crate::fonts::stack_facts(ui.ctx());
-    let mut font_id = tokens.font(facts, role, mono);
-    // A size of the caller's own keeps the role's face; the optical size follows the size the text is set at.
+    let mut font_id = tokens.font_weighted(facts, role, mono, weight);
+    // A size of the caller's own keeps the role's face, and the optical size follows it. A look's factor on the size
+    // leaves the optical size alone, as it does in a label.
     let optical_size = tokens.optical_size(facts, role, mono).map(|role_size| size.unwrap_or(role_size));
-    if let Some(size) = size {
-        font_id.size = size;
-    }
+    // egui lays the placeholder out itself, so the size is made drawable here and not only where the value is laid out.
+    font_id.size = super::text_layout::drawable_size(size.unwrap_or(font_id.size) * crate::style::usable_factor(scale));
     let had_focus = ui.memory(|memory| memory.has_focus(id));
     // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
     let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
         .then(|| super::focus::holder(ui.ctx()));
-    let entered = had_focus && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let command_enter = crate::runtime::keys::enter_is_commands(ui.ctx());
+    let entered = had_focus && !command_enter && ui.input(|input| input.key_pressed(egui::Key::Enter));
     // A masked text shows dots and a disabled one the disabled colour: neither is coloured.
     let colors = colors.filter(|_| !password && enabled);
     let inks = colors.map(|_| RANGE_INKS.map(|range_ink| (range_ink, ink_of(env, range_ink))));
@@ -225,13 +235,15 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         room.set(width);
         let (galley, cut) = cut_line(&job, width, rtl, &lay);
         elided.set(cut);
-        galley
+        // The adapter notes the full text of the cut line it is given back (`painted::note_elided`).
+        if cut { super::painted::own_run(&galley) } else { galley }
     };
-    let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
+    let hint_family =
+        if mono || weight != Some(crate::style::TextWeight::Semibold) { egui::FontFamily::Proportional } else { font_id.family.clone() };
+    let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::new(font_id.size, hint_family)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
     // text's baseline is `baseline`, else centred on the part's centre line. egui centres the row in the rect, whatever
-    // row it allocates from the rect's top. A text whose size is the caller's own is centred on the part too: its row is
-    // taller than the role's, so the role's baseline would lift the row and its clip out of the top of the part.
+    // row it allocates from the rect's top.
     let rect = if multiline || galley.is_some() {
         rect
     } else {
@@ -249,10 +261,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         };
         let row = probe.size().y;
         let first_baseline = probe.rows.first().and_then(|placed| placed.row.glyphs.first().map(|glyph| placed.pos.y + glyph.pos.y));
-        // The row sits on the control's baseline, which every text of the line shares. A size of the caller's own sets
-        // a row taller than the role's that this baseline would carry out of the part's top, so that row is centred on
-        // the part's centre line instead, where the role's own row sits.
-        let centre = match baseline.zip(first_baseline).filter(|_| size.is_none()) {
+        // The row sits on the control's baseline, which every text of the line shares.
+        let centre = match baseline.zip(first_baseline) {
             Some((baseline, first)) => baseline - first + row / 2.0,
             None => rect.center().y,
         };
@@ -319,7 +329,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                     .desired_rows(1)
                     .password(password)
                     .event_filter(filter)
-                    .return_key(if multiline { Some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)) } else { None })
+                    .return_key((multiline && !command_enter).then_some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)))
                     .layouter(&mut layouter)
                     .align(align);
                 if let Some(hint) = hint_text.clone() {
@@ -503,6 +513,26 @@ struct IdlePlace {
 /// The key of a widget's [`IdlePlace`] in its temp data.
 fn idle_key(id: Id) -> Id {
     id.with("craft_text_idle")
+}
+
+/// The key of a multi-line widget's scroll in its temp data, `(offset, most)`: the offset, and the most it can scroll
+/// as its last pass found it. The text part owns both.
+pub(crate) fn scroll_key(id: Id) -> Id {
+    id.with("craft_text_scroll")
+}
+
+/// Drops where the widget's last idle run put its line: the next pass that shows the widget runs it.
+pub(super) fn forget_idle_place(ctx: &Context, id: Id) {
+    drop(super::memory::take_boxed::<IdlePlace>(ctx, idle_key(id)));
+}
+
+/// Drops everything kept of the widget `id`: its caret, selection, undo history and scroll.
+pub(super) fn forget(ctx: &Context, id: Id) {
+    forget_idle_place(ctx, id);
+    discard_display_cursor(ctx, id);
+    drop(super::memory::take_boxed::<(f32, f32)>(ctx, scroll_key(id)));
+    // The removal of a persisted value does not hand it over; the state holds plain data, so it drops under the lock.
+    super::memory::locked(ctx, |data| data.remove::<TextEditState>(id));
 }
 
 /// Whether a line over `text` with the hint `hint`, in a `Ui` the widget leaves enabled (`undisabled`), can be drawn

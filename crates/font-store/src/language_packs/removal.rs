@@ -4,8 +4,9 @@
 
 #[cfg(test)]
 use super::tests;
-use super::{Error, FontStore, LANGUAGE_PACKS, Path, PathBuf, Stage, io, is_locale};
+use super::{Error, FontStore, INSTALLED, LANGUAGE_PACKS, Path, PathBuf, Stage, io, is_locale};
 use crate::store::Dir;
+use craft_atomic::AtomicFs as _;
 
 impl FontStore {
     /// Removes the pack for `locale`: its folder disappears at once (one rename) and is deleted
@@ -107,6 +108,9 @@ impl FontStore {
             next = 0;
             end = ids.len();
         }
+        // The removal that wrote this record may have failed to flush it. Until the record lasts, a power loss can
+        // bring back an earlier one that lists the pack, so no backup is deleted before the flush.
+        let mut lasts = false;
         for _ in 0..ATTEMPTS.min(ids.len()) {
             if next == end {
                 next = 0;
@@ -114,6 +118,14 @@ impl FontStore {
             }
             let id = &ids[next];
             next += 1;
+            if !lasts && root.retains_receipt(id) {
+                let record = self.dir().join(INSTALLED);
+                if let Err(error) = flush_record(&record) {
+                    log::warn!("committed Language pack removals are kept: cannot flush the folder of {}: {error}", record.display());
+                    return;
+                }
+                lasts = true;
+            }
             if let Err(error) = root.remove(id, &parent)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
@@ -122,6 +134,33 @@ impl FontStore {
         }
         self.pack_removal_cursor.store(next, std::sync::atomic::Ordering::Relaxed);
         self.pack_removal_round_end.store(end, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The folder an atomic write of `record` flushes: the one that holds the file, past a symbolic link in its place.
+pub(super) fn record_folder(record: &Path) -> std::io::Result<PathBuf> {
+    // Only Unix flushes folders. Elsewhere a link that can't be resolved must not keep the backups for good.
+    let linked = std::fs::symlink_metadata(record)?.file_type().is_symlink() && cfg!(unix);
+    let file = if linked { std::fs::canonicalize(record)? } else { record.to_path_buf() };
+    Ok(match file.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
+        _ => PathBuf::from("."),
+    })
+}
+
+/// Flushes the folder of `record`, as the atomic write of it does. A file system that cannot flush folders counts as
+/// flushed there and here.
+fn flush_record(record: &Path) -> std::io::Result<()> {
+    let dir = &record_folder(record)?;
+    #[cfg(test)]
+    let flushed = tests::fail_io(tests::IoFailure::FolderFlush)
+        .and_then(|()| tests::fail_io(tests::IoFailure::FolderFlushUnsupported))
+        .and_then(|()| craft_atomic::RealFs.sync_dir(dir));
+    #[cfg(not(test))]
+    let flushed = craft_atomic::RealFs.sync_dir(dir);
+    match flushed {
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Ok(()),
+        flushed => flushed,
     }
 }
 

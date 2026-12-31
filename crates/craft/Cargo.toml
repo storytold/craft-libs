@@ -52,6 +52,7 @@ craft-jpeg = { workspace = true, optional = true }
 craft-keymap = { workspace = true, optional = true }
 craft-layers = { workspace = true, optional = true }
 craft-media = { workspace = true, optional = true }
+craft-memory = { workspace = true, optional = true }
 craft-menu = { workspace = true, optional = true }
 craft-pcraft-format = { workspace = true, optional = true }
 craft-pdf = { workspace = true, optional = true }
@@ -217,6 +218,7 @@ craft-control = { workspace = true, optional = true }
 craft-dds = { workspace = true, optional = true }
 craft-frame = { workspace = true, optional = true }
 craft-ipc = { workspace = true, optional = true }
+craft-runner = { workspace = true, optional = true }
 craft-media-source = { workspace = true, optional = true }
 craft-palette = { workspace = true, optional = true }
 craft-press-print = { workspace = true, optional = true }
@@ -269,6 +271,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-scanner = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
@@ -301,6 +304,7 @@ craft-vhd = { workspace = true, optional = true }
 craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
+craft-native-crash = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -384,7 +388,7 @@ aep = ["dep:craft-aep"]
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
 
-agent = ["dep:craft-agent"]
+agent = ["dep:craft-agent", "atomic"]
 
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
@@ -626,7 +630,7 @@ font-info = ["dep:craft-font-info"]
 font-instructions = ["dep:craft-font-instructions"]
 font-instructions-test-support = ["font-instructions", "craft-font-instructions/test-support"]
 
-font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions"]
+font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions", "keymap"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-marks = ["dep:craft-font-marks"]
@@ -838,6 +842,8 @@ media-catalog = ["dep:craft-media-catalog"]
 media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
 
+memory = ["dep:craft-memory"]
+
 menu = ["dep:craft-menu"]
 
 mesh = ["dep:craft-mesh"]
@@ -865,6 +871,8 @@ mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
 naming = ["dep:craft-naming"]
+
+native-crash = ["dep:craft-native-crash"]
 
 nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
@@ -958,6 +966,7 @@ plotter-serde = ["plotter", "craft-plotter/serde"]
 plugin-ui = ["dep:craft-plugin-ui"]
 
 png = ["dep:craft-png"]
+png-test-support = ["png", "craft-png/test-support"]
 
 ppt-binary = ["dep:craft-ppt-binary"]
 
@@ -1038,7 +1047,13 @@ rtf = ["dep:craft-rtf"]
 rtf-doc = ["rtf", "craft-rtf/doc"]
 rtf-outlook = ["rtf", "craft-rtf/outlook"]
 
+runner = ["dep:craft-runner"]
+runner-testing = ["runner", "craft-runner/testing"]
+
 sbs = ["dep:craft-sbs"]
+
+scanner = ["dep:craft-scanner"]
+scanner-route-tests = ["scanner", "craft-scanner/route-tests"]
 
 scopes = ["dep:craft-scopes"]
 scopes-gpu = ["scopes", "craft-scopes/gpu"]

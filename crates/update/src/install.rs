@@ -28,6 +28,8 @@ use crate::{App, InstallSource, Installed, PackageKind, version};
 use crate::http::{Http, Stop, Transfer};
 use crate::manifest::Record;
 use crate::paths::Paths;
+#[cfg(target_os = "linux")]
+use crate::pins::{Choice, Pins, VersionTrack};
 use crate::process;
 
 /// What an install needs from the backend.
@@ -72,6 +74,43 @@ fn not_running(app: &App, answer: Result<bool, String>) -> Result<(), String> {
     }
 }
 
+/// The version an update of a Flatpak bundle may take from the ArtCraft remote, if any.
+#[cfg(target_os = "linux")]
+pub(crate) fn flatpak_remote_version<'a>(
+    app: &App,
+    kind: PackageKind,
+    replace: bool,
+    prerelease: bool,
+    pinned: bool,
+    version: Option<&'a version::Version>,
+) -> Option<&'a version::Version> {
+    // The remote's next update would replace a pinned version.
+    version.filter(|_| kind == PackageKind::Flatpak && app.repo.starts_with("storytold/") && !replace && !prerelease && !pinned)
+}
+
+#[cfg(target_os = "linux")]
+fn counts_as_pinned(path: &Path, app: &str) -> bool {
+    Pins::load_if_readable(path).is_none_or(|pins| pins.is_pinned(app))
+}
+
+/// The packages the root step holds before it adds the repository for `format`, so the system's next
+/// update doesn't replace a version pinned earlier. The names come from the built-in list of apps,
+/// never from the file. An error says why a pinned package can't be named; the repository then stays
+/// out. A nightly build can be in a package of its own, whose name the list doesn't have.
+#[cfg(target_os = "linux")]
+fn packages_to_hold(path: &Path, format: &str) -> Result<Vec<String>, String> {
+    let pins = Pins::load_if_readable(path).ok_or("the version choices can't be read, so any app can be pinned")?;
+    pins.pinned()
+        .map(|id| {
+            let nightly = matches!(pins.choice(id), Choice::Managed(VersionTrack::Pinned(tag)) if tag.contains("nightly"));
+            match crate::suite::SUITE.iter().chain([&crate::suite::LAUNCHER]).find(|app| app.id == id) {
+                Some(app) if !nightly => Ok(if format == "arch" { app.bundle_id() } else { app.id.to_string() }),
+                _ => Err(format!("{id:?} is pinned, and the name of its package isn't known")),
+            }
+        })
+        .collect()
+}
+
 /// [`install`], with `commit` called once a portable ZIP's new files are in place and its version
 /// checked, so the caller can save its record; an error from it rolls the previous copy back
 /// (Windows only; ignored elsewhere). Refuses before downloading when the app is running, the
@@ -114,18 +153,28 @@ pub fn install_at(
     }
     check_download_link(app, release, asset)?;
     log::info!("{}: starting {} to {} ({})", app.name, if existing.is_some() { "update" } else { "install" }, release.version_label(), kind.label());
-    #[cfg(all(target_os = "linux", feature = "oci_migration"))]
-    if kind == PackageKind::Flatpak
-        && !job.replace
-        && !release.prerelease
-        && let Some(installed) = existing
-        && let Some(expected) = release.version.as_ref()
-        && linux::migrate_bundle_to_oci(app, installed, expected, job.stop)?
-    {
-        return Ok(None);
-    }
     let checked = download(release, asset, job)?;
     let file = &checked.file;
+    #[cfg(target_os = "linux")]
+    let (never, mut stop) = (Stop::default(), job.stop);
+    #[cfg(target_os = "linux")]
+    let pinned = Pins::default_path().is_some_and(|path| counts_as_pinned(&path, app.id));
+    #[cfg(target_os = "linux")]
+    let expected = flatpak_remote_version(app, kind, job.replace, release.prerelease, pinned, release.version.as_ref());
+    // After the download, because a move that fails can leave the app uninstalled.
+    #[cfg(target_os = "linux")]
+    if let (Some(installed), Some(expected)) = (existing, expected) {
+        // If the remote cannot take over, install from the local bundle.
+        let moved = linux::migrate_bundle_to_oci(app, installed, expected, job.stop, &mut *job.phase);
+        match linux::after_move(app.name, moved, job.stop)? {
+            linux::AfterMove::Moved => {
+                let _ = std::fs::remove_file(file);
+                return Ok(None);
+            }
+            linux::AfterMove::Install => {}
+            linux::AfterMove::Repair => stop = &never,
+        }
+    }
     log::info!("{}: download ready ({}), running installer...", app.name, file.display());
     // Past this point the install can't be interrupted halfway.
     (job.phase)(JobPhase::Installing);
@@ -135,14 +184,14 @@ pub fn install_at(
         #[cfg(target_os = "macos")]
         PackageKind::Dmg => {
             let wait = macos::CheckTurn { stop: job.stop, phase: &mut *job.phase };
-            macos::install_dmg(app, file, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release), wait)
+            macos::install_dmg(app, &checked, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release), wait)
                 .map(|path| Some(record(&version, kind, path, Vec::new(), false)))
         }
         #[cfg(windows)]
-        PackageKind::Msi => windows::run_msi(file, destination.as_deref(), job.stop, &mut *job.phase).map(|_| None),
+        PackageKind::Msi => windows::run_msi(&checked, destination.as_deref(), job.stop, &mut *job.phase).map(|_| None),
         #[cfg(windows)]
         PackageKind::PortableZip => {
-            crate::portable::install(app, file, &version, previous, job.paths, destination.as_deref(), job.replace, &mut |record| {
+            crate::portable::install(app, &checked, &version, previous, job.paths, destination.as_deref(), job.replace, &mut |record| {
                 if release.version.is_some() && crate::detect::windows::executable_version(&record.path).as_ref() != release.version.as_ref() {
                     return Err("The portable executable does not match the selected version. The installation was rolled back.".into());
                 }
@@ -156,19 +205,30 @@ pub fn install_at(
         #[cfg(target_os = "linux")]
         PackageKind::Deb | PackageKind::Rpm | PackageKind::ArchPkg | PackageKind::Flatpak => {
             let id = app.bundle_id();
-            linux::install_package(kind, &checked, Some(&id), job.stop, &mut *job.phase).map(|_| None)
+            // The copy everyone on this computer uses is updated where it is.
+            if kind == PackageKind::Flatpak
+                && let Some(installation) = existing.and_then(linux::shared_installation)
+            {
+                linux::update_system_flatpak(&installation, &id, expected, &checked, stop, &mut *job.phase).map(|_| None)
+            } else {
+                // A version pinned in the launcher stays until the pin is gone.
+                let hold = if pinned { crate::repo::Hold::Keep } else { crate::repo::Hold::Free };
+                linux::install_package(kind, &checked, Some(&id), hold, stop, &mut *job.phase).map(|_| None)
+            }
         }
         #[cfg(target_os = "linux")]
-        PackageKind::AppImage => linux::install_appimage(file, &asset.name, destination.as_deref(), previous, job.replace).map(|(path, replaced)| {
-            let files = linux::integrate(app, &path, &replaced, previous);
-            Some(record(&version, kind, path, files, false))
-        }),
+        PackageKind::AppImage => {
+            linux::install_appimage(&checked, &asset.name, destination.as_deref(), previous, job.replace).map(|(path, replaced)| {
+                let files = linux::integrate(app, &path, &replaced, previous);
+                Some(record(&version, kind, path, files, false))
+            })
+        }
         #[cfg(target_os = "freebsd")]
         PackageKind::TarGz => {
             freebsd::install_tree(app, &checked, job.paths).map(|(bin, files, root)| Some(record(&version, kind, bin, files, root)))
         }
         #[cfg(target_os = "linux")]
-        PackageKind::TarGz => linux::install_tree(app, file, job.paths).map(|path| Some(record(&version, kind, path, Vec::new(), false))),
+        PackageKind::TarGz => linux::install_tree(app, &checked, job.paths).map(|path| Some(record(&version, kind, path, Vec::new(), false))),
         other => Err(format!("{} isn't supported on this system", other.label())),
     };
     match &result {
@@ -443,6 +503,34 @@ pub struct Checked {
     pub sha256: String,
     /// The download's size in bytes.
     pub size: u64,
+}
+
+#[cfg(unix)]
+impl Checked {
+    /// Copies the download into `copy`, an empty file, compares the copy with the SHA-256 and leaves
+    /// `copy` at its start. The error is [`CHANGED_ERROR`] when the SHA-256 differs, and names the
+    /// download when it can't be read or copied.
+    pub(crate) fn copy_into(&self, copy: &mut std::fs::File) -> Result<(), String> {
+        use std::io::{Read, Seek};
+        let download = crate::paths::open_regular(&self.file).map_err(|e| format!("couldn't read {} ({e})", self.file.display()))?;
+        let failed = |e: std::io::Error| format!("couldn't copy {} ({e})", self.file.display());
+        // One byte past the checked size is enough to tell that the file grew.
+        std::io::copy(&mut download.take(self.size.saturating_add(1)), copy).map_err(failed)?;
+        copy.rewind().map_err(failed)?;
+        if !crate::http::sha256_open(copy).map_err(failed)?.eq_ignore_ascii_case(&self.sha256) {
+            return Err(CHANGED_ERROR.into());
+        }
+        copy.rewind().map_err(failed)
+    }
+
+    /// A copy of the download that matched the SHA-256, as an open file in `folder` that has no
+    /// name. A change to the download afterwards has no effect on it. The errors are those of
+    /// [`Self::copy_into`], or name `folder` when no file can be made there.
+    pub(crate) fn unnamed_copy(&self, folder: &Path) -> Result<std::fs::File, String> {
+        let mut copy = tempfile::tempfile_in(folder).map_err(|e| format!("couldn't create a file in {} ({e})", folder.display()))?;
+        self.copy_into(&mut copy)?;
+        Ok(copy)
+    }
 }
 
 /// Fetches `asset` into the download folder, checked against its published SHA-256: the feed's
@@ -819,6 +907,8 @@ fn run_as_root(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     root_outcome(status.code())
 }
 
+/// The error for a download that is no longer the file that was checked when it is about to be installed.
+pub(crate) const CHANGED_ERROR: &str = "a download changed after it was checked, so nothing was installed";
 /// Exit code of the root step (`root_step`) when its copy isn't the file that was checked.
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 const CHANGED: i32 = 65;
@@ -835,7 +925,7 @@ fn root_outcome(code: Option<i32>) -> Result<(), String> {
         Some(126) => Err(CANCELLED.into()),
         // pkexec: 127 = not authorized, no authentication agent to show the prompt, or another pkexec error.
         Some(127) => Err("the system installer stopped with error 127 (usually refused permission or no polkit authentication agent)".into()),
-        Some(CHANGED) => Err("a download changed after it was checked, so nothing was installed".into()),
+        Some(CHANGED) => Err(CHANGED_ERROR.into()),
         Some(NOT_COPIED) => Err("a download couldn't be copied into /var/tmp to install it, so nothing was installed".into()),
         Some(c) => Err(format!("the system installer stopped with error {c}")),
         None => Err("the system installer was interrupted".into()),

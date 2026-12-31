@@ -171,7 +171,9 @@ where
         line.show(ui, |ui, cx| {
             let reveal = self.sections.section_changed(ui, cx, true);
             self.sidebar(ui, reveal);
-            self.show_body(ui, cx);
+            // A dialog as wide as its content keeps the room the list and the body need beside each other. Without it
+            // the dialog settles at a narrow body's width, where the select would take the list's place.
+            self.show_body(ui, cx, home.map(|_| LeastWidth::DockColumn));
         });
     }
 
@@ -220,7 +222,7 @@ where
             if let Some(foot) = sections.foot.as_mut() {
                 foot(ui);
             }
-            self.show_body(ui, cx);
+            self.show_body(ui, cx, None);
         });
     }
 
@@ -254,8 +256,12 @@ where
         }
     }
 
-    fn show_body(&mut self, ui: &mut Ui, cx: &BodyCx<'_>) {
-        section_body(cx, self.sections.body_label.clone()).show(ui, |ui, _| (self.body)(ui));
+    fn show_body(&mut self, ui: &mut Ui, cx: &BodyCx<'_>, least: Option<LeastWidth>) {
+        let mut shown_body = section_body(cx, self.sections.body_label.clone());
+        if let Some(least) = least {
+            shown_body = shown_body.least_width(least);
+        }
+        shown_body.show(ui, |ui, _| (self.body)(ui));
     }
 }
 
@@ -274,9 +280,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'_, K> {
         if let Some(id) = self.id {
             sections = sections.id(id);
         }
-        // Inside a vertically scrolling body the list takes its rows' height and a reveal would scroll the enclosing body.
-        if reveal && !Env::of(ui).in_vertical_scroll() {
-            sections = sections.reveal(self.shown.clone());
+        if reveal {
+            // Inside a vertically scrolling body a reveal would scroll that body, so only the keyboard's row moves.
+            sections = if Env::of(ui).in_vertical_scroll() { sections.lead_to(self.shown.clone()) } else { sections.reveal(self.shown.clone()) };
         }
         let mut picked = None;
         let listed = sections.show_items(ui, self.source, &mut |key, _| row(key));
@@ -291,10 +297,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'_, K> {
     }
 
     /// Whether the shown section changed since the last pass, or the list (`listed`) took the select's place, so the
-    /// list reveals the section's row. A change resets the scroll of the body before the body is laid out. The
-    /// last key is kept for the session, as the scroll position is, so hiding and showing the same section does not
-    /// reset it. It is recorded before the reset, so reruns of this frame see the new key. A measuring run, in which
-    /// `reset_scroll` does nothing, leaves it alone.
+    /// list reveals the section's row and its arrow keys start there. A change resets the scroll of the body
+    /// before the body is laid out. The last key is kept for the session, as the scroll position is, so hiding and
+    /// showing the same section does not reset it. It is recorded before the reset, so reruns of this frame see the new
+    /// key. A measuring run, in which `reset_scroll` does nothing, leaves it alone.
     fn section_changed(&self, ui: &Ui, cx: &BodyCx<'_>, listed: bool) -> bool {
         if ui.is_sizing_pass() || measure::active(ui.ctx()) {
             return false;

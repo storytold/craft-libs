@@ -89,8 +89,8 @@ fn the_steps_follow_the_pages_the_search_lists() {
     assert!(disabled(&fixture, "Next"), "Units is the last listed page");
 }
 
-/// A narrow room falls back to compact rows. With no outer scroller, the list must still reveal
-/// the page reached by keyboard, even when only the first row fits initially.
+/// The compact list fits beside the body, but the last row starts out of view.
+/// With no outer scroller, the list must reveal the page reached by keyboard.
 #[trial]
 fn a_short_preferences_list_scrolls_to_the_last_page_by_keyboard() {
     use craft_ui::contract::Role;
@@ -100,11 +100,13 @@ fn a_short_preferences_list_scrolls_to_the_last_page_by_keyboard() {
     let mut fixture = Fixture::new(move |ui| {
         PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut Model);
     });
-    let room = egui::vec2(380.0, 74.0);
+    let room = egui::vec2(520.0, 74.0);
     fixture.room(room).settle();
     let first = fixture.by_role(Role::LIST_ITEM).into_iter().next().expect("first page");
+    let units = |fixture: &Fixture| fixture.by_role(Role::LIST_ITEM).into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Units"));
+    assert!(units(&fixture).is_none_or(|row| row.rect.bottom() > room.y), "the last page starts out of view");
     fixture.click(&first).key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
-    let last = fixture.by_role(Role::LIST_ITEM).into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Units")).expect("last page");
+    let last = units(&fixture).expect("last page");
     assert_eq!(fixture.tree().selected_of(last.node), Some(true));
     assert!(last.rect.bottom() <= room.y && last.rect.top() >= first.rect.top(), "last page outside the list: {:?}", last.rect);
 }

@@ -2,7 +2,7 @@ use super::kit::{Count, Dismissed, ROW_H, RowOut};
 use craft_behavior::{Axis, ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, SelectMode,
-    Show as _, ShowCollection as _, Sizing,
+    Show as _, ShowCollection as _, Sizing, Styled as _,
 };
 use craft_ui::runtime::access::{Access, Numeric};
 use craft_ui::style::StyleCx;
@@ -23,6 +23,7 @@ struct Leaf {
     inert: bool,
     nested: Option<NestedSizes>,
     numeric: bool,
+    paint: Option<Rc<Cell<(f32, bool)>>>,
 }
 
 impl Component for Leaf {
@@ -41,14 +42,20 @@ impl Component for Leaf {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if let Some(nested) = &self.nested {
-            let mut child = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false };
-            let face = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false };
+            let mut child = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false, paint: None };
+            let face = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false, paint: None };
             // A component measured straight in the member's scope is not the member, so it reads inert again.
-            let mut probe = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false }.id_salt("probe");
+            let mut probe = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false, paint: None }.id_salt("probe");
             let probed = probe.measure_in(cx.ui, craft_behavior::Proposal::Ideal);
             nested.set(Some([cx.face(face), cx.child("nested", &mut child, craft_behavior::Proposal::Ideal), probed]));
         }
         Vec2::new(MEMBER_W, ROW_H)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(paint) = &self.paint {
+            paint.set((cx.state().t.on, cx.state().flags.contains(craft_ui::style::Flags::LEAD)));
+        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -108,7 +115,9 @@ fn show(ui: &mut Ui, axis: Axis) -> Id {
     Members { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Fill), items: CollectionProps::new() }
         .label("Members")
         .id_salt("members")
-        .show_items(ui, &Count(1), &mut |_, _| Leaf { common: Common::new(), axis, inert: false, nested: None, numeric: false }.label("Member"))
+        .show_items(ui, &Count(1), &mut |_, _| {
+            Leaf { common: Common::new(), axis, inert: false, nested: None, numeric: false, paint: None }.label("Member")
+        })
         .response
         .id
 }
@@ -123,7 +132,7 @@ fn members_measure_the_same_whether_or_not_they_report_inert() {
                 .label("Members")
                 .id_salt("measured members")
                 .show_items(ui, &Count(1), &mut |_, _| {
-                    Leaf { common: Common::new(), axis: Axis::Y, inert, nested: None, numeric: false }.label("Member")
+                    Leaf { common: Common::new(), axis: Axis::Y, inert, nested: None, numeric: false, paint: None }.label("Member")
                 })
                 .response
                 .rect;
@@ -146,7 +155,7 @@ fn a_scrolled_members_collection_builds_only_the_rows_in_view() {
             .id_salt("long members")
             .show_items(ui, &Count(1000), &mut |key, _| {
                 built.borrow_mut().push(*key);
-                Leaf { common: Common::new(), axis: Axis::Y, inert: false, nested: None, numeric: false }.label("Member")
+                Leaf { common: Common::new(), axis: Axis::Y, inert: false, nested: None, numeric: false, paint: None }.label("Member")
             });
     };
     frames.idle(3, &mut scene);
@@ -175,7 +184,7 @@ fn member_measurements_keep_nested_inert_faces_and_children_empty() {
         Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }.id_salt("nested member").show_items(
             ui,
             &Count(1),
-            &mut |_, _| Leaf { common: Common::new(), axis: Axis::Y, inert: true, nested: Some(nested.clone()), numeric: false },
+            &mut |_, _| Leaf { common: Common::new(), axis: Axis::Y, inert: true, nested: Some(nested.clone()), numeric: false, paint: None },
         );
     });
     assert_eq!(nested.get(), Some([Vec2::ZERO, Vec2::ZERO, Vec2::ZERO]));
@@ -304,7 +313,7 @@ fn inert_collection_items_still_measure_report_and_take_row_presses() {
         }
         .id_salt("inert item")
         .show_items(ui, &Count(1), &mut |_, _| {
-            Leaf { common: Common::new(), axis: Axis::Y, inert: true, nested: None, numeric: false }.label("Visible item")
+            Leaf { common: Common::new(), axis: Axis::Y, inert: true, nested: None, numeric: false, paint: None }.label("Visible item")
         });
         rect.set(out.response.rect);
     };
@@ -325,7 +334,9 @@ fn numeric_members_preserve_read_only_without_overriding_collection_selection() 
             owner = Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
                 .id_salt("numeric member")
                 .show_items(ui, &Count(1), &mut |_, _| {
-                    Leaf { common: Common::new(), axis: Axis::X, inert: false, nested: None, numeric: true }.read_only(read_only).selected(true)
+                    Leaf { common: Common::new(), axis: Axis::X, inert: false, nested: None, numeric: true, paint: None }
+                        .read_only(read_only)
+                        .selected(true)
                 })
                 .response
                 .id;
@@ -338,4 +349,86 @@ fn numeric_members_preserve_read_only_without_overriding_collection_selection() 
         assert_eq!(node.supports_action(egui::accesskit::Action::SetValue), !read_only);
         assert_ne!(node.is_selected(), Some(true));
     }
+}
+
+#[trial]
+fn member_selection_does_not_replay_after_immediate_feedback() {
+    use craft_behavior::MotionMode::{Full, Off, Reduced};
+    use craft_ui::runtime::env::{
+        ListItemMotion::{Control, Immediate},
+        RootEnv,
+    };
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+
+    const CURVE: Transition = Transition::new(200, [20, 0, 80, 100]);
+    static PROFILE: ControlMotion = ControlMotion::new(CURVE, CURVE);
+    let profile = Some(&PROFILE);
+    for (mode, timing, enabled, active) in [
+        (Full, Immediate, true, profile),
+        (Reduced, Control, true, profile),
+        (Off, Control, true, profile),
+        (Full, Control, false, profile),
+        (Full, Control, true, None),
+    ] {
+        let mut frames = Frames::new();
+        frames.still_clock();
+        let paint = Rc::new(Cell::new((f32::NAN, false)));
+        let mut sample =
+            |mode, timing, enabled, selected, active| {
+                let mut root = RootEnv::default().motion(mode);
+                root.control_motion = active;
+                root.values.set(timing);
+                frames.root(root);
+                paint.set((f32::NAN, false));
+                frames.idle(1, |ui| {
+                    Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
+                        .id_salt("animated member")
+                        .show_items(ui, &Count(1), &mut |_, _| {
+                            Leaf { common: Common::new(), axis: Axis::X, inert: false, nested: None, numeric: false, paint: Some(paint.clone()) }
+                                .enabled(enabled)
+                                .selected(selected)
+                        });
+                });
+                paint.get().0
+            };
+        let rest = sample(Full, Control, true, false, profile);
+        assert_eq!(sample(Full, Control, true, true, profile), rest);
+        let selected = sample(mode, timing, enabled, true, active);
+        assert!(selected > rest);
+        assert_eq!(sample(Full, Control, true, true, profile), selected, "{mode:?} {timing:?} enabled={enabled}");
+    }
+}
+
+#[trial]
+fn profile_member_lead_highlight_requires_keyboard_focus() {
+    use craft_ui::runtime::env::{ListItemMotion, RootEnv};
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    const CURVE: Transition = Transition::new(200, [20, 0, 80, 100]);
+    static PROFILE: ControlMotion = ControlMotion::new(CURVE, CURVE);
+    let mut root = RootEnv::default().motion(craft_behavior::MotionMode::Full);
+    root.control_motion = Some(&PROFILE);
+    root.values.set(ListItemMotion::Control);
+    let mut frames = Frames::new();
+    frames.root(root);
+    let paint = Rc::new(Cell::new((f32::NAN, false)));
+    let rect = Cell::new(Rect::NOTHING);
+    let mut scene = |ui: &mut Ui| {
+        let out = Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new().select(SelectMode::Single) }
+            .label("Members")
+            .show_items(ui, &Count(2), &mut |_, _| Leaf {
+                common: Common::new(),
+                axis: Axis::Y,
+                inert: false,
+                nested: None,
+                numeric: false,
+                paint: Some(paint.clone()),
+            });
+        rect.set(out.response.rect);
+    };
+    frames.idle(3, &mut scene);
+    pointer::click(&mut frames, rect.get().min + Vec2::new(5.0, ROW_H * 1.5), &mut scene);
+    assert!(!paint.get().1, "the clicked lead leaves the selection transition visible");
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::End, egui::Modifiers::NONE)], &mut scene);
+    frames.idle(1, &mut scene);
+    assert!(paint.get().1, "keyboard navigation highlights the lead");
 }

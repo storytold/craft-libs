@@ -311,13 +311,16 @@ fn the_page_icon_survives_a_switch_to_spacious_navigation_with_an_extra_icon() {
     let mut fixture = spacious_preferences();
     let mut row_starts = |width| {
         fixture.room(Vec2::new(width, 640.0)).settle();
-        let list = fixture.by_label("Pages").expect("the page list").rect;
+        let pages = fixture.by_label("Pages").expect("the page list");
+        assert_eq!(fixture.tree().role_of(pages.node), Some(Role::LIST));
+        let list = pages.rect;
         let start = |label: &str| {
             fixture.texts().iter().find(|text| text.text == label && list.contains(text.rect.center())).expect("the page name").rect.left()
         };
         (start("General"), start("Canvas"))
     };
-    let (general, canvas) = row_starts(380.0);
+    // The compact list needs room for the rows and the body's minimum dock column.
+    let (general, canvas) = row_starts(520.0);
     assert!(general > canvas, "only General has an icon in compact navigation");
     let (general, canvas) = row_starts(960.0);
     assert!((general - canvas).abs() < 1.0, "both rows have an icon in spacious navigation");
@@ -360,6 +363,28 @@ fn spacious_search_keeps_focus_as_the_field_moves_in_and_out_of_the_column() {
     assert!(fixture.by_label("Pages").is_none(), "continued typing in the narrow layout filters out every page");
     fixture.room(wide).settle().key(Key::Backspace, Modifiers::NONE).settle();
     assert!(fixture.by_label("Snap").is_some(), "correcting the query in the wide layout brings Snap back");
+}
+
+#[trial]
+fn the_focused_spacious_search_drives_the_page_select_after_a_resize() {
+    let mut fixture = spacious_preferences();
+    let wide = Vec2::new(960.0, 640.0);
+    fixture.room(wide).settle();
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).settle();
+    for width in [380.0, 240.0] {
+        fixture.room(Vec2::new(width, 640.0)).settle();
+        let pages = fixture.by_label("Pages").expect("the page selector");
+        assert_eq!(fixture.tree().role_of(pages.node), Some(Role::COMBO_BOX));
+        assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("Search settings"));
+    }
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Snap").is_some(), "Down in the search field steps to Canvas");
+    fixture.room(wide).settle();
+    let tree = fixture.tree();
+    let canvas = fixture.by_role(Role::LIST_ITEM).into_iter().find(|row| tree.name_of(row.node) == Some("Canvas")).expect("Canvas in the list");
+    assert_eq!(tree.selected_of(canvas.node), Some(true));
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Search settings"));
 }
 
 #[trial]

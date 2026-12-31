@@ -1601,11 +1601,21 @@ pub struct Tree {
     pub(crate) clip_paths: Vec<Arc<ClipPath>>,
     pub(crate) masks: Vec<Arc<Mask>>,
     pub(crate) filters: Vec<Arc<filter::Filter>>,
+    // Craft patch (limit of a drawing)
+    pub(crate) styles_truncated: bool,
     #[cfg(feature = "text")]
     pub(crate) fontdb: Arc<fontdb::Database>,
 }
 
 impl Tree {
+    // Craft patch (limit of a drawing)
+    /// Whether style sheet rules of the drawing are missing, because there are more than
+    /// [`Options::max_style_parts`](crate::Options::max_style_parts) allows. It does not tell
+    /// about the SVG images in the drawing: each has a tree of its own.
+    pub fn styles_truncated(&self) -> bool {
+        self.styles_truncated
+    }
+
     /// Image size.
     ///
     /// Size of an image that should be created to fit the SVG.

@@ -16,27 +16,31 @@ const ROUND_CORNER: f32 = 1.0;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BlurPinsStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    /// The handles' look; a shape handle is half its side in radius.
-    pub(super) handle: HandleLook,
-    /// How near a press grabs each mark.
-    pub(super) reach: PinReach,
-    /// A dash's length and the gap after it.
-    pub(super) dash: f32,
-    pub(super) dash_gap: f32,
+    /// The size of a shape handle: its `side`, the diameter of a round one. Its colours are the `marker`'s.
+    pub handle: HandleLook,
+    /// The ring's radius, and how near a press grabs a pin or a handle: change `grab` with `handle` and `marker`.
+    pub reach: PinReach,
+    /// The length of a dash of the lines where a Tilt-Shift blur is full.
+    pub dash: f32,
+    /// The gap between two dashes.
+    pub dash_gap: f32,
     /// A feather handle's extra radius.
-    pub(super) feather_extra: f32,
+    pub feather_extra: f32,
     /// A turn handle's extra radius.
-    pub(super) turn_extra: f32,
+    pub turn_extra: f32,
     /// The rounding handle's corner radius.
-    pub(super) round_corner: f32,
+    pub round_corner: f32,
     /// The pins, the ring and the lines: the marker's ring over its halo; a handle is filled with the ring colour and
     /// edged with the halo.
-    pub(super) marker: MarkerLook,
+    pub marker: MarkerLook,
     /// The ring's amount arc.
-    pub(super) amount: StyleColor,
-    pub(super) focus: FocusLook,
+    pub amount: StyleColor,
+    /// The focus ring.
+    pub focus: FocusLook,
 }
 
 impl BlurPinsStyle {
@@ -59,7 +63,6 @@ impl BlurPinsStyle {
             focus: cx.focus_look(),
         }
     }
-
     /// How near a press grabs each mark.
     pub fn reach(&self) -> PinReach {
         self.reach

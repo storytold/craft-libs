@@ -116,13 +116,16 @@ pub fn undo_count(events: &[CollectionEvent<usize, RowEvent>]) -> Option<usize> 
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UndoListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
-/// The undo list: one Tab stop, arrows mark rows through the row, Enter or a click picks it.
+/// The undo list: one Tab stop, arrows mark rows through the row, Enter or a click picks it. Every row is as high as one
+/// line, the label's; a detail has no line of its own.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection)]
 pub struct UndoList<'a> {
@@ -181,7 +184,7 @@ impl Collection for UndoList<'_> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
-        SpanLayout::new(source, width, self.items.row_height.of(cx))
+        SpanLayout::new(source, width, ListRow::line_height(cx, self.items.row_height))
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {

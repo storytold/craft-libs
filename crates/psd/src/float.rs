@@ -16,8 +16,8 @@
 use crate::compression::MAX_DECODED_BYTES;
 use crate::error::{PsdError, Result};
 use crate::file::PsdFile;
-use crate::header::{ColorMode, row_bytes};
-use crate::layer::{CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, LayerMask, LayerRecord, Rect};
+use crate::header::{ColorMode, check_depth, row_bytes};
+use crate::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, ChannelData, LayerMask, LayerRecord, Rect};
 use crate::smart::{MAX_BAKE_PIXELS, SmartObject, size_for, square_to_quad};
 
 /// The most pixels one decoded image (the composite, a layer or a mask) may have: 2^28, for
@@ -175,6 +175,42 @@ impl ToRgb<'_> {
     }
 }
 
+/// The mask that [`PsdFile::layer_f32`] applies to a layer.
+#[derive(Clone, Copy)]
+struct RasterMask<'a> {
+    /// `None` when the layer has a mask record without a mask channel.
+    channel: Option<&'a ChannelData>,
+    rect: Rect,
+    default_color: u8,
+    /// Bits as in [`LayerMask::flags`].
+    flags: u8,
+}
+
+impl<'a> RasterMask<'a> {
+    /// Channel -2, or channel -3 when -2 is absent or has no data. Channel -3 uses its own
+    /// rectangle, background and flags when the record provides them.
+    /// A channel -3 without data counts as absent.
+    fn of(l: &'a LayerRecord) -> Option<Self> {
+        let m = l.layer_mask()?;
+        let channel = l.channel(CHANNEL_USER_MASK);
+        let real = l.channel(CHANNEL_REAL_USER_MASK).filter(|c| channel.is_none_or(|c| c.compression.is_none()) && c.compression.is_some());
+        Some(match (real, m.real) {
+            (Some(c), Some(r)) => RasterMask { channel: Some(c), rect: r.rect, default_color: r.background, flags: r.flags },
+            _ => RasterMask { channel: real.or(channel), rect: m.rect, default_color: m.default_color, flags: m.flags },
+        })
+    }
+
+    fn inverted(&self) -> bool {
+        self.flags & LayerMask::FLAG_INVERT != 0
+    }
+
+    /// The alpha factor outside the rectangle, or everywhere when there is no mask channel.
+    fn outside(&self) -> f32 {
+        let default = f32::from(self.default_color) / 255.0;
+        if self.inverted() { 1.0 - default } else { default }
+    }
+}
+
 /// Where the source rows or columns `s0..s0+n` land in an output starting at `o0` with `on`
 /// entries: the source range that is inside, and the offset to subtract (64-bit: file bounds can
 /// span the whole `i32` range).
@@ -311,6 +347,10 @@ impl PsdFile {
     /// without pixels is filled over the canvas (or over its mask's rectangle when the mask
     /// hides everything outside it). `canvas`: document-sized with the layer in place;
     /// otherwise the layer's own bounds (1×1 for an empty layer).
+    ///
+    /// The mask is channel -2, which includes the vector mask when the layer has both. When
+    /// channel -2 is absent or has no data, a channel -3 with data applies.
+    /// [`crate::Layer::user_mask`] prefers channel -3.
     pub fn layer_f32(&self, index: usize, canvas: bool) -> Result<FloatImage> {
         self.layer_f32_within(index, canvas, DECODE_BUDGET)
     }
@@ -326,12 +366,13 @@ impl PsdFile {
     pub fn layer_f32_with_limits(&self, index: usize, canvas: bool, limits: &FloatLimits) -> Result<FloatImage> {
         let l = self.layers().get(index).ok_or_else(|| PsdError::invalid(format!("no layer {index}")))?;
         let h = &self.header;
+        check_depth(h.depth)?;
         let doc = Rect::from_xywh(0, 0, h.width, h.height);
         let has_pixels = !l.rect.is_empty() && l.channels.iter().any(|c| c.id >= 0);
         let fill = l.solid_color().filter(|_| !has_pixels);
-        let mask = l.layer_mask().filter(|m| !m.disabled());
+        let mask = RasterMask::of(l).filter(|m| m.flags & LayerMask::FLAG_DISABLED == 0);
         // Fill layers often have no pixel data: they cover the canvas (or the mask).
-        let src = if fill.is_some() { l.layer_mask().filter(|m| !m.rect.is_empty() && m.default_color == 0).map_or(doc, |m| m.rect) } else { l.rect };
+        let src = if fill.is_some() { mask.filter(|m| !m.rect.is_empty() && m.outside() == 0.0).map_or(doc, |m| m.rect) } else { l.rect };
         let out_rect = if canvas {
             doc
         } else if src.is_empty() {
@@ -358,7 +399,7 @@ impl PsdFile {
         };
         // The mask's plane, and one row of it as floats.
         let (mask_bytes, mask_row) = match mask {
-            Some(m) if l.channel(CHANNEL_USER_MASK).is_some() => {
+            Some(m) if m.channel.is_some() => {
                 let (mw, mh) = size_of(m.rect)?;
                 pixel_count(mw, mh, limits.pixels)?;
                 (plane(mw, mh), 4 * mw as u64)
@@ -380,7 +421,7 @@ impl PsdFile {
             None => self.layer_channels(l, &place, cmyk, &mut out, limits)?,
         }
         if let Some(m) = mask {
-            self.apply_layer_mask(l, m, out_rect, &mut out, limits)?;
+            self.apply_layer_mask(m, out_rect, &mut out, limits)?;
         }
         Ok(FloatImage { width: ow as u32, height: oh as u32, data: out })
     }
@@ -437,14 +478,12 @@ impl PsdFile {
     }
 
     /// Multiplies alpha by the raster mask, including its default outside the mask bounds.
-    fn apply_layer_mask(&self, l: &LayerRecord, m: &LayerMask, out_rect: Rect, out: &mut [[f32; 4]], limits: &FloatLimits) -> Result<()> {
+    fn apply_layer_mask(&self, m: RasterMask<'_>, out_rect: Rect, out: &mut [[f32; 4]], limits: &FloatLimits) -> Result<()> {
         let h = &self.header;
         let (ow, oh) = out_rect.size()?;
         let (mw, mh) = size_of(m.rect)?;
-        let inverted = m.flags & LayerMask::FLAG_INVERT != 0;
+        let (inverted, outside) = (m.inverted(), m.outside());
         let def = f32::from(m.default_color) / 255.0;
-        // The factor outside the mask rectangle, or everywhere when there is no mask data.
-        let outside = if inverted { 1.0 - def } else { def };
         let scale = |px: &mut [[f32; 4]], v: f32| {
             if v != 1.0 {
                 for p in px {
@@ -452,7 +491,7 @@ impl PsdFile {
                 }
             }
         };
-        let mask = match l.channel(CHANNEL_USER_MASK) {
+        let mask = match m.channel {
             // The caller checked the mask's size.
             Some(c) if mw > 0 && mh > 0 => c.decode_within(mw, mh, h.depth, h.version, limits.decoded_bytes)?,
             _ => {
@@ -755,6 +794,48 @@ mod tests {
         assert_eq!(alpha(&reopen(&b)), [1.0; 4]);
     }
 
+    /// Channel -3 has its own rectangle, background and flags. It applies when channel -2 is absent.
+    #[test]
+    fn a_layer_with_only_the_real_user_mask_gets_that_mask() {
+        let mut b = PsdBuilder::new(4, 1);
+        let mut spec = LayerSpec::new("masked", 0, 0, 4, 1, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
+        spec.mask = Some(MaskSpec { rect: Rect::from_xywh(0, 0, 1, 1), data: vec![51], default_color: 255, disabled: false });
+        b.push_layer(spec);
+        let mut file = reopen(&b);
+        let layer = &mut file.layers_mut()[0];
+        let crate::layer::MaskData::Mask(m) = &mut layer.mask else { panic!("no mask record") };
+        m.trailing.clear();
+        m.real = Some(crate::layer::RealMask { flags: 0, background: 0, rect: Rect::from_xywh(1, 0, 2, 1) });
+        layer.channels.push(ChannelData::encode(CHANNEL_REAL_USER_MASK, Compression::Raw, &[255, 51], 2, 1, 8, Version::Psd).unwrap());
+        let mut file = PsdFile::from_bytes(&file.to_bytes().unwrap()).unwrap();
+        let alpha = |file: &PsdFile| file.layer_f32(0, true).unwrap().data.iter().map(|p| p[3]).collect::<Vec<f32>>();
+        assert_eq!(alpha(&file), [0.2, 1.0, 1.0, 1.0], "both channels");
+        file.layers_mut()[0].channels.retain(|c| c.id != CHANNEL_USER_MASK);
+        assert_eq!(alpha(&file), [0.0, 1.0, 0.2, 0.0]);
+        file.layers_mut()[0].channels.push(ChannelData::new(CHANNEL_USER_MASK, None, Vec::new()));
+        assert_eq!(alpha(&file), [0.0, 1.0, 0.2, 0.0], "channel -2 has no data");
+        let layer = &mut file.layers_mut()[0];
+        let crate::layer::MaskData::Mask(m) = &mut layer.mask else { panic!("no mask record") };
+        m.real = m.real.map(|r| crate::layer::RealMask { flags: LayerMask::FLAG_DISABLED, ..r });
+        assert_eq!(alpha(&file), [1.0; 4], "disabled");
+        let layer = &mut file.layers_mut()[0];
+        let crate::layer::MaskData::Mask(m) = &mut layer.mask else { panic!("no mask record") };
+        m.real = None;
+        m.flags = LayerMask::FLAG_INVERT;
+        m.default_color = 0;
+        assert_eq!(alpha(&file), [0.0, 1.0, 1.0, 1.0], "without real fields, use the mask record");
+        let layer = &mut file.layers_mut()[0];
+        let real = layer.channels.iter_mut().find(|c| c.id == CHANNEL_REAL_USER_MASK).unwrap();
+        *real = ChannelData::new(CHANNEL_REAL_USER_MASK, Some(Compression::Raw), Vec::new());
+        assert!(matches!(file.layer_f32(0, true), Err(PsdError::UnexpectedEof { .. })));
+        let layer = &mut file.layers_mut()[0];
+        layer.channels.retain(|c| c.id != CHANNEL_REAL_USER_MASK);
+        layer.channels.push(ChannelData::new(CHANNEL_REAL_USER_MASK, None, Vec::new()));
+        assert_eq!(file.layer_f32(0, true).err(), Some(PsdError::invalid("channel has no data")));
+        file.layers_mut()[0].channels.retain(|c| c.id != CHANNEL_USER_MASK);
+        assert_eq!(alpha(&file), [1.0; 4], "without data, the default of the mask record applies");
+    }
+
     #[test]
     fn cmyk_layers_and_composites_convert_ink_to_rgb() {
         let mut b = PsdBuilder::new(2, 1).color_mode(ColorMode::Cmyk);
@@ -787,6 +868,35 @@ mod tests {
         assert_eq!((own.width, own.height), (2, 1));
         let canvas = file.layer_f32(i, true).unwrap();
         assert_eq!(canvas.data.iter().map(|p| p[3]).collect::<Vec<_>>(), [0.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+        // One that is disabled, or that shows everything outside once inverted, does not.
+        for (flags, alpha) in [(LayerMask::FLAG_DISABLED, [1.0; 6]), (LayerMask::FLAG_INVERT, [1.0, 1.0, 1.0, 1.0, 0.0, 0.0])] {
+            file.layers_mut()[i].mask = crate::layer::MaskData::Mask(LayerMask::new(Rect::from_xywh(1, 1, 2, 1), 0, flags));
+            for whole in [false, true] {
+                let img = file.layer_f32(i, whole).unwrap();
+                assert_eq!((img.width, img.height), (3, 2));
+                assert_eq!(img.data.iter().map(|p| p[3]).collect::<Vec<_>>(), alpha);
+            }
+        }
+        // No channel is decoded here, and the depth is checked all the same.
+        file.layers_mut()[i].channels.clear();
+        file.header.depth = 12;
+        assert_eq!(file.layer_f32(i, true).err(), Some(PsdError::invalid("unsupported bit depth 12")));
+    }
+
+    /// The memory budget counts a channel -3 that applies as the mask.
+    #[test]
+    fn a_lone_real_user_mask_counts_against_the_memory_budget() {
+        let mut b = PsdBuilder::new(4, 1);
+        b.push_layer(LayerSpec::new("masked", 0, 0, 4, 1, PixelData::Rgba8([255; 16].to_vec())));
+        let mut file = reopen(&b);
+        let layer = &mut file.layers_mut()[0];
+        layer.mask = crate::layer::MaskData::Mask(LayerMask::new(Rect::from_xywh(0, 0, 8, 1), 0, 0));
+        layer.channels.push(ChannelData::encode(CHANNEL_REAL_USER_MASK, Compression::Raw, &[255; 8], 8, 1, 8, Version::Psd).unwrap());
+        // 16 bytes for each of the 4 pixels, then 8 mask bytes and the same row as floats. A color
+        // channel takes less: 4 bytes and 4 floats.
+        let needed = 16 * 4 + 8 + 4 * 8;
+        assert!(file.layer_f32_within(0, true, needed).is_ok());
+        assert!(matches!(file.layer_f32_within(0, true, needed - 1), Err(PsdError::LimitExceeded(_))));
     }
 
     /// Sizes are untrusted: an image over the pixel cap, or a decode over its memory budget, is

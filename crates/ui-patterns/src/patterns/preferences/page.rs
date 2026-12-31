@@ -36,7 +36,7 @@ use crate::text::TextField;
 use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection, SelectionChange, SizeHint};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
@@ -117,6 +117,20 @@ pub struct PreferencesPage<'a> {
     /// each time focus enters its row, regardless of whether the ring shows.
     #[prop(flag)]
     descriptions: bool,
+    /// Shows the description in this line of the window, whose text comes after the named row in the Tab order. While
+    /// the text has the focus, the page keeps naming its row as long as it shows the row, so the pointer resting on
+    /// another row does not take the text away.
+    #[prop(vis = "pub(super)")]
+    line: Option<LineText>,
+}
+
+/// The text of the line a window shows the description in, as the page needs it.
+#[derive(Clone, Copy)]
+pub(super) struct LineText {
+    /// The id of the text, under which the page keeps the text's place in the Tab order: after the named row.
+    pub id: Id,
+    /// The text has the keyboard focus.
+    pub reading: bool,
 }
 
 /// What a [`PreferencesPage`] reports: its response, the colour the host should pick and the page shown.
@@ -181,11 +195,12 @@ struct LineMemory {
     named: Option<String>,
 }
 
-/// Returns the description for the line under the page ([`RowsOut::described`]). The live region announces a row's
-/// description once each time focus enters the row. Only the accepted pass remembers the displayed row.
-fn description_line(ui: &Ui, cx: &mut BodyCx<'_>, rows: &RowsOut) -> Option<Label> {
+/// Returns the description for the line under the page ([`RowsOut::described`]); `reading` when the line has the focus.
+/// The live region announces a row's description once each time focus enters the row. Only the accepted pass remembers
+/// the displayed row.
+fn description_line(ui: &Ui, cx: &mut BodyCx<'_>, rows: &RowsOut, reading: bool) -> Option<Label> {
     let memory = cx.memory_at::<LineMemory>(LINE_PART).clone();
-    let named = rows.described(memory.named.as_deref());
+    let named = rows.described(memory.named.as_deref(), reading);
     if !ui.is_sizing_pass() {
         if let Some((key, description)) = rows.focused_description() {
             announce_focus_entry(ui.ctx(), cx.key(LINE_PART), cx.key((LINE_PART, key)), description.clone());
@@ -201,13 +216,21 @@ const LINE_PART: &str = "description line";
 impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
-        PreferencesPage { state, layout: PreferencesLayout::default(), spacious: false, automation_key: None, search_slot: None, descriptions: false }
+        PreferencesPage {
+            state,
+            layout: PreferencesLayout::default(),
+            spacious: false,
+            automation_key: None,
+            search_slot: None,
+            descriptions: false,
+            line: None,
+        }
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
     /// the body's real run, so a measuring run of the body applies nothing.
     pub fn show<H: PreferencesModel + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesPageOutput {
-        let PreferencesPage { mut state, layout, spacious, automation_key, search_slot, descriptions } = self;
+        let PreferencesPage { mut state, layout, spacious, automation_key, search_slot, descriptions, line } = self;
         let key = automation_key.as_deref();
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
@@ -239,6 +262,7 @@ impl<'a> PreferencesPage<'a> {
             let folder = env.folder();
             let mut out = BodyOut { now, ..BodyOut::default() };
             out.rows.describe = descriptions;
+            out.rows.line_after = line.and_then(|line| Some((cx.memory_at::<LineMemory>(LINE_PART).named.clone()?, line.id)));
             let listed: Vec<String>;
             let responsive = spacious && layout == PreferencesLayout::Paged;
             let spacious = responsive && ui.available_width() >= env.tokens.size.dialog.columns;
@@ -273,7 +297,7 @@ impl<'a> PreferencesPage<'a> {
                 }
             };
             let description = if descriptions {
-                description_line(ui, cx, &out.rows)
+                description_line(ui, cx, &out.rows, line.is_some_and(|line| line.reading))
             } else {
                 // A page that stops showing the line forgets it, so turning the line on again starts afresh.
                 if !ui.is_sizing_pass() {
@@ -347,8 +371,12 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn entry(&self, key: &str) -> Option<&PageEntry> {
+        self.list.iter().find(|entry| entry.id == key)
+    }
+
     fn row(&self, key: &str) -> ListRow<'static> {
-        let entry = self.list.iter().find(|entry| entry.id == key);
+        let entry = self.entry(key);
         let mut row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
         if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
             row = row.tooltip(hint);
@@ -575,7 +603,10 @@ fn show_body<H: PreferencesModel + ?Sized>(
         });
     } else if let Some(page) = &snap.shown {
         let source = Pages { entries: &snap.list, size: SizeHint::Auto };
-        let mut sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone());
+        let mut sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone())
+            .id(list_id)
+            .body_label(page.title.clone())
+            .select_when_narrow(|key| snap.entry(key).map_or_else(Label::default, |entry| entry.title.clone()));
         if look.layout.framed() {
             sections = sections.framed();
         }
@@ -972,7 +1003,7 @@ fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut grou
     let mut heights = [0.0_f32; 2];
     let mut columns: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
     for at in 0..count {
-        let height = Stack::new().id_salt(("measure", at)).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
+        let height = Stack::new().id_salt(("measure", at)).with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
         let column = usize::from(heights[1] < heights[0]);
         heights[column] += height + gap;
         columns[column].push(at);
