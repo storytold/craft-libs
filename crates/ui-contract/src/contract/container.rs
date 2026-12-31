@@ -1164,7 +1164,8 @@ pub struct ContainerProps {
     /// band clear above the header for them.
     pub grips_below_header: bool,
     /// Inset the body region from the container's outer rect by this many points, leaving the header full width. The
-    /// frame around the body stays clear for a layer's resize grips, away from the body's own scroll bars.
+    /// frame around the body stays clear for a layer's resize grips, away from the body's own scroll bars, and the
+    /// outer size includes the frame. A viewport mount shown in its own OS window keeps no inset.
     pub body_inset: f32,
     /// The padding tier.
     pub pad: Pad,
@@ -1314,6 +1315,8 @@ impl ContainerProps {
     pub(crate) fn measures_like(&self, other: &ContainerProps) -> bool {
         self.mount == other.mount
             && self.surface == other.surface
+            && self.grips_below_header == other.grips_below_header
+            && self.body_inset == other.body_inset
             && self.pad == other.pad
             && self.pad_edges == other.pad_edges
             && self.sizing == other.sizing

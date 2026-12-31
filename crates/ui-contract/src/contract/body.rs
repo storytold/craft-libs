@@ -56,6 +56,8 @@ pub(super) struct BodyHooks<'b> {
     props: Arc<ContainerProps>,
     /// The container's axis keeps its left-to-right order (`Props::ltr_axis`), read before step 1 takes its `Common`.
     ltr_axis: bool,
+    /// Whether the container's viewport mount shows in an OS window of its own this pass (`BodyHooks::own_window`).
+    own_window: bool,
     /// The container's header, body and end region stand right to left (`BodyHooks::read_direction`).
     frame_rtl: bool,
     /// The body's size from this pass's measuring run; `None` inside the measuring run itself.
@@ -271,6 +273,7 @@ impl<'b> BodyHooks<'b> {
             body,
             props,
             ltr_axis,
+            own_window: false,
             frame_rtl: false,
             measured_body: None,
             measured_header: None,

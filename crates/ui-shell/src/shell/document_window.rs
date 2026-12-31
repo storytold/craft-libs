@@ -116,7 +116,7 @@ pub struct DocumentWindow<'a> {
     /// The app shows Large Tabs: the fallback layer's title row uses the tall document tab height.
     large_tabs: bool,
     /// Keep a frame of the window's surface around the body, clear for the layer's resize grips and away from the
-    /// body's scroll bars.
+    /// body's scroll bars, on the fallback layer.
     framed_body: bool,
 }
 
@@ -180,7 +180,8 @@ impl<'a> DocumentWindow<'a> {
     }
 
     /// Keep a frame of the window's surface around the body, clear for the layer's resize grips and away from the
-    /// body's scroll bars (the fallback layer shown inside another window).
+    /// body's scroll bars. The frame applies to the fallback layer shown inside another window; an OS window of the
+    /// document's own keeps no inset.
     #[must_use]
     pub fn framed_body(mut self, on: bool) -> Self {
         self.framed_body = on;
@@ -368,11 +369,11 @@ impl Container for DocumentWindow<'_> {
     /// The title row of the layer shown inside another window (no OS viewport, or a viewport open from a window that
     /// cannot have OS windows over it: Wayland maximized); an OS window has the title bar the app composes in its body.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        let ctx = cx.memory.ctx();
-        // A viewport mount that opens an OS window has no header here: the app draws that window's title bar in its
-        // body. The layer shown in the root window instead (no OS viewports, or a Wayland window that cannot open
-        // them over itself) draws its title row like a document tab.
-        if WindowHost::of(ctx).opens_windows() {
+        // A container mounted in an OS window of its own has no header here, also when that window is full screen or
+        // maximized on Wayland: the app draws that window's title bar in its body. The layer shown in the opener
+        // instead (no OS viewports, or an opener that cannot have OS windows over it) draws its title row like a
+        // document tab.
+        if cx.in_os_window() {
             return;
         }
         let fill = crate::style::rgba_color(crate::runtime::env::Env::of(ui).tokens.color.surface.panel);

@@ -375,6 +375,18 @@ impl BodyHooks<'_> {
         .collect()
     }
 
+    /// Resolves whether the container's viewport mount shows in its own OS window this pass: a fallback layer, or any
+    /// non-viewport mount, keeps its body inset.
+    pub(super) fn resolve_own_window(&mut self, props: &ContainerProps, ctx: &Context, id: Id) {
+        self.own_window = matches!(&props.mount, Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()));
+    }
+
+    /// The effective body inset: `props.body_inset`, clamped at zero, except that a viewport mount shown in its own OS
+    /// window keeps none (the app draws its title bar in the body there).
+    pub(super) fn body_inset(&self, props: &ContainerProps) -> f32 {
+        if self.own_window { 0.0 } else { props.body_inset.max(0.0) }
+    }
+
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
         // A closed layer is placed nowhere: the pass that opens it runs the view it is in.
@@ -383,6 +395,7 @@ impl BodyHooks<'_> {
         }
         let resolved = on_panel_of(props, at.ui.ctx(), at.env);
         let props = resolved.as_deref().unwrap_or(props);
+        self.resolve_own_window(props, at.ui.ctx(), at.id);
         let sized = self.body_sized(props, at.size);
         let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
         if let Some(why) = self.ended {
@@ -426,6 +439,7 @@ impl BodyHooks<'_> {
         let props = Arc::clone(&self.props);
         self.open = open_now(comp, stage, id, &props);
         let ctx = stage.ctx().clone();
+        self.resolve_own_window(&props, &ctx, id);
         note_owner_open(&ctx, &props, id, self.open);
         let ended = crate::runtime::overlay::close_ends(&ctx, id);
         self.read_close(&ctx, id, quiet);
@@ -445,6 +459,7 @@ impl BodyHooks<'_> {
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         let resolved = on_panel_of(props, ui.ctx(), env);
         let props = resolved.as_deref().unwrap_or(props);
+        self.resolve_own_window(props, ui.ctx(), id);
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
@@ -486,6 +501,8 @@ impl BodyHooks<'_> {
     /// the room. What the regions took is recorded for the rest of the pass; a record this pass already holds serves
     /// instead when the room still allows it (`reusable`).
     fn measured_extent_in(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>) -> Vec2 {
+        let mount_props = Arc::clone(&self.props);
+        self.resolve_own_window(&mount_props, at.ui.ctx(), pass.core().id);
         self.footer_band = pass.footer_parts(at.ui, at.env).max(0.0);
         // `ShowContainer::measure_in` measures with hooks no `read` step ran.
         self.read_thickness(&at.env.tokens);
@@ -1774,6 +1791,7 @@ impl BodyHooks<'_> {
     #[inline(never)]
     fn end_measure_run(&mut self, at: &Measuring<'_, '_>, id: Id, key: &MeasureKey, content: Option<Vec2>) -> Vec2 {
         let props = Arc::clone(&self.props);
+        self.resolve_own_window(&props, at.ui.ctx(), id);
         let ctx = at.ui.ctx();
         let pad = self.frame_size(&props, at.scx.tokens, top_band(&props, ctx, id, at.scx.tokens));
         let room = self.keyed_room();
@@ -1841,6 +1859,8 @@ struct BodyPlan<'p> {
     owner: BodyOwner<'p>,
     ctx: Context,
     id: Id,
+    /// Whether the container's viewport mount shows in an OS window of its own this pass.
+    own_window: bool,
     body_id: Id,
     layout_id: Id,
     rect: Rect,
@@ -2106,6 +2126,8 @@ impl BodyHooks<'_> {
     ) -> Box<BodyPlan<'p>> {
         let BodyFacts { node, owner, surface, gap, gate_mixed } = facts;
         let (id, ctx, rect) = (core.id, core.ctx.clone(), core.rect);
+        self.resolve_own_window(props, &ctx, id);
+        let own_window = self.own_window;
         let rtl = self.flows_rtl(env);
         let scroll = scroll_of(props);
         let pad = self.pads(props, &env.tokens);
@@ -2169,6 +2191,7 @@ impl BodyHooks<'_> {
             resolved: core.resolved,
             owner,
             id,
+            own_window,
             body_id: sub(id, "body"),
             layout_id: sub(id, "layout"),
             rect,
@@ -2230,6 +2253,7 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
             plan.id,
+            plan.own_window,
         )
         .with_header_room(keeps_header_room(props, self.container_look()).then_some(self.header_room.under));
         let trailing = props.header.is_some_and(|header| header.trailing);
@@ -2329,6 +2353,7 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
             plan.id,
+            plan.own_window,
         )
         .with_exiting(self.exiting);
         // The end region shares the body's line, above a scroll bar under the body: its children sit on the
@@ -2472,6 +2497,7 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
             plan.id,
+            plan.own_window,
         )
         .with_exiting(self.exiting);
         let lead_env = plan.line_env.derive_local(|scoped| scoped.glyphs = crate::style::GlyphRole::Lead);
@@ -2596,6 +2622,7 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
             plan.id,
+            plan.own_window,
         )
         .with_exiting(self.exiting);
         let mut bars = Vec2::ZERO;
@@ -2979,6 +3006,7 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
             plan.id,
+            plan.own_window,
         );
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());
         comp.fill_footer(&mut footer_ui, &mut bcx);
@@ -3041,6 +3069,7 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
             plan.id,
+            plan.own_window,
         )
         .with_footer_fit(self.squeezed, retry);
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());
@@ -3412,6 +3441,7 @@ impl BodyHooks<'_> {
             open_given: true,
             shown_closed: fading,
             reuse: true,
+            own_window: self.own_window,
             ..BodyHooks::new(&mut *self.body, Arc::clone(&self.props), self.ltr_axis)
         })
     }
