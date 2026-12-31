@@ -450,6 +450,8 @@ pub fn currentscreen(ip: &mut Interp) -> R {
 }
 
 pub fn currenthalftone(ip: &mut Interp) -> R {
+    // Four entries, each a key and a value, and the three objects of the spot function.
+    ip.alloc((2 * 4 + 3) * crate::read::ops::basic::OBJ_BYTES)?;
     let d = PDict::new(4);
     d.put_name(b"HalftoneType", Obj::Int(1));
     d.put_name(b"Frequency", Obj::Real(SCREEN_FREQUENCY));

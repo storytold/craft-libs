@@ -85,6 +85,16 @@ fn currenthalftone_describes_the_current_screen() {
 }
 
 #[test]
+fn currenthalftone_counts_toward_the_memory_limit() {
+    let body = "10 20 5 5 rectfill 5000 { currenthalftone pop } repeat 20 20 5 5 rectfill";
+    let painted = |memory: usize| {
+        let converted = eps_to_pdf(&eps(body), Limits { memory, ..Limits::default() }).unwrap();
+        content(&converted.pdf).lines().filter(|line| *line == "f").count()
+    };
+    assert_eq!((painted(Limits::default().memory), painted(1 << 20)), (2, 1));
+}
+
+#[test]
 fn integer_division_overflow_returns_zero() {
     let (c, _) = run("-9223372036854775808 -1 idiv 0 eq { 10 20 5 5 rectfill } if
                       -9223372036854775808 -1 mod 0 eq { 20 20 5 5 rectfill } if");
