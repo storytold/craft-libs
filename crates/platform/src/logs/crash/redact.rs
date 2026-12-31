@@ -33,7 +33,8 @@ fn quoted(message: &str) -> String {
 ///
 /// A path in double quotes ends with them. Any other can have spaces and punctuation in its names, so the rest of its
 /// line goes too, but for the number of a system error at the end (`(os error 2)`). A relative path (`logo.ai`,
-/// `drawings/logo.ai`) looks like other text and stays, and so does what follows a line break in a name without quotes.
+/// `drawings/logo.ai`) looks like other text and stays, and so do a lone name without an extension after a backslash
+/// (`\logo`) and what follows a line break in a name without quotes.
 pub(super) fn paths(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     let mut before = None;
@@ -71,11 +72,7 @@ fn starts_path(before: Option<char>, text: &str) -> bool {
         return share.starts_with(names_file);
     }
     if let Some(rooted) = text.strip_prefix('\\') {
-        return before != Some('\\')
-            && rooted.split_once('\\').is_some_and(|(name, _)| {
-                name.chars().nth(1).is_some()
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-') || !c.is_ascii())
-            });
+        return before != Some('\\') && is_rooted(rooted);
     }
     if let Some(home) = text.strip_prefix('~') {
         let user_end = |c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
@@ -92,6 +89,26 @@ fn starts_path(before: Option<char>, text: &str) -> bool {
     // `https://host` is no path; `sqlite:///folder` has one.
     let host = before == Some(':') && text.len() - name.len() == 2;
     !host && name.starts_with(names_file)
+}
+
+/// Whether `text`, which follows a backslash, goes on as a path from the root of the current drive. Escapes (`\n`, `\d\s`)
+/// look like names of one character, so one of its names has to be longer, or its only name has an extension.
+fn is_rooted(text: &str) -> bool {
+    let in_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-') || !c.is_ascii();
+    let mut only = true;
+    for part in text.split('\\') {
+        let name = part.split(|c| !in_name(c)).next().unwrap_or_default();
+        let ends = name.len() < part.len();
+        let long = name.chars().nth(1).is_some();
+        if only && (ends || name.len() == text.len()) {
+            return name.split_once('.').is_some_and(|(stem, extension)| !stem.is_empty() && extension.starts_with(char::is_alphanumeric));
+        }
+        if long || ends || name.is_empty() {
+            return long;
+        }
+        only = false;
+    }
+    false
 }
 
 /// Whether the name of a file or folder can be expected to start with `character`.
@@ -146,6 +163,12 @@ mod tests {
             (r"cannot read C:\Users\Ann Lee\logo.ai", "cannot read <path>"),
             (r"cannot read \Users\Example\client.ai", "cannot read <path>"),
             (r#"cannot read "\é ._2-\client.ai" now"#, r#"cannot read "<path>" now"#),
+            (r"cannot read \a\private.txt", "cannot read <path>"),
+            (r"cannot read \a\b\Client", "cannot read <path>"),
+            (r"cannot read \private.txt", "cannot read <path>"),
+            (r"cannot read \a.txt: denied (os error 5)", "cannot read <path> (os error 5)"),
+            (r"cannot read \Client X.v2.txt, then C:\b", "cannot read <path>"),
+            (r#"cannot read "\private.txt" now"#, r#"cannot read "<path>" now"#),
             ("path=c:/Users/Ann/logo.ai", "path=<path>"),
             (r"cannot read \\server\share\logo.ai", "cannot read <path>"),
             (r"cannot read \\?\C:\Users\Ann\logo.ai", "cannot read <path>"),
@@ -181,6 +204,8 @@ mod tests {
             "unexpected '\\n' or \"\\\\\"",
             r"\d+\s*",
             r"\n",
+            r"\d\s, \r\n, \w+, \.$",
+            r"one\nline. The next",
             "wait... then ~5 more",
             "\u{1f980} /",
             "",

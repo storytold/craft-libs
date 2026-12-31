@@ -534,6 +534,74 @@ fn a_handed_over_log_rotates_on_the_next_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A log that was handed over is no ended run's while its run goes on, whatever name later starts give it. Taking it back
+// fails once another start has moved it, also when that start's run has ended.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_handed_over_log_is_no_earlier_one_while_its_run_goes_on() {
+    use log::Log;
+    let dir = temp_dir("hand-over-paths");
+    let start = || {
+        let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+        assert_eq!(logger.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+        logger
+    };
+    let numbered = |n: usize| dir.join(NAMES.numbered(n));
+    let first = start();
+    first.hand_over();
+    assert_eq!(first.log_paths(), LogPaths { current: None, earlier: Vec::new() }, "before the next start");
+    let second = start();
+    assert_eq!(second.log_paths(), LogPaths { current: Some(numbered(0)), earlier: Vec::new() }, "after it");
+    drop(second);
+    assert!(!first.take_back(), "the second run's log has the name");
+    assert_eq!(first.log_paths(), LogPaths { current: None, earlier: vec![numbered(0)] });
+    first.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("still here")).build());
+    assert!(read(&numbered(1)).ends_with("photocraft: still here\n"));
+    let third = start();
+    assert_eq!(third.log_paths().earlier, [numbered(1)], "the first run's log is the second one now");
+    drop(first);
+    let mut earlier = third.log_paths().earlier;
+    earlier.sort_unstable();
+    assert_eq!(earlier, [numbered(1), numbered(2)], "the first run has ended");
+    drop(third);
+    drop(start());
+    let left = (0..=KEEP).filter(|&n| dir.join(NAMES.writer_lock(n)).exists()).count();
+    assert_eq!(left, 0, "a start removes the locks of ended runs");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A run whose file was closed after the hand-over still finds that its log was moved.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_moved_log_is_not_taken_back_without_its_file() {
+    let dir = temp_dir("take-back-closed");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+    first.hand_over();
+    first.sink.lock().expect("lock the sink").close();
+    drop(rotate(&dir, NAMES).expect("next start"));
+    assert!(!first.take_back(), "the next start's log has the name");
+    assert_eq!(first.log_paths().current, None);
+    drop(first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Without a file, this run has no log to attach to a report, and the directory's earlier logs are still listed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_on_standard_error_only_has_no_current_log() {
+    let dir = temp_dir("stderr-only-paths");
+    std::fs::create_dir_all(&dir).expect("make the directory");
+    std::fs::write(dir.join(NAMES.file()), "x").expect("write a log");
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = logger.attach_dir(&dir).expect("attach");
+    assert_eq!(logger.log_paths().current, Some(path));
+    logger.stderr_only();
+    assert_eq!(logger.log_paths(), LogPaths { current: None, earlier: vec![dir.join("photocraft.1.log")] });
+    drop(logger);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A side-by-side instance that hands over keeps its pid log's lock, so another start does not prune
 // that log while it is written, and a replacement with the same pid (a Unix restart) appends to
 // the log instead of truncating the failed run's records.
@@ -1157,6 +1225,7 @@ fn a_failed_restart_takes_the_log_back() {
     assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
     first.hand_over();
     assert!(first.take_back(), "nobody else holds the lock");
+    assert!(!dir.join(NAMES.writer_lock(0)).exists(), "the owner lock is enough again");
     let next = rotate(&dir, NAMES).expect("next start");
     assert_eq!(next.path, dir.join(format!("photocraft-{}.log", std::process::id())));
     assert!(!dir.join("photocraft.1.log").exists(), "the live log was not rotated away");

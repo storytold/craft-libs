@@ -17,7 +17,8 @@
 //! A panic whose entry would take the file past 512 KiB first renames it to
 //! `crash-<days since 1970>.1.log`, in place of the one before it, so a day keeps its latest entries
 //! in at most two files. Several instances that write at once, and native crashes, can take a file a
-//! few entries over that. Cleanup runs in [`install`] and with the first entry in a day's file.
+//! few entries over that. An entry whose file others replaced during the write is written again.
+//! Cleanup runs in [`install`] and with the first entry in a day's file.
 //! It removes files more than a week away and cuts longer files down to their latest entries.
 //! The files of the nearest other day with an entry stay at any age.
 //! [`log_paths`] lists the files.

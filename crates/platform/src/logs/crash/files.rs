@@ -15,6 +15,8 @@ pub(super) const MAX_FILE_BYTES: u64 = 512 * 1024;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 /// The most bytes of an entry's backtrace.
 const MAX_BACKTRACE_BYTES: usize = 96 * 1024;
+/// How often [`append`] writes an entry that ended up in no file of the day.
+const WRITE_TRIES: usize = 2;
 /// The files of this many days before today stay.
 pub(super) const KEEP_DAYS: usize = 7;
 
@@ -82,15 +84,15 @@ fn shorten(path: &Path, max: u64) -> Result<()> {
     let mut end = Vec::new();
     file.take(max.saturating_add(1)).read_to_end(&mut end)?;
     let entry = b"\n=== ";
-    if let Some(first) = end.windows(entry.len()).position(|bytes| bytes == entry)
-        && let Some(entries) = end.get(first + 1..)
-    {
-        return craft_atomic::atomic_write(path, entries);
-    }
-    // Without one, from the first whole character: a continuation byte of UTF-8 starts with the bits 10.
     let Some((_, tail)) = end.split_first() else { return Ok(()) };
-    let first = tail.iter().position(|byte| byte & 0xc0 != 0x80);
-    craft_atomic::atomic_write(path, first.and_then(|at| tail.get(at..)).unwrap_or(tail))
+    let first = end.windows(entry.len()).position(|bytes| bytes == entry);
+    // Without one, from the first whole character: a continuation byte of UTF-8 starts with the bits 10.
+    let first = first.or_else(|| tail.iter().position(|byte| byte & 0xc0 != 0x80));
+    match craft_atomic::atomic_write(path, first.and_then(|at| tail.get(at..)).unwrap_or(tail)) {
+        // The shorter file is in place.
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+        written => written,
+    }
 }
 
 /// Removes the files of days more than [`KEEP_DAYS`] from `today`. The nearest day to it with an entry stays at any
@@ -131,12 +133,34 @@ fn cut(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
 }
 
 /// Appends `entry` to the file of `day` in `dir`, which is created when it is missing. A file that `entry` would make
-/// longer than `max` bytes becomes the day's earlier file first. The first entry of a day removes old files.
+/// longer than `max` bytes becomes the day's earlier file first. The first entry of a day removes old files. An error
+/// when other processes moved the file on twice during each try, so that no file of the day has the entry.
 pub(super) fn append(dir: &Path, day: u64, entry: &str, max: u64) -> Result<()> {
     // Two threads that panic at once move a full file aside once.
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = lock(&WRITING);
     std::fs::create_dir_all(dir)?;
+    for _ in 0..WRITE_TRIES {
+        if write_kept(dir, day, open_with_room(dir, day, entry, max)?, entry)? {
+            return Ok(());
+        }
+    }
+    Err(std::io::Error::other("the crash log was replaced during the write"))
+}
+
+/// Writes `entry` to `file`, the file of `day` when it was opened. Whether the day still has that file: another process
+/// can have moved it aside, and then the one after it over it. No lock keeps that process out, since a crash must not
+/// wait for one. `false` also when that process shortened the moved file meanwhile, with or without `entry` in the part it
+/// kept: an entry can be there twice, but is not lost.
+fn write_kept(dir: &Path, day: u64, mut file: File, entry: &str) -> Result<bool> {
+    // One write: a log that takes no more bytes gets no start of an entry for each try.
+    file.write_all(entry.as_bytes())?;
+    // The day's name first: a file that moves between the two looks goes to the earlier name.
+    Ok([name(day), earlier_name(day)].iter().any(|name| craft_atomic::is_named_by(&dir.join(name), &file)))
+}
+
+/// Opens the file of `day` in `dir` for `entry`, after a full one was moved aside.
+fn open_with_room(dir: &Path, day: u64, entry: &str, max: u64) -> Result<File> {
     let path = dir.join(name(day));
     let mut file = open(&path)?;
     let len = file.metadata()?.len();
@@ -147,8 +171,7 @@ pub(super) fn append(dir: &Path, day: u64, entry: &str, max: u64) -> Result<()> 
         move_aside(dir, day, entry, max)?;
         file = open(&path)?;
     }
-    // One write: a log that takes no more bytes gets no start of an entry for each try.
-    file.write_all(entry.as_bytes())
+    Ok(file)
 }
 
 fn open(path: &Path) -> Result<File> {

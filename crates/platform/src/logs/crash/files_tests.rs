@@ -79,6 +79,29 @@ fn a_held_lock_leaves_a_full_file_in_place() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// Another process can move the file on between its opening and the write. Once is no loss; the second time replaces it.
+#[test]
+fn an_entry_written_to_a_replaced_file_is_not_kept() {
+    let dir = temp_dir("replaced");
+    let open_today = || open_with_room(&dir, TODAY, "entry ", 8).expect("open the day's file");
+    let move_on = |next: &str| {
+        std::fs::rename(dir.join(name(TODAY)), dir.join(earlier_name(TODAY))).expect("move the file aside");
+        std::fs::write(dir.join(name(TODAY)), next).expect("start the next file");
+    };
+    assert!(write_kept(&dir, TODAY, open_today(), "entry ").expect("write"), "nothing moved");
+    let file = open_today();
+    move_on("second ");
+    assert!(write_kept(&dir, TODAY, file, "entry ").expect("write"), "the file is the earlier one");
+    assert_eq!(read(dir.join(earlier_name(TODAY))), "entry ");
+    let file = open(&dir.join(name(TODAY))).expect("open the day's file");
+    move_on("third ");
+    move_on("fourth ");
+    assert!(!write_kept(&dir, TODAY, file, "entry ").expect("write"), "no name leads to the file");
+    assert_eq!(read(dir.join(earlier_name(TODAY))), "third ");
+    assert_eq!(read(dir.join(name(TODAY))), "fourth ");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // A file that cannot be moved takes no more: the entry's error lets a repeat try again.
 #[test]
 fn a_full_file_that_cannot_move_reports_an_error() {

@@ -158,7 +158,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   line. A test that expects a line break in a record has to change. A crash log entry has its head and message on one
   line each.
 - On native targets, `logs::AppLogger::log_paths` and `logs::crash::log_paths` give the log files of this run and of
-  earlier ones.
+  earlier ones. A log that was handed over is in neither list while its run goes on.
+- `logs::AppLogger::take_back` returns `false` also when the instance that took the lock has ended, since `<app>.log` is
+  then its log. Before, it returned `true` while the records went to `<app>.1.log`.
 
 ### craft-platform: long file lists, x32 libraries and opened files
 
