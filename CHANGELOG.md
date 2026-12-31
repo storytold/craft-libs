@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a scroll bar's thumb stays with the pointer past the end of its track
+
+- A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the
+  place where it held the thumb. Before, it moved back as soon as the pointer turned around. A view that the app moves
+  during the drag is kept, and the drag goes on from it.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
