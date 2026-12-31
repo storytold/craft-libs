@@ -3057,15 +3057,17 @@ fn a_finger_scroll_keeps_the_modifiers_it_began_with_to_its_end_and_through_its_
             step(&mut fixture, vec![finger(TouchPhase::End, 0.0, Modifiers::NONE)]);
         }
 
-        // A move before the blur still belongs to the zoom. The first event back may be from another scroll.
-        fixture.hold(key);
-        let start = step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, key)]);
-        fixture.hold(Modifiers::NONE);
-        let last = finger(TouchPhase::Move, -10.0, Modifiers::NONE);
-        let before = step(&mut fixture, vec![last, pointer::window_blurred()]);
-        let next = if mac { momentum(TouchPhase::Start, -6.0, Modifiers::NONE) } else { finger(TouchPhase::Move, -6.0, Modifiers::NONE) };
-        let back = step(&mut fixture, vec![Event::WindowFocused(true), pointer::moved(Pos2::new(200.0, 150.0)), next]);
-        assert_eq!((start, before, back), (ZOOMS, ZOOMS, SCROLLS), "{os:?}: a scroll whose start the window missed inherits no zoom key");
+        // The window loses focus while the fingers move, as with Cmd+Space: the scroll goes on as what it was.
+        let on = |mods: Modifiers| if mac { momentum(TouchPhase::Start, -6.0, mods) } else { finger(TouchPhase::Move, -6.0, mods) };
+        for (began, pressed, goes_on) in [(Modifiers::NONE, key, SCROLLS), (key, Modifiers::NONE, ZOOMS)] {
+            fixture.advance(GESTURE_GAP);
+            fixture.hold(began);
+            let start = step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, began)]);
+            fixture.hold(pressed);
+            let blurred = step(&mut fixture, vec![pointer::window_blurred(), finger(TouchPhase::Move, -10.0, pressed)]);
+            let back = step(&mut fixture, vec![Event::WindowFocused(true), pointer::moved(Pos2::new(200.0, 150.0)), on(pressed)]);
+            assert_eq!((start, blurred, back), (goes_on, goes_on, goes_on), "{os:?}: a scroll the window loses focus in, begun with {began:?}");
+        }
 
         // A wheel reports no phases: each notch counts with the keys held at it, one notch after another.
         fixture.advance(GESTURE_GAP);

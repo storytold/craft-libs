@@ -443,7 +443,8 @@ impl<O: Copy> WheelGesture<O> {
 ///
 /// - A finger scroll, a point-unit `Start` from no wheel, keeps the modifiers of that first event through its `Move`s
 ///   to its `End` or `Cancel`. A trackpad's `Move` with no scroll running begins one too: its start was missed.
-/// - Fingers that rest for [`GESTURE_GAP`] seconds and move on begin the scroll anew, with the modifiers held then.
+/// - Fingers that rest for [`GESTURE_GAP`] seconds and move on begin the scroll anew, with the modifiers held then. A
+///   frame that takes that long while they move reads as a rest too.
 /// - A momentum run ([`WheelSource::Momentum`]) goes on with the scroll before it, however late a slow frame reads it.
 ///   One with no scroll before it counts with no modifiers: a momentum run never starts a zoom.
 /// - A wheel reports no phases: each notch (a line or page unit, or [`WheelSource::Wheel`]) counts with its own
@@ -1455,7 +1456,7 @@ mod tests {
         let point = WheelUnit::Point;
         // Each step: the seconds since the last, the event, the modifiers held at it and those it counts with.
         type Step = (f64, WheelPhase, WheelSource, WheelUnit, u8, u8);
-        let cases: [(&str, Vec<Step>); 11] = [
+        let cases: [(&str, Vec<Step>); 18] = [
             (
                 "a key pressed in the scroll or its coast joins neither",
                 vec![
@@ -1532,10 +1533,41 @@ mod tests {
                 "a cancel is the scroll's last event",
                 vec![(0.0, Start, Unknown, point, NONE, NONE), (0.01, Cancel, Unknown, point, KEY, NONE), (0.01, Move, Unknown, point, KEY, KEY)],
             ),
+            (
+                "a cancelled zoom coasts as a zoom",
+                vec![(0.0, Start, Trackpad, point, KEY, KEY), (0.01, Cancel, Trackpad, point, NONE, KEY), (0.01, Move, Momentum, point, NONE, KEY)],
+            ),
+            (
+                "a wheel in points ends a zoom's hold on its keys",
+                vec![
+                    (0.0, Start, Trackpad, point, KEY, KEY),
+                    (0.01, Move, WheelSource::Wheel, point, NONE, NONE),
+                    (0.01, Move, Unknown, point, NONE, NONE),
+                ],
+            ),
+            (
+                "a notch from an unknown device ends a zoom's hold on its keys",
+                vec![(0.0, Start, Unknown, point, KEY, KEY), (0.01, Move, Unknown, WheelUnit::Line, NONE, NONE)],
+            ),
+            (
+                "fingers laid down before they move count with the keys held as they move",
+                vec![(0.0, Start, Trackpad, point, KEY, KEY), (0.01, Start, Trackpad, point, NONE, NONE), (0.01, Move, Trackpad, point, KEY, NONE)],
+            ),
+            (
+                "a long scroll is no rest",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (0.2, Move, Trackpad, point, KEY, NONE),
+                    (0.2, Move, Trackpad, point, KEY, NONE),
+                    (0.2, Move, Trackpad, point, KEY, NONE),
+                ],
+            ),
+            ("a pause of exactly the gap is a rest", vec![(0.0, Start, Unknown, point, NONE, NONE), (GESTURE_GAP, Move, Unknown, point, KEY, KEY)]),
+            ("a clock that breaks is a rest", vec![(0.0, Start, Unknown, point, NONE, NONE), (f64::NAN, Move, Unknown, point, KEY, KEY)]),
         ];
         for (name, steps) in cases {
             let mut mods = WheelMods::<u8>::default();
-            let mut now = 1.0;
+            let mut now = 0.0;
             for (at, (wait, phase, source, unit, held, counts)) in steps.into_iter().enumerate() {
                 now += wait;
                 assert_eq!(mods.read(phase, source, unit, held, now), counts, "{name}: event {at}, {source:?} {phase:?}");
