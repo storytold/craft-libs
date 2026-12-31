@@ -39,14 +39,14 @@ pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_
 }
 
 /// With the app's hold setting: the Hold Shortcuts switch, the delay while it is on, and the sentence that says what
-/// a hold is.
+/// a hold is. A read-only dialog shows the setting and does not change it.
 fn holds(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let Some(setting) = env.holds.as_deref() else { return };
     let (was_on, was_delay, range) = (setting.on, setting.delay, setting.range.clone());
     let words = env.text.words();
     let mut on = was_on;
     let mut delay = Some(was_delay);
-    Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+    Row::new().wrap(true).wrap_width(WrapWidth::Room).enabled(env.options.editable).show(ui, |ui, _| {
         Switch::new(Bind::bound(&mut on)).label(words.hold_shortcuts.clone()).id_salt("holds").show(ui);
         if was_on {
             let label = words.hold_delay.clone();

@@ -23,6 +23,8 @@ pub(crate) mod list_manager;
 pub(crate) mod long_value;
 pub(crate) mod new_document;
 pub(crate) mod new_document_orientation;
+pub(crate) mod new_document_save_escape;
+pub(crate) mod new_document_saved_right_click;
 pub(crate) mod param_tabs;
 pub(crate) mod param_targets;
 pub(crate) mod params;
