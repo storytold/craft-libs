@@ -459,7 +459,7 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
             changed = true;
             if let Some(at) = left.saved.iter().position(|card| card.source == CardSource::Saved(id)) {
                 left.saved.remove(at);
-                if let Some(selected) = session.card {
+                if let Some(selected) = session.card.or(left.selected_saved.take()) {
                     if selected == at {
                         session.card = left.saved.len().checked_sub(1).map(|last| at.min(last));
                         if let Some(next) = session.card {

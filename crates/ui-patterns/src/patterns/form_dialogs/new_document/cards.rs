@@ -95,6 +95,8 @@ pub(super) struct Left<S> {
     pub(super) delete: Vec<PresetId>,
     /// The usable Saved cards in display order, for picking a replacement after a delete.
     pub(super) saved: Vec<DocumentCard<S>>,
+    /// The row selected by the list, including a match inferred from the draft.
+    pub(super) selected_saved: Option<usize>,
 }
 
 /// The cards as a display order keyed by position.
@@ -201,6 +203,7 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         if session.tab != TabId::Saved || !left.delete.is_empty() {
             use crate::runtime::focus::{self, FocusTarget};
             focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
+            left.selected_saved = selected;
             left.saved = cards;
         }
     } else {

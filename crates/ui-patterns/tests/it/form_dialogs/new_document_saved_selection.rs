@@ -10,6 +10,27 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 #[trial]
+fn deleting_a_saved_row_matched_by_the_draft_loads_its_replacement() {
+    let mut first = DocumentOptions::default();
+    first.size = PixelSize::new(840, 600);
+    let mut second = first.clone();
+    second.size = PixelSize::new(920, 600);
+    let mut library = PresetLibrary::new();
+    library.add(&GroupPath::root(), "Banner", first.clone()).unwrap();
+    library.add(&GroupPath::root(), "Poster", second).unwrap();
+    let options = Rc::new(RefCell::new(first));
+    let held = Rc::clone(&options);
+    let mut tab = "saved".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut *held.borrow_mut())).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let delete = fixture.by_label("Delete").expect("Delete for the matching row");
+    fixture.click(&delete).idle(10);
+    assert_eq!(options.borrow().size.width, 920);
+}
+
+#[trial]
 fn saved_tab_applies_the_first_card_and_loads_a_replacement_on_delete() {
     let mut library = PresetLibrary::new();
     for (name, width) in [("Banner", 840), ("Poster", 920), ("Sign", 960)] {
