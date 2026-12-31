@@ -47,7 +47,8 @@ captured output.
   (storytold/pdfcraft#3752). A tray the job names wins, as does one in the user's `lpoptions`
   defaults, which `lp` adds to every job. `apply_queue_defaults` puts the same choice in the
   driver's tray option: `AUTO_SELECT` (an empty keyword, which `lp_args` never sends), labelled
-  "Auto Select", first and as the default unless the user's defaults name another tray. Apps
+  "Auto Select", first and as the default unless the user's defaults name another tray. Options
+  listed by `lpoptions` because no local PPD gives any don't get this choice. Apps
   may show their own translation of the label. Other CUPS builds don't know `AP_D_InputSlot`,
   so Linux jobs are unchanged.
 - **Flatpak:** the Freedesktop runtime has libcups but not `lpstat`/`lp`/`lpoptions`, so the app
@@ -58,9 +59,12 @@ captured output.
   - `--system-talk-name=org.freedesktop.Avahi`: driverless network printers (`lpstat -e`).
     Without it the list keeps the spooler's queues and loses only those.
   - `lp`: submitting jobs.
-  - Driver options (`printer_options`) come from the queue's PPD in `/etc/cups/ppd`; `lpoptions`
-    only marks which choices are current. Flatpak reserves `/etc`, so the host's PPDs, and with
-    them these options, are out of reach in a Flatpak whether or not `lpoptions` is there.
+  - `lpoptions` and `--share=network`: driver options (`printer_options`). For a queue of the
+    local scheduler they come from its PPD in `/etc/cups/ppd`, and `lpoptions` marks the current
+    choices. When that PPD gives none of them, as in a Flatpak, where the host's
+    `/etc` is hidden, or for a queue on a remote server, the options and their choices come from
+    `lpoptions -p NAME -l`. With CUPS 2.4.7 and only `--socket=cups`, `lpoptions` can't get the
+    PPD ("No printer-uri found") and the list is empty.
   - `--filesystem=~/.cups:ro`: the user's default printer and saved options, and a server named
     in their `client.conf`. A network server also needs `--share=network`. A server named only
     in the host's `/etc/cups/client.conf` is invisible in the sandbox, as is all of `/etc`;
@@ -76,7 +80,7 @@ captured output.
   support, which can wait on the device (a networked printer in power save); `printer_queues`
   lists the same queues without asking any driver, so a Print dialog's list never waits on a
   device, and `two_sided(name)` asks the driver of just the printer picked. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
-  page sizes; empty elsewhere, where a CUPS queue's papers are in `printer_options`). A job asks the
+  page sizes; empty elsewhere, where `cups::media_catalog` lists a CUPS queue's papers). A job asks the
   driver too before it is sent; `submit_cancellable` with a
   `Cancel` token lets the app stop a job still waiting on it, and a cancelled job is never
   sent. A job is drawn as vectors by the in-box `Windows.Data.Pdf` with Direct2D
@@ -113,10 +117,20 @@ captured output.
   scope and rejects missing, changed or conflicting bindings before submission.
   When the driver exposes no usable duplex default, the ticket leaves it unspecified. Driver-specific defaults remain in Windows printer
   preferences (`rundll32 printui.dll`, the one process this crate starts, and only when asked).
+- **PostScript printers on Windows:** `postscript::submit` sends a PostScript program that the
+  caller made to the printer unchanged, so the named inks in it (a `CutContour` separation, spot
+  colors) keep their names. `postscript::is_postscript` tells whether the printer takes one: its
+  driver is `PSCRIPT5.DLL` or has a PPD file. The answer is `None` when the driver can't be read
+  or is not installed on this computer. `postscript::prefetch` asks ahead of time while a Print
+  dialog is open, and `postscript::resolve` names the default printer for both calls. The program
+  sets copies, paper, tray and duplex; the driver's settings do not apply. If a job fails after
+  it starts, the spooler is asked to delete it. The error tells when the spooler did not accept that
+  request. An accepted request does not confirm that printing stopped: a printer set to print
+  directly may print part of the job.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 
-Windows jobs briefly use a file in a private temporary folder (random name, this user's only),
+Windows PDF jobs briefly use a file in a private temporary folder (random name, this user's only),
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal
 package statuses are errors, including failures received after every sheet was processed.
@@ -124,6 +138,8 @@ Before writing that file, the Windows PDF path gives embedded TrueType and OpenT
 distinct names so an installed font cannot substitute its glyphs for the subset's glyphs
 (storytold/pdfcraft#3132). The spool copy preserves the fonts' glyph numbers and encodings.
 Encrypted PDFs and font programs that cannot be rewritten keep their original names.
+A PostScript job uses no file, and `postscript::submit` returns once the spooler has the job,
+without following it to the printer.
 
 The Windows spool copy also tiles large image XObjects below the renderer's 2²²-pixel
 downsampling threshold before renaming embedded fonts. It keeps the original sample depth
@@ -159,6 +175,38 @@ a failed `StartDoc` are `Failure::NotSubmitted` for the first copy; every other 
 `Failure::OutcomeUnknown`. The output is raster: text and vector art reach the printer as pixels, so
 the route does not suit cutters, engravers or plotters, which follow vector paths.
 
+`submit_drawn` prints sheets the application draws itself. The application implements
+`SheetPainter`: `open` gets the PDF as it will print, and `paint` draws one sheet into the page
+through `rgb::Document`, as an enhanced metafile (`play_metafile`) or as pixels. The driver gets the
+metafile's lines and curves as vector calls, so an engraver, cutter or plotter can follow them. The
+job is sent with the driver's DEVMODE, not a PrintTicket. craft-print starts from the settings chosen in the
+driver's dialog, or else from the user's own settings for the printer, and sets the public fields
+for the paper, orientation, sides and color of the job. It also sets a scale of 100% and one page
+per sheet where the settings have those fields. The driver completes them before anything is sent. The job is refused when no paper of the sheet's
+size (to one point) comes back, when the driver drops the two-sided or color setting, or when it
+scales the job; with shrink-to-fit the user's own paper is used when no paper of the sheet's size
+does. A driver can keep options such as a booklet or several pages on a sheet in its private
+settings. Those stay as the user chose them. The application draws
+every copy, so the driver is asked for one. Several pages on a sheet, binding or stapling would then
+join the copies. For more than one copy craft-print has the driver convert the settings to a
+PrintTicket, and refuses the job when the ticket has one of these options, when its settings for the
+sides contradict each other or name a choice craft-print does not know, or when it cannot be read.
+When neither the ticket nor the driver's DEVMODE has a setting for the sides, the copies count as
+one-sided. An option that the driver reports only under
+a name of its own is not found. `submit_drawn` returns once the spooler has the job. An
+error before the spooler job exists is `Failure::NotSubmitted`; every later one is
+`Failure::OutcomeUnknown` with the job's ID.
+
+`cargo run -p craft-print --example draw_through_gdi -- "Printer"` draws a test sheet of lines this
+way.
+
+`draw_refused` prints with `submit_drawn` a job that `submit_cancellable_with_receipt` refused. It
+draws the job only when the failure is `Failure::NotSubmitted`, the job was not canceled, and
+`xps_driver(name)` is `Some(false)`. Otherwise it returns the failure it was given. An application
+calls it itself; the other submission functions never do. The failure is `Failure::NotSubmitted`
+when Windows does not create the XPS job for the printer or its PDF renderer is missing. Until
+Windows is asked to create the drawn job, the same `Cancel` stops it.
+
 A missing completion notification times out after two minutes after the native print control
 is closed and requests cancellation. Calls into a driver and interactive output-file dialogs
 are not covered by this notification timeout. Windows answers when the job is in
@@ -181,7 +229,7 @@ duplex default; `Some(Duplex::Off)` forces simplex. `Job::scaling` defaults to `
 callers exporting arbitrary document sizes can choose `Scaling::ShrinkToFit`. Exact mode reports
 a driver paper-size mismatch. On Windows `command_preview` describes the in-process job
 (`xps-print`, then the printer and options as `key=value`) instead of a command line. The crate
-does not provide PostScript output, separations, trapping or colour-managed device rendering.
+does not make PostScript, separations, trapping or colour-managed device rendering.
 
 Windows shrink-to-fit refuses pages with annotations when their geometry needs fitting.
 Callers must flatten annotation appearances into page content first. Exact-size printing and
@@ -238,7 +286,11 @@ The dialog does not open on the job's two-sided choice, so when the job later le
 open, the dialog's settings decide it; grey kept in the dialog does the same once grayscale is
 off. `driver_settings_dialog_choices` returns the color and two-sided choice of the new settings
 (`DriverChoices`, also `DriverSettings::choices`), so an app can show them in its own Grayscale
-and two-sided controls. The driver's other options, vendor options and private
+and two-sided controls. `driver_settings_dialog_sheet` returns the paper and orientation the user
+changed in the dialog (`DriverSheet`: the upright paper's size in micrometers, and whether it is
+turned), so an app can set its own paper controls to them. What the dialog returns as it opened
+on it is `None`, and the size is also `None` when the driver names a paper that it does not list
+and gives no size. The driver's other options, vendor options and private
 settings included, are kept, so a driver that also keeps pages per sheet in its private
 settings can still apply it from there. The dialog's borderless choice is kept too, and on a
 driver that enlarges the page for borderless printing it changes the printed size. The checks
@@ -295,6 +347,22 @@ areas using the same serialized PrintTicket provider as submission. It reports u
 sheets and measures the first 64. Use `WindowsPaper::conservative_margins` for a size-based
 preview when several driver options share the same size, including a borderless option.
 Request the catalog on a worker because a driver may take time to respond.
+
+`windows_paper_sizes(queue)` lists the sizes in one driver's PrintCapabilities, up to 1024, with
+sides under 1 inch included and no margin queries. A custom size, the PostScript custom size
+included, is marked `custom` and has the size of the paper in the user's Printing Preferences, or
+in the printer's defaults when Windows gives no preferences for the user. A custom size has another
+paper's size while those settings choose that paper, and is left out when the driver gives no
+usable size for them. A roll, which fixes one side, is left out when the settings' paper does not
+have that side. Sizes with a side that is missing, zero, negative or over 200 inches are left out,
+except a standard paper with one side missing or zero. It is listed at its standard size when a job on
+that size prints on it: the driver's option is one of the Print Schema keywords for A0 to A5, Letter,
+Legal, Tabloid, ANSI C to E and ARCH A to E, the known side is within 0.25 mm of the standard side
+before and after rounding the standard side to the nearest hundredth of a point, the driver's name,
+if it gives one, is that paper's, and no other option of the driver fits the size as well.
+`windows_paper_catalog`, `printer_papers` and `windows_paper_choices` infer a standard size by
+the same rule, and the paper choice has no `form`.
+The result is `None` when the driver can't be read. Call it on a worker too.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;

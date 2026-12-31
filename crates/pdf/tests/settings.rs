@@ -110,6 +110,18 @@ fn checks_refuse_what_a_writer_cant_honour() {
     }
     assert!(with(|s| (s.standard, s.compatibility, s.create_layers) = (Standard::PdfX4, Compatibility::Pdf16, true)).check(&()).is_ok());
 
+    // Tags in a PDF 1.3 file.
+    for (standard, version) in
+        [(Standard::None, Compatibility::Pdf13), (Standard::PdfX1a, Compatibility::Pdf14), (Standard::PdfX3, Compatibility::Pdf13)]
+    {
+        refused(with(|s| (s.standard, s.compatibility, s.tagged) = (standard, version, true)), "taggedVersion");
+    }
+    for (standard, version) in
+        [(Standard::None, Compatibility::Pdf14), (Standard::PdfA2b, Compatibility::Pdf17), (Standard::PdfX4, Compatibility::Pdf16)]
+    {
+        assert!(with(|s| (s.standard, s.compatibility, s.tagged) = (standard, version, true)).check(&()).is_ok(), "{standard:?} at {version:?}");
+    }
+
     // Passwords.
     for sec in [security("pw", ""), security("", "pw")] {
         refused(with(|s| (s.standard, s.compatibility, s.security) = (Standard::PdfX4, Compatibility::Pdf16, sec)), "standardPassword");
@@ -155,6 +167,25 @@ fn options_not_applied_yet_come_back_as_setting_notes() {
     assert_eq!(ids(with(|s| s.security.copy = false)), ["permissionsNeedPassword"]);
 }
 
+/// A password at PDF 1.3 is accepted, as other writers accept it, and always comes with the warning that its 40-bit
+/// key does not protect the file: with either password, and at no other version.
+#[test]
+fn passwords_at_pdf_1_3_are_kept_and_always_warned_about() {
+    let weak = |s: &PdfSettings| s.warnings(&Catalog).into_iter().filter(|w| w.id == "weakKey").collect::<Vec<_>>();
+    for sec in [security("open", ""), security("", "own"), security("open", "own")] {
+        let s = with(|s| (s.compatibility, s.security) = (Compatibility::Pdf13, sec.clone()));
+        assert_eq!(s.security.check(s.standard, s.compatibility), Ok(()), "{sec:?}");
+        let warned = weak(&s);
+        assert_eq!(warned.len(), 1, "{sec:?}");
+        assert_eq!(warned[0].value("version"), Some(Compatibility::Pdf13.label()));
+        assert!(warned[0].message.contains(Compatibility::Pdf13.label()), "{}", warned[0].message);
+        for c in [Compatibility::Pdf14, Compatibility::Pdf15, Compatibility::Pdf16, Compatibility::Pdf17, Compatibility::Pdf20] {
+            assert!(weak(&with(|s| (s.compatibility, s.security) = (c, sec.clone()))).is_empty(), "{c:?}");
+        }
+    }
+    assert!(weak(&with(|s| s.compatibility = Compatibility::Pdf13)).is_empty(), "no password, nothing encrypted");
+}
+
 #[test]
 fn built_in_presets() {
     let all = builtin_presets(APP);
@@ -172,6 +203,12 @@ fn built_in_presets() {
     assert!(all.iter().any(|p| p.settings.standard == Standard::PdfX4));
     assert_eq!(builtin_preset("default", APP), Some(all[0].clone()));
     assert_eq!(builtin_preset("no such preset", APP), None);
+}
+
+#[test]
+fn high_quality_print_uses_document_bleed() {
+    let preset = builtin_preset("High Quality Print", APP).unwrap();
+    assert!(preset.settings.bleed.use_document);
 }
 
 #[test]

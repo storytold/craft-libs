@@ -242,7 +242,8 @@ impl<'a, T: Value + 'static> ToolbarDrawer<'a, T> {
     }
 
     /// The control that opened the drawer, the rail's Edit Toolbar button (`ToolRailOutput::edit_toolbar`): the focus
-    /// returns to it when the drawer closes. The drawer still hangs from the rail.
+    /// returns to it when the drawer closes. The drawer still hangs from the rail: it stays open while a scroll of the
+    /// rail, or a footer that grows, leaves the button out of the rail's view, and closes when the button is disabled.
     pub fn opened_by(mut self, opener: &Response) -> Self {
         self.opener = Some(opener.clone());
         self
@@ -365,7 +366,6 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
         let mut leave = false;
         let mut restore = false;
         let layout = env.view().keyboard_layout();
-        let chord_of = |command: &ResolvedCommand| command.chord.as_ref().map(|chord| chord.display_for(os, layout));
         let key_of = |id: &T| {
             groups
                 .iter()
@@ -390,7 +390,9 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                 overlay.fit = Overlay::dialog().fit;
                 overlay
             })
-            .dismiss(Dismiss::new().focus_left(false))
+            // The rail's rect takes in the padding under its view, where a scroll or a taller footer can leave the
+            // Edit Toolbar button hidden; the drawer stays open, and still closes when the button is disabled.
+            .dismiss(Dismiss::new().focus_left(false).opener_out_of_view(false))
             .collection_body();
         let shown = popover.show(ui, |ui, _| {
             let accepts = |drag: &ToolDrag| matches!(drag, ToolDrag::Rail { .. });
@@ -484,10 +486,7 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                                     let tip = if on_toolbar(toolbar, id, true) { &words.on_toolbar_tip } else { &words.on_toolbar_grouped_tip };
                                     row = row.ink(RowInk::Disabled).trailing_named(words.on_toolbar.clone(), tip.clone());
                                 }
-                                match chord_of(command) {
-                                    Some(chord) => row.trailing(chord),
-                                    None => row,
-                                }
+                                row.trailing_chords(command.chords.iter().map(|chord| (chord.display_for(os, layout), chord.spoken(os))))
                             }
                         });
                         let empty = searchable && !query.trim().is_empty() && count.get() == 0 && no_matches.is_some();

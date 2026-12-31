@@ -11,7 +11,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{Alert, ButtonPlace, ChildDialog, DialogId, DialogResult, DialogStack, FieldRefusal, HostedAlert, StackDialog, dialog_id};
 use craft_ui::patterns::form_dialogs::FormDialog;
-use craft_ui::patterns::presets::PresetSource;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
@@ -23,7 +23,7 @@ use egui::{Context, Rect, Response, Ui, Vec2};
 use super::contour::ContourSampler;
 use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
-use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput};
+use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput, PatternPickerFn};
 use crate::layer_style::{
     Contour, EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
@@ -109,11 +109,18 @@ type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + S
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
+    /// The least size. The frame stands at the edge of the rect: a padding only makes the square larger.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The side of the framed square.
-    side: f32,
-    gap: f32,
+    pub metrics: Metrics,
+    /// The least side of the framed square: a side button with the frame and the gap round it. A wider gap makes it larger.
+    pub side: f32,
+    /// The gap between the frame and the picture.
+    pub gap: f32,
+}
+
+/// The side of a frame round a picture as large as a side button, `gap` from it.
+fn framed(tokens: &craft_ui::style::UiTokens, gap: f32) -> f32 {
+    tokens.size.dialog.side_button + 2.0 * (gap + tokens.stroke.thin)
 }
 
 /// The preview swatch: the host's painting of the draft's style, in a square. It shows a picture and takes no input.
@@ -153,14 +160,14 @@ impl Component for PreviewSwatch<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PreviewSwatchStyleKey) -> PreviewSwatchStyle {
         let gap = cx.tokens.space.gap.tight;
-        let side = cx.tokens.size.dialog.side_button + 2.0 * (gap + cx.tokens.stroke.thin);
-        PreviewSwatchStyle { metrics: Metrics::new(), side, gap }
+        PreviewSwatchStyle { metrics: Metrics::new(), side: framed(cx.tokens, gap), gap }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         // The footer measures height before the button labels settle its width. A wider label must
         // not grow the square past the height the footer reserved on its first pass.
-        cx.picture_size(cx.style.side, cx.style.side, |width| width)
+        let side = cx.style.side.max(framed(cx.tokens, cx.style.gap));
+        cx.picture_size(side, side, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -203,12 +210,15 @@ pub struct HostedLayerStyle {
     blend_modes: Vec<Entry<String>>,
     blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
+    group_titles: Option<HashMap<EffectKind, Label>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
     gradient_presets: Vec<(String, GradientStops)>,
     gradient_groups: Vec<GradientPresetGroup>,
     gradient_dialog: bool,
+    blend_if_ramp_ends: Vec<Srgba>,
     canvas: Option<egui::Id>,
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
@@ -239,12 +249,15 @@ impl HostedLayerStyle {
             blend_modes: Vec::new(),
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: Vec::new(),
             sampler: None,
             styles: None,
             gradient_presets: Vec::new(),
             gradient_groups: Vec::new(),
             gradient_dialog: false,
+            blend_if_ramp_ends: Vec::new(),
             canvas: None,
             preview_thumb: None,
             asks: Vec::new(),
@@ -304,6 +317,20 @@ impl HostedLayerStyle {
         self
     }
 
+    /// [`LayerStyleDialog::pattern_picker`].
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
+    }
+
+    /// [`LayerStyleDialog::group_titles`].
+    #[must_use]
+    pub fn group_titles(mut self, titles: HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
+        self
+    }
+
     /// [`LayerStyleDialog::user_contours`].
     #[must_use]
     pub fn user_contours(mut self, contours: Vec<Contour>) -> Self {
@@ -350,6 +377,13 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn gradient_dialog(mut self, on: bool) -> Self {
         self.gradient_dialog = on;
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_ramp_ends`].
+    #[must_use]
+    pub fn blend_if_ramp_ends(mut self, colors: Vec<Srgba>) -> Self {
+        self.blend_if_ramp_ends = colors;
         self
     }
 
@@ -447,12 +481,15 @@ impl StackDialog for HostedLayerStyle {
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             styles,
             gradient_presets,
             gradient_groups,
             gradient_dialog,
+            blend_if_ramp_ends,
             canvas,
             preview_thumb,
             asks,
@@ -493,7 +530,8 @@ impl StackDialog for HostedLayerStyle {
                     .user_contours(user_contours.as_slice())
                     .gradient_presets(gradient_presets.as_slice())
                     .gradient_groups(gradient_groups.as_slice())
-                    .gradient_dialog(*gradient_dialog);
+                    .gradient_dialog(*gradient_dialog)
+                    .blend_if_ramp_ends(blend_if_ramp_ends.as_slice());
                 if let Some(names) = blend_if_names.as_deref() {
                     body = body.blend_if_names(names);
                 }
@@ -505,6 +543,12 @@ impl StackDialog for HostedLayerStyle {
                 }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    body = body.pattern_picker(adjust);
+                }
+                if let Some(titles) = group_titles.as_ref() {
+                    body = body.group_titles(titles);
                 }
                 if let Some(sampler) = *sampler {
                     body = body.sampler(sampler);
@@ -614,6 +658,7 @@ impl StackDialog for HostedLayerStyle {
                         }
                     }
                 }
+                self.draft.end_left_pattern_drag();
                 Ok(())
             }
             "preview" => {
@@ -678,6 +723,20 @@ impl StackDialog for HostedLayerStyle {
         }
     }
 
+    /// Sets the fields in turn, each over the draft the ones before it left. A refusal puts back the draft as it was
+    /// before the first, without an effect a `page` of the list added, and drops what the list asked of the app.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let (draft, asked) = (self.draft.clone(), self.asks.len());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.draft = draft;
+                self.asks.truncate(asked);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn cancelled(&mut self, _: &Context) {
         self.draft.end_drag();
     }
@@ -685,5 +744,38 @@ impl StackDialog for HostedLayerStyle {
     #[cfg(feature = "screen-testing")]
     fn story_facts(&self) -> craft_ui::testing::StoryOutput {
         self.facts.clone()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::env::{Overrides, with_env};
+    use craft_ui::style::Adjust;
+    use craft_ui::testing::relations::equals_token;
+    use craft_ui::testing::{Fixture, trial};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// What `WIDE_GAP` adds to the gap on each side of the picture.
+    const WIDER: f32 = 10.0;
+    static WIDE_GAP: Adjust<PreviewSwatchStyle> = Adjust::new("test.preview-gap", |style, _| style.gap += WIDER);
+
+    #[trial]
+    fn a_wider_gap_makes_the_preview_square_larger_round_the_same_picture() {
+        let side = |change: fn(&mut Overrides)| {
+            let side = Rc::new(Cell::new(0.0));
+            let seen = Rc::clone(&side);
+            let mut fixture = Fixture::new(move |ui| {
+                craft_ui::layout_components::Stack::new().show(ui, |ui, _| {
+                    seen.set(with_env(ui, change, |ui| PreviewSwatch::sample().show(ui)).rect.height());
+                });
+            });
+            fixture.settle();
+            side.get()
+        };
+        let grown = side(|scope| _ = scope.adjust(&WIDE_GAP)) - side(|_| {});
+        assert!(equals_token(grown, WIDER + WIDER), "the square grows by {grown}");
     }
 }

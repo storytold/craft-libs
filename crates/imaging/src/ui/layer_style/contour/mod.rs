@@ -9,18 +9,19 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use craft_behavior::{EditEvents, Mixed};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, EditResponse, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, EditResponse, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _, style_of};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{PickerField, PresetEvent, PresetFns, PresetFooterEvent, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft_ui::primitives::{ContentPainterCx, FacePaint};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::DataChannel;
 use egui::{Rect, Response, Ui};
 
 pub use editor::ContourEditorDialog;
 
 use crate::layer_style::{Contour, ContourPoint};
-use crate::ui::curve::{Curve, CurveDomain, PlotLook, paint_preview};
+use crate::ui::curve::{Curve, CurveDomain, CurvePreview, paint_preview};
 use crate::ui::histogram::ChannelColor;
 
 craft_ui::words! {
@@ -205,8 +206,8 @@ fn paint_thumbnail(painter: &ContentPainterCx<'_>, rect: Rect, curve: &Curve, sa
     });
     // Inset by the curve's half width only, so its ends stay inside the frame.
     let cx = painter.style_cx();
-    let look = PlotLook::new(&cx).with_pad(cx.tokens.stroke.medium / 2.0);
-    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Neutral, CurveDomain::Tone);
+    let look = style_of(&cx, &CurvePreview::new(Label::default(), curve)).look.clone().with_pad(cx.tokens.stroke.medium / 2.0);
+    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Channel(DataChannel::Luma), CurveDomain::Tone);
 }
 
 /// The contour as a curve in levels.

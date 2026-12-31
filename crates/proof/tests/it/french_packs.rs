@@ -51,7 +51,7 @@ fn french_packs_regions_reload_and_original_ranges() {
 }
 
 fn check_locales(defaults: Options, strict: Options) {
-    for tag in ["fr", "fr-FR", "fr-CA", "fr-BE", "fr-CA-u-nu-latn", "fr-u-ca-gregory"] {
+    for tag in ["fr", "fr-FR", "fr-CA", "fr-BE", "fr-CA-u-nu-latn", "fr-u-ca-gregory", "fra-CA", "fre_FR"] {
         let lang = ProofLang::from_tag(Some(tag));
         assert!(matches!(lang, ProofLang::Pack(_)), "{tag}");
         assert!(craft_proof::has_dictionary(Some(tag)), "{tag}");

@@ -510,11 +510,13 @@ pub struct ColorPanel<'a> {
     layout: ColorPanelLayout,
     wells: Option<([PairWell; 2], Bind<'a, Well>)>,
     buttons: Option<[Label; 2]>,
+    default_colors: [Option<Srgba>; 2],
     edited: Option<Option<PickedColor>>,
     shown: Option<ColorPanelShown>,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
     recent_labels: &'a [Option<Label>],
+    recent_drawn: &'a [Srgba],
     recent_room: usize,
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
@@ -537,11 +539,13 @@ fn recent_setup<P: Send + Sync + 'static>(map: impl Fn(usize) -> Option<P> + Sen
 struct Inputs<'a> {
     wells: Option<&'a [PairWell; 2]>,
     buttons: Option<&'a [Label; 2]>,
+    default_colors: [Option<Srgba>; 2],
     edited: Option<&'a Option<PickedColor>>,
     shown: &'a ColorPanelShown,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
     recent_labels: &'a [Option<Label>],
+    recent_drawn: &'a [Srgba],
     recent_room: usize,
     recent_setup: Option<&'a RecentSetup>,
 }
@@ -559,11 +563,13 @@ impl<'a> ColorPanel<'a> {
             layout: ColorPanelLayout::default(),
             wells: None,
             buttons: None,
+            default_colors: [Some(Srgba::WHITE), Some(Srgba::BLACK)],
             edited: None,
             shown: None,
             recent: None,
             recent_models: &[],
             recent_labels: &[],
+            recent_drawn: &[],
             recent_room: 0,
             recent_setup: None,
             gamut: None,
@@ -622,6 +628,13 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The default fill and stroke that the glyph of the [`ColorPanelLayout::FillStroke`] layout's default button
+    /// shows, the fill in front; a missing colour draws a No Color mark. A white fill and a black stroke by default.
+    pub fn default_colors(mut self, fill_stroke: [Option<Srgba>; 2]) -> Self {
+        self.default_colors = fill_stroke;
+        self
+    }
+
     /// The colour the rows edit, with its model values; `None` disables the rows (mixed, None, a pattern). The edited
     /// well's colour by default.
     /// Explicit components take precedence over remembered values for their model, including when the host uses a
@@ -658,6 +671,14 @@ impl<'a> ColorPanel<'a> {
     /// named by the hex of its sRGB.
     pub fn recent_labels(mut self, labels: &'a [Option<Label>]) -> Self {
         self.recent_labels = labels;
+        self
+    }
+
+    /// The color each Recent Colors chip draws in place of its own, in the order of [`recent`](Self::recent), for a host
+    /// that previews how a color comes out (its nearest printable one). A chip past the end of `colors` draws its own.
+    /// Display only: a pick, the selected chip, the names and the accessible values keep the colors of `recent`.
+    pub fn recent_drawn(mut self, colors: &'a [Srgba]) -> Self {
+        self.recent_drawn = colors;
         self
     }
 
@@ -700,11 +721,13 @@ impl<'a> ColorPanel<'a> {
             layout,
             wells,
             buttons,
+            default_colors,
             edited,
             shown: rows,
             recent,
             recent_models,
             recent_labels,
+            recent_drawn,
             recent_room,
             recent_setup,
             gamut,
@@ -746,11 +769,13 @@ impl<'a> ColorPanel<'a> {
                 inputs: Inputs {
                     wells: wells.as_ref(),
                     buttons: buttons.as_ref(),
+                    default_colors,
                     edited: edited.as_ref(),
                     shown: rows.as_ref().unwrap_or(&default_rows),
                     recent,
                     recent_models,
                     recent_labels,
+                    recent_drawn,
                     recent_room,
                     recent_setup: recent_setup.as_ref(),
                 },
@@ -1194,7 +1219,7 @@ impl Body<'_> {
             ColorPanelLayout::FillStroke => {
                 let [swap, default] =
                     self.inputs.buttons.cloned().unwrap_or_else(|| [self.words.swap_colors.clone(), self.words.default_colors.clone()]);
-                pair.swap_button(swap).default_button(default)
+                pair.swap_button(swap).default_button(default).default_button_colors(self.inputs.default_colors)
             }
         };
         let pair = pair.show(ui);

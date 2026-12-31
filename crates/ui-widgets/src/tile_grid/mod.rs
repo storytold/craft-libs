@@ -142,7 +142,7 @@ pub enum TileFlag {
 }
 
 /// What a corner badge shows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BadgeKind {
     /// A glyph on a neutral pill.
@@ -152,7 +152,7 @@ pub enum BadgeKind {
 }
 
 /// A corner of the picture, logical: Start and End swap in a right-to-left interface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BadgeSlot {
     /// The reading start's top corner.
@@ -166,7 +166,7 @@ pub enum BadgeSlot {
 }
 
 /// A corner badge. Badges of one slot stack toward the middle of the picture and never lie over the check box.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct TileBadge {
     /// The corner.

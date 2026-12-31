@@ -5,7 +5,7 @@
 mod hover;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) mod trials;
 
 use crate::canvas::canvas_space;
@@ -249,26 +249,30 @@ impl From<Tone> for OutlineColor {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OutlineStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The line colour of a shape the host gives no colour: the accent as a bare line.
-    line: StyleColor,
-    /// The colour of the halo under that line, and its width.
-    halo: StyleColor,
-    thick: f32,
-    /// The width of a hover line and of a dashed selection line.
-    medium: f32,
-    /// The width of a solid selection line.
-    thin: f32,
+    pub line: StyleColor,
+    /// The colour of the halo under that line.
+    pub halo: StyleColor,
+    /// The width of the halo under a medium line; the key object's halo reaches as far past its line.
+    pub thick: f32,
+    /// The width of a hover line, of a dashed selection line and of a line over a halo.
+    pub medium: f32,
+    /// The width of a solid selection line in a colour or tone, and of a faint one.
+    pub thin: f32,
     /// The width of the key object's line.
-    heavy: f32,
-    /// The length of a dash and of the gap after it.
-    dash: f32,
-    gap: f32,
-    /// The line colour of a faint outline.
-    faint: StyleColor,
+    pub heavy: f32,
+    /// The length of a dash of a dashed line: `stroke.dash`.
+    pub dash: f32,
+    /// The gap between a dashed line's dashes: `stroke.dash_gap`.
+    pub gap: f32,
     /// The line colour of a selection outline given a tone: the tone's ink.
-    tone: Option<StyleColor>,
+    pub tone: Option<StyleColor>,
+    /// Where the hover line of a rectangle lies. `None` keeps the outline's own ([`HoverOutline::rect_line`]).
+    pub rect_line: Option<HoverRectLine>,
 }
 
 fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
@@ -283,8 +287,8 @@ fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
         heavy: stroke.heavy,
         dash: stroke.dash,
         gap: stroke.dash_gap,
-        faint: cx.color(cx.tokens.color.overlay.grid),
         tone: tone.map(|t| cx.tone(t)),
+        rect_line: None,
     }
 }
 
@@ -529,7 +533,7 @@ impl Component for HoverOutline {
         let painter = ui.content_painter(cx);
         let style = &cx.style;
         match (shape, self.color, cx.resolved.enabled) {
-            (HoverShape::Rect(rect), _, _) if self.rect_line == HoverRectLine::EdgePixels => {
+            (HoverShape::Rect(rect), _, _) if style.rect_line.unwrap_or(self.rect_line) == HoverRectLine::EdgePixels => {
                 let (line, width) = edge_pixel_line(&view, *rect, cx.ctx.pixels_per_point());
                 let color = self.color.map_or(style.line.egui(), |color| color.0);
                 painter.painter.add(Shape::closed_line(view.quad(line).to_vec(), Stroke::new(width, color)));
@@ -594,7 +598,8 @@ pub struct SelectionOutline<'a> {
     key: Option<&'a BezPath>,
     /// The revision of the paths and the key: while it holds, the view, the colour and the look, the stroked shapes
     /// are kept in control memory and reused, and a pan by whole device pixels moves them instead of flattening the
-    /// paths again. The host changes it whenever a path changes. Without it the shapes are built every pass.
+    /// paths again (a dashed outline, while the view stays inside the area it was dashed for). The host changes it
+    /// whenever a path changes. Without it the shapes are built every pass.
     #[prop]
     revision: Option<u64>,
 }
@@ -618,6 +623,8 @@ struct OutlineKey {
 struct OutlineShapes {
     key: Option<OutlineKey>,
     centre: Point,
+    /// The screen area the dashes were cut to, moved along with the shapes; `None` before the first build.
+    clip: Option<egui::Rect>,
     shapes: Arc<Vec<Shape>>,
 }
 
@@ -664,8 +671,8 @@ impl SelectionOutline<'_> {
         self.color.or(style.tone.map(|color| DataColor::new(color.egui())))
     }
 
-    /// The shapes of the paths, then of the key path, under `view`.
-    fn build(&self, view: &CanvasView, style: &OutlineStyle) -> Vec<Shape> {
+    /// The shapes of the paths, then of the key path, under `view`; dashes are cut to `clip`.
+    fn build(&self, view: &CanvasView, style: &OutlineStyle, clip: egui::Rect) -> Vec<Shape> {
         let mut shapes = Vec::new();
         for path in self.paths {
             for (mut points, closed) in path_runs(view, path) {
@@ -685,7 +692,7 @@ impl SelectionOutline<'_> {
                             points.extend(points.first().copied());
                         }
                         let color = self.line_color(style).map_or(style.line.egui(), |color| color.0);
-                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color));
+                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color, clip));
                     }
                 }
             }
@@ -744,14 +751,21 @@ impl Component for SelectionOutline<'_> {
             if shift == Vec2::ZERO {
                 return;
             }
-            if whole(shift.x) && whole(shift.y) {
+            // Dashes exist only inside the area they were cut to (`kit::dashed`): once a pan brings path from outside
+            // it into view, the dashed look rebuilds.
+            let clip = kept.clip.map(|clip| clip.translate(shift));
+            let covered = !matches!(self.look, SelectionOutlineLook::Dashed) || clip.is_some_and(|clip| clip.contains_rect(space.view.rect));
+            if whole(shift.x) && whole(shift.y) && covered {
                 Arc::make_mut(&mut kept.shapes).iter_mut().for_each(|shape| shape.translate(shift));
                 kept.centre = centre;
+                kept.clip = clip;
                 return;
             }
         }
-        let shapes = Arc::new(self.build(&space.view, &key.style));
-        *cx.memory::<OutlineShapes>() = OutlineShapes { key: Some(key), centre, shapes };
+        // A view's size of margin on each side, so a pan moves the kept dashes for that far before a rebuild.
+        let clip = space.view.rect.expand2(space.view.rect.size());
+        let shapes = Arc::new(self.build(&space.view, &key.style, clip));
+        *cx.memory::<OutlineShapes>() = OutlineShapes { key: Some(key), centre, clip: Some(clip), shapes };
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -760,7 +774,7 @@ impl Component for SelectionOutline<'_> {
         if self.revision.is_some() {
             painter.painter.extend(cx.recall::<OutlineShapes>().shapes.iter().cloned());
         } else {
-            painter.painter.extend(self.build(&space.view, cx.style));
+            painter.painter.extend(self.build(&space.view, cx.style, space.view.rect));
         }
     }
 

@@ -25,7 +25,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::http::{Cancel, Client, Timeouts};
+use crate::cancel::Cancel;
+use crate::http::{Client, Timeouts};
 use crate::index::IndexError;
 use crate::store::{Error, FontStore, INDEX_CACHE, Progress, Stage, io, read_limited};
 use crate::verify::{VerifyError, sha256_hex};
@@ -34,7 +35,7 @@ mod install;
 mod removal;
 mod unpack;
 
-pub(crate) use removal::PackRemovalRoot;
+pub(crate) use removal::{PackRemovalRoot, flush_record};
 
 #[cfg(test)]
 use removal::finish_pack_removal;
@@ -305,4 +306,4 @@ fn is_format(c: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
