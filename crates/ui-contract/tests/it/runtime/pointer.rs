@@ -1266,12 +1266,34 @@ fn a_move_that_changes_nothing_under_the_pointer_needs_no_pass() {
     frames.idle(2, &mut show);
     let needs = |from: Option<Pos2>, to: Pos2| move_needs_pass(&frames.ctx, ViewportId::ROOT, from, to);
     let inside = left.center();
+    assert!(!needs(Some(inside), inside), "raw motion at the same point leaves a static root unchanged");
     assert!(!needs(Some(inside), inside + Vec2::new(10.0, 3.0)), "a move within one root's shape changes nothing");
     assert!(needs(Some(inside), right.center()), "a move onto another root runs a pass");
     assert!(needs(Some(inside), Pos2::new(250.0, 120.0)), "a move off the root runs a pass");
     assert!(!needs(Some(Pos2::new(250.0, 30.0)), Pos2::new(260.0, 40.0)), "a move over empty room changes nothing");
+    assert!(needs(Some(follow.center()), follow.center()), "raw motion still reaches a region that follows the pointer");
     assert!(needs(Some(follow.center()), follow.center() + Vec2::new(5.0, 0.0)), "a move in a rect that follows the pointer runs a pass");
     assert!(needs(None, inside), "the pointer coming in runs a pass");
+}
+
+#[trial]
+fn raw_motion_keeps_a_file_drag_live_in_every_window() {
+    use craft_ui::runtime::pointer::move_needs_pass;
+    use egui::ViewportId;
+    let at = Pos2::new(50.0, 50.0);
+    let child = ViewportId::from_hash_of("other window");
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+
+    frames.hover_files(&["a.png"]);
+    frames.frame(vec![pointer::moved(at)], |_| {});
+    for viewport in [ViewportId::ROOT, child] {
+        assert!(move_needs_pass(&frames.ctx, viewport, Some(at), at), "the drag can cross windows");
+    }
+
+    frames.leave_files();
+    frames.frame(vec![pointer::moved(at)], |_| {});
+    assert!(!move_needs_pass(&frames.ctx, ViewportId::ROOT, Some(at), at), "static content settles when the drag ends");
 }
 
 /// The part of `Knob` over its start half.

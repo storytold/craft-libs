@@ -27,7 +27,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mut toggles = None;
         for (column, toggle) in self.header.toggle_columns() {
             let Some((_, rect)) = cells.iter().find(|(held, _)| *held == column) else { continue };
-            let recorded = toggles.get_or_insert_with(|| super::header::recorded_toggle_names(ctx, item)).as_ref();
+            let recorded = toggles.get_or_insert_with(|| super::header::take_toggle_names(ctx, item)).as_ref();
             let Some(cell) = self.header.toggle_cell(recorded, item, &column, env) else { continue };
             let role = match (toggle.exclusive, cell.check_box) {
                 (true, _) => Role::RADIO_BUTTON,

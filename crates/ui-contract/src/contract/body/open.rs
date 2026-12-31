@@ -94,6 +94,9 @@ fn unshown_in(comp: &mut dyn ContainerView, ctx: &Context, id: Id, props: &Conta
         let mut stage = MemoryStage::open_after(ctx, id, props.owner.unwrap_or(id));
         let open = open_now(comp, &mut stage, id, props);
         debug_assert!(!open, "a peek and a real stage decide the same open state");
+        if !open && let Some(opener) = opener_of(props) {
+            crate::contract::overlay::retire_closed_opener(&mut stage, opener);
+        }
         stage.write_back();
     }
     true

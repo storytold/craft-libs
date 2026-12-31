@@ -19,6 +19,7 @@ use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
 use crate::runtime::egui::{alloc, child};
 use crate::runtime::env::{Env, Label};
+use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::words::HeaderWords;
@@ -116,17 +117,30 @@ pub struct RowToggle {
 }
 
 /// The toggle cells of one row this pass, by column.
-#[derive(Clone, Default)]
 pub(super) struct ToggleNames {
-    names: std::sync::Arc<[RowToggle]>,
+    names: Vec<RowToggle>,
     pub(super) band: Option<Rect>,
+}
+
+// The collection reads these after showing the row and any nested detail body.
+// Explicitly empty rows suppress fallback cells, but should leave no per-item context slots.
+#[derive(Default)]
+struct ToggleRows(crate::runtime::egui::memory::FastMap<Id, ToggleNames>);
+
+impl Stored for ToggleRows {}
+
+fn with_toggle_rows<R>(ctx: &Context, f: impl FnOnce(&mut ToggleRows) -> R) -> R {
+    let facts = crate::runtime::frame::facts(ctx);
+    PerViewport::<Stamped<ToggleRows>>::with_pass(ctx, facts.viewport, facts.pass_nr, |rows, _| rows.0.clear(), f)
 }
 
 impl RowToggle {
     /// Records the row's toggle cells. A row that shares its columns between lines gives
     /// the band occupied by the switches, in the same coordinates as its cells.
     pub fn record(ctx: &Context, item: Id, names: Vec<Self>, band: Option<Rect>) {
-        crate::runtime::egui::memory::put(ctx, sub(item, "toggle_names"), ToggleNames { names: names.into(), band });
+        with_toggle_rows(ctx, |rows| {
+            rows.0.insert(item, ToggleNames { names, band });
+        });
     }
 }
 
@@ -137,8 +151,8 @@ pub fn put_toggle_names(ctx: &Context, item: Id, names: Vec<RowToggle>) {
     RowToggle::record(ctx, item, names, None);
 }
 
-pub(super) fn recorded_toggle_names(ctx: &Context, item: Id) -> Option<ToggleNames> {
-    crate::runtime::egui::memory::peek_clone::<ToggleNames>(ctx, sub(item, "toggle_names"))
+pub(super) fn take_toggle_names(ctx: &Context, item: Id) -> Option<ToggleNames> {
+    with_toggle_rows(ctx, |rows| rows.0.remove(&item))
 }
 
 /// The id the widest cell of the `Content` column `key` of the collection `id` is recorded under.

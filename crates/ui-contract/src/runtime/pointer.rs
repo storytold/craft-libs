@@ -1231,12 +1231,19 @@ fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
 /// part under the pointer changes, so the frame would look the same; the move stays in egui's input for the next pass.
 pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, to: Pos2) -> bool {
     let Some(from) = from else { return true };
-    if drag::runs_elsewhere(ctx, viewport) || drag::running(ctx) {
+    if drag::running(ctx) {
         return true;
     }
+
     let follows =
         PerViewport::<Shapes>::with(ctx, viewport, |record| record.this_follows.iter().any(|rect| rect.contains(from) || rect.contains(to)));
-    follows || ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_under(ctx, viewport, from) != shapes_under(ctx, viewport, to)
+
+    // Raw mouse motion asks about the same point twice. Only a drag or a region following the pointer needs that pass
+    if follows || from == to {
+        return follows;
+    }
+
+    ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_under(ctx, viewport, from) != shapes_under(ctx, viewport, to)
 }
 
 /// The layer under `at` and, for each root with component shapes there that hit it as the last finished pass of

@@ -141,6 +141,63 @@ fn a_collections_header_cells_grip_and_items_take_keys_under_its_key() {
     }
 }
 
+#[trial]
+fn toggle_cells_use_only_the_current_pass_record() {
+    use craft_ui::contract::{RowToggle, ToggleColumn, put_toggle_names};
+    use craft_ui::testing::Fixture;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const MARK: ColumnKey = ColumnKey::new("mark");
+    fn named(ctx: &egui::Context, item: egui::Id, rect: Rect) {
+        let cell = RowToggle { column: MARK, name: "Mark this row".into(), mixed: false, check_box: true, cell: item, key: None, tipped: false };
+        RowToggle::record(ctx, item, vec![cell], Some(rect.with_min_y(rect.center().y)));
+    }
+
+    let record = Rc::new(Cell::new(Some(named as fn(&egui::Context, egui::Id, Rect))));
+    let current = record.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let columns =
+            vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(COL)), ColumnSpec::toggle(MARK, "Mark", ToggleColumn::default())];
+        Table::new(CollectionProps::new().columns(columns)).id_salt("table").show_items(ui, &Count(1), &mut |_, _| {
+            let row = Row::new().automation_key("row");
+            if let Some(record) = current.get() { row.record_toggles(record) } else { row }
+        });
+    });
+    fixture.settle();
+    let cell = fixture.tree().find_key("row.mark")[0];
+    let band = fixture.tree().bounds_of(cell).unwrap();
+    assert_eq!(fixture.tree().name_of(cell), Some("Mark this row"));
+    assert_eq!(fixture.tree().role_of(cell), Some(Role::CHECK_BOX));
+
+    record.set(Some(|ctx, item, rect| {
+        named(ctx, item, rect);
+        put_toggle_names(ctx, item, Vec::new());
+    }));
+    fixture.settle();
+    assert!(fixture.tree().find_key("row.mark").is_empty(), "an explicitly empty row suppresses the column fallback");
+
+    record.set(None);
+    fixture.settle();
+    let fallback = fixture.tree().find_key("row.mark")[0];
+    assert_eq!(fixture.tree().name_of(fallback), Some("Mark"));
+    assert_eq!(fixture.tree().role_of(fallback), Some(Role::SWITCH));
+    assert!(fixture.tree().bounds_of(fallback).unwrap().height() > band.height(), "the old row band must not clip the fallback");
+}
+
+#[trial]
+fn empty_toggle_rows_do_not_accumulate_context_slots() {
+    use craft_ui::contract::put_toggle_names;
+
+    let ctx = egui::Context::default();
+    put_toggle_names(&ctx, egui::Id::unique("first"), Vec::new());
+    let warm = ctx.data(|data| data.len());
+    for row in 0..128 {
+        put_toggle_names(&ctx, egui::Id::unique(("other row", row)), Vec::new());
+    }
+    assert_eq!(ctx.data(|data| data.len()), warm, "recording new row keys must not create a persistent slot per key");
+}
+
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);
