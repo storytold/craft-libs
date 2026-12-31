@@ -177,7 +177,10 @@ mod tests {
         assert_eq!(sum(&[(max, 1.0), (half, 1.0)], 1), f64::INFINITY);
         assert_eq!(sum(&[(max, max)], 1), f64::INFINITY);
         for factor in [f64::NAN, f64::INFINITY] {
-            assert!(sum(&[(factor, 0.0)], 1).is_nan());
+            let mut sum = ExactSum::default();
+            sum.add_product(factor, 0.0, 1, 1);
+            sum.add_product(1.0, 1.0, 1, 1);
+            assert!(sum.divided_by(1).is_nan(), "{factor}");
         }
     }
 }
