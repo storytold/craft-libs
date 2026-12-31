@@ -83,7 +83,8 @@ fn a_row_whose_body_adds_units_as_it_is_counted_stops_at_its_first_count() {
         // twice `first` in the last count.
         let first = (FIRST + counts.get() - 1) / 2;
         assert!(first >= FIRST && said.contains(&format!("after {} rounds of {first} units", first + 1)), "{} counts: {said}", counts.get());
-    } else {
-        assert!(frame.is_ok(), "a release build shows the last count");
+    } else if let Err(panicked) = frame {
+        // A release build shows the last count; its own panic says why it did not.
+        std::panic::resume_unwind(panicked);
     }
 }
