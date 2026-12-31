@@ -3,6 +3,8 @@
 //!
 //! Craft patch (XObject groups) tests: a form or image drawn with an `/OC` of its own (§8.11.3.3)
 //! reaches the device.
+//!
+//! Craft patch (annotation layers) tests: an annotation whose `/OC` (§12.5.2) is off isn't drawn.
 
 use crate::font::Glyph;
 use crate::{
@@ -149,6 +151,33 @@ fn xobject_marks(content: &str, form: &str, inner: &str, image: &str) -> Vec<Str
     ];
     let catalog = "/OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] >> >>";
     marks(&pdf_with(content, "<< /XObject << /F 8 0 R /I 9 0 R >> >>", catalog, &extra))
+}
+
+#[test]
+fn an_annotation_on_a_layer_that_is_off_is_not_drawn() {
+    let drawn = |subtype: &str, oc: &str| {
+        let extra = [
+            "<< /Type /OCG /Name (On) >>".to_string(),
+            "<< /Type /OCG /Name (Off) >>".to_string(),
+            "<< /Type /OCMD /OCGs [6 0 R] /P /AnyOff >>".to_string(),
+            "<< /Type /OCMD /OCGs [5 0 R 6 0 R] /P /AllOn >>".to_string(),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", SQUARE),
+            format!("<< /Type /Annot /Subtype /{subtype} /Rect [0 0 100 100] {oc} /AP << /N 9 0 R >> >>"),
+            // One after it, in no layer: what hid the first must end with it.
+            "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 9 0 R >> >>".to_string(),
+        ];
+        let catalog = "/OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] >> >>";
+        let calls = marks(&pdf_with("", "<< >> /Annots [10 0 R 11 0 R]", catalog, &extra));
+        calls.iter().filter(|c| *c == "path").count()
+    };
+    for subtype in ["Square", "Stamp"] {
+        for oc in ["", "/OC 5 0 R", "/OC 7 0 R", "/OC << /Type /OCMD /OCGs [5 0 R] >>"] {
+            assert_eq!(drawn(subtype, oc), 2, "{subtype} {oc}");
+        }
+        for oc in ["/OC 6 0 R", "/OC 8 0 R", "/OC << /Type /OCMD /OCGs [6 0 R] >>"] {
+            assert_eq!(drawn(subtype, oc), 1, "{subtype} {oc}");
+        }
+    }
 }
 
 #[test]
