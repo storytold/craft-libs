@@ -290,7 +290,7 @@
       "path": "src/font/mod.rs",
       "source_sha256": "7e6411927d91205ca76c6b59f9d737cd1104d066f8cfcc0a87f481016ef30313",
       "source_git_blob": "7c8c8d086d59139df791cdb6952506473ec4b5a7",
-      "sha256": "631a960f023c55049b1ee50e9c800d6fbfc70b0375066e42237890a24e2dbbd7"
+      "sha256": "e1470b85be7ed7234da1a24e483012fb40e0bae3cc19b08b86fe18521f71cc3d"
     },
     {
       "path": "src/font/outline.rs",
@@ -320,7 +320,7 @@
       "path": "src/font/type3.rs",
       "source_sha256": "bc33784f0dd3e599028b28b3696b9e4380cbff08f4c4e6299dee51f8df5eb08f",
       "source_git_blob": "c0e0d0b2df8f38183b8e23e9e8f644c0b81d0529",
-      "sha256": "30de3bbe356ac12c9792ca61ad1ca4828c0367468423c8ce5a374ee3f12f387f"
+      "sha256": "0f87329b514d5f29cbd1ee4000c3ee94cabca2f78f3d3b6667100d3dc6093764"
     },
     {
       "path": "src/function/mod.rs",
@@ -422,7 +422,7 @@
       "path": "src/self_draw_tests.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "1f0a93fb387d3ba51c1348ed69fe567fdb2be88ee57506400cd66644dadadb85"
+      "sha256": "23e58c526ba3f4be05742af408e092bebdb4492fbe9301bd6d25ed6fe427715c"
     },
     {
       "path": "src/shading.rs",
