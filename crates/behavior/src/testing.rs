@@ -56,8 +56,8 @@ impl TextMeasure for MonospaceMeasure {
         TextExtent::uniform(longest as f32 * char_width, self.line_height * text.scale * spacing, lines.min(most_lines))
     }
 
-    fn identity(&self) -> MeasureId {
-        self.id
+    fn identity(&self) -> Option<MeasureId> {
+        Some(self.id)
     }
 }
 

@@ -236,8 +236,8 @@ impl TextMeasure for Tall {
         TextExtent::new(50.0, ends.collect())
     }
 
-    fn identity(&self) -> MeasureId {
-        MeasureId(1)
+    fn identity(&self) -> Option<MeasureId> {
+        Some(MeasureId(1))
     }
 }
 
@@ -653,8 +653,8 @@ impl TextMeasure for LoadsAFace {
         TextExtent::uniform(width, if self.0 < 2 { 16.0 } else { 20.0 }, 1)
     }
 
-    fn identity(&self) -> MeasureId {
-        MeasureId(self.0.min(2) / 2)
+    fn identity(&self) -> Option<MeasureId> {
+        Some(MeasureId(self.0.min(2) / 2))
     }
 }
 
@@ -662,12 +662,12 @@ impl TextMeasure for LoadsAFace {
 fn a_row_that_loads_a_face_while_it_is_measured_has_no_extent_for_the_old_fonts() {
     let plan = RowPlan::new(["one", "two"].map(|text| PlanBlock::Text(TextSpec::new(text))).into());
     let (mut fake, mut memo) = (LoadsAFace(0), PlanMemo::default());
-    let old = ExtentKey::new(100.0, 1.0, fake.identity());
+    let old = ExtentKey::new(100.0, 1.0, fake.identity().expect("an identity"));
     let refused = plan.extent_for(&old, &mut fake, &mut memo).expect_err("the fonts changed");
     assert_eq!((refused.key, refused.measure), (old.measure, fake.identity()));
     // Another measure of the old fonts finds no text of the new ones in the memo.
     let second = RowPlan::new(plan.blocks[1..].to_vec()).extent(100.0, &mut LoadsAFace(0), &mut memo).extent;
-    let new = ExtentKey::new(100.0, 1.0, refused.measure);
+    let new = ExtentKey::new(100.0, 1.0, refused.measure.expect("an identity"));
     let kept = plan.extent_for(&new, &mut fake, &mut memo).expect("the fonts are loaded");
     let blocks = &kept.placed().blocks;
     assert!(second < blocks[1].extent, "the text was measured again, in the old fonts");
@@ -688,7 +688,26 @@ fn an_extent_for_a_key_is_that_of_its_width_and_its_measure() {
 
     fake.id = MeasureId(5);
     let refused = plan.extent_for(&key, &mut fake, &mut PlanMemo::default());
-    assert!(matches!(refused, Err(KeyMismatch { key, measure, .. }) if (key, measure) == (MeasureId(0), MeasureId(5))));
+    assert!(matches!(refused, Err(KeyMismatch { key, measure, .. }) if (key, measure) == (MeasureId(0), Some(MeasureId(5)))));
+}
+
+/// A measure that cannot tell what it measures with.
+struct Nameless;
+
+impl TextMeasure for Nameless {
+    fn measure(&mut self, _: &TextSpec, width: f32) -> TextExtent {
+        TextExtent::uniform(width, 16.0, 1)
+    }
+
+    fn identity(&self) -> Option<MeasureId> {
+        None
+    }
+}
+
+#[test]
+fn a_measure_without_an_identity_gives_no_extent_to_keep() {
+    let refused = row(9).extent_for(&ExtentKey::new(100.0, 1.0, MeasureId(0)), &mut Nameless, &mut PlanMemo::default());
+    assert!(matches!(refused, Err(KeyMismatch { measure: None, .. })));
 }
 
 #[test]

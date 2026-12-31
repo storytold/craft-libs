@@ -190,8 +190,9 @@ pub trait TextMeasure {
     fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent;
 
     /// Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and
-    /// lists what that is. Two measures with one identity give the same sizes, also in different runs of the app.
-    fn identity(&self) -> MeasureId;
+    /// lists what that is. Two measures with one identity give the same sizes, also in different runs of the app. `None`
+    /// where the measure cannot tell: no extent of it can be kept.
+    fn identity(&self) -> Option<MeasureId>;
 }
 
 /// Stands for all that a [`TextMeasure`] measures with.

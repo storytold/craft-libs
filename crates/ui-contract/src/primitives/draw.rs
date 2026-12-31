@@ -2,6 +2,7 @@
 
 use super::FlagMark;
 use super::content::{DocRun, DocText, FaceRun};
+use super::plan_text::PlanText;
 use super::record::PaintRecord;
 use super::rule::{RectSide, RuleKind};
 use super::surface::{Surface, shrink_radius};
@@ -446,6 +447,18 @@ impl<'a> Draw<'a> {
     pub fn text(&self, rect: Rect, run: &TextRun<'_>) -> TextLayout {
         let (layout, at, painted) = self.place_text(rect, run, true);
         self.painted_galley(at, &layout, painted);
+        layout
+    }
+
+    /// Lays the text of a row plan out in the `room` of its block ([`BlockExtent::room`](craft_behavior::BlockExtent::room))
+    /// and paints it from the top of `rect`, the block's place, at the side its alignment says. It has the size and the
+    /// lines of the block. The room is not taken from `rect`: the difference of two edges can be a little less, and break
+    /// a line.
+    pub fn plan_text(&self, rect: Rect, room: f32, text: &PlanText<'_>) -> TextLayout {
+        let run = &text.run;
+        let layout = run.layout(self.painter.ctx(), &self.text_env(), room);
+        let (x, painted) = self.placed_x(rect, &layout, run.align, self.text_direction == Direction::Rtl && !run.ltr, true);
+        self.painted_galley(Pos2::new(x, rect.top()), &layout, painted);
         layout
     }
 

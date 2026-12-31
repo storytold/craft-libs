@@ -1,7 +1,7 @@
 //! `FontsMeasure`: measures the texts of a row plan with a context's fonts, by the layout that paints them.
 
-use super::plan_text::SpanPaint;
-use super::text::{TextEnv, TextLayout, TextRun};
+use super::plan_text::{PlanText, SpanPaint};
+use super::text::{TextEnv, TextLayout};
 use crate::fonts::{self, StackFacts};
 use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::env::Env;
@@ -15,16 +15,15 @@ use std::sync::Arc;
 /// The egui fork whose text layout measures and paints: the commit the workspace is built with.
 const EGUI_REV: &str = "1934b1694837761c72bc078cf4ea737ff24d76aa";
 
-/// The version of the way from a [`TextSpec`] to a laid-out text ([`TextRun::of_plan`], the layout of a [`TextRun`] and the
-/// line heights it sets). Raise it with a change after which any text can have another size, so no size measured before
-/// is used.
-const LAYOUT: u32 = 1;
+/// The version of the way from a [`TextSpec`] to a laid-out text ([`PlanText`], the layout of its run and the line heights
+/// it sets). Raise it with a change after which any text can have another size, so no size measured before is used.
+const LAYOUT: u32 = 2;
 
 /// The line breaker of a context that was given none.
 const DEFAULT_BREAKER: &str = "egui simple";
 
-/// A [`TextMeasure`] with the fonts of a context. It lays a text out just as `Draw::text` does in a rect as wide, so a text
-/// of a [`RowPlan`](craft_behavior::RowPlan) is painted at the size it was measured at.
+/// A [`TextMeasure`] with the fonts of a context. It lays a text out just as [`Draw::plan_text`](super::Draw::plan_text)
+/// does in the same room, so a text of a [`RowPlan`](craft_behavior::RowPlan) is painted at the size it was measured at.
 ///
 /// Make one in a pass. A worker that measures rows ahead has a context of its own, on its own thread, set up as the
 /// window's is: the same [`UiFonts`](crate::fonts::UiFonts) installed, the same root values and host given to
@@ -39,7 +38,7 @@ pub struct FontsMeasure {
     tokens: Arc<UiTokens>,
     direction: Direction,
     line_breaker: String,
-    identity: RefCell<Option<(Measured, MeasureId)>>,
+    identity: RefCell<Option<(Measured, Option<MeasureId>)>>,
 }
 
 /// What can change under a measure and changes its identity.
@@ -76,7 +75,7 @@ impl FontsMeasure {
     fn layout(&self, text: &TextSpec, width: f32) -> TextLayout {
         // No colour changes a size.
         let env = TextEnv { tokens: &self.tokens, direction: self.direction, ink: Color32::PLACEHOLDER, fonts: fonts::stack_facts(&self.ctx) };
-        TextRun::of_plan(text, |_| SpanPaint::default()).layout(&self.ctx, &env, width)
+        PlanText::new(text, |_| SpanPaint::default()).run.layout(&self.ctx, &env, width)
     }
 
     fn measured(&self) -> Measured {
@@ -89,7 +88,7 @@ impl FontsMeasure {
         }
     }
 
-    fn identity_of(&self, measured: &Measured) -> MeasureId {
+    fn identity_of(&self, measured: &Measured) -> Option<MeasureId> {
         let faces = fonts::loaded_faces(&self.ctx).faces;
         let mut entries: Vec<Vec<u8>> = faces
             .iter()
@@ -113,8 +112,7 @@ impl FontsMeasure {
             language: &language,
             direction: self.direction,
         };
-        // Every part is there: egui has no window with a scale that is not above zero.
-        MeasureId::from_parts(&parts).unwrap_or(MeasureId(0))
+        MeasureId::from_parts(&parts)
     }
 }
 
@@ -128,7 +126,7 @@ impl TextMeasure for FontsMeasure {
         TextExtent::new(size.x, ends)
     }
 
-    fn identity(&self) -> MeasureId {
+    fn identity(&self) -> Option<MeasureId> {
         let measured = self.measured();
         if let Some((of, id)) = &*self.identity.borrow()
             && *of == measured

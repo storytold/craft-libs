@@ -252,7 +252,9 @@ impl RowPlan {
     ///
     /// `memo` is as for [`extent`](Self::extent).
     pub fn extent_for(&self, key: &ExtentKey, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> Result<KeyedExtent, KeyMismatch> {
-        let check = |measure: MeasureId| if measure == key.measure { Ok(()) } else { Err(KeyMismatch { key: key.measure, measure }) };
+        let check = |measure: Option<MeasureId>| {
+            if measure == Some(key.measure) { Ok(()) } else { Err(KeyMismatch { key: key.measure, measure }) }
+        };
         check(measure.identity())?;
         let placed = self.extent(key.width(), measure, memo);
         check(measure.identity())?;
@@ -267,8 +269,8 @@ impl RowPlan {
     /// `&mut PlanMemo::default()`.
     pub fn extent(&self, width: f32, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> PlanExtent {
         let id = measure.identity();
-        if memo.measure != Some(id) {
-            *memo = PlanMemo { measure: Some(id), texts: HashMap::new() };
+        if id.is_none() || memo.measure != id {
+            *memo = PlanMemo { measure: id, texts: HashMap::new() };
         }
         let mut pass = Pass { measure, memo };
         let room = if width > 0.0 { width } else { 0.0 };
@@ -346,13 +348,17 @@ impl KeyedExtent {
 pub struct KeyMismatch {
     /// The measure of the key.
     pub key: MeasureId,
-    /// The measure given.
-    pub measure: MeasureId,
+    /// The measure given; `None` where it cannot tell what it measures with.
+    pub measure: Option<MeasureId>,
 }
 
 impl fmt::Display for KeyMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the key is for text measure {:016x}, not {:016x}", self.key.0, self.measure.0)
+        write!(f, "the key is for text measure {:016x}, not ", self.key.0)?;
+        match self.measure {
+            Some(measure) => write!(f, "{:016x}", measure.0),
+            None => f.write_str("one without an identity"),
+        }
     }
 }
 
