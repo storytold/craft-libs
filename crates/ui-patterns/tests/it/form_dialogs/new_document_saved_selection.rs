@@ -28,10 +28,16 @@ fn delete_inferred_row(customize: bool) {
     library.add(&GroupPath::root(), "Banner", first.clone()).unwrap();
     library.add(&GroupPath::root(), "Poster", second).unwrap();
     let options = Rc::new(RefCell::new(first));
-    let held = Rc::clone(&options);
+    let saved = Rc::new(RefCell::new(library));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (held, stored, reported) = (Rc::clone(&options), Rc::clone(&saved), Rc::clone(&events));
     let mut tab = "saved".to_owned();
     let mut fixture = Fixture::new(move |ui| {
-        let _ = NewDocumentDialog::new(Bind::bound(&mut *held.borrow_mut())).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+        let shown = NewDocumentDialog::new(Bind::bound(&mut *held.borrow_mut()))
+            .saved(Bind::bound(&mut *stored.borrow_mut()))
+            .tab(Bind::bound(&mut tab))
+            .show(ui);
+        reported.borrow_mut().extend(shown.presets);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     if customize {
@@ -41,6 +47,9 @@ fn delete_inferred_row(customize: bool) {
     }
     let delete = fixture.by_label("Delete").expect("Delete for the matching row");
     fixture.click(&delete).idle(10);
+    let remaining: Vec<_> = saved.borrow().items().into_iter().map(|item| item.name.clone()).collect();
+    assert_eq!(remaining, ["Poster"]);
+    assert!(matches!(events.borrow().as_slice(),[NamedPresetEvent::Delete(name)] if name=="Banner"));
     if customize {
         assert!(options.borrow().artboard);
         assert_eq!(options.borrow().size.width, 840);
