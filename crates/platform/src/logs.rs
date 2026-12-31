@@ -7,6 +7,7 @@
 //! which Help › Reveal Log Files opens). Each start moves the previous log to `<app>.1.log` and
 //! that one to `.2`, so the log of a run that crashed survives the next launch. A start while
 //! another instance still writes `<app>.log` leaves it alone and writes `<app>-<pid>.log`.
+//! [`AppLogger::log_paths`] has the log of this run and those of the earlier ones.
 //!
 //! Levels: `info` for the app's own crates, `warn` for the rest (wgpu and naga are chatty).
 //! `RUST_LOG` replaces that with env_logger-style directives (`debug`, `warn,photocraft_gpu=trace`);
@@ -416,6 +417,55 @@ fn marker_is_fresh(path: &Path) -> bool {
         .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < RESTART_MARKER_AGE))
 }
 
+/// Whether a running instance holds the lock file at `path`. A missing file means nobody holds it; an unknown lock state
+/// counts as held.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_held(path: &Path) -> bool {
+    // Opened only to write, as the instance does: it can hold a lock file that can't be read.
+    match craft_atomic::open_existing_lock_file(OpenOptions::new().write(true), path) {
+        Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
+        // A lock file is there that this process may not open, so its state is unknown.
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+    }
+}
+
+/// Whether the instance `pid` still writes its [`LogNames::instance_log`].
+#[cfg(not(target_arch = "wasm32"))]
+fn instance_runs(dir: &Path, names: LogNames, pid: u32) -> bool {
+    // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
+    // the log; its lock is released until then. An older marker was left by a handover whose
+    // replacement never started, and its log is like that of any other ended instance.
+    is_held(&dir.join(names.instance_lock(pid))) || marker_is_fresh(&dir.join(names.restart_marker(pid)))
+}
+
+/// The logs in `dir` of runs that have ended, without `current`, the last written first.
+#[cfg(not(target_arch = "wasm32"))]
+fn earlier_logs(dir: &Path, names: LogNames, current: Option<&Path>) -> Vec<PathBuf> {
+    // A start meanwhile must not take the look at a lock for an instance that holds it.
+    let _guard = craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut ended: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let (path, name) = (entry.path(), entry.file_name());
+        let Some(name) = name.to_str().filter(|_| Some(path.as_path()) != current) else { continue };
+        let has_ended = if name == names.file() {
+            !is_held(&dir.join(names.owner_lock()))
+        } else if let Some(pid) = names.instance_pid(name) {
+            !instance_runs(dir, names, pid)
+        } else {
+            names.is_retired_log(name) || (1..=KEEP).any(|n| name == names.numbered(n))
+        };
+        if has_ended
+            && let Ok(file) = entry.metadata()
+            && file.is_file()
+        {
+            ended.push((file.modified().unwrap_or(craft_host::time::UNIX_EPOCH), path));
+        }
+    }
+    ended.sort_unstable_by(|(a, a_path), (b, b_path)| b.cmp(a).then_with(|| a_path.cmp(b_path)));
+    ended.into_iter().map(|(_, path)| path).collect()
+}
+
 /// Remove the logs of exited side-by-side instances, all but the newest [`KEEP`]. A log whose
 /// lock is held belongs to a running instance and stays. Failures are ignored: pruning only
 /// saves disk space.
@@ -435,19 +485,7 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
             continue;
         }
         let Some(pid) = entry.file_name().to_str().and_then(|n| names.instance_pid(n)).filter(|&pid| pid != own) else { continue };
-        // A missing lock file means nobody holds it; an unknown lock state counts as running.
-        // Opened only to write, as the instance does: it can hold a lock file that can't be read.
-        let lock_path = dir.join(names.instance_lock(pid));
-        let running = match craft_atomic::open_existing_lock_file(OpenOptions::new().write(true), &lock_path) {
-            Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
-            // A lock file is there that this process may not open, so its state is unknown.
-            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
-        };
-        // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
-        // the log; its lock is released until then. An older marker was left by a handover whose
-        // replacement never started, and its log is pruned like any other.
-        let restarting = marker_is_fresh(&dir.join(names.restart_marker(pid)));
-        if !running && !restarting {
+        if !instance_runs(dir, names, pid) {
             let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(craft_host::time::UNIX_EPOCH);
             finished.push((modified, pid));
         }
@@ -546,11 +584,43 @@ pub fn timestamp(t: SystemTime) -> String {
 }
 
 /// One formatted line: `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`, the message's own
-/// trailing newline dropped.
+/// trailing line break dropped.
+///
+/// A line break or another control character in the message, the thread or the target is written as
+/// an escape (`\n`, `\u{1b}`), but for a tab. So a name with a line break in it cannot start a line
+/// that looks like a record of its own.
 pub fn format_line(ts: &str, level: log::Level, thread: &str, target: &str, message: &str) -> String {
     // pc: apps/photocraft/src/logging.rs:245
-    let message = message.strip_suffix('\n').unwrap_or(message);
-    format!("{ts} {level:<5} [{thread}] {target}: {message}\n")
+    let message = message.strip_suffix('\n').map_or(message, |line| line.strip_suffix('\r').unwrap_or(line));
+    format!("{ts} {level:<5} [{}] {}: {}\n", one_line(thread), one_line(target), one_line(message))
+}
+
+/// `text` with its line breaks and other control characters, but for tabs, written as escapes.
+fn one_line(text: &str) -> std::borrow::Cow<'_, str> {
+    let escaped = |c: char| (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}');
+    if !text.contains(escaped) {
+        return text.into();
+    }
+    let mut line = String::with_capacity(text.len());
+    for c in text.chars() {
+        if escaped(c) {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line.into()
+}
+
+/// The log files [`AppLogger::log_paths`] found.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LogPaths {
+    /// The log of this run; `None` when it has no file, or after [`AppLogger::hand_over`] of `<app>.log`.
+    pub current: Option<PathBuf>,
+    /// The logs of runs that have ended, the last written first.
+    pub earlier: Vec<PathBuf>,
 }
 
 /// A log file opened by [`rotate`].
@@ -701,6 +771,9 @@ pub struct AppLogger {
     /// or lock another attach installed.
     #[cfg(not(target_arch = "wasm32"))]
     attaching: Mutex<()>,
+    /// The directory of the last [`Self::attach_dir`] and the file it opened there.
+    #[cfg(not(target_arch = "wasm32"))]
+    place: Mutex<Option<(PathBuf, Option<PathBuf>)>>,
 }
 
 /// The lock an [`AppLogger`] took with its file.
@@ -730,7 +803,30 @@ impl AppLogger {
             owner: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             attaching: Mutex::new(()),
+            #[cfg(not(target_arch = "wasm32"))]
+            place: Mutex::new(None),
         }
+    }
+
+    /// The log of this run and those of earlier runs, in the directory given to
+    /// [`Self::attach_dir`]; none before that. The log of another instance that still runs is left
+    /// out. The crash logs are in [`crash::log_paths`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn log_paths(&self) -> LogPaths {
+        let place = self.place.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let Some((dir, mut current)) = place else { return LogPaths::default() };
+        // The new instance renames `<app>.log` and makes its own.
+        if self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|held| held.shared && held.handed_over) {
+            current = None;
+        }
+        let earlier = earlier_logs(&dir, self.names, current.as_deref());
+        LogPaths { current, earlier }
+    }
+
+    /// Notes `dir` and the log `current` this run has there for [`Self::log_paths`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_place(&self, dir: &Path, current: Option<&Path>) {
+        *self.place.lock().unwrap_or_else(PoisonError::into_inner) = Some((dir.to_owned(), current.map(Path::to_owned)));
     }
 
     /// Rotate the logs in `dir` and send records to the fresh file; returns its path. An unusable
@@ -746,20 +842,19 @@ impl AppLogger {
                 let len = file.metadata().map_or(0, |m| m.len());
                 if append_fallback && fallback_is_full(&file, len, &sink) {
                     drop(sink);
-                    self.stderr_only();
-                    self.release_lock();
+                    self.give_up(dir);
                     return Err(format!("{}: instance log is full", path.display()));
                 }
                 let attached = sink.attach(file);
                 drop(sink);
                 if !attached {
-                    self.stderr_only();
-                    self.release_lock();
+                    self.give_up(dir);
                     return Err(format!("{}: instance log is full", path.display()));
                 }
                 let shared = path == dir.join(self.names.file());
                 let restart = (!shared).then(|| dir.join(self.names.restart_marker(std::process::id())));
                 *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = owner.map(|file| HeldLock { file, shared, handed_over: false, restart });
+                self.set_place(dir, Some(&path));
                 Ok(path)
             }
             Err(e) => {
@@ -772,18 +867,20 @@ impl AppLogger {
                         held.restart.as_deref().and_then(Path::parent).and_then(|held_dir| std::fs::canonicalize(held_dir).ok()) == resolved
                     });
                 if !(attached && e.kind() == std::io::ErrorKind::WouldBlock) {
-                    self.stderr_only();
-                    self.release_lock();
+                    self.give_up(dir);
                 }
                 Err(format!("{}: {e}", dir.display()))
             }
         }
     }
 
-    /// Drop the lock taken with the closed file, so a later attach of its directory can take it.
+    /// This run has no log file in `dir`. Drops the lock taken with the closed file, so a later attach of its directory
+    /// can take it.
     #[cfg(not(target_arch = "wasm32"))]
-    fn release_lock(&self) {
+    fn give_up(&self, dir: &Path) {
+        self.stderr_only();
         *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.set_place(dir, None);
     }
 
     /// No log file this run (no directory, or it can't be used): stop keeping records for one.

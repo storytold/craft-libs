@@ -379,14 +379,70 @@ fn timestamps_far_past_year_9999_keep_their_full_year() {
 }
 
 // A line carries the time, the padded level, the thread, the target and the message; a message's
-// own trailing newline is dropped and its inner lines stay.
+// own trailing line break is dropped.
 #[test]
 fn a_line_carries_time_level_thread_target_and_message() {
     assert_eq!(
         format_line("2026-10-08T07:59:17.728Z", log::Level::Info, "main", "photocraft", "rendering with Mesa (Vulkan, IntegratedGpu)"),
         "2026-10-08T07:59:17.728Z INFO  [main] photocraft: rendering with Mesa (Vulkan, IntegratedGpu)\n"
     );
-    assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+    assert_eq!(format_line("t", log::Level::Error, "w", "x", "a\tb\n"), "t ERROR [w] x: a\tb\n");
+    assert_eq!(format_line("t", log::Level::Error, "w", "x", "a\r\n"), "t ERROR [w] x: a\n");
+}
+
+// A record is one line: a line break in its message, thread or target cannot start another record, and no control
+// character reaches a terminal that shows the log.
+#[test]
+fn a_record_is_one_line_without_control_characters() {
+    let line = format_line("t", log::Level::Info, "w\nx", "y\r", "ok\nt ERROR [w] x: forged\u{1b}[2J\0\u{85}\u{2028}é");
+    assert_eq!(line, "t INFO  [w\\nx] y\\r: ok\\nt ERROR [w] x: forged\\u{1b}[2J\\u{0}\\u{85}\\u{2028}é\n");
+}
+
+// The paths of this run's log and of the earlier ones, latest first, without the log of an instance that still runs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_log_paths_are_this_runs_and_the_earlier_ones() {
+    let dir = temp_dir("paths");
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(logger.log_paths(), LogPaths::default(), "no directory yet");
+    std::fs::create_dir_all(&dir).expect("make the directory");
+    let at = |secs| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    let write = |name: &str, secs| {
+        let path = dir.join(name);
+        std::fs::write(&path, "x").expect("write a log");
+        File::options().write(true).open(&path).and_then(|f| f.set_modified(at(secs))).expect("date it");
+        path
+    };
+    // Rotating makes them `.1` and `.2`.
+    write("photocraft.log", 400);
+    write("photocraft.1.log", 200);
+    let ended = write("photocraft-4000000001.log", 300);
+    let retired = write("photocraft-4000000002.1.log", 100);
+    write("photocraft-4000000003.log", 500);
+    write("crash-20000.log", 600);
+    std::fs::create_dir(dir.join("photocraft-4000000004.1.log")).expect("make a folder with a log's name");
+    let running = HeldFile(craft_atomic::open_lock_file(&dir.join("photocraft-4000000003.lock")).expect("open the lock"));
+    assert!(try_hold(&running.0).expect("lock"));
+    let current = logger.attach_dir(&dir).expect("attach");
+    let paths = logger.log_paths();
+    assert_eq!(paths.current, Some(current));
+    assert_eq!(paths.earlier, [dir.join("photocraft.1.log"), ended, dir.join("photocraft.2.log"), retired]);
+    // A second instance: the first one's log is no earlier run while the first one runs.
+    let second = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let own = second.attach_dir(&dir).expect("attach");
+    assert_eq!(second.log_paths().current, Some(own.clone()));
+    assert!(!second.log_paths().earlier.contains(&dir.join("photocraft.log")));
+    assert!(!logger.log_paths().earlier.contains(&own));
+    // Handed over, its log can be renamed by the new instance at any time.
+    logger.hand_over();
+    assert_eq!(logger.log_paths().current, None);
+    assert!(logger.take_back());
+    assert_eq!(logger.log_paths().current, Some(dir.join("photocraft.log")));
+    // Once the first one has ended, its log is an earlier run's.
+    drop(logger);
+    assert!(second.log_paths().earlier.contains(&dir.join("photocraft.log")));
+    drop((second, running));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // The logger applies its filter before anything is kept: a record logged before the directory is

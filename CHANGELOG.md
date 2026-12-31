@@ -130,6 +130,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When a file with a damaged package link holds one picture with data for each frame of the track, extra elements
   without data are skipped. Before, each one moved the later pictures by a frame.
 
+### craft-platform: crash and log files are bounded and hold no paths from panics
+
+- The crash log of a day is at most two files of 512 KiB, `crash-<day>.log` and `crash-<day>.1.log` with the entries
+  before it. `logs::crash::install` and the first panic of a day remove files that are more than a week old, but for
+  those of the last day with a crash, and cut longer files down to their latest entries.
+- Panics that take turns are reported once a minute each, and no longer each time.
+- The paths in a panic's message are replaced by `<path>` in the crash log, the log, `take_last` and `Panicked::message`.
+  `logs::crash::record` replaces them too. Relative paths stay.
+- `logs::format_line` writes line breaks and other control characters as escapes (`\n`, `\u{1b}`), so each record is one
+  line. A test that expects a line break in a record has to change. An entry of the crash log has its message on one line.
+- `logs::AppLogger::log_paths` and `logs::crash::log_paths` give the log files of this run and of earlier ones.
+
 ### craft-platform: long file lists, x32 libraries and opened files
 
 - On Linux and the BSDs, a clipboard file limit above the default also reads a list that long, and a list may name
