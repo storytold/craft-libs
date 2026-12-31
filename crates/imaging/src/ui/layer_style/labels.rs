@@ -42,6 +42,7 @@ craft_ui::words! {
         /// The bar's button that takes the selected effect out of the list.
         delete_effect: "layerStyle.deleteEffect" = "Delete effect";
         new_style: "layerStyle.newStyle" = "New Style…";
+        new_style_tip: "layerStyle.newStyleTip" = "Save the current settings as a new style.";
         make_default: "layerStyle.makeDefault" = "Make Default";
         reset_to_default: "layerStyle.resetToDefault" = "Reset to Default";
         /// The Pattern Overlay page's button beside the pattern that sets its origin offset to (0, 0).
