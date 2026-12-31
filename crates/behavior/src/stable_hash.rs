@@ -33,6 +33,11 @@ impl StableHash {
     pub(crate) const fn finish(&self) -> u128 {
         self.0
     }
+
+    /// The hash in 64 bits.
+    pub(crate) const fn short(&self) -> u64 {
+        (self.0 >> 64) as u64 ^ self.0 as u64
+    }
 }
 
 /// The name of a unit variant goes in by `{:?}`: it stays the same where variants are added or change places.

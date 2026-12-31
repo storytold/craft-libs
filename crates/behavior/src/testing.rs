@@ -1,19 +1,20 @@
 //! Helpers for the tests of code that builds on this crate.
 
 use crate::list_window::{BuiltRows, PlacedRow};
-use crate::row_plan::{MeasureId, TextExtent, TextMeasure, TextSpec, TextWrap};
-use emath::vec2;
+use crate::row_plan::{MeasureId, TextExtent, TextMeasure, TextSpec, TextWrap, is_line_break};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
 
-/// A [`TextMeasure`] without fonts: every character is as wide as every other, and a line breaks after any of them. The role
-/// and the style of a span change nothing; the scale of a text makes its characters wider and its lines higher.
+/// A [`TextMeasure`] without fonts: every character is as wide as every other, and a line breaks after any of them. It ends
+/// a line where the text engine does, also at a lone `\r`, a vertical tab, a form feed, U+0085, U+2028 and U+2029. The role,
+/// the case and the style of a span change nothing; the scale of a text makes its characters wider and its lines higher, and
+/// its line spacing makes the lines higher.
 #[derive(Clone, Debug)]
 pub struct MonospaceMeasure {
     /// The width of a character.
     pub char_width: f32,
-    /// The height of a line of a text that sets none.
+    /// The height of a line at a scale and a spacing of 1.
     pub line_height: f32,
     /// How many texts were measured so far.
     pub calls: usize,
@@ -43,13 +44,16 @@ impl TextMeasure for MonospaceMeasure {
         let to_a_line = ((room / char_width).floor() as usize).max(1);
         let (mut lines, mut longest) = (0_usize, 0);
         for paragraph in whole.split('\n') {
-            let characters = paragraph.chars().count();
-            lines += characters.div_ceil(to_a_line).max(1);
-            longest = longest.max(characters.min(to_a_line));
+            // A line break other than `\n` is a character of the line it ends, and starts no line where it ends the text.
+            let mut forced = paragraph.split_inclusive(is_line_break).map(|line| line.chars().count()).peekable();
+            lines += usize::from(forced.peek().is_none());
+            for characters in forced {
+                lines += characters.div_ceil(to_a_line).max(1);
+                longest = longest.max(characters.min(to_a_line));
+            }
         }
-        let lines = lines.min(most_lines);
-        let line = TextMeasure::line_height(self, text).unwrap_or(self.line_height * text.scale);
-        TextExtent { size: vec2(longest as f32 * char_width, lines as f32 * line), lines: u32::try_from(lines).unwrap_or(u32::MAX) }
+        let spacing = text.line_spacing.filter(|spacing| spacing.is_finite() && *spacing > 0.0).unwrap_or(1.0);
+        TextExtent::uniform(longest as f32 * char_width, self.line_height * text.scale * spacing, lines.min(most_lines))
     }
 
     fn identity(&self) -> MeasureId {

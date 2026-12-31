@@ -1,0 +1,295 @@
+//! The texts of a `RowPlan` and what measures them.
+
+use super::{given, length};
+use crate::stable_hash::StableHash;
+use craft_i18n::Direction;
+use craft_theme::{LetterCase, TypeRole, TypeTokens};
+use emath::{Align, Vec2, vec2};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+/// A text of a [`RowPlan`](super::RowPlan): all that decides how it is laid out. Its size, its face and the height of a line
+/// come from the type role, so it follows the theme as every other text does.
+///
+/// Each field is one of the `TextRun` that a painter in the UI library makes of it, with the same meaning:
+///
+/// | `TextSpec` | `TextRun` |
+/// |---|---|
+/// | `spans`, `role`, `ltr`, `line_spacing` | the field of that name |
+/// | `scale` | `size_scale` |
+/// | `wrap` | `wrap`, the variant of that name |
+/// | `case` | the letter case of its look |
+/// | `align` | `align`: `Min` is `Start`, `Max` is `End` |
+/// | `indent`, `max_width` | none: they are in the place and the room of the [`BlockExtent`](super::BlockExtent) |
+///
+/// Not supported yet, as they change the layout and a spec cannot say them: a family other than the role's (`font`), the
+/// weight of a look, and the wraps that cut a line elsewhere than at its end. Nor is `rotation`. The colours are the
+/// painter's ([`TextSpan::paint`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TextSpec {
+    /// The styled stretches, in reading order.
+    pub spans: Vec<TextSpan>,
+    /// The type role.
+    pub role: TypeRole,
+    /// The factor on the role's size.
+    pub scale: f32,
+    /// The letter case; `None` takes the role's.
+    pub case: Option<LetterCase>,
+    /// How the text fits its room.
+    pub wrap: TextWrap,
+    /// The height of a line as a multiple of its font's row height, which counts as no taller than the role's line height.
+    /// It is taken to whole points. `None`, and one that is not finite or not above zero, is one row.
+    pub line_spacing: Option<f32>,
+    /// Laid out left to right whatever the interface's direction: code.
+    pub ltr: bool,
+    /// Where the lines sit in the width of the text, in the reading direction: `Min` is the start. It is in no hash: a text
+    /// is broken into lines first, all at its start edge, and then its lines are moved, so it changes neither size.
+    pub align: Align,
+    /// From the start edge of the room to every line: the text of a list entry.
+    pub indent: f32,
+    /// The greatest width of the lines, where they are to be shorter than the room.
+    pub max_width: Option<f32>,
+}
+
+/// One styled stretch of a [`TextSpec`]. Each field but `paint` is the one of the UI library's `Span` with its name.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct TextSpan {
+    /// The text.
+    pub text: String,
+    /// The role's semibold face.
+    pub strong: bool,
+    /// Italic.
+    pub italic: bool,
+    /// The monospace face.
+    pub mono: bool,
+    /// A mono span at the role's size instead of the theme's mono size.
+    pub role_size: bool,
+    /// Figures of one width.
+    pub tabular: bool,
+    /// A number of the caller's own for what changes no size, which the painter turns into the other fields of `Span`: a
+    /// colour, a highlight, a link, a line under or through the text. It is in no hash, so a text that changes only its
+    /// colours keeps its extent.
+    pub paint: u32,
+}
+
+/// How a [`TextSpec`] fits its room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextWrap {
+    /// Lines break at the room's width.
+    #[default]
+    Wrap,
+    /// Lines break only where the text has a line break, and can be wider than the room: code in a part that scrolls
+    /// sideways.
+    Line,
+    /// One line, cut with an ellipsis at its end.
+    Elide,
+    /// Lines break at the room's width, and the last of the given number (at least 1) is cut with an ellipsis.
+    Clamp(u8),
+}
+
+impl TextSpec {
+    /// A wrapped text of one plain span in the body role.
+    pub fn new(text: impl Into<String>) -> Self {
+        TextSpec::spans(vec![TextSpan::new(text)])
+    }
+
+    /// A wrapped text of `spans` in the body role.
+    pub const fn spans(spans: Vec<TextSpan>) -> Self {
+        TextSpec {
+            spans,
+            role: TypeRole::Body,
+            scale: 1.0,
+            case: None,
+            wrap: TextWrap::Wrap,
+            line_spacing: None,
+            ltr: false,
+            align: Align::Min,
+            indent: 0.0,
+            max_width: None,
+        }
+    }
+
+    /// Sets the type role.
+    pub const fn role(mut self, role: TypeRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Sets how the text fits its room.
+    pub const fn wrap(mut self, wrap: TextWrap) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// The lines the text has where none is wrapped, for a [`TextMeasure`] that counts instead of laying out; there is one
+    /// after a line break at the end. `None` where the text has a break other than `\n` and `\r\n` (a lone `\r`, a form feed,
+    /// U+2028): whether a line ends there is the text engine's to say.
+    pub fn counted_lines(&self) -> Option<usize> {
+        let mut lines = 1;
+        let mut after_return = false;
+        for ch in self.spans.iter().flat_map(|span| span.text.chars()) {
+            match ch {
+                '\n' => lines += 1,
+                _ if after_return => return None,
+                '\r' => {}
+                _ if is_line_break(ch) => return None,
+                _ => {}
+            }
+            after_return = ch == '\r';
+        }
+        (!after_return).then_some(lines)
+    }
+
+    pub(super) fn hash(&self, hash: &mut StableHash) {
+        let TextSpec { spans, role, scale, case, wrap, line_spacing, ltr, align: _, indent, max_width } = self;
+        hash.count(spans.len());
+        for TextSpan { text, strong, italic, mono, role_size, tabular, paint: _ } in spans {
+            hash.part(text.as_bytes());
+            hash.bytes(&[strong, italic, mono, role_size, tabular].map(|set| u8::from(*set)));
+        }
+        // Writing into a hash never fails.
+        let _ = write!(hash, "{role:?}/{case:?}/{wrap:?}");
+        hash.number(*scale);
+        // The measure reads the spacing itself, not one taken to the grid.
+        hash.bytes(&[u8::from(line_spacing.is_some()), u8::from(*ltr)]);
+        hash.number(line_spacing.unwrap_or(0.0));
+        hash.number(length(*indent));
+        super::hash_option(*max_width, hash);
+    }
+}
+
+impl TextSpan {
+    /// A plain span.
+    pub fn new(text: impl Into<String>) -> Self {
+        TextSpan { text: text.into(), ..TextSpan::default() }
+    }
+}
+
+/// Whether a line ends after `ch` in every text (the classes BK, CR, LF and NL of Unicode's line breaking rules).
+pub(crate) const fn is_line_break(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Measures the texts of a [`RowPlan`](super::RowPlan). It must lay a text out just as the painter does, best by the same
+/// code: with the same fonts, set up in the same way, at the same scale. A worker has a measure of its own; this trait asks
+/// nothing of it but that.
+pub trait TextMeasure {
+    /// The size and the lines of `text` laid out `width` wide, which is what is left after its indent and its greatest
+    /// width. It must depend on nothing but the two and what [`identity`](Self::identity) stands for.
+    ///
+    /// A long code text need not be laid out: with [`TextWrap::Line`] a measure may count its lines
+    /// ([`TextSpec::counted_lines`]) and answer with [`TextExtent::uniform`]. It may only where it knows that
+    ///
+    /// - no character needs a fallback face, as a taller one makes its line higher whatever the line spacing is,
+    /// - `line` is the height a laid out line has, which text engines round to whole pixels of the screen (17 points are
+    ///   17.33 at a scale of 1.5),
+    /// - the width is that of the longest line: characters of one width in a monospace face, without tabs.
+    fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent;
+
+    /// Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and
+    /// lists what that is. Two measures with one identity give the same sizes, also in different runs of the app.
+    fn identity(&self) -> MeasureId;
+}
+
+/// Stands for all that a [`TextMeasure`] measures with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MeasureId(pub u64);
+
+/// All that a measured size depends on besides the text and the width. Every field must be given, so none is forgotten.
+#[derive(Clone, Copy, Debug)]
+pub struct MeasureParts<'a> {
+    /// The text engine and the code that makes its input from a [`TextSpec`], with their versions.
+    pub engine: &'a str,
+    /// Every face in the order they stand in for each other, each with its name and its version or a digest of its data. A
+    /// face that is loaded on demand belongs here once it is loaded: a text that was measured before has another height
+    /// after, so the identity must change then.
+    pub fonts: &'a [&'a [u8]],
+    /// The size, the line height and the font slot of every type role.
+    pub types: &'a TypeTokens,
+    /// The pixels to a point: lines and letters are placed on whole pixels.
+    pub pixels_per_point: f32,
+    /// The installed line breaker, with its version and that of its dictionaries.
+    pub line_breaker: &'a str,
+    /// The language of the interface: it decides how capitals are written and where lines break.
+    pub language: &'a str,
+    /// The direction of the interface.
+    pub direction: Direction,
+}
+
+impl MeasureId {
+    /// The identity of a measure that measures with `parts`, the same in every run and on every platform.
+    pub fn from_parts(parts: &MeasureParts<'_>) -> Self {
+        let MeasureParts { engine, fonts, types, pixels_per_point, line_breaker, language, direction } = parts;
+        let mut hash = StableHash::new();
+        [engine, line_breaker, language].into_iter().for_each(|name| hash.part(name.as_bytes()));
+        hash.count(fonts.len());
+        fonts.iter().for_each(|font| hash.part(font));
+        // Writing into a hash never fails.
+        let _ = write!(hash, "{types:?}/{direction:?}");
+        hash.number(*pixels_per_point);
+        MeasureId(hash.short())
+    }
+}
+
+/// The size of a laid out text and where its lines end.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct TextExtent {
+    /// Its size: the width of its longest line, and the height of all lines.
+    pub size: Vec2,
+    /// How many lines it has.
+    pub lines: u32,
+    pub(super) ends: LineEnds,
+}
+
+/// The ends of the lines of a text, from its top.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum LineEnds {
+    /// All lines have this height.
+    Alike(f32),
+    /// Where each line ends.
+    Each(Arc<[f32]>),
+}
+
+impl Default for LineEnds {
+    fn default() -> Self {
+        LineEnds::Alike(0.0)
+    }
+}
+
+impl TextExtent {
+    /// A text `width` wide, with lines that end at `line_ends`, counted from its top. The last of them is its height.
+    pub fn new(width: f32, line_ends: Vec<f32>) -> Self {
+        let height = line_ends.last().copied().unwrap_or(0.0);
+        TextExtent { size: vec2(width, height), lines: line_count(line_ends.len()), ends: LineEnds::Each(line_ends.into()) }
+    }
+
+    /// A text `width` wide of `lines` lines that are all `line` high.
+    pub fn uniform(width: f32, line: f32, lines: usize) -> Self {
+        TextExtent { size: vec2(width, (f64::from(line) * lines as f64) as f32), lines: line_count(lines), ends: LineEnds::Alike(line) }
+    }
+}
+
+impl LineEnds {
+    /// The end of the last whole line at or above `most`, on the grid; `None` where not even one line ends there.
+    pub(super) fn last_until(&self, most: f32) -> Option<f32> {
+        let end = match self {
+            LineEnds::Alike(line) if *line > 0.0 && line.is_finite() => {
+                let end = |lines: f64| given(lines * f64::from(*line));
+                // One more line than fit exactly can still end there on the grid.
+                let lines = (f64::from(most) / f64::from(*line)).floor();
+                if end(lines + 1.0) <= most { end(lines + 1.0) } else { end(lines) }
+            }
+            LineEnds::Alike(_) => return None,
+            LineEnds::Each(ends) => ends.iter().map(|end| length(*end)).take_while(|end| *end <= most).last()?,
+        };
+        (end > 0.0 && end <= most).then_some(end)
+    }
+}
+
+fn line_count(lines: usize) -> u32 {
+    u32::try_from(lines).unwrap_or(u32::MAX)
+}

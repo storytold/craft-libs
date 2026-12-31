@@ -15,14 +15,15 @@
 //! | 16 | Checksum of all bytes before it: 128-bit FNV-1a. It catches damage, not forgery |
 //!
 //! Each key is its `width_px` (4 bytes), `scale_bits` (4), `measure` (8), `mode` (8), `language` (8), `version` (4), the
-//! number of its rows (4), and for each row its content hash (16) and its extent (4, `f32`, from 0 to 2^40).
+//! number of its rows (4), and its rows, the one used last first. A row is its content hash (16) and its extent (4, `f32`,
+//! from 0 to 2^40).
 //!
 //! A saved cache can be lost at any time: at any error start with an empty one.
 
 use crate::extent_index::MAX_EXTENT;
-use crate::row_plan::{ContentHash, MeasureId};
+use crate::row_plan::{ContentHash, KeyedExtent, MeasureId};
 use crate::stable_hash::StableHash;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 const MAGIC: [u8; 8] = *b"CRFTEXTC";
@@ -37,16 +38,19 @@ const ROW_BYTES: usize = 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ExtentKey {
-    /// The width of the row in whole pixels of the screen. Lay rows out at [`width`](Self::width), which is this width in
-    /// points, or two widths that share a key could break a line at different words.
+    /// The width of the row in whole pixels of the screen. Rows are laid out at [`width`](Self::width), which is this width
+    /// in points, or two widths that share a key could break a line at different words.
     pub width_px: u32,
     /// The pixels to a point, as the bits of an `f32`.
     pub scale_bits: u32,
-    /// The fonts and all else the texts are measured with.
+    /// All that the texts are measured with, the language and the direction of the interface included
+    /// ([`MeasureId::from_parts`]).
     pub measure: MeasureId,
     /// The caller's number for one of several ways to lay a row out: a compact view.
     pub mode: u64,
-    /// The language of the texts that the app itself puts into rows, where they are not in the content.
+    /// The language of the interface, as the [`stable_id`] of its tag. It changes how texts are laid out (how capitals are
+    /// written, where lines break), and the texts that the app itself puts into rows. A measure made from its parts has it
+    /// too; it is a field of its own for a measure that has not.
     pub language: u64,
     /// The version of the caller's code that makes plans from its data. Raise it where a row of the same content hash is to
     /// be painted at another height.
@@ -66,7 +70,7 @@ impl ExtentKey {
         ExtentKey { width_px, scale_bits: scale.to_bits(), measure, mode: 0, language: 0, version: 0 }
     }
 
-    /// The width in points to lay rows out in.
+    /// The width in points that rows are laid out and painted in.
     pub fn width(&self) -> f32 {
         let scale = f64::from(f32::from_bits(self.scale_bits));
         let width = f64::from(self.width_px) / scale;
@@ -74,29 +78,30 @@ impl ExtentKey {
     }
 }
 
-/// A number that stands for `parts`, the same in every run and on every platform: for a [`MeasureId`] or a field of an
-/// [`ExtentKey`] made from names, versions and font data.
+/// A number that stands for `parts`, the same in every run and on every platform: for a field of an [`ExtentKey`] made from
+/// names and versions.
 pub fn stable_id<P: AsRef<[u8]>>(parts: impl IntoIterator<Item = P>) -> u64 {
     let mut hash = StableHash::new();
     for part in parts {
         hash.part(part.as_ref());
     }
-    let hash = hash.finish();
-    (hash >> 64) as u64 ^ hash as u64
+    hash.short()
 }
 
-/// Where extents are kept between uses of a row. An extent under `content` and `key` stays right for ever, so a cache may
+/// Where extents are kept between uses of a row. An extent of one content under one key stays right for ever, so a cache may
 /// forget but never has to be told of a change.
 pub trait ExtentCache {
     /// The extent kept for `content` laid out by `key`.
     fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32>;
 
-    /// Keeps `extent`. Leave out rows that are still changing: each of their states is content of its own.
-    fn put(&mut self, content: ContentHash, key: &ExtentKey, extent: f32);
+    /// Keeps an extent, which only [`RowPlan::extent_for`](crate::RowPlan::extent_for) makes. Leave out rows that are still
+    /// changing: each of their states is content of its own.
+    fn put(&mut self, extent: &KeyedExtent);
 }
 
-/// An [`ExtentCache`] in memory, bounded: it holds the rows of a few keys, and forgets the key used longest ago when another
-/// comes, so a window that goes back to a width it had finds its extents.
+/// An [`ExtentCache`] in memory, bounded. For each of the `keys` keys used last it keeps exactly the `rows` rows used last,
+/// where [`get`](ExtentCache::get) and [`put`](ExtentCache::put) are use. Only a `put` of a row or a key that is not there
+/// drops one, and then the one used longest ago.
 #[derive(Clone, Debug)]
 pub struct MemoryExtentCache {
     /// The key used last at the end.
@@ -105,39 +110,57 @@ pub struct MemoryExtentCache {
     keys: usize,
 }
 
-/// The extents under one key in two halves: when `recent` is full it takes the place of `older`, which is dropped, and a row
-/// that is used moves to `recent`. So the rows used last stay, without a list of when each was used.
+/// The extents under one key.
 #[derive(Clone, Debug)]
 struct Table {
     key: ExtentKey,
-    recent: HashMap<ContentHash, f32>,
-    older: HashMap<ContentHash, f32>,
+    /// Each extent with the turn it was used in.
+    extents: HashMap<ContentHash, (f32, u64)>,
+    /// The rows by the turn they were used in, the one used longest ago first.
+    turns: BTreeMap<u64, ContentHash>,
 }
 
 impl Table {
     fn new(key: ExtentKey) -> Self {
-        Table { key, recent: HashMap::new(), older: HashMap::new() }
+        Table { key, extents: HashMap::new(), turns: BTreeMap::new() }
     }
 
-    fn put(&mut self, content: ContentHash, extent: f32, half: usize) {
-        self.older.remove(&content);
-        if self.recent.len() >= half && !self.recent.contains_key(&content) {
-            self.older = std::mem::take(&mut self.recent);
+    fn next_turn(&self) -> u64 {
+        self.turns.last_key_value().map_or(0, |(turn, _)| turn + 1)
+    }
+
+    fn get(&mut self, content: ContentHash) -> Option<f32> {
+        let next = self.next_turn();
+        let (extent, turn) = self.extents.get_mut(&content)?;
+        self.turns.remove(turn);
+        *turn = next;
+        self.turns.insert(next, content);
+        Some(*extent)
+    }
+
+    fn put(&mut self, content: ContentHash, extent: f32, most: usize) {
+        let next = self.next_turn();
+        if let Some((_, turn)) = self.extents.insert(content, (extent, next)) {
+            self.turns.remove(&turn);
         }
-        self.recent.insert(content, extent);
+        self.turns.insert(next, content);
+        if self.extents.len() > most
+            && let Some((_, oldest)) = self.turns.pop_first()
+        {
+            self.extents.remove(&oldest);
+        }
     }
 }
 
 impl MemoryExtentCache {
-    /// An empty cache for `keys` keys (at least 1) of `rows` rows each (at least 2). A row takes about 50 bytes. Of the rows
-    /// under one key at least the half used last stay.
+    /// An empty cache for `keys` keys of `rows` rows each, both at least 1. A row takes about 100 bytes.
     pub fn new(rows: usize, keys: usize) -> Self {
-        MemoryExtentCache { tables: Vec::new(), rows: rows.max(2), keys: keys.max(1) }
+        MemoryExtentCache { tables: Vec::new(), rows: rows.max(1), keys: keys.max(1) }
     }
 
     /// The number of extents kept.
     pub fn len(&self) -> usize {
-        self.tables.iter().map(|table| table.recent.len() + table.older.len()).sum()
+        self.tables.iter().map(|table| table.extents.len()).sum()
     }
 
     /// Whether nothing is kept.
@@ -154,27 +177,26 @@ impl MemoryExtentCache {
         self.tables.last_mut()
     }
 
-    /// The saved form, described [above](self). Two caches of the same content used in the same order give the same bytes.
+    /// The saved form, described [above](self). It holds the order of use, so a cache that is loaded forgets in the order
+    /// this one would.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(14 + CHECKSUM + self.tables.len() * KEY_BYTES + self.len() * ROW_BYTES);
         bytes.extend(MAGIC);
         bytes.extend(VERSION.to_le_bytes());
         bytes.extend((self.tables.len() as u32).to_le_bytes());
-        for Table { key, recent, older } in self.tables.iter().rev() {
-            bytes.extend(key.width_px.to_le_bytes());
-            bytes.extend(key.scale_bits.to_le_bytes());
-            bytes.extend(key.measure.0.to_le_bytes());
-            bytes.extend(key.mode.to_le_bytes());
-            bytes.extend(key.language.to_le_bytes());
-            bytes.extend(key.version.to_le_bytes());
-            bytes.extend(((recent.len() + older.len()) as u32).to_le_bytes());
-            for half in [recent, older] {
-                let mut rows: Vec<_> = half.iter().collect();
-                rows.sort_unstable_by_key(|(content, _)| **content);
-                for (content, extent) in rows {
-                    bytes.extend(content.0.to_le_bytes());
-                    bytes.extend(extent.to_le_bytes());
-                }
+        for Table { key, extents, turns } in self.tables.iter().rev() {
+            let ExtentKey { width_px, scale_bits, measure, mode, language, version } = key;
+            bytes.extend(width_px.to_le_bytes());
+            bytes.extend(scale_bits.to_le_bytes());
+            bytes.extend(measure.0.to_le_bytes());
+            bytes.extend(mode.to_le_bytes());
+            bytes.extend(language.to_le_bytes());
+            bytes.extend(version.to_le_bytes());
+            bytes.extend((extents.len() as u32).to_le_bytes());
+            for content in turns.values().rev() {
+                let extent = extents.get(content).map_or(0.0, |(extent, _)| *extent);
+                bytes.extend(content.0.to_le_bytes());
+                bytes.extend(extent.to_le_bytes());
             }
         }
         let sum = checksum(&bytes);
@@ -182,7 +204,7 @@ impl MemoryExtentCache {
         bytes
     }
 
-    /// The cache saved as `bytes`, with the bounds of [`new`](Self::new): of a larger one the keys and rows used last are
+    /// The cache saved as `bytes`, with the bounds of [`new`](Self::new): of a larger one the keys and the rows used last are
     /// taken. Any bytes are safe to give. What is allocated is bounded by the length of `bytes` and by `rows` and `keys`,
     /// whatever counts the bytes state.
     pub fn from_bytes(bytes: &[u8], rows: usize, keys: usize) -> Result<Self, ExtentCacheError> {
@@ -222,16 +244,18 @@ impl MemoryExtentCache {
             language: u64::from_le_bytes(read.take()?),
             version: u32::from_le_bytes(read.take()?),
         });
-        for at in 0..read.count()? {
+        let count = read.count()?;
+        for at in 0..count {
             let content = ContentHash(u128::from_le_bytes(read.take()?));
             let extent = f32::from_le_bytes(read.take()?);
-            if !(0.0..=MAX_EXTENT).contains(&extent) || table.recent.contains_key(&content) || table.older.contains_key(&content) {
+            if !(0.0..=MAX_EXTENT).contains(&extent) || table.extents.contains_key(&content) {
                 return Err(ExtentCacheError::Damaged);
             }
-            if at < most / 2 {
-                table.recent.insert(content, extent);
-            } else if at < most / 2 * 2 {
-                table.older.insert(content, extent);
+            if at < most {
+                // The first was used last.
+                let turn = (count - at) as u64;
+                table.extents.insert(content, (extent, turn));
+                table.turns.insert(turn, content);
             }
         }
         Ok(table)
@@ -240,31 +264,20 @@ impl MemoryExtentCache {
 
 impl ExtentCache for MemoryExtentCache {
     fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32> {
-        let half = self.rows / 2;
-        let table = self.table(key)?;
-        if let Some(extent) = table.recent.get(&content) {
-            return Some(*extent);
-        }
-        let extent = *table.older.get(&content)?;
-        table.put(content, extent, half);
-        Some(extent)
+        self.table(key)?.get(content)
     }
 
-    /// An extent that is not a height a row can have is not kept.
-    fn put(&mut self, content: ContentHash, key: &ExtentKey, extent: f32) {
-        if !(0.0..=MAX_EXTENT).contains(&extent) {
-            return;
-        }
-        let half = self.rows / 2;
-        if let Some(table) = self.table(key) {
-            table.put(content, extent, half);
+    fn put(&mut self, extent: &KeyedExtent) {
+        let rows = self.rows;
+        if let Some(table) = self.table(extent.key()) {
+            table.put(extent.content(), extent.extent(), rows);
             return;
         }
         if self.tables.len() >= self.keys {
             self.tables.remove(0);
         }
-        let mut table = Table::new(*key);
-        table.put(content, extent, half);
+        let mut table = Table::new(*extent.key());
+        table.put(extent.content(), extent.extent(), rows);
         self.tables.push(table);
     }
 }
