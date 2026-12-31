@@ -36,6 +36,8 @@ craft-owner-only.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The record, lock and cache files and their folders, for the user and SYSTEM only.
 craft-platform.workspace = true
+# Tells an empty pipe from a closed one.
+craft-win32.workspace = true
 widestring = "1"
 
 [dev-dependencies]
