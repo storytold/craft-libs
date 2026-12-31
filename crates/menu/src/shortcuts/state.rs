@@ -984,9 +984,11 @@ impl DialogState {
         self.recorder.reset();
     }
 
-    /// Clears unavailable editing targets and settles timers outside the detail pane.
+    /// Clears unavailable editing targets and questions, and settles timers outside the detail pane.
     pub(crate) fn tick(&mut self, env: &mut Env, now: f64) {
         if !env.options.editable {
+            // Every question's answer changes the shortcuts or the sets.
+            self.prompt = None;
             self.conflict = None;
             self.pending = None;
             if self.recording.as_ref().is_some_and(|r| r.target.command().is_some()) {
@@ -2214,7 +2216,7 @@ impl DialogState {
             (_, Answer::Cancel) => {}
             (Prompt::ResetAll, Answer::Yes) => self.reset_all(env),
             (Prompt::DeleteSet { set, gone }, Answer::Yes) => self.delete_set(env, &set, gone),
-            (Prompt::SaveChanges { .. }, Answer::Yes) if env.sets.is_none() => {
+            (Prompt::SaveChanges { .. }, Answer::Yes | Answer::No) if env.sets.is_none() => {
                 self.refuse(profile_error(env, &ProfileError::NotFound));
             }
             // The app made another set active meanwhile: the edits are over that one now, so the question names it.
@@ -2228,11 +2230,13 @@ impl DialogState {
                 }
                 Err(e) => self.refuse(profile_error(env, &e)),
             },
-            // Don't Save reloads the stored set first, so an import does not start from the edits.
-            (Prompt::SaveChanges { set, then }, Answer::No) => match self.load_set(env, &set) {
-                Ok(()) => self.run(env, then),
-                Err(e) => self.refuse(profile_error(env, &e)),
-            },
+            // Don't Save reloads the stored set first, so an import does not start from the edits. It reloads the active
+            // set, not the one named `set`: a new built-in can have taken that name.
+            (Prompt::SaveChanges { then, .. }, Answer::No) => {
+                self.reconcile_sets(env);
+                self.load_active(env);
+                self.run(env, then);
+            }
             (Prompt::ResetAll | Prompt::DeleteSet { .. }, Answer::No) => {}
         }
     }
