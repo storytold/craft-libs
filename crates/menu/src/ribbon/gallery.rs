@@ -11,8 +11,8 @@ use craft_keymap::{Chord, CommandRef, Key};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::overlay::Anchor;
 use craft_ui::contract::{
-    Access, Bind, BodyCx, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome,
-    Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _,
+    Access, Bind, BodyCx, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Meta as _, Name, NoValue,
+    Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _,
     WordSetCx as _,
 };
 use craft_ui::display::{Picture, PictureSize};
@@ -21,7 +21,7 @@ use craft_ui::primitives::textures::{Revision, ThumbSource, Thumbnails};
 use craft_ui::primitives::{ContentPainterCx, HAlign, PaintShape, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TypeRole};
 use craft_ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
@@ -392,25 +392,26 @@ fn grid<K>(ui: &mut Ui, label: &Label, items: &[GalleryItem<'_, K>], current: Op
 /// The style of a gallery tile: the accent fill and edge while it is the current one.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct GalleryTileStyle {
+pub struct GalleryTileStyle {
+    /// Padding between the tile's edge and its picture (`space.pad.chip`), and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// Between the tile's edge and its picture.
-    pad: f32,
+    pub focus: FocusLook,
     /// The current tile's fill: `accent.soft`, so the tile still reads as current under the focus ring.
-    fill: StyleColor,
-    /// The current tile's edge: `accent.solid`, not the translucent `accent.border`.
-    edge: StyleColor,
+    pub fill: StyleColor,
+    /// The current tile's edge: `accent.indicator`, not the translucent `accent.border`.
+    pub edge: StyleColor,
     /// The ink of the item's name under the picture, in a captioned gallery.
-    caption: StyleColor,
+    pub caption: StyleColor,
     /// The caption's ink on the current tile's `accent.soft` fill: `accent.on_soft`.
-    caption_current: StyleColor,
+    pub caption_current: StyleColor,
     /// Between the picture and the caption.
-    gap: f32,
+    pub gap: f32,
     /// The picture's height at each thumbnail size, small, medium and large (`size.thumb.sm`, `md`, `lg`), as `thumb`
     /// sizes it.
+    #[style(closed = "it is the height the pictures measure; an `Adjust` of `PictureStyle` changes both")]
     thumbs: [f32; 3],
 }
 
@@ -475,13 +476,16 @@ impl Component for GalleryTile<'_> {
         GalleryTileStyle {
             metrics: Metrics::new().padding(Insets::new(pad, pad, pad, pad)),
             focus: cx.focus_look(),
-            pad,
             fill: cx.color(colors.accent.soft),
-            edge: cx.color(colors.accent.solid),
+            edge: cx.color(colors.accent.indicator),
             caption: cx.color(colors.text.normal),
             caption_current: cx.color(colors.accent.on_soft),
             gap: cx.tokens.space.gap.tight,
-            thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
+            thumbs: [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large].map(|size| {
+                let picture = cx.adjusted_style(Picture::style(cx, blank_picture(ThumbAspect::SQUARE, size).style_key()));
+                let padding = picture.metrics.padding;
+                (picture.height + (padding.top + padding.bottom)).max(picture.metrics.min_size.y)
+            }),
         }
     }
 
@@ -504,11 +508,10 @@ impl Component for GalleryTile<'_> {
             return;
         }
         if self.selected {
-            let outer = area.expand(cx.style.pad);
             let draw = ui.draw();
             // The fill goes under the edge, not inside it: `accent.soft` is translucent in some themes, and a solid
             // edge-coloured fill under it would show through. A rect stroke paints inside its rect.
-            let shape = PaintShape::Rect(outer, CornerRadius::ZERO);
+            let shape = PaintShape::Rect(cx.rect, CornerRadius::ZERO);
             draw.fill(&shape, cx.style.fill);
             draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.edge);
         }
@@ -546,18 +549,21 @@ impl Component for GalleryTile<'_> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GalleryStyle {
+    /// Padding, the least size and the gap between the tiles and before the column of buttons.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A framed gallery's fill, edge and corner radius.
-    frame: (StyleColor, StyleColor, f32),
+    pub frame: SurfaceStyle,
     /// The room inside a frame.
-    inset: f32,
-    /// The stepper buttons column's track fill and divider.
-    track: StyleColor,
-    divider: StyleColor,
+    pub inset: f32,
+    /// The fill of the stepper buttons' column.
+    pub track: StyleColor,
+    /// The outline of the stepper buttons' column in a framed gallery: `line.divider`.
+    pub divider: StyleColor,
     /// The least height of a button in a strip shorter than three rows: a small control's.
-    least_button: f32,
+    pub least_button: f32,
     /// Between the rows of a ribbon's body.
+    #[style(closed = "the ribbon stacks its rows with the same gap; a `TokenAdjust` changes both")]
     row_gap: f32,
 }
 
@@ -577,7 +583,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let colors = &cx.tokens.color;
         GalleryStyle {
             metrics: Metrics::new().gap(cx.tokens.space.gap.inline),
-            frame: (cx.color(colors.surface.sunken), cx.color(colors.line.control_edge), cx.tokens.shape.radius.control),
+            frame: cx.surface(SurfaceKind::Sunken),
             inset: cx.tokens.space.gap.inline,
             track: cx.color(colors.surface.panel),
             divider: cx.color(colors.line.divider),
@@ -617,8 +623,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
     /// the end edge, and declares them as one roving group in reading order. Which items the tiles hold follows the
     /// remembered step, which the tiles' tooltips, `update`, `paint` and `access` read; the part set depends only on
     /// the count.
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let sizes = self.sizes(cx);
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let (sizes, rect) = (self.sizes(cx), cx.content_rect);
         let level = cx.env.get::<GroupLevel>();
         let shown = self.visible(level).min(self.items.len());
         let buttons = self.buttons(level);
@@ -756,11 +762,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let start = self.start_of(&cx.recall::<State>(), level);
         let current = self.current_at();
         if self.framed {
-            let (fill, edge, radius) = cx.style.frame;
-            let shape = PaintShape::Rect(self.strip, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8));
-            let draw = ui.draw();
-            draw.fill(&shape, fill);
-            draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, edge);
+            ui.draw().surface_styled(self.strip, &cx.style.frame);
         }
         for at in 0..visible.min(len) {
             if let Some(item) = self.items.get(start + at) {
@@ -780,8 +782,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         }
         if self.framed && self.column.is_positive() {
             let draw = ui.draw();
-            let radius = cx.style.frame.2.round().clamp(0.0, 255.0) as u8;
-            let track_shape = PaintShape::Rect(self.column, CornerRadius::same(radius));
+            let track_shape = PaintShape::Rect(self.column, cx.style.frame.radius);
             draw.fill(&track_shape, cx.style.track);
             draw.stroke(&track_shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.divider);
             let height = self.column.height() / 3.0;

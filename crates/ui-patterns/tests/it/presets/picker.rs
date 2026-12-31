@@ -5,16 +5,22 @@
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, FormControls, Role, Show as _, ShowContainer as _};
+use craft_ui::dialog::Dialog;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::list::{ThumbAspect, ThumbPoints, ThumbSize};
-use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::patterns::presets::{
+    PickerField, PresetEvent, PresetFns, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetState, PresetView,
+};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::FacePaint;
+use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Vec2, pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CORAL: u32 = 12;
 const TEAL: u32 = 21;
@@ -146,6 +152,58 @@ fn presets_without_pictures_open_as_a_list_of_names() {
     }
 }
 
+/// The previews a fresh picker paints when its popover opens under `style` (`None` keeps the default), after a click on
+/// Teal, a row without a picture, has picked it and closed the popover. Each call builds its own fixture, so no preview
+/// painted by an earlier popover can stand in for this one's.
+fn previews_painted_opening_with(style: Option<PresetListStyle>) -> usize {
+    let value = Rc::new(Cell::new(Some(CORAL)));
+    let shown_value = Rc::clone(&value);
+    let paints = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&paints);
+    let thumbnail = FacePaint::new(17, move |_, _| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let rows = PresetSource::new(
+        thumbnail,
+        PresetFns::new(|thumbnail, _| {
+            vec![PresetRow::item(CORAL, "Coral", 0).preview_face(ThumbAspect::SQUARE, thumbnail.clone()), PresetRow::item(TEAL, "Teal", 0)]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut picked = shown_value.get();
+        {
+            let mut picker =
+                PresetPicker::new("Swatch", Bind::bound(&mut picked), &rows, Bind::bound(&mut state)).field(PickerField::Name).view(PresetView::List);
+            if let Some(style) = style {
+                picker = picker.list_style(style);
+            }
+            let _ = picker.reborrowed().show(ui);
+        }
+        shown_value.set(picked);
+    });
+    fixture.room(Vec2::new(480.0, 320.0)).settle();
+    let field = fixture.by_label("Swatch").expect("the field shows");
+    // Only the open popover's paints count, not the closed field's.
+    paints.store(0, Ordering::Relaxed);
+    fixture.click(&field).settle();
+    let painted = paints.load(Ordering::Relaxed);
+    let teal = fixture.by_label("Teal").unwrap_or_else(|| panic!("{style:?}: the popover lists a selectable Teal row"));
+    fixture.click(&teal).settle();
+    assert_eq!(value.get(), Some(TEAL), "{style:?}: the click on the row picks Teal");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "{style:?}: selection closes the popover");
+    painted
+}
+
+#[trial]
+fn the_picker_applies_list_style_without_changing_selection() {
+    // The same rig with styles that keep previews paints them, so a text-only popover that painted none did suppress them.
+    for style in [None, Some(PresetListStyle::ThumbnailRows(34))] {
+        assert!(previews_painted_opening_with(style) > 0, "{style:?}: a fresh popover paints previews");
+    }
+    assert_eq!(previews_painted_opening_with(Some(PresetListStyle::TextOnly)), 0, "a fresh text-only popover paints no previews");
+}
+
 #[trial]
 fn a_picker_in_a_popover_opens_and_picks_with_the_popover_kept_open() {
     let (parent, value) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(Some(1u32))));
@@ -207,6 +265,243 @@ fn a_chip_with_a_caption_range_keeps_its_width_as_the_caption_grows() {
         assert_eq!(fixture.passes(), 1, "caption {next}: the frame runs one pass");
         assert_eq!(place(&fixture), first, "caption {next}: the chip and the button after it stay in place");
     }
+}
+
+/// What opens the picker's popover in `a_picker_opens_on_its_current_preset_with_an_empty_search`.
+#[derive(Clone, Copy, Debug)]
+enum Opener {
+    /// The picker's field, with the picker's own open state.
+    Field,
+    /// The host's `opened` binding, with the field.
+    Bound,
+    /// The host's `opened` binding at a point, without the field.
+    Point,
+}
+
+/// The host of a picker whose open state it may hold.
+struct OpenHost {
+    value: Option<u32>,
+    state: PresetState<u32>,
+    open: bool,
+}
+
+/// The last preset of the long library: two rows of the grid do not reach it.
+const LAST: u32 = 139;
+
+/// Whichever opener opens it, the popover starts with an empty search and the current preset in view: a search typed
+/// at the last open is gone, and the grid, two rows high, is scrolled to the current preset at its end.
+#[trial]
+fn a_picker_opens_on_its_current_preset_with_an_empty_search() {
+    for opener in [Opener::Field, Opener::Bound, Opener::Point] {
+        let host = Rc::new(RefCell::new(OpenHost { value: Some(LAST), state: PresetState::new(), open: false }));
+        let shown = Rc::clone(&host);
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| (100..=LAST).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()),
+        );
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = Button::new("Elsewhere").show(ui);
+            let mut host = shown.borrow_mut();
+            let OpenHost { value, state, open } = &mut *host;
+            let picker = PresetPicker::new("Swatch", Bind::bound(value), &rows, Bind::bound(state)).toolbar(true).max_rows(2);
+            let picker = match opener {
+                Opener::Field => picker,
+                Opener::Bound => picker.opened(Bind::bound(open)),
+                Opener::Point => picker.at(pos2(320.0, 40.0)).opened(Bind::bound(open)),
+            };
+            let _ = picker.show(ui);
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let open = |fixture: &mut Fixture| {
+            match opener {
+                Opener::Field => {
+                    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+                    fixture.click(&field);
+                }
+                Opener::Bound | Opener::Point => {
+                    host.borrow_mut().open = true;
+                    fixture.frame(Vec::new());
+                }
+            }
+            fixture.idle(3);
+        };
+
+        open(&mut fixture);
+        assert!(!fixture.by_role(Role::DIALOG).is_empty(), "{opener:?}: the popover opens");
+        fixture.type_text("Preset 12");
+        fixture.idle(3);
+        assert_eq!(host.borrow().state.filter, "Preset 12", "{opener:?}: the search field takes the typed search");
+        let elsewhere = fixture.by_label("Elsewhere").expect("the button beside the picker");
+        fixture.click(&elsewhere);
+        fixture.idle(3);
+        assert!(fixture.by_role(Role::DIALOG).is_empty(), "{opener:?}: a press outside closes the popover");
+        assert!(!host.borrow().open, "{opener:?}: the close writes false");
+        assert!(!host.borrow().state.filter.is_empty(), "{opener:?}: the search stays while the popover is closed");
+
+        open(&mut fixture);
+        assert!(host.borrow().state.filter.is_empty(), "{opener:?}: the popover opens with an empty search");
+        let popover = fixture.by_role(Role::DIALOG).first().map(|popover| popover.rect).expect("the popover reopens");
+        let last = fixture.by_label(&format!("Preset {LAST}")).map(|tile| tile.rect);
+        assert!(last.is_some_and(|last| popover.contains_rect(last)), "{opener:?}: the current preset is in view: {popover:?} {last:?}");
+    }
+}
+
+/// A picker told not to reveal its current preset opens at the top of its presets: the first preset is in view and
+/// the current one, at the end of a grid two rows high, is not.
+#[trial]
+fn a_picker_that_does_not_reveal_its_current_preset_opens_at_the_top() {
+    const FIRST: u32 = 100;
+    let host = Rc::new(RefCell::new(OpenHost { value: Some(LAST), state: PresetState::new(), open: false }));
+    let shown = Rc::clone(&host);
+    let rows =
+        PresetSource::new((), PresetFns::new(|_, _| (FIRST..=LAST).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let OpenHost { value, state, .. } = &mut *host;
+        let _ = PresetPicker::new("Swatch", Bind::bound(value), &rows, Bind::bound(state)).max_rows(2).reveal_current(false).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let popover = fixture.by_role(Role::DIALOG).first().map(|popover| popover.rect).expect("the popover opens");
+    let first = fixture.by_label(&format!("Preset {FIRST}")).map(|tile| tile.rect);
+    let last = fixture.by_label(&format!("Preset {LAST}")).map(|tile| tile.rect);
+    assert!(first.is_some_and(|first| popover.contains_rect(first)), "the first preset is in view: {popover:?} {first:?}");
+    assert!(!last.is_some_and(|last| popover.contains_rect(last)), "the current preset is not scrolled into view: {popover:?} {last:?}");
+}
+
+/// The host's `opened` binding and the field are two writers of one open state: the host's `true` opens the popover
+/// under the field, Escape writes `false`, the field's own click writes `true`, and a pick writes `false`.
+#[trial]
+fn a_bound_open_state_opens_the_fields_popover_and_a_pick_or_escape_writes_false() {
+    let host = Rc::new(RefCell::new(Host { value: Some(CORAL), state: PresetState::new(), picked: Vec::new(), open: false }));
+    let shown = Rc::clone(&host);
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| [PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)].into_iter().map(pictured).collect()),
+    );
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { value, state, picked, open } = &mut *host;
+        let out = PresetPicker::new("Swatch", Bind::bound(value), &rows, Bind::bound(state)).opened(Bind::bound(open)).show(ui);
+        picked.extend(out.picked);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "the popover starts closed");
+
+    host.borrow_mut().open = true;
+    fixture.frame(Vec::new());
+    fixture.idle(3);
+    let popover = fixture.by_role(Role::DIALOG).first().map(|popover| popover.rect).expect("the host's true opens the popover");
+    assert!(popover.top() >= field.rect.bottom(), "it hangs under the field: {popover:?} {:?}", field.rect);
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "Escape closes the popover");
+    assert!(!host.borrow().open, "and writes false");
+
+    fixture.click(&field);
+    fixture.idle(3);
+    assert!(host.borrow().open, "the field's click writes true through the binding");
+    let teal = fixture.by_label("Teal").expect("the popover lists the presets");
+    fixture.click(&teal);
+    fixture.idle(3);
+    let host = host.borrow();
+    assert_eq!((host.value, host.picked.as_slice()), (Some(TEAL), &[TEAL][..]), "the click picks");
+    assert!(!host.open, "and the pick writes false");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "the popover is closed");
+}
+
+/// The host of a card picker: its value and how often each end part reported.
+struct CardHost {
+    value: Option<u32>,
+    state: PresetState<u32>,
+    cleared: usize,
+    reset: usize,
+}
+
+/// A card's clear part reports `cleared` and neither opens the presets nor changes the value; its reset part, inert
+/// while the value is at its default, reports nothing, and once the value has changed reports `reset`.
+#[trial]
+fn a_card_faces_clear_part_clears_without_opening_the_presets_and_an_inert_reset_takes_no_press() {
+    let host = Rc::new(RefCell::new(CardHost { value: Some(CORAL), state: PresetState::new(), cleared: 0, reset: 0 }));
+    let changed = Rc::new(Cell::new(false));
+    let (shown, restorable) = (Rc::clone(&host), Rc::clone(&changed));
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| [PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)].into_iter().map(pictured).collect()),
+    );
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let CardHost { value, state, cleared, reset } = &mut *host;
+        let out = PresetPicker::new("Swatch", Bind::bound(value), &rows, Bind::bound(state))
+            .field(PickerField::Card)
+            .detail("Warm")
+            .clear_part("Clear Swatch")
+            .reset_part(restorable.get())
+            .show(ui);
+        *cleared += usize::from(out.cleared);
+        *reset += usize::from(out.reset);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+
+    let clear = fixture.by_label("Clear Swatch").expect("the card's clear part shows");
+    fixture.click(&clear);
+    fixture.idle(3);
+    assert_eq!(host.borrow().cleared, 1, "the clear part reports cleared");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "the clear part does not open the presets");
+    assert_eq!(host.borrow().value, Some(CORAL), "the clear part leaves the value to the host");
+
+    let reset = fixture.by_label("Reset").expect("the card's reset part shows");
+    fixture.click(&reset);
+    fixture.idle(3);
+    assert_eq!(host.borrow().reset, 0, "an inert reset reports nothing");
+    assert_eq!(host.borrow().value, Some(CORAL), "and leaves the value");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "the press on it does not reach the face");
+
+    changed.set(true);
+    fixture.frame(Vec::new());
+    fixture.idle(2);
+    let reset = fixture.by_label("Reset").expect("the card's reset part shows");
+    fixture.click(&reset);
+    fixture.idle(3);
+    assert_eq!(host.borrow().reset, 1, "a reset of a changed value reports reset");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "the reset part does not open the presets");
+    assert_eq!(host.borrow().value, Some(CORAL), "the reset part leaves the value to the host");
+}
+
+/// A click on the face of a card with end parts opens the presets, at the card's middle and at the face's end too:
+/// the face, short of its end parts, takes every press on it rather than leaving those nearer the card's centre to
+/// the card itself.
+#[trial]
+fn a_click_on_the_face_of_a_card_with_end_parts_opens_the_presets() {
+    let card = |at: fn(egui::Rect) -> egui::Pos2| {
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| [PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)].into_iter().map(pictured).collect()),
+        );
+        let (mut value, mut state) = (Some(CORAL), PresetState::new());
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state))
+                .field(PickerField::Card)
+                .detail("Warm")
+                .clear_part("Clear Swatch")
+                .reset_part(true)
+                .show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the card shows");
+        let clear = fixture.by_label("Clear Swatch").expect("the card's clear part shows");
+        let point = at(field.rect);
+        assert!(point.x < clear.rect.min.x, "the click lies before the end parts: {point:?}, {:?}", clear.rect);
+        fixture.click_at(point);
+        fixture.idle(3);
+        !fixture.by_role(Role::DIALOG).is_empty()
+    };
+    assert!(card(|rect| rect.center()), "a click at the card's middle opens the presets");
+    assert!(card(|rect| rect.left_center() + egui::vec2(rect.height() / 2.0, 0.0)), "a click at the face's start opens the presets");
 }
 
 /// The views of `props` that ran in the last frame, and the list rows that ran in its last pass.
@@ -385,6 +680,62 @@ fn edit_face_exposes_a_keyboard_reachable_edit_button() {
     fixture.idle(2);
     assert_eq!(edits.get(), 3, "a click on the edit button requests the editor");
     assert!(!opened.get(), "a click on the edit button does not open the presets popover");
+}
+
+/// Rename… and Delete in the menu of a row of the open list act on that preset and pick nothing: the current preset
+/// stays. They run in a modal dialog as they do outside one.
+#[trial]
+fn the_row_menu_of_the_open_list_renames_and_deletes_in_and_out_of_a_modal_dialog() {
+    for in_dialog in [false, true] {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)]));
+        let host = Rc::new(RefCell::new((Some(TEAL), PresetState::<u32>::new(), Vec::new())));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            let (value, state, events) = &mut *host;
+            let mut show = |ui: &mut egui::Ui| {
+                let picker = PresetPicker::new("Swatch", Bind::bound(value), &rows, Bind::bound(state)).field(PickerField::Name);
+                events.extend(picker.show(ui).events);
+            };
+            if in_dialog {
+                let mut open = true;
+                let buttons = [FooterButton::new("OK", DialogRole::Accept)];
+                let _ = Dialog::new("Settings").opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| show(ui));
+            } else {
+                show(ui);
+            }
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+        fixture.click(&field).settle();
+        let open_menu = |fixture: &mut Fixture| {
+            let rows = fixture.by_role(Role::TREE_ITEM);
+            let row = rows.into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Coral")).expect("Coral's row");
+            let at = row.rect.center();
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            fixture.frame(vec![button(true)]);
+            fixture.frame(vec![button(false)]);
+            fixture.settle();
+        };
+        let item = |fixture: &Fixture, name: &str| {
+            let items = fixture.by_role(Role::MENU_ITEM);
+            items.into_iter().find(|item| fixture.tree().name_of(item.node) == Some(name)).expect("the menu item shows")
+        };
+        open_menu(&mut fixture);
+        let rename = item(&fixture, "Rename…");
+        fixture.click(&rename).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        fixture.type_text("Rose").settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        // The host keeps its rows, so the list still shows the old name.
+        open_menu(&mut fixture);
+        let delete = item(&fixture, "Delete");
+        fixture.click(&delete).settle();
+        let host = host.borrow();
+        assert_eq!(host.2, [PresetEvent::rename(CORAL, "Rose"), PresetEvent::Delete(CORAL)], "in a dialog: {in_dialog}");
+        assert_eq!(host.0, Some(TEAL), "the current preset stays (in a dialog: {in_dialog})");
+    }
 }
 
 /// Escape in the popover's search field does not stop at clearing the text: one Escape closes the picker, and the next

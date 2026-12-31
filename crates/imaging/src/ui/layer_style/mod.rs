@@ -31,7 +31,7 @@ pub(crate) mod gradient;
 pub(crate) mod hosted;
 mod labels;
 mod list;
-mod page;
+pub(crate) mod page;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 mod styles;
@@ -45,7 +45,7 @@ pub use dialog::{LayerStyleDialog, LayerStyleOutput};
 pub use gradient::{
     GradientAction, GradientField, GradientFieldOutput, GradientFieldWords, GradientKey, GradientPresetGroup, GradientRequest, GradientView,
 };
-pub use hosted::{HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk};
+pub use hosted::{HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk, PreviewSwatchStyle};
 pub use labels::LayerStyleWords;
 pub use list::LayerStyleCommand;
 pub use page::PatternPickerFn;

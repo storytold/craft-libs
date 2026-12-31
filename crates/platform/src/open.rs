@@ -34,6 +34,25 @@ pub mod apple_events;
 
 use crate::PlatformText;
 
+/// Keeps the OS's open-request sources listening; hold it until the event loop returns.
+pub struct OsRequests {
+    #[cfg(all(target_os = "macos", feature = "apple-events"))]
+    _events: apple_events::AppleEvents,
+}
+
+/// Starts the sources of OS open requests that need no setup by the caller, feeding `sender`: on macOS with feature
+/// `apple-events`, the open-documents and quit Apple events (call on the main thread before the event loop starts);
+/// elsewhere none, and the launch's file arguments are the caller's to send with [`IntakeSender::open`].
+pub fn listen(sender: IntakeSender) -> OsRequests {
+    #[cfg(all(target_os = "macos", feature = "apple-events"))]
+    return OsRequests { _events: apple_events::install(sender) };
+    #[cfg(not(all(target_os = "macos", feature = "apple-events")))]
+    {
+        let _ = sender;
+        OsRequests {}
+    }
+}
+
 /// "Couldn't open {name}: {error}", shown in the status bar and as an error notice.
 pub const OPEN_FAILED: PlatformText = PlatformText { id: "open.failed", english: "Couldn't open {name}: {error}" };
 /// "Couldn't place {name}: {error}", for a file dropped on the canvas.
@@ -466,7 +485,7 @@ pub fn open_file(path: &Path) -> Result<(), String> {
     let path = if dashed { Path::new(".").join(path) } else { path.to_path_buf() };
     let mut command = open_command(std::env::consts::OS, path.as_os_str())?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    start(command).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Opens `url` in the browser at `browser` (an absolute path: a `.app` bundle on macOS, an executable elsewhere),
@@ -572,23 +591,44 @@ const LAUNCH_WAIT: Duration = Duration::from_secs(2);
 /// ends, leaving no zombie. Its standard error is read on a thread of its own, so a browser that keeps logging can't
 /// fill the pipe and stall the launcher; only its start is kept for the message ([`read_diagnostic`]). After a nonzero
 /// exit the message uses what was kept within [`DIAGNOSTIC_WAIT`]: a process the launcher handed the pipe to can hold
-/// it open, and the reader goes on draining it in the background.
+/// it open, and the reader goes on draining it in the background. Both threads start before the launcher: when one
+/// can't, the error is returned and nothing is launched.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Result<()> {
-    let mut child = command.stderr(Stdio::piped()).spawn()?;
+pub(crate) fn run_launcher(command: Command, wait: Duration) -> std::io::Result<()> {
+    run_launcher_on(command, wait, |work| std::thread::Builder::new().name("craft-launcher".into()).spawn(work).map(drop))
+}
+
+/// [`run_launcher`], with `start` to run each of its two background jobs on a thread or to say why none can start.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_launcher_on(
+    mut command: Command,
+    wait: Duration,
+    start: impl Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::sync::mpsc::channel;
     let kept = Arc::new(Mutex::new(Vec::new()));
     // The reader drops `done` once it reaches the end of the pipe, so the caller can wait for that without joining it.
-    let (done, finished) = std::sync::mpsc::channel::<()>();
-    match child.stderr.take() {
-        Some(stderr) => {
-            let kept = Arc::clone(&kept);
-            std::thread::spawn(move || {
-                read_diagnostic(stderr, &kept);
-                drop(done);
-            });
+    let (done, finished) = channel::<()>();
+    // Each thread waits for its half of the launcher, and ends when that half's sender is dropped without one.
+    let (give_stderr, stderr) = channel::<std::process::ChildStderr>();
+    let reader_kept = Arc::clone(&kept);
+    start(Box::new(move || {
+        if let Ok(stderr) = stderr.recv() {
+            read_diagnostic(stderr, &reader_kept);
         }
-        None => drop(done),
+        drop(done);
+    }))?;
+    let (give_running, running) = channel::<std::process::Child>();
+    start(Box::new(move || {
+        if let Ok(mut child) = running.recv() {
+            let _ = child.wait();
+        }
+    }))?;
+    let mut child = command.stderr(Stdio::piped()).spawn()?;
+    if let Some(stderr) = child.stderr.take() {
+        let _ = give_stderr.send(stderr);
     }
+    drop(give_stderr);
     let started = Instant::now();
     loop {
         match child.try_wait()? {
@@ -605,9 +645,7 @@ pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Res
             None if started.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
             None => {
                 // Reaped, with its standard error drained, off the caller's thread once it ends.
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
+                let _ = give_running.send(child);
                 return Ok(());
             }
         }

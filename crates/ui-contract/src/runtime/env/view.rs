@@ -6,6 +6,7 @@ use super::units::Units;
 use super::values::{MotionPolicy, Scale};
 use super::{Held, ItemFacts, Scoped};
 use crate::runtime::commands::CommandChain;
+use crate::style::AppIconArt;
 use craft_host::Host;
 use craft_host::target::{Os, Runtime, ShellInfo};
 use craft_i18n::{AgeStyle, Counted, Direction, WordSet};
@@ -15,7 +16,8 @@ use egui::Id;
 use std::sync::Arc;
 
 /// What component code sees: everything in `Env` except tokens, size, enabled, read-only, arena and `ids_stable`. Of
-/// the transforms around it, it sees only their scale (`view_scale`), so it measures for the zoom it shows at.
+/// the tokens it sees only the type sizes (`type_sizes`), and of the transforms around it only their scale
+/// (`view_scale`), so it measures for the zoom it shows at.
 #[derive(Clone, Copy)]
 pub struct EnvView<'a> {
     pub(super) scoped: &'a Scoped,
@@ -28,6 +30,11 @@ impl<'a> EnvView<'a> {
         self.scoped.view_scale
     }
 
+    /// The roving group of the innermost body with `ContainerProps.roving` around the scope.
+    pub(crate) fn roving(&self) -> Option<egui::Id> {
+        self.scoped.roving
+    }
+
     /// The footer a `FooterSlot` under this scope places, if a container offers one.
     pub(crate) fn footer_slot(&self) -> Option<super::FooterSlotOf> {
         self.scoped.footer_slot
@@ -38,10 +45,21 @@ impl<'a> EnvView<'a> {
         self.scoped.control(size)
     }
 
+    /// The sizes of the type roles, which `TextLook::size` and `TextLook::line_height` read: a height that follows a
+    /// text's look is worked out from the style as an app left it, not in the style function.
+    pub fn type_sizes(&self) -> &'a craft_theme::TypeTokens {
+        &self.scoped.tokens.typography
+    }
+
     /// Whether an enclosing body is measuring the smallest width its children can use.
     #[doc(hidden)]
     pub fn measuring_least_width(&self) -> bool {
         self.scoped.least
+    }
+
+    /// Whether `id` is the collection item the scope shows, whose node the collection acts on.
+    pub(crate) fn is_item(&self, id: Id) -> bool {
+        self.scoped.item == Some(id)
     }
 
     /// The facts the collection recorded for the item `id`.
@@ -58,6 +76,21 @@ impl<'a> EnvView<'a> {
     /// The innermost scrolling body around the component.
     pub(crate) fn scroll_owner(&self) -> Option<Id> {
         self.scoped.scroll_owner.map(|owner| owner.id)
+    }
+
+    /// Whether the innermost scroll owner shows the component through a view of its own (`Scoped::in_view_body`).
+    pub(crate) fn in_view_body(&self) -> bool {
+        self.scoped.in_view_body()
+    }
+
+    /// The height at the top of the scroll owner's view that covers the component (`ScrollOwner::covered`).
+    pub(crate) fn scroll_covered(&self) -> f32 {
+        self.scoped.scroll_owner.map_or(0.0, |owner| owner.covered)
+    }
+
+    /// The scrolling body that takes the component's untaken page and end moves.
+    pub(crate) fn page_keys(&self) -> Option<Id> {
+        self.scroll_owner().or(self.scoped.page_keys)
     }
 
     /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.
@@ -98,7 +131,8 @@ impl<'a> EnvView<'a> {
         self.scoped.surface
     }
 
-    /// The flow direction: layout order, arrow keys and roving.
+    /// The flow direction of the place the component is in: layout order, arrow keys and roving. A component that keeps
+    /// its own axis left to right (`Props::ltr_axis`) reads its own order from its `flow`.
     pub fn direction(&self) -> Direction {
         self.scoped.direction
     }
@@ -112,6 +146,11 @@ impl<'a> EnvView<'a> {
     /// set.
     pub fn mode(&self) -> Mode {
         self.scoped.token_inputs.mode
+    }
+
+    /// The contrast mode the scope's tokens were resolved in, including a system preference or a local override.
+    pub fn contrast(&self) -> craft_theme::Contrast {
+        self.scoped.token_inputs.contrast
     }
 
     /// The motion mode in effect.
@@ -162,11 +201,24 @@ impl<'a> EnvView<'a> {
         self.scoped.host.as_ref()
     }
 
+    /// The running app's icon: the entry for the host's app ([`AppInfo::id`](craft_host::AppInfo::id)) in the
+    /// app-icon set the scope's theme names, else the icon the app ships ([`Host::app_icon`]); `None` when it has
+    /// neither. What `AppIcon::app` draws and the window icon shows.
+    pub fn app_icon(&self) -> Option<Arc<AppIconArt>> {
+        let app = self.scoped.host.as_ref().map(|host| host.app().id);
+        app.and_then(|app| self.app_icon_of(app)).or_else(|| self.scoped.shipped_app_icon.clone())
+    }
+
+    /// The entry for the app `app` (its `AppInfo::id`) in the app-icon set the scope's theme names; `None` when the
+    /// theme names no loaded set or the set has no entry for `app`, and that app shows its shipped icon.
+    pub fn app_icon_of(&self, app: &str) -> Option<Arc<AppIconArt>> {
+        self.scoped.tokens.app_icons()?.get(app).cloned()
+    }
+
     /// A clone of the innermost app value, else `T::root()`.
     pub fn get<T: EnvValue>(&self) -> T {
-        let ty = std::any::TypeId::of::<T>();
-        if super::AppValues::read_types().contains(&ty) {
-            crate::runtime::replay::note_env_value(&self.scoped.owner, ty);
+        if T::KEYED_WHEN_READ {
+            crate::runtime::replay::note_env_value(&self.scoped.owner, std::any::TypeId::of::<T>());
         }
         self.scoped.values.get::<T>()
     }

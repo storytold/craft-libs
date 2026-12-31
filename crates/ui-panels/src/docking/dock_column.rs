@@ -5,9 +5,12 @@
 //! caller's group view. The column registers its edge bands and seams as drop spots of the dock and reports what the
 //! user did; the dock decides what a drop changes.
 
-use super::divider::{self, Divider, Drag, EdgeReach};
+use super::divider::{self, Divider, EdgeReach};
 use super::group::strip_surface;
-use super::{CardInset, DividerKind, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter};
+use super::{
+    CardInset, ColumnBeside, ColumnsBeside, DividerKind, DockCommands, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec,
+    Splitter,
+};
 use crate::contract::{
     Access, BodyCx, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     ShowContainer as _, Sizing, WordSetCx as _,
@@ -19,7 +22,7 @@ use crate::style::{ComponentStyle, Corners, FocusLook, StyleCx, SurfaceEdge, Sur
 use crate::tabs::PanelTabLook;
 use craft_behavior::divider::{self as push, Segment};
 use craft_behavior::dock::{Column, DockEdge, Group};
-use craft_behavior::{Axis, DockSide, Flow, Metrics, PartKey, Sense, Value};
+use craft_behavior::{Axis, CancelReason, DockSide, Flow, Metrics, PartKey, Sense, Value};
 use egui::{Context, Id, Pos2, Rect, Response, Ui};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -34,9 +37,14 @@ mod sizing;
 
 use bar::panel_names;
 
-pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron, show_bar};
-use sizing::group_sizes;
-pub use sizing::{GroupSize, column_cells, fit_widths, group_heights, scale_widths, stacked, stacked_height, width_bounds};
+pub(super) use bar::{
+    BarRecord, CHEVRON, ColumnGrip, ColumnRowsFn, ColumnStatesFn, HostRows, MenuAsk, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron,
+    points_right, show_bar,
+};
+pub use sizing::{
+    GroupSize, column_cells, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
+};
+use sizing::{group_sizes, scrolled_heights};
 
 /// The host's script name for a source's access node.
 type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>;
@@ -140,15 +148,33 @@ pub struct DockColumnOutput<P> {
     pub placed: Rect,
     /// The user asked to collapse the column to icons (`true`); the host sets `Column::iconic`.
     pub iconic: Option<bool>,
-    /// The dock row the user picked in the column menu.
+    /// The dock row the user picked in the column menu from the bar's own rows.
     pub picked: Option<GroupItem>,
-    /// The groups whose height the user changed this pass, each named by its first panel, with the new height.
+    /// The dock row the user picked in the column menu from the host's rows ([`DockColumn::column_menu_after`]).
+    pub after_picked: Option<GroupItem>,
+    /// The dock commands the user ran from the host's rows of the column menu; the host runs them on the column's
+    /// first panel.
+    pub after_commands: Vec<DockCommands>,
+    /// The groups whose height the user changed this pass, each named by its first panel, with the new height. Where the
+    /// column scrolls ([`DockColumn::saved_height_floors`]) the last open group is not named: it fills the column.
     pub resized: Vec<(P, f32)>,
     /// The width the user gave the column on its inner edge this pass.
     pub width: Option<f32>,
     /// The dividers drawn this pass: between each two open groups and on the inner edge, each with the rect of its
     /// handle and the id of the handle's accessibility node.
     pub dividers: Vec<(DividerKind<P>, Rect, Id)>,
+    /// The divider the pointer drags, also in a pass without a move; `None` in the pass of its release and for a key's
+    /// move.
+    pub dragged: Option<DividerKind<P>>,
+    /// The drag of one of the dividers ended in this pass without a release, by Escape for one, and why: the host gives
+    /// the column back the sizes the drag began with. `None` when the host ended the press, which keeps the sizes.
+    pub canceled: Option<CancelReason>,
+    /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
+    /// shown height of each open group but the last that was never resized, named by the group's first panel. A host
+    /// that scrolls the column makes it no shorter until the drag ends, so the scroll does not move the divider away
+    /// from the pointer. When the groups fit without a scroll after the drag or the key, the host saves the heights that
+    /// would change, so neither the end of the scroll nor a new share of the room moves the divider.
+    pub dividing: Option<Vec<(P, f32)>>,
 }
 
 impl<P> Outcome for DockColumnOutput<P> {
@@ -163,16 +189,29 @@ impl<P> Outcome for DockColumnOutput<P> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DockColumnStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock gives it its rect, and its parts are laid out in the whole of it")]
     metrics: Metrics,
     /// The ring around the chevron or the divider that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The docking sizes: the column bar, the group headers, the dividers and the drop bands.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
+    /// The padding at the end edge of a tool rail docked at the start: its resize divider reaches into at most half of
+    /// it (`space.pad.control`).
+    #[style(closed = "the rail in the column pads its buttons by the same token; a `TokenAdjust` changes both")]
     rail_end_pad: f32,
     /// The card of a column shown as one ([`card`](DockColumn::card)).
+    #[style(
+        closed = "every column of the dock takes the same card, and the groups paint their own surfaces over it; a `TokenAdjust` changes them all"
+    )]
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs ([`card_bar_style`]).
+    #[style(
+        closed = "every column of the dock takes the same card, and the groups paint their own surfaces over it; a `TokenAdjust` changes them all"
+    )]
     card_bar: SurfaceStyle,
 }
 
@@ -180,14 +219,16 @@ pub struct DockColumnStyle {
 /// [`show_groups`](DockColumn::show_groups); the closure shows one group in the rect it is given, through
 /// `DockPanels::group_view` or a `DockGroup`. A double click on the bar collapses the column to icons; the bar's
 /// drag starts the move of the column through the drag session; Enter on the bar's menu button, the Menu key and a right
-/// click open the column menu, whose dock rows come back in `picked`. A divider between two open groups resizes
-/// them by pointer or with the arrow keys.
+/// click open the column menu, whose own dock rows come back in `picked` (a host's rows,
+/// [`column_menu_after`](DockColumn::column_menu_after), in `after_picked` and `after_commands`). A divider between two
+/// open groups resizes them by pointer or with the arrow keys.
 ///
 /// The column registers the drop bands of its two edges (`DockSpot::column`) and of the seams between its groups
-/// (`DockSpot::seam`) with the dock `dock` every pass.
+/// (`DockSpot::seam`), its bar (a group above the first) and the empty room under its last group (a group below it) with
+/// the dock `dock` every pass.
 ///
 /// In a floating window ([`ColumnBar::Window`]) the window's title row is the column's bar and the window's edges
-/// size it: the column shows its groups and their dividers only, and registers its seams.
+/// size it: the column shows its groups and their dividers only, and registers its seams and its empty room.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, probe(DockColumn<'static, u8>))]
 pub struct DockColumn<'a, P: Value + Hash + 'static> {
@@ -201,6 +242,18 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// Whether Auto-Collapse Iconic Panels is on, which the column menu shows as checked.
     #[prop]
     auto_collapse: bool,
+    /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
+    /// in the tab menu (Collapse to Icons, Expand Panels). A column that does not collapse shows none. A dock row comes
+    /// back in [`DockColumnOutput::after_picked`] and a dock command ([`DockCommands`]) in
+    /// [`DockColumnOutput::after_commands`], both for the column's first panel; other command rows run by themselves.
+    /// The rows are built only while the menu is open.
+    #[prop]
+    column_menu_after: Option<ColumnRowsFn<'a>>,
+    /// The states of the dock commands among the [`column_menu_after`](DockColumn::column_menu_after) rows, as they
+    /// apply to the column's first panel ([`dock_states`](super::dock_states)): they enable, check and title those
+    /// rows. A command with no state shows enabled. Read only while the menu is open.
+    #[prop]
+    column_menu_command_states: Option<ColumnStatesFn<'a>>,
     /// The window edge the column's dock sits on; the column's inner edge faces away from it.
     #[prop]
     edge: DockEdge,
@@ -218,12 +271,21 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
-    /// Keep finite saved heights as minimums when the column body scrolls.
+    /// What stands beside this column, whose icons the bands of the shared edges keep clear of.
+    #[prop]
+    beside: ColumnsBeside,
+    /// The column's body scrolls: each open group keeps its minimum or its finite saved height, whichever is taller, and
+    /// the last one fills the body, no shorter than its minimum. The divider above the last one may move down past that
+    /// minimum and make the groups longer than the body.
     #[prop]
     saved_height_floors: bool,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
+    /// The hint the host gives each divider ([`DockPanels::source_hint`](super::DockPanels::source_hint)); none from
+    /// the host, no hint.
+    #[prop]
+    source_hint: Option<super::SourceHintFn<'a, P>>,
     /// The look of the dock's panel tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)): the column's bar
     /// lies on the surface the groups' tab strips do.
     #[prop]
@@ -234,6 +296,12 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     width: Option<f32>,
     /// The bar's chevron was clicked this pass: the column collapses to icons.
     collapse: bool,
+    /// What [`DockColumnOutput::dragged`] reports.
+    dragged: Option<DividerKind<P>>,
+    /// What [`DockColumnOutput::canceled`] reports.
+    canceled: Option<CancelReason>,
+    /// What [`DockColumnOutput::dividing`] reports.
+    dividing: Option<Vec<(P, f32)>>,
 }
 
 impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
@@ -247,18 +315,25 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             column,
             spec,
             auto_collapse: false,
+            column_menu_after: None,
+            column_menu_command_states: None,
             edge: DockEdge::Start,
             bar: ColumnBar::Own,
             arrow: ColumnArrow::Collapse,
             within: Rect::NOTHING,
             card: None,
+            beside: ColumnsBeside::default(),
             saved_height_floors: false,
             source_key: None,
+            source_hint: None,
             tab_look: PanelTabLook::Plain,
             laid: None,
             resized: Vec::new(),
             width: None,
             collapse: false,
+            dragged: None,
+            canceled: None,
+            dividing: None,
         }
         .label(label)
     }
@@ -276,14 +351,16 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     }
 
     fn show_groups_in(
-        self,
+        mut self,
         ui: &mut Ui,
         at: Option<Rect>,
         mut view: impl FnMut(&Group<P>, Rect, &mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> DockColumnOutput<P> {
+        self = self.with_changes(ui);
         let (column, spec, auto_collapse, edge, own, arrow, card) =
             (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.arrow, self.card);
-        let saved_height_floors = self.saved_height_floors;
+        let (saved_height_floors, states) = (self.saved_height_floors, self.column_menu_command_states);
+        let after = self.column_menu_after.map(|rows| HostRows { rows, states });
         let mut bar = BarRecord::default();
         let shown = &mut bar;
         let body = move |ui: &mut Ui, body: &mut BodyCx<'_>| {
@@ -296,11 +373,11 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             }
             // The bar and the groups at the heights this pass's drag leaves them, in the measuring run and the real
             // run alike: the same plan `parts` lays out, so the dividers sit at the seams.
-            let drags = |key: u64, divider: &Divider| divider::drag(body.part_press(DIVIDER.at(key)).phase, body.rect, false, divider);
+            let drags = |key: u64, divider: &Divider| divider::drag_coord(body.part_press(DIVIDER.at(key)), body.rect, false, divider);
             let plan = column_plan(column, spec, inner, own, &sizes, saved_height_floors, drags);
             if own == ColumnBar::Own {
                 let band = bar_band(ui, plan.bar, edge);
-                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, column_grip(column, spec, body));
+                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, after, None, column_grip(column, spec, body));
             }
             for (group, rect) in column.groups.iter().zip(&plan.groups) {
                 view(group, *rect, ui, body);
@@ -313,6 +390,8 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         .output;
         output.iconic = bar.iconic.or(output.iconic);
         output.picked = bar.picked;
+        output.after_picked = bar.after_picked;
+        output.after_commands = bar.after_commands;
         output
     }
 
@@ -426,7 +505,7 @@ fn column_plan<P>(
     own: ColumnBar,
     sizes: &DockSizes,
     saved_height_floors: bool,
-    drags: impl Fn(u64, &Divider) -> Option<Drag>,
+    drags: impl Fn(u64, &Divider) -> Option<f32>,
 ) -> Plan {
     let bar = Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + own.height(sizes)).min(rect.bottom())));
     let body = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom()), rect.max);
@@ -441,22 +520,21 @@ fn body_plan<P>(
     body: Rect,
     sizes: &DockSizes,
     saved_height_floors: bool,
-    drags: impl Fn(u64, &Divider) -> Option<Drag>,
+    drags: impl Fn(u64, &Divider) -> Option<f32>,
 ) -> Plan {
-    let mut group_sizes = group_sizes(column, spec, sizes);
+    let group_sizes = group_sizes(column, spec, sizes);
     // Saved heights constrain automatic layout; a deliberate divider move may still shrink to the panel minimum.
     let mins = group_sizes.iter().map(|size| size.min).collect();
-    if saved_height_floors {
-        for group in &mut group_sizes {
-            group.min = group.floor(sizes.strip);
-        }
-    }
-    let heights = group_heights(&group_sizes, sizes.strip, body.height());
+    let (heights, growth) = if saved_height_floors {
+        (scrolled_heights(&group_sizes, sizes.strip, body.height()), sizes.jump)
+    } else {
+        (group_heights(&group_sizes, sizes.strip, body.height()), 0.0)
+    };
     let groups = stacked(body, &heights);
     let open = (0..group_sizes.len()).filter(|at| !group_sizes[*at].minimized).collect();
-    let mut plan = Plan { bar, body, groups, heights, mins, open };
+    let mut plan = Plan { bar, body, groups, heights, mins, open, growth };
     for (key, index, divider) in plan.dividers(body, sizes.reach) {
-        if let Some(coord) = drags(key, &divider).and_then(Drag::coord) {
+        if let Some(coord) = drags(key, &divider) {
             plan.move_divider(index, coord - divider.at);
         }
     }
@@ -471,23 +549,44 @@ struct Plan {
     heights: Vec<f32>,
     mins: Vec<f32>,
     open: Vec<usize>,
+    /// How much longer than the body one key press on the last divider lets the groups get: 0 where the groups fit the
+    /// body, one jump where it scrolls.
+    growth: f32,
 }
 
 impl Plan {
     /// Moves the divider after the `index`-th open group by `delta` points; the groups are stacked at their new heights.
+    /// Where the body scrolls, the last divider moves down past the minimum of the last group and makes the groups
+    /// longer than the body, and the host's next pass gives the body their height. The other dividers keep the total, so
+    /// a drag down and back leaves the heights as they were.
     fn move_divider(&mut self, index: usize, delta: f32) {
-        let row = self.row();
+        let growth = if self.growth_at(index) > 0.0 { delta.max(0.0).min(self.body.height()) } else { 0.0 };
+        let row = self.row(growth);
         let at: f32 = row.iter().take(index + 1).map(|segment| segment.extent).sum();
-        let sizes = push::resize(&row, index, at + delta, push::Give::Neighbours);
+        let mut sizes = push::resize(&row, index, at + delta, push::Give::Neighbours);
+        if let (Some(size), Some(last)) = (sizes.last_mut(), row.last()) {
+            *size = (*size - growth).max(last.min);
+        }
         for (group, next) in self.open.clone().into_iter().zip(sizes) {
             self.heights[group] = next;
         }
         self.groups = stacked(self.body, &self.heights);
     }
 
-    /// The open groups as a row of segments, for the push rule of the dividers between them.
-    fn row(&self) -> Vec<Segment> {
-        self.open.iter().filter_map(|at| Some(Segment::unbounded(*self.heights.get(*at)?, *self.mins.get(*at)?))).collect()
+    /// [`Plan::growth`] for the divider after the `index`-th open group: 0 for every divider but the last.
+    fn growth_at(&self, index: usize) -> f32 {
+        if index + 2 == self.open.len() { self.growth } else { 0.0 }
+    }
+
+    /// The open groups as a row of segments, for the push rule of the dividers between them. The last one also holds
+    /// `growth`, the height the groups may grow by.
+    fn row(&self, growth: f32) -> Vec<Segment> {
+        let mut row: Vec<Segment> =
+            self.open.iter().filter_map(|at| Some(Segment::unbounded(*self.heights.get(*at)?, *self.mins.get(*at)?))).collect();
+        if let Some(last) = row.last_mut() {
+            last.extent += growth;
+        }
+        row
     }
 
     /// The divider after each open group but the last: its part index (the group above it), its position among the open
@@ -499,13 +598,12 @@ impl Plan {
     }
 
     fn dividers(&self, rect: Rect, reach: f32) -> Vec<(u64, usize, Divider)> {
-        let row = self.row();
         self.open
             .windows(2)
             .enumerate()
             .filter_map(|(index, pair)| {
                 let at = self.groups.get(pair[0])?.bottom();
-                let (lo, hi) = push::travel(&row, index, push::Give::Neighbours);
+                let (lo, hi) = push::travel(&self.row(self.growth_at(index)), index, push::Give::Neighbours);
                 Some((pair[0] as u64, index, Divider::new(Axis::Y, at, rect, (at + lo, at + hi), reach)))
             })
             .collect()
@@ -550,19 +648,28 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             let _ = cx.part(CHEVRON, chevron).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
         }
         let dividers = plan.dividers(plan.divider_room(rect, cx.flow.is_rtl()), sizes.reach);
+        let hint_of = |kind: DividerKind<P>| self.source_hint.and_then(|source_hint| source_hint(&super::sources::SourceKind::Divider(kind)));
         for (key, _, divider) in dividers {
-            divider::declare(cx, rect, DIVIDER, key, &divider);
+            let hint = usize::try_from(key).ok().and_then(|index| self.anchor(index)).and_then(|anchor| hint_of(DividerKind::Groups(anchor.clone())));
+            let part = divider::declare(cx, rect, DIVIDER, key, &divider);
+            if let Some(hint) = hint {
+                let _ = part.tooltip(hint);
+            }
         }
         if self.bar == ColumnBar::Own {
             let mut edge = self.edge_divider(rect, &sizes);
-            if let Some(reach) = self.edge_reach(cx.style) {
+            let hint = self.anchor(0).and_then(|first| hint_of(DividerKind::ColumnEdge(first.clone())));
+            let reach = self.edge_reach(cx.style);
+            if let Some(reach) = reach {
                 // The rail's bar takes the pointer up to the divider, so the divider's hit area grows to the target size
                 // on the far side of the edge only.
                 edge.bar.max.x += (sizes.reach - edge.bar.width()).max(0.0) / 2.0;
                 edge.bar.min.x = edge.bar.min.x.max(edge.at - reach);
-                let _ = divider::declare(cx, rect, EDGE, 0, &edge).exact_hit();
-            } else {
-                divider::declare(cx, rect, EDGE, 0, &edge);
+            }
+            let part = divider::declare(cx, rect, EDGE, 0, &edge);
+            let part = if reach.is_some() { part.exact_hit() } else { part };
+            if let Some(hint) = hint {
+                let _ = part.tooltip(hint);
             }
         }
         self.laid = Some(plan);
@@ -572,6 +679,11 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         values.set(EdgeReach(self.edge_reach(cx.style).unwrap_or(0.0)));
     }
 
+    /// The arrow collapses the column, and the collapsed column's arrow in its place expands it.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == CHEVRON)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let sizes = cx.style.sizes;
         let (rect, rtl, ctx) = (cx.rect, cx.flow.is_rtl(), cx.core.ctx.clone());
@@ -579,19 +691,34 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         self.collapse = own && self.arrow.shown() && cx.part_activated(CHEVRON).is_some();
         let Some(base) = self.laid.take() else { return };
         let inner = self.inner(rect, rtl, &sizes);
+        let dividing = std::cell::Cell::new(false);
         let mut plan = column_plan(self.column, self.spec, inner, self.bar, &sizes, self.saved_height_floors, |key, divider| {
-            divider::pointer(cx, DIVIDER, key, divider)
+            let coord = divider::pointer_coord(cx, DIVIDER, key, divider);
+            dividing.set(dividing.get() || coord.is_some());
+            coord
         });
         let dividers = base.dividers(base.divider_room(rect, rtl), sizes.reach);
         let keyed: Vec<(u64, Divider)> = dividers.iter().map(|(key, _, divider)| (*key, *divider)).collect();
+        let under_drag = keyed.iter().find(|(key, _)| divider::dragged(cx, DIVIDER, *key));
+        self.dragged = under_drag.and_then(|(key, _)| self.anchor(usize::try_from(*key).ok()?).cloned()).map(DividerKind::Groups);
+        self.canceled = keyed.iter().find_map(|(key, _)| divider::canceled(cx, DIVIDER, *key));
         if let Some((key, coord)) = divider::keys(cx, DIVIDER, &keyed, sizes.step, sizes.jump)
             && let Some((_, index, divider)) = dividers.iter().find(|(at, ..)| *at == key)
         {
             plan.move_divider(*index, coord - divider.at);
+            dividing.set(true);
         }
-        // The groups whose height the drag or the keys changed, each named by its first panel.
+        self.dividing = dividing.get().then(|| {
+            let above_last = plan.open.split_last().map_or(&[][..], |(_, above)| above);
+            let unsized_groups = above_last.iter().filter(|at| self.column.groups.get(**at).is_some_and(|group| group.height.is_none()));
+            unsized_groups.filter_map(|at| Some((self.anchor(*at)?.clone(), *plan.heights.get(*at)?))).collect()
+        });
+        // The groups whose height the drag or the keys changed, each named by its first panel. In a scrolling column the
+        // last open group takes the room a drag frees until the release, which is no height the user gave it.
+        let filling = plan.open.last().copied().filter(|_| self.saved_height_floors);
         for group in 0..plan.heights.len() {
             if plan.heights[group] != base.heights[group]
+                && Some(group) != filling
                 && let Some(anchor) = self.anchor(group)
             {
                 self.resized.push((anchor.clone(), plan.heights[group]));
@@ -599,7 +726,11 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if own {
             let edge = self.edge_divider(rect, &sizes);
-            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
+            if divider::dragged(cx, EDGE, 0) {
+                self.dragged = self.anchor(0).cloned().map(DividerKind::ColumnEdge);
+            }
+            self.canceled = self.canceled.or_else(|| divider::canceled(cx, EDGE, 0));
+            if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.step, sizes.jump) {
@@ -687,8 +818,13 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             placed: cx.rect,
             iconic: self.collapse.then_some(true),
             picked: None,
+            after_picked: None,
+            after_commands: Vec::new(),
             resized: self.resized,
             width: self.width,
+            dragged: self.dragged,
+            canceled: self.canceled,
+            dividing: self.dividing,
         }
     }
 }
@@ -703,22 +839,29 @@ pub(super) fn column_grip<P: Value + Hash>(column: &Column<P>, spec: &dyn Fn(&P)
     Some(ColumnGrip { unit: DragUnit::Column(anchor.clone()), active, ghost, name })
 }
 
-/// Registers the drop bands of the two edges of the column in `rect` with the dock `dock`: a drop there makes a new
-/// column beside the one that holds `anchor`.
+/// Registers the drop bands of the two edges of a docked column with the dock `dock`: a drop there makes a new column
+/// beside the one that holds `anchor`. `reach` is how far a band reaches into the column ([`DockSizes::edge_reach`]);
+/// over a column beside it a band reaches as far as that column's own, and elsewhere it takes the rest of its width. The
+/// edge between a rail and the rest of its column has no band.
 pub(super) fn register_edges<P: Clone + Send + Sync + PartialEq + Debug + 'static>(
     ctx: &Context,
     dock: Id,
     anchor: &P,
-    rect: Rect,
+    (rect, reach): (Rect, f32),
+    beside: ColumnsBeside,
     rtl: bool,
     sizes: &DockSizes,
 ) {
     let flow = Flow::new(rect, rtl);
-    // A narrow column keeps a third of its width between its two edge bands, so a drop inside it still reaches its
-    // groups.
-    let band = sizes.column_edge_band.min(rect.width() * 2.0 / 3.0);
-    for (side, x) in [(DockSide::Start, rect.left()), (DockSide::End, rect.right())] {
-        let edge = Rect::from_x_y_ranges((x - band * 0.5)..=(x + band * 0.5), rect.y_range());
+    let past = |beside: ColumnBeside| match beside {
+        ColumnBeside::Nothing => Some(sizes.column_edge_band - reach),
+        ColumnBeside::Column(reach) => Some(reach),
+        ColumnBeside::OwnPart => None,
+    };
+    let start = past(beside.start).map(|past| (DockSide::Start, rect.left(), (past, reach)));
+    let end = past(beside.end).map(|past| (DockSide::End, rect.right(), (reach, past)));
+    for (side, x, (before, after)) in start.into_iter().chain(end) {
+        let edge = Rect::from_x_y_ranges((x - before)..=(x + after), rect.y_range());
         let line = Rect::from_x_y_ranges(x..=x, rect.y_range());
         DockTargets::register_band(
             ctx,
@@ -732,9 +875,9 @@ pub(super) fn register_edges<P: Clone + Send + Sync + PartialEq + Debug + 'stati
 }
 
 impl<P: Value + Debug + Hash + 'static> DockColumn<'_, P> {
-    /// Registers the drop bands of the column's two edges, for a dock column, and of the seams between its groups. A
-    /// stepped column with an active tool-rail panel grid valid after resolution in a group that is not minimized
-    /// keeps a drag's name off its icons.
+    /// Registers the drop spots of the column's own parts: the bands of its two edges and its bar, for a dock column, the
+    /// seams between its groups and the empty room under the last one. A stepped column with an active tool-rail panel
+    /// grid valid after resolution in a group that is not minimized keeps a drag's name off its icons.
     fn register(&self, ctx: &Context, rect: Rect, rtl: bool, plan: &Plan, sizes: &DockSizes) {
         let Some(first) = self.anchor(0) else { return };
         let rail = |panel: &P| (self.spec)(panel).grid.is_some_and(|grid| grid.is_rail() && grid.resolved(sizes).valid());
@@ -743,15 +886,31 @@ impl<P: Value + Debug + Hash + 'static> DockColumn<'_, P> {
             DockTargets::<P>::register_icons(ctx, self.dock, rect);
         }
         if self.bar == ColumnBar::Own {
-            register_edges(ctx, self.dock, first, rect, rtl, sizes);
+            register_edges(ctx, self.dock, first, (rect, sizes.edge_reach(false, rect.width())), self.beside, rtl, sizes);
         }
-        let (mut before, half) = (first, sizes.seam_band * 0.5);
-        for (at, group) in plan.groups.iter().enumerate().skip(1) {
-            let Some(after) = self.anchor(at) else { continue };
-            let seam = Rect::from_x_y_ranges(rect.x_range(), (group.top() - half)..=(group.top() + half));
-            let line = Rect::from_x_y_ranges(rect.x_range(), group.top()..=group.top());
+        // What lies over the first group and under the last, up to the column's own edges past its card's.
+        if let Some(top) = plan.groups.first() {
+            let bar = Rect::from_x_y_ranges(plan.bar.x_range(), rect.top()..=plan.bar.bottom());
+            DockTargets::register_in(ctx, self.dock, DockSpot::group(first.clone(), DockSide::Top), bar, *top);
+        }
+        if let (Some(bottom), Some(last)) = (plan.groups.last(), self.anchor(plan.groups.len().saturating_sub(1))) {
+            let room = Rect::from_x_y_ranges(plan.body.x_range(), bottom.bottom()..=rect.bottom());
+            DockTargets::register_in(ctx, self.dock, DockSpot::group(last.clone(), DockSide::Bottom), room, *bottom);
+        }
+        for (at, pair) in plan.groups.windows(2).enumerate() {
+            let (Some(before), Some(after)) = (self.anchor(at), self.anchor(at + 1)) else { continue };
+            let (over, y) = (pair[0], pair[1].top());
+            let closed = self.column.groups.get(at).is_some_and(|group| group.minimized);
+            let seam = if closed {
+                // The group above shows only its tab row, so the band takes a little of both rows.
+                (y - sizes.strip_reach * 0.5)..=(y + sizes.strip_reach * 0.5)
+            } else {
+                // A rect contains its bottom line, so the band stops short of the line the tab row below starts on.
+                (y - (sizes.seam_band * 0.5).min((over.height() - sizes.strip).max(0.0) / 3.0))..=y.next_down()
+            };
+            let seam = Rect::from_x_y_ranges(rect.x_range(), seam);
+            let line = Rect::from_x_y_ranges(rect.x_range(), y..=y);
             DockTargets::register_band(ctx, self.dock, DockSpot::seam(before.clone(), after.clone()), seam, line, sizes.strip_reach);
-            before = after;
         }
     }
 }

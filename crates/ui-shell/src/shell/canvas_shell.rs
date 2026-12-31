@@ -27,7 +27,8 @@ use crate::contract::{BodyCx, NoValue, Outcome, PaneEdge, Props as _, ShellPane,
 use crate::primitives::{CheckerArea, paint_surround};
 use crate::runtime::env::{BodyMode, Env, ShellEntry};
 use crate::style::{SurfaceKind, SurroundLook};
-use egui::{CornerRadius, Rect, Response, Ui};
+use crate::tabs::{DocumentTabHeight, DocumentTabLook};
+use egui::{CornerRadius, Rect, Response, Ui, UiBuilder};
 
 /// The slot keys of the preset.
 pub mod slots {
@@ -95,7 +96,22 @@ impl<'a> CanvasPanel<'a> {
     }
 
     /// Lays the panel out in `ui`, the body of the dock's canvas panel, with `document` in the area left.
-    pub fn show(self, ui: &mut Ui, mut document: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> CanvasPanelOutput {
+    pub fn show(self, ui: &mut Ui, document: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> CanvasPanelOutput {
+        let scope = ui.scope_id();
+        let height_setting = Env::of(ui).get::<DocumentTabHeight>();
+        if self.tabs.is_some() && !self.large_tabs && height_setting == DocumentTabHeight::Compact {
+            return ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.show_panel(ui, scope, height_setting, document)).inner;
+        }
+        self.show_panel(ui, scope, height_setting, document)
+    }
+
+    fn show_panel(
+        self,
+        ui: &mut Ui,
+        scope: egui::Id,
+        height_setting: DocumentTabHeight,
+        mut document: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> CanvasPanelOutput {
         let CanvasPanel { tabs, opening, large_tabs } = self;
         let env = Env::of(ui);
         let words = env.words::<ShellWords>();
@@ -104,26 +120,41 @@ impl<'a> CanvasPanel<'a> {
         let tabs_shown = shell.as_ref().is_none_or(|shell| shell.tabs_visible()) || (opening && normal);
 
         let mut tabs_rect = None;
+        let mut document_room = None;
         if let (Some(mut add), true) = (tabs.map(|RegionBody(add)| add), tabs_shown) {
-            // The document tabs sit on the window's background, as tab strips do, as high as their tabs.
-            let bar = &env.tokens.size.bar;
-            let height = if large_tabs { bar.tab_large } else { bar.tab };
-            let out = ShellRegion::pane(ShellPane::new("document_tabs").edge(PaneEdge::Top).extent(height))
-                .surface(SurfaceKind::Background)
-                .id_salt("document_tabs")
-                .label(words.document_tabs.clone())
-                .show(ui, |ui, cx| add(ui, cx));
-            tabs_rect = Some(out.response.rect);
+            let compact = !large_tabs && height_setting == DocumentTabHeight::Compact;
+            let height = if large_tabs { env.tokens.size.bar.tab_large } else { height_setting.resolve(&env.tokens, env.get::<DocumentTabLook>()) };
+            let mut room = ui.available_rect_before_wrap();
+            let pane = ShellPane::new("document_tabs").edge(PaneEdge::Top);
+            let pane = if compact { pane.at_content_extent(room) } else { pane.extent(height) };
+            let tab_region = scope.with(egui::IdSalt::new("document_tabs"));
+            let out =
+                ShellRegion::pane(pane).surface(SurfaceKind::Background).id(tab_region).label(words.document_tabs.clone()).show(ui, |ui, cx| {
+                    add(ui, cx);
+                    if compact {
+                        ui.set_min_height(height);
+                    }
+                });
+            let rect = if compact { out.response.rect.intersect(room) } else { out.response.rect };
+            if compact {
+                room.set_top(rect.bottom());
+                document_room = Some(room);
+            }
+            tabs_rect = Some(rect);
         }
         let mut empty_double = false;
-        let out =
-            ShellRegion::pane(ShellPane::new("document")).id_salt("document").label(words.document.clone()).senses_surface().show(ui, |ui, cx| {
+        let document_region = scope.with(egui::IdSalt::new("document"));
+        let mut show_document = |ui: &mut Ui| {
+            ShellRegion::pane(ShellPane::new("document")).id(document_region).label(words.document.clone()).senses_surface().show(ui, |ui, cx| {
                 // Painted first, so a document the closure shows covers it.
                 let look = SurroundLook::of(&env.tokens).shown(cx.env.canvas_pattern());
                 paint_surround(ui.painter(), CheckerArea::Rect(cx.rect, CornerRadius::ZERO), &look);
                 empty_double |= cx.surface_double_pressed();
                 document(ui, cx);
-            });
+            })
+        };
+        let out =
+            if let Some(room) = document_room { ui.scope_builder(UiBuilder::new().max_rect(room), show_document).inner } else { show_document(ui) };
         CanvasPanelOutput { document: out.response.rect, response: out.output.response, tabs: tabs_rect, empty_double }
     }
 }

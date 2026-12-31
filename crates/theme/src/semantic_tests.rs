@@ -15,6 +15,9 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         id: ThemeId::parse(id).unwrap(),
         name: id.to_owned(),
         version: 1,
+        based_on: None,
+        author: None,
+        description: None,
         seeds: Seeds {
             neutral: hex(neutral),
             accent: hex(accent),
@@ -27,6 +30,7 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         high_contrast: ModePins::default(),
         contrast_intent: ContrastIntent::Standard,
         icon_pack: None,
+        app_icons: None,
         apps: BTreeMap::new(),
     }
 }
@@ -129,19 +133,20 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     p.push((T::TextOnInverse, T::SurfaceInverse, 4.5, 7.0));
     p.extend(CONTROL_BGS.map(|bg| (T::AccentText, bg, 4.5, 7.0)));
     p.push((T::AccentOnSoft, T::AccentSoft, 4.5, 7.0));
-    p.extend([T::AccentSolid, T::AccentHover, T::AccentPressed].map(|bg| (T::TextOnAccent, bg, 4.5, 7.0)));
-    p.extend([T::AccentStrong, T::AccentStrongHover, T::AccentStrongPressed].map(|bg| (T::TextOnStrong, bg, 4.5, 7.0)));
+    // The check, dash and dot marks are graphics: the non-text minimum.
+    p.extend([T::AccentIndicator, T::AccentIndicatorHover, T::AccentIndicatorPressed].map(|bg| (T::TextOnAccentIndicator, bg, 3.0, 4.5)));
+    p.extend([T::AccentFill, T::AccentFillHover, T::AccentFillPressed].map(|bg| (T::TextOnAccentFill, bg, 4.5, 7.0)));
     for (fg, bg, solids) in [
-        (T::StatusGoodFg, T::StatusGoodBg, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),
-        (T::StatusWarnFg, T::StatusWarnBg, [T::StatusWarnSolid, T::StatusWarnSolidHover, T::StatusWarnSolidPressed]),
-        (T::StatusBadFg, T::StatusBadBg, [T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed]),
-        (T::StatusInfoFg, T::StatusInfoBg, [T::StatusInfoSolid, T::StatusInfoSolidHover, T::StatusInfoSolidPressed]),
+        (T::StatusGoodText, T::StatusGoodSoft, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),
+        (T::StatusWarnText, T::StatusWarnSoft, [T::StatusWarnSolid, T::StatusWarnSolidHover, T::StatusWarnSolidPressed]),
+        (T::StatusBadText, T::StatusBadSoft, [T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed]),
+        (T::StatusInfoText, T::StatusInfoSoft, [T::StatusInfoSolid, T::StatusInfoSolidHover, T::StatusInfoSolidPressed]),
     ] {
         p.extend([T::SurfacePanel, T::SurfaceRaised, bg].map(|b| (fg, b, 4.5, 7.0)));
         p.extend(solids.map(|solid| (T::TextOnStatus, solid, 4.5, 7.0)));
     }
     p.extend([T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::LineFocus, bg, 3.0, 4.5)));
-    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentSolid, bg, 3.0, 4.5)));
+    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentIndicator, bg, 3.0, 4.5)));
     p
 }
 
@@ -166,6 +171,19 @@ fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     }
     let ratio = contrast_ratio(t.color(T::OverlayHandleStroke), t.color(T::OverlayHandleFill));
     assert!(ratio >= min, "{name} {contrast:?}: overlay.handle_stroke on overlay.handle_fill is {ratio:.2}");
+}
+
+/// Every ink the variant table draws on a fill is a pair of the contrast pass at the text minimum, so the pass corrects
+/// it like any other text. A pair counts in either order: the neutral solid's panel-coloured text on the muted fill is
+/// the muted text on the panel.
+#[test]
+fn every_variant_pair_is_a_contrast_pair() {
+    use crate::values::{Bg, RULES, TEXT_MIN};
+    let measured =
+        |fg: T, bg: T| RULES.iter().any(|rule| (rule.standard, rule.high) == TEXT_MIN && rule.fgs.contains(&fg) && rule.bgs.contains(&Bg::Token(bg)));
+    for (ink, fill) in crate::variant::variant_pairs() {
+        assert!(measured(ink, fill) || measured(fill, ink), "{} on {} has no contrast rule", ink.path(), fill.path());
+    }
 }
 
 #[test]
@@ -300,6 +318,24 @@ fn the_grip_ink_lies_a_little_apart_from_the_panel_and_a_theme_can_pin_it() {
     assert_eq!(r.tokens.color.line.grip, hex("#5a6b7c"), "a theme's pinned line.grip is used");
 }
 
+/// LoopCraft's K18: a piano's white keys are light and its black keys dark in every built-in theme and mode, and in a
+/// theme that pins dark knob faces, so a keyboard never reads inverted.
+#[test]
+fn piano_keys_are_light_and_dark_in_every_mode_whatever_the_knobs() {
+    use crate::contrast::relative_luminance as lum;
+    let mut dark_knobs = grey_blue();
+    dark_knobs.pins.dark = Pins::from_iter([(T::SurfaceKnob, hex("#3c4351"))]);
+    for def in crate::builtins().iter().cloned().chain([grey_blue(), violet(), dark_knobs]) {
+        for a in appearances() {
+            let r = resolve(&def, a, None);
+            let c = &r.tokens.color;
+            let what = format!("{} {:?}", def.name, r.variant_used);
+            assert!(lum(c.data.key_white) > 0.5, "{what}: the white key {:?} is light", c.data.key_white);
+            assert!(lum(c.data.key_black) < 0.2, "{what}: the black key {:?} is dark", c.data.key_black);
+        }
+    }
+}
+
 /// A painted pointer's colour is `overlay.stroke` in a theme that does not pin `overlay.cursor`, in every appearance;
 /// a theme that pins it gets its pin with `overlay.stroke` unchanged, and a pin that misses the halo minimum is
 /// reported.
@@ -322,4 +358,50 @@ fn the_cursor_colour_follows_the_overlay_stroke_and_a_theme_can_pin_it() {
     pinned.pins.dark = Pins::from_iter([(T::OverlayCursor, hex("#404040"))]);
     let r = resolve(&pinned, app(Mode::Dark, Contrast::Standard), None);
     assert!(reported(&r), "a dark grey on the dark halo is reported: {:?}", r.warnings);
+}
+
+/// A window's four bars are `surface.chrome`, whatever sets that, until a theme sets one; that one alone then changes.
+#[test]
+fn each_bar_follows_the_chrome_until_a_theme_sets_it() {
+    use crate::values::BARS;
+    let own = hex("#5a1414");
+    let mut chrome = grey_blue();
+    chrome.pins.dark = Pins::from_iter([(T::SurfaceChrome, hex("#30343c"))]);
+    for a in [app(Mode::Dark, Contrast::Standard), app(Mode::Dark, Contrast::High)] {
+        for def in [grey_blue(), chrome.clone()] {
+            let before = resolve(&def, a, None).tokens.color;
+            for bar in BARS {
+                assert_eq!(before.get(bar), before.surface.chrome, "{} {a:?}: an unset bar", bar.path());
+                let mut set = def.clone();
+                set.pins.dark.colors.insert(bar, own);
+                let after = resolve(&set, a, None).tokens.color;
+                for &t in T::ALL.iter().filter(|t| t.path().starts_with("surface.")) {
+                    assert_eq!(after.get(t), if t == bar { own } else { before.get(t) }, "{a:?}: {} with {} set", t.path(), bar.path());
+                }
+            }
+        }
+    }
+}
+
+/// Text is held to its minimum on a bar a theme sets. An unset bar has no pair of its own: a miss on the chrome is
+/// reported once, not again for each bar that shows the chrome.
+#[test]
+fn text_is_measured_on_the_bars_a_theme_sets() {
+    use crate::values::BARS;
+    let dark = app(Mode::Dark, Contrast::Standard);
+    let bar_color = hex("#4a4a52");
+    let faint = resolve(&grey_blue(), dark, None).tokens.color.text.faint;
+    assert!(contrast_ratio(faint, bar_color) < 4.5, "the derived text needs moving on this bar");
+    for bar in BARS {
+        let mut def = grey_blue();
+        def.pins.dark = Pins::from_iter([(bar, bar_color)]);
+        let text = resolve(&def, dark, None).tokens.color.text.faint;
+        assert!(contrast_ratio(text, bar_color) >= 4.5, "text.faint {text:?} on {}", bar.path());
+
+        // Pinned text stays, and its miss is reported.
+        def.pins.dark.colors.insert(T::TextFaint, hex("#404040"));
+        let missed: Vec<T> = resolve(&def, dark, None).warnings.iter().filter(|w| w.fg == T::TextFaint).map(|w| w.bg).collect();
+        assert!(missed.contains(&T::SurfaceChrome) && missed.contains(&bar), "{missed:?}");
+        assert!(!missed.iter().any(|&bg| bg != bar && BARS.contains(&bg)), "an unset bar is reported beside the chrome: {missed:?}");
+    }
 }

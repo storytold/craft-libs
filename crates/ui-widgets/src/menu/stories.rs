@@ -1,8 +1,9 @@
 //! Stories of the menu rows and the menu.
 
-use super::{Alternate, Menu, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
+use super::{Alternate, Menu, MenuDetailPlace, MenuFieldRow, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
 use crate::buttons::{Button, IconButton};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use crate::choice::SwatchTable;
+use crate::contract::{ActivateOn, Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use crate::display::Divider;
 use crate::fonts::FontRef;
 use crate::layout_components::{Row, Stack};
@@ -11,7 +12,8 @@ use crate::primitives::{DocRun, DocText, FacePaint};
 use crate::runtime::commands::EditCommands;
 use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use craft_behavior::{Axis, IconId};
+use crate::text::TextField;
+use craft_behavior::{Axis, IconId, Selection};
 use craft_keymap::Mods;
 use craft_theme::{ControlSize, Srgba};
 use egui::{Color32, CornerRadius, Ui, pos2};
@@ -83,6 +85,21 @@ fn menu_item_with_reason(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn menu_item_long_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Stack::new()
         .show(ui, |ui, _| MenuItem::new("Export the selected layers as separate files in the folder of the document").detail("PNG").show(ui))
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
+/// Recent-file rows with the detail after the label on one line ([`MenuDetailPlace::After`]), muted, beside a row with
+/// the detail under its label.
+#[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
+fn menu_item_detail_after(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            MenuItem::new("Drum machine.loop").detail("~/Music/Sketches").detail_place(MenuDetailPlace::After).show(ui);
+            MenuItem::new("Night bus.loop").detail("no longer there").detail_place(MenuDetailPlace::After).show(ui);
+            MenuItem::new("Export Audio…").detail("WAV, 48 kHz").show(ui)
+        })
         .inner
         .map(StoryOutput::from)
         .unwrap_or_default()
@@ -323,6 +340,41 @@ fn menu_with_companion(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// An export menu with a value row: the file name suffix is edited in the menu, which stays open while it is; the menu
+/// starts closed and its button opens it.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Menu with a value row")]
+fn menu_with_value_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    in_row(ui, |ui| {
+        let opener = Button::new("Export").show(ui);
+        let mut suffix = data.value("suffix", "_basecolor".to_owned()).clone();
+        let mut ran = false;
+        let shown = Menu::new("Export").open(data.bind("open", false)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            ran |= MenuItem::new("Export PNG").show(ui).ran;
+            ran |= MenuItem::new("Export EXR").show(ui).ran;
+            Divider::horizontal().show(ui);
+            Menu::field_row(ui, "Suffix", TextField::new("Suffix", Bind::bound(&mut suffix)));
+        });
+        *data.value("suffix", String::new()) = suffix;
+        let mut output = StoryOutput::from(shown.output);
+        output.clicked |= ran;
+        output
+    })
+}
+
+/// A value row on its own: its label and the field at its end.
+#[story(MenuFieldRow<'static>, covers = [Default], drive = Drive::Never)]
+fn menu_field_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let field = TextField::new("File suffix", Bind::bound(data.value("suffix", "_basecolor".to_owned())));
+    MenuFieldRow::new("Suffix", field, |_| {}).show(ui).into()
+}
+
+/// A disabled value row: its field is disabled with it.
+#[story(MenuFieldRow<'static>, covers = [], drive = Drive::Never)]
+fn menu_field_row_disabled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let field = TextField::new("File suffix", Bind::bound(data.value("suffix", "_basecolor".to_owned())));
+    MenuFieldRow::new("Suffix", field, |_| {}).enabled(false).show(ui).into()
+}
+
 /// The Edit menu of a context menu: shortcuts, icons, a disabled row, check and radio rows and submenus two deep.
 #[story(Menu<'static>, covers = [], drive = Drive::Never)]
 fn context_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -362,6 +414,44 @@ fn context_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             });
             Divider::horizontal().show(ui);
             ran |= MenuItem::new("Show Guides (stays open)").check(true).keep_open(true).show(ui).ran;
+        });
+        let mut output = StoryOutput::from(shown.output);
+        output.clicked |= ran;
+        output
+    })
+}
+
+/// A context menu with a "Color" submenu whose body is a swatch table, not menu rows: a swatch picked there closes the
+/// whole menu chain (`Menu::close_after_pick`), as running a row does.
+#[story(Menu<'static>, covers = [], drive = Drive::Never)]
+fn context_menu_with_swatch_submenu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let swatches: Vec<(crate::runtime::env::Label, Srgba)> = [
+        ("Red", Srgba::rgb(0.86, 0.24, 0.2)),
+        ("Orange", Srgba::rgb(0.94, 0.55, 0.18)),
+        ("Green", Srgba::rgb(0.3, 0.7, 0.32)),
+        ("Blue", Srgba::rgb(0.22, 0.42, 0.86)),
+        ("Violet", Srgba::rgb(0.55, 0.3, 0.8)),
+        ("Grey", Srgba::rgb(0.5, 0.5, 0.5)),
+    ]
+    .into_iter()
+    .map(|(name, color)| (name.into(), color))
+    .collect();
+    in_row(ui, |ui| {
+        let target = Button::new("Right-click, or focus and press Shift+F10").show(ui);
+        let mut ran = false;
+        let shown = Menu::context("Track", &target).show(ui, |ui, _| {
+            ran |= MenuItem::new("Rename").show(ui).ran;
+            Menu::submenu_row(ui, "Color", |ui, _| {
+                let table = SwatchTable::new("Color", &swatches)
+                    .per_row(3)
+                    .activate(ActivateOn::Click)
+                    .selection(data.bind("color", Selection::single(0usize)))
+                    .show_all(ui);
+                if table.selected.is_some() {
+                    ran = true;
+                    Menu::close_after_pick(ui);
+                }
+            });
         });
         let mut output = StoryOutput::from(shown.output);
         output.clicked |= ran;
@@ -423,6 +513,44 @@ fn menu_icons_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                     Divider::horizontal().show(ui);
                     ran |= MenuItem::new("Show Rulers").check(true).show(ui).ran;
                     ran |= MenuItem::new("Red").swatch(Srgba::rgb(0.86, 0.24, 0.2)).show(ui).ran;
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
+}
+
+/// A quiet text menu, as an app sets it at its root (LoopCraft's): no icons (`MenuIcons::Hidden`), shortcuts slanted in
+/// the label's type (`MenuShortcutType::Slanted`), no underlined letters (`MenuMnemonics::Hidden`), the submenu arrow a
+/// chevron (`SubmenuArrow::Chevron`) and the active row in the hover tint (`CommandHighlight::Hover`); exclusive choices
+/// show radio marks.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Quiet text menu")]
+fn menu_quiet(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides
+                .values
+                .set(super::MenuIcons::Hidden)
+                .set(super::MenuShortcutType::Slanted)
+                .set(super::MenuMnemonics::Hidden)
+                .set(crate::controls::disclosure::SubmenuArrow::Chevron)
+                .set(crate::list::CommandHighlight::Hover);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("Edit").show(ui);
+                let mut ran = false;
+                let shown = Menu::new("Edit").open(data.bind("open", true)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    ran |= MenuItem::new("&Undo").icon(IconId::new("undo")).shortcut("Ctrl+Z").show(ui).ran;
+                    ran |= MenuItem::new("Redo").shortcut("Ctrl+Shift+Z").enabled(false).show(ui).ran;
+                    Divider::horizontal().show(ui);
+                    ran |= MenuItem::new("Noise & Tone").shortcut("Ctrl+C").show(ui).ran;
+                    ran |= MenuItem::new("Snap to bar").radio_mark(true).show(ui).ran;
+                    ran |= MenuItem::new("Snap to beat").radio_mark(false).show(ui).ran;
+                    MenuItem::submenu("Recent").show(ui);
                 });
                 let mut output = StoryOutput::from(shown.output);
                 output.clicked |= ran;
