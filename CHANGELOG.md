@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-automation, craft-ui-widgets: the names in the Actions panel line up at each level
+
+- In the Actions panel, a row without an include or dialog cell now keeps the cell's room, so all sets, all actions of a
+  set and all steps of an action start their names at the same place. With `StepCells::IncludeAndGroupDialog`, actions
+  without a dialog started further out than the others. With the default cells, the same happened to steps without a
+  dialog, steps still being recorded, and actions and sets without steps.
+- New `ListRow::keep_column(column)` keeps a toggle column empty in a row that has no toggle in it.
+- A row with `in_label_column` and empty toggle columns before its label now measures its wrapped lines at the width they
+  paint in. It could be too short for them.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
