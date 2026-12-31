@@ -109,7 +109,8 @@ fn plasma_version(probe: &dyn Probe) -> Option<String> {
 }
 
 fn gnome_version(probe: &dyn Probe) -> Option<String> {
-    xml_version(&probe.read("/usr/share/gnome/gnome-version.xml")?, &["platform", "minor", "micro"])
+    let version = xml_version(&probe.read("/usr/share/gnome/gnome-version.xml")?, &["platform", "minor", "micro"])?;
+    version_text(&version)
 }
 
 /// The numbers in the elements `parts` of `xml`, joined with dots, up to the first one that is missing.

@@ -77,7 +77,7 @@ pub struct Screen {
     pub work_area: [i32; 4],
     /// Whether this is the primary display.
     pub primary: bool,
-    /// The effective DPI, where the system tells it (Windows 8.1 and later).
+    /// The effective DPI on Windows 8.1 and later. It reflects this monitor only in a per-monitor DPI-aware process.
     pub dpi: Option<u32>,
     /// The refresh rate in whole hertz. `None` when Windows gives only "the default rate".
     pub refresh_hertz: Option<u32>,
@@ -146,12 +146,13 @@ struct AdvancedColorInfo2 {
 
 /// Whether HDR is on, by GDI device name, with one entry for each target of a device.
 fn hdr_states() -> Vec<(String, Option<bool>)> {
-    let state = |path: DISPLAYCONFIG_PATH_INFO| Some((path_names(path)?.0, active_mode_is_hdr(&path).or_else(|| advanced_color_is_hdr(&path))));
+    let state =
+        |path: DISPLAYCONFIG_PATH_INFO| Some((path_names(path)?.0, active_mode_is_hdr(&path).unwrap_or_else(|_| advanced_color_is_hdr(&path))));
     active_display_paths().into_iter().flatten().filter_map(state).collect()
 }
 
 /// The answer of Windows 11 24H2 and later, which names the color mode.
-fn active_mode_is_hdr(path: &DISPLAYCONFIG_PATH_INFO) -> Option<bool> {
+fn active_mode_is_hdr(path: &DISPLAYCONFIG_PATH_INFO) -> Result<Option<bool>, i32> {
     /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2`.
     const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
     let mut color = AdvancedColorInfo2 {
@@ -165,7 +166,7 @@ fn active_mode_is_hdr(path: &DISPLAYCONFIG_PATH_INFO) -> Option<bool> {
     };
     // SAFETY: the header starts a writable packet and gives its complete size; an older Windows refuses the type.
     let result = unsafe { DisplayConfigGetDeviceInfo((&raw mut color).cast()) };
-    (result == ERROR_SUCCESS as i32).then(|| color_mode_is_hdr(color.active_mode)).flatten()
+    if result == ERROR_SUCCESS as i32 { Ok(color_mode_is_hdr(color.active_mode)) } else { Err(result) }
 }
 
 fn color_mode_is_hdr(mode: i32) -> Option<bool> {

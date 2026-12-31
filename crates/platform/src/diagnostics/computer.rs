@@ -162,7 +162,7 @@ pub(super) fn container(os: Os, probe: &dyn Probe) -> Option<Container> {
 pub(super) fn hypervisor_flag() -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
-        craft_appkit::sysctl::number(c"kern.hv_vmm_present").map(|present| present != 0)
+        craft_appkit::sysctl::number(c"kern.hv_vmm_present").and_then(binary_flag)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -202,9 +202,14 @@ pub(super) fn translated() -> Option<bool> {
 /// Decodes the macOS translation flag. Intel Macs have no flag.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn translated_flag(value: Option<i32>) -> Option<bool> {
+    binary_flag(value.unwrap_or(0))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn binary_flag(value: i32) -> Option<bool> {
     match value {
-        Some(1) => Some(true),
-        Some(0) | None => Some(false),
-        Some(_) => None,
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
     }
 }

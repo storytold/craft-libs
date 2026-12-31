@@ -86,7 +86,7 @@ pub(super) fn folder_facts(
     not_downloaded: Option<bool>,
     access_denied: bool,
 ) -> Option<FolderFacts> {
-    if volume.is_none() && !access_denied {
+    if volume.is_none() && !access_denied && not_downloaded.is_none() {
         return None;
     }
     let place = match volume.and_then(|volume| volume.place) {
@@ -98,7 +98,7 @@ pub(super) fn folder_facts(
         file_system: volume.and_then(|volume| volume.file_system),
         read_only: volume.and_then(|volume| volume.read_only),
         free_mib: volume.and_then(|volume| volume.free_bytes).map(|bytes| bytes >> 20),
-        not_downloaded: volume.and(not_downloaded),
+        not_downloaded,
         access_denied,
     })
 }

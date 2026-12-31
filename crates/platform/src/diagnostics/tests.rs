@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::computer::{Firmware, container, translated_flag, virtual_machine};
+use super::computer::{Firmware, binary_flag, container, translated_flag, virtual_machine};
 use super::desktop::{Answer, desktop, portal_error, portal_versions, session};
-use super::displays::{flipped, merged, millihertz, mode_rate, percent};
+use super::displays::{flipped, intersection, merged, millihertz, mode_rate, percent};
 use super::fact::Slot;
 use super::folder::{Volume, file_system, folder_facts, linux_mount};
 use super::package::{flatpak_permissions, kind, missing_programs};
@@ -156,6 +156,9 @@ fn the_package_kind_follows_the_place_of_the_executable() {
     };
     assert_eq!(linux("/usr/bin/draw", &[], release("deb")), Some(PackageKind::Deb));
     assert_eq!(linux("/usr/bin/draw", &[], release("rpm")), Some(PackageKind::Rpm));
+    assert_eq!(linux("/usr/bin/draw", &[], &[("/usr/lib/os-release", "ID=fedora\n")]), Some(PackageKind::Rpm));
+    let both = &[("/etc/os-release", "ID=debian\n"), ("/usr/lib/os-release", "ID=fedora\n")];
+    assert_eq!(linux("/usr/bin/draw", &[], both), Some(PackageKind::Deb));
     assert_eq!(linux("/opt/draw/draw", &[], release("arch")), Some(PackageKind::ArchPackage));
     assert_eq!(linux("/usr/bin/draw", &[], release("")), Some(PackageKind::SystemPackage));
     assert_eq!(linux("/usr/local/bin/draw", &[], release("deb")), Some(PackageKind::Folder));
@@ -205,6 +208,8 @@ fn flatpak_permissions_hide_the_folders_of_the_user() {
         "filesystems: part of home",
     ];
     assert_eq!(permissions, expected);
+    assert_eq!(flatpak_permissions("[Context]\nfilesystems=/a\\;home;\n"), ["filesystems: other folder"]);
+    assert_eq!(flatpak_permissions("[Context]\nfilesystems=/a\\\\;home;\n"), ["filesystems: other folder", "filesystems: home"]);
 }
 
 #[test]
@@ -244,6 +249,7 @@ fn the_computer_model_leaves_out_what_the_maker_did_not_fill_in() {
 
 #[test]
 fn a_virtual_machine_is_told_by_its_firmware_or_the_hypervisor_flag() {
+    assert_eq!([0, 1, 2, -1].map(binary_flag), [Some(false), Some(true), None, None]);
     let none = Made::default();
     let named = |vendor, name| virtual_machine(Os::Windows, &firmware(vendor, name, ""), None, &none);
     assert_eq!(named("VMware, Inc.", "VMware Virtual Platform"), Some(VirtualMachine::VMware));
@@ -313,6 +319,14 @@ fn an_x11_mode_has_the_rate_of_its_pictures() {
     assert_eq!(mode_rate(148_500_000, [0, 0], false, false), None);
 }
 
+#[test]
+fn an_x11_work_area_is_clipped_to_the_monitor() {
+    let monitor = [20, 10, 80, 60];
+    assert_eq!(intersection(monitor, monitor), Some(monitor));
+    assert_eq!(intersection(monitor, [0, 30, 90, 80]), Some([20, 30, 70, 40]));
+    assert_eq!(intersection(monitor, [101, 10, 80, 60]), None);
+}
+
 /// A sandbox without the Wayland socket still sees the type of the session.
 #[test]
 fn the_session_type_counts_before_the_sockets() {
@@ -331,6 +345,8 @@ fn the_desktop_has_a_known_name_and_a_version() {
     let xml = "<gnome-version>\n <platform>46</platform>\n <minor>2</minor>\n <micro></micro>\n</gnome-version>";
     let gnome = made(&[("XDG_CURRENT_DESKTOP", "GNOME")], Vec::leak(vec![("/usr/share/gnome/gnome-version.xml", xml)]));
     assert_eq!(gnome.version.as_deref(), Some("46.2"));
+    let invalid = &[("/usr/share/gnome/gnome-version.xml", "<platform>123456789012345678901234567890123</platform>")];
+    assert_eq!(made(&[("XDG_CURRENT_DESKTOP", "GNOME")], invalid).version.as_deref(), Some("48.1"));
     let plasma = &[("/usr/share/wayland-sessions/plasma.desktop", "[Desktop Entry]\nX-KDE-PluginInfo-Version=6.4.2\n")];
     let vars = &[("XDG_CURRENT_DESKTOP", "KDE"), ("KDE_SESSION_VERSION", "6"), ("DISPLAY", ":0")];
     let kde = made(vars, plasma);
@@ -395,7 +411,7 @@ fn a_linux_folder_belongs_to_the_innermost_and_last_mount() {
 }
 
 #[test]
-fn a_folder_keeps_access_denial_when_its_volume_is_unknown() {
+fn a_folder_keeps_access_denial_and_download_state_when_its_volume_is_unknown() {
     let path = Path::new("/home/ada/drawings");
     let cloud = Path::new("/home/ada/Dropbox");
     assert_eq!(folder_facts(None, path, path, None, false), None);
@@ -405,6 +421,10 @@ fn a_folder_keeps_access_denial_when_its_volume_is_unknown() {
     assert_eq!(serde_json::to_value(denied).unwrap(), serde_json::json!({ "accessDenied": true }));
     let denied_cloud = folder_facts(None, path, cloud, None, true).unwrap();
     assert_eq!(serde_json::to_value(denied_cloud).unwrap(), serde_json::json!({ "place": "cloud", "accessDenied": true }));
+    for state in [true, false] {
+        let facts = folder_facts(None, path, path, Some(state), false).unwrap();
+        assert_eq!(serde_json::to_value(facts).unwrap(), serde_json::json!({ "notDownloaded": state, "accessDenied": false }));
+    }
 }
 
 #[test]

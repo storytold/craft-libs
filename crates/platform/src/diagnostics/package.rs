@@ -72,7 +72,8 @@ fn linux(exe: &str, probe: &dyn Probe) -> PackageKind {
     } else if let Some(kind) = store_or_build(exe, probe) {
         kind
     } else if !under(exe, "/usr/local") && ["/usr", "/opt", "/bin", "/sbin"].iter().any(|dir| under(exe, dir)) {
-        distribution(&probe.read("/etc/os-release").unwrap_or_default())
+        let release = if probe.exists("/etc/os-release") { "/etc/os-release" } else { "/usr/lib/os-release" };
+        distribution(&probe.read(release).unwrap_or_default())
     } else {
         PackageKind::Folder
     }
@@ -176,7 +177,7 @@ pub(super) fn flatpak_permissions(info: &str) -> Vec<String> {
         } else if section == "[Context]"
             && let Some((key, values)) = line.split_once('=')
         {
-            for value in values.split(';').map(str::trim).filter(|value| !value.is_empty()) {
+            for value in split_key_file_list(values).map(str::trim).filter(|value| !value.is_empty()) {
                 let name = match key {
                     "filesystems" => Some(folder_permission(value)),
                     "shared" | "sockets" | "devices" => KNOWN.contains(&value).then(|| value.to_owned()),
@@ -191,6 +192,18 @@ pub(super) fn flatpak_permissions(info: &str) -> Vec<String> {
         }
     }
     list
+}
+
+/// Splits a key file list at unescaped semicolons.
+fn split_key_file_list(values: &str) -> impl Iterator<Item = &str> {
+    let mut escaped = false;
+    values.split(move |ch| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        escaped = ch == '\\';
+        ch == ';'
+    })
 }
 
 /// A folder permission with private paths hidden and `!` written as `not`.

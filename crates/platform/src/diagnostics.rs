@@ -1,8 +1,9 @@
 //! System and renderer details for an explicitly requested report. The caller owns consent and delivery.
 //!
 //! [`collect`] takes a snapshot of the OS, processor and memory. [`FactReader`] reads more facts, each within a time limit:
-//! the displays, the package kind, the computer model, the desktop, and the kind of folder that a file is in. No fact holds a
-//! serial number, a user name, a computer name, a network address or a path.
+//! the displays, the package kind, the computer model, the desktop, and the kind of folder that a file is in.
+//! The reader does not collect serial numbers, user names, computer names, network addresses or paths as facts.
+//! The computer model is text the maker put in the firmware.
 
 use std::path::Path;
 use std::sync::Arc;

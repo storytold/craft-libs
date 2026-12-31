@@ -9,12 +9,12 @@ use serde::{Serialize, Serializer};
 
 /// What the system answered to one question.
 ///
-/// Serialized, a known fact is its value, and one without an answer in time is the text of [`Fact::reason`].
+/// A known fact serializes as its value. Other facts serialize as the text of [`Fact::reason`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Fact<T> {
     /// The answer.
     Known(T),
-    /// The system does not tell this here.
+    /// The system does not tell this here. On its own, it serializes as `"unknown"`. [`super::SystemFacts`] leaves it out.
     #[default]
     Unknown,
     /// No answer came within the time limit.

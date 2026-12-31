@@ -165,8 +165,22 @@ pub(super) fn read(_limit: Duration, _main_thread: &Slot) -> Option<Vec<DisplayF
     Some(craft_win32::display::screens().into_iter().map(facts).collect())
 }
 
-/// The monitors of an X11 session. `None` in a Wayland session, where XWayland gives scaled sizes; the app's own list has the
-/// right ones.
+/// The shared part of two rectangles given as left, top, width and height.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn intersection(first: [i32; 4], second: [i32; 4]) -> Option<[i32; 4]> {
+    let [x, y, width, height] = first.map(i64::from);
+    let [other_x, other_y, other_width, other_height] = second.map(i64::from);
+    let left = x.max(other_x);
+    let top = y.max(other_y);
+    let right = (x + width).min(other_x + other_width);
+    let bottom = (y + height).min(other_y + other_height);
+    if left >= right || top >= bottom {
+        return None;
+    }
+    Some([i32::try_from(left).ok()?, i32::try_from(top).ok()?, i32::try_from(right - left).ok()?, i32::try_from(bottom - top).ok()?])
+}
+
+/// The monitors of an X11 session. The app's list stands in when RandR reports no monitors or the session is Wayland.
 #[cfg(target_os = "linux")]
 pub(super) fn read(_limit: Duration, _main_thread: &Slot) -> Option<Vec<DisplayFacts>> {
     use x11rb::connection::Connection as _;
@@ -181,26 +195,20 @@ pub(super) fn read(_limit: Duration, _main_thread: &Slot) -> Option<Vec<DisplayF
     let root = screen.root;
     let monitors =
         connection.randr_get_monitors(root, true).ok().and_then(|cookie| cookie.reply().ok()).map(|reply| reply.monitors).unwrap_or_default();
+    if monitors.is_empty() {
+        return None;
+    }
     let numbers = |name: &[u8], offset: u32, length: u32| -> Option<Vec<i32>> {
         let atom = connection.intern_atom(true, name).ok()?.reply().ok()?.atom;
         let reply = connection.get_property(false, root, atom, AtomEnum::CARDINAL, offset, length).ok()?.reply().ok()?;
         Some(reply.value32()?.filter_map(|value| i32::try_from(value).ok()).collect())
     };
-    // `_NET_WORKAREA` has one rectangle for each virtual desktop. It covers every display, so it is the area of a display
-    // only when there is one.
+    // `_NET_WORKAREA` gives one rectangle for the whole virtual desktop.
     let work_area = || {
         let current = numbers(b"_NET_CURRENT_DESKTOP", 0, 1)?.first().copied()?;
         let offset = u32::try_from(current).ok()?.checked_mul(4)?;
         <[i32; 4]>::try_from(numbers(b"_NET_WORKAREA", offset, 4)?).ok()
     };
-    if monitors.is_empty() {
-        let (width, height) = (screen.width_in_pixels, screen.height_in_pixels);
-        return Some(vec![DisplayFacts {
-            usable_area: work_area(),
-            primary: Some(true),
-            ..DisplayFacts::new([0, 0, width.into(), height.into()], [width.into(), height.into()])
-        }]);
-    }
     let resources = connection.randr_get_screen_resources_current(root).ok().and_then(|cookie| cookie.reply().ok());
     let refresh = |output: u32| {
         let resources = resources.as_ref()?;
@@ -211,13 +219,16 @@ pub(super) fn read(_limit: Duration, _main_thread: &Slot) -> Option<Vec<DisplayF
         mode_rate(mode.dot_clock, [mode.htotal, mode.vtotal], flag(ModeFlag::INTERLACE), flag(ModeFlag::DOUBLE_SCAN))
     };
     let single = monitors.len() == 1;
-    let facts = monitors.iter().map(|monitor| DisplayFacts {
-        area: [monitor.x.into(), monitor.y.into(), monitor.width.into(), monitor.height.into()],
-        usable_area: if single { work_area() } else { None },
-        pixels: [monitor.width.into(), monitor.height.into()],
-        refresh_millihertz: monitor.outputs.first().and_then(|output| refresh(*output)),
-        primary: Some(monitor.primary),
-        ..DisplayFacts::default()
+    let facts = monitors.iter().map(|monitor| {
+        let area = [monitor.x.into(), monitor.y.into(), monitor.width.into(), monitor.height.into()];
+        DisplayFacts {
+            area,
+            usable_area: if single { work_area().and_then(|work| intersection(area, work)) } else { None },
+            pixels: [monitor.width.into(), monitor.height.into()],
+            refresh_millihertz: monitor.outputs.first().and_then(|output| refresh(*output)),
+            primary: Some(monitor.primary),
+            ..DisplayFacts::default()
+        }
     });
     Some(facts.collect())
 }
