@@ -507,7 +507,7 @@ A notification whose compact JSON encoding exceeds `max_line_bytes` is discarded
 ```rust
 use craft_testkit::mcp::{McpChild, PROTOCOL_VERSION};
 
-let mut mcp = McpChild::spawn(env!("CARGO_BIN_EXE_my-cli"), ["mcp"], [("MYCRAFT_CONFIG_DIR", dir.path())])?;
+let mut mcp = McpChild::spawn(craft_testkit::bin_path!("my-cli"), ["mcp"], [("MYCRAFT_CONFIG_DIR", dir.path())])?;
 mcp.initialize(PROTOCOL_VERSION)?;
 let result = mcp.call_tool("doc.new", serde_json::json!({}))?;
 assert!(!result["isError"].as_bool().unwrap_or(false));

@@ -257,7 +257,13 @@
 //!   holds for `Some(_)` and for `None`, and for any value, `matches!(value, _)`. A pattern that says what the success
 //!   holds, as in `Ok(0) | Err(_)`, passes, and so do a pattern with a guard and an assertion of `!matches!(..)`. The two
 //!   sides of an `||` count together when they name the same value without a call of a method, which can give another
-//!   value each time. Neither of these two rules reads the tests inside `proptest!`.
+//!   value each time. Neither of these two rules reads the tests inside `proptest!`;
+//! - `test/built-path`: `env!("CARGO_BIN_EXE_name")` or `option_env!` of it in test code, the path of a binary on the
+//!   computer that built the test. CI runs the tests from an archive on other computers, where that path does not exist.
+//!   `craft_testkit::bin_path!("name")` looks the path up when the test runs. The built path passes as an argument of
+//!   `resolve_binary`, and in a function, constant or macro that also reads `NEXTEST_BIN_EXE_name` or
+//!   `CARGO_BIN_EXE_name` with `var` or `var_os`, which can have the built path as its last choice. The rule does not
+//!   follow a lookup in another function.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -271,6 +277,7 @@
 //! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
 //! reports a marker that has no reason or covers nothing.
 
+mod built_path;
 mod copied_samples;
 mod feature_off;
 mod fixture_text;
@@ -370,6 +377,8 @@ pub const SOCKET_WAIT: &str = "test/socket-wait";
 pub const LOST_ERROR: &str = "test/lost-error";
 /// Rule id of an assertion that holds for a success and for a failure.
 pub const EITHER_OUTCOME: &str = "test/either-outcome";
+/// Rule id of a test that starts a binary by its path on the computer that built the test.
+pub const BUILT_PATH: &str = "test/built-path";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -396,7 +405,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 30] = [
+const FORMS: [MarkerForm; 31] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -427,9 +436,10 @@ const FORMS: [MarkerForm; 30] = [
     MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
     MarkerForm { prefix: "test/lost-error: allow", rule: TEST_MARKER, covers: "test/lost-error finding" },
     MarkerForm { prefix: "test/either-outcome: allow", rule: TEST_MARKER, covers: "test/either-outcome finding" },
+    MarkerForm { prefix: "test/built-path: allow", rule: TEST_MARKER, covers: "test/built-path finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 30] = [
+const RULES: [&str; 31] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -460,6 +470,7 @@ const RULES: [&str; 30] = [
     SOCKET_WAIT,
     LOST_ERROR,
     EITHER_OUTCOME,
+    BUILT_PATH,
 ];
 
 const USAGE: &str = "usage:
@@ -475,7 +486,8 @@ const USAGE: &str = "usage:
       harness, cargo test skips it or a feature they need off is always on, fixtures and scripts that a Windows
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
       views fails, tests that end the read of a socket the way only some systems do, assertions that fail without
-      saying what the error was or that hold for a success and for a failure, and crates whose FreeBSD code
+      saying what the error was or that hold for a success and for a failure, tests that start a binary by its
+      path on the computer that built them, and crates whose FreeBSD code
       <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
@@ -754,6 +766,9 @@ impl FileScan {
         }
         if socket_wait::applies(src) {
             outside_tests.extend(socket_wait::check(tree, file.test_systems));
+        }
+        if built_path::applies(src) {
+            outside_tests.extend(built_path::check(tree, test > 0));
         }
         if src.contains("MemoView") {
             outside_tests.extend(replay_count::check(tree));

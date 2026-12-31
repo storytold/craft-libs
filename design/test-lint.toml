@@ -702,6 +702,12 @@
 ["crates/mime/src/base64_tests.rs"]
 "test/lost-error" = 1
 
+["crates/model-store/src/download.rs"]
+"test/lost-error" = 2
+
+["crates/model-store/src/store.rs"]
+"test/lost-error" = 2
+
 ["crates/nightly/src/validate.rs"]
 "test/lost-error" = 9
 
