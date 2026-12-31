@@ -6,12 +6,12 @@ use craft_ui::contract::{
     Bind, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, Props as _, Show as _,
     ShowContainer as _, SideLabel, Sizing,
 };
-use craft_ui::form::{Field, FieldGroup};
+use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{HexField, NumberField, TextField};
-use egui::{Rect, Ui};
+use egui::{Rect, Ui, Vec2};
 
 const SHORT: &str = "Size";
 const LONG: &str = "Corner radius";
@@ -90,6 +90,89 @@ fn a_section_label_gap_sets_the_controls_apart_from_the_widest_caption() {
     let (inline, section) = (gap(LabelGap::Inline), gap(LabelGap::Section));
     assert!(inline >= 0.0, "the control follows its caption: {inline}");
     assert!(section > inline + SLACK, "the section gap sets the control farther off: {section} against {inline}");
+}
+
+/// The rows of one group can have different gaps after their captions. The column keeps the widest caption's width in
+/// every room, also in one that fits each row at its own gap but not the widest control at the widest gap.
+#[trial]
+fn rows_with_different_label_gaps_keep_one_column() {
+    let start = |width: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            FieldGroup::new("Shape").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new(SHORT).show(ui, |ui, _| {
+                    SliderField::new(SHORT, Bind::given(50.0), 0.0..=100.0).layout(SliderFieldLayout::Inline).show(ui);
+                });
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(LabelGap::Section);
+                    },
+                    |ui| {
+                        Field::new(LONG).show(ui, |ui, _| {
+                            NumberField::new(LONG, Bind::given(Some(8.0))).show(ui);
+                        });
+                    },
+                );
+            });
+        });
+        fixture.room(Vec2::new(width, 200.0));
+        fixture.settle();
+        let slider = control(&fixture, SHORT);
+        let beside = slider.min.y < caption(&fixture, SHORT).max.y;
+        (control(&fixture, LONG).min.x, beside.then_some(slider.min.x))
+    };
+    let (wide, slider) = start(500.0);
+    assert!(slider.is_some_and(|slider| slider + SLACK < wide), "the row with the wider gap starts further off: {slider:?} against {wide}");
+    let mut stacked = 0;
+    for width in (240..=360).step_by(3) {
+        let (at, slider_at) = start(width as f32);
+        assert!((at - wide).abs() <= SLACK, "the control starts at {at} in a room {width} wide, at {wide} in a wide one");
+        match slider_at {
+            Some(at) => assert!((at - slider.unwrap_or_default()).abs() <= SLACK, "the slider starts at {at} in a room {width} wide, not {slider:?}"),
+            None => stacked += 1,
+        }
+    }
+    assert!((1..41).contains(&stacked), "the rooms hold both a stacked slider and one beside its label: {stacked} of 41 stack it");
+}
+
+/// A slider that stacks because of its own wider gap keeps the column at the widest caption's width for the rows with a
+/// narrower gap, also where that caption takes more than half the room.
+#[trial]
+fn a_row_that_stacks_at_its_own_gap_keeps_the_column_whole() {
+    const WIDEST: &str = "Corner radius of every selected shape and text frame";
+    let start = |width: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            FieldGroup::new("Shape").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new(WIDEST).show(ui, |ui, _| {
+                    NumberField::new(WIDEST, Bind::given(Some(8.0))).show(ui);
+                });
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(LabelGap::Section);
+                    },
+                    |ui| {
+                        Field::new(SHORT).show(ui, |ui, _| {
+                            SliderField::new(SHORT, Bind::given(50.0), 0.0..=100.0).layout(SliderFieldLayout::Inline).show(ui);
+                        });
+                    },
+                );
+            });
+        });
+        fixture.room(Vec2::new(width, 200.0));
+        fixture.settle();
+        let stacked = control(&fixture, SHORT).min.y >= caption(&fixture, SHORT).max.y;
+        (control(&fixture, WIDEST).min.x, stacked)
+    };
+    let (wide, stacked) = start(1200.0);
+    assert!(!stacked, "the slider sits beside its label in a wide room");
+    // The rooms around the narrowest one that holds the caption and the slider side by side.
+    let rooms: Vec<(f32, bool)> = (0..40).map(|step| start(wide + 160.0 + 3.0 * step as f32)).collect();
+    assert!(rooms.iter().any(|(_, stacked)| *stacked), "the slider stacks in a narrow room: {rooms:?}");
+    assert!(rooms.iter().any(|(_, stacked)| !*stacked), "the slider sits beside its label in a wider room: {rooms:?}");
+    for (at, _) in rooms.iter().filter(|(_, stacked)| *stacked) {
+        assert!((at - wide).abs() <= SLACK, "beside a stacked slider the control starts at {at}, not at {wide}");
+    }
 }
 
 /// An inline form sets each caption at the row's start with a colon, its control right after it at its own width: the

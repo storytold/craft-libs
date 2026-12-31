@@ -1580,6 +1580,25 @@ fn a_discard_keeps_an_equal_draft_another_window_wrote_since() {
     assert!(records_in(&memory).contains_key("zinc-theme"), "the other window's record is still there");
 }
 
+/// The last draft that is discarded while the item is blank stays discarded, though the item's backup still has it.
+#[trial]
+fn a_draft_discarded_from_a_blank_item_does_not_come_back_from_the_backup() {
+    let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+    for blank in ["", " \n"] {
+        let memory = Arc::new(craft_settings::testing::MemoryFiles::new());
+        let (_, zinc) = write_the_zinc_draft(&memory);
+        let mut drafts = in_memory(&memory);
+        let restored: Vec<SessionKey> = drafts.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(restored, vec![zinc.clone()], "the draft is restored");
+        let text = memory.text(&config).expect("the item");
+        memory.put_bytes(craft_settings::recovery::backup_path(&config), text);
+        memory.put_bytes(&config, blank);
+        drafts.discard(zinc);
+        assert_eq!(drafts.take_note(), None, "the removal is written: {blank:?}");
+        assert_eq!(restored_keys(&memory), Vec::new(), "the draft stays away: {blank:?}");
+    }
+}
+
 /// When another window removes the newer of a theme file's two records after this window opened the item, the older one
 /// under the bare theme id is restored.
 #[trial]
@@ -1686,18 +1705,25 @@ fn a_file_record_under_the_bare_id_is_restored_beside_a_damaged_one_under_the_fi
     assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![own], "it is under the file's key");
 }
 
-/// An item that is damaged before the restore reads it again says nothing about the records, so the draft is restored.
+/// An item that is damaged or blank before the restore reads it again says nothing about the records, so the draft is
+/// restored as this window read it, also when the item has an older backup.
 #[trial]
 fn a_restore_keeps_the_draft_when_the_item_is_damaged_before_it() {
-    let elsewhere = tempfile::tempdir().unwrap();
-    let path = elsewhere.path().join("copy.json");
-    let (memory, _, file) = raced_legacy_record(&path);
-    let id = library_session().id().as_str().to_owned();
-    let mut late = in_memory(&memory);
-    memory.put_bytes(Path::new(DIR).join(craft_settings::store::CONFIG_FILE), b"records = [[".to_vec());
-    let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
-    assert_eq!(restored, vec![file], "the draft is restored");
-    assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![file_key(&id, &path)], "the record is under the file's key");
+    let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+    for (text, backup) in [("records = [[", None), ("records = [[", Some("schema_version = 1\n")), ("", None), ("", Some("schema_version = 1\n"))] {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("copy.json");
+        let (memory, _, file) = raced_legacy_record(&path);
+        let id = library_session().id().as_str().to_owned();
+        let mut late = in_memory(&memory);
+        memory.put_bytes(&config, text);
+        if let Some(backup) = backup {
+            memory.put_bytes(craft_settings::recovery::backup_path(&config), backup);
+        }
+        let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(restored, vec![file], "the draft is restored: {text:?} {backup:?}");
+        assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![file_key(&id, &path)], "the record is under the file's key");
+    }
 }
 
 /// An item whose records do not decode says nothing about them either: the draft is restored, and its record is written
