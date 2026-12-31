@@ -2420,6 +2420,7 @@ impl BodyHooks<'_> {
             enabled: resolved.enabled,
             size: resolved.size,
             control_min: scope::measured_control_min(ctx, id),
+            reports_control_min: true,
             leaf: false,
             in_column: self.in_column,
             claims: false,
