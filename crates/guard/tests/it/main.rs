@@ -27,7 +27,7 @@ fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
 }
 
 fn child(mode: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_guard-probe"));
+    let mut command = Command::new(craft_testkit::bin_path!("guard-probe"));
     command.arg(mode);
     command
 }
