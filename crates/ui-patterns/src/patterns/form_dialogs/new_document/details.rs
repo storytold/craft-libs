@@ -396,6 +396,13 @@ pub(super) enum Refusal {
     Full,
 }
 
+impl Refusal {
+    /// Other refusals, including a full list, still wait for a save attempt.
+    fn live(&self) -> bool {
+        matches!(self, Self::Name(PresetError::EmptyName | PresetError::NameTaken))
+    }
+}
+
 /// Whether `name` can be saved beside the presets named `names`: the library's name check, then its size limit.
 pub(super) fn refusal(names: &PresetNames, name: &str) -> Option<Refusal> {
     names.name_error(name).map(Refusal::Name).or_else(|| (names.len() >= MAX_SAVED).then_some(Refusal::Full))
@@ -404,6 +411,7 @@ pub(super) fn refusal(names: &PresetNames, name: &str) -> Option<Refusal> {
 /// The texts that say why a preset cannot be saved.
 #[derive(MemoProps)]
 struct RefusalWords<'w> {
+    blank: &'w Label,
     taken: &'w Label,
     invalid: &'w Label,
     full: &'w Label,
@@ -412,6 +420,7 @@ struct RefusalWords<'w> {
 impl RefusalWords<'_> {
     fn message(&self, refusal: &Refusal) -> Label {
         match refusal {
+            Refusal::Name(PresetError::EmptyName) => self.blank.clone(),
             Refusal::Name(PresetError::NameTaken) => self.taken.clone(),
             Refusal::Name(_) => self.invalid.clone(),
             Refusal::Full => self.full.clone(),
@@ -449,14 +458,19 @@ fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &
     let cancel = Env::of(ui).words::<CommonWords>().cancel.clone();
     let Some(name) = session.naming.clone() else { return };
     let tried = session.name_tried;
-    let refusals = RefusalWords { taken: &read.library_words.name_taken, invalid: &read.library_words.name_invalid, full: &read.words.too_many };
+    let refusals = RefusalWords {
+        blank: &read.library_words.name_empty,
+        taken: &read.library_words.name_taken,
+        invalid: &read.library_words.name_invalid,
+        full: &read.words.too_many,
+    };
     let inputs = (read.library.names(), tried, refusals);
     Text::new(words.save_preset_title.clone()).role(TypeRole::Label).shade(Shade::Muted).show(ui);
     Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, _| {
         let shown = TextField::new(
             words.preset_name.clone(),
             Bind::given(name.clone()).check_with(&inputs, |(names, tried, refusals), typed| match refusal(names, typed) {
-                Some(refused) if *tried => Validity::Error(Message::new(refusals.message(&refused))),
+                Some(refused) if *tried || refused.live() => Validity::Error(Message::new(refusals.message(&refused))),
                 _ => Validity::Ok,
             }),
         )
@@ -476,8 +490,10 @@ fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &
         }
     });
     session.focus_preset_name = false;
+    let enabled = !refusal(&inputs.0, session.naming.as_deref().unwrap_or_default()).is_some_and(|reason| reason.live());
+    right.save &= enabled;
     Row::new().show(ui, |ui, _| {
-        if clicked(&Button::new(words.save_preset.clone()).id_salt("save").show(ui)) {
+        if clicked(&Button::new(words.save_preset.clone()).enabled(enabled).id_salt("save").show(ui)) {
             right.save = true;
         }
         if clicked(&Button::new(cancel.clone()).id_salt("cancel-save").show(ui)) {

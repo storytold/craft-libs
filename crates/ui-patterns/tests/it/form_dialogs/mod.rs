@@ -22,6 +22,7 @@ pub(crate) mod image_unit_order;
 pub(crate) mod list_manager;
 pub(crate) mod long_value;
 pub(crate) mod new_document;
+pub(crate) mod new_document_name_check;
 pub(crate) mod new_document_orientation;
 pub(crate) mod param_tabs;
 pub(crate) mod param_targets;
