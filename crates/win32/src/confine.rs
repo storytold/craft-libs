@@ -14,7 +14,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
 };
 use windows_sys::Win32::Foundation::{
-    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING,
+    CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+    UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_EXECUTE,
@@ -22,9 +23,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_TYPE_DISK, GetDriveTypeW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SYNCHRONIZE,
     VOLUME_NAME_DOS,
 };
-use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::{FILE_SUPPORTS_HARD_LINKS, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
+use windows_sys::Win32::System::Threading::CreateEventW;
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE};
 
 /// Opens a local DOS drive's root. Errors if the drive is remote, missing, or does not support hard links.
@@ -188,13 +190,22 @@ pub fn entry_info(file: &File) -> io::Result<EntryInfo> {
     })
 }
 
-/// Reads the target of a symbolic link or junction directly from a held reparse-point handle.
+/// Reads the target of a symbolic link or junction directly from a held reparse-point handle. The
+/// request is overlapped with its own event, so a handle opened for overlapped I/O is waited on
+/// before the buffer is read; a synchronous handle completes in the call.
 pub fn link_target(file: &File) -> io::Result<PathBuf> {
     // Windows defines MAXIMUM_REPARSE_DATA_BUFFER_SIZE as 16 KiB.
     let mut buffer = vec![0; 16 * 1024];
+    // SAFETY: a manual-reset event with no attributes and no name, or null on failure.
+    let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.hEvent = event;
     let mut bytes = 0;
-    // SAFETY: file stays open, buffer contains 16 KiB of writable storage, bytes is writable,
-    // the request has no input and the handle is synchronous.
+    // SAFETY: file stays open, buffer has 16 KiB of writable storage, bytes and overlapped live until the
+    // request is waited on below, and the request has no input.
     let told = unsafe {
         DeviceIoControl(
             file.as_raw_handle(),
@@ -204,12 +215,27 @@ pub fn link_target(file: &File) -> io::Result<PathBuf> {
             buffer.as_mut_ptr().cast(),
             buffer.len() as u32,
             &mut bytes,
-            null_mut(),
+            &mut overlapped,
         )
     };
-    if told == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let done = if told != 0 {
+        Ok(())
+    } else {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
+            // SAFETY: file and overlapped are live, and the wait returns only once the request has finished.
+            if unsafe { GetOverlappedResult(file.as_raw_handle(), &overlapped, &mut bytes, 1) } != 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        } else {
+            Err(error)
+        }
+    };
+    // SAFETY: event came from CreateEventW above and is closed exactly once.
+    unsafe { CloseHandle(event) };
+    done?;
     buffer.truncate(bytes as usize);
     reparse_target(&buffer)
 }
