@@ -5,10 +5,25 @@ use crate::h264::decode::params::{Pps, Sps};
 use crate::h264::decode::slice::{NalHeader, SliceHeader, SliceType, nal_type};
 use craft_media::bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp};
 
+/// What the slices of one picture say about it.
+struct Picture {
+    frame_num: u32,
+    /// `field_pic_flag` and `bottom_field_flag`: with `frame_num`, they tell two pictures of one sample apart.
+    field: (bool, bool),
+    idr: bool,
+    reference: bool,
+    /// Every slice is an I slice.
+    intra: bool,
+    /// Memory operation 5: the counter starts again behind this picture.
+    reset: bool,
+    max: u32,
+    allowed: bool,
+}
+
 /// Follows `frame_num` (7.4.3) from reference picture to reference picture. A step other than one, in a stream that
 /// does not allow gaps, means that a reference picture is missing: what is decoded from there on may be predicted from
-/// the wrong pictures, up to the next picture that uses no other (an IDR or an I slice). Each picture is looked at
-/// once, by its first slice. A run that starts at an I picture that is no IDR (an open restart point) may lack the
+/// the wrong pictures, up to the next picture that uses no other (an IDR, or one of I slices alone). Each picture is
+/// looked at once, by all the slices it has here. A run that starts at an I picture that is no IDR (an open restart point) may lack the
 /// pictures coded after it and shown before it, so one step behind that picture is no loss.
 #[derive(Clone)]
 pub struct GapWatch {
@@ -18,7 +33,7 @@ pub struct GapWatch {
     /// `frame_num` of the last reference picture; `None` at the start of a run.
     previous: Option<u32>,
     lost: bool,
-    /// The run started at an I picture that is no IDR, and no other reference picture followed yet.
+    /// The run started at an I picture that is no IDR, and no other reference frame followed yet.
     opened: bool,
 }
 
@@ -50,8 +65,23 @@ impl GapWatch {
     /// Follow the access unit `sample` (length-prefixed), the next in decoding order. Returns whether its picture may
     /// be predicted from pictures that are not there.
     pub fn sample(&mut self, sample: &[u8]) -> bool {
+        let mut picture: Option<Picture> = None;
         for nal in length_prefixed_nals(sample, self.nal_length_size).unwrap_or_else(|_| annexb_nals(sample)) {
-            self.nal(nal);
+            let Some(slice) = self.nal(nal) else { continue };
+            match &mut picture {
+                Some(picture) if (picture.frame_num, picture.field) == (slice.frame_num, slice.field) => {
+                    picture.intra &= slice.intra;
+                    picture.reset |= slice.reset;
+                }
+                _ => {
+                    if let Some(done) = picture.replace(slice) {
+                        self.picture(&done);
+                    }
+                }
+            }
+        }
+        if let Some(done) = picture {
+            self.picture(&done);
         }
         self.lost
     }
@@ -63,10 +93,10 @@ impl GapWatch {
         self.opened = false;
     }
 
-    /// Parameter sets and slice headers; what cannot be read is left to the decoder to report.
-    fn nal(&mut self, nal: &[u8]) {
-        let Some(&first) = nal.first() else { return };
-        let Ok(header) = NalHeader::parse(first) else { return };
+    /// Takes in a parameter set, or reads a slice header; what cannot be read is left to the decoder to report.
+    fn nal(&mut self, nal: &[u8]) -> Option<Picture> {
+        let &first = nal.first()?;
+        let header = NalHeader::parse(first).ok()?;
         let body = || unescape_rbsp(nal.get(1..).unwrap_or_default());
         match header.nal_unit_type {
             nal_type::SPS => {
@@ -75,6 +105,7 @@ impl GapWatch {
                 {
                     *slot = Some(sps);
                 }
+                None
             }
             nal_type::PPS => {
                 if let Ok(pps) = Pps::parse(&body(), &self.spss)
@@ -82,13 +113,14 @@ impl GapWatch {
                 {
                     *slot = Some(pps);
                 }
+                None
             }
             nal_type::SLICE | nal_type::IDR => self.slice(&body(), header),
-            _ => {}
+            _ => None,
         }
     }
 
-    fn slice(&mut self, rbsp: &[u8], header: NalHeader) {
+    fn slice(&self, rbsp: &[u8], header: NalHeader) -> Option<Picture> {
         let (ppss, spss) = (&self.ppss, &self.spss);
         let (mut max, mut allowed) = (0, false);
         let parsed = SliceHeader::parse(rbsp, header, |id| {
@@ -98,25 +130,41 @@ impl GapWatch {
             (max, allowed) = (sps.max_frame_num(), sps.gaps_in_frame_num_allowed);
             Ok((pps, sps))
         });
-        let Ok((sh, _, _)) = parsed else { return };
-        // the later slices say the same, and a counter reset (memory operation 5) holds from the next picture on
-        if allowed || sh.first_mb_in_slice != 0 {
+        let (sh, _, _) = parsed.ok()?;
+        Some(Picture {
+            frame_num: sh.frame_num,
+            field: (sh.field_pic, sh.bottom_field),
+            idr: sh.idr,
+            reference: sh.nal_ref_idc != 0,
+            intra: matches!(sh.slice_type, SliceType::I),
+            reset: sh.has_mmco5(),
+            max,
+            allowed,
+        })
+    }
+
+    fn picture(&mut self, picture: &Picture) {
+        // a stream that allows gaps is not watched, and nothing from before it holds
+        if picture.allowed {
+            self.reset();
             return;
         }
-        let intra = matches!(sh.slice_type, SliceType::I);
-        if sh.idr || intra {
+        if picture.idr || picture.intra {
             self.lost = false;
         } else if let Some(previous) = self.previous
             && !self.opened
-            && max > 0
-            && sh.frame_num != previous
-            && sh.frame_num != (previous + 1) % max
+            && picture.max > 0
+            && picture.frame_num != previous
+            && picture.frame_num != (previous + 1) % picture.max
         {
             self.lost = true;
         }
-        if sh.nal_ref_idc != 0 {
-            self.opened = intra && !sh.idr && self.previous.is_none();
-            self.previous = Some(if sh.has_mmco5() { 0 } else { sh.frame_num });
+        if picture.reference {
+            // the second field of the opening frame has its `frame_num`: the frame is still the opening one
+            if !(self.opened && self.previous == Some(picture.frame_num)) {
+                self.opened = picture.intra && !picture.idr && self.previous.is_none();
+            }
+            self.previous = Some(if picture.reset { 0 } else { picture.frame_num });
         }
     }
 }
