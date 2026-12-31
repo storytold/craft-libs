@@ -29,7 +29,7 @@ default = []
 testing = ["craft-platform/testing"]
 suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
 # `craft_ui::testing::snapshot`: stories rendered to images offscreen (desktop only).
-snapshot = ["dep:egui_kittest", "dep:image"]
+snapshot = ["testing", "dep:egui_kittest", "dep:image"]
 # Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
 color_fonts = ["dep:epaint", "epaint/color_fonts"]
 # Take egui's default faces (Hack, Ubuntu Light, egui's icons) from egui's `default_fonts`, for an app that builds egui

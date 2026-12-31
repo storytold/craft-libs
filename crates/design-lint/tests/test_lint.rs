@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT,
-    NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER,
-    SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
-    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT,
+    SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER,
+    WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -801,6 +801,76 @@ fn an_image_made_with_a_copy_of_its_samples_is_found() {
     };
     assert_eq!(marked("one line"), []);
     assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
+}
+
+/// The rule reads the strings of one call, in the code that `thread/spawn` reads.
+#[test]
+fn a_process_file_read_as_utf8_is_found() {
+    const OWN: &str = "crates/x/src/lib.rs";
+    let of = |body: &str| format!("fn f(pid: u32) -> io::Result<()> {{\n    {body};\n    Ok(())\n}}\n");
+    for body in [
+        "std::fs::read_to_string(\"/proc/self/status\")?",
+        "let stat = fs::read_to_string(format!(\"/proc/{pid}/stat\")).ok()",
+        "read_to_string(Path::new(\"/proc/self/task/7/comm\"))?",
+        "io::read_to_string(File::open(\"/proc/self/cmdline\")?)?",
+        "File::open(format!(\"/proc/{pid}/environ\"))?.take(4096).read_to_string(&mut text)?",
+        "log::info!(\"{}\", std::fs::read_to_string(\"/proc/self/stat\")?)",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [(PROCESS_TEXT, 2)], "{body}");
+    }
+    let message_for = |file: &str| {
+        let src = of(&format!("std::fs::read_to_string(\"/proc/self/{file}\")?"));
+        analyze_tests(&src, Path::new(OWN), false, &|_| true).into_iter().find(|f| f.rule == PROCESS_TEXT).unwrap().message
+    };
+    let environ = message_for("environ");
+    assert!(environ.contains("OsStr"), "{environ}");
+    assert!(!environ.contains("from_utf8_lossy"), "{environ}");
+    let stat = message_for("stat");
+    assert!(stat.contains("from_utf8_lossy"), "{stat}");
+
+    for body in [
+        "std::fs::read(\"/proc/self/status\")?",
+        "std::fs::read_to_string(\"/proc/stat\")?",
+        "std::fs::read_to_string(Path::new(\"/proc\").join(\"stat\"))?",
+        "std::fs::read_to_string(\"/proc/sys/fs/binfmt_misc/status\")?",
+        "std::fs::read_to_string(\"/proc/sys/kernel/random/boot_id\")?",
+        "std::fs::read_to_string(dir.join(\"status\"))?",
+        "std::fs::read_to_string(path).map_err(|_| \"/proc/self/status\")?",
+        "#[cfg(test)]\n    std::fs::read_to_string(\"/proc/self/status\")?",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [], "{body}");
+    }
+
+    let src = of("std::fs::read_to_string(\"/proc/self/status\")?");
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(hits_at(path, &src), [], "{path}");
+    }
+    assert_eq!(hits(&src, &[]), []);
+    for test_src in [
+        format!("#![cfg(test)]\n{src}"),
+        format!("#[cfg(test)]\nmod tests {{\n{src}}}\n"),
+        format!("impl X {{\n#[cfg(test)]\n{src}}}\n"),
+        format!("trait X {{\n#[cfg(test)]\n{src}}}\n"),
+    ] {
+        assert_eq!(hits_at(OWN, &test_src), [], "{test_src}");
+    }
+
+    let read = r#"std::fs::read_to_string("/proc/self/status")"#;
+    for (cfg, expected) in [("", &[(PROCESS_TEXT, 2)][..]), ("#[cfg(test)] ", &[])] {
+        for src in [
+            of(&format!("let _ = match pid {{ {cfg}0 => {read}?, _ => String::new() }}")),
+            of(&format!("let _ = X {{ {cfg}text: {read}? }}")),
+            format!("impl X {{\n    {cfg}const READ: fn() = || {{ let _ = {read}; }};\n}}"),
+        ] {
+            assert_eq!(hits_at(OWN, &src), expected, "{src}");
+        }
+    }
+
+    let marked =
+        |reason: &str| hits_at(OWN, &of(&format!("// file/process-text: allow({reason})\n    std::fs::read_to_string(\"/proc/self/comm\")?")));
+    assert_eq!(marked("the program sets its own name"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (PROCESS_TEXT, 3)]);
+    assert_eq!(hits_at(OWN, &format!("// file/process-text: allow(the program sets its own name)\n{src}")), [(TEST_MARKER, 1), (PROCESS_TEXT, 3)]);
 }
 
 /// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.

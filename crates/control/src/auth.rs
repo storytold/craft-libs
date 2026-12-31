@@ -326,9 +326,10 @@ fn process_running(pid: u32) -> Option<bool> {
 fn process_start(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        let mut stat = String::new();
-        std::fs::File::open(format!("/proc/{pid}/stat")).ok()?.take(4096).read_to_string(&mut stat).ok()?;
-        stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+        // The name of the program is in parentheses, and its bytes need not be UTF-8.
+        let mut stat = Vec::new();
+        std::fs::File::open(format!("/proc/{pid}/stat")).ok()?.take(4096).read_to_end(&mut stat).ok()?;
+        String::from_utf8_lossy(&stat).rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -909,6 +910,17 @@ mod tests {
             let reused = ClientToken { token: "t".into(), file: source(Some((std::process::id(), reused))), app: TEST };
             assert!(reused.explain_error("unauthorized").contains("stale token file"));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_whose_name_is_no_text_has_a_start_time() {
+        let pid = std::process::id();
+        let start = process_start(pid);
+        std::fs::write("/proc/self/comm", b"\xff) 1").unwrap();
+        let stat = std::fs::read("/proc/self/stat").unwrap();
+        assert!(stat.windows(6).any(|part| part == b"(\xff) 1)"), "the test needs a name that is not UTF-8");
+        assert!(start.is_some() && process_start(pid) == start);
     }
 
     #[cfg(target_os = "macos")]
