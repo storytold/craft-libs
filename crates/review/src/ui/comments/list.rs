@@ -9,7 +9,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::Response;
+use egui::{Rect, Response};
 
 use super::row::CommentRow;
 use crate::comments::{CommentThread, ThreadId};
@@ -99,6 +99,8 @@ pub(crate) enum CardEvent {
 pub(crate) struct RowOut {
     pub(super) response: Response,
     pub(super) events: Vec<CardEvent>,
+    /// Each reply's message index and its rect on the screen.
+    pub(in crate::ui) replies: Vec<(usize, Rect)>,
 }
 
 impl Outcome for RowOut {
