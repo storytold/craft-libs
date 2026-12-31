@@ -21,8 +21,8 @@ use craft_ui::text::NumberField;
 use craft_ui::value_drag::AngleDial;
 use egui::{Rect, Response, Ui};
 
-/// The angle of the dial runs over half a turn each way.
-pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// The angle of the dial runs over a full turn each way.
+pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
 /// A host's settings for the bitmap mode's pattern picker: it takes the picker the editor builds and returns it with
 /// the host's props, such as a gear menu in the browser's toolbar (`tools`), a bar above the presets (`head`), groups
@@ -66,7 +66,7 @@ impl Outcome for PatternFillOutput {
 ///   list is empty. With [`new_preset`](Self::new_preset), a "+" icon button right of it, "Create a new preset from
 ///   this pattern", reports its press in [`PatternFillOutput::new_preset`]. "Snap to Origin" beside them sets the
 ///   phase to (0, 0).
-/// - "Angle": an angle dial, -180 to 180, tooltip "Rotate the pattern". "Scale": a percent number field,
+/// - "Angle": an angle dial, -360 to 360, tooltip "Rotate the pattern". "Scale": a percent number field,
 ///   [`PatternFillOptions::SCALE`], tooltip "Set the pattern scaling". Each tooltip is also its control's accessible
 ///   description. "Link with Layer" check box.
 ///
