@@ -662,9 +662,8 @@ impl WindowHost {
         self.place(viewport).map(|place| self.stacked_at(place.to_desktop(at))).unwrap_or_default()
     }
 
-    /// Whether the point `at` of `viewport`'s window does not show on the desktop: another window of the app lies in
-    /// front of it there, or the window is minimized or hidden. `false` while the window reports no place on the
-    /// desktop (Wayland). A point outside every window counts as covered.
+    /// Returns `false` without a reported desktop position (Wayland or the web), otherwise `true` unless `viewport`
+    /// comes first in [`Self::viewports_under`] at `at`, which excludes hidden, minimized and pointer-passing windows.
     pub fn covered_at(&self, viewport: ViewportId, at: Pos2) -> bool {
         self.facts(viewport).is_some() && self.viewports_under(viewport, at).first() != Some(&viewport)
     }
