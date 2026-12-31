@@ -208,6 +208,13 @@
 //!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
 //!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
 //!   It skips macros whose arguments it cannot read as expressions.
+//! - `file/process-text`: outside test code, `read_to_string` on the file `status`, `stat`, `comm`, `cmdline` or `environ` of
+//!   a process in `/proc`, as a function or as the method of `Read`. The name, the arguments and the environment of a
+//!   process can have bytes that are not UTF-8, and the call then fails for the whole file. The rule reads the strings in
+//!   the call, also in a `format!(..)`. The whole path must be in one string, so `format!("/proc/{pid}/{}", "status")`
+//!   is missed. The rule does not follow a path in a local or a constant, one put together with
+//!   `join(..)`, or a file that a local holds. It skips macros whose arguments it cannot read as expressions.
+//!   `/proc/stat` and `/proc/cmdline`, which belong to no process, pass. The rule reads the files that `thread/spawn` reads;
 //! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because no target
 //!   that the standard harness runs compiles its file: a target with `harness = false` does, or only targets that
 //!   `cargo test` skips do. It skips targets with `test = false`, and examples and benchmarks without `test = true`.
@@ -269,8 +276,8 @@
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
-//! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential` or
-//! `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
+//! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential`,
+//! `file/process-text` or `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
 //! above a function with a finding of that rule covers the whole function for that rule. Other markers alone above a
 //! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
 //! reports a marker that has no reason or covers nothing.
@@ -285,6 +292,7 @@ mod held_folder;
 mod logged_credential;
 mod png_palette;
 mod private_mode;
+mod process_text;
 mod random_seed;
 mod random_source;
 mod replay_count;
@@ -402,13 +410,15 @@ pub const UNCHECKED_PALETTE: &str = "image/unchecked-palette";
 pub const AREA_FROM_ORIGIN: &str = "geometry/area-from-origin";
 /// Rule id of a patched file of a vendored copy that the copy's `README.craft.md` does not name.
 pub const UNLISTED_PATCH: &str = "vendor/unlisted-patch";
+/// Rule id of a file of `/proc` with a process's name, arguments or environment that is read as UTF-8.
+pub const PROCESS_TEXT: &str = "file/process-text";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 31] = [
+const FORMS: [MarkerForm; 32] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -432,6 +442,7 @@ const FORMS: [MarkerForm; 31] = [
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
     MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
+    MarkerForm { prefix: "file/process-text: allow", rule: TEST_MARKER, covers: "file/process-text finding" },
     MarkerForm { prefix: "test/harness: allow", rule: TEST_MARKER, covers: "test/harness finding" },
     MarkerForm { prefix: "test/system-helper: allow", rule: TEST_MARKER, covers: "test/system-helper finding" },
     MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
@@ -442,7 +453,7 @@ const FORMS: [MarkerForm; 31] = [
     MarkerForm { prefix: "geometry/area-from-origin: allow", rule: TEST_MARKER, covers: "geometry/area-from-origin finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 31] = [
+const RULES: [&str; 32] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -466,6 +477,7 @@ const RULES: [&str; 31] = [
     RANDOM_SOURCE,
     WAITING_PLACES,
     COPIED_SAMPLES,
+    PROCESS_TEXT,
     HARNESS,
     SYSTEM_HELPER,
     FEATURE_OFF,
@@ -488,10 +500,10 @@ const USAGE: &str = "usage:
       root and do not say in a marker why they are safe, tests that never run because their target has no test
       harness, cargo test skips it or a feature they need off is always on, fixtures and scripts that a Windows
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
-      views fails, tests that end the read of a socket the way only some systems do, connections to Unix sockets
-      that wait with no limit, PNG files decoded with no check of the palette, areas of polygons measured from the
-      origin, patched files of a copy in <root>/vendor that its README.craft.md does not name, and crates whose
-      FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
+      views fails, tests that end the read of a socket the way only some systems do, files of /proc with a process's
+      name read as UTF-8, connections to Unix sockets that wait with no limit, PNG files decoded with no check of
+      the palette, areas of polygons measured from the origin, patched files of a copy in <root>/vendor that its
+      README.craft.md does not name, and crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -800,14 +812,8 @@ impl FileScan {
         if file.ships && copied_samples::applies(path) {
             outside_tests.extend(copied_samples::check(tree));
         }
-        if file.ships && !is_kit(path) && connect_wait::applies(src) {
-            outside_tests.extend(connect_wait::check(tree));
-        }
-        if file.ships && !is_kit(path) && png_palette::applies(src) {
-            outside_tests.extend(png_palette::check(tree));
-        }
-        if file.ships && !is_kit(path) && area_sum::applies(src) {
-            outside_tests.extend(area_sum::check(tree));
+        if file.ships && !is_kit(path) {
+            outside_tests.extend(shipped_code_rules(src, tree));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {
@@ -871,7 +877,7 @@ impl FileScan {
             let shipped = SHIPPED.iter().zip(&self.shipped).find(|(shipped, _)| **shipped == rule);
             let functions = match shipped {
                 Some((_, shipped)) => shipped.functions.as_slice(),
-                None if matches!(rule, LOGGED_CREDENTIAL | ROOT_UNCHECKED) => &[],
+                None if matches!(rule, LOGGED_CREDENTIAL | PROCESS_TEXT | ROOT_UNCHECKED) => &[],
                 None => self.functions.as_slice(),
             };
             out.extend(apply_markers(form, markers, of_rule, functions));
@@ -879,6 +885,24 @@ impl FileScan {
         out.sort_by_key(|f| (f.line, f.column));
         out
     }
+}
+
+/// The findings of the rules that read only the text and the code of a file that ships.
+fn shipped_code_rules(src: &str, tree: &syn::File) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if process_text::applies(src) {
+        findings.extend(process_text::check(tree));
+    }
+    if connect_wait::applies(src) {
+        findings.extend(connect_wait::check(tree));
+    }
+    if png_palette::applies(src) {
+        findings.extend(png_palette::check(tree));
+    }
+    if area_sum::applies(src) {
+        findings.extend(area_sum::check(tree));
+    }
+    findings
 }
 
 // --- what a file declares ---

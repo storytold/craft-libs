@@ -436,9 +436,10 @@ fn process_start() -> Option<String> {
         return (out.status.success() && !start.is_empty()).then(|| format!("ps {start}"));
     }
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    // The fields after the command name, which is in parentheses and may hold spaces; the start
-    // time is field 22 of the line, the 20th after the name.
+    // The fields after the command name, which is in parentheses and may hold spaces and bytes that
+    // are not UTF-8; the start time is field 22 of the line, the 20th after the name.
+    let stat = std::fs::read("/proc/self/stat").ok()?;
+    let stat = String::from_utf8_lossy(&stat);
     let rest = stat.get(stat.rfind(')')? + 1..)?;
     let start = rest.split_whitespace().nth(19)?;
     Some(format!("{} {start}", boot.trim()))
