@@ -129,51 +129,59 @@ pub(super) fn addresses(text: &ReportText) -> Vec<Edit> {
             continue;
         }
         let end = run(t, at, in_address);
-        let token = part(t, at, end);
-        if let Some((range, with)) = address_in(token, before(t, at)) {
-            edits.push(Edit::new(at + range.start..at + range.end, with));
-        }
+        token_addresses(t, at..end, &mut edits);
         at = end;
     }
     edits
+}
+
+/// Signs at the ends of a word that are no part of an address in it.
+const SIGNS: [char; 6] = ['.', '-', '_', '+', '*', '%'];
+
+/// Hides every address in a run of address characters. One can start at each colon, as in `label:10.0.0.1` and
+/// `nas.local:10.0.0.2`.
+fn token_addresses(t: &str, token: Range<usize>, edits: &mut Vec<Edit>) {
+    let mut at = token.start;
+    let mut first = true;
+    while at < token.end {
+        let mut end = at;
+        if let Some((range, with)) = address_at(t, at..token.end, first) {
+            end = range.end;
+            edits.push(Edit::new(range, with));
+        }
+        let piece_end = part(t, end, token.end).find(':').map_or(token.end, |i| end + i);
+        first &= part(t, at, piece_end).trim_matches(SIGNS).is_empty();
+        at = piece_end + 1;
+    }
 }
 
 fn in_address(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '+' | '@' | ':' | '%' | '*')
 }
 
-fn address_in(token: &str, before: &str) -> Option<(Range<usize>, &'static str)> {
-    let start = token.len() - token.trim_start_matches(['.', '-', ':', '+', '*', '%']).len();
-    let end = token.trim_end_matches(['.', '-', ':', '_', '+', '*', '%']).len();
-    if let Some(range) = email(token, start, end) {
-        return Some((range, "<email>"));
+/// The address at the start of `token`, whose first part ends at a colon. `first`: nothing stands before it in its word.
+fn address_at(t: &str, token: Range<usize>, first: bool) -> Option<(Range<usize>, &'static str)> {
+    let piece = part(t, token.start, token.end).split(':').next().unwrap_or_default();
+    let end = token.start + piece.trim_end_matches(SIGNS).len();
+    let start = token.start + (piece.len() - piece.trim_start_matches(['.', '-', '+', '*', '%']).len());
+    let core = part(t, start, end);
+    if is_email(core) {
+        return Some((start..end, "<email>"));
     }
-    // An IPv6 address can start or end with two colons.
-    if let Some(range) = v6(token) {
-        return Some((range, "<address>"));
+    // An IPv6 address can start or end with two colons. The longer of the two is meant: `aa:bb:cc:dd:ee:ff:1:2` has eight groups,
+    // and the first eight pairs of a longer row read as an address too.
+    if let Some(end) = mac_end(t, start..token.end).max(v6_end(t, token.clone())) {
+        return Some((start..end, "<address>"));
     }
-    let core = token.get(start..end)?;
-    // `host:445`, `address=...` was cut before the sign, and `label:10.0.0.1`.
-    let mut at = start;
-    for piece in core.split(':') {
-        if v4(piece, before, at == start) || local_name(piece) {
-            return Some((at..at + piece.len(), "<address>"));
-        }
-        at += piece.len() + 1;
-    }
-    mac(core).then_some((start..end, "<address>"))
+    (v4(core, before(t, start), first) || local_name(core)).then_some((start..end, "<address>"))
 }
 
-fn email(token: &str, start: usize, end: usize) -> Option<Range<usize>> {
-    let sign = token.find('@')?;
-    let from = before(token, sign).rfind(':').map_or(start, |i| i + 1);
-    let domain = token.get(sign + 1..end)?;
-    let domain = domain.split(':').next().unwrap_or(domain);
-    let (site, top) = domain.rsplit_once('.')?;
+fn is_email(piece: &str) -> bool {
+    let Some((person, domain)) = piece.split_once('@') else { return false };
+    let Some((site, top)) = domain.rsplit_once('.') else { return false };
     // `icon@2x.png` is a file.
     let scale = site.strip_suffix(['x', 'X']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
-    let real = from < sign && !site.is_empty() && !scale && top.chars().count() >= 2 && top.chars().all(char::is_alphabetic);
-    real.then_some(from..sign + 1 + domain.len())
+    !person.is_empty() && !site.is_empty() && !scale && top.chars().count() >= 2 && top.chars().all(char::is_alphabetic)
 }
 
 fn v4(piece: &str, before: &str, first: bool) -> bool {
@@ -200,22 +208,68 @@ fn previous_word(text: &str) -> (&str, &str) {
     (head, rest(text, head.len()))
 }
 
-fn v6(token: &str) -> Option<Range<usize>> {
-    let token = token.split('%').next().unwrap_or(token);
-    let core = if token.ends_with("::") { token } else { token.trim_end_matches([':', '.']) };
-    let address: Ipv6Addr = core.parse().ok()?;
-    let local = address.is_loopback() || address.is_unspecified();
-    // `f32::add` in a backtrace reads as an address too.
-    let groups = core.split(':').filter(|g| !g.is_empty()).count();
-    let long = core.split(':').any(|g| g.len() == 4 && g.bytes().any(|b| b.is_ascii_digit()));
-    (!local && (long || groups > 2)).then_some(0..core.len())
+/// Words before a network address. After one of them, `fade::cafe` is an address and no name in Rust code.
+const NETWORK_WORDS: &[&str] = &["addr", "address", "dns", "from", "gateway", "host", "ip", "ipv6", "peer", "server", "to", "via"];
+
+/// More characters than an IPv6 address has, with room for the punctuation after it.
+const V6_CHARS: usize = 64;
+
+/// Where the IPv6 address ends that starts with `token`. It ends with the token, at the `%` of a zone or at a colon.
+fn v6_end(t: &str, token: Range<usize>) -> Option<usize> {
+    let from = part(t, token.start, token.end);
+    let digits = from.bytes().take(V6_CHARS).take_while(|&b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.')).count();
+    let whole = matches!(char_at(from, digits), None | Some('%'));
+    let mut end = if whole { digits } else { before(from, digits).rfind(':')? };
+    loop {
+        let text = before(from, end);
+        let core = if text.ends_with("::") { text } else { text.trim_end_matches([':', '.']) };
+        // `core::f32::add::x` has no address before its last name.
+        if !rest(from, core.len()).starts_with("::") && is_v6(core, before(t, token.start)) {
+            return Some(token.start + core.len());
+        }
+        end = text.rfind(':')?;
+    }
 }
 
-fn mac(core: &str) -> bool {
-    [':', '-'].iter().any(|sign| {
-        let parts: Vec<&str> = core.split(*sign).collect();
-        parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
-    })
+fn is_v6(core: &str, before: &str) -> bool {
+    let Ok(address) = core.parse::<Ipv6Addr>() else { return false };
+    if address.is_loopback() || address.is_unspecified() {
+        return false;
+    }
+    let groups = core.split(':').filter(|g| !g.is_empty()).count();
+    let long = core.split(':').any(|g| g.len() == 4 && g.bytes().any(|b| b.is_ascii_digit()));
+    // `fd12::1` is an address of a private network and `ff02::1` one of a group. No name in Rust code reads like that.
+    let [first, ..] = address.segments();
+    let reserved = first & 0xfe00 == 0xfc00 || first & 0xff00 == 0xff00;
+    // `f32::add` in a backtrace reads as an address too.
+    let number_type = ["f16::", "f32::", "f64::"].iter().any(|name| core.starts_with(name));
+    let named = || NETWORK_WORDS.iter().any(|word| previous_word(before).1.eq_ignore_ascii_case(word));
+    long || groups > 2 || reserved || (!number_type && named())
+}
+
+/// Where the hardware address ends that starts with `token`: at least six pairs of digits between colons, or six between hyphens.
+fn mac_end(t: &str, token: Range<usize>) -> Option<usize> {
+    let pair = |text: &str| text.len() == 2 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut pieces = part(t, token.start, token.end).split(':').map(|piece| (piece, piece.trim_end_matches(SIGNS))).peekable();
+    if let Some((_, core)) = pieces.peek()
+        && core.split('-').count() == 6
+        && core.split('-').all(pair)
+    {
+        return Some(token.start + core.len());
+    }
+    let mut end = token.start;
+    let mut pairs = 0;
+    for (piece, core) in pieces {
+        if !pair(core) {
+            break;
+        }
+        end += usize::from(pairs > 0) + core.len();
+        pairs += 1;
+        if core.len() < piece.len() {
+            break;
+        }
+    }
+    (pairs >= 6).then_some(end)
 }
 
 fn local_name(piece: &str) -> bool {

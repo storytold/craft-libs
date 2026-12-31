@@ -1,6 +1,6 @@
 //! Paths of files and folders.
 
-use super::scan::{before, char_at, char_before, folded, next, part, percent_decoded, rest, run};
+use super::scan::{before, char_at, char_before, decoded, folded, next, part, percent_decoded, rest, run};
 use super::tables::{FOLDERS, UNIX_SYSTEM, WINDOWS_SYSTEM};
 use super::{Masks, TextKind, is_mark};
 use crate::text::{Edit, ReportText};
@@ -10,6 +10,12 @@ pub(super) const PATH_ENDS: &[&str] = &[": ", ":\n", "; ", " -> ", " => ", " \u{
 
 /// Folders of the source of an app: what stands before them in a backtrace is the folder of the computer that built it.
 const SOURCE_FOLDERS: &[&str] = &["crates", "apps", "vendor", "xtask"];
+
+/// The first part of a content type such as `image/png`.
+const CONTENT_TYPES: &[&str] = &["application", "audio", "font", "image", "text", "video"];
+
+/// Pairs of words with a slash that are no folder and file, in lower case.
+const WORD_PAIRS: &[&str] = &["and/or", "i/o", "input/output", "n/a", "on/off", "read/write", "true/false", "yes/no"];
 
 /// Where a path starts, and how it is written.
 #[derive(Clone, Copy, Debug)]
@@ -37,10 +43,19 @@ enum Root {
 struct Name {
     start: usize,
     end: usize,
-    /// Where its extension starts, with the dot, when a file name ends there.
-    extension: Option<usize>,
+    /// Its extension, when a file name ends there.
+    extension: Option<Extension>,
     /// Where the next name starts.
     next: Option<usize>,
+}
+
+/// A known extension at the end of a file's name.
+#[derive(Clone, Copy)]
+struct Extension {
+    dot: usize,
+    end: usize,
+    /// Whether it is one of a document, whose name is hidden everywhere.
+    document: bool,
 }
 
 /// Hides the names in every path. In the text of an earlier run the whole path goes.
@@ -80,7 +95,7 @@ fn relative_end(t: &str, at: usize) -> Option<usize> {
     let word = part(t, at, end).trim_end_matches([':', '.']);
     let (first, _) = word.split_once(['/', '\\'])?;
     let address = word.contains("://") || first.is_empty();
-    let content = ["application", "audio", "font", "image", "text", "video"].contains(&first);
+    let content = CONTENT_TYPES.contains(&first);
     let number = !word.contains(|c: char| c.is_alphabetic());
     let source = word.rsplit_once(".rs").is_some_and(|(_, place)| has_line_number(place)) && after_at(t, at);
     (!address && !content && !number && !source).then_some(at + word.len())
@@ -205,7 +220,8 @@ fn path_edits(masks: &Masks, t: &str, start: Start) -> (Vec<Edit>, usize) {
         let shown = part(t, name.start, name.end);
         let plain = folded(if start.percent { percent_decoded(shown) } else { shown.to_owned() }.trim());
         if place == 0 {
-            system = is_system(start.root, &plain) && !leads_home(rest(t, name.start), &plain);
+            let after = name.next.map_or("", |next| rest(t, next));
+            system = is_system(start.root, &plain) && !leads_home(&plain, after, start.percent);
         }
         place += 1;
         let last = name.next.is_none();
@@ -228,14 +244,17 @@ fn is_system(root: Root, first: &str) -> bool {
     }
 }
 
-/// `/usr/home/ann` on FreeBSD and `/System/Volumes/Data/Users/ann` on macOS lead to the folders of people.
-fn leads_home(path: &str, first: &str) -> bool {
+/// `/usr/home/ann` on FreeBSD and `/System/Volumes/Data/Users/ann` on macOS lead to the folders of people. `after` is the path
+/// after its `first` name, where `percent` says whether percent signs stand for characters.
+fn leads_home(first: &str, after: &str, percent: bool) -> bool {
     let folder = match first {
         "usr" => "home",
         "system" => "volumes",
         _ => return false,
     };
-    rest(path, first.len()).trim_start_matches('/').get(..folder.len()).is_some_and(|head| head.eq_ignore_ascii_case(folder))
+    let second = before(after, run(after, 0, |c| c != '/' && c != '\n'));
+    let second = if percent { percent_decoded(second) } else { second.to_owned() };
+    second.trim_start_matches('/').get(..folder.len()).is_some_and(|head| head.eq_ignore_ascii_case(folder))
 }
 
 /// Whether a folder name says nothing about a person.
@@ -245,9 +264,8 @@ fn stays(masks: &Masks, name: &str) -> bool {
 
 /// Hides the last name of a path, and returns where the path ends.
 fn last_name(masks: &Masks, t: &str, name: &Name, plain: &str, system: bool, edits: &mut Vec<Edit>) -> usize {
-    if let Some(dot) = name.extension {
+    if let Some(Extension { dot, document, .. }) = name.extension {
         let stem = part(t, name.start, dot);
-        let document = masks.is_document(part(t, dot + 1, name.end));
         if !stem.is_empty() && !is_mark(stem) && !masks.is_own(plain) && (document || !system) {
             edits.push(Edit::new(name.start..dot, "<file>"));
         }
@@ -276,6 +294,12 @@ fn read_name(masks: &Masks, t: &str, start: usize, path: Start, system: bool) ->
     let ended = |end: usize| Name { start, end: start + part(t, start, end).trim_end().len(), extension: None, next: None };
     while let Some(c) = char_at(t, at) {
         let after = next(t, at);
+        if path.quote.is_none()
+            && let Some(extension) = extension_at(masks, t, at, path.percent)
+            && (system || path.percent || !folder_goes_on(t, extension.end, path.backslash))
+        {
+            return Name { start, end: extension.end, extension: Some(extension), next: None };
+        }
         match c {
             '\n' => break,
             '/' | '\\' if c == '/' || path.backslash => {
@@ -283,12 +307,7 @@ fn read_name(masks: &Masks, t: &str, start: usize, path: Start, system: bool) ->
                 return Name { start, end: at, extension: None, next: Some(next) };
             }
             _ if Some(c) == path.quote && !(c == '\'' && char_at(t, after).is_some_and(char::is_alphanumeric)) => {
-                return quoted_end(masks, t, start, at);
-            }
-            '.' if path.quote.is_none() => {
-                if let Some(end) = extension_end(masks, t, after) {
-                    return Name { start, end, extension: Some(at), next: None };
-                }
+                return quoted_end(masks, t, start, at, path.percent);
             }
             '(' | '[' | '{' | '<' => open.push(c),
             ')' | ']' | '}' | '>' if open.pop().is_none() && path.quote.is_none() => return ended(at),
@@ -303,23 +322,43 @@ fn read_name(masks: &Masks, t: &str, start: usize, path: Start, system: bool) ->
 }
 
 /// The last name of a path in quotes, with its extension when that is a known one.
-fn quoted_end(masks: &Masks, t: &str, start: usize, end: usize) -> Name {
-    let dot = part(t, start, end).rfind('.').map(|i| start + i).filter(|dot| extension_end(masks, t, dot + 1) == Some(end));
-    Name { start, end, extension: dot, next: None }
+fn quoted_end(masks: &Masks, t: &str, start: usize, end: usize, percent: bool) -> Name {
+    let is_dot = |&at: &usize| decoded(t, at, percent).is_some_and(|(c, _)| c == '.');
+    let dot = part(t, start, end).char_indices().rev().map(|(i, _)| start + i).find(is_dot);
+    let extension = dot.and_then(|dot| extension_at(masks, t, dot, percent)).filter(|extension| extension.end == end);
+    Name { start, end, extension, next: None }
 }
 
-/// Where the known extension at `at` ends, when a file name can end there.
-fn extension_end(masks: &Masks, t: &str, at: usize) -> Option<usize> {
-    let end = run(t, at, |c| c.is_ascii_alphanumeric());
-    let known = masks.is_extension(part(t, at, end));
-    let goes_on = match char_at(t, end) {
-        Some('/' | '\\' | '_' | '-') => true,
+/// The known extension whose dot is at `dot`, when a file name can end after it. With `percent`, `%2Eotf` is one too.
+fn extension_at(masks: &Masks, t: &str, dot: usize, percent: bool) -> Option<Extension> {
+    let (_, start) = decoded(t, dot, percent).filter(|&(c, _)| c == '.')?;
+    let mut name = String::new();
+    let mut end = start;
+    while let Some((c, after)) = decoded(t, end, percent).filter(|(c, _)| c.is_ascii_alphanumeric()) {
+        name.push(c);
+        end = after;
+    }
+    let goes_on = match decoded(t, end, percent) {
+        Some(('/' | '\\' | '_' | '-', _)) => true,
         // `job.ai.bak`: the last extension ends the name.
-        Some('.') => char_at(t, end + 1).is_some_and(char::is_alphanumeric),
-        Some(c) => c.is_alphanumeric(),
+        Some(('.', after)) => decoded(t, after, percent).is_some_and(|(c, _)| c.is_alphanumeric()),
+        Some((c, _)) => c.is_alphanumeric(),
         None => false,
     };
-    (known && !goes_on).then_some(end)
+    (masks.is_extension(&name) && !goes_on).then(|| Extension { dot, end, document: masks.is_document(&name) })
+}
+
+/// Whether a folder's name goes on after a space at `at`, as in `/tmp/Client.ai Backups/x`. The next word has to have the slash:
+/// one that comes later can belong to anything.
+fn folder_goes_on(t: &str, at: usize, backslash: bool) -> bool {
+    let Some(word) = rest(t, at).strip_prefix(' ') else { return false };
+    let word = before(word, run(word, 0, |c| !c.is_whitespace()));
+    let Some((folder, _)) = word.split_once(|c| c == '/' || (backslash && c == '\\')) else { return false };
+    let words = folded(word.trim_end_matches([':', '.', ',', ';', ')']));
+    folder.contains(char::is_alphabetic)
+        && !folder.contains([':', '"', '=', '<', '~'])
+        && !CONTENT_TYPES.contains(&folder)
+        && !WORD_PAIRS.contains(&words.as_str())
 }
 
 fn ends_at_space(masks: &Masks, t: &str, at: usize, path: Start, system: bool, document_end: &mut usize) -> bool {
@@ -336,11 +375,8 @@ fn has_document(masks: &Masks, t: &str, at: usize, document_end: &mut usize) -> 
         if matches!(c, '/' | '\\' | '"' | '\n') || ends_sentence(t, here) {
             break;
         }
-        if c == '.'
-            && let Some(end) = extension_end(masks, t, here + 1)
-            && masks.is_document(part(t, here + 1, end))
-        {
-            *document_end = end;
+        if let Some(extension) = extension_at(masks, t, here, false).filter(|extension| extension.document) {
+            *document_end = extension.end;
             return true;
         }
     }
@@ -395,9 +431,10 @@ pub(super) fn build_folders(text: &ReportText) -> Vec<Edit> {
             }
             '.' if rest(t, at).strip_prefix(".rs").is_some_and(has_line_number) => {
                 if let Some(start) = frame.take().filter(|start| *start < at)
-                    && let Some(source) = source_start(part(t, start, at))
+                    && let names = start + after_server(part(t, start, at))
+                    && let Some(source) = source_start(part(t, names, at))
                 {
-                    edits.push(Edit::new(start..start + source, ""));
+                    edits.push(Edit::new(start..names + source, ""));
                 }
             }
             _ => {}
@@ -413,12 +450,24 @@ fn frame_start(t: &str, at: usize) -> Option<usize> {
         return None;
     }
     let start = run(t, space, inline_space);
-    (start > space && path_start(t, start).is_some_and(|path| path.root != Root::Other)).then_some(start)
+    let absolute = |path: Start| path.root != Root::Other || rest(t, start).starts_with(r"\\");
+    (start > space && path_start(t, start).is_some_and(absolute)).then_some(start)
 }
 
 /// Whether `t`, which comes after a file's name, starts with `:<line>`.
 fn has_line_number(t: &str) -> bool {
     t.strip_prefix(':').is_some_and(|place| place.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Where the share's name starts after `\\server\` or `\\?\UNC\server\`, whose server can be called `crates`. 0 for other paths.
+fn after_server(path: &str) -> usize {
+    let names = path.trim_start_matches('\\');
+    if path.len() - names.len() < 2 {
+        return 0;
+    }
+    let long = r"?\UNC\";
+    let names = if names.get(..long.len()).is_some_and(|start| start.eq_ignore_ascii_case(long)) { rest(names, long.len()) } else { names };
+    path.len() - names.split_once('\\').map_or(0, |(_, share)| share.len())
 }
 
 /// Where the part of a source file's path starts that is the same on every computer.

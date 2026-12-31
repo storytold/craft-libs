@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::path::closing_quote;
-use super::scan::{char_at, char_before, escaped, folded, line_end, next, part, rest};
+use super::scan::{char_at, char_before, escape_level, folded, joins, line_end, next, part, rest};
 use super::tables::{FOLDERS, OTHERS, QUOTED};
 use super::{Masks, TextKind, is_mark};
 use crate::text::{Edit, ReportText};
@@ -11,6 +11,8 @@ use crate::text::{Edit, ReportText};
 const GONE: &str = "\u{2026}";
 const DATE_FORMAT: &[u8] = b"0000-00-00T00:00:00.000Z ";
 pub(crate) const DATE_PREFIX_LEN: usize = DATE_FORMAT.len();
+/// Line breaks that a value in single quotes or backticks can have. More of them are lines after a stray apostrophe.
+const MOST_LINE_BREAKS: usize = 2;
 
 /// Text in quotes becomes `"…"`, unless it is a known word or has nothing left to hide.
 pub(super) fn quoted(masks: &Masks, text: &ReportText, kind: TextKind) -> Vec<Edit> {
@@ -26,8 +28,7 @@ pub(super) fn quoted(masks: &Masks, text: &ReportText, kind: TextKind) -> Vec<Ed
             at = after;
             continue;
         };
-        let nested = escaped(t, at);
-        let found = ends.find(t, after, close, nested);
+        let found = ends.find(t, after, close, escape_level(t, at));
         at = hide_quote(masks, t, (c, after), found, kind, dated, &mut edits);
     }
     edits
@@ -37,25 +38,26 @@ fn hide_quote(
     masks: &Masks,
     t: &str,
     (open, start): (char, usize),
-    found: Result<usize, usize>,
+    found: Result<Closing, usize>,
     kind: TextKind,
     dated: bool,
     edits: &mut Vec<Edit>,
 ) -> usize {
-    if let Ok(end) = found {
-        let content = part(t, start, end);
-        if !content.contains('\n') {
+    let light = matches!(open, '\'' | '`' | '\u{2018}');
+    if let Ok(closing) = found {
+        let content = part(t, start, closing.text_end);
+        if !content.contains('\n') || (light && is_short_value(content, open, char_at(t, next(t, closing.quote)))) {
             if !may_stay(masks, content, kind) {
-                edits.push(Edit::new(start..end, GONE));
+                edits.push(Edit::new(start..closing.text_end, GONE));
             }
-            return next(t, end);
+            return next(t, closing.quote);
         }
     }
-    if matches!(open, '\'' | '`' | '\u{2018}') {
+    if light {
         return start;
     }
     let end = match found {
-        Ok(close) => line_end(t, close),
+        Ok(closing) => line_end(t, closing.quote),
         Err(record) if dated => record,
         Err(_) => line_end(t, start),
     };
@@ -65,44 +67,68 @@ fn hide_quote(
     end
 }
 
+/// Whether text in light quotes that has line breaks is one value: it is short, and no other quote opens in it or at its end,
+/// where `after` follows.
+fn is_short_value(content: &str, open: char, after: Option<char>) -> bool {
+    let opens_again = |(at, _)| !char_before(content, at).is_some_and(char::is_alphanumeric);
+    let opens_at_end = content.ends_with(char::is_whitespace) && after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '<' | '\u{2026}'));
+    content.match_indices('\n').nth(MOST_LINE_BREAKS).is_none() && !opens_at_end && !content.match_indices(open).any(opens_again)
+}
+
+/// Where a quote closes.
+#[derive(Clone, Copy)]
+pub(super) struct Closing {
+    /// The end of the text in the quotes. The backslashes that escape the closing quote come after it.
+    pub(super) text_end: usize,
+    /// The closing quote.
+    pub(super) quote: usize,
+}
+
 /// Remembers the next close or record end for each kind of quote.
 #[derive(Default)]
 pub(super) struct QuoteEnds {
-    ends: HashMap<(char, bool), Result<usize, usize>>,
+    ends: HashMap<(char, u32), Result<Closing, usize>>,
 }
 
 impl QuoteEnds {
-    /// Finds the closing quote, or the end of its record if it is missing. Calls move forward through the text.
-    pub(super) fn find(&mut self, t: &str, from: usize, close: char, nested: bool) -> Result<usize, usize> {
-        let key = (close, nested);
+    /// Finds the closing quote for one that opened at an [`escape_level`], or the end of its record if it is missing. Calls
+    /// move forward through the text.
+    pub(super) fn find(&mut self, t: &str, from: usize, close: char, level: u32) -> Result<Closing, usize> {
+        let key = (close, level);
         if let Some(&end) = self.ends.get(&key)
-            && from <= end.unwrap_or_else(|record| record)
+            && from <= end.map_or_else(|record| record, |closing| closing.quote)
         {
             return end;
         }
-        let end = find_end(t, from, close, nested);
+        let end = find_end(t, from, close, level);
         self.ends.insert(key, end);
         end
     }
 }
 
-fn find_end(t: &str, from: usize, close: char, nested: bool) -> Result<usize, usize> {
+fn find_end(t: &str, from: usize, close: char, level: u32) -> Result<Closing, usize> {
     for (i, c) in rest(t, from).char_indices() {
         let at = from + i;
         if c == '\n' && starts_with_date(rest(t, at + 1)) {
             return Err(at);
         }
-        if c == close
-            && match c {
-                '"' => nested || !escaped(t, at),
-                '\'' => !char_at(t, at + 1).is_some_and(char::is_alphanumeric),
-                _ => true,
-            }
-        {
-            return Ok(at);
+        if c == close && closes(t, at, level) {
+            let backslashes = if c == '"' { (1 << level) - 1 } else { 0 };
+            return Ok(Closing { text_end: at - backslashes, quote: at });
         }
     }
     Err(t.len())
+}
+
+/// Whether the quote at `at` closes one that opened at an [`escape_level`]. An apostrophe in a word closes nothing.
+pub(super) fn closes(t: &str, at: usize, level: u32) -> bool {
+    let after = char_at(t, next(t, at));
+    match char_at(t, at) {
+        Some('"') => escape_level(t, at) == level,
+        Some('\'') => !after.is_some_and(char::is_alphanumeric),
+        Some('\u{2019}') => !joins(char_before(t, at), after),
+        _ => true,
+    }
 }
 
 /// Whether a line is the first of a log record, as `craft_platform::logs` writes it.

@@ -39,7 +39,9 @@ numbered name is tried.
 
 `Log::read` keeps up to the first 64 KiB and last 1 MiB of a long log. `Log::read_earlier` keeps up to the first 64 KiB
 and last 256 KiB. `Log::from_text` takes the whole text. Cuts keep whole lines or dated records. When a single record
-is too large for the room in the report file, that cut keeps whole lines. Consecutive equal lines share one line and a count.
+is too large for the room in the report file, that cut keeps whole lines. In a log without dates, the lines of a key or
+a quoted value that the cut divides are left out when its missing end is at most 16 KiB from the cut. Consecutive equal
+lines share one line and a count.
 
 ## Masks
 
@@ -67,10 +69,13 @@ In an earlier run's log, the source locations in backtraces and built-in known w
 Words picked with `Masks::hide` are hidden along with anything the automatic rules find. Credential separators accept
 spaces and tabs on the same line. A quoted credential is hidden through its value, which can span lines in one record.
 If its closing quote is missing, the credential mask hides to the end of the line. The general quote mask hides an
-unclosed double quote through the end of a dated record, or through the end of the line in undated text.
+unclosed double quote through the end of a dated record, or through the end of the line in undated text. A value in
+single quotes or backticks is hidden with at most two line breaks in it. A quote with a backslash before it closes only at a
+quote that is escaped as often.
 
 A mask can miss a name. A name of several words without quotes that the app did not give is one example: in
-`opened Harbor Hotel.ai` only `Hotel` is hidden. Show the whole text to the person before it is shared.
+`opened Harbor Hotel.ai` only `Hotel` is hidden. A folder such as `Client.ai Old Backups` in a path without quotes is
+another: the path ends at the extension unless the next word has a slash. Show the whole text to the person before it is shared.
 `Masks::of_this_computer` does not know the person's full name; an app that does adds it with `Masks::user`.
 
 ## Features

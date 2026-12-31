@@ -41,11 +41,15 @@ impl FinishedReport {
     ///
     /// The summary starts with the kind and answers, then up to [`LINK_SUMMARY_CHARS`] characters of whole facts. When the
     /// address is too long, lines go from the end of the summary first, and then the description is cut.
-    /// Returns `None` if `page` leaves no room, lacks an `https://` scheme or a host, or contains spaces or control characters.
+    /// Characters of `page` that a browser escapes are escaped in the address. A host with other letters than ASCII needs its
+    /// `xn--` form.
+    /// Returns `None` if `page` leaves no room, lacks an `https://` scheme or an ASCII host, or contains spaces or control
+    /// characters.
     pub fn issue(&self, page: &str, file: bool) -> Option<Issue> {
         if !valid_page(page) {
             return None;
         }
+        let page = &escaped_page(page);
         let title = &self.issue_title;
         let fits = |body: &ReportText| fits(&address(page, title.as_str(), body.as_str()));
         let mut rows = self.link_rows();
@@ -90,7 +94,8 @@ impl FinishedReport {
             out.push_str("(Write here what you did, what happened, and what you expected.)");
         } else if let Some(kept) = kept {
             out.push(&description.first_chars(kept));
-            out.push_str("\u{2026} (cut to fit the address)");
+            // On a line of its own: a line that the person picks in the preview has to be a part of the description.
+            out.push_str("\n\n(cut to fit the address)");
         } else {
             out.push(description);
         }
@@ -125,7 +130,7 @@ fn valid_page(page: &str) -> bool {
         });
     }
     let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
-    !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_')) && valid_port(port)
+    !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) && valid_port(port)
 }
 
 fn valid_port(port: &str) -> bool {
@@ -151,11 +156,22 @@ fn fits(url: &str) -> bool {
 
 /// `text` for a value in an address: all but the unreserved characters of RFC 3986 are escaped.
 fn encoded(text: &str) -> String {
+    escaped(text, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+}
+
+/// `page` with the characters escaped that a browser escapes in a path or a query (<https://url.spec.whatwg.org/>), so that
+/// the limits count what is sent.
+fn escaped_page(page: &str) -> String {
+    escaped(page, |b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'))
+}
+
+/// `text` with a percent sign and two digits for each byte that `keep` does not name.
+fn escaped(text: &str, keep: impl Fn(u8) -> bool) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let digit = |b: u8| HEX.get(usize::from(b)).copied().map_or('0', char::from);
     let mut out = String::with_capacity(text.len() * 3);
     for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+        if keep(b) {
             out.push(char::from(b));
         } else {
             out.extend(['%', digit(b >> 4), digit(b & 15)]);

@@ -22,8 +22,8 @@ craft-platform = { workspace = true }
 # macOS can give a file name with its accents as separate characters.
 unicode-normalization = "0.1"
 
-# The version that `craft-platform` uses.
-[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+# The version that `craft-platform` uses. It reads the computer's name on more systems than that crate takes a snapshot of.
+[target.'cfg(any(unix, windows))'.dependencies]
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"], optional = true }
 
 [dev-dependencies]

@@ -18,7 +18,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   followed by the kind, answers and up to 900 characters of whole summary fact lines. To fit the address, it drops summary
   lines from the end before cutting the description.
 - `write_new` writes the report file and never replaces a file.
-- In `craft` the features are `problem-report` and `problem-report-diagnostics`.
+- In `craft` the features are `problem-report` and `problem-report-diagnostics`. An app that passes a snapshot to
+  `Section::computer` also enables `platform-diagnostics`, which has the snapshot.
 
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
 

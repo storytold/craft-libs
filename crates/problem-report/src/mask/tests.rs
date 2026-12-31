@@ -410,6 +410,151 @@ fn control_characters_are_written_out() {
     assert_eq!(text.as_str(), "a\\u{1b}[31m\nb\\u{202e}c\nd");
 }
 
+/// Checks each line as a message and as what a person typed, and that masking the result once more changes nothing.
+fn check_both(table: &[(&str, &str)]) {
+    for kind in [TextKind::Message, TextKind::Typed] {
+        for (line, want) in table {
+            let masks = masks("/Users/ann");
+            assert_eq!(masks.mask(line, kind).as_str(), *want, "{kind:?}: {line}");
+            assert_eq!(masks.mask(want, kind).as_str(), *want, "{kind:?}, masked twice: {line}");
+        }
+    }
+}
+
+#[test]
+fn a_quoted_file_name_is_one_name_with_extensions_inside() {
+    let masks = Masks::new();
+    for (line, want) in [
+        ("\"Client.ai Private Plan.pdf\"", "\"<file>.pdf\""),
+        ("'Client.ai Private.svg Plan.pdf' is open", "'<file>.pdf' is open"),
+        // A quote in the name. Its backslash reads as the end of a folder.
+        ("\"Client.ai Private\\\" Plan.pdf\"", "\"<folder>\\<file>.pdf\""),
+        // A name after it that is hidden already.
+        ("\"Client.ai and /tmp/Plan.pdf\"", "\"<file>.ai and /tmp/<file>.pdf\""),
+        // Two names in quotes of their own, and a quote that does not close.
+        ("\"a.ai\" and \"b.pdf\"", "\"<file>.ai\" and \"<file>.pdf\""),
+        ("\"a.ai was here before b.pdf", "\"<file>.ai was here before <file>.pdf"),
+    ] {
+        let masked = masks.mask(line, TextKind::Typed);
+        assert_eq!(masked.as_str(), want);
+        assert_eq!(masks.mask(want, TextKind::Typed).as_str(), want, "masked twice: {line}");
+    }
+}
+
+#[test]
+fn every_address_of_a_word_is_hidden() {
+    check_both(&[
+        ("resolved nas.local:10.0.0.2", "resolved <address>:<address>"),
+        ("neighbor 10.0.0.1:aa:bb:cc:dd:ee:ff", "neighbor <address>:<address>"),
+        // With an IPv4 address at its end, this reads as one IPv6 address.
+        ("neighbor aa:bb:cc:dd:ee:ff:10.0.0.1", "neighbor <address>"),
+        ("neighbor aa:bb:cc:dd:ee:ff:nas.lan", "neighbor <address>:<address>"),
+        ("neighbor aa-bb-cc-dd-ee-ff:nas.lan:445", "neighbor <address>:<address>:445"),
+        ("hwaddr:aa:bb:cc:dd:ee:ff.", "hwaddr:<address>."),
+        ("from aa:bb:cc:dd:ee:ff:1234:5678", "from <address>"),
+        ("key aa:bb:cc:dd:ee:ff:00:11:22:33", "key <address>"),
+        ("nas.local:fe80::1c2b:3d4e", "<address>:<address>"),
+        ("fe80::1c2b:3d4e:nas.local", "<address>:<address>"),
+        ("fe80::1c2b:3d4e%eth0:10.0.0.2", "<address>%eth0:<address>"),
+        ("ann@studio.example:10.0.0.2", "<email>:<address>"),
+        ("driver 10.18.10.3:10.0.0.2", "driver 10.18.10.3:<address>"),
+    ]);
+}
+
+#[test]
+fn an_ipv6_address_of_letters_is_no_rust_name() {
+    check_both(&[
+        ("from fdab::cafe", "from <address>"),
+        ("lost fdab::cafe", "lost <address>"),
+        ("host: dead::beef", "host: <address>"),
+        ("peer:dead::beef", "peer:<address>"),
+        ("from f32::add, in fade::add", "from f32::add, in fade::add"),
+        ("to abc::def::ghi", "to abc::def::ghi"),
+    ]);
+}
+
+#[test]
+fn percent_signs_hide_nothing_from_the_path_rules() {
+    check_both(&[
+        ("file:///%75sr/home/PrivatePerson/Documents/private.txt", "file:///<folder>/home/<folder>/Documents/<file>.txt"),
+        ("file:///usr/%68ome/PrivatePerson/x.txt", "file:///<folder>/%68ome/<folder>/<file>.txt"),
+        ("file:///usr/share/PrivatePerson", "file:///usr/share/PrivatePerson"),
+        ("file:///Library/Fonts/Client%2Eotf", "file:///Library/Fonts/<file>%2Eotf"),
+        ("file:///Library/Fonts/Client.%6Ftf now", "file:///Library/Fonts/<file>.%6Ftf now"),
+        // Outside an address a percent sign is a character of the name.
+        ("/Library/Fonts/Client%2Eotf", "/Library/Fonts/Client%2Eotf"),
+    ]);
+    let typed = Masks::new().mask("\"file:///Library/Fonts/Client%2Eotf\"", TextKind::Typed);
+    assert_eq!(typed.as_str(), "\"file:///Library/Fonts/<file>%2Eotf\"", "a path that ends at a quote");
+}
+
+#[test]
+fn a_folder_name_goes_on_after_an_extension_and_a_space() {
+    check_both(&[
+        ("/tmp/Client.ai Backups/Secret", "/tmp/<folder>/<folder>"),
+        (r"D:\Client.ai Backups\Secret.pdf", r"D:\<folder>\<file>.pdf"),
+        ("/tmp/x.ai failed 3/4", "/tmp/<file>.ai failed 3/4"),
+        ("/tmp/x.ai 3/4 done", "/tmp/<file>.ai 3/4 done"),
+        ("opened /tmp/a.ai and /tmp/b.ai", "opened /tmp/<file>.ai and /tmp/<file>.ai"),
+        ("opened /tmp/a.ai /tmp/b.ai", "opened /tmp/<file>.ai /tmp/<file>.ai"),
+        ("/tmp/x.ai read/write error", "/tmp/<file>.ai read/write error"),
+        ("/tmp/x.ai image/png", "/tmp/<file>.ai image/png"),
+        // What follows a file of the system is a path of its own.
+        ("/usr/share/x.txt Harbor/y.ai", "/usr/share/<file>.txt <folder>/<file>.ai"),
+    ]);
+}
+
+#[test]
+fn a_frame_on_a_network_share_keeps_its_source() {
+    for kind in [TextKind::Message, TextKind::EarlierLog] {
+        let masked = Masks::new().mask(r"at \\server\build\crates\ui\src\frame.rs:12:3", kind);
+        assert_eq!(masked.as_str(), r"at crates\ui\src\frame.rs:12:3");
+        assert_eq!(Masks::new().mask(masked.as_str(), kind).as_str(), masked.as_str());
+    }
+    // A server can have the name of a source folder.
+    for (line, want) in [
+        (r"at \\crates\PrivateShare\frame.rs:12", r"at \\<folder>\<folder>\<file>.rs:12"),
+        (r"at \\?\UNC\crates\build\apps\a.rs:12", r"at apps\a.rs:12"),
+        (r"at \\?\UNC\crates\PrivateShare\frame.rs:12", r"at \\?\<folder>\<folder>\<folder>\<file>.rs:12"),
+    ] {
+        assert_eq!(Masks::new().mask(line, TextKind::Message).as_str(), want);
+    }
+    let relative = Masks::new().mask("at ../build/crates/ui/src/frame.rs:12:3", TextKind::EarlierLog);
+    assert_eq!(relative.as_str(), "at <path>:12:3");
+}
+
+#[test]
+fn a_value_in_light_quotes_can_have_a_line_break() {
+    for kind in [TextKind::Message, TextKind::EarlierLog] {
+        for (line, want) in [
+            ("name 'Harbor\nHotel' rest", "name '\u{2026}' rest"),
+            ("name `Harbor\nHotel\nBar` rest", "name `\u{2026}` rest"),
+            ("name \u{2018}Harbor\u{2019}s\nHotel\u{2019} rest", "name \u{2018}\u{2026}\u{2019} rest"),
+            // A stray apostrophe leaves the lines after it, up to another quote or a far one.
+            ("the 'foo failed\nand 'Bar' too", "the 'foo failed\nand '\u{2026}' too"),
+            ("the `foo failed\nand `Bar` too", "the `foo failed\nand `\u{2026}` too"),
+            ("the 'foo failed\none\ntwo\nthe users' files", "the 'foo failed\none\ntwo\nthe users' files"),
+        ] {
+            let masks = Masks::new();
+            assert_eq!(masks.mask(line, kind).as_str(), want, "{line}");
+            assert_eq!(masks.mask(want, kind).as_str(), want, "masked twice: {line}");
+        }
+    }
+}
+
+#[test]
+fn an_escaped_quote_closes_at_its_own_level() {
+    check_both(&[
+        (r#"password=\"two\\\"PrivateValue\" mode=debug"#, r#"password=\"<secret>\" mode=debug"#),
+        (r#"password=\"ends in \\\\\" mode=debug"#, r#"password=\"<secret>\" mode=debug"#),
+        (r#"password=\\\"two\" PrivateValue\\\" mode=debug"#, r#"password=\\\"<secret>\\\" mode=debug"#),
+        (r#"password="two\\" mode=debug"#, r#"password="<secret>" mode=debug"#),
+    ]);
+    let typed = Masks::new().mask("password=\\\"two\" PrivateValue\nnext", TextKind::Typed);
+    assert_eq!(typed.as_str(), "password=\\\"<secret>\nnext", "nothing closes the value at its level");
+    check(unix, &[(r#"name \"two\\\"Private\" rest"#, "name \\\"\u{2026}\\\" rest")]);
+}
+
 #[test]
 fn masked_places_are_marked() {
     let text = masks("/Users/ann").mask("read /Users/ann/Harbor/x.ai for \"Bar\"", TextKind::Message);

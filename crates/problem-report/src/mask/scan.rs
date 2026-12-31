@@ -110,7 +110,8 @@ pub(super) fn percent_decoded(text: &str) -> String {
     out
 }
 
-/// Whether the character before `at` is escaped by an odd number of backslashes, or `at` itself is.
-pub(super) fn escaped(text: &str, at: usize) -> bool {
-    before(text, at).bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+/// How many times the character at `at` is escaped: once in `\"`, twice in `\\\"`, and not at all in `\\"`, where the
+/// backslashes escape each other.
+pub(super) fn escape_level(text: &str, at: usize) -> u32 {
+    before(text, at).bytes().rev().take_while(|b| *b == b'\\').count().trailing_ones()
 }

@@ -8,6 +8,7 @@ mod path;
 mod quotes;
 mod scan;
 mod secrets;
+mod split;
 mod tables;
 
 #[cfg(test)]
@@ -22,6 +23,7 @@ use home::Home;
 use names::{Names, literal_end};
 pub(crate) use quotes::{DATE_PREFIX_LEN, starts_with_date, starts_with_date_bytes};
 use scan::{before, char_at, folded, next, part, rest};
+pub(crate) use split::{divided_tail, whole_head};
 use tables::{DOCUMENTS, HOSTS, MAKERS, OTHERS, SHARED_ACCOUNTS};
 
 /// What a mask writes.
@@ -439,12 +441,12 @@ fn printable(text: &str) -> String {
     out
 }
 
-#[cfg(all(feature = "diagnostics", any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(all(feature = "diagnostics", any(unix, windows)))]
 fn host_name() -> Option<String> {
     sysinfo::System::host_name()
 }
 
-#[cfg(not(all(feature = "diagnostics", any(target_os = "linux", target_os = "macos", windows))))]
+#[cfg(not(all(feature = "diagnostics", any(unix, windows))))]
 fn host_name() -> Option<String> {
     None
 }

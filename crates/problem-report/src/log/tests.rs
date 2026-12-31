@@ -87,6 +87,72 @@ fn the_name_of_a_log_has_a_limit() {
 }
 
 #[test]
+fn a_pick_matches_the_short_name_of_a_log_in_the_preview() {
+    let log = Log::from_text(&"Confidential ".repeat(12), "a line");
+    let preview = shown(&log, usize::MAX);
+    let name = preview.trim_start().trim_start_matches("== ").split(" ==").next().unwrap();
+    assert!(name.ends_with('\u{2026}'), "{name}");
+    let hidden = log.finish(&Masks::new().hide(name)).within(usize::MAX);
+    assert_eq!(hidden.as_str(), "\n== <hidden> ==\na line\n");
+    // The mark is longer than the pick, and the name still has its limit.
+    let hidden = log.finish(&Masks::new().hide("C")).name;
+    assert_eq!(hidden.as_str().chars().count(), super::NAME_CHARS);
+}
+
+/// The start and the end that are read of a log without dates, whose middle is long.
+fn undated(start: &str, end: &str) -> (String, String) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.log");
+    // The first cut falls into the long line after `start`, and the second one into the one before `end`.
+    let text = format!("{start}{}\n{}\n{end}", "x".repeat(LOG_START), "y".repeat(EARLIER_LOG_END));
+    std::fs::write(&path, text).unwrap();
+    let log = Log::read_earlier(&path).unwrap();
+    (log.start, log.end)
+}
+
+#[test]
+fn a_cut_leaves_out_the_rest_of_a_key_or_a_quoted_value() {
+    let (begin, end) = (concat!("-----BEGIN ", "PRIVATE KEY-----"), concat!("-----END ", "PRIVATE KEY-----"));
+    for (tail, want) in [
+        (format!("MIIprivate\nMIImore\n{end}\nnext\n"), "next\n"),
+        ("private\nmore\" mode=debug\nnext \"a\" b\n".to_owned(), "next \"a\" b\n"),
+        ("private\n\" mode=debug\nnext\n".to_owned(), "next\n"),
+        ("private \\\"x\\\"\nmore' mode=debug\nnext\n".to_owned(), "next\n"),
+        ("private\nmore\u{201d} mode=debug\nnext\n".to_owned(), "next\n"),
+        // An escaped quote inside the value, and another value on its last line.
+        ("private \\\"x\nmore\" mode=debug\nnext\n".to_owned(), "next\n"),
+        ("private=\" mode=\"debug\"\nnext\n".to_owned(), "next\n"),
+    ] {
+        assert_eq!(undated("start\n", &tail).1, want, "{tail}");
+    }
+    for tail in [
+        format!("next\n{begin}\nMIIabc\n{end}\nlast\n"),
+        "couldn't open \"Harbor\" it's 'a' b\nlast\n".to_owned(),
+        "next\nstatus=\" ready\"\nlast b\"GET\"\n".to_owned(),
+        // Too far from the cut to be the end of a value.
+        format!("{}size 5\" wide\n", "next\n".repeat(4_000)),
+    ] {
+        assert_eq!(undated("start\n", &tail).1, tail);
+    }
+    for (head, want) in [
+        (format!("start\n{begin}\nProc-Type: 4,ENCRYPTED\nMIIprivate\n"), format!("start\n{begin}\n")),
+        ("start\npassword=\"one\nprivate\n".to_owned(), "start\npassword=\"one\n".to_owned()),
+        ("start\npassword=\"\nprivate\n".to_owned(), "start\npassword=\"\n".to_owned()),
+        // No mask hides the line after a single quote that does not close.
+        ("start\nname 'one\nprivate\n".to_owned(), "start\n".to_owned()),
+        ("start\npassword=\\\"one \\\\\\\" two\nprivate\n".to_owned(), "start\npassword=\\\"one \\\\\\\" two\n".to_owned()),
+    ] {
+        assert_eq!(undated(&head, "last\n"), (want, "last\n".to_owned()), "{head}");
+    }
+    // The value opens in a line that starts far from the cut.
+    let long = format!("{} password=\"one\n", "z".repeat(20_000));
+    assert_eq!(undated(&format!("{long}private\n"), "last\n").0, long);
+    for head in [format!("start\n{begin}\nMIIabc\n{end}\nnext\n"), "couldn't open \"Harbor\" it's 'a' b\nnext\n".to_owned()] {
+        assert_eq!(undated(&head, "last\n").0, head);
+    }
+}
+
+#[test]
 fn a_short_log_is_whole_and_a_missing_one_is_an_error() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("app.log");

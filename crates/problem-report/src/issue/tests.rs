@@ -91,6 +91,31 @@ fn an_issue_page_needs_https_and_a_host_without_spaces_or_controls() {
 }
 
 #[test]
+fn the_page_is_measured_as_a_browser_sends_it() {
+    let report = report(&"y".repeat(20_000)).finish(&Masks::new());
+    let labels = "\u{5d29}\u{6e83}<a>";
+    let issue = report.issue(&format!("{PAGE}?labels={labels}&a=%20"), true).unwrap();
+    assert!(issue.url.starts_with(&format!("{PAGE}?labels=%E5%B4%A9%E6%BA%83%3Ca%3E&a=%20&title=")), "{}", issue.url);
+    assert!(issue.url.is_ascii());
+    assert!(issue.url.len() <= LINK_LIMIT && signed_out(&issue.url) <= SIGN_IN_LIMIT);
+    // The `xn--` form of a host can be longer than its letters.
+    assert_eq!(report.issue("https://b\u{fc}cher.example/new", true), None);
+    assert!(report.issue("https://xn--bcher-kva.example/new", true).is_some());
+}
+
+#[test]
+fn a_pick_matches_the_cut_description_shown_in_the_preview() {
+    let report = report(&"Confidential plan ".repeat(1_000));
+    let preview = report.finish(&Masks::new()).issue(PAGE, false).unwrap();
+    let picked = preview.body.as_str().lines().find(|line| line.starts_with("Confidential")).unwrap();
+    assert!(chars(picked) > 1_000);
+    let hidden = report.finish(&Masks::new().hide(picked)).issue(PAGE, false).unwrap();
+    assert!(!hidden.body.as_str().contains(picked));
+    assert!(hidden.body.as_str().starts_with("### What happened\n\n<hidden>"), "{}", hidden.body);
+    assert!(hidden.url.len() <= LINK_LIMIT && signed_out(&hidden.url) <= SIGN_IN_LIMIT);
+}
+
+#[test]
 fn no_line_of_the_summary_ends_its_block() {
     assert_eq!(fence("a ```` b"), "`".repeat(5));
     assert_eq!(fence("a `b`"), "`".repeat(3));

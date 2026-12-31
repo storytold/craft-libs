@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::mask::{DATE_PREFIX_LEN, Masks, TextKind, starts_with_date, starts_with_date_bytes};
+use crate::mask::{DATE_PREFIX_LEN, Masks, TextKind, divided_tail, starts_with_date, starts_with_date_bytes, whole_head};
 use crate::report::shortened;
 use crate::text::ReportText;
 
@@ -68,7 +68,8 @@ impl Log {
             let head_end = if between_records { start.len() } else { last.unwrap_or(start.len()) };
             (start.get(..head_end).unwrap_or_default(), end.get(first.unwrap_or(end.len())..).unwrap_or_default())
         } else {
-            (start, end)
+            // Without dates, only a key or a quoted value tells that lines belong together.
+            (start.get(..whole_head(start)).unwrap_or_default(), end.get(divided_tail(end)..).unwrap_or_default())
         };
         let left_out = len.saturating_sub((start.len() + end.len()) as u64);
         Ok(Self { name, kind, start: String::from_utf8_lossy(start).into_owned(), end: String::from_utf8_lossy(end).into_owned(), left_out })
@@ -81,7 +82,9 @@ impl Log {
 
     pub(crate) fn finish(&self, masks: &Masks) -> FinishedLog {
         let mask = |text: &str| folded_lines(&masks.mask(text.trim_end_matches('\n'), self.kind));
-        let name = shortened(masks.mask(&self.name, TextKind::Message), NAME_CHARS);
+        // A pick can have the ellipsis of the short name, and `<hidden>` can be longer than the pick.
+        let name = masks.mask_picks(shortened(masks.mask(&self.name, TextKind::Message), NAME_CHARS));
+        let name = shortened(name, NAME_CHARS);
         FinishedLog { name, start: mask(&self.start), end: mask(&self.end), left_out: self.left_out }
     }
 }
