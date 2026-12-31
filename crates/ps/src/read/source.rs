@@ -769,11 +769,13 @@ impl Sources {
     /// marker, and those of the filters beneath, so the program carries on after the data. An image
     /// whose procedures read exactly its samples leaves the markers in the file. Data that goes on
     /// (another image, or text with no marker) stays unread. Nobody asked for these reads, so they
-    /// must not be what ends the program: they take at most half of what may still be read, and
-    /// a look ahead that stops there leaves every file as it was.
+    /// must not be what ends the program: they take at most half of what may still be read (and
+    /// leave room for the files that were already being read when the limit was met), and a look ahead that stops there leaves every file as it was.
     pub fn settle(&mut self, id: usize) {
         let left = self.max_read.saturating_sub(self.read);
-        self.look_until = Some(self.read.saturating_add(MAX_SETTLE_READS.min(left / 2)));
+        // Each file of the chain counts its byte after the one beneath it has.
+        let chain = MAX_CHAIN as u64 + 1;
+        self.look_until = Some(self.read.saturating_add(MAX_SETTLE_READS.min(left / 2).min(left.saturating_sub(chain))));
         self.settle_chain(id);
         self.look_until = None;
         self.cut = false;

@@ -1145,6 +1145,28 @@ fn a_look_ahead_that_stops_short_in_a_filter_beneath_loses_nothing() {
     }
 }
 
+/// With hardly anything left to read, a look ahead through a deep chain still leaves a read to the program.
+#[test]
+fn a_look_ahead_never_takes_the_last_read() {
+    use super::source::{FilterParams, Source, Sources};
+    for left in 1..64 {
+        let mut srcs = Sources::default();
+        let mut at = srcs.add(Source::bytes(b"\x00A\x80 and more".to_vec()));
+        // Sub-files that end nowhere near, so each only hands its byte on.
+        let nowhere = FilterParams { eod_string: b"(end)".to_vec(), ..FilterParams::default() };
+        for _ in 0..12 {
+            let (filter, _) = srcs.filter(at, b"SubFileDecode", &nowhere, usize::MAX).unwrap();
+            at = srcs.add(filter);
+        }
+        let (filter, _) = srcs.filter(at, b"RunLengthDecode", &FilterParams::default(), usize::MAX).unwrap();
+        let filter = srcs.add(filter);
+        assert_eq!(srcs.read(filter), Some(b'A'));
+        srcs.max_read = srcs.read + left;
+        srcs.settle(filter);
+        assert!(srcs.read < srcs.max_read, "{left} left");
+    }
+}
+
 /// The same for a look ahead that stops short inside an `eexec` section.
 #[test]
 fn a_look_ahead_that_stops_short_in_an_eexec_section_loses_nothing() {
