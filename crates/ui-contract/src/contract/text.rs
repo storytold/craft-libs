@@ -98,11 +98,46 @@ pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
     crate::runtime::egui::repaint::request(ctx);
 }
 
-/// Has the text part of the component `id` select its whole text at the start of its next pass, as
-/// `Cx::select_all_text` does. The component has run in this pass; one without a text part has nothing to select.
+/// The components of one viewport whose text an app asked to have selected ([`select_all`]), each with the one pass
+/// that selects it.
+#[derive(Default)]
+struct SelectRequests(Vec<(egui::Id, u64)>);
+
+impl Stored for SelectRequests {}
+
+/// Has the text part of the component `id` select its whole text at the start of the component's next pass, as
+/// `Cx::select_all_text` does. The request counts for that pass only: a component not shown in it, or shown disabled,
+/// drops the request. A settled view around the component runs in it ([`select_targets`]).
 pub(crate) fn select_all(ctx: &egui::Context, id: egui::Id) {
-    crate::runtime::memory::edit_shown::<TextMemory>(ctx, state_id(id), |memory| memory.text.select_all = true);
-    crate::runtime::egui::repaint::request(ctx);
+    use crate::runtime::{egui::pass, memory};
+    let (Some(viewport), Some(shown)) = (memory::owner_viewport(ctx, id), memory::owner_pass(ctx, id)) else { return };
+    let now = pass::pass_nr(ctx, viewport);
+    // The component's next pass is the running one when it is not shown yet in it, or when no pass runs.
+    let at = if shown == now { now + 1 } else { now };
+    PerViewport::<SelectRequests>::with(ctx, viewport, |requests| {
+        requests.0.retain(|(_, at)| *at >= now);
+        if !requests.0.contains(&(id, at)) {
+            requests.0.push((id, at));
+        }
+    });
+    crate::runtime::egui::repaint::request_of(ctx, viewport);
+}
+
+/// The components whose text the running pass selects: a settled view that holds one runs.
+pub(super) fn select_targets(ctx: &egui::Context) -> Vec<egui::Id> {
+    let facts = crate::runtime::frame::facts(ctx);
+    PerViewport::<SelectRequests>::with(ctx, facts.viewport, |requests| {
+        requests.0.iter().filter(|(_, at)| *at == facts.pass_nr).map(|(id, _)| *id).collect()
+    })
+}
+
+/// Takes the request to select the text of `id` in the running pass.
+fn take_select(ctx: &egui::Context, id: egui::Id) -> bool {
+    let facts = crate::runtime::frame::facts(ctx);
+    PerViewport::<SelectRequests>::with(ctx, facts.viewport, |requests| {
+        let found = requests.0.iter().position(|request| *request == (id, facts.pass_nr));
+        found.map(|at| requests.0.swap_remove(at)).is_some()
+    })
 }
 
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
@@ -1001,7 +1036,8 @@ fn prepare(
     // A text request on a part without the focus also focuses it (`route_access`): the arriving focus keeps the
     // selection or the caret the request left.
     let access_selected = serve_access(core, state, widget, decl, read_only);
-    let select_all = (std::mem::take(&mut state.select_all) || decl.options.select_all) && !crate::runtime::ime::composing(&ctx, widget);
+    let by_app = take_select(&ctx, id) && enabled;
+    let select_all = (std::mem::take(&mut state.select_all) || by_app || decl.options.select_all) && !crate::runtime::ime::composing(&ctx, widget);
     if select_all {
         let len = state.draft.as_deref().unwrap_or(current).chars().count();
         adapter::select(&ctx, widget, 0, len);

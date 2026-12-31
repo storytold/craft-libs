@@ -1,6 +1,6 @@
 //! `before_input` and `before_edit`: what an app writes, and what the control then does.
 
-use craft_behavior::{EditEvent, Intent, Mixed, NavMove};
+use craft_behavior::{EditEvent, Intent, Mixed, NavMove, PartKey};
 use craft_host::target::Os;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
@@ -16,7 +16,8 @@ use craft_ui::runtime::env::{EnvValue, Overrides, UnitKind, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, set_value, take_submit};
 use craft_ui::testing::pointer::{moved, wheel_lines};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::text::{caret, widget_id};
+use craft_ui::testing::{Fixture, audit_replays, trial};
 use craft_ui::text::{LinkMode, LinkedFields, NamedOr, NumberField, NumberName, NumberPick, TextField};
 use craft_ui::value_drag::{RangeSlider, Slider};
 use egui::{Event, ImeEvent, Key, Modifiers, vec2};
@@ -859,4 +860,103 @@ fn an_app_selects_a_text_fields_text() {
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     fixture.frame(typed("x")).settle();
     assert_eq!(*text.borrow(), "x");
+}
+
+/// A name field an app selects the text of from outside the view it is in.
+#[derive(MemoProps)]
+struct Named<'a> {
+    text: &'a mut Tracked<String>,
+    enabled: bool,
+}
+
+thread_local! {
+    /// The response of the name field, as the app keeps it from the field's last run.
+    static NAME: RefCell<Option<egui::Response>> = const { RefCell::new(None) };
+}
+
+fn named(props: &mut Named<'_>, ui: &mut egui::Ui) {
+    let out = TextField::new("Name", bind_tracked!(props.text)).id_salt("name").enabled(props.enabled).show(ui);
+    NAME.set(Some(out.response));
+}
+
+/// What the name field is in a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    Enabled,
+    Disabled,
+    Hidden,
+}
+
+/// The text the app and the name field share.
+type NameText = Rc<RefCell<Tracked<String>>>;
+
+/// The name field over "abc", in edit and settled with the caret at the start, in a memoized view or in none.
+fn name_field(memoized: bool) -> (Fixture, NameText, Rc<Cell<Shown>>, egui::Response) {
+    let (text, shown) = (Rc::new(RefCell::new(Tracked::new("abc".to_owned()))), Rc::new(Cell::new(Shown::Enabled)));
+    let (held, now) = (text.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if now.get() == Shown::Hidden {
+            return;
+        }
+        let mut props = Named { text: &mut held.borrow_mut(), enabled: now.get() == Shown::Enabled };
+        if memoized {
+            MemoView::new("named", props, named).show(ui);
+        } else {
+            named(&mut props, ui);
+        }
+    });
+    audit_replays(fixture.ctx(), true);
+    fixture.settle();
+    let field = fixture.by_label("Name").expect("the field");
+    fixture.click(&field).key(Key::Home, Modifiers::NONE).settle();
+    let response = NAME.take().expect("the field ran");
+    (fixture, text, shown, response)
+}
+
+/// `select_text` from outside the field's view selects the text in the next frame, once: the view around the field runs
+/// for it, though nothing else changed there.
+#[trial]
+fn an_app_selects_a_text_from_outside_the_fields_view() {
+    for memoized in [false, true] {
+        let (mut fixture, text, _, response) = name_field(memoized);
+        let widget = widget_id(response.id, PartKey::new("text"));
+        assert_eq!(caret(fixture.ctx(), widget), Some(0));
+        select_text(&response);
+        fixture.idle(1);
+        assert_eq!(caret(fixture.ctx(), widget), Some(3), "memoized: {memoized}");
+        fixture.key(Key::Home, Modifiers::NONE).settle();
+        assert_eq!(caret(fixture.ctx(), widget), Some(0), "once, memoized: {memoized}");
+        select_text(&response);
+        fixture.idle(1).frame(typed("x")).settle();
+        assert_eq!(text.borrow().as_str(), "x", "memoized: {memoized}");
+    }
+}
+
+/// A field that is hidden or disabled in the pass after `select_text` drops the request: shown again, its caret is where
+/// it was.
+#[trial]
+fn a_text_not_shown_for_its_selection_is_not_selected_later() {
+    for memoized in [false, true] {
+        for away in [Shown::Hidden, Shown::Disabled] {
+            let (mut fixture, _, shown, response) = name_field(memoized);
+            select_text(&response);
+            shown.set(away);
+            fixture.idle(1);
+            shown.set(Shown::Enabled);
+            fixture.idle(2);
+            let caret = caret(fixture.ctx(), widget_id(response.id, PartKey::new("text")));
+            assert_eq!(caret, Some(0), "{away:?}, memoized: {memoized}");
+        }
+    }
+}
+
+/// The caret a key moves in the hidden half of its blink shows again in a memoized view, whose replay would keep it
+/// hidden: the audit compares each settled frame with a run.
+#[trial]
+fn a_caret_moved_while_hidden_shows_in_a_memoized_view() {
+    let (mut fixture, ..) = name_field(true);
+    // Each move starts the blink again, so the waits reach through a whole turn of it.
+    for (at, frames) in (10..100).step_by(10).enumerate() {
+        fixture.idle(frames).frame(press(if at % 2 == 0 { Key::ArrowRight } else { Key::ArrowLeft })).idle(3);
+    }
 }

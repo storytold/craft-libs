@@ -231,6 +231,9 @@ pub fn input_for_app(response: &egui::Response) -> Vec<Intent> {
 /// `NumberField` or a `TextField`; a control that holds a field inside has no text of its own, and nothing happens. The
 /// field has the focus or takes it in this pass. While an input method composes text in it, the request is dropped.
 ///
+/// The request counts for that one pass, in a memoized view too: a field that is gone, hidden or disabled then is not
+/// selected when it comes back.
+///
 /// ```ignore
 /// let out = NumberField::new("Opacity", Bind::bound(value)).before_input(takes_up_and_down).show(ui);
 /// if !input_for_app(&out.edit.response).is_empty() {
