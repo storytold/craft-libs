@@ -4,6 +4,10 @@
 crates/*/tests/** -text
 crates/*/tests/**/*.rs !text
 
+# The text designer regression converts this committed LF fixture to CRLF itself.
+# Preserve the fixture bytes when Git checks it out on Windows.
+crates/vba-bridge/fixtures/** -text
+
 # Font-build test fixtures are compared byte for byte: a checkout must not convert them.
 crates/fonts-build/tests/fixture/** -text
 
