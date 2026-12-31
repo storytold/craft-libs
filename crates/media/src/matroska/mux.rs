@@ -52,7 +52,7 @@ pub struct TrackSpec {
     /// Pixel width/height for video tracks.
     pub video_size: Option<(u32, u32)>,
     /// `DisplayWidth` and `DisplayHeight`, for pixels that are not square: in `display_unit`. `None` leaves them
-    /// out, which players read as square pixels. Ignored without a `video_size`.
+    /// out, which players read as square pixels. Ignored without a `video_size`; with one, a zero is refused.
     pub display_size: Option<(u32, u32)>,
     /// `DisplayUnit` of `display_size`: 0 pixels (written as nothing), 3 the aspect ratio of the picture.
     pub display_unit: u8,
@@ -321,6 +321,9 @@ impl<W: Write + Seek> MkvWriter<W> {
         }
         if tracks.iter().any(|t| t.block_addition_mappings.iter().filter(|m| is_dolby_vision_type(m.id_type)).count() > 1) {
             return Err(Error::Invalid("a track has more than one Dolby Vision block addition mapping, so which one applies is unknown".into()));
+        }
+        if tracks.iter().any(|t| t.video_size.is_some() && t.display_size.is_some_and(|(w, h)| w == 0 || h == 0)) {
+            return Err(Error::Invalid("a track's display size has a zero, which Matroska does not allow".into()));
         }
         // A block stores its frame count minus one in a byte.
         opts.max_lace_frames = opts.max_lace_frames.clamp(1, 256);
@@ -790,6 +793,13 @@ mod tests {
         let shape = |bytes: &[u8]| open(bytes).unwrap().tracks[0].video.clone().unwrap().pixel_aspect();
         assert_eq!(shape(&write(Some((768, 576)), 0)), (16, 15));
         assert_eq!(shape(&write(Some((720 * 10, 576 * 11)), 3)), (10, 11));
+        // RFC 9559 has no zero display size
+        for zero in [(0, 576), (768, 0)] {
+            let mut v = TrackSpec::new(TrackKind::Video, "V_VP9");
+            v.video_size = Some((720, 576));
+            v.display_size = Some(zero);
+            assert!(matches!(MkvWriter::new(Cursor::new(Vec::new()), vec![v], MuxOptions::default()), Err(Error::Invalid(_))), "{zero:?}");
+        }
         let square = write(None, 0);
         assert_eq!(shape(&square), (1, 1));
     }
