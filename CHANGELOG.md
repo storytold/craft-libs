@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow: a comment reply Word ranged in its thread is written once
+
+- Converting a document to flow now leaves out a reply's own comment marks when an ancestor above it in its thread
+  has a `CommentStart` the conversion emits, since the reply is written with the thread at that ancestor's start.
+  Before, saving a Word document whose replies carry their own range as ODT wrote each such reply twice - once as a
+  reply and once as a separate comment. A reply with no ranged ancestor keeps its own marks.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
