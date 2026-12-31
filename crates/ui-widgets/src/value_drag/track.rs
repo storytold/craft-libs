@@ -2,9 +2,10 @@
 //! marks, and the press resolver that says which thumb a press moves and how.
 
 use crate::contract::{PaintUi, Show};
-use crate::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
+use crate::primitives::{DataWidth, Draw, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, TextLook, TrackLook, TypeRole, UiTokens};
+use crate::text::number::{grid_tolerance, round_to};
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{Axis, Flow, PartKey, PartRef, PressPhase, PressState, ValueDrag, Wheel, wheel_step};
@@ -75,16 +76,39 @@ fn hollow_when_disabled(cx: &StyleCx<'_>, disabled: SurfaceStyle) -> SurfaceStyl
     if cx.contrast() == Contrast::High { cx.disabled_surface(&disabled, cx.tokens.color.text.disabled) } else { disabled }
 }
 
+/// The thickness of `track`'s groove, `faced` by a gradient ramp or plain, where an adjustment made it larger
+/// ([`crate::style::grown`]).
+pub(crate) fn grown_groove(tokens: &UiTokens, track: &TrackLook, faced: bool) -> f32 {
+    if faced { crate::style::grown(track.ramp, tokens.size.ramp.groove) } else { crate::style::grown(track.thickness, tokens.size.groove) }
+}
+
+/// What a thumb with the `faces` needs across its track where an adjustment made it larger there than the token `own`, else
+/// 0: the thumb in the middle and the offset of its shadow on both sides.
+pub(crate) fn grown_thumb(faces: &Stateful<SurfaceStyle>, thumb: f32, own: f32) -> f32 {
+    let thumb = crate::style::grown(thumb, own);
+    if thumb <= 0.0 {
+        return 0.0;
+    }
+    let shadow = faces.off.rest.shadow.map_or(0.0, |shadow| {
+        let [x, y] = shadow.offset;
+        f32::from(x.unsigned_abs().max(y.unsigned_abs())) + f32::from(shadow.spread)
+    });
+    thumb + 2.0 * shadow
+}
+
 /// The three grip lines across a ridged fader cap.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CapGrip {
+#[non_exhaustive]
+pub struct CapGrip {
+    /// The lines' ink, made to stand out on the cap: change it with `SliderStyle::cap`.
     pub ink: Stateful<StyleColor>,
-    gap: f32,
+    /// From the middle line to each outer one, at most a quarter of the cap's length: `space.gap.item`.
+    pub gap: f32,
 }
 
 impl CapGrip {
     /// The middle line marks the level. Keep all three ridges inside a compact cap.
-    pub fn paint(&self, draw: &Draw<'_>, along: Along, centre: Pos2, ink: StyleColor) {
+    pub(crate) fn paint(&self, draw: &Draw<'_>, along: Along, centre: Pos2, ink: StyleColor) {
         let at = along.coord(centre);
         let offset = self.gap.min(along.thumb / 4.0);
         let length = (along.across - 2.0 * offset).max(0.0);
@@ -178,9 +202,12 @@ pub(crate) fn paint_pointer(draw: &Draw<'_>, points: Vec<Pos2>, face: &SurfaceSt
     draw.stroke(&shape, StrokeWidth::Thin, StyleColor(edge));
 }
 
+/// The type role of the labels under labelled marks.
+pub(crate) const MARK_TEXT: TypeRole = TypeRole::Caption;
+
 /// The look of the labels under labelled marks: caption type in the muted text colour.
 pub(crate) fn mark_text(cx: &StyleCx<'_>) -> TextLook {
-    TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted)))
+    TextLook::new(MARK_TEXT, Stateful::new(cx.color(cx.tokens.color.text.muted)))
 }
 
 /// The groove across the middle of `rect`.
@@ -227,16 +254,26 @@ impl<'a> TrackFace<'a> {
 /// The room marks keep: the gap below a tick before its label and between two labels side by side, and how near a
 /// mark a drag snaps to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct MarkSpace {
+#[non_exhaustive]
+pub struct MarkSpace {
+    /// The gap below a tick before its label, and between two labels side by side.
     pub label_gap: f32,
+    /// How near a mark, along the track, a drag snaps to it.
     pub snap: f32,
     /// The least clear room between two labels' glyphs down a vertical track, so no two labels touch.
     pub clear: f32,
+    /// The length of a mark by the tokens, which tells one an adjustment enlarged.
+    own_mark: f32,
 }
 
 impl MarkSpace {
     pub fn new(cx: &StyleCx<'_>) -> Self {
-        MarkSpace { label_gap: cx.tokens.space.gap.tight, snap: cx.tokens.size.handle.md, clear: cx.tokens.space.gap.tight }
+        MarkSpace {
+            label_gap: cx.tokens.space.gap.tight,
+            snap: cx.tokens.size.handle.md,
+            clear: cx.tokens.space.gap.tight,
+            own_mark: cx.track().mark_length,
+        }
     }
 }
 
@@ -271,7 +308,7 @@ impl Marks {
         self.values = self.labels.iter().map(|(value, _)| *value).collect();
     }
 
-    /// Resolves and measures the labels in the caption role; `measure` gives a label's size and its glyphs' extent down
+    /// Resolves and measures the labels in `look`; `measure` gives a label's size and its glyphs' extent down
     /// it ([`label_measure`]).
     pub fn lay_out(
         &mut self,
@@ -286,7 +323,7 @@ impl Marks {
             .iter()
             .map(|(value, label)| {
                 let text = resolve(label).as_str().to_owned();
-                let (size, ink) = measure(&TextRun::new(text.clone()).role(look.role));
+                let (size, ink) = measure(&TextRun::new(text.as_str()).look(look));
                 (*value, text, size, ink)
             })
             .collect();
@@ -348,10 +385,15 @@ impl Marks {
         }
     }
 
-    /// The room the labels take below the track: their tallest line and the gaps around it; none without labels.
+    /// The room the labels take below the track: their tallest line and the gaps around it; none without labels. A mark
+    /// starts its own length under the groove, which counts once an adjustment enlarges it.
     pub fn below(&self, look: &TrackLook, axis: Axis) -> f32 {
         let extent = self.shaped.iter().map(|(_, _, size, _)| if axis == Axis::X { size.y } else { size.x }).fold(0.0, f32::max);
-        if self.shaped.is_empty() { 0.0 } else { extent + look.mark_length + self.space.label_gap }
+        if self.shaped.is_empty() {
+            return 0.0;
+        }
+        let drop = if axis == Axis::X { crate::style::grown(look.mark_length, self.space.own_mark) } else { 0.0 };
+        extent + look.mark_length + self.space.label_gap + drop
     }
 
     /// The least width that holds the labels in the range on one line with the label gap between each two: the width
@@ -475,17 +517,17 @@ impl Along {
     }
 }
 
-/// The colours of marks and their labels.
-pub(crate) struct MarkInk {
+/// The colours of marks and their labels, and the look the labels were laid out in ([`Marks::lay_out`]).
+pub(crate) struct MarkInk<'a> {
     pub marks: StyleColor,
     pub labels: StyleColor,
-    pub role: TypeRole,
+    pub text: &'a TextLook,
 }
 
 /// Paints the ticks, the marks and the labels under the groove of `along`, the labels kept inside `whole`; beside the
 /// groove of a vertical track. The groove is the slider's line: a row label beside it lines up with the groove, not
 /// with a mark's label.
-pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk) {
+pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk<'_>) {
     draw.line_center(along.area.center().y);
     if along.axis == Axis::Y {
         // The ticks and labels stand beside the track, clear of the thumb that rides across it (a fader's cap), so the
@@ -512,7 +554,7 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
                 edge - look.mark_length - marks.space.label_gap - size.x
             };
             let y = (along.at(scale.position(*value)) - size.y / 2.0).clamp(whole.top(), (whole.bottom() - size.y).max(whole.top()));
-            draw.text(Rect::from_min_size(Pos2::new(x, y), *size), &TextRun::new(text.as_str()).role(ink.role).color(ink.labels));
+            draw.text(Rect::from_min_size(Pos2::new(x, y), *size), &TextRun::new(text.as_str()).look(ink.text).color(ink.labels));
         }
         return;
     }
@@ -528,7 +570,7 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
     }
     let label_top = top + look.mark_length + marks.space.label_gap;
     for (start, text, size) in label_starts(marks, scale, along, whole) {
-        draw.text(Rect::from_min_size(Pos2::new(start, label_top), size), &TextRun::new(text).role(ink.role).color(ink.labels));
+        draw.text(Rect::from_min_size(Pos2::new(start, label_top), size), &TextRun::new(text).look(ink.text).color(ink.labels));
     }
 }
 
@@ -685,6 +727,29 @@ pub(crate) struct Scale {
     pub max: f64,
     step: Option<f64>,
     kind: SliderScale,
+    /// The decimals typed values keep, where the control knows them ([`Scale::places`]).
+    typed: Option<usize>,
+    /// How a value is rounded before the host gets it, where the control knows it.
+    committed: Option<Committed>,
+    /// The decimals the host keeps of a value, where the control knows them.
+    stored: Option<usize>,
+}
+
+/// How a number field around a slider rounds the slider's value: to `places` decimals of the unit it shows, `scale` of
+/// which make one of the slider's, and into its own range from `low` to `high` in the shown unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Committed {
+    pub places: usize,
+    pub scale: f64,
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Committed {
+    /// The slider's `value` as the field gives it to the host.
+    fn landed(&self, value: f64) -> f64 {
+        round_to(value * self.scale, self.places).max(self.low).min(self.high) / self.scale
+    }
 }
 
 /// Whether a table is usable: at least two finite pairs, ascending in both value and position.
@@ -717,6 +782,11 @@ fn table_map(table: &[(f64, f64)], x: f64, inverse: bool) -> f64 {
     last.1
 }
 
+/// `value` as a number a track can show: `None` while it is mixed, and when it is NaN or infinite.
+pub fn finite(value: Option<&f64>) -> Option<f64> {
+    value.copied().filter(|value| value.is_finite())
+}
+
 /// One Page key's change along a log track: a tenth of the track.
 const LARGE_POSITION: f64 = 0.1;
 
@@ -738,7 +808,14 @@ impl Scale {
             SliderScale::Table(table) => table_fits(table),
         };
         debug_assert!(fits, "a slider's {kind:?} scale does not fit {min}..={max}");
-        Scale { min, max, step: step.filter(|step| step.is_finite() && *step > 0.0), kind: if fits { kind } else { SliderScale::Linear } }
+        let step = step.filter(|step| step.is_finite() && *step > 0.0);
+        Scale { min, max, step, kind: if fits { kind } else { SliderScale::Linear }, typed: None, committed: None, stored: None }
+    }
+
+    /// The scale of values that keep `typed` decimals when typed, and that are rounded as `committed` says and then, in
+    /// the host, to `stored` decimals.
+    pub fn places(self, typed: Option<usize>, committed: Option<Committed>, stored: Option<usize>) -> Self {
+        Scale { typed, committed, stored, ..self }
     }
 
     pub fn span(&self) -> f64 {
@@ -822,37 +899,145 @@ impl Scale {
         0.1 / (self.max / self.min).log10()
     }
 
-    /// The steps from `value` between `low` and `high`: over values, or over positions along the track where keys
-    /// move by position. `notch` is one wheel notch in values; a positional scale takes its own small step.
+    /// The steps from `value`: over values with no end, which [`Scale::settled`] holds to the bounds, or between
+    /// `low` and `high` over positions along the track where keys move by position. `notch` is one wheel notch in
+    /// values; a positional scale takes its own small step.
     fn steps(&self, value: f64, (low, high): (f64, f64), notch: Option<f64>) -> ValueSteps {
         if self.by_position() {
             return ValueSteps::new(self.position(value), self.position(low), self.position(high), self.small_position(), LARGE_POSITION);
         }
         let small = self.small();
-        let steps = ValueSteps::new(value, low, high, small, small * LARGE_STEPS);
+        let steps = ValueSteps::new(value, f64::NEG_INFINITY, f64::INFINITY, small, small * LARGE_STEPS);
         match notch {
             Some(notch) => steps.notch(notch),
             None => steps,
         }
     }
 
-    /// The value a result of [`Scale::steps`] stands for, on its stops and between `low` and `high`.
-    fn settled(&self, next: f64, (low, high): (f64, f64)) -> f64 {
+    /// The value a result of [`Scale::steps`] from `from` stands for, on its stops and between `low` and `high`. A
+    /// move from between two stops goes to the next stop in its direction first, however short it is, and then on by
+    /// the rest of its steps, as a number field's does ([`crate::text::NumberField`]). A fine move from an f32 rounding of
+    /// a stop stays there: the stop itself can lie behind it.
+    pub fn settled(&self, from: f64, next: f64, (low, high): (f64, f64)) -> f64 {
+        let Some(step) = self.step.filter(|_| (low..=high).contains(&from)) else { return self.nearest(next, (low, high)) };
+        let value = self.nearest(self.stop_past(from, next, step).unwrap_or(next), (low, high));
+        let behind = if next > from { value < from } else { value > from };
+        if behind { from } else { value }
+    }
+
+    /// The value nearest a result of [`Scale::steps`], on the stops and between `low` and `high`.
+    fn nearest(&self, next: f64, (low, high): (f64, f64)) -> f64 {
         let value = if self.by_position() { self.at_position(next) } else { next };
-        self.snap(value).clamp(low, high)
+        self.snap(value.clamp(low, high)).clamp(low, high)
+    }
+
+    /// Whether the scale has stops of its own.
+    pub fn has_step(&self) -> bool {
+        self.step.is_some()
+    }
+
+    /// Whether `from` lies on a stop of `step`. An f32 rounding does not take a value off its stop.
+    fn on_stop(&self, from: f64, step: f64) -> bool {
+        let at = (from - self.min) / step;
+        let tolerance = grid_tolerance(from, from.abs().max(self.min.abs()) / step, self.typed);
+        // A step widened from an f32 (0.1 as 0.10000000149) has its stops at the decimals it stands for.
+        let written = craft_behavior::decimals_for_step(step).max(craft_behavior::decimals_for_step(self.min));
+        (at - at.round()).abs() < tolerance || round_to(self.min + step * at.round(), written) == from
+    }
+
+    /// Where a move by `delta` from `from` ends on a scale whose values come back at its start after `period`. The stops
+    /// are those of one period, counted from the start, so the one after the last is the start, also where the period is
+    /// no multiple of the step. A move from between two stops goes to the next one in its direction first, and a fine
+    /// move from a stop stays there. The result is not wrapped: it lies past `from` in the direction of the move.
+    pub fn stop_round(&self, from: f64, delta: f64, period: f64) -> f64 {
+        let Some(step) = self.step else { return from + delta };
+        let (steps, on_stop) = ((delta.abs() / step).round(), self.on_stop(from, step));
+        if delta == 0.0 || (on_stop && steps < 1.0) {
+            return from;
+        }
+        let at = (from - self.min) / step;
+        let (first, on) = match (on_stop, delta > 0.0) {
+            (true, true) => (at.round() + 1.0, 1.0),
+            (true, false) => (at.round() - 1.0, -1.0),
+            (false, true) => (at.ceil(), 1.0),
+            (false, false) => (at.floor(), -1.0),
+        };
+        let stop = first + on * (steps.max(1.0) - 1.0);
+        let mut stops = (period / step).ceil().max(1.0);
+        // Float rounding can leave a period of whole steps a little above their count. The last stop is then the end of the
+        // period, which is the start again.
+        // The most the rounding of the two bounds, the step and their arithmetic adds up to:
+        let rounding = f64::EPSILON * (self.min.abs() + 3.0 * period);
+        if stops > 1.0 && period - step * (stops - 1.0) <= rounding {
+            stops -= 1.0;
+        }
+        self.min + step * stop.rem_euclid(stops) + period * (stop / stops).floor()
+    }
+
+    /// The stop a move from `from` to `next` reaches when `from` lies between two stops or the host would round the next
+    /// stop back to `from`; `None` when the move already ends on its stop, when it has no end (Home and End) and when it
+    /// goes nowhere. A stop the host rounds back to `from` does not count: stops at 0.05 and 0.25 in a host that keeps one
+    /// decimal take 0.3 down to 0.05.
+    fn stop_past(&self, from: f64, next: f64, step: f64) -> Option<f64> {
+        let at = (from - self.min) / step;
+        let on_stop = self.on_stop(from, step);
+        if !next.is_finite() || next == from {
+            return None;
+        }
+        let up = next > from;
+        let toward = |at: f64, by: f64| if up { (at + by).ceil() } else { (at - by).floor() };
+        // The host holds the rounded value to the range: from an end off its decimals, a stop can round to one past it.
+        // A field around the slider holds it to its own range too, which can be narrower.
+        let kept = |stop: f64| {
+            let value = self.min + step * stop;
+            let value = self.committed.map_or(value, |committed| committed.landed(value));
+            self.stored.map_or(value, |places| round_to(value, places)).clamp(self.min, self.max)
+        };
+        let rounds = self.committed.is_some() || self.stored.is_some();
+        // The way through another shown unit can lose the last bits.
+        let converts = self.committed.is_some_and(|committed| committed.scale != 1.0);
+        let lost = if converts { 4.0 * f64::EPSILON * from.abs() } else { 0.0 };
+        let stays = |stop: f64| rounds && (kept(stop) - from).abs() <= lost;
+        let steps = ((next - from).abs() / step).round();
+        let mut first = if on_stop { toward(at.round(), 1.0) } else { toward(at, 0.0) };
+        if on_stop && (steps < 1.0 || !stays(first)) {
+            return None;
+        }
+        if stays(first) {
+            // Rounding keeps the order of the stops, so those that give `from` come first and all others after them.
+            // Doubling the distance finds one of the others, or passes the end of the range; halving finds the first.
+            let past_end = ((self.span() / step).ceil() as u64).saturating_add(1);
+            let (mut same, mut other) = (0_u64, 1_u64);
+            while other < past_end && stays(toward(first, other as f64)) {
+                (same, other) = (other, other.saturating_mul(2));
+            }
+            while other - same > 1 {
+                let middle = same + (other - same) / 2;
+                if stays(toward(first, middle as f64)) {
+                    same = middle;
+                } else {
+                    other = middle;
+                }
+            }
+            first = toward(first, other as f64);
+        }
+        let more = steps.max(1.0) - 1.0;
+        Some(self.min + step * toward(first, more))
     }
 
     /// The value a move gives from `value`, kept between `low` and `high`.
     pub fn stepped(&self, value: f64, bounds: (f64, f64), mv: NavMove, mods: MoveMods) -> Option<f64> {
         let StepResult::Set(next) = step_value(&self.steps(value, bounds, None), ValueAxes::Both, mv, mods) else { return None };
-        Some(self.settled(next, bounds))
+        Some(self.settled(value, next, bounds))
     }
 
     /// The value a wheel event gives from `value`, kept between `low` and `high`: one notch is `notch` values, the
     /// step by default.
     pub fn wheeled(&self, value: f64, bounds: (f64, f64), wheel: &Wheel, rtl: bool, notch: Option<f64>) -> Option<f64> {
         let StepResult::Set(next) = wheel_step(&self.steps(value, bounds, notch), ValueAxes::Both, wheel, rtl) else { return None };
-        Some(self.settled(next, bounds))
+        // A notch of its own size is a distance to travel, not a count of stops: it goes to the stop nearest its end.
+        let by_stops = notch.is_none_or(|notch| notch == self.small());
+        Some(if by_stops { self.settled(value, next, bounds) } else { self.nearest(next, bounds) })
     }
 }
 
@@ -899,11 +1084,13 @@ impl Press {
 /// The ring round a thumb that takes the hover look: the thumb a press at the pointer would move, or the one a drag
 /// moves.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ThumbRing {
+#[non_exhaustive]
+pub struct ThumbRing {
+    /// The ring's colour, clear at rest.
     pub color: Stateful<StyleColor>,
-    /// The ring's width.
+    /// The ring's width. The ring lies outside the thumb and takes no room of its own.
     pub width: f32,
-    /// The room between a surface thumb's edge and the ring.
+    /// The room between a surface thumb's edge and the ring; a pointer's ring touches it.
     pub gap: f32,
 }
 
@@ -925,7 +1112,7 @@ impl ThumbRing {
         let out = self.gap + self.width / 2.0;
         let grow = |r: u8| (f32::from(r) + out).round().min(f32::from(u8::MAX)) as u8;
         let corner = CornerRadius { nw: grow(corner.nw), ne: grow(corner.ne), sw: grow(corner.sw), se: grow(corner.se) };
-        draw.stroke(&PaintShape::Rect(rect.expand(out), corner), StrokeWidth::Thick, color);
+        draw.stroke(&PaintShape::Rect(rect.expand(out), corner), DataWidth::points(self.width), color);
     }
 
     /// Paints the ring in `color` round a pointer thumb, the triangle `points`: the triangle grown by the ring's width,

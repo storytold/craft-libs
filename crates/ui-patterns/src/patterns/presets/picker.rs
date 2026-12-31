@@ -102,12 +102,14 @@ pub enum PickerField {
 pub struct PresetPickerStyle {
     /// The field well.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// No padding of its own: the face carries the field's.
     #[style(metrics)]
+    #[style(closed = "the face over the whole field carries the field's padding and size")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What a preset picker reports.
@@ -1162,6 +1164,10 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
 
     fn bind(&mut self) -> Option<BindMut<'_, Option<K>>> {
         Some(self.value.reborrow())
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
     }
 
     /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. A card's clear or reset part

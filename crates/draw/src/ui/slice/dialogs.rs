@@ -603,7 +603,7 @@ fn axis_rows(ui: &mut Ui, axis: &mut AxisState, caption: &Label, words: &SliceWo
     let describes = || SideLabel::new().role(FieldLabelRole::Describes);
     Field::new(words.divide_by.clone()).side(describes()).enabled(axis.on).show(ui, |ui, _| {
         RadioGroup::new(in_axis(&words.divide_by), Bind::bound(&mut axis.by_size)).show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 Radio::new(false).label(words.count.clone()).show(ui);
                 Radio::new(true).label(words.size.clone()).show(ui);
             });

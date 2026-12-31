@@ -18,6 +18,8 @@ use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::runtime::open::OpenRequest;
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 
@@ -246,6 +248,7 @@ struct Setup {
 /// What the ruler reported, in the order of the passes.
 #[derive(Default)]
 struct Seen {
+    playhead: Vec<craft_behavior::EditEvent<Tick>>,
     context: Vec<Tick>,
     work_area: Vec<DragEvent<TimeRange>>,
     in_out: Vec<DragEvent<InOutDrag>>,
@@ -311,6 +314,7 @@ fn ruler_with(setup: Setup) -> Ruler {
             };
             let out = ruler.show(ui);
             let mut seen = report.borrow_mut();
+            seen.playhead.extend(out.playhead.events);
             seen.context.extend(out.context);
             seen.work_area.extend(out.work_area);
             seen.in_out.extend(out.in_out);
@@ -320,6 +324,126 @@ fn ruler_with(setup: Setup) -> Ruler {
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
     Ruler { fixture, playhead, seen, rerun, in_out_body_movable }
+}
+
+/// Asks assistive technology's `SetValue` of the node keyed `key`.
+fn ask(rig: &mut Ruler, key: &str, value: f64) {
+    let node = *rig.fixture.tree().find_key(key).first().expect("the part has a node");
+    let target = rig.fixture.target(node).expect("the node has bounds");
+    rig.fixture.access(AccessActionKind::SetValue(value), &target).settle();
+}
+
+/// The playhead goes to the frame nearest the time asked for, inside the sequence, from the ruler's node and its head's.
+#[trial]
+fn a_set_value_request_moves_the_playhead_to_a_frame() {
+    // The head has a node of its own between marks.
+    let in_out = (Some(secs(2.0)), Some(secs(6.0)));
+    let mut rig = ruler_with(Setup { look: RulerLook::Monitor, in_out, playhead: secs(4.0), zoom: Some(8.0), ..Setup::default() });
+    let node = rig.fixture.tree().find_key("ruler")[0];
+    let ruler = rig.fixture.target(node).expect("the ruler");
+    for (asked, expected) in [(900.0, secs(60.0)), (-2.0, Tick::ZERO), (7.51, FrameRate::FPS_30.tick_of(225))] {
+        rig.fixture.access(AccessActionKind::SetValue(asked), &ruler).settle();
+        assert_eq!(*rig.playhead.borrow(), expected, "{asked}");
+    }
+    ask(&mut rig, "source.playhead", 3.0);
+    assert_eq!(*rig.playhead.borrow(), secs(3.0), "the head's node sets the playhead too");
+
+    rig.seen.borrow_mut().playhead.clear();
+    ask(&mut rig, "source.playhead", 3.01);
+    assert!(rig.seen.borrow().playhead.is_empty(), "the request snaps to the current frame");
+}
+
+/// The work area's bar moves it and its ends resize it: one `Set` each, on frames, a frame long at least and inside the
+/// range the node declares. A request during a drag is dropped.
+#[trial]
+fn a_set_value_request_moves_and_resizes_the_work_area() {
+    let area = TimeRange::from_bounds(secs(2.0), secs(6.0));
+    let mut rig = ruler_with(Setup { work_area: Some(area), ..Setup::default() });
+    rig.rerun.set(true);
+    let frame = |at: i64| FrameRate::FPS_30.tick_of(at);
+    for (key, asked, expected) in [
+        ("ruler.workBar", 10.01, Some((frame(300), frame(420)))),
+        ("ruler.workBar", 99.0, Some((secs(56.0), secs(60.0)))),
+        ("ruler.workBar", 2.0, None),
+        ("ruler.workStart", 3.0, Some((secs(3.0), secs(6.0)))),
+        ("ruler.workStart", 30.0, Some((frame(179), secs(6.0)))),
+        ("ruler.workEnd", 8.0, Some((secs(2.0), secs(8.0)))),
+        ("ruler.workEnd", 0.0, Some((secs(2.0), frame(61)))),
+    ] {
+        rig.seen.borrow_mut().work_area.clear();
+        ask(&mut rig, key, asked);
+        let expected: Vec<_> = expected.into_iter().map(|(from, to)| DragEvent::Set(TimeRange::from_bounds(from, to))).collect();
+        assert_eq!(rig.seen.borrow().work_area, expected, "{key} {asked}");
+    }
+
+    let end = rig.fixture.tree().find_key("ruler.workEnd")[0];
+    let end = rig.fixture.target(end).expect("the end is shown").center();
+    rig.fixture.drag_hold_at(end, vec2(20.0, 0.0));
+    rig.seen.borrow_mut().work_area.clear();
+    ask(&mut rig, "ruler.workStart", 0.0);
+    assert!(rig.seen.borrow().work_area.iter().all(|event| !matches!(event, DragEvent::Set(_))), "{:?}", rig.seen.borrow().work_area);
+}
+
+/// A work area that ends off the frame grid keeps a frame's length as its start goes to its end, by a request or a drag.
+#[trial]
+fn a_work_area_off_the_frame_grid_keeps_a_frames_length() {
+    let area = TimeRange::from_bounds(secs(2.0), secs(6.02));
+    let frame = FrameRate::FPS_30.frame_duration();
+    let shortest = TimeRange::from_bounds(area.end() - frame, area.end());
+    let mut rig = ruler_with(Setup { work_area: Some(area), ..Setup::default() });
+    ask(&mut rig, "ruler.workStart", 30.0);
+    assert_eq!(rig.seen.borrow().work_area, [DragEvent::Set(shortest)]);
+
+    let start = rig.fixture.tree().find_key("ruler.workStart")[0];
+    let start = rig.fixture.target(start).expect("the start is shown").center();
+    rig.fixture.drag_at(start, vec2(8.0 * POINTS_PER_SECOND as f32, 0.0));
+    assert_eq!(rig.seen.borrow().work_area.last(), Some(&DragEvent::Commit(shortest)));
+}
+
+/// The marked range's band and ends report the same `Set`s, naming what moved.
+#[trial]
+fn a_set_value_request_moves_the_marked_range_and_its_ends() {
+    let marks = (Some(secs(2.0)), Some(secs(6.0)));
+    let mut rig = ruler_with(Setup { look: RulerLook::Monitor, in_out: marks, playhead: secs(4.0), ..Setup::default() });
+    let shown = |rig: &Ruler, key: &str| {
+        let node = rig.fixture.tree().find_key(key)[0];
+        rig.fixture.tree().numeric_of(node).and_then(|number| number.value).expect("the part has a time")
+    };
+    let (start, stop) = (shown(&rig, "source.range.in"), shown(&rig, "source.range.out"));
+    for (key, grab, asked, expected) in [
+        ("source.range.in", RangeGrab::Start, start + 1.0, (start + 1.0, stop)),
+        ("source.range.out", RangeGrab::End, stop + 1.0, (start, stop + 1.0)),
+        ("source.range.body", RangeGrab::Move, start + 3.0, (start + 3.0, stop + 3.0)),
+    ] {
+        rig.seen.borrow_mut().in_out.clear();
+        ask(&mut rig, key, asked);
+        let seen = rig.seen.borrow();
+        let [DragEvent::Set(drag)] = &seen.in_out[..] else { panic!("{key}: {:?}", seen.in_out) };
+        assert_eq!(drag.grab, grab);
+        let (from, to) = (drag.range.start.seconds(), drag.range.end().seconds());
+        assert!((from - expected.0).abs() < 1e-3 && (to - expected.1).abs() < 1e-3, "{key}: {from} to {to}, expected {expected:?}");
+    }
+
+    let band = rig.fixture.target(rig.fixture.tree().find_key("source.range.body")[0]).expect("the band is shown");
+    rig.seen.borrow_mut().in_out.clear();
+    rig.in_out_body_movable.set(Some(false));
+    rig.fixture.access(AccessActionKind::SetValue(start + 3.0), &band).settle();
+    assert!(rig.fixture.tree().find_key("source.range.body").is_empty());
+    assert!(rig.seen.borrow().in_out.is_empty(), "the band no longer takes edits");
+}
+
+#[trial]
+fn a_short_range_end_stays_inside_its_declared_range() {
+    let end = secs(60.0);
+    let start = end - secs(0.01);
+    let out = end - FrameRate::FPS_30.frame_duration();
+    let mut work = ruler_with(Setup { work_area: Some(TimeRange::from_bounds(start, end)), zoom: Some(8.0), ..Setup::default() });
+    ask(&mut work, "ruler.workEnd", 59.0);
+    assert!(work.seen.borrow().work_area.is_empty());
+
+    let mut marked = ruler_with(Setup { look: RulerLook::Monitor, in_out: (Some(start), Some(out)), zoom: Some(8.0), ..Setup::default() });
+    ask(&mut marked, "source.range.out", 59.0);
+    assert!(marked.seen.borrow().in_out.is_empty());
 }
 
 #[trial]
@@ -794,6 +918,105 @@ fn strip(markers: Vec<Marker>) -> Strip {
     Strip { fixture, edits, rerun, context_held }
 }
 
+/// Assistive technology sets where a marker ends, from its start on, as one `Set`; a fixed marker offers no value to set,
+/// nor does a read-only strip.
+#[trial]
+fn a_set_value_request_on_a_marker_end_sets_its_length() {
+    let duration = Rc::new(Cell::new(secs(3.0)));
+    let length = duration.clone();
+    let spans = Rc::new(RefCell::new(Vec::new()));
+    let (fixed, read_only) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (seen, holds, frozen) = (spans.clone(), fixed.clone(), read_only.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let markers = [Marker { id: MarkerId(2), start: secs(2.0), duration: length.get(), name: "Swell".into(), ..Marker::default() }];
+            let fixed: &[MarkerId] = if holds.get() { &[MarkerId(2)] } else { &[] };
+            let out = MarkerStrip::new("Markers", &markers).fixed(fixed).read_only(frozen.get()).automation_key("markers").show(ui);
+            seen.borrow_mut().extend(out.span);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let end = fixture.tree().find_key("markers.markerEnd.2")[0];
+    let target = fixture.target(end).expect("the end is shown");
+    for (asked, expected) in [(9.5, Some(7.5)), (0.0, Some(0.0)), (99.0, Some(58.0)), (5.0, None)] {
+        spans.borrow_mut().clear();
+        fixture.access(AccessActionKind::SetValue(asked), &target).settle();
+        let lengths: Vec<_> = spans
+            .borrow()
+            .iter()
+            .map(|event| match event {
+                craft_behavior::EditEvent::Set { after, .. } => (after.start, after.duration),
+                other => panic!("{asked}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(lengths, expected.map(|length| (secs(2.0), secs(length))).into_iter().collect::<Vec<_>>(), "{asked}");
+    }
+    for state in [&fixed, &read_only] {
+        state.set(true);
+        fixture.settle();
+        assert!(!fixture.tree().declares_key(end, Declared::SetValue));
+        spans.borrow_mut().clear();
+        fixture.access(AccessActionKind::SetValue(9.5), &target).settle();
+        assert!(spans.borrow().is_empty(), "{:?}", spans.borrow());
+        state.set(false);
+    }
+    for length in [Tick::ZERO, secs(-1.0)] {
+        duration.set(secs(3.0));
+        fixture.settle();
+        assert!(fixture.tree().declares_key(end, Declared::SetValue));
+        spans.borrow_mut().clear();
+        duration.set(length);
+        fixture.access(AccessActionKind::SetValue(9.5), &target).settle();
+        assert!(spans.borrow().is_empty(), "{:?}", spans.borrow());
+        assert!(fixture.tree().find_key("markers.markerEnd.2").is_empty());
+    }
+}
+
+/// The end of a marker that left the view while the button is held on it keeps its press, and takes no request.
+#[trial]
+fn a_held_marker_end_that_left_the_view_takes_no_set_value() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
+    let spans = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (view.clone(), spans.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let markers = [Marker { id: MarkerId(2), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() }];
+            seen.borrow_mut().extend(MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui).span);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let end = fixture.target(fixture.tree().find_key("markers.markerEnd.2")[0]).expect("the end is shown");
+    fixture.press(&end);
+    *view.borrow_mut() = TimeView::new(secs(20.0), POINTS_PER_SECOND);
+    fixture.idle(1);
+    fixture.access(AccessActionKind::SetValue(9.5), &end);
+    assert!(spans.borrow().is_empty(), "the hidden end takes no request: {:?}", spans.borrow());
+}
+
+#[trial]
+fn sending_a_marker_its_reported_end_keeps_its_exact_time() {
+    let origin = secs(40_000.0);
+    let markers = [Marker { id: MarkerId(2), start: origin, duration: secs(3.0) + Tick(1), name: "Swell".into(), ..Marker::default() }];
+    let spans = Rc::new(RefCell::new(Vec::new()));
+    let seen = spans.clone();
+    let mut view = TimeView::new(origin, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), origin + secs(60.0)).strip().show(ui, |ui, _| {
+            let out = MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui);
+            seen.borrow_mut().extend(out.span);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let end = fixture.tree().find_key("markers.markerEnd.2")[0];
+    let target = fixture.target(end).expect("the end is shown");
+    let shown = fixture.tree().numeric_of(end).and_then(|number| number.value).expect("the marker end has a time");
+    assert_ne!(secs(shown), origin + secs(3.0) + Tick(1), "the number rounds the end");
+    fixture.access(AccessActionKind::SetValue(shown), &target).settle();
+    assert!(spans.borrow().is_empty());
+}
+
 /// A marker with a length keys its end, and a drag of the end sets the length from the start, which stays.
 #[trial]
 fn dragging_a_marker_end_sets_its_length_and_keeps_its_start() {
@@ -810,8 +1033,13 @@ fn dragging_a_marker_end_sets_its_length_and_keeps_its_start() {
     fixture.room(vec2(600.0, 120.0)).settle();
     let end = fixture.tree().find_key("markers.markerEnd.2");
     assert_eq!(end.len(), 1, "the end is keyed under the strip");
-    let at = fixture.tree().bounds_of(end[0]).expect("the end's bounds").center();
-    fixture.drag_at(at, vec2(2.0 * POINTS_PER_SECOND as f32, 0.0));
+    let end = fixture.target(end[0]).expect("the end is shown");
+    let delta = vec2(2.0 * POINTS_PER_SECOND as f32, 0.0);
+    fixture.drag_hold_at(end.center(), delta);
+    assert!(spans.borrow().iter().any(|event| matches!(event, craft_behavior::EditEvent::Begin { .. })));
+    fixture.access(AccessActionKind::SetValue(9.5), &end).settle();
+    fixture.release_at(end.center() + delta).settle();
+    assert!(spans.borrow().iter().all(|event| !matches!(event, craft_behavior::EditEvent::Set { .. })));
     let committed = spans.borrow().iter().rev().find_map(|event| match event {
         craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
         _ => None,
@@ -1476,4 +1704,24 @@ fn a_marker_end_dragged_to_no_length_still_commits() {
         _ => None,
     });
     assert_eq!(committed.map(|span| span.duration), Some(Tick::ZERO), "the drag commits the marker with no length: {spans:?}");
+}
+
+/// A slow drag smaller than slop moves the work area by the drag, wherever on its bar it begins; a click does nothing, a
+/// slow one included.
+#[trial]
+fn a_slow_small_drag_moves_the_work_area() {
+    let mut ruler = ruler_with(Setup { work_area: Some(TimeRange::from_bounds(secs(2.0), secs(6.0))), ..Setup::default() });
+    let bar = ruler.fixture.tree().find_key("ruler.workBar");
+    let at = ruler.fixture.target(bar[0]).expect("the bar").center();
+    ruler.fixture.drag_at(at, vec2(2.5, 0.0)).settle();
+    assert!(ruler.seen.borrow().work_area.is_empty(), "a click changes nothing");
+    ruler.fixture.advance(1.0).drag_slowly_at(at, vec2(2.5, 0.0)).settle();
+    let moved = ruler.seen.borrow().work_area.last().cloned();
+    assert!(matches!(moved, Some(DragEvent::Commit(_))), "{moved:?}");
+    ruler.seen.borrow_mut().work_area.clear();
+    let elsewhere = at + vec2(40.0, 0.0);
+    ruler.fixture.advance(1.0).drag_slowly_at(elsewhere, vec2(0.0, 0.0)).settle();
+    assert!(ruler.seen.borrow().work_area.is_empty(), "a slow click changes nothing: {:?}", ruler.seen.borrow().work_area);
+    ruler.fixture.advance(1.0).drag_slowly_at(elsewhere, vec2(2.5, 0.0)).settle();
+    assert_eq!(ruler.seen.borrow().work_area.last(), moved.as_ref(), "the area moves by the drag alone");
 }

@@ -214,6 +214,24 @@ fn menu_taller_than_the_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
     })
 }
 
+/// A menu taller than the window that shows a scroll bar beside its rows instead of the strips.
+#[story(Menu<'static>, covers = [], drive = Drive::Never)]
+fn menu_with_a_scroll_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    in_row(ui, |ui| {
+        let opener = Button::new("Fonts").show(ui);
+        let mut ran = false;
+        let menu = Menu::new("Fonts").scroll_bar(true).open(data.bind("open", true)).opened_by(&opener, Trigger::Click);
+        let shown = menu.show(ui, |ui, _| {
+            for name in FONTS {
+                ran |= MenuItem::new(name).show(ui).ran;
+            }
+        });
+        let mut output = StoryOutput::from(shown.output);
+        output.clicked |= ran;
+        output
+    })
+}
+
 /// A panel menu whose Undo row runs Redo while Alt is held, and shows it then, as the bar's rows with an alternate do.
 #[story(PanelMenu, covers = [], drive = Drive::Never)]
 fn panel_menu_alternate(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

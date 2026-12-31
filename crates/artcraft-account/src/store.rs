@@ -1,6 +1,7 @@
 //! Where the one ArtCraft sign-in is kept.
 use crate::{
     account::Account,
+    craft_id::{SignInWay, is_saved_form},
     error::{Error, ErrorKind},
 };
 use craft_suite_account::Secret;
@@ -19,6 +20,11 @@ impl SavedSignIn {
     /// For a store that reads one back.
     pub fn new(account: Account, session: Secret) -> Self {
         Self { account, session }
+    }
+
+    /// The way the person signed in, which the session itself says.
+    pub fn way(&self) -> SignInWay {
+        if is_saved_form(self.session.expose()) { SignInWay::CraftId } else { SignInWay::Website }
     }
 }
 

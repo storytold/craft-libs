@@ -130,6 +130,7 @@ impl<'a> OverlayUi<'a> {
         self.show_with(popup, overlay, save, &mut body)
     }
 
+    #[inline(never)]
     fn show_with<R>(
         &mut self,
         popup: PopupHandle,
@@ -179,6 +180,7 @@ impl<'a> OverlayUi<'a> {
         self.show_container_with(popup, container, &mut body)
     }
 
+    #[inline(never)]
     fn show_container_with<C: ShowContainer, R>(
         &mut self,
         popup: PopupHandle,
@@ -239,7 +241,9 @@ impl<'a> OverlayUi<'a> {
 
 /// The style of a popup body: its surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a plain wrapper; the component that shows the popup sets its padding with `Overlay::pad`")]
 pub struct PopupBodyStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }

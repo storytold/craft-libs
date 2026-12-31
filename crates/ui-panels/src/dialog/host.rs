@@ -154,6 +154,13 @@ pub trait StackDialog: Any + Send {
     /// dialog's own Cancel button does this itself before it returns. Does nothing by default.
     fn cancelled(&mut self, _ctx: &Context) {}
 
+    /// The answer the dialog keeps when the host closes it from outside: a dialog whose own Cancel answers
+    /// [`DialogResult::Ok`] after the user saved something in it returns that answer here, before or after
+    /// [`cancelled`](Self::cancelled). `None` (the default) answers [`DialogResult::Cancel`].
+    fn answer_on_cancel(&self) -> Option<Self::Result> {
+        None
+    }
+
     /// The requests the dialog raised for its app since the last call (a list edit that takes effect at once, say),
     /// each taken once. The host keeps what is undelivered when the dialog closes, however it closes
     /// ([`DialogHost::take_actions`]). Empty by default.
@@ -310,7 +317,8 @@ trait AnyStackDialog: Send {
     fn show_erased(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<Box<dyn Any + Send>>;
     /// [`StackDialog::take_child`], unwrapped.
     fn take_child_erased(&mut self) -> Option<Box<dyn AnyStackDialog>>;
-    /// `DialogResult::<D::Result>::Cancel`, boxed, for a dialog closed from outside.
+    /// The result of a dialog closed from outside, boxed: [`StackDialog::answer_on_cancel`], else
+    /// `DialogResult::<D::Result>::Cancel`.
     fn cancelled(&self) -> Box<dyn Any + Send>;
     /// [`StackDialog::cancelled`].
     fn release(&mut self, ctx: &Context);
@@ -398,7 +406,7 @@ impl<D: StackDialog> AnyStackDialog for D {
     }
 
     fn cancelled(&self) -> Box<dyn Any + Send> {
-        Box::new(DialogResult::<D::Result>::Cancel)
+        Box::new(self.answer_on_cancel().map_or(DialogResult::Cancel, DialogResult::Ok))
     }
 
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
@@ -606,7 +614,19 @@ pub(super) fn show_in_window(ui: &mut Ui) {
     // The window opened from the host's is the dialog's own; one opened from inside the dialog is not.
     let Some(mut over) = OverSlot::with(&ctx, |slot| slot.take_if(|over| window != over.host && opener == over.host)) else { return };
     over.shown = true;
-    show_over(ui, &over.stack, &mut over.dialogs);
+    // A hosted question belongs to this window even when the app prefers separate windows.
+    // A child that explicitly requests a viewport still opens its own.
+    if crate::runtime::env::Env::of(ui).get::<super::DialogPlacement>() == super::DialogPlacement::Viewport {
+        crate::runtime::env::with_values(
+            ui,
+            |values| {
+                values.set(super::DialogPlacement::Layer);
+            },
+            |ui| show_over(ui, &over.stack, &mut over.dialogs),
+        );
+    } else {
+        show_over(ui, &over.stack, &mut over.dialogs);
+    }
     OverSlot::with(&ctx, |slot| *slot = Some(over));
 }
 
@@ -815,7 +835,7 @@ impl DialogHost {
 
     /// Opens `dialog` as a child of `parent`: shown over it, disabled with it, closed when the
     /// parent closes (a contour editor from Layer Style). Over a [`Dialog`](super::Dialog) in an OS window of its own
-    /// it shows in that window, which would cover it in the host's.
+    /// it shows in that window unless it explicitly requests a viewport of its own.
     pub fn open_child<D: StackDialog>(&mut self, dialog: D, parent: DialogId) -> DialogId {
         self.open_with_parent(Box::new(dialog), Some(parent))
     }
@@ -852,6 +872,11 @@ impl DialogHost {
         let mut pending: VecDeque<DialogId> = ids.iter().copied().collect();
         let mut shown_ids: Vec<DialogId> = Vec::with_capacity(ids.len());
         while let Some(id) = pending.pop_front() {
+            // A child requested earlier in this run can replace a dialog whose id is still pending.
+            // Retire the old opening before its successor uses the same drawing ids.
+            if !self.replaced.is_empty() {
+                self.release_replaced(&ctx);
+            }
             let place = shown_ids.len();
             shown_ids.push(id);
             let Some(at) = self.position_by_id(id) else { continue };
@@ -986,8 +1011,12 @@ impl DialogHost {
     /// Closes hidden dialogs with their accepted answers. [`run`](DialogHost::run) shows only the first dialog of an
     /// id. A hidden dialog waits for an ancestor that can finish its accepted answer to close and cancel it.
     /// Confirmation inherits the same keyed values as showing the dialog. If a dialog returns no answer, the host
-    /// leaves it open and tries the other openings.
+    /// leaves it open and tries the other openings. A measuring run finishes none: it drops what a dialog posts or
+    /// announces as it finishes, so the real run closes them.
     fn finish_hidden_accepted(&mut self, ui: &mut Ui) {
+        if crate::runtime::measure::active(ui.ctx()) {
+            return;
+        }
         let mut unfinished = Vec::new();
         while let Some(at) = (0..self.open.len()).find(|&at| {
             let dialog = &self.open[at];
@@ -1143,7 +1172,7 @@ impl DialogHost {
     }
 
     /// Closes the open `D` with [`DialogResult::Cancel`] (and its children), as Esc would, and runs
-    /// [`StackDialog::cancelled`] on each.
+    /// [`StackDialog::cancelled`] on each. A dialog with a [`StackDialog::answer_on_cancel`] answers that instead.
     pub fn cancel<D: StackDialog>(&mut self, ctx: &Context) -> bool {
         match self.position::<D>() {
             Some(at) => self.cancel_at(ctx, at),

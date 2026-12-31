@@ -13,14 +13,16 @@ use egui::{Pos2, Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SourceMarkerStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The arms.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The halo under the arms, so they read on any image.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The length of one arm from the crosshair's centre.
-    arm: f32,
+    pub arm: f32,
 }
 
 /// The clone source's crosshair at document point `at`: two arms through the view, a thin line over a thick halo.

@@ -10,6 +10,7 @@ use craft_i18n::strip_isolates;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
+use craft_ui::runtime::env::{WordRows, WordsOverride, with_env};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::sections::DialogButtonLook;
 use craft_ui::style::Variant;
@@ -215,6 +216,11 @@ pub struct DialogRig {
 
 impl DialogRig {
     pub fn open<D: StackDialog>(dialog: D) -> Self {
+        Self::open_with(dialog, WordRows::new())
+    }
+
+    /// Opens the dialog in a language that has `rows`.
+    pub fn open_with<D: StackDialog>(dialog: D, rows: WordRows) -> Self {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let waiting = RefCell::new(Some(dialog));
         let shown = host.clone();
@@ -224,7 +230,7 @@ impl DialogRig {
             if let Some(dialog) = pressed.then(|| waiting.borrow_mut().take()).flatten() {
                 host.open(dialog);
             }
-            host.run(ui);
+            with_env(ui, |overrides| overrides.words = Some(WordsOverride::Overlay(rows.clone())), |ui| host.run(ui));
         });
         fixture.room(vec2(900.0, 700.0)).frame(vec![Event::WindowFocused(true)]);
         fixture.settle();

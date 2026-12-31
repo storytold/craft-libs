@@ -35,7 +35,7 @@ use crate::text::TextField;
 use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection, SelectionChange};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
@@ -112,6 +112,20 @@ pub struct PreferencesPage<'a> {
     /// each time focus enters its row, regardless of whether the ring shows.
     #[prop(flag)]
     descriptions: bool,
+    /// Shows the description in this line of the window, whose text comes after the named row in the Tab order. While
+    /// the text has the focus, the page keeps naming its row as long as it shows the row, so the pointer resting on
+    /// another row does not take the text away.
+    #[prop(vis = "pub(super)")]
+    line: Option<LineText>,
+}
+
+/// The text of the line a window shows the description in, as the page needs it.
+#[derive(Clone, Copy)]
+pub(super) struct LineText {
+    /// The id of the text, under which the page keeps the text's place in the Tab order: after the named row.
+    pub id: Id,
+    /// The text has the keyboard focus.
+    pub reading: bool,
 }
 
 /// What a [`PreferencesPage`] reports: its response, the colour the host should pick and the page shown.
@@ -176,11 +190,12 @@ struct LineMemory {
     named: Option<String>,
 }
 
-/// Returns the description for the line under the page ([`RowsOut::described`]). The live region announces a row's
-/// description once each time focus enters the row. Only the accepted pass remembers the displayed row.
-fn description_line(ui: &Ui, cx: &mut BodyCx<'_>, rows: &RowsOut) -> Option<Label> {
+/// Returns the description for the line under the page ([`RowsOut::described`]); `reading` when the line has the focus.
+/// The live region announces a row's description once each time focus enters the row. Only the accepted pass remembers
+/// the displayed row.
+fn description_line(ui: &Ui, cx: &mut BodyCx<'_>, rows: &RowsOut, reading: bool) -> Option<Label> {
     let memory = cx.memory_at::<LineMemory>(LINE_PART).clone();
-    let named = rows.described(memory.named.as_deref());
+    let named = rows.described(memory.named.as_deref(), reading);
     if !ui.is_sizing_pass() {
         if let Some((key, description)) = rows.focused_description() {
             announce_focus_entry(ui.ctx(), cx.key(LINE_PART), cx.key((LINE_PART, key)), description.clone());
@@ -196,13 +211,13 @@ const LINE_PART: &str = "description line";
 impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
-        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None, search_slot: None, descriptions: false }
+        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None, search_slot: None, descriptions: false, line: None }
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
     /// the body's real run, so a measuring run of the body applies nothing.
     pub fn show<H: PreferencesModel + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesPageOutput {
-        let PreferencesPage { mut state, layout, automation_key, search_slot, descriptions } = self;
+        let PreferencesPage { mut state, layout, automation_key, search_slot, descriptions, line } = self;
         let key = automation_key.as_deref();
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
@@ -220,7 +235,7 @@ impl<'a> PreferencesPage<'a> {
                 work.suggestions = SuggestionMemory::default();
                 work.results = None;
                 // A pick the panel made before the window was hidden must not start its highlight in this session.
-                results::forget_session(&mut work);
+                results::forget_session(cx, &mut work);
             }
             let now = results::expire(cx, &mut work);
             if !matches!(layout, PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter) {
@@ -234,6 +249,7 @@ impl<'a> PreferencesPage<'a> {
             let folder = env.folder();
             let mut out = BodyOut { now, ..BodyOut::default() };
             out.rows.describe = descriptions;
+            out.rows.line_after = line.and_then(|line| Some((cx.memory_at::<LineMemory>(LINE_PART).named.clone()?, line.id)));
             let listed: Vec<String>;
             let page = match layout {
                 PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter => {
@@ -266,7 +282,7 @@ impl<'a> PreferencesPage<'a> {
                 }
             };
             let description = if descriptions {
-                description_line(ui, cx, &out.rows)
+                description_line(ui, cx, &out.rows, line.is_some_and(|line| line.reading))
             } else {
                 // A page that stops showing the line forgets it, so turning the line on again starts afresh.
                 if !ui.is_sizing_pass() {
@@ -499,7 +515,9 @@ fn show_body<H: PreferencesModel + ?Sized>(
         return snap;
     };
     let source = Pages(&snap.list);
-    let mut sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone());
+    let title_of = |key: &String| snap.list.iter().find(|entry| entry.id == *key).map_or_else(Label::default, |entry| entry.title.clone());
+    let mut sections =
+        SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone()).select_when_narrow(title_of);
     if look.layout.framed() {
         sections = sections.framed();
     }
@@ -507,7 +525,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
         ui,
         |key| {
             let entry = snap.list.iter().find(|entry| entry.id == *key);
-            let mut row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            let mut row = ListRow::new(title_of(key));
             if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
                 row = row.tooltip(hint);
             }
@@ -731,6 +749,9 @@ fn show_tabs<H: PreferencesModel + ?Sized>(
 fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
     let Look { words, units, layout, key } = *look;
     let classic = layout.framed();
+    if out.mark.is_some() {
+        results::note_page_top(ui);
+    }
     // A framed page list names the page beside it, and the shown tab names the page over it.
     if !classic && layout != PreferencesLayout::Tabs {
         Text::new(page.title.clone()).role(TypeRole::Title).show(ui);
@@ -895,7 +916,7 @@ fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut grou
     let mut heights = [0.0_f32; 2];
     let mut columns: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
     for at in 0..count {
-        let height = Stack::new().id_salt(("measure", at)).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
+        let height = Stack::new().id_salt(("measure", at)).with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
         let column = usize::from(heights[1] < heights[0]);
         heights[column] += height + gap;
         columns[column].push(at);

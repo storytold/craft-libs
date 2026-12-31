@@ -18,12 +18,11 @@ fn spool_error(e: impl std::fmt::Display) -> Error {
 
 /// Points to micrometres; `None` for a size no printer takes (at most 200 inches, so the
 /// conversion can't overflow).
-#[cfg(windows)]
 pub(crate) fn micrometres(points: f64) -> Option<u32> {
     (points.is_finite() && points > 0.0 && points <= 14_400.0).then(|| (points * 25_400.0 / 72.0).round() as u32)
 }
 
-#[cfg(windows)]
+/// Micrometres to points, neither rounded nor checked against the longest sheet.
 pub(crate) fn points(micrometres: u32) -> f64 {
     f64::from(micrometres) * 72.0 / 25_400.0
 }
@@ -280,7 +279,6 @@ pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
 /// one size twice, a plotter's "ARCH D" next to a custom 24 × 36 in entry; the named one is
 /// preferred (from storytold/pdfcraft#599).
-#[cfg(windows)]
 const NAMED_PAPERS: &[((f64, f64), &[&str])] = &[
     ((612.0, 792.0), &["Letter", "US Letter"]),
     ((612.0, 1008.0), &["Legal", "US Legal"]),
@@ -303,7 +301,6 @@ const NAMED_PAPERS: &[((f64, f64), &[&str])] = &[
 ];
 
 /// The usual names of a paper of this size (either way round, to half a point).
-#[cfg(windows)]
 pub(crate) fn paper_names(width: f64, height: f64) -> &'static [&'static str] {
     let (w, h) = (width.min(height), width.max(height));
     NAMED_PAPERS.iter().find(|((pw, ph), _)| (pw - w).abs() <= 0.5 && (ph - h).abs() <= 0.5).map_or(&[], |(_, names)| names)
@@ -314,7 +311,6 @@ pub(crate) fn paper_names(width: f64, height: f64) -> &'static [&'static str] {
 /// 210 x 297 mm"). After a separator, dimensions are a digit: a word is a modifier, another
 /// paper ("A4 Extra", "A4 (Extra)"), and anything joined to the name without a separator is
 /// another paper too ("A4Extra", "ARCH E1" for "ARCH E").
-#[cfg(windows)]
 pub(crate) fn names_paper(display: Option<&str>, name: &str) -> bool {
     let Some(display) = display else { return false };
     let Some(rest) = display.get(name.len()..) else { return false };
@@ -334,7 +330,6 @@ pub(crate) fn names_paper(display: Option<&str>, name: &str) -> bool {
 /// A driver paper offered for the job: its size in micrometres (as the driver lists it), its
 /// display name, and whether its option is a Print Schema keyword (`psk:ISOA4`) rather than a
 /// vendor's own.
-#[cfg(windows)]
 #[derive(Clone)]
 pub(crate) struct Paper<'a> {
     pub width: u32,
@@ -357,7 +352,6 @@ pub(crate) struct Paper<'a> {
 /// (a Letter and a Legal option share a width) are told apart by name, as full candidates are:
 /// the one named like the requested standard sheet wins, and when that leaves more than one, or
 /// none, nothing is chosen — a guess here would lay the sheets out for the wrong paper.
-#[cfg(windows)]
 pub(crate) fn matching_paper(papers: &[Paper<'_>], width: f64, height: f64) -> Option<usize> {
     let (w, h) = (micrometres(width.min(height))?, micrometres(width.max(height))?);
     let names = paper_names(width, height);
@@ -367,7 +361,8 @@ pub(crate) fn matching_paper(papers: &[Paper<'_>], width: f64, height: f64) -> O
         .filter_map(|(i, p)| {
             let (pw, ph) = (p.width.min(p.height), p.width.max(p.height));
             let off = pw.abs_diff(w).max(ph.abs_diff(h));
-            (off <= PAPER_TOLERANCE).then_some((i, p, pw.abs_diff(w) + ph.abs_diff(h)))
+            // Added up only inside the tolerance: a side below zero reads as one near `u32::MAX`.
+            (off <= PAPER_TOLERANCE).then(|| (i, p, pw.abs_diff(w) + ph.abs_diff(h)))
         })
         .collect();
     candidates.sort_by_key(|(_, p, off)| (!names.iter().any(|n| names_paper(p.name, n)), !p.keyword, *off));
@@ -398,6 +393,57 @@ pub(crate) fn matching_paper(papers: &[Paper<'_>], width: f64, height: f64) -> O
             }
         }
     }
+}
+
+/// The Print Schema keywords of the [`NAMED_PAPERS`] that have one, with the sides of the upright
+/// sheet in micrometres.
+const KEYWORD_PAPERS: &[(&str, u32, u32)] = &[
+    ("NorthAmericaLetter", 215_900, 279_400),
+    ("NorthAmericaLegal", 215_900, 355_600),
+    ("NorthAmericaTabloid", 279_400, 431_800),
+    ("ISOA5", 148_000, 210_000),
+    ("ISOA4", 210_000, 297_000),
+    ("ISOA3", 297_000, 420_000),
+    ("ISOA2", 420_000, 594_000),
+    ("ISOA1", 594_000, 841_000),
+    ("ISOA0", 841_000, 1_189_000),
+    ("NorthAmericaArchitectureASheet", 228_600, 304_800),
+    ("NorthAmericaArchitectureBSheet", 304_800, 457_200),
+    ("NorthAmericaArchitectureCSheet", 457_200, 609_600),
+    ("NorthAmericaArchitectureDSheet", 609_600, 914_400),
+    ("NorthAmericaArchitectureESheet", 914_400, 1_219_200),
+    ("NorthAmericaCSheet", 431_800, 558_800),
+    ("NorthAmericaDSheet", 558_800, 863_600),
+    ("NorthAmericaESheet", 863_600, 1_117_600),
+];
+
+/// The standard size of each of `papers` that has only one side, by its index, in the orientation
+/// the driver gives that side. `keyword` gives the Print Schema keyword of a paper whose other side
+/// is missing or zero, and `None` for one whose side can't be read. Only a paper that a job on the
+/// standard size would print on ([`matching_paper`]) is in the result: its keyword is one of
+/// [`KEYWORD_PAPERS`], its known side and its name, if any, agree with that size, no paper with
+/// both sides has it, and no second paper with one side fits as well.
+pub(crate) fn completed_sizes<'k>(papers: &[Paper<'_>], keyword: impl Fn(usize) -> Option<&'k str>) -> Vec<(usize, (u32, u32))> {
+    if !papers.iter().any(|paper| (paper.width == 0) != (paper.height == 0)) {
+        return Vec::new();
+    }
+    KEYWORD_PAPERS
+        .iter()
+        .filter_map(|&(standard, short, long)| {
+            let index = matching_paper(papers, points(short), points(long))?;
+            // The lists in points give the size to a hundredth of a point ([`MediaOffer::paper`]).
+            let rounded = |side: u32| (points(side) * 100.0).round() / 100.0;
+            if matching_paper(papers, rounded(short), rounded(long)) != Some(index) {
+                return None;
+            }
+            let paper = &papers[index];
+            if (paper.width == 0) == (paper.height == 0) || keyword(index) != Some(standard) {
+                return None;
+            }
+            let upright = if paper.height == 0 { paper.width.abs_diff(short) } else { paper.height.abs_diff(long) } <= PAPER_TOLERANCE;
+            Some((index, if upright { (short, long) } else { (long, short) }))
+        })
+        .collect()
 }
 
 fn named(node: roxmltree::Node<'_, '_>, local: &str) -> bool {
@@ -616,12 +662,11 @@ pub(crate) fn arranges_copies(xml: &str, job: &Job, pages: usize, offered: Offer
             || !kept())
 }
 
-/// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on
-/// both sides; `None` when the copies can't safely share one job: a
-/// ambiguous duplex settings (the blank backs would be guessed), several pages per
-/// sheet, binding (booklets and offset stacking included) or stapling, which would treat every
-/// copy as one document.
-#[cfg(windows)]
+/// Whether a repeated job's one-copy ticket ([`crate::sheets::Repeat`]) prints on both sides;
+/// `None` when the copies can't safely share one job: ambiguous duplex settings (the blank backs
+/// would be guessed), several pages per sheet, binding (booklets and offset stacking included) or
+/// stapling, which would treat every copy as one document.
+#[cfg(any(test, windows))]
 pub(crate) fn one_job_sides(xml: &str, require_duplex_option: bool) -> Option<bool> {
     let document = crate::xml::parse(xml).ok()?;
     let features = |names: &'static [&'static str]| {

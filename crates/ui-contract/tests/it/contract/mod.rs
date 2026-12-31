@@ -1,5 +1,6 @@
 //! The component contract and the show pipeline: the steps each shape runs, and the rules the steps keep.
 
+pub(crate) mod adjusted;
 pub(crate) mod fixes;
 pub(crate) mod gesture;
 pub(crate) mod ghost;
@@ -17,5 +18,6 @@ pub(crate) mod pointer;
 pub(crate) mod refused_set;
 pub(crate) mod reset;
 pub(crate) mod style;
+pub(crate) mod tip_room;
 pub(crate) mod tracked_bind;
 pub(crate) mod visited_type;

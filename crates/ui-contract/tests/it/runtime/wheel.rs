@@ -2,7 +2,7 @@
 
 use craft_behavior::nav::WheelCarry;
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{GESTURE_GAP, Sense, Wheel, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit};
+use craft_behavior::{GESTURE_GAP, Sense, SidewaysWheel, Wheel, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit};
 use craft_host::target::Os;
 use craft_keymap::Mods;
 use craft_ui::contract::overlay::{Anchor, Place};
@@ -391,6 +391,49 @@ fn a_folded_pinch_after_a_release_keeps_its_lines_behind_a_held_back_native_one(
     assert_eq!((panel[0].zoom_lines.y, panel[0].mods.cmd, panel[0].held.cmd), (0.5, true, true), "the panel takes the folded one: {panel:?}");
 }
 
+/// A folded Ctrl+wheel step that waits behind a press keeps its lines and modifiers in the frame that delivers it, and
+/// counts once: not in the press's own frame, and not for a step folded beside it.
+#[trial]
+fn a_folded_pinch_held_back_behind_a_press_reads_as_the_wheel_turn_it_was() {
+    let mut press = HeldPress::new(false);
+    let mut pressed_with = |before: Vec<Event>| {
+        press.fixture.advance(1.0);
+        press.turn(vec![pointer::moved(HeldPress::ON)]);
+        let (first, _) = press.turn([before, vec![pointer::press(HeldPress::ON), driver_pinch(0.5)]].concat());
+        let after = vec![pointer::moved(HeldPress::BESIDE), pointer::release(HeldPress::BESIDE), driver_pinch(0.25)];
+        let (held, panel) = press.turn(after);
+        assert_eq!((held.len(), panel.len()), (1, 1), "one share on each side: {held:?} and {panel:?}");
+        (first, held[0], panel[0])
+    };
+    for before in [vec![], vec![driver_pinch(0.125)]] {
+        let lines: Vec<f32> = before.iter().map(|_| 0.125).collect();
+        let (first, held, panel) = pressed_with(before);
+        assert_eq!(first.iter().map(|share| share.zoom_lines.y).collect::<Vec<_>>(), lines, "the step after the press waits: {first:?}");
+        assert!(held.zoom > 1.0, "CONTROL: the press takes the step that waited: {held:?}");
+        assert_eq!((held.zoom_lines.y, held.mods.cmd, held.held.cmd), (0.5, true, true), "it is still a wheel turn: {held:?}");
+        assert_eq!((panel.zoom_lines.y, panel.mods.cmd), (0.25, true), "the panel takes the step after the release alone: {panel:?}");
+    }
+}
+
+/// A pinch or a rotation reads the modifiers held as it came: one pressed after it in the same pass does not count for
+/// it, and one let go after it still does. Both count as held during the gesture.
+#[trial]
+fn a_pinch_reads_no_modifier_that_changes_after_it_in_the_pass() {
+    let changed = |held: Modifiers| Event::ModifiersChanged(held);
+    for step in [Event::Zoom(1.5), Event::Rotate(0.25)] {
+        let mut press = HeldPress::new(false);
+        press.turn(vec![pointer::moved(HeldPress::ON)]);
+        for (before, after) in [(Modifiers::NONE, Modifiers::SHIFT), (Modifiers::SHIFT, Modifiers::NONE)] {
+            press.fixture.advance(1.0);
+            press.turn(vec![changed(before)]);
+            let (held, _) = press.turn(vec![step.clone(), changed(after)]);
+            assert_eq!(held.len(), 1, "CONTROL: {step:?} reaches the component: {held:?}");
+            assert_eq!(held[0].mods.shift, before.shift, "{step:?} reads the modifiers before it: {held:?}");
+            assert!(held[0].held.shift, "Shift was down during the gesture: {held:?}");
+        }
+    }
+}
+
 /// An Alt key pressed after the release is not held for a folded Ctrl+wheel step before it.
 #[trial]
 fn a_folded_pinch_before_a_release_reads_no_alt_pressed_after_it() {
@@ -721,13 +764,34 @@ fn a_value_control_completes_a_notch_in_a_pass_whose_next_turn_is_anothers() {
 const ON_STEPPER: Pos2 = Pos2::new(100.0, 60.0);
 
 /// The notches a held value control steps by over `frames`, after half a notch down in an earlier one, and whether the
-/// last share it takes ends its turn. A notch under Shift is ten.
+/// last share it takes ends its turn. A share's vertical notches count before its horizontal ones, and a notch under
+/// Shift is ten.
 fn steps_after_half_a_notch(frames: &[&[Event]]) -> (f32, bool) {
+    let steps = steps_in_order_after_half_a_notch(frames);
+    (steps.iter().map(|(step, _)| step).sum(), steps.last().is_some_and(|(_, phase)| *phase == WheelPhase::End))
+}
+
+/// The notches and the phase of each share that `steps_after_half_a_notch` counts, from the half notch on.
+fn steps_in_order_after_half_a_notch(frames: &[&[Event]]) -> Vec<(f32, WheelPhase)> {
+    let steps = |share: &Wheel| {
+        let axis = usize::from(share.scroll.y != 0.0);
+        match share.phase {
+            WheelPhase::End | WheelPhase::Cancel => 0.0,
+            _ if share.scroll[axis] == 0.0 => 0.0,
+            _ => share.lines[axis].abs() * share.scroll[axis].signum() * if share.mods.shift { 10.0 } else { 1.0 },
+        }
+    };
+    shares_after_half_a_notch(frames).iter().map(|share| (steps(share), share.phase)).collect()
+}
+
+/// The shares that `steps_after_half_a_notch` counts, from the half notch on.
+fn shares_after_half_a_notch(frames: &[&[Event]]) -> Vec<Wheel> {
     let seen = RefCell::new(Vec::new());
     let mut show_frame = |ui: &mut Ui| {
         let control = Stepper { common: Common::new(), took: &seen }.id_salt("ending_turn_control").show(ui);
         assert!(control.rect.contains(ON_STEPPER), "CONTROL: the pointer is on the control: {:?}", control.rect);
-        register(ui.ctx(), WheelTaker::new(control.id, control.rect).vertical(true).value(true).notch(WheelNotch::Points(NOTCH)));
+        let taker = WheelTaker::new(control.id, control.rect).horizontal(true).vertical(true).value(true);
+        register(ui.ctx(), taker.notch(WheelNotch::Points(NOTCH)));
     };
     let mut runner = Frames::new();
     runner.idle(2, &mut show_frame);
@@ -738,15 +802,11 @@ fn steps_after_half_a_notch(frames: &[&[Event]]) -> (f32, bool) {
     for events in frames {
         runner.frame(events.to_vec(), &mut show_frame);
     }
-    // An end that a step of its pass holds back comes in the next one.
-    runner.frame(Vec::new(), &mut show_frame);
-    let seen = seen.borrow();
-    let steps = |share: &Wheel| match share.phase {
-        WheelPhase::End | WheelPhase::Cancel => 0.0,
-        _ if share.scroll.y == 0.0 => 0.0,
-        _ => share.lines.y.abs() * share.scroll.y.signum() * if share.mods.shift { 10.0 } else { 1.0 },
-    };
-    (seen.iter().map(steps).sum(), seen.last().is_some_and(|share| share.phase == WheelPhase::End))
+    // An end that a step of its pass holds back comes in the next one, and the steps of two turns come in a pass each.
+    for _ in 0..3 {
+        runner.frame(Vec::new(), &mut show_frame);
+    }
+    seen.take()
 }
 
 /// A value control counts each turn's notches on its own, whether the end of one and the start of the next come in one
@@ -777,6 +837,101 @@ fn a_turn_that_ends_in_a_pass_with_the_next_one_completes_its_own_part_notch() {
         assert_eq!(steps, count, "CONTROL: {name}, each event in a pass of its own");
         let together: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
         assert_eq!(steps_after_half_a_notch(&together), (count, ends), "{name}, in one pass");
+    }
+}
+
+/// A share has one set of modifiers and steps a value control along one axis. The notches of turns that differ in either
+/// still all count when one pass has the end of one and the start of the next: the later ones step the control in the
+/// passes after, ahead of what those passes bring, and the end comes last.
+#[trial]
+fn turns_of_one_pass_step_under_their_own_modifiers_and_on_their_own_axes() {
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let turn = |x: f32, y: f32, phase, mods| wheel_event(MouseWheelUnit::Point, Vec2::new(x, y) * NOTCH, phase, mods);
+    let down = |notches: f32, phase| turn(0.0, -notches, phase, Modifiers::NONE);
+    let shifted = |notches: f32, phase| turn(0.0, -notches, phase, Modifiers::SHIFT);
+    let left = |notches: f32, phase| turn(-notches, 0.0, phase, Modifiers::NONE);
+    for (name, passes, count) in [
+        ("a notch under Shift after a plain one", vec![vec![down(0.5, end), shifted(1.0, go)]], -11.0),
+        ("a plain notch after one under Shift", vec![vec![shifted(0.5, end), down(1.0, go)]], -11.0),
+        ("a notch under Shift that ends too", vec![vec![down(0.5, end), shifted(1.0, end)]], -11.0),
+        ("a notch down after one to the left", vec![vec![left(1.0, end), down(1.0, go)]], -2.0),
+        ("a notch to the left after one down", vec![vec![down(0.5, end), left(1.0, end)]], -2.0),
+        ("three turns", vec![vec![down(0.5, end), shifted(1.0, end), left(1.0, go)]], -12.0),
+        ("a plain notch in the next pass", vec![vec![down(0.5, end), shifted(1.0, go)], vec![down(1.0, go)]], -12.0),
+        ("parts over two passes", vec![vec![down(0.5, end), shifted(1.5, go)], vec![shifted(0.5, go)]], -21.0),
+        ("another turn in the next pass", vec![vec![down(0.5, end), shifted(1.0, end)], vec![down(1.0, end)]], -12.0),
+    ] {
+        let apart: Vec<&[Event]> = passes.iter().flat_map(|events| events.chunks(1)).collect();
+        let (steps, ends) = steps_after_half_a_notch(&apart);
+        assert_eq!(steps, count, "CONTROL: {name}, each event in a pass of its own");
+        let together: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
+        assert_eq!(steps_after_half_a_notch(&together), (count, ends), "{name}, in one pass");
+    }
+}
+
+/// When the notches of the turns of a pass come in a share each, a share's scroll is that of its own notches: the first
+/// one leaves out what the shares after it bring.
+#[trial]
+fn the_shares_of_two_turns_in_a_pass_scroll_by_their_own_notches() {
+    let turn = |x: f32, y: f32, phase, mods| wheel_event(MouseWheelUnit::Point, Vec2::new(x, y) * NOTCH, phase, mods);
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let (plain, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let down = Vec2::new(0.0, -1.0);
+    for (name, pass, expected) in [
+        ("under Shift", vec![turn(0.0, -0.5, end, plain), turn(0.0, -1.0, go, shift)], vec![down, down]),
+        ("back", vec![turn(0.0, -0.5, end, plain), turn(0.0, 1.0, go, plain)], vec![down, -down]),
+        ("to the left", vec![turn(0.0, -0.5, end, plain), turn(-1.0, 0.0, go, plain)], vec![down, Vec2::new(-1.0, 0.0)]),
+        ("three turns", vec![turn(0.0, -0.5, end, plain), turn(0.0, -1.0, end, shift), turn(0.0, -1.0, go, plain)], vec![down, down, down]),
+    ] {
+        let shares = shares_after_half_a_notch(&[pass.as_slice()]);
+        let steps: Vec<_> = shares.iter().filter(|share| share.lines != Vec2::ZERO).map(|share| (share.lines, share.scroll)).collect();
+        let expected: Vec<_> = expected.into_iter().map(|notches| (notches, notches * NOTCH)).collect();
+        assert_eq!(steps, expected, "{name}");
+    }
+}
+
+/// When the notches of two turns come in a share each, the last notch of the first turn steps the control in the gesture
+/// it ends, so it stays in that gesture's undo step, and the next turn's notch begins one of its own. Notches that go the
+/// same way under the same modifiers are one share, which begins the later gesture. A notch back does not cancel the one
+/// before it, which can be at a limit. A turn that begins with only part of a notch starts with its first whole one.
+#[trial]
+fn the_notches_of_two_turns_in_a_pass_step_in_order() {
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let down = |notches: f32, phase, mods| wheel_event(MouseWheelUnit::Point, Vec2::new(0.0, -notches * NOTCH), phase, mods);
+    let (plain, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let last = (-1.0, WheelPhase::Move);
+    for (name, passes, expected) in [
+        ("a notch under Shift", vec![vec![down(0.5, end, plain), down(1.0, go, shift)]], vec![last, (-10.0, WheelPhase::Start)]),
+        ("a notch back", vec![vec![down(0.5, end, plain), down(-1.0, go, plain)]], vec![last, (1.0, WheelPhase::Start)]),
+        (
+            "a notch the same way and one under Shift",
+            vec![vec![down(0.5, end, plain), down(1.0, end, plain), down(1.0, go, shift)]],
+            vec![(-2.0, WheelPhase::Start), (-10.0, WheelPhase::Start)],
+        ),
+        (
+            "a notch back in the next pass",
+            vec![vec![down(0.5, end, plain), down(1.0, go, shift)], vec![down(-1.0, go, shift)]],
+            vec![last, (-10.0, WheelPhase::Start), (10.0, WheelPhase::Move)],
+        ),
+        (
+            "part of a notch",
+            vec![vec![down(0.5, end, plain), down(0.25, go, plain)], vec![down(0.75, go, plain)], vec![down(1.0, go, plain)]],
+            vec![last, (-1.0, WheelPhase::Start), (-1.0, WheelPhase::Move)],
+        ),
+        (
+            "part of a notch, and a third turn that begins as it is whole",
+            vec![vec![down(0.5, end, plain), down(0.25, go, plain)], vec![down(0.75, end, plain), down(-1.0, go, plain)]],
+            vec![last, (-1.0, WheelPhase::Start), (1.0, WheelPhase::Start)],
+        ),
+        (
+            "a notch under Shift and part of a notch",
+            vec![vec![down(0.5, end, plain), down(1.0, end, shift), down(0.25, go, plain)], vec![down(0.75, go, plain)]],
+            vec![last, (-10.0, WheelPhase::Start), (-1.0, WheelPhase::Start)],
+        ),
+    ] {
+        let passes: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
+        let steps: Vec<_> = steps_in_order_after_half_a_notch(&passes).into_iter().filter(|(step, _)| *step != 0.0).collect();
+        assert_eq!(steps, expected, "{name}");
     }
 }
 
@@ -1353,6 +1508,37 @@ fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
     fixture.advance(1.0);
     let alt = step(&mut fixture, vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, Modifiers::ALT)]);
     assert!(alt.len() == 1 && near(alt[0].zoom_lines, Vec2::new(0.0, 1.0)), "one notch at three times the speed: {alt:?}");
+}
+
+/// A timeline turns the zoom wheel into a scroll. Under a dock over the canvas it does not reach that wheel, so the list
+/// in the dock is not scrolled by it.
+#[trial]
+fn a_covered_sideways_zone_leaves_the_zoom_wheel_of_the_dock_over_it_alone() {
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let [timeline, dock, list] = ["covered_timeline", "covering_dock", "list_in_the_dock"].map(Id::unique);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+    let scrolled = |covers: bool| {
+        let read = Cell::new((None, None));
+        let mut show_frame = |ui: &mut Ui| {
+            let zone = WheelTaker::new(timeline, rect).horizontal(true).vertical(true).zoom(true).sideways(Some(SidewaysWheel::Command));
+            register(ui.ctx(), zone);
+            if covers {
+                register(ui.ctx(), WheelTaker::new(dock, rect).covers(true));
+                register(ui.ctx(), WheelTaker::new(list, rect).vertical(true).scrolls(true));
+            }
+            read.set((take(ui.ctx(), timeline), take(ui.ctx(), list)));
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show_frame);
+        frames.hold(ctrl);
+        frames.frame(vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, -1.0), TouchPhase::Move, ctrl)], &mut show_frame);
+        let moves = |share: Option<Vec2>| share.is_some_and(|scroll| scroll.y != 0.0);
+        let (timeline, list) = read.get();
+        (moves(timeline), moves(list))
+    };
+    assert_eq!(scrolled(false), (true, false), "CONTROL: the bare timeline scrolls by the zoom wheel");
+    assert_eq!(scrolled(true), (false, false), "under the dock it does not, and neither does the list over it");
 }
 
 #[trial]
@@ -2758,4 +2944,138 @@ fn direct_precise_input_cancels_only_older_motion_on_its_axis() {
     // A press drops every ease.
     assert_eq!(step(&mut frames, vec![pointer::press(at.get())]), Vec2::ZERO, "a press stops the owed motion");
     assert_eq!(step(&mut frames, vec![pointer::release(at.get())]), Vec2::ZERO);
+}
+
+#[trial]
+fn a_finger_scroll_keeps_the_modifiers_it_began_with_to_its_end_and_through_its_momentum() {
+    // egui reports ⌘ as `mac_cmd` and `command` on macOS, and the Ctrl key as `ctrl` and `command` elsewhere.
+    let cmd = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    const SCROLLS: (bool, bool) = (true, false);
+    const ZOOMS: (bool, bool) = (false, true);
+    // macOS reports the fingers and the momentum run after them; Wayland reports the fingers' phases with no source.
+    for (os, key, fingers) in [(Os::Mac, cmd, MouseWheelSource::Trackpad), (Os::Linux, ctrl, MouseWheelSource::Unknown)] {
+        let region = Id::unique("held_region");
+        let view = Id::unique("held_view");
+        let seen: Rc<RefCell<Vec<(Id, Wheel)>>> = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let ctx = ui.ctx();
+            register(ctx, WheelTaker::new(region, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))).vertical(true).scrolls(true));
+            // A view that takes only the zoom share, as a zoomable preview inside a scrolling page does.
+            let zooms = WheelTaker::for_sense(view, Rect::from_min_size(Pos2::new(100.0, 75.0), Vec2::new(200.0, 150.0)), Sense::WHEEL_ZOOM);
+            register(ctx, zooms.expect("WHEEL_ZOOM registers a wheel taker"));
+            for id in [region, view] {
+                if let Some(share) = take_share(ctx, id) {
+                    log.borrow_mut().push((id, share));
+                }
+            }
+        });
+        fixture.os(os);
+        fixture.settle();
+        fixture.frame(vec![pointer::moved(Pos2::new(200.0, 150.0))]);
+        seen.borrow_mut().clear();
+        // Whether a frame of `events` scrolled the region, and whether it zoomed the view.
+        let step = |fixture: &mut Fixture, events: Vec<Event>| -> (bool, bool) {
+            fixture.frame(events);
+            let shares = std::mem::take(&mut *seen.borrow_mut());
+            let scrolled = shares.iter().any(|(id, share)| *id == region && share.scroll != Vec2::ZERO);
+            let zoomed = shares.iter().any(|(id, share)| *id == view && share.zoom != 1.0);
+            (scrolled, zoomed)
+        };
+        let finger = |phase: TouchPhase, dy: f32, modifiers: Modifiers| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, dy),
+            phase,
+            modifiers,
+            source: fingers,
+        };
+        let momentum = |phase: TouchPhase, dy: f32, modifiers: Modifiers| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, dy),
+            phase,
+            modifiers,
+            source: MouseWheelSource::Momentum,
+        };
+        let notch = |modifiers: Modifiers| Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            phase: TouchPhase::Move,
+            modifiers,
+            source: if os == Os::Mac { MouseWheelSource::Wheel } else { MouseWheelSource::Unknown },
+        };
+        let mac = os == Os::Mac;
+
+        // A plain flick, then the zoom key pressed while its momentum runs: the momentum scrolls to its end.
+        if mac {
+            assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, Modifiers::NONE)]), SCROLLS, "a plain swipe scrolls");
+            assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Move, -10.0, Modifiers::NONE)]), SCROLLS);
+            step(&mut fixture, vec![finger(TouchPhase::End, 0.0, Modifiers::NONE)]);
+            assert_eq!(step(&mut fixture, vec![momentum(TouchPhase::Start, -8.0, Modifiers::NONE)]), SCROLLS, "its momentum scrolls");
+            fixture.hold(key);
+            for _ in 0..3 {
+                assert_eq!(step(&mut fixture, vec![momentum(TouchPhase::Move, -6.0, key)]), SCROLLS, "⌘ pressed during the momentum: it scrolls on");
+            }
+            assert!(!step(&mut fixture, vec![momentum(TouchPhase::End, 0.0, key)]).1, "its end zooms nothing");
+            fixture.hold(Modifiers::NONE);
+            fixture.advance(GESTURE_GAP);
+        }
+
+        // The zoom key pressed while the fingers still move: the swipe stays a scroll; a pinch during it still zooms.
+        assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, Modifiers::NONE)]), SCROLLS, "{os:?}: a plain swipe scrolls");
+        fixture.hold(key);
+        assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Move, -10.0, key)]), SCROLLS, "{os:?}: the key pressed mid-swipe: it scrolls on");
+        assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Move, -10.0, key)]), SCROLLS, "{os:?}");
+        assert!(step(&mut fixture, vec![Event::Zoom(1.1)]).1, "{os:?}: a pinch zooms whatever the swipe holds");
+        assert!(!step(&mut fixture, vec![finger(TouchPhase::End, 0.0, key)]).1, "{os:?}: its end zooms nothing");
+
+        // The key held before the fingers land: the swipe zooms throughout, after the key's release and through its
+        // momentum too. The next swipe reads the keys afresh, also one that lands while the momentum runs.
+        fixture.advance(GESTURE_GAP);
+        assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, key)]), ZOOMS, "{os:?}: a swipe begun with the key held zooms");
+        assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Move, -10.0, key)]), ZOOMS, "{os:?}");
+        fixture.hold(Modifiers::NONE);
+        assert_eq!(
+            step(&mut fixture, vec![finger(TouchPhase::Move, -10.0, Modifiers::NONE)]),
+            ZOOMS,
+            "{os:?}: the key released mid-swipe: it zooms on"
+        );
+        step(&mut fixture, vec![finger(TouchPhase::End, 0.0, Modifiers::NONE)]);
+        if mac {
+            assert_eq!(step(&mut fixture, vec![momentum(TouchPhase::Start, -8.0, Modifiers::NONE)]), ZOOMS, "its momentum zooms on");
+            assert_eq!(step(&mut fixture, vec![momentum(TouchPhase::Move, -6.0, Modifiers::NONE)]), ZOOMS);
+            step(&mut fixture, vec![momentum(TouchPhase::End, 0.0, Modifiers::NONE)]);
+        }
+        assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, Modifiers::NONE)]), SCROLLS, "{os:?}: the next swipe reads its own keys");
+        step(&mut fixture, vec![finger(TouchPhase::End, 0.0, Modifiers::NONE)]);
+        if mac {
+            step(&mut fixture, vec![momentum(TouchPhase::Start, -8.0, Modifiers::NONE)]);
+            fixture.hold(key);
+            step(&mut fixture, vec![momentum(TouchPhase::End, 0.0, key)]);
+            assert_eq!(step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, key)]), ZOOMS, "fingers that land on the momentum with ⌘ held zoom");
+            fixture.hold(Modifiers::NONE);
+            step(&mut fixture, vec![finger(TouchPhase::End, 0.0, Modifiers::NONE)]);
+        }
+
+        // The window loses focus while the fingers move, as with Cmd+Space: the scroll goes on as what it was.
+        let on = |mods: Modifiers| if mac { momentum(TouchPhase::Start, -6.0, mods) } else { finger(TouchPhase::Move, -6.0, mods) };
+        for (began, pressed, goes_on) in [(Modifiers::NONE, key, SCROLLS), (key, Modifiers::NONE, ZOOMS)] {
+            fixture.advance(GESTURE_GAP);
+            fixture.hold(began);
+            let start = step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, began)]);
+            fixture.hold(pressed);
+            let blurred = step(&mut fixture, vec![pointer::window_blurred(), finger(TouchPhase::Move, -10.0, pressed)]);
+            let back = step(&mut fixture, vec![Event::WindowFocused(true), pointer::moved(Pos2::new(200.0, 150.0)), on(pressed)]);
+            assert_eq!((start, blurred, back), (goes_on, goes_on, goes_on), "{os:?}: a scroll the window loses focus in, begun with {began:?}");
+        }
+
+        // A wheel reports no phases: each notch counts with the keys held at it, one notch after another.
+        fixture.advance(GESTURE_GAP);
+        let keys = if mac { vec![cmd, Modifiers::CTRL] } else { vec![ctrl] };
+        for held in keys {
+            assert_eq!(step(&mut fixture, vec![notch(Modifiers::NONE)]), SCROLLS, "{os:?}: a plain notch scrolls");
+            assert_eq!(step(&mut fixture, vec![notch(held)]), ZOOMS, "{os:?}: a notch with {held:?} zooms");
+            assert_eq!(step(&mut fixture, vec![notch(Modifiers::NONE)]), SCROLLS, "{os:?}: the next plain notch scrolls");
+        }
+    }
 }
