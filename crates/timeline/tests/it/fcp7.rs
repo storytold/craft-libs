@@ -923,6 +923,54 @@ fn stereo_halves_with_different_filters_stay_two_clips() {
     assert_eq!(balances(&fcp7_import(&doc(""), None).0), vec![0.0]);
 }
 
+/// Halves that do not play the two channels of one stereo source at one place stay two clips, each with its own channel: as one
+/// clip, a side would be lost or moved, or every channel of a multichannel file would play.
+#[trial]
+fn halves_that_are_not_one_stereo_source_stay_two_clips() {
+    let pair = split_stereo_doc("").replace("<clipitem ", r#"<clipitem premiereChannelType="stereo" "#);
+    let channels = |doc: &str| -> Vec<Vec<u16>> {
+        let (imp, _) = fcp7_import(doc, None);
+        let id = imp.sequences.iter().copied().find(|s| imp.project.item(*s).is_some_and(|i| i.name == "S")).unwrap();
+        imp.project.sequence(id).unwrap().tracks(TrackKind::Audio).iter().flat_map(|t| &t.items).map(|c| c.source_channels.clone()).collect()
+    };
+    assert_eq!(channels(&pair), [Vec::<u16>::new()], "the plain pair is one clip");
+
+    let six = pair.replace("<channelcount>2<", "<channelcount>6<");
+    assert_eq!(channels(&six), [[0], [1]], "a multichannel file");
+
+    let (left, right) = pair.split_once(r#"<track currentExplodedTrackIndex="1""#).unwrap();
+    let join = |left: &str, right: &str| format!(r#"{left}<track currentExplodedTrackIndex="1"{right}"#);
+    let ticks = |t: i64| format!("<out>48</out><pproTicksIn>{t}</pproTicksIn>");
+    let moved = join(&left.replace("<out>48</out>", &ticks(0)), &right.replace("<out>48</out>", &ticks(1_000_000)));
+    assert_eq!(channels(&moved), [[0], [1]], "a source offset of less than a frame");
+    let rated = join(left, &right.replace(RATE, "<rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>"));
+    assert_eq!(channels(&rated), [[0], [1]], "a clip rate of its own");
+
+    let nest =
+        |id: &str| format!(r#"<sequence id="{id}"><name>{id}</name><duration>48</duration>{RATE}<media><audio><track/></audio></media></sequence>"#);
+    let (before, file) = left.split_once("<file ").unwrap();
+    let after = file.split_once("</file>").unwrap().1;
+    let nested = join(&format!("{before}{}{after}", nest("nest-a")), &right.replace(r#"<file id="file-1"/>"#, &nest("nest-b")));
+    assert_eq!(channels(&nested).len(), 2, "two nested sequences");
+}
+
+/// A link that only the right half declares still ties the stereo clip to its picture.
+#[trial]
+fn a_link_of_the_right_half_alone_is_kept() {
+    let link = "<link><linkclipref>clipitem-9</linkclipref></link>";
+    let video = format!(
+        r#"<media><video><track><clipitem id="clipitem-9"><name>pic</name>{RATE}<start>0</start><end>48</end><in>0</in><out>48</out>
+    <file id="file-9"><name>pic.mov</name><pathurl>file://localhost/media/pic.mov</pathurl>{RATE}<duration>48</duration><media><video/></media></file></clipitem></track></video><audio>"#
+    );
+    let doc = split_stereo_doc("").replace("<clipitem ", r#"<clipitem premiereChannelType="stereo" "#).replacen("<media><audio>", &video, 1);
+    let doc = doc.replace("<trackindex>2</trackindex></sourcetrack>", &format!("<trackindex>2</trackindex></sourcetrack>{link}"));
+    let (imp, _) = fcp7_import(&doc, None);
+    let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+    let (picture, sound) = (&seq.tracks(TrackKind::Video)[0].items[0], &seq.tracks(TrackKind::Audio)[0].items);
+    assert_eq!(sound.len(), 1, "the pair is one clip");
+    assert!(picture.link.is_some() && picture.link == sound[0].link, "{:?} {:?}", picture.link, sound[0].link);
+}
+
 /// A `timebase` near `i64::MAX` made a rate of ~9e18 per second: with `ntsc` the importer multiplied it by
 /// 1000 (overflow), without it the export overflowed adding 1 to a clamped frame index. The timebase is
 /// limited instead, and the document imports and exports.

@@ -146,8 +146,8 @@ struct Imp<'a, 'c, 'r> {
     split_files: HashSet<(String, String)>,
     /// The key of the sequence each clip item is in (the innermost one), by the clip item's node.
     clip_seqs: HashMap<usize, String>,
-    /// The left halves of the stereo clips read as one clip, by node: the clip item id of the right half (see [`right_halves`]).
-    right_halves: HashMap<usize, String>,
+    /// The left halves of the stereo clips read as one clip, by node: the clip item of the right half (see [`right_halves`]).
+    right_halves: HashMap<usize, Node<'a>>,
 }
 
 /// The 1-based `sourcetrack/trackindex` of an audio clip item.
@@ -161,8 +161,9 @@ fn audio_track_index(c: Node) -> Option<i64> {
 
 /// Premiere writes a stereo track as two tracks, one for each channel, with a clip item on both for every stereo clip.
 /// When `right` only repeats clips of `left`, the two are one track: the clip items of `left` that have a right half, by
-/// node, with the id of that half. `None` when something on `right` would be lost, such as a filter of its own.
-fn right_halves(left: Node, right: Node) -> Option<HashMap<usize, String>> {
+/// node, with that half. `None` when something on `right` would be lost, such as a filter of its own, or when a file (looked
+/// up in `files`) has more channels than the two.
+fn right_halves<'a>(left: Node<'a>, right: Node<'a>, files: &HashMap<String, Node<'a>>) -> Option<HashMap<usize, Node<'a>>> {
     let is_half = |t: Node, index: &str| {
         t.attribute("premiereTrackType") == Some("Stereo")
             && t.attribute("totalExplodedTrackCount") == Some("2")
@@ -171,7 +172,17 @@ fn right_halves(left: Node, right: Node) -> Option<HashMap<usize, String>> {
     if !is_half(left, "0") || !is_half(right, "1") || ["enabled", "locked"].iter().any(|n| child_bool(left, n) != child_bool(right, n)) {
         return None;
     }
-    let place = |c: Node| (["start", "end", "in", "out", "enabled"].map(|n| child_text(c, n).map(str::to_string)), child(c, "file").map(node_key));
+    // What decides where a clip item sits and what it plays, as `clip_item` and `clip_media` read it.
+    let place = |c: Node| {
+        let times = ["start", "end", "in", "out", "pproTicksIn", "pproTicksOut", "enabled"].map(|n| child_text(c, n).map(str::to_string));
+        (times, read_rate(c), ["file", "sequence"].map(|n| child(c, n).map(node_key)))
+    };
+    let is_two_channel = |c: Node<'a>| {
+        let Some(file) = child(c, "file") else { return true };
+        let def = if elements(file).next().is_some() { Some(file) } else { files.get(&node_key(file)).copied() };
+        let audio = def.and_then(|d| child(d, "media")).and_then(|m| child(m, "audio"));
+        audio.is_some_and(|a| child_i64(a, "channelcount").unwrap_or(2) == 2)
+    };
     let is_channel = |c: Node, index: i64| c.attribute("premiereChannelType") == Some("stereo") && audio_track_index(c) == Some(index);
     let mut lefts: HashMap<_, Node> = children(left, "clipitem").filter(|c| is_channel(*c, 1)).map(|c| (place(c), c)).collect();
     let transitions: HashSet<Vec<_>> = children(left, "transitionitem").map(|t| content(t).collect()).collect();
@@ -179,11 +190,11 @@ fn right_halves(left: Node, right: Node) -> Option<HashMap<usize, String>> {
     for c in elements(right) {
         match c.name() {
             "clipitem" => {
-                let l = lefts.remove(&place(c)).filter(|_| is_channel(c, 2))?;
+                let l = lefts.remove(&place(c)).filter(|l| is_channel(c, 2) && is_two_channel(*l))?;
                 if !same_content(l, c, "filter") || !same_content(l, c, "marker") {
                     return None;
                 }
-                halves.insert(l.id(), node_key(c));
+                halves.insert(l.id(), c);
             }
             "transitionitem" if !transitions.contains(&content(c).collect::<Vec<_>>()) => return None,
             "generatoritem" => return None,
@@ -499,7 +510,7 @@ impl<'a> Imp<'a, '_, '_> {
             let mut ti = 0;
             while let Some(tn) = nodes.next() {
                 if kind == TrackKind::Audio
-                    && let Some(halves) = nodes.peek().and_then(|next| right_halves(tn, *next))
+                    && let Some(halves) = nodes.peek().and_then(|next| right_halves(tn, *next, &self.files))
                 {
                     self.right_halves.extend(halves);
                     nodes.next();
@@ -561,7 +572,7 @@ impl<'a> Imp<'a, '_, '_> {
                         // Only placed clips can be link targets.
                         self.xml_clip_ids.insert((seq_id, node_key(c)), clip);
                         if let Some(right) = self.right_halves.get(&c.id()) {
-                            self.xml_clip_ids.insert((seq_id, right.clone()), clip);
+                            self.xml_clip_ids.insert((seq_id, node_key(*right)), clip);
                         }
                         if !refs.is_empty() {
                             self.links.push(PendingLink { seq: seq_id, kind, track: ti, clip, refs });
@@ -700,7 +711,8 @@ impl<'a> Imp<'a, '_, '_> {
         for f in c.children().filter(|x| x.has_tag_name("filter")) {
             self.filter(&mut ti, f, rate, frame, src_frame);
         }
-        let refs: Vec<String> = children(c, "link").filter_map(|l| child_text(l, "linkclipref")).map(str::to_string).collect();
+        let halves = std::iter::once(c).chain(self.right_halves.get(&c.id()).copied());
+        let refs: Vec<String> = halves.flat_map(|h| children(h, "link")).filter_map(|l| child_text(l, "linkclipref")).map(str::to_string).collect();
         Some((ti, refs))
     }
 
