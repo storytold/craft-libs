@@ -4936,6 +4936,7 @@ dependencies = [
  "craft-tiff",
  "craft-wayland",
  "craft-win32",
+ "dispatch2",
  "fmv-macos-events",
  "futures-lite",
  "getrandom 0.3.4",

@@ -3,7 +3,8 @@
 //! (the `display` module), opening a window for a picture above the others, the pointer message hooks and pen flags for
 //! pen tablet input (`pointer_hooks`), whether the other end of a pipe is open (`pipe`), the owner and access list of
 //! files (`security`), ending the reads and writes that wait on a socket (`socket`), a printer's driver and raw print
-//! jobs (`spooler`), and the text caret's blink time. Windows only; the crate is empty elsewhere.
+//! jobs (`spooler`), the processor that Windows runs on (`system`), the volume behind a folder (`volume`), and the text
+//! caret's blink time. Windows only; the crate is empty elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -25,6 +26,8 @@ pub mod pointer_hooks;
 pub mod security;
 pub mod socket;
 pub mod spooler;
+pub mod system;
+pub mod volume;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
@@ -334,8 +337,12 @@ fn system_dpi(window: &w::HWND) -> Option<u32> {
 
 /// The effective DPI of the monitor `window` is mostly on, where the system tells it (Windows 8.1 and later).
 fn monitor_dpi(window: &w::HWND) -> Option<u32> {
+    dpi_of_monitor(&window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST))
+}
+
+/// The effective DPI of `monitor`, where the system tells it (Windows 8.1 and later).
+fn dpi_of_monitor(monitor: &w::HMONITOR) -> Option<u32> {
     let dpi_for_monitor = (*DPI_FOR_MONITOR)?;
-    let monitor = window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST);
     let (mut x, mut y) = (0, 0);
     // SAFETY: `x` and `y` are live locals the function writes; 0 is `MDT_EFFECTIVE_DPI`; the system validates the
     // monitor handle.

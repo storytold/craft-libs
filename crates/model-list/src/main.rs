@@ -1,4 +1,5 @@
 //! `model-list-check`: whether the entries of the model list are right. README.md describes it.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::process::ExitCode;
 

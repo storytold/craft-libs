@@ -83,10 +83,11 @@ jobs:
         done
         cargo run --locked -q -p craft-design-lint -- time-bounds || failed=1
         cargo fmt --check || failed=1
-        # The manifest of `craft` lists every crate's features. Its test reads all manifests, whichever crate changed.
+        # The manifest of `craft` lists every crate's features, and every crate has the same lints. The tests of both read
+        # all crates, whichever one changed.
         manifests=$(git diff --name-only "$TEST_LINT_BASE" HEAD -- 'crates/*/Cargo.toml')
         if [ -n "$manifests" ]; then
-          cargo test --locked -q -p craft --tests -- integration::features || failed=1
+          cargo test --locked -q -p craft --tests -- integration::features integration::lints || failed=1
         fi
         if [ "${#packages[@]}" -gt 0 ]; then
           python3 scripts/ci-deny-warnings.py cargo clippy "${packages[@]}" --all-targets --locked -- -D warnings || failed=1

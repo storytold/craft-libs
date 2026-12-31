@@ -178,10 +178,15 @@ fn convert_url(
     // and will become node-specific.
     let cacheable = units == Units::UserSpaceOnUse && primitive_units == Units::UserSpaceOnUse;
     if cacheable {
-        if let Some(filter) = cache.filters.get(node.element_id()) {
+        // Craft patch (shared definitions in several viewports).
+        if let Some(filter) = cache
+            .shared_id(node, state)
+            .and_then(|id| cache.filters.get(id))
+        {
             return Ok(Some(filter.clone()));
         }
     }
+    let reads = state.view_box_reads.get();
 
     let rect = NonZeroRect::from_xywh(
         resolve_number(
@@ -250,7 +255,8 @@ fn convert_url(
 
     let mut id = NonEmptyString::new(node.element_id().to_string()).ok_or(())?;
     // Generate ID only when we're parsing `objectBoundingBox` filter for the second time.
-    if !cacheable && cache.filters.contains_key(id.get()) {
+    // Craft patch (shared definitions in several viewports): or one that another viewport changes.
+    if cache.filters.contains_key(id.get()) {
         id = cache.gen_filter_id();
     }
     let id_copy = id.get().to_string();
@@ -261,7 +267,10 @@ fn convert_url(
         primitives,
     });
 
-    cache.filters.insert(id_copy, filter.clone());
+    cache.filters.insert(id_copy.clone(), filter.clone());
+    if cacheable {
+        cache.share(node, state, reads, id_copy);
+    }
 
     Ok(Some(filter))
 }
