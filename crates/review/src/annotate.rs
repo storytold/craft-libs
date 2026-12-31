@@ -183,13 +183,15 @@ pub enum HandleRule {
 /// The knee of a callout stays at least this far from its box, in canvas document units.
 pub const CALLOUT_KNEE_GAP: f64 = 12.0 * 96.0 / 72.0;
 
-/// A move of at most this many page units is a slip, not a move.
+/// A move of at most this many screen points is a slip, not a move. A screen point is one egui point, so the
+/// distance does not change with zoom or display scale; at zoom 1 it equals page units.
 pub const SLIP_MOVE: f64 = 2.0;
 
-/// A resize of at most this many page units is a slip, not a resize.
+/// A resize of at most this many screen points is a slip, not a resize (see [`SLIP_MOVE`]).
 pub const SLIP_RESIZE: f64 = 4.0;
 
-/// The smallest side of a shape the tool keeps, in page units.
+/// The smallest side of a shape the tool keeps: this many screen points, or this many page units when that is fewer
+/// (zoomed out). At zoom 1 both are the same.
 pub const MIN_SHAPE: f64 = 2.0;
 
 /// The Shift rule of a point drag or drawn line, held from its anchor point.
