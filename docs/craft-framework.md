@@ -602,9 +602,9 @@ A component one app needs starts in that app. When a second app needs it, it mov
 
 #### Your app's rules in a shared control
 
-Import `HookProps` from `craft_ui::contract` to set `before_input` and `before_edit` on any control. A hook only decides, because a pass can run twice. Your app acts on the control's response.
+Import `HookProps` from `craft_ui::contract` to set `before_input` and `before_edit` on any control. A hook only decides, because a pass can run twice. Your app acts on the control's response. A hook captures plain copies of what it needs, or an atomic or a mutex if it must record something.
 
-**Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text nor the text of an input method.
+**Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text nor the text of an input method. It hears the input of its own control, not that of a control inside: a hook on a `SliderField` hears nothing of what is typed in its number field.
 
 ```rust
 /// Up and Down step the number to the next whole one, and its text is selected, so the next digit replaces it.
@@ -626,15 +626,15 @@ for taken in input_for_app(&out.edit.response) {
 | `ControlOnly` | The control gets it, and the dialog around the control doesn't. |
 | `App` | Your app takes it. `input_for_app` lists it after the control is shown. |
 | `Around` | The control doesn't see it. The dialog does. |
-| `Instead(intent)` | The control gets another input, such as `Intent::Open` for a click. |
+| `Instead(intent)` | The control gets another input, such as `Intent::Open` for a click. In a text, it does what its own key or typing does: a key can type a text, and a letter can delete, move the caret or press Enter. |
 
 - `input.draft` is the text being typed.
-- `input_for_app` lists only what the reply `App` took. To act after another reply too, note it in a `Cell` that your view makes in the same pass: a font size whose click opens its list (`Instead(Intent::Open)`) then calls `select_text`.
+- `input_for_app` lists only what the reply `App` took. To act after another reply too, note it in an `AtomicBool` that your view makes in the same pass: a font size whose click opens its list (`Instead(Intent::Open)`) then calls `select_text`.
 - `select_text` selects a field's whole text in its next pass. It works for a control that is a text field itself, such as `NumberField` or `TextField`.
 - A screen reader's click arrives as `Intent::Activate`, as a mouse click and the key that activates the control do. The hook can't tell them apart, so give each the same answer.
 - Menu letters and shortcuts run before any control. The hook isn't asked about them.
 
-**An edit, before it is applied.** The hook accepts the new value, gives another one or refuses it. This is the way to correct a typed value: the text stays as typed until the user presses Enter or leaves the field.
+**An edit, before it is applied.** The hook accepts the new value, gives another one or refuses it. This is the way to correct a value: typed text stays as typed until the user presses Enter or leaves the field, and a drag runs on through the corrected values.
 
 ```rust
 /// Multiples of five: typing 4 and 2 shows "42" over the value 40, and Enter shows "40".
@@ -642,10 +642,28 @@ NumberField::new("Angle", Bind::bound(angle)).before_edit(|edit| EditReply::Use(
 ```
 
 - The rule must accept its own corrections: given a value it returned, it returns the same value. It is asked again when the edit ends.
-- In a control built around number fields (`SliderField`, `UnitSelect`, `LinkedFields`), set such a rule on the `NumberField` inside, with a `Change` (below). On the control itself, a corrected value replaces the text while the user types: 4 becomes "5", and the 2 then makes it "52".
+- **Correct a value on the control the user edits, not on one around it.** The rule for every control that shows another control over its own value and adopts its edits: its own `before_edit` can refuse, for typed values and for drags, but it can't correct. A correction there breaks the edit off. Typing 4 and 2 gives 50, not 40, because the 4 becomes "5" and the 2 makes it "52". A drag ends at its first corrected value. A debug build logs a warning. `SliderField`, `UnitSelect`, `LinkedFields` and `LevelsEditor` are such controls. A `NumberField` with a popup slider is not: the rule on the field covers its slider.
+- For those controls, set the rule on each control inside, with a `Change`. A `SliderField` needs two, one for its number field and one for its slider:
+
+```rust
+fn fives(value: f64) -> f64 {
+    (value / 5.0).round() * 5.0
+}
+
+static TYPED: Change<NumberField<'static, Option<f64>>> =
+    NumberField::change("myapp.fives-typed", |field, _| field.before_edit(|edit| EditReply::Use(edit.new.map(fives))));
+static DRAGGED: Change<Slider<'static>> =
+    Slider::change("myapp.fives-dragged", |slider, _| slider.before_edit(|edit| EditReply::Use(fives(*edit.new))));
+
+with_env(ui, |scope| _ = scope.change(&TYPED).change(&DRAGGED), |ui| {
+    SliderField::new("Angle", Bind::bound(angle), 0.0..=90.0).show(ui)
+});
+```
+
+- A control without a value of its own, such as `ZoomField` or `ConstraintFields`, has no edits to ask about. Set the rule on the number fields inside.
 - `edit.old` is the value before, `edit.mods` the modifiers held, and `edit.cause` says what made the edit: typing, a key, the wheel, the pointer, a screen reader or something else.
 - `edit.step` is what one key press or wheel notch adds in a number field. Other edits have none.
-- The control's own check, `Bind::check`, runs after the hook, so a value can't leave its range.
+- The control's own check, `Bind::check`, runs after the hook. Nothing else does: a value the hook gives is not held to the control's range, so a rule that can leave it clamps its result. A number that is not finite refuses the edit.
 
 **A number's text.** A `ValueText` reads and writes the numbers of a field. `cx.read` and `cx.write` are the field's own way, so your app changes only its part. Sums, the decimal mark, ranges and steps still work.
 
@@ -658,7 +676,7 @@ static LENGTHS: ValueText = ValueText::new("myapp.lengths", |text, cx| cx.read(&
 NumberField::new("Width", Bind::bound(width)).unit_kind(UnitKind::Inches).value_text(&LENGTHS)
 ```
 
-- `decimals` gives the least and most decimals. The field's keys and wheel follow them: Alt+Up under "12%" goes to 13, not to a hidden 12.1. A field with decimals or a codec of its own keeps those.
+- `decimals` gives the least and most decimals. The field's keys and wheel follow them: Alt+Up under "12%" goes to 13, not to a hidden 12.1. A field with decimals or a codec of its own keeps those, as do the fields of `UnitSelect` and `ZoomField` and the sizes of `ConstraintFields`.
 - `SliderField`, `UnitSelect`, `LinkedFields`, `ZoomField` and `ConstraintFields` have `value_text` too. It sets the text of their number fields, not what a screen reader reads for a slider.
 - `NumberField::text_options` changes an option of the field's text that has no setter on the field, such as `text.keeps_rejected = true`.
 

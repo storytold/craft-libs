@@ -2047,7 +2047,7 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub fn map<U>(self, f: impl Fn(T) -> U) -> EditEvents<U>`. Maps the carried values of every event.
   - `pub fn filter_map<U>(self, f: impl Fn(T) -> Option<U>) -> EditEvents<U>`. Maps the carried values of every event, dropping the events `f` has no value for.
 - `craft_behavior::value::EditPolicy`: `pub enum EditPolicy { WriteThrough, OnCommit }`. When a write-through source is written: on every proposal of a gesture or only on its commit.
-- `craft_behavior::value::Gesture`: `pub struct Gesture<V> { pub id: GestureId, pub before: Option<Mixed<V>>, pub proposal: Option<V>, pub last_given: Option<Mixed<V>>, pub emitted: Option<Mixed<V>>, pub reported: Option<V>, pub dead: bool, pub cancel_seen: u64, pub watched: bool, pub wheel: bool, pub adopted: Option<(GestureId, GestureId)>, pub note: Option<GestureNote> }`. The running gesture of a value component, kept in shown memory under the component.
+- `craft_behavior::value::Gesture`: `pub struct Gesture<V> { pub id: GestureId, pub before: Option<Mixed<V>>, pub proposal: Option<V>, pub last_given: Option<Mixed<V>>, pub emitted: Option<Mixed<V>>, pub reported: Option<V>, pub answered: bool, pub dead: bool, pub cancel_seen: u64, pub watched: bool, pub wheel: bool, pub adopted: Option<(GestureId, GestureId)>, pub note: Option<GestureNote> }`. The running gesture of a value component, kept in shown memory under the component.
   - `pub fn ended(&self, dead: bool) -> Gesture<V>`. The gesture after it ended: no value, its id and the record of the adopted child gesture kept, and `dead` while the press that carried it is held.
   - `pub fn is_running(&self) -> bool`. A gesture is running.
 - `craft_behavior::value::GestureId`: `pub struct GestureId(pub u64)`. Names a gesture; ids grow in the order the gestures begin.
@@ -2301,6 +2301,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn parts(&mut self, _rect: Rect, _cx: &mut PartsCx<'_, Self>)`. Named sub-rects: thumbs, chevrons, handles, segments and the roving groups over them.
   - `fn bind(&mut self) -> Option<BindMut<'_, ValueOf<Self>>>`. Value components return their binding; the same binding on every call, with no side effects.
   - `fn same_value(&self, proposed: &ValueOf<Self>, host: &ValueOf<Self>) -> bool`. Whether `host`, a value the app wrote back, is the value `proposed` as the component holds values: a host that stores a proposal rounded to the component's precision has not changed the document under a gesture.
+  - `fn is_finite(value: &ValueOf<Self>) -> bool`. Whether the numbers in `value` are finite.
   - `fn scrub(&self) -> Option<Scrub<ValueOf<Self>>>`. Lets a drag on the scrub's sources (the side label, the body, a part) change the value; the pipeline runs the gesture (16.3, B2).
   - `fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>>`. The scroll offset's owner when the app drives scrolling; `None` keeps it in session memory.
   - `fn content_env(&self, _cx: &Cx<'_, Self>, _values: &mut crate::runtime::env::AppValues)`. App values for content the component does not build: its body or its items.
@@ -2864,8 +2865,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn read(&mut self, cx: &mut impl StageAccess) -> Option<T>`. The bound value; `None` while a mixed or kept binding holds none.
   - `pub fn write(&mut self, cx: &mut impl StageAccess, before: &T, after: T, name: &str)`. Replaces `before` with `after`, the edit named `name`.
 - `craft_ui::contract::HookProps`: `pub trait HookProps: Component`. The hooks every control takes.
-  - `fn before_input(mut self, hook: impl Fn(&InputAsk<'_>) -> InputReply + 'static) -> Self`. Asks `hook` about each key, action, click and typed text before the control reads it.
-  - `fn before_edit(mut self, hook: impl Fn(&EditAsk<'_, ValueOf<Self>>) -> EditReply<ValueOf<Self>> + 'static) -> Self`. Asks `hook` about each edit before it is applied.
+  - `fn before_input(mut self, hook: impl Fn(&InputAsk<'_>) -> InputReply + Send + Sync + 'static) -> Self`. Asks `hook` about each key, action, click and typed text before the control reads it.
+  - `fn before_edit(mut self, hook: impl Fn(&EditAsk<'_, ValueOf<Self>>) -> EditReply<ValueOf<Self>> + Send + Sync + 'static) -> Self`. Asks `hook` about each edit of the control's own value before it is applied.
 - `craft_ui::contract::Hosted`: `pub trait Hosted<H: Component>`. A hosted leaf of a host `H`, erased.
   - `fn measure(&mut self, cx: &MeasureCx<'_, H>, key: HostedKey, proposal: Proposal) -> Vec2`. The leaf's size at `proposal`, as `show` will show it under `key`.
   - `fn show(self: Box<Self>, ui: &mut PaintUi<'_>, key: HostedKey, rect: Rect)`. Shows the leaf at `rect` under `key` and hands its output on.

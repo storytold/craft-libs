@@ -5691,13 +5691,19 @@ default, and without them everything is drawn as before.
 
 ### craft-ui: an app decides on a control's input and edits, and writes a number its own way
 
-- `before_input` on every control asks the app about each key, action, click and typed text before the control reads it.
-  The app leaves it to the control, takes it (`input_for_app` reports it), passes it to the dialog around, or gives the
-  control another input in its place. Pasted text and input-method text are not asked about.
-- `before_edit` on every control asks about each edit before it is applied: the app accepts it, gives another value or
-  refuses it. `EditAsk` holds the old and new value, the cause and, for a number field's step, its size. The text a user
-  is typing in a number field stays when a hook on that field changes its value. The control's own check
-  (`Bind::check`) runs after the hook.
+- `before_input` asks the app about each key, action, click and typed text of a control before the control reads it. It is
+  not asked about the input of a control inside, such as the number field of a `SliderField`. The app leaves it to the
+  control, takes it (`input_for_app` reports it), passes it to the dialog around, or gives the control another input in
+  its place. Pasted text and input-method text are not asked about.
+- `before_edit` asks about each edit of a control's own value before it is applied: the app accepts it, gives another value
+  or refuses it. `EditAsk` holds the old and new value, the cause and, for a number field's step, its size. The text a
+  user is typing in a number field stays when a hook on that field changes its value, and a drag runs on through changed
+  values, also one of the field's popup slider. The control's own check (`Bind::check`) runs after the hook; the control's
+  range does not.
+- A limit of `before_edit`: on a control that shows another control over its own value (`SliderField`, `UnitSelect`,
+  `LinkedFields`, `LevelsEditor`) it can refuse an edit but not correct one. There a rule for multiples of five turns a
+  typed 4 and 2 into 50, and ends a drag at its first corrected value. Set the rule on the controls inside, with a
+  `Change`; the guide has the sample. A debug build logs a warning.
 - `ValueText` is an app's way to read and write a number, such as "1p6": `value_text` on `NumberField`, `SliderField`,
   `UnitSelect`, `LinkedFields`, `ZoomField` and `ConstraintFields`. Sums, ranges and steps stay the field's.
   `ValueText::decimals` sets how many decimals the field shows, and its steps follow: no step leaves a hidden 12.1 under
