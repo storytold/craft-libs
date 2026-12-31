@@ -407,6 +407,8 @@ pub use craft_press_print as press_print;
 pub use craft_preview_policy as preview_policy;
 #[cfg(feature = "print")]
 pub use craft_print as print;
+#[cfg(feature = "problem-report")]
+pub use craft_problem_report as problem_report;
 #[cfg(feature = "proof")]
 pub use craft_proof as proof;
 #[cfg(feature = "proto")]

@@ -1,0 +1,30 @@
+[package]
+name = "craft-problem-report"
+description = "The text of a problem report: summary, sections, masks for private names, size limits, issue link and report file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `Section::computer`, from a snapshot of `craft_platform::diagnostics`, and the computer's name for `Masks::of_this_computer`.
+diagnostics = ["craft-platform/diagnostics", "dep:sysinfo"]
+
+[dependencies]
+# Creates private report files without replacing a taken name.
+craft-atomic = { workspace = true }
+# The home folder.
+craft-platform = { workspace = true }
+# macOS can give a file name with its accents as separate characters.
+unicode-normalization = "0.1"
+
+# The version that `craft-platform` uses. It reads the computer's name on more systems than that crate takes a snapshot of.
+[target.'cfg(any(unix, windows))'.dependencies]
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"

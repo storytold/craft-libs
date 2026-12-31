@@ -216,6 +216,7 @@ craft-memory = { path = "crates/memory" }
 craft-guard = { path = "crates/guard" }
 craft-model-store = { path = "crates/model-store" }
 craft-native-crash = { path = "crates/native-crash" }
+craft-problem-report = { path = "crates/problem-report" }
 craft-materialx = { path = "crates/materialx" }
 craft-material-document = { path = "crates/material-document" }
 craft-material-graph = { path = "crates/material-graph" }
