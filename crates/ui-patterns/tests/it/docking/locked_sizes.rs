@@ -2,12 +2,14 @@
 //! keep working.
 
 use super::Numbered;
-use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, SplitSize, StackEntry, Workspace};
+use craft_behavior::{Axis, EditEvent, EditPolicy, Mixed};
 use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, SourceKind};
+use craft_ui::docking::{DockConfig, DockEvent, DockPanels, SourceKind};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::windows::ResizeEdge;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -52,37 +54,58 @@ fn layout() -> Layout<usize> {
     Layout::new(Some(root), vec![window])
 }
 
+type Edits = Rc<RefCell<Vec<EditEvent<Arc<Workspace<usize>>>>>>;
+
 /// A dock over [`layout`], and what the trials read of it.
 struct Bed {
     fixture: Fixture,
     workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
     /// The middles of the window's grips the area reported in its last pass.
     grips: Rc<RefCell<Vec<Pos2>>>,
+    right_grip: Rc<Cell<Option<Pos2>>>,
+    move_band: Rc<Cell<Option<Pos2>>>,
+    edits: Edits,
+    placed: Rc<Cell<bool>>,
     /// Where the iconic column's panel last showed.
     flyout: Rc<Cell<Rect>>,
 }
 
 fn bed(locked: bool, holds: bool) -> Bed {
+    bed_with_lock(Rc::new(Cell::new(locked)), holds, EditPolicy::WriteThrough)
+}
+
+fn bed_with_lock(locked: Rc<Cell<bool>>, holds: bool, policy: EditPolicy) -> Bed {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout()))));
     let grips: Rc<RefCell<Vec<Pos2>>> = Rc::default();
     let flyout = Rc::new(Cell::new(Rect::NOTHING));
     let (held, seen, shown_at) = (Rc::clone(&workspace), Rc::clone(&grips), Rc::clone(&flyout));
+    let right_grip = Rc::new(Cell::new(None));
+    let move_band = Rc::new(Cell::new(None));
+    let edits = Edits::default();
+    let placed = Rc::new(Cell::new(false));
+    let (right, band, recorded, reported) = (Rc::clone(&right_grip), Rc::clone(&move_band), Rc::clone(&edits), Rc::clone(&placed));
     let (specs, mut open) = (Tracked::new(Numbered), None);
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
         let mut bodies = Bodies { flyout: Rc::clone(&shown_at) };
-        let config = DockConfig::default().lock_holds_sizes(holds);
-        let mut area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut bodies, config).flyout(Bind::bound(&mut open));
-        if locked {
+        let config = DockConfig::default().lock_holds_sizes(holds).native_windows(false);
+        let mut area = DockArea::new("Dock", Bind::bound(&mut shown).policy(policy), &specs, &mut bodies, config).flyout(Bind::bound(&mut open));
+        if locked.get() {
             area = area.locked();
         }
-        let sources = area.show(ui).sources;
+        let out = area.show(ui);
+        let sources = out.sources;
         let edges = sources.iter().filter(|source| matches!(source.kind, SourceKind::WindowResize(..)));
         *seen.borrow_mut() = edges.map(|source| source.rect.center()).collect();
+        right
+            .set(sources.iter().find(|source| matches!(source.kind, SourceKind::WindowResize(FLOATING, ResizeEdge::Right))).map(|s| s.rect.center()));
+        band.set(sources.iter().find(|source| matches!(source.kind, SourceKind::WindowGrip(FLOATING))).map(|s| s.rect.center()));
+        recorded.borrow_mut().extend(out.edit);
+        reported.set(reported.get() || out.events.iter().any(|event| matches!(event, DockEvent::FloatPlaced { .. })));
         *held.borrow_mut() = shown;
     });
     fixture.room(ROOM).settle();
-    Bed { fixture, workspace, grips, flyout }
+    Bed { fixture, workspace, grips, right_grip, move_band, edits, placed, flyout }
 }
 
 impl Bed {
@@ -173,6 +196,12 @@ fn the_panels_work_while_the_lock_holds_the_sizes() {
     assert!((held - kept).abs() < 0.5, "the held flyout keeps its width: {held} to {kept}");
 }
 
+fn middle_divider(fixture: &Fixture) -> Target {
+    let tall = |divider: &Target| divider.rect.height() > divider.rect.width();
+    let near = |divider: &Target| (divider.center().x - ROOM.x * 0.57).abs();
+    fixture.by_role(Role::SPLITTER).into_iter().filter(tall).min_by(|a, b| near(a).total_cmp(&near(b))).expect("the middle divider")
+}
+
 /// A dock that locks while a divider is under a drag moves it no further, and the release changes nothing.
 #[trial]
 fn a_lock_in_the_middle_of_a_drag_stops_the_divider() {
@@ -188,10 +217,7 @@ fn a_lock_in_the_middle_of_a_drag_stops_the_divider() {
         *held.borrow_mut() = shown;
     });
     fixture.room(ROOM).settle();
-    let tall = |divider: &Target| divider.rect.height() > divider.rect.width();
-    // The divider of the middle split, between the tab group and the accordion.
-    let near = |divider: &Target| (divider.center().x - ROOM.x * 0.57).abs();
-    let middle = fixture.by_role(Role::SPLITTER).into_iter().filter(tall).min_by(|a, b| near(a).total_cmp(&near(b))).expect("the middle divider");
+    let middle = middle_divider(&fixture);
     let at = Pos2::new(middle.center().x, ROOM.y - 60.0);
     fixture.drag_hold_at(at, Vec2::new(30.0, 0.0));
     locked.set(true);
@@ -200,4 +226,78 @@ fn a_lock_in_the_middle_of_a_drag_stops_the_divider() {
     fixture.frame(vec![craft_ui::testing::pointer::moved(at + Vec2::new(90.0, 0.0))]);
     fixture.release_at(at + Vec2::new(90.0, 0.0)).settle();
     assert_eq!(*workspace.borrow().layout(), stopped, "neither the move nor the release under the lock resizes");
+}
+
+#[trial]
+fn a_lock_that_holds_sizes_commits_a_floating_resize() {
+    let locked = Rc::new(Cell::new(false));
+    let mut bed = bed_with_lock(Rc::clone(&locked), true, EditPolicy::OnCommit);
+    bed.edits.borrow_mut().clear();
+    let start = bed.workspace.borrow().clone();
+    let grip = bed.right_grip.get().expect("the right window grip");
+    let by = Vec2::new(70.0, 0.0);
+    bed.fixture.drag_hold_at(grip, by);
+    let (id, reached) = bed
+        .edits
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            EditEvent::Update { id, value, .. } => Some((*id, value.clone())),
+            _ => None,
+        })
+        .expect("the drag resized the window");
+    assert!(reached.layout().floating[0].rect.width() > start.layout().floating[0].rect.width());
+    assert_eq!(*bed.workspace.borrow(), start, "the binding waits for the commit");
+
+    let further = grip + by * 2.0;
+    locked.set(true);
+    bed.fixture.frame(vec![pointer::moved(further)]).settle();
+    assert!(bed.grips.borrow().is_empty(), "the lock removes the grips");
+    assert!(matches!(bed.edits.borrow().last(), Some(EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. })
+        if *ended == id && *before == start && after.layout() == reached.layout()));
+    assert_eq!(bed.workspace.borrow().layout(), reached.layout(), "the commit keeps the size reached");
+    bed.edits.borrow_mut().clear();
+
+    bed.fixture.release_at(further).settle();
+    assert!(bed.edits.borrow().is_empty(), "the release adds no edit");
+    assert_eq!(bed.workspace.borrow().layout(), reached.layout(), "the size stays committed");
+}
+
+#[trial]
+fn a_window_move_released_under_a_lock_leaves_its_position() {
+    for holds in [false, true] {
+        let locked = Rc::new(Cell::new(false));
+        let mut bed = bed_with_lock(Rc::clone(&locked), holds, EditPolicy::OnCommit);
+        let start = bed.workspace.borrow().layout().clone();
+        let band = bed.move_band.get().expect("the floating window's move band");
+        let by = Vec2::new(80.0, 40.0);
+        bed.fixture.drag_hold_at(band, by);
+        assert!(bed.move_band.get().is_some_and(|at| at.distance(band) > 20.0), "the window is moving");
+        locked.set(true);
+        bed.fixture.idle(2);
+        bed.fixture.release_at(band + by).settle();
+        assert_eq!(*bed.workspace.borrow().layout(), start, "the lock keeps the window's position with holds={holds}");
+        assert!(bed.move_band.get().is_some_and(|at| at.distance(band) < 1.0), "the window shows at its saved position");
+        assert!(!bed.placed.get(), "the dock reports no placement with holds={holds}");
+    }
+}
+
+#[trial]
+fn a_divider_that_already_has_focus_ignores_arrows_under_the_lock() {
+    let locked = Rc::new(Cell::new(false));
+    let mut bed = bed_with_lock(Rc::clone(&locked), true, EditPolicy::WriteThrough);
+    let divider = middle_divider(&bed.fixture);
+    bed.fixture.access(AccessActionKind::Focus, &divider).settle();
+    assert_eq!(bed.fixture.tree().focused_key(), divider.node, "the divider has focus before locking");
+    let start = bed.workspace.borrow().layout().clone();
+    bed.fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let resized = bed.workspace.borrow().layout().clone();
+    assert_ne!(resized, start, "the focused divider takes arrows before locking");
+
+    locked.set(true);
+    bed.fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(*bed.workspace.borrow().layout(), resized, "the arrow on the first locked frame leaves the size alone");
+    bed.fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(*bed.workspace.borrow().layout(), resized, "the next arrow leaves the size alone");
 }

@@ -1813,6 +1813,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 current: &current,
                 holds: error.is_none(),
                 config: &config,
+                panel_specs: specs,
                 specs: &model.specs,
                 unnamed: &model.unnamed,
                 keys: &model.keys,
@@ -2065,6 +2066,7 @@ struct Input<'i, P> {
     /// Whether `current` is the host's workspace: one the area cannot show gives its place to an empty one.
     holds: bool,
     config: &'i DockConfig,
+    panel_specs: &'i dyn SpecSource<P>,
     specs: &'i HashMap<P, PanelSpec>,
     unnamed: &'i PanelSpec,
     keys: &'i HashMap<PanelKey, P>,
@@ -2177,6 +2179,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         current,
         holds,
         config,
+        panel_specs,
         specs,
         unnamed,
         keys,
@@ -2430,14 +2433,27 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let (ended, resized) = split_followed(&mut memory, followed, edit.landed().unwrap_or(current), judge);
     edit.extend(ended);
     geometry.extend(resized);
-    let (changes, untouched) = window_change(&mut memory, moved, followed, edit.landed().unwrap_or(current));
+    // A held window loses its grips before they can report the release.
+    let lost_grips = model.locked
+        && config.lock_holds_sizes
+        && moved.is_none()
+        && memory.moving.as_ref().and_then(|held| held.last.as_ref()).is_some_and(|last| matches!(last.change.kind, PlacementKind::Size(_)));
+    let (changes, untouched) = window_change(&mut memory, moved, followed || lost_grips, edit.landed().unwrap_or(current));
     edit.extend(untouched.map(|id| EditEvent::cancel(id, CancelReason::Unchanged, None)));
     for moved in changes.into_iter().flatten() {
         let base = Arc::clone(edit.landed().unwrap_or(current));
         // A cancel takes back the size an earlier pass of the gesture set.
         let sized = moved.size.clone().or_else(|| memory.moving.as_ref().and_then(|held| held.sized_in(&base)));
         let told = memory.moving.as_ref().and_then(|held| held.told_of(&moved.panel));
-        let events = window_edit(ctx, &base, (rights, model.locked), &mut memory.moving, &moved, Arc::clone(&label));
+        // A pointer resize can change the rect even when the lock forbids moving the window.
+        let policy = |panel: &P| {
+            if model.locked && matches!(moved.change.kind, PlacementKind::Size(_)) {
+                panel_specs.permissions(panel)
+            } else {
+                rights.get(panel).copied().unwrap_or(Permissions::ALL)
+            }
+        };
+        let events = window_edit(ctx, &base, (&policy, model.locked), &mut memory.moving, &moved, Arc::clone(&label));
         let events: EditEvents<Arc<Workspace<P>>> = events.into_iter().filter_map(judge).collect();
         if let Some(landed) = events.landed() {
             let place = Action::move_floating_with_edge(moved.panel.clone(), moved.change.rect, moved.edge);
@@ -5455,7 +5471,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     let reported = native::recorded(&ctx, (window, scene.dock), viewport, kept, (opening.rect, chrome, scene.rtl), output.moving);
                     self.report.actions.extend(reported.into_iter().map(Proposed::from));
                 }
-            } else if let Some(mut change) = output.placed.filter(|change| change.kind != PlacementKind::Move || change.phase == GesturePhase::Commit)
+            } else if let Some(mut change) =
+                output.placed.filter(|change| change.kind != PlacementKind::Move || (!scene.locked && change.phase == GesturePhase::Commit))
             {
                 // The layer host shows a window its title row moves under the pointer, so the move reaches the workspace
                 // once, when it ends: one edit. A collapsed window keeps its edge until then, and the move ends where its
@@ -5786,7 +5803,7 @@ fn window_change<P: Clone + Eq + Hash>(
 fn window_edit<P: Clone + Eq + Hash>(
     ctx: &Context,
     current: &Arc<Workspace<P>>,
-    (rights, locked): (&HashMap<P, Permissions>, bool),
+    (policy, locked): (&dyn Fn(&P) -> Permissions, bool),
     moving: &mut Option<Moving<P>>,
     moved: &WindowChange<P>,
     label: Arc<str>,
@@ -5795,7 +5812,6 @@ fn window_edit<P: Clone + Eq + Hash>(
     let Some(window) = current.layout().floating.iter().find(|window| window.contains(&moved.panel)) else { return events };
     let placed = || {
         let mut next = Workspace::clone(current);
-        let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
         let place = Action::move_floating_with_edge(moved.panel.clone(), moved.change.rect, moved.edge);
         let placed = next.apply(place, false, policy).is_ok();
         // A window that may not move still takes the size of its column.

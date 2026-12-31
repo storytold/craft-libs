@@ -2,7 +2,7 @@
 //! it had, also after the float closed and reopened.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, DockError, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_host::target::ShellInfo;
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Bind, Component, ContainerStyle, Looks, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
@@ -793,6 +793,9 @@ fn hide_tabs_toggles_and_is_off_where_no_strip_hides() {
     assert_eq!(state(&workspace), (true, Some(true)), "the command hides it");
     run(&mut workspace, DockCommands::HideTabs);
     assert_eq!(state(&workspace), (true, Some(false)), "the command shows it again");
+    let room = space();
+    let scene = DockScene::new(workspace.layout(), &room, false, &allow);
+    assert!(matches!(actions(&scene, DockCommands::HideTabs, &0), Err(DockError::MissingPanel)), "the absent panel is refused");
 
     let mut icons = Column::new(vec![Group::new(vec![LIBRARY], 0)]);
     icons.iconic = true;
@@ -802,7 +805,7 @@ fn hide_tabs_toggles_and_is_off_where_no_strip_hides() {
         assert!(!state(&workspace).0, "no strip hides: {:?}", workspace.layout());
         let space = space();
         let scene = DockScene::new(workspace.layout(), &space, false, &allow);
-        assert!(actions(&scene, DockCommands::HideTabs, &LIBRARY).is_err(), "the command is refused");
+        assert!(matches!(actions(&scene, DockCommands::HideTabs, &LIBRARY), Err(DockError::InvalidPlacement)), "the placement is refused");
     }
 }
 

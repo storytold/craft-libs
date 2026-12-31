@@ -510,13 +510,14 @@ fn keyboard_size_mode_moves_the_free_edges() {
 /// Size mode needs a free resize edge. Losing it commits the size and clears the mode.
 #[trial]
 fn keyboard_size_mode_needs_an_edge_that_resizes() {
-    for unusable in [ResizeEdges::NONE, ResizeEdges::BOTTOM] {
+    for (unusable, movable) in [(ResizeEdges::NONE, false), (ResizeEdges::BOTTOM, false), (ResizeEdges::NONE, true)] {
         let (edges, shown) = (Cell::new(unusable), Cell::new(Rect::NOTHING));
         let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
         let mut show = |ui: &mut Ui| {
-            let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(ANCHOR), Side::Above, Align::Start)).resize_edges(edges.get());
-            let props =
-                ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+            let overlay =
+                Overlay::popover().place(Place::anchored(Anchor::Rect(ANCHOR), Side::Above, Align::Start)).movable(movable).resize_edges(edges.get());
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let props = if movable { props } else { props.command_scope(<WindowCommand as CommandSet>::SCOPE) };
             let out = Pane { common: Common::new(), props, log: &log }.id_salt("sized").show(ui, |ui, _| {
                 Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
             });
@@ -526,7 +527,11 @@ fn keyboard_size_mode_needs_an_edge_that_resizes() {
         let mut frames = Frames::new();
         frames.idle(4, &mut show);
         pointer::click(&mut frames, shown.get().center(), &mut show);
-        let _ = commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu);
+        assert!(!commands::resolve(&frames.ctx, WindowCommand::Size).enabled, "Size is disabled with {unusable:?}");
+        assert!(!commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "Size cannot be queued with {unusable:?}");
+        if movable {
+            assert!(commands::resolve(&frames.ctx, WindowCommand::Move).enabled, "Move is still enabled in the implicit window scope");
+        }
         frames.idle(2, &mut show);
         frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
         frames.idle(2, &mut show);
@@ -534,6 +539,7 @@ fn keyboard_size_mode_needs_an_edge_that_resizes() {
 
         edges.set(ResizeEdges::ALL);
         frames.idle(2, &mut show);
+        assert!(commands::resolve(&frames.ctx, WindowCommand::Size).enabled, "Size is enabled with a free edge");
         assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the layer is a window instance");
         frames.idle(2, &mut show);
         frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
@@ -552,6 +558,10 @@ fn keyboard_size_mode_needs_an_edge_that_resizes() {
         frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
         frames.idle(2, &mut show);
         assert_eq!(phases().len(), ended, "restoring a free edge does not restart the mode");
+        assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "Size can be queued again");
+        edges.set(unusable);
+        frames.idle(2, &mut show);
+        assert_eq!(phases().len(), ended, "a queued command cannot start Size after the free edges are gone");
     }
 }
 

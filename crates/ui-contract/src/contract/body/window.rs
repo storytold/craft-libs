@@ -7,7 +7,7 @@ use super::view::BodyParts;
 use crate::contract::cx::CxCore;
 use crate::contract::overlay::{OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use crate::contract::{Container, ContainerProps, Cx, Mount};
-use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
+use crate::runtime::commands::{self, CommandSet as _, CommandState, WindowCommand};
 use crate::runtime::egui::injected;
 use crate::runtime::egui::pass;
 use crate::runtime::egui::viewports;
@@ -132,8 +132,11 @@ fn window_min(props: &ContainerProps, style_min: Vec2) -> Vec2 {
 /// scope its own commands use: the container's id when it publishes the window scope itself, else a sub-id.
 pub(super) fn window_instance(props: &ContainerProps, id: Id) -> Option<Id> {
     let overlay = overlay_of(props)?;
-    (overlay.movable || overlay.resize.edges != ResizeEdges::NONE)
-        .then(|| if props.command_scope == Some(WindowCommand::SCOPE) { id } else { sub(id, "window") })
+    if props.command_scope == Some(WindowCommand::SCOPE) {
+        Some(id)
+    } else {
+        (overlay.movable || overlay.resize.edges != ResizeEdges::NONE).then(|| sub(id, "window"))
+    }
 }
 
 /// The keyboard mode of a floating container (16.3): arrows move or resize it until Enter or Escape.
@@ -505,8 +508,10 @@ impl BodyHooks<'_> {
             if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) { rect } else { placement.rect_over(rect) }
         };
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
-        // A layer hung from its anchor that the user cannot move keeps no moved position, so Move has nothing to do.
-        let unmovable = !overlay.movable && matches!(&overlay.place, Place::Anchored { .. });
+        // A layer hung from its anchor that the user cannot move keeps no moved position, so Move has nothing to do, and
+        // a layer that neither moves nor resizes takes neither command.
+        let fixed = overlay.resize.edges == ResizeEdges::NONE || matches!(&overlay.place, Place::Anchored { .. });
+        let unmovable = !overlay.movable && fixed;
         let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl, retained));
         let unsizable = (size_x, size_y) == (0, 0);
         // Keep the size reached even if the layer no longer has a window command scope.
@@ -515,6 +520,11 @@ impl BodyHooks<'_> {
             self.mode = WindowMode::default();
         }
         let Some(window) = window else { return };
+        if unsizable {
+            // The body registers this instance after the update.
+            let chain = core.env.command_chain().pushed(WindowCommand::SCOPE, window);
+            commands::publish_for(&ctx, &chain, &WindowCommand::Size.into(), CommandState::new().enabled(false));
+        }
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref)
             .map(|(command, _)| command)
             .filter(|command| !(unmovable && matches!(command, WindowCommand::Move)))

@@ -37,7 +37,6 @@ struct Specs {
     host_hides_close: bool,
     /// The host's tab rows end with a row the user hid.
     hidden_tab_row: bool,
-    host_draws_group: bool,
 }
 
 impl PanelSpecs<usize> for Specs {
@@ -128,20 +127,26 @@ fn bed_at(config: DockConfig, specs: Specs, iconic: bool, column: f32, auto: boo
 /// A dock with `config`: its specs `specs` over `layout`, the panel host `Panels` and Auto-Collapse on or off.
 /// Returns the fixture, the workspace it edits, the flyout the area keeps open and the events it reported.
 fn bed_over(config: DockConfig, specs: Specs, layout: Layout<usize>, auto: bool) -> (Fixture, Held, Open, Events) {
-    bed_with_config(move || config.clone(), specs, layout, auto)
+    bed_with_config(move || config.clone(), specs, layout, auto, || false)
 }
 
-fn bed_with_config(config: impl Fn() -> DockConfig + 'static, specs: Specs, layout: Layout<usize>, auto: bool) -> (Fixture, Held, Open, Events) {
+fn bed_with_config(
+    config: impl Fn() -> DockConfig + 'static,
+    specs: Specs,
+    layout: Layout<usize>,
+    auto: bool,
+    host_draws_group: impl Fn() -> bool + 'static,
+) -> (Fixture, Held, Open, Events) {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let flyout = Rc::new(RefCell::new(None));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (held, open, taken) = (Rc::clone(&workspace), Rc::clone(&flyout), Rc::clone(&events));
-    let (hides_close, hidden_tab_row, host_draws_group) = (specs.host_hides_close, specs.hidden_tab_row, specs.host_draws_group);
+    let (hides_close, hidden_tab_row) = (specs.host_hides_close, specs.hidden_tab_row);
     let specs = Tracked::new(specs);
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
         let mut shown_flyout = *open.borrow();
-        let mut panels = Panels { hides_close, hidden_tab_row, host_draws_group };
+        let mut panels = Panels { hides_close, hidden_tab_row, host_draws_group: host_draws_group() };
         let mut area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config()).flyout(Bind::bound(&mut shown_flyout));
         if auto {
             area = area.auto_collapse();
@@ -255,8 +260,7 @@ fn a_host_drawn_group_offers_no_hide_tabs_in_its_window_title_menu() {
     let rect = Rect::from_min_size(Pos2::new(400.0, 200.0), Vec2::new(260.0, 200.0));
     let layout = Layout::new(Some(Node::tabs(vec![2], 0)), vec![Floating::single(1, vec![0], 0, rect)]);
     let config = option_on().hide_tabs_item(true).titled_headers(false).native_windows(false);
-    let specs = Specs { host_draws_group: true, ..Specs::default() };
-    let (mut fixture, ..) = bed_over(config, specs, layout, false);
+    let (mut fixture, ..) = bed_with_config(move || config.clone(), Specs::default(), layout, false, || true);
     assert!(fixture.by_label("Host group").is_some(), "the host drew the floating group");
     right_click(&mut fixture, rect.min + Vec2::new(40.0, 12.0));
     assert!(fixture.by_label("Dock Panel").is_some(), "the window title menu opened");
@@ -270,7 +274,7 @@ fn hide_tabs_queued_before_a_title_change_leaves_the_strip_state_alone() {
     let titled = Rc::new(Cell::new(false));
     let shown = Rc::clone(&titled);
     let config = move || option_on().hide_tabs_item(true).titled_headers(shown.get()).native_windows(false);
-    let (mut fixture, workspace, ..) = bed_with_config(config, Specs::default(), layout, false);
+    let (mut fixture, workspace, ..) = bed_with_config(config, Specs::default(), layout, false, || false);
     let close = fixture.by_label("Close").expect("the window title's Close button");
     fixture.access(AccessActionKind::Focus, &close).settle();
     assert_eq!(fixture.tree().focused_key(), close.node, "the title keeps focus in the window's command scope");
@@ -280,6 +284,28 @@ fn hide_tabs_queued_before_a_title_change_leaves_the_strip_state_alone() {
     let output = craft_ui::runtime::frame::take_output(fixture.ctx());
     assert!(output.delivered.iter().any(|fired| fired.command == CommandRef::from(DockCommands::HideTabs)), "the window received Hide Tabs");
     assert_eq!(workspace.borrow().layout().tabs_hidden(&0), Some(false), "the delivered command leaves the titled group's strip state alone");
+}
+
+#[trial]
+fn hide_tabs_queued_before_the_host_draws_the_group_leaves_its_strip_state_alone() {
+    let rect = Rect::from_min_size(Pos2::new(400.0, 200.0), Vec2::new(260.0, 200.0));
+    let layout = Layout::new(Some(Node::tabs(vec![2], 0)), vec![Floating::single(1, vec![0], 0, rect)]);
+    let config = || option_on().hide_tabs_item(true).titled_headers(false).native_windows(false);
+    let host_draws = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&host_draws);
+    let (mut fixture, workspace, ..) = bed_with_config(config, Specs::default(), layout, false, move || shown.get());
+    assert!(fixture.by_label("Panel 0").is_some(), "the dock draws the window's tab");
+    let close = fixture.by_label("Close").expect("the window title's Close button");
+    fixture.access(AccessActionKind::Focus, &close).settle();
+    assert_eq!(fixture.tree().focused_key(), close.node);
+    assert!(commands::fire(fixture.ctx(), DockCommands::HideTabs, FireSource::Menu), "the window accepts Hide Tabs while the dock draws its group");
+
+    host_draws.set(true);
+    fixture.settle();
+    assert!(fixture.by_label("Host group").is_some(), "the host now draws the group");
+    let output = craft_ui::runtime::frame::take_output(fixture.ctx());
+    assert!(output.delivered.iter().any(|fired| fired.command == CommandRef::from(DockCommands::HideTabs)), "the window received Hide Tabs");
+    assert_eq!(workspace.borrow().layout().tabs_hidden(&0), Some(false), "the queued command leaves the saved strip state alone");
 }
 
 /// A right-clicked tab's Close row closes the panel, and its group's row stays only in the panel menu.

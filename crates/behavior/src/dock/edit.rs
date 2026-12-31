@@ -278,10 +278,9 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         self.place(panel).is_some_and(|place| self.column(&place).is_some_and(|column| column.iconic))
     }
 
-    /// Whether the tab strip of the group that holds `panel` is hidden
-    /// ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)). `None` where no strip hides: an accordion entry, a
-    /// panel that opens in a flyout ([`Self::opens_in_flyout`]), which shows its tabs whatever its group says, and a
-    /// panel the layout does not hold.
+    /// The stored tab strip state of the group that holds `panel`
+    /// ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)). A minimized group shows its strip while minimized.
+    /// Returns `None` for an accordion entry, a panel that opens in a flyout ([`Self::opens_in_flyout`]), or an absent panel.
     pub fn tabs_hidden(&self, panel: &P) -> Option<bool> {
         let place = self.place(panel)?;
         match self.column(&place) {

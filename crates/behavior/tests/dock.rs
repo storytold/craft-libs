@@ -196,6 +196,21 @@ fn a_restore_gives_a_group_its_hidden_tabs_back() {
     assert!(!first, "a location without the flag restores the tabs shown");
 }
 
+#[test]
+fn restoring_a_location_with_hidden_tabs_and_an_accordion_entry_is_refused() {
+    let mut layout = Layout::new(Some(Node::tabs(vec![1, 2], 0)), Vec::new());
+    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    let mut location = layout.location(&2).unwrap();
+    assert!(location.group.as_ref().unwrap().tabs_hidden);
+    assert!(location.stack.is_none());
+    location.stack = Some((true, None));
+    layout.apply(Action::close(2)).unwrap();
+
+    let before = layout.clone();
+    assert_eq!(layout.restore(2, &location), Err(DockError::InvalidPlacement));
+    assert_eq!(layout, before);
+}
+
 /// `Layout::tabs_hidden` answers for the groups of a dock column, a floating window and the split tree, and gives `None`
 /// for a panel in an accordion or an iconic column and for one the layout does not hold.
 #[test]
@@ -212,6 +227,8 @@ fn a_layout_says_whether_a_groups_tabs_are_hidden() {
         layout.apply(Action::set_tabs_hidden(panel, true)).unwrap();
         assert_eq!(layout.tabs_hidden(&panel), Some(true), "{panel} hides its tabs");
     }
+    layout.apply(Action::set_minimized(2, true)).unwrap();
+    assert_eq!(layout.tabs_hidden(&2), Some(true), "a minimized group keeps the saved flag");
     for panel in [3, 4, 6] {
         assert_eq!(layout.tabs_hidden(&panel), None, "{panel} has no strip to hide");
     }
@@ -325,7 +342,7 @@ fn a_v3_floating_tree_loads_as_one_column_window_per_side_by_side_part() {
         "root": {"Tabs": {"panels": [1], "active": 0}},
         "floating": [
             {"id": 7, "rect": [0.0, 0.0, 400.0, 300.0], "root": {"Split": {"axis": "X", "size": {"Ratio": 0.25},
-                "first": {"Tabs": {"panels": [2, 3], "active": 1}},
+                "first": {"Tabs": {"panels": [2, 3], "active": 1, "tabs_hidden": true}},
                 "second": {"Split": {"axis": "Y", "size": {"Ratio": 0.5},
                     "first": {"Tabs": {"panels": [4], "active": 0}},
                     "second": {"Stack": {"entries": [{"panel": 5, "open": false, "height": 80.0}, {"panel": 6, "open": true, "height": null}]}}}}}}},
@@ -346,6 +363,7 @@ fn a_v3_floating_tree_loads_as_one_column_window_per_side_by_side_part() {
     let members = |window: &Floating<u32>| window.groups().iter().map(|g| (g.panels.clone(), g.minimized)).collect::<Vec<_>>();
     assert_eq!(members(left), [(vec![2, 3], false)]);
     assert_eq!(left.groups()[0].active, 1);
+    assert!(left.groups()[0].tabs_hidden, "the legacy tree's hidden strip stays hidden");
     assert_eq!(members(right), [(vec![4], false), (vec![5], true), (vec![6], false)]);
     assert_eq!(right.groups()[1].height, Some(80.0), "a section keeps its height");
     assert_eq!(members(stacked), [(vec![9], true), (vec![10], true)]);

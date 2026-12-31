@@ -738,6 +738,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     #[must_use]
     pub fn headless(mut self) -> Self {
         self.header_region = None;
+        self.tabs_hidden = false;
         self.resolve_header()
     }
 
@@ -789,10 +790,10 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
 
     /// Whether the tab strip is hidden: the group has no header, the shown panel's body takes the whole group, under the
     /// panel's [`strip`](DockGroup::strip) if it has one, and a small mark in its top start corner reports [`show_tabs`](DockGroupOutput::show_tabs) when clicked. The tab strip takes no tab drops
-    /// while hidden; the body's zones still do. A minimized group keeps its header.
+    /// while hidden; the body's zones still do. Minimized and headless groups ignore this setting.
     #[must_use]
     pub fn tabs_hidden(mut self, hidden: bool) -> Self {
-        self.tabs_hidden = hidden && !self.minimized;
+        self.tabs_hidden = hidden && !self.minimized && self.header_region.is_some();
         self.resolve_header()
     }
 
