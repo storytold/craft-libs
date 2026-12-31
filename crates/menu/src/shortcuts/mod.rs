@@ -547,7 +547,7 @@ pub struct Options {
     pub cap_names: CapNames,
     /// false: a reassignment's message offers its own Undo, also beside the footer's Undo and Redo (which an editable
     /// dialog has in the table layout). true: one Undo takes a reassignment back, the footer's where it has one, else
-    /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo).
+    /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo). A read-only dialog offers no Undo.
     pub single_undo: bool,
     /// false: a Match Case checkbox beside Search, off when the dialog opens. Ticked, a row matches only when
     /// its command's name, as written or translated, contains the query with the exact case; ids, aliases,

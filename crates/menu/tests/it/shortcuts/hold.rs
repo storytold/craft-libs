@@ -133,6 +133,8 @@ fn a_read_only_dialog_keeps_the_hold_setting() {
     let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), fixture::options().with(|o| o.editable = false), setting(true));
     let switch = rig.named("Hold Shortcuts", Role::SWITCH);
     assert!(rig.fixture.tree().is_disabled_key(switch.node));
+    let delay = rig.find("Hold delay (seconds):");
+    assert!(rig.fixture.tree().is_disabled_key(delay.node));
     rig.click("Hold Shortcuts");
     let shared = rig.shared.borrow();
     assert_eq!(shared.holds, Some(setting(true)));

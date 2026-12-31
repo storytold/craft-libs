@@ -727,24 +727,38 @@ fn rename_to_the_same_name_changes_nothing() {
     assert!(!rig.has_outcome(|o| matches!(o, Outcome::Changed)));
 }
 
-/// The app takes the sets away under the question: Save stores nothing and says why, the import does not start, and
-/// Cancel undoes the edit.
+/// The app takes the sets away under the question: Save and Don't Save leave the edit and say why, the import does not
+/// start, and Cancel undoes the edit.
 #[trial]
 fn cancel_undoes_edits_when_sets_disappear_under_the_save_question() {
-    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine"]));
+    for answer in ["Save", "Don't Save"] {
+        let mut rig = Rig::mac_with_sets(profiles_with(&["Mine"]));
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F2);
+        rig.action("Import…");
+        rig.shared.borrow_mut().sets = None;
+        rig.fixture.idle(2);
+        assert!(rig.has("Save changes to “Mine”?"), "{answer}");
+        rig.answer(answer);
+        assert!(rig.has("The set was not found"), "{answer}");
+        assert_eq!(rig.bindings("file.save"), ["F2"], "{answer}");
+        assert!(!rig.has_outcome(|o| matches!(o, Outcome::Import { .. })), "{answer}");
+        rig.click("Cancel");
+        assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "{answer}");
+        assert!(rig.has_outcome(|o| matches!(o, Outcome::Cancel)), "{answer}");
+    }
+}
+
+/// With no user set and no built-in, Don't Save goes back to the default shortcuts and the import starts.
+#[trial]
+fn dont_save_without_any_set_goes_back_to_the_defaults() {
+    let mut rig = Rig::with_builtins(keymap(Platform::Mac), options(), Some((Profiles::default(), Vec::new())));
     rig.click("Save: ⌘S");
     rig.press(Modifiers::NONE, Key::F2);
     rig.action("Import…");
-    rig.shared.borrow_mut().sets = None;
-    rig.fixture.idle(2);
-    assert!(rig.has("Save changes to “Mine”?"));
-    rig.answer("Save");
-    assert!(rig.has("The set was not found"));
-    assert_eq!(rig.bindings("file.save"), ["F2"]);
-    assert!(!rig.has_outcome(|o| matches!(o, Outcome::Import { .. })));
-    rig.click("Cancel");
+    rig.answer("Don't Save");
     assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
-    assert!(rig.has_outcome(|o| matches!(o, Outcome::Cancel)));
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Import { .. })));
 }
 
 /// A delete prompt that outlives its set's activity (the app made another set active meanwhile) deletes the set it
