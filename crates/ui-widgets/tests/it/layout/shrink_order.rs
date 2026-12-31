@@ -4,18 +4,20 @@
 //! blank room first too, then narrows the texts that elide or wrap, and keeps the labels of its buttons, also of those
 //! inside a container.
 
+use craft_behavior::Proposal;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, Link};
-use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing};
-use craft_ui::display::{Elide, Text};
+use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing, WrapWidth};
+use craft_ui::display::{Elide, StatusCard, Text};
 use craft_ui::fonts::FontRef;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{DocRun, Wrap};
-use craft_ui::style::DataColor;
+use craft_ui::runtime::env::Env;
+use craft_ui::style::{DataColor, TypeRole};
 use craft_ui::testing::{Fixture, last_pass_measuring_runs, shrink_least_runs, trial};
-use craft_ui::text::{DetailText, SelectableText, TextField};
+use craft_ui::text::{DetailText, RunWord, SelectableText, TextField, WordRun, WordState};
 use egui::{Color32, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -57,6 +59,8 @@ enum Beside {
     /// Selectable text of several lines.
     Selectable,
     Detail,
+    /// A status card, whose text wraps inside its padding.
+    Card,
     /// A search field, blank for the most part.
     Field,
     /// A search field that fills the row.
@@ -69,8 +73,16 @@ const JAPANESE: &str = "このフォルダーのフォントはリストから�
 const REMOVE: &str = "Remove Folder";
 
 /// The lines that wrap.
-const WRAPPING: [Beside; 7] =
-    [Beside::Wrapped, Beside::Spans, Beside::WrappedLink, Beside::LinkInSentence, Beside::JapaneseLink, Beside::Selectable, Beside::Detail];
+const WRAPPING: [Beside; 8] = [
+    Beside::Wrapped,
+    Beside::Spans,
+    Beside::WrappedLink,
+    Beside::LinkInSentence,
+    Beside::JapaneseLink,
+    Beside::Selectable,
+    Beside::Detail,
+    Beside::Card,
+];
 
 /// `text` as document text.
 fn spans(text: &'static str) -> Text {
@@ -94,6 +106,7 @@ fn show_line(ui: &mut egui::Ui, beside: Beside) -> Rect {
         Beside::JapaneseLink => Link::new(JAPANESE).wrap(Wrap::Wrap).show(ui).rect,
         Beside::Selectable => SelectableText::new("Note", SENTENCE).multiline().show(ui).rect,
         Beside::Detail => DetailText::new(SENTENCE, "Details").wraps().show(ui).rect,
+        Beside::Card => StatusCard::new(SENTENCE).role(TypeRole::Body).show(ui).rect,
         Beside::Field => TextField::search("Find", Bind::given(String::from("a"))).show(ui).response.rect,
         Beside::FillingField => TextField::search("Find", Bind::given(String::from("a"))).sizing(Sizing::FillWidth).show(ui).response.rect,
     }
@@ -190,11 +203,219 @@ fn a_text_wraps_before_the_label_of_a_loading_button_is_cut() {
     }
 }
 
+/// The least size of a status card counts the texts it reserves room for: a digit that reserves a sentence is as wide
+/// as the sentence's widest word and as tall as the sentence broken there.
+#[trial]
+fn the_least_of_a_status_card_holds_the_texts_it_reserves() {
+    let seen = Rc::new(Cell::new([Vec2::ZERO; 4]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let card = |text: &'static str| StatusCard::new(text).role(TypeRole::Body);
+        let reserving = || card("3").reserve(TypeRole::Body, [SENTENCE]);
+        out.set([
+            card("3").measure_in(ui, Proposal::Min),
+            card(SENTENCE).measure_in(ui, Proposal::Min),
+            reserving().measure_in(ui, Proposal::Min),
+            reserving().measure_in(ui, Proposal::Ideal),
+        ]);
+    });
+    fixture.room(ROOM).settle();
+    let [digit, sentence, least, ideal] = seen.get();
+    assert!(digit.x > 0.0 && digit.x < sentence.x && digit.y < sentence.y, "a digit is smaller than a sentence: {digit:?} {sentence:?}");
+    assert_eq!(least, sentence, "the reserved sentence sets the least");
+    assert!(least.x < ideal.x && least.y > ideal.y, "the reserved sentence wraps at the least: {least:?} {ideal:?}");
+}
+
+/// A card as tall at its least as in a wide row, because it reserves room for a tall text, wraps before the button
+/// beside it is cut.
+#[trial]
+fn a_card_that_reserves_a_tall_text_gives_way_before_the_button_beside_it() {
+    for align in [RowAlign::Start, RowAlign::SpaceBetween] {
+        let shown = |room: f32| {
+            let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+            let out = Rc::clone(&seen);
+            let mut fixture = Fixture::new(move |ui| {
+                Row::new().fill_width().align(align).show(ui, |ui, _| {
+                    let card = StatusCard::new("Removing fonts").role(TypeRole::Body).reserve(TypeRole::Body, ["M\nM\nM\nM"]).show(ui).rect;
+                    out.set((card, Button::new(REMOVE).show(ui).rect));
+                });
+            });
+            fixture.room(Vec2::new(room, ROOM.y)).settle();
+            seen.get()
+        };
+        let (card, whole) = shown(ROOM.x);
+        assert!(card.width() > 0.0 && whole.width() > 0.0, "{align:?}: both show in a wide row: {card:?} {whole:?}");
+        let (short, button) = shown(card.width() + whole.width() - 8.0);
+        assert!((short.height() - card.height()).abs() <= SLACK, "{align:?}: the reserved text sets the height: {short:?} {card:?}");
+        assert!(short.width() > 0.0 && short.width() < card.width(), "{align:?}: the card keeps its width: {short:?} {card:?}");
+        assert!((button.width() - whole.width()).abs() <= SLACK, "{align:?}: the button is cut: {button:?} {whole:?}");
+    }
+}
+
+/// A text that wraps and fills the height of a column takes no more of it than its lines at the column's width, so the
+/// button under it stays inside the column.
+#[trial]
+fn a_wrapping_text_that_fills_a_column_leaves_room_for_the_button_under_it() {
+    type Shows = fn(&mut egui::Ui) -> Rect;
+    let members: [(&str, Shows); 8] = [
+        ("text", |ui| Text::new(SENTENCE).sizing(Sizing::Fill).show(ui).rect),
+        ("document text", |ui| spans(SENTENCE).sizing(Sizing::Fill).show(ui).rect),
+        ("link", |ui| Link::new(SENTENCE).wrap(Wrap::Wrap).sizing(Sizing::Fill).show(ui).rect),
+        ("selectable text", |ui| SelectableText::new("Note", SENTENCE).multiline().sizing(Sizing::Fill).show(ui).rect),
+        ("detail text", |ui| DetailText::new(SENTENCE, "Details").wraps().sizing(Sizing::Fill).show(ui).rect),
+        ("status card", |ui| StatusCard::new(SENTENCE).role(TypeRole::Body).sizing(Sizing::Fill).show(ui).rect),
+        ("word run", |ui| {
+            let words: Vec<RunWord<usize>> = (0..24).map(|key| RunWord { key, text: "Folder".to_owned(), state: WordState::Normal }).collect();
+            WordRun::new("Folders", &words, Bind::given(None)).sizing(Sizing::Fill).show(ui).edit.response.rect
+        }),
+        ("button with wrapped detail", |ui| {
+            Button::new("Folders").detail([SENTENCE; 4].join(" ")).wrap_detail(true).sizing(Sizing::Fill).show(ui).rect
+        }),
+    ];
+    for (name, shows) in members {
+        let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(700.0, 130.0));
+            Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+                out.set([room, shows(ui), Button::new(REMOVE).show(ui).rect]);
+            });
+        });
+        fixture.room(ROOM).settle();
+        let [room, member, button] = seen.get();
+        assert!(member.is_positive() && button.is_positive(), "{name}: both show: {member:?} {button:?}");
+        assert!(member.bottom() <= button.top() + SLACK && button.bottom() <= room.bottom() + SLACK, "{name}: {member:?} {button:?} in {room:?}");
+    }
+}
+
+/// A word longer than the line length of a wide column does not make a run that fills the column wider than that line.
+#[trial]
+fn a_word_run_that_fills_a_wide_column_is_no_wider_at_its_least_than_a_line() {
+    let seen = Rc::new(Cell::new((0.0, 0.0)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let line = WrapWidth::Column.points(&Env::of(ui).tokens);
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(line * 2.0, 130.0));
+        // The inner stack has its own width and inherits the line length of the one around it.
+        Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+            Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+                let words = [RunWord { key: 0, text: "Folder".repeat(100), state: WordState::Normal }];
+                out.set((line, WordRun::new("Folders", &words, Bind::given(None)).sizing(Sizing::Fill).measure_in(ui, Proposal::Min).x));
+            });
+        });
+    });
+    fixture.room(Vec2::new(1600.0, ROOM.y)).settle();
+    let (line, least) = seen.get();
+    assert!(least > 0.0 && least <= line + SLACK, "the least width {least} is past the line length {line}");
+}
+
+/// A wrapping text with a sample fills a column at the height of its lines without overlapping the button below it.
+#[trial]
+fn a_wrapping_text_with_a_sample_keeps_its_lines_in_a_column() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(120.0, 58.0));
+        Stack::new().sizing(Sizing::Fill).gap(Gap::None).show_at(ui, room, |ui, _| {
+            let text = Text::new(SENTENCE).sample("Folder").sizing(Sizing::Fill).show(ui).rect;
+            out.set((text, Button::new("OK").show(ui).rect));
+        });
+    });
+    fixture.room(ROOM).settle();
+    let (text, button) = seen.get();
+    let painted = fixture.texts().iter().find(|text| text.text == SENTENCE).expect("the wrapping text is painted").rect;
+    assert!(text.is_positive() && button.is_positive(), "both show: {text:?} {button:?}");
+    assert!((text.height() - painted.height()).abs() <= SLACK, "the text needs its wrapped height: {text:?} {painted:?}");
+    assert!(painted.bottom() <= button.top() + SLACK, "the text overlaps the button: {painted:?} {button:?}");
+}
+
+/// An end-elided text with a sample keeps one line when it fills a narrow column.
+#[trial]
+fn an_elided_text_with_a_sample_keeps_one_line_in_a_column() {
+    let mut fixture = Fixture::new(|ui| {
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(120.0, 58.0));
+        Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+            Text::new(SENTENCE).sample("Folder").elide(Elide::End).sizing(Sizing::Fill).show(ui);
+        });
+    });
+    fixture.room(ROOM).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == SENTENCE && text.elided), "the text is elided in the narrow column");
+    let rows = fixture.frame_shapes().iter().find_map(|shape| match shape {
+        egui::Shape::Text(text) if text.galley.text().starts_with("The") => Some(text.galley.rows.len()),
+        _ => None,
+    });
+    assert_eq!(rows, Some(1), "the elided text is painted on one line");
+}
+
+/// A text that fills a column wider than the reading-width cap around it takes only the lines it paints, so the button
+/// under it stays inside the column.
+#[trial]
+fn a_text_that_fills_a_wide_column_leaves_room_for_the_button_under_it() {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let height = Text::new(SENTENCE).measure_in(ui, Proposal::Ideal).y + Button::new("OK").measure_in(ui, Proposal::Ideal).y;
+        Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(700.0, height));
+            Stack::new().sizing(Sizing::Fill).gap(Gap::None).show_at_taking_room(ui, room, |ui, _| {
+                out.set([room, Text::new(SENTENCE).sizing(Sizing::Fill).show(ui).rect, Button::new("OK").show(ui).rect]);
+            });
+        });
+    });
+    fixture.room(ROOM).settle();
+    let [room, text, button] = seen.get();
+    let painted = fixture.texts().iter().find(|text| text.text == SENTENCE).expect("the filling text is painted").rect;
+    assert!(text.is_positive() && button.is_positive(), "both show: {text:?} {button:?}");
+    assert!((text.height() - painted.height()).abs() <= SLACK, "the text takes its painted height: {text:?} {painted:?}");
+    assert!(text.bottom() <= button.top() + SLACK && button.bottom() <= room.bottom() + SLACK, "{text:?} {button:?} in {room:?}");
+}
+
+/// A filling status card has a finite rect in a column narrower than its horizontal padding.
+#[trial]
+fn a_card_that_fills_a_column_narrower_than_its_padding_has_a_finite_rect() {
+    let seen = Rc::new(Cell::new(Rect::NOTHING));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(12.0, 100.0));
+        Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+            out.set(StatusCard::new("OK").role(TypeRole::Body).sizing(Sizing::Fill).show(ui).rect);
+        });
+    });
+    fixture.room(ROOM).settle();
+    let card = seen.get();
+    assert!(card.is_finite() && card.is_positive(), "the card has a finite rect: {card:?}");
+}
+
+/// A card that fills the height of a column narrower than its word is as tall as the lines the word is split into.
+#[trial]
+fn a_card_that_fills_a_column_narrower_than_a_word_keeps_its_lines() {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let card = || StatusCard::new("Pneumonoultramicroscopicsilicovolcanoconiosis").role(TypeRole::Body);
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(120.0, 60.0));
+        let reference_room = Rect::from_min_size(room.right_top(), Vec2::new(room.width(), 300.0));
+        let mut reference = Rect::NOTHING;
+        Stack::new().sizing(Sizing::Fill).show_at(ui, reference_room, |ui, _| {
+            reference = card().sizing(Sizing::FillWidth).show(ui).rect;
+        });
+        Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+            out.set([reference, card().sizing(Sizing::Fill).show(ui).rect, Button::new("OK").show(ui).rect]);
+        });
+    });
+    fixture.room(ROOM).settle();
+    let [reference, card, button] = seen.get();
+    assert!(reference.is_positive() && card.is_positive() && button.is_positive());
+    assert!((card.width() - reference.width()).abs() <= SLACK, "compare cards at the same width: {card:?} {reference:?}");
+    assert!((card.height() - reference.height()).abs() <= SLACK, "the card needs its wrapped height: {card:?} {reference:?}");
+    assert!(card.bottom() <= button.top() + SLACK, "the card overlaps the button: {card:?} {button:?}");
+}
+
 /// These members keep one line in a short bar.
 #[trial]
 fn wrapping_members_keep_their_lines_in_a_short_bar() {
     for align in [RowAlign::Start, RowAlign::SpaceBetween] {
-        for member in [Beside::WrappedLink, Beside::Spans, Beside::Selectable, Beside::Detail] {
+        for member in [Beside::WrappedLink, Beside::Spans, Beside::Selectable, Beside::Detail, Beside::Card] {
             let shown = |room: f32| {
                 let seen = Rc::new(Cell::new(Rect::NOTHING));
                 let out = Rc::clone(&seen);
@@ -461,7 +682,8 @@ fn a_field_gives_its_blank_length_to_an_elided_line_spread_from_it() {
     assert!(field.width() > 0.0 && line.width() > 0.0 && !cut, "both show whole in a wide row: {field:?} {line:?}");
     let width = field.width() + line.width();
     let (short, (line, cut)) = shown(width);
-    assert!(short.width() < field.width() - SLACK && !cut, "the line {line:?} is cut beside the field {short:?} in a row {width} wide");
+    assert!(short.width() > 0.0 && short.width() < field.width() - SLACK, "the field keeps its length or is gone: {short:?}");
+    assert!(!cut, "the line {line:?} is cut beside the field {short:?} in a row {width} wide");
 }
 
 #[trial]
@@ -594,7 +816,7 @@ fn a_path_that_elides_gives_way_before_a_select_beside_it() {
     // The select's whole width is missing: more than its blank length.
     let width = path.right() - select.width();
     let (short, cut, label_cut) = select_and_path(width);
-    assert!(short.width() < select.width() - SLACK, "the select keeps its blank length {short:?}");
+    assert!(short.width() > 0.0 && short.width() < select.width() - SLACK, "the select gives its blank length alone: {short:?}");
     assert!(!label_cut, "the select's label is cut");
     assert!(cut.right() <= width + SLACK && cut.width() < path.width(), "the path elides inside the room {width}: {cut:?}");
 }
@@ -623,7 +845,7 @@ fn a_field_gives_its_blank_length_before_a_readout_beside_it_wraps() {
     assert!(field.width() > 0.0 && count.width() > 0.0, "both measure: {field:?}, {count:?}");
     let width = count.right() - count.width() / 2.0;
     let (short, line, measured) = field_and_count(width);
-    assert!(short.width() < field.width() - SLACK, "the field keeps its length {short:?}");
+    assert!(short.width() > 0.0 && short.width() < field.width() - SLACK, "the field gives its blank length alone: {short:?}");
     assert!((line.height() - count.height()).abs() <= SLACK && line.width() >= count.width() - SLACK, "the count {line:?} wraps");
     assert!(line.right() <= width + SLACK, "the count ends at {} past the room {width}", line.right());
     assert!(!measured, "a settled frame measures");

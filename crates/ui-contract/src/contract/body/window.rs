@@ -525,7 +525,8 @@ impl BodyHooks<'_> {
         }
         // A primary press ends the mode and keeps the placement reached, like Enter.
         let pressed = || pointer::with_frame(&ctx, |frame, _| frame.is_some_and(|frame| frame.press.is_some()));
-        if let Some(kind) = mode.kind.filter(|_| !commands::focus_within(&ctx, id) || pressed()) {
+        // The stops inside name the instance of the window scope, which is not always the container.
+        if let Some(kind) = mode.kind.filter(|_| !commands::focus_within(&ctx, window) || pressed()) {
             self.reports.push(step(mode_rect(kind, &current), GesturePhase::Commit));
             mode = WindowMode::default();
         }

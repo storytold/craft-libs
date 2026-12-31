@@ -310,6 +310,26 @@ fn sorting_by_label_shows_at_once() {
     assert!(above(&rig, "Export…", "Save"), "sorted: {:?}", rows(&rig));
 }
 
+/// An app that replaces its keymap while the dialog is open can give a command another name or another submenu and keep
+/// its id and its place in the catalog: the row shows the new texts.
+#[trial]
+fn a_command_changed_in_place_shows_its_new_name_and_menu_path_at_once() {
+    let mut rig = rig(|_| {});
+    let painted = |rig: &Rig, part: &str| rig.fixture.texts().iter().any(|run| run.text.contains(part));
+    assert!(place(&rig, "Bring to Front").is_some() && painted(&rig, "Arrange"), "{:?}", rows(&rig));
+    rig.replace_commands(|catalog| {
+        let front = catalog.iter_mut().find(|def| def.command.id == "object.front").expect("Bring to Front");
+        front.label = "Raise to Top".into();
+        front.paths = vec![["Object", "Arrange", "Raise to Top"].map(str::to_owned).to_vec()];
+    });
+    assert!(place(&rig, "Raise to Top").is_some() && place(&rig, "Bring to Front").is_none(), "the new name: {:?}", rows(&rig));
+    rig.replace_commands(|catalog| {
+        let front = catalog.iter_mut().find(|def| def.command.id == "object.front").expect("Raise to Top");
+        front.paths = vec![["Object", "Stacking", "Raise to Top"].map(str::to_owned).to_vec()];
+    });
+    assert!(painted(&rig, "Stacking") && !painted(&rig, "Arrange"), "the new submenu");
+}
+
 /// A fixed row the app changes while Fixed Keys is on screen shows its new text.
 #[trial]
 fn a_changed_fixed_row_shows_at_once() {

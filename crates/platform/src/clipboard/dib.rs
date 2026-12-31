@@ -179,6 +179,9 @@ pub(super) fn dib_image(dib: &[u8], limit: u64) -> Decoded {
 
 /// A PNG another app put on the clipboard, at most `limit` bytes of RGBA8.
 pub(super) fn png_image(png: &[u8], limit: u64) -> Decoded {
+    if craft_png::check_palette(png).is_err() {
+        return Decoded::Unreadable;
+    }
     decode(png, image::ImageFormat::Png, limit)
 }
 
@@ -501,6 +504,12 @@ mod tests {
         assert_eq!(pixels(&image(png_image(&png, 8)).unwrap()), [RED, BLUE]);
         assert!(matches!(png_image(&png, 7), Decoded::TooLarge));
         assert!(matches!(png_image(&png[..20], 8), Decoded::Unreadable));
+    }
+
+    #[test]
+    fn a_png_with_a_cut_palette_is_unreadable() {
+        let png = craft_png::test_support::cut_palette_png(2, 1).unwrap();
+        assert!(matches!(png_image(&png, LIMIT), Decoded::Unreadable));
     }
 
     #[test]

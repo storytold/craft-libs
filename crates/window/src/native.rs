@@ -160,6 +160,32 @@ pub(crate) fn front_to_back(ordered: &[NativeWindow], windows: &[NativeWindow]) 
 pub use crate::x11::X11Window;
 pub use crate::x11_search::X11Search;
 
+/// How the system cuts a window's corners ([`NativeWindow::round_corners`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Corners {
+    /// Not at all.
+    Square,
+    /// With the small radius of Windows 11, 4 pixels at 96 dpi.
+    Small,
+    /// With the usual radius of Windows 11, 8 pixels at 96 dpi.
+    Round,
+}
+
+impl Corners {
+    /// The corners nearest to those of a frame with `radius`, in pixels at 96 dpi.
+    /// Values other than radii of 2 or more give [`Corners::Square`].
+    pub fn of_radius(radius: f32) -> Self {
+        if radius >= 6.0 {
+            Corners::Round
+        } else if radius >= 2.0 {
+            Corners::Small
+        } else {
+            Corners::Square
+        }
+    }
+}
+
 /// The operating system window of an app window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeWindow {
@@ -198,6 +224,21 @@ impl NativeWindow {
         {
             let _ = client_origin;
             cfg!(all(feature = "appkit", target_os = "macos")).then(|| NativeWindow::by_title(title.to_owned()))
+        }
+    }
+
+    /// On Windows, finds an untitled window among the calling thread's top-level windows, excluding windows whose hit
+    /// test is routed. Its client area must start within a pixel or two of `client_origin` in physical screen pixels.
+    /// Returns `None` unless exactly one window matches, and on other platforms.
+    pub fn untitled_at(client_origin: [i32; 2]) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            crate::win32::find("", Some(client_origin)).map(|hwnd| NativeWindow { hwnd })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = client_origin;
+            None
         }
     }
 
@@ -317,6 +358,20 @@ impl NativeWindow {
         }
     }
 
+    /// Asks the system to cut the window's corners as `corners` says. Returns whether it took the preference: Windows 11
+    /// and later do, and may still show a window square, as a maximized one. Nothing elsewhere.
+    pub fn round_corners(&self, corners: Corners) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::round_corners(self.hwnd, corners)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = corners;
+            false
+        }
+    }
+
     /// Puts the window in front of the others at its level, without giving it the focus. Returns whether it did: on macOS,
     /// for a shown window whose title no other shown one has. Nothing elsewhere, where a window that leaves its level and
     /// comes back to it is put in front.
@@ -400,6 +455,27 @@ mod order_tests {
         assert_eq!(front_to_back(&of(&[3, 1, 2, 3]), &of(&[1, 2, 3])), [0, 1], "two shown windows are titled as 3");
         assert_eq!(front_to_back(&of(&[2, 1, 3]), &of(&[1, 2, 1])), [1], "two given windows are titled as 1");
         assert_eq!(front_to_back(&[], &of(&[1])), [0; 0]);
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::Corners;
+
+    #[test]
+    fn a_frame_gets_the_system_corners_nearest_to_its_own() {
+        for (radius, corners) in [
+            (-1.0, Corners::Square),
+            (f32::NAN, Corners::Square),
+            (0.0, Corners::Square),
+            (2.0, Corners::Small),
+            (4.0, Corners::Small),
+            (6.0, Corners::Round),
+            (8.0, Corners::Round),
+            (24.0, Corners::Round),
+        ] {
+            assert_eq!(Corners::of_radius(radius), corners, "radius {radius}");
+        }
     }
 }
 

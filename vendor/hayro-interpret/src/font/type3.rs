@@ -438,6 +438,11 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
         }
     }
 
+    /// Craft patch (text operators): text in the procedure is grouped where a path in it is.
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        self.group_fill_stroke && self.group_paint.is_none() && self.inner.groups_text_fill_and_stroke()
+    }
+
     fn push_fill_stroke_group(&mut self, _: Option<SoftMask<'a>>, _: BlendMode) {
         // Keep the glyph's inherited paint atomic when one operator paints it twice.
         // When alpha is coverage, preserve the partial replacement of the fill by the stroke.

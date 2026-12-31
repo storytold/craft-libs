@@ -581,6 +581,26 @@ fn a_while_let_pattern_shadows_locals_only_in_the_body() {
 }
 
 #[test]
+fn a_let_pattern_with_fields_shadows_the_locals_it_names() {
+    for pattern in ["Report { took, .. }", "Report { inner: Inner(took), .. }", "Some(took)", "(Some(took), _)"] {
+        let shadowed = format!("    let took = start.elapsed();\n    let {pattern} = report() else {{ panic!() }};\n    assert!(took < LIMIT);\n");
+        assert_eq!(hits(&in_test(&shadowed), false), [], "{pattern}");
+    }
+    let kept = "    let took = start.elapsed();\n    let Report { other, .. } = report();\n    assert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(kept), false), [(5, TIME_BOUND)]);
+    let read = "    let Some(start) = Some(Instant::now()) else { panic!() };\n    assert!(start.elapsed() < LIMIT);\n";
+    assert_eq!(hits(&in_test(read), false), [(4, TIME_BOUND)]);
+}
+
+#[test]
+fn a_local_with_a_clock_type_is_read_as_a_parameter_of_that_type() {
+    for (ty, found) in [("Instant", vec![4]), ("std::time::SystemTime", vec![4]), ("Stopwatch", vec![])] {
+        let body = format!("    let start: {ty} = helper();\n    assert!(start.elapsed() < LIMIT);\n");
+        assert_eq!(hits(&in_test(&body), false), found.into_iter().map(|line| (line, TIME_BOUND)).collect::<Vec<_>>(), "{ty}");
+    }
+}
+
+#[test]
 fn an_if_let_pattern_shadows_locals_in_the_rest_of_the_condition_and_the_then_branch() {
     let body = concat!(
         "    let elapsed = start.elapsed();\n",

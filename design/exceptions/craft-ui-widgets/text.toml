@@ -1,1 +1,17 @@
 config_version = 1
+
+[[exception]]
+name = "adornment-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/text/adorn.rs"
+reason = "An adornment set in a field's look keeps a role of its own when the field gave it one."
+count = 1
+
+[[exception]]
+name = "field-sample-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/text/mod.rs"
+reason = "The look a field's sample is measured in differs from the drawn one in its role alone."
+count = 1
