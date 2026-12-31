@@ -56,6 +56,11 @@ impl Source for NoSource {
 pub trait Sink {
     /// The name of the part (`ppt/slides/slide1.xml`); ids derived from content are seeded with it.
     fn part_name(&self) -> &str;
+    /// The number shown on the slide this part belongs to, for its `slidenum` fields. With `None`
+    /// (a master, a layout) a field is written with the text it has.
+    fn slide_number(&self) -> Option<u32> {
+        None
+    }
     /// Adds a relationship from this part and returns its id. `kind` is the last segment of the
     /// relationship type (`hyperlink`, `image`).
     fn rel(&mut self, kind: &str, target: &str, external: bool) -> String;
