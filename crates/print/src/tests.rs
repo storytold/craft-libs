@@ -268,6 +268,37 @@ fn a_job_naming_no_tray_asks_macos_for_auto_select() {
     assert_eq!(lp_args(&Job::default()), spool::lp_args_for(&Job::default(), cfg!(target_os = "macos")));
 }
 
+/// One file with both kinds of option, choices after tabs, and coded, split and blank names.
+#[trial]
+fn a_ppd_that_mixes_every_way_to_write_an_option_is_read() {
+    let options = spool::parse_ppd(
+        "*LanguageEncoding: WindowsANSI\n\
+         *OpenUI *Resolution/Aufl<F6>sung: PickOne\n*DefaultResolution:\t600dpi\n\
+         *Resolution\t300dpi/Entwurf <96> 300: \"\"\n*Resolution\t600dpi/<20>: \"\"\n*CloseUI: *Resolution\n\
+         *JCLOpenUI *InputSlot/<0A>: PickOne\n*DefaultInputSlot:\tTray2\n\
+         *InputSlot\tBypass/<84><45>inzug<93>: \"@PJL SET MEDIASOURCE=SMH<0A>\"\n\
+         *InputSlot\tTray2/Fach<A0><32>: \"@PJL SET MEDIASOURCE=TRAY2<0A>\"\n*JCLCloseUI: *InputSlot\n",
+    );
+    let read: Vec<_> = options.iter().map(|o| (o.key.as_str(), o.label.as_str(), o.default.as_str())).collect();
+    assert_eq!(read, [("Resolution", "Auflösung", "600dpi"), ("InputSlot", "InputSlot", "Tray2")]);
+    assert_eq!(options[0].choices, [("300dpi".into(), "Entwurf – 300".into()), ("600dpi".into(), "600dpi".into())]);
+    assert_eq!(options[1].choices, [("Bypass".into(), "„Einzug“".into()), ("Tray2".into(), "Fach\u{a0}2".into())]);
+}
+
+/// The bytes 80 to 9F are letters and punctuation in a Windows ANSI file, as codes and as bytes.
+#[trial]
+fn windows_ansi_names_keep_their_punctuation() {
+    let label = |encoding: &str, name: &[u8]| {
+        let mut ppd = format!("*LanguageEncoding: {encoding}\n*OpenUI *K/").into_bytes();
+        ppd.extend(name);
+        ppd.extend(b": PickOne\n*K C: \"\"\n*CloseUI: *K\n");
+        spool::parse_ppd(&spool::ppd_text(&ppd)).remove(0).label
+    };
+    assert_eq!(label("WindowsANSI", b"L<92>\xe9t\xe9 \x96 <80>"), "L’été – €");
+    assert_eq!(label("WindowsANSI", b"A <81>"), "A <81>", "a code without a letter stays as written");
+    assert_eq!(label("ISOLatin1", b"\xe9 <92>"), "é <92>", "Latin-1 has no letters there");
+}
+
 /// A PPD may write any part of a name as hexadecimal codes in the encoding it states.
 #[trial]
 fn codes_in_a_ppd_name_are_read() {

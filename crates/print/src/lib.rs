@@ -654,11 +654,16 @@ fn apply_queue_defaults_for(options: &mut [PrinterOption], current: &[(String, S
     }
 }
 
-/// A PPD's text: UTF-8, or ISO Latin-1 (the PPD default) when it isn't valid UTF-8.
+/// A PPD's text: UTF-8. When it isn't valid UTF-8, it is Windows ANSI if its `*LanguageEncoding`
+/// says so, and ISO Latin-1 (the PPD default) otherwise.
 pub fn ppd_text(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+    match ppd_names::Encoding::of(&text) {
+        ppd_names::Encoding::WindowsAnsi => bytes.iter().map(|&b| craft_codepage::cp1252(b)).collect(),
+        _ => text,
     }
 }
 

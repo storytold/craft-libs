@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a printer driver's options are complete and have readable names
+
+- `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
+  commands. Before, such a tray showed as `BypassTray` instead of "Manual Feeder", and a driver that uses both forms
+  lost these options.
+- `parse_ppd` reads a choice that a tab separates from its keyword. Before, the option was missing or had fewer choices.
+- `parse_ppd` and `parse_ppd_media` read the letters that a name has as hexadecimal codes, in the file's
+  `*LanguageEncoding` (ISO Latin-1, Windows ANSI or UTF-8). An option shows as "Papierquelle auswählen" instead of
+  `Papierquelle ausw<E4>hlen`. In other encodings only the codes of ASCII characters are read.
+- `ppd_text` reads the bytes 80 to 9F of a Windows ANSI file as the punctuation and letters they stand for.
+
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
 - `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut

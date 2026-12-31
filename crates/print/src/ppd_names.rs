@@ -9,8 +9,10 @@ const MAX_WRITTEN: usize = 2048;
 /// What the codes in a PPD's names stand for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Encoding {
-    /// ISO Latin-1, which is the default, and Windows ANSI, which adds letters at 80 to 9F only.
+    /// ISO Latin-1, the default. It has no letters at 80 to 9F.
     Latin1,
+    /// Windows code page 1252: Latin-1 with letters and punctuation at 80 to 9F.
+    WindowsAnsi,
     Utf8,
     /// One this module has no table for: only ASCII codes are read.
     Other,
@@ -21,7 +23,8 @@ impl Encoding {
     pub(crate) fn of(ppd: &str) -> Self {
         let Some(stated) = ppd.lines().find_map(|l| l.strip_prefix("*LanguageEncoding:")) else { return Self::Latin1 };
         match stated.trim().to_ascii_lowercase().as_str() {
-            "isolatin1" | "windowsansi" => Self::Latin1,
+            "isolatin1" => Self::Latin1,
+            "windowsansi" => Self::WindowsAnsi,
             "utf-8" | "utf8" => Self::Utf8,
             _ => Self::Other,
         }
@@ -67,11 +70,13 @@ impl Encoding {
     }
 
     fn letters(self, bytes: &[u8]) -> Option<String> {
+        // A byte without a letter comes out as a control character from 80 to 9F.
+        let letter = |c: &char| !('\u{80}'..'\u{a0}').contains(c);
         match self {
             Self::Utf8 => String::from_utf8(bytes.to_vec()).ok(),
-            Self::Latin1 if !bytes.iter().any(|b| (0x80..0xa0).contains(b)) => Some(bytes.iter().copied().map(char::from).collect()),
-            _ if bytes.is_ascii() => Some(bytes.iter().copied().map(char::from).collect()),
-            _ => None,
+            Self::Latin1 => bytes.iter().map(|&b| Some(char::from(b)).filter(letter)).collect(),
+            Self::WindowsAnsi => bytes.iter().map(|&b| Some(craft_codepage::cp1252(b)).filter(letter)).collect(),
+            Self::Other => bytes.iter().map(|&b| b.is_ascii().then(|| char::from(b))).collect(),
         }
     }
 }
