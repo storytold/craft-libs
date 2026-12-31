@@ -47,6 +47,11 @@ pub(crate) fn disable_without_fade(ui: &mut Ui) {
     ui.disable();
 }
 
+/// A disabled host UI normally multiplies its painter opacity by the disabled alpha.
+pub(crate) fn fades_disabled(ui: &Ui) -> bool {
+    !ui.is_enabled() && ui.visuals().disabled_alpha() < 1.0 && ui.opacity() < 1.0
+}
+
 /// Whether egui considers `ui` enabled.
 pub(crate) fn is_enabled(ui: &Ui) -> bool {
     ui.is_enabled()

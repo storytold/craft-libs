@@ -1,9 +1,9 @@
 //! Trials of the icons an app adds while it runs: the mode picks the drawing, a replaced set draws at once, a shipped
-//! name keeps its own icon, and a disabled icon or one on an accent fill takes one ink.
+//! name keeps its own icon, one in place of an arrow flips as the arrow does, and a disabled icon or one on an accent fill takes one ink.
 
 use crate::primitives::{DataMode, Draw, DrawEnv, FlagMark, IconSpec, Mirror, PaintRecord, SvgIcon, draws_icon};
-use crate::runtime::env::{Env, RootEnv};
-use crate::style::{AddedIcon, AddedIcons, Ink, StyleColor, UiTokens, ink_color};
+use crate::runtime::env::{Env, RootEnv, with_env};
+use crate::style::{AddedIcon, AddedIcons, Ink, OwnIcons, StyleColor, UiTokens, ink_color};
 use crate::testing::style::root_token_resolves;
 use crate::testing::{Frames, trial};
 use craft_behavior::IconId;
@@ -53,6 +53,32 @@ const GREEN: Color32 = Color32::from_rgb(0, 0xff, 0);
 const BLUE: Color32 = Color32::from_rgb(0, 0, 0xff);
 /// The tint that leaves a texture's own colors as they are.
 const UNTINTED: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+
+/// Nothing in an added drawing says where it points, so in place of an icon that flips in a right-to-left interface it
+/// flips too, and under its own name it stays as drawn.
+#[trial]
+#[allow(clippy::expect_used, reason = "trials assert by panicking")]
+fn an_added_icon_flips_with_the_icon_it_takes_the_place_of() {
+    static OWN: OwnIcons = OwnIcons::new("test.added-arrow", &[("chevron_right", NAME)]);
+    let mut frames = Frames::new();
+    frames.root(RootEnv::default().added_icons(set_of(NAME, "#ff0000", "#0000ff")));
+    let seen = RefCell::new(None);
+    frames.frame(Vec::new(), |ui| {
+        with_env(ui, |scope| _ = scope.own_icons(&OWN), |ui| *seen.borrow_mut() = Some(Arc::clone(&Env::of(ui).tokens)));
+    });
+    let tokens = seen.into_inner().expect("the frame ran");
+    let drawn = |name: &'static str, direction| {
+        let icon = SvgIcon::of(&tokens, direction, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto).expect("the icon exists");
+        let image = icon.layer(24.0, 1.0, crate::primitives::Layer::Silhouette);
+        image.pixels.chunks(image.size[0]).map(<[Color32]>::to_vec).collect::<Vec<_>>()
+    };
+    let as_drawn = drawn(NAME, Direction::Ltr);
+    let mirrored: Vec<Vec<Color32>> = as_drawn.iter().map(|row| row.iter().rev().copied().collect()).collect();
+    assert_ne!(as_drawn, mirrored, "the drawing has two different sides");
+    assert_eq!(drawn(NAME, Direction::Rtl), as_drawn);
+    assert_eq!(drawn("chevron_right", Direction::Ltr), as_drawn);
+    assert_eq!(drawn("chevron_right", Direction::Rtl), mirrored);
+}
 
 #[trial]
 fn the_mode_picks_the_drawing_of_an_added_icon_and_a_replaced_set_draws_at_once() {

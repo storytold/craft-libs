@@ -95,6 +95,7 @@ pub(crate) fn open<'a>(f: Format, bytes: &'a [u8], limits: &Limits) -> Result<im
         // The ICO decoder builds its embedded PNG decoder without limits, which inflates an
         // iCCP profile up to usize::MAX while the reader is constructed, before `il` applies.
         ico_png_profiles_fit(bytes, limits)?;
+        craft_png::check_icon_palettes(bytes).map_err(|e| CodecError::malformed(f, e))?;
     }
     let dec = reader.into_decoder().map_err(|e| map_err(f, e))?;
     let (w, h) = dec.dimensions();
@@ -508,6 +509,21 @@ mod indexed_tests {
         // max_alloc lowers the cap.
         let tight = Limits { max_alloc: 2048, ..Limits::default() };
         assert!(matches!(decode(Format::Ico, &small, &tight), Err(CodecError::LimitExceeded(_))));
+    }
+
+    #[test]
+    fn an_icon_holding_a_png_with_a_cut_palette_is_an_error() {
+        use craft_png::test_support::{cut_palette_png, ico, indexed_png};
+        let whole = ico(1, &indexed_png(1, 1, &[10, 20, 30]).unwrap());
+        assert_eq!(decode(Format::Ico, &whole, &Limits::default()).unwrap().data(), [10, 20, 30, 128]);
+        assert!(matches!(probe(Format::Ico, &whole, &Limits::default()), Ok((1, 1, _))));
+        let mut cut = ico(1, &cut_palette_png(1, 1).unwrap());
+        assert!(decode(Format::Ico, &cut, &Limits::default()).is_err());
+        assert!(probe(Format::Ico, &cut, &Limits::default()).is_err());
+        // The decoder ignores the first four bytes.
+        cut[..4].fill(9);
+        assert!(decode(Format::Ico, &cut, &Limits::default()).is_err());
+        assert!(probe(Format::Ico, &cut, &Limits::default()).is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use craft_pages::{DocumentGrid, GridKind, MAX_GRID_COUNT, PageSetup};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::dialog::HeldAnswer;
 use craft_ui::runtime::env::Label;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -62,6 +63,22 @@ fn a_divider_takes_the_move_that_comes_with_the_release() {
     quick.frame(vec![pointer::moved(from + by), pointer::release(from + by), pointer::moved(from)]).settle();
     let widths = widths.borrow();
     assert!(widths.iter().zip(&*want).all(|(width, want)| (width - want).abs() < 1e-3), "{widths:?} for {want:?}");
+}
+
+/// Assistive technology sets a divider's value only while no divider is dragged.
+#[trial]
+fn a_value_request_during_a_divider_drag_is_dropped() {
+    let (mut fixture, widths) = bar(vec![EQUAL; COLUMNS]);
+    let [first, second] = ["Column 1 width", "Column 2 width"].map(|name| fixture.by_label(name).expect("a divider"));
+    fixture.drag_hold_at(first.center(), Vec2::new(20.0, 0.0));
+    let held = widths.borrow().clone();
+    assert!(held[0] > EQUAL, "the first divider is dragged: {held:?}");
+    let asked = fixture.tree().numeric_of(second.node).and_then(|number| number.value).expect("the divider has a value") + 5.0;
+    fixture.access(AccessActionKind::SetValue(asked), &second);
+    assert_eq!(*widths.borrow(), held, "no other divider moves during the drag");
+    fixture.release_at(first.center() + Vec2::new(20.0, 0.0)).settle();
+    fixture.access(AccessActionKind::SetValue(asked), &second).settle();
+    assert!(widths.borrow()[1] > held[1], "it moves after the drag: {:?} from {held:?}", widths.borrow());
 }
 
 /// With many narrow columns the first and last dividers still move as far as the clamps allow, the total stays and

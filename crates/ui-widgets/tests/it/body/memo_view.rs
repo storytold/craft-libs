@@ -2,6 +2,7 @@
 //! took part in a pass (`last_pass_memo_runs`), as relations.
 
 use crate::values::kit::Scrub;
+use craft_theme::ControlSize;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
@@ -1699,6 +1700,59 @@ fn a_view_in_a_content_sized_column_lays_out_its_fill_width_row_as_outside_a_vie
     let (outside, inside) = (shown(false), shown(true));
     assert!(outside.0.width() < outside.1.width(), "the column outside a view is as narrow as its button: {outside:?}");
     assert_eq!(inside, outside, "the view's column and its sibling lie as without the view");
+}
+
+/// What the view beside a short button holds: a tall button, or a short button beside a taller stack of texts.
+#[derive(Clone, Copy, Debug, PartialEq, MemoProps)]
+enum Beside {
+    TallButton,
+    ShortButtonAndStack,
+}
+
+/// The content `props` names. Returns the rect of its button.
+fn beside([props]: &mut [Beside; 1], ui: &mut Ui) -> Rect {
+    match props {
+        Beside::TallButton => Button::new("Tall").size(ControlSize::Md).show(ui).rect,
+        Beside::ShortButtonAndStack => {
+            let button = Button::new("Inside").size(ControlSize::Sm).show(ui).rect;
+            Stack::new().show(ui, |ui, _| {
+                for text in ["One", "Two", "Three"] {
+                    Text::new(text).show(ui);
+                }
+            });
+            button
+        }
+    }
+}
+
+/// A short button in a row stands on the same line beside a memoized view as beside the same content without the view: a
+/// view of one line lowers the row's line to its middle, and a taller block in the view does not.
+#[trial]
+fn a_view_in_a_row_counts_on_the_rows_line_as_its_content_does() {
+    let shown = |content: Beside, memo: bool| {
+        let mut frames = Frames::new();
+        let mut rects = (Rect::NOTHING, Rect::NOTHING);
+        for _ in 0..WARM {
+            frames.frame(vec![], |ui| {
+                in_region(ui, OUTSIDE, |ui| {
+                    Row::new().show(ui, |ui, _| {
+                        let short = Button::new("Short").size(ControlSize::Sm).show(ui).rect;
+                        let inside = if memo { MemoView::new("beside", [content], beside).show(ui) } else { Some(beside(&mut [content], ui)) };
+                        rects = (short, inside.unwrap_or(rects.1));
+                    });
+                });
+            });
+        }
+        rects
+    };
+    for content in [Beside::TallButton, Beside::ShortButtonAndStack] {
+        let (outside, inside) = (shown(content, false), shown(content, true));
+        assert_eq!(inside.0, outside.0, "{content:?}: the short button stands as without the view");
+        assert!((inside.0.center().y - inside.1.center().y).abs() < 0.5, "{content:?}: both buttons stand on one line: {inside:?}");
+    }
+    let (tall, _) = shown(Beside::TallButton, true);
+    let (block, _) = shown(Beside::ShortButtonAndStack, true);
+    assert!(tall.top() > block.top(), "only the view of one line lowers the line: {tall:?} and {block:?}");
 }
 
 #[derive(MemoProps)]

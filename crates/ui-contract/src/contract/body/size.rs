@@ -5,18 +5,57 @@ use super::placement::overlay_of;
 use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
 use super::scroll::{Thickness, overflow_inset, past_end_start, scroll_of, scroll_strip_height};
 use crate::contract::run::ShowAt;
-use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
+use crate::contract::{Component, ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
 use crate::layout;
 use crate::runtime::egui::areas;
 use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
-use crate::style::{UiTokens, scroll_bar_thickness};
+use crate::style::cache::unadjusted_style;
+use crate::style::{ComponentStyle as _, StyleCx, UiTokens, grown};
+use craft_behavior::Insets;
 use craft_behavior::OwnerClass;
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::overlay::Side;
 use egui::{Context, Id, Rect, Ui, Vec2};
 use std::sync::Arc;
+
+/// What an app's adjustment of a container's padding changes for its body beside the place it lies in: none without one.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct AdjustedPad {
+    /// The style's padding on both sides together, along each axis on which it is not the unadjusted one.
+    sides: (Option<f32>, Option<f32>),
+    /// The width of the padding, where it is wider than the unadjusted one: how much further the container's rows reach past
+    /// the label columns of the group around it, and what its content has less of the room.
+    pub(super) reach: f32,
+}
+
+impl AdjustedPad {
+    /// Of `comp`, which shows with `style` where `scx` is.
+    pub(super) fn of<C: Component>(comp: &C, scx: &StyleCx<'_>, style: &C::Style) -> AdjustedPad {
+        let pad = style.metrics().padding;
+        if pad == Insets::uniform(0.0) || !scx.adjusts::<C::Style>() {
+            return AdjustedPad::default();
+        }
+        let own = unadjusted_style(scx, comp.style_key(), C::style).metrics().padding;
+        if pad == own {
+            return AdjustedPad::default();
+        }
+        let (across, along) = (pad.start + pad.end, pad.top + pad.bottom);
+        AdjustedPad {
+            sides: (
+                (pad.start != own.start || pad.end != own.end).then_some(across),
+                (pad.top != own.top || pad.bottom != own.bottom).then_some(along),
+            ),
+            reach: grown(across, own.start + own.end),
+        }
+    }
+
+    /// The width of an adjusted padding.
+    pub(super) fn width(self) -> f32 {
+        self.sides.0.unwrap_or(0.0)
+    }
+}
 
 /// A submenu measured at its natural size can need a shorter, vertical slot when the host places it.
 pub(super) fn submenu_in_vertical_slot(props: &ContainerProps, ctx: &Context, id: Id) -> bool {
@@ -49,6 +88,8 @@ pub(super) struct MeasureKey {
     /// Where the last child started in the last real run, for a body with room past its end (`past_end_start`): the
     /// room a measure adds is read from it, so a new start measures again.
     past_end: Option<Vec2>,
+    /// An instance's own adjustment, which `env` doesn't tell.
+    pad: AdjustedPad,
 }
 
 impl MeasureKey {
@@ -150,6 +191,7 @@ impl<'b> BodyHooks<'b> {
             env: EnvFacts::of(env),
             flow: (self.in_column, self.after_rule),
             past_end: past_end_start(ctx, id, &self.props),
+            pad: self.adjusted_pad,
         }
     }
 
@@ -179,6 +221,27 @@ impl<'b> BodyHooks<'b> {
     /// width and shows it across the width the column settles on (step 6).
     pub(super) fn held(&self, props: &ContainerProps, env: &Env) -> bool {
         env.content_column && matches!(props.mount, Mount::Inline) && self.sizing(props).fills_width()
+    }
+
+    /// Whether the container fills a `Grid` column whose width comes from the grid's cells
+    /// (`layout::in_grid_sized_column`), where `place` is the env its parent's children are placed under. One with a most
+    /// width keeps its content to it, whatever the column's width.
+    pub(super) fn fills_cell(&self, props: &ContainerProps, (ctx, place): (&Context, &Env), at: ShowAt) -> bool {
+        matches!((at, &props.mount), (ShowAt::Flow, Mount::Inline))
+            && self.sizing(props).fills_width()
+            && props.most_width.is_none()
+            && !place.content_column
+            && layout::in_grid_sized_column(ctx, place)
+    }
+
+    /// Lays the container out across its grid column, or as its flow places it for `None`. `width` is the part of the
+    /// column in the grid's room; the room the container measures in is only what the other columns leave.
+    pub(super) fn lay_across_cell(&mut self, width: Option<f32>) {
+        self.cell = width;
+        if let Some(width) = self.cell {
+            (self.held, self.across) = (true, true);
+            self.room.x = width;
+        }
     }
 
     /// The axes the container is given where `env` is its parent's: a rect it is shown at gives both; an inline
@@ -272,7 +335,7 @@ impl<'b> BodyHooks<'b> {
 
     /// The container's padding on each side along each axis.
     pub(super) fn pads(&self, props: &ContainerProps, tokens: &crate::style::UiTokens) -> Vec2 {
-        super::regions::pad_vec(tokens, props.pad, self.pad_edges(props))
+        super::regions::pad_vec(tokens, props, self.pad_edges(props))
     }
 
     /// The least height of a container whose row line has a least height (`ContainerProps::least_height`): that line
@@ -292,6 +355,20 @@ impl<'b> BodyHooks<'b> {
     pub(super) fn inner_rect(&self, props: &ContainerProps, tokens: &crate::style::UiTokens, content: Rect, band: f32) -> Rect {
         let mut inner = content.shrink2(self.pads(props, tokens));
         inner.min.y = inner.min.y.max(content.min.y + band);
+        inner
+    }
+
+    /// A container laid out across a grid column keeps its regions to the width it measured at, from the start edge,
+    /// since its cell can reach past the room the grid has left.
+    pub(super) fn fit_regions_to_room(&self, mut inner: Rect, room: Vec2) -> Rect {
+        let width = room.x.max(0.0);
+        if self.cell.is_some() && width < inner.width() {
+            if self.frame_rtl {
+                inner.min.x = inner.max.x - width;
+            } else {
+                inner.max.x = inner.min.x + width;
+            }
+        }
         inner
     }
 
@@ -444,7 +521,7 @@ impl<'b> BodyHooks<'b> {
             let (width, height) = self.last_extent;
             let measured = self.measured_body.unwrap_or(Vec2::ZERO);
             // At that height the content fits along y: the vertical bar's lane is gone and causes no overflow along x.
-            let thick = Thickness { strip: scroll_strip_height(tokens), bar: scroll_bar_thickness(tokens) };
+            let thick = Thickness { strip: scroll_strip_height(tokens), bar: self.scroll_look().floating.lane() };
             let lane = overflow_inset(scroll, Vec2::new(width, 0.0), measured, thick).y;
             content.max(height + lane)
         } else {
@@ -552,10 +629,21 @@ impl<'b> BodyHooks<'b> {
         RegionSizes { header: self.measured_header, footer: self.measured_footer, end: self.measured_end }
     }
 
-    /// The room a content-sized body runs in: what the mount offers, less the padding.
-    pub(super) fn room_size(&self, props: &ContainerProps, ctx: &Context, id: Id, rect: Rect, inner: Rect) -> Vec2 {
+    /// The width of the room inside an adjusted padding, which the pipeline adds to the container's extent.
+    pub(super) fn width_inside(&self) -> f32 {
+        let around = self.adjusted_pad.reach;
+        if around > 0.0 { (self.room.x - around).max(0.0) } else { self.room.x }
+    }
+
+    /// The room a content-sized body runs in: what the mount offers, less the padding. `content` is `rect` less the
+    /// style's padding, and `inner` that less the padding tier.
+    pub(super) fn room_size(&self, props: &ContainerProps, ctx: &Context, id: Id, (rect, content, inner): (Rect, Rect, Rect)) -> Vec2 {
         let room = if submenu_in_vertical_slot(props, ctx, id) { self.room.min(rect.size()) } else { self.room };
-        room - (inner.min - rect.min) * 2.0
+        let room = room - (inner.min - rect.min) * 2.0;
+        // An adjusted padding may differ from side to side.
+        let less = |room: f32, start: f32, sides: Option<f32>| sides.map_or(room, |sides| room + start * 2.0 - sides);
+        let (start, (x, y)) = (content.min - rect.min, self.adjusted_pad.sides);
+        Vec2::new(less(room.x, start.x, x), less(room.y, start.y, y))
     }
 
     /// The room the mount offers: a layer's room, unless the host gives it a rect of its own size, else the rect the

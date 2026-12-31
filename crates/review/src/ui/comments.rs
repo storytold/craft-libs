@@ -37,9 +37,11 @@ use super::annotate::{AnnotateWords, PALETTE};
 use crate::annotate::AnnotationKind;
 use crate::comments::{CommentAnchor, CommentFilter, CommentSort, CommentThread, PageOrder, ReviewStatus, ThreadId, matches, sort_threads};
 
+pub use list::CommentListStyle;
 use list::{CardKey, CommentList, RowEntry, Rows};
 use menus::{card_menu, filter_menu, pages_menu, sort_menu};
 pub use menus::{comments_filter_menu, comments_more_menu};
+pub use row::CommentRowStyle;
 use row::MORE;
 
 pub(super) use list::CardEvent;

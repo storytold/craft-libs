@@ -14,7 +14,7 @@ use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BodyCx, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnSpec, Common, Component,
     ContainerProps, Cx, ItemKeys, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role, Scroll, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, Styled as _, clicked,
 };
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
@@ -332,8 +332,8 @@ impl<'a> PropertyRows<'a> {
             .map(|(at, row)| match row.kind {
                 RowKind::Detail => {
                     let mut measure = |part: Cell| {
-                        let mut stack = Stack::new().id_salt(("propertyRows.detail", at, part as u8));
-                        stack.measure_in(ui, Proposal::Ideal, |ui, _| cell(ui, row.key, part)).y
+                        let stack = Stack::new().id_salt(("propertyRows.detail", at, part as u8));
+                        stack.with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| cell(ui, row.key, part)).y
                     };
                     let list = measure(Cell::DetailList);
                     Some(list.max(measure(Cell::DetailLane)).max(sizes.side))
@@ -353,8 +353,8 @@ impl<'a> PropertyRows<'a> {
                     RowKind::Plain => Cell::Content,
                     _ => return 0.0,
                 };
-                let mut stack = Stack::new().id_salt(("propertyRows.value", at));
-                stack.measure_in(ui, Proposal::Min, |ui, _| cell(ui, row.key, part)).x
+                let stack = Stack::new().id_salt(("propertyRows.value", at));
+                stack.with_changes(ui).measure_in(ui, Proposal::Min, |ui, _| cell(ui, row.key, part)).x
             })
             .collect();
 
@@ -931,6 +931,7 @@ impl RowsCollection {
 /// The rows' collection has no look of its own: its rows draw everything.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "it draws nothing, and its lanes line up with the time axis around it, which doesn't read it")]
 pub struct RowsCollectionStyle {
     #[style(metrics)]
     metrics: Metrics,
@@ -977,20 +978,21 @@ impl Collection for RowsCollection {
 #[non_exhaustive]
 pub struct RowItemStyle {
     #[style(metrics)]
+    #[style(closed = "the rows and the controls over them are placed from the tokens before a row's style is read; a `TokenAdjust` changes both")]
     metrics: Metrics,
-    /// The row's name.
+    /// The row's name. A heading takes it in a role of its own.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// A group's icon (a mask's shape), in the accent ink as the shape is drawn over the picture.
-    icon: StyleColor,
-    /// The side of a group's icon, centred in its button-sized place.
-    icon_side: f32,
+    pub icon: StyleColor,
+    /// The side of a group's icon, centred in its button-sized place: a larger one reaches into the gaps beside it.
+    pub icon_side: f32,
     /// A selected row's fill.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// The rule above a row that starts a section.
-    accent: StyleColor,
+    pub accent: StyleColor,
     /// The accent rule's thickness.
-    rule: f32,
+    pub rule: f32,
 }
 
 /// One row: the name, the selection fill and the rules in its cells. Its controls and lane are shown over it by
@@ -1043,7 +1045,7 @@ impl Component for RowItem<'_> {
         let color = &cx.tokens.color;
         RowItemStyle {
             metrics: Metrics::new(),
-            name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
+            name: TextLook::new(NAME_ROLE, Stateful::new(cx.ink(cx.surface_ink))),
             icon: cx.color(color.accent.indicator),
             icon_side: cx.tokens.size.icon.sm,
             selected: cx.color(color.accent.soft),
@@ -1122,8 +1124,9 @@ impl Component for RowItem<'_> {
             draw.icon(Rect::from_center_size(rect.center(), Vec2::splat(style.icon_side)), &icon.clone().color(style.icon));
         }
         if let Some(name) = places.name {
-            let role = if matches!(self.info.kind, RowKind::Heading) { HEADING_ROLE } else { NAME_ROLE };
-            draw.text(name, &TextRun::new(self.info.label.as_str()).role(role).elide());
+            let heading = matches!(self.info.kind, RowKind::Heading).then(|| style.name.in_role(HEADING_ROLE));
+            let look = heading.as_ref().unwrap_or(&style.name);
+            draw.text(name, &TextRun::new(self.info.label.as_str()).look(look).color(cx.resolve(&look.color)).elide());
         }
     }
 
