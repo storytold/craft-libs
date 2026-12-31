@@ -243,6 +243,7 @@ impl Decoder {
         self.queued_ids.clear();
         self.queued_bytes = 0;
         self.unreturned = None;
+        self.failed.clear();
     }
 
     /// Configure from an `avcC` (AVCDecoderConfigurationRecord) box payload.
@@ -340,7 +341,10 @@ impl Decoder {
                 // the picture it was part of lacks that slice (a slice that opens a picture is not part of the pending one)
                 let continues =
                     nal.first().is_some_and(|h| matches!(h & 0x1f, nal_type::SLICE | nal_type::IDR)) && nal.get(1).is_some_and(|b| b & 0x80 == 0);
-                if continues && let Some(p) = &self.pending {
+                // a picture whose opening slice was refused has no slice at all
+                if let Some(p) = &self.pending
+                    && (continues || p.slices.is_empty())
+                {
                     p.frame.set_damaged();
                 }
                 result = Err(e);

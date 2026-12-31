@@ -77,10 +77,35 @@ fn a_caller_that_reads_the_failed_pictures_gets_no_late_error() {
     let mut decoder = Decoder::with_threads(4);
     decoder.configure_avcc(&avcc).expect("avcC");
     decoder.leave_failed_pictures_out();
-    let mut out = 0;
+    let mut out = Vec::new();
     for (i, p) in packets.iter().enumerate() {
-        out += decoder.decode(p, i as i64).unwrap_or_else(|e| panic!("call {i}: {e}")).len();
+        out.extend(decoder.decode(p, i as i64).unwrap_or_else(|e| panic!("call {i}: {e}")).iter().map(|p| p.pts));
     }
-    out += decoder.flush().len();
-    assert_eq!(out + decoder.take_failed().len(), packets.len());
+    out.extend(decoder.flush().iter().map(|p| p.pts));
+    out.sort_unstable();
+    assert_eq!(out, (0..30).filter(|i| *i != 5).collect::<Vec<_>>());
+    assert_eq!(decoder.take_failed(), [5]);
+}
+
+#[test]
+fn a_picture_whose_first_slice_is_refused_is_not_handed_out() {
+    let (avcc, packets) = stream();
+    // a predicted picture with nothing to predict from
+    let (out, failed) = decode(&avcc, &packets[1..2], 1);
+    assert_eq!((out, failed), (Vec::new(), vec![0]));
+}
+
+#[test]
+fn a_reset_forgets_the_failed_pictures() {
+    let (avcc, mut packets) = stream();
+    let from = packets[5].len() / 2;
+    packets[5][from..].fill(0x00);
+    let mut decoder = Decoder::with_threads(1);
+    decoder.configure_avcc(&avcc).expect("avcC");
+    decoder.leave_failed_pictures_out();
+    for (i, p) in packets.iter().enumerate() {
+        decoder.decode(p, i as i64).expect("decode");
+    }
+    decoder.reset();
+    assert_eq!(decoder.take_failed(), Vec::<i64>::new());
 }

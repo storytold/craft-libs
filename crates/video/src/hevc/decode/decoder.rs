@@ -344,7 +344,13 @@ impl Decoder {
     /// A caller that keeps feeding data after errors never drains the queue: keep the newest few.
     fn trim_queue_after_error(&mut self) {
         let excess = self.out_queue.len().saturating_sub(MAX_QUEUED_AFTER_ERROR);
-        self.out_queue.drain(..excess);
+        for o in self.out_queue.drain(..excess) {
+            // waits for the picture's rows, after which its damage is known
+            o.frame.wait_complete();
+            if o.frame.is_damaged() {
+                self.failed.push(o.meta.pts);
+            }
+        }
     }
 
     /// Output all remaining pictures (end of stream).
@@ -909,6 +915,7 @@ mod tests {
         });
         for id in 0..(MAX_QUEUED_AFTER_ERROR as u32 * 4) {
             let frame = Arc::new(Frame::new(id, id as i32, 16, 16, ChromaFormat::C420, 4, 8, 8));
+            frame.publish_gray();
             decoder.out_queue.push_back(Output { frame, poc: id as i32, meta: meta.clone() });
         }
         decoder
@@ -947,6 +954,15 @@ mod tests {
         // a VPS NAL (type 32) with a truncated payload fails to parse
         assert!(decoder.decode(&[0, 0, 1, 0x40, 0x01, 0xFF], 0).is_err());
         assert_eq!(decoder.out_queue.len(), MAX_QUEUED_AFTER_ERROR);
+    }
+
+    #[test]
+    /// A damaged picture that the trim drops is still named.
+    fn a_damaged_picture_trimmed_off_the_queue_is_named() {
+        let mut decoder = decoder_with_full_queue();
+        decoder.out_queue[0].frame.set_damaged();
+        assert!(decoder.decode(&[0, 0, 1, 0x40, 0x01, 0xFF], 0).is_err());
+        assert_eq!(decoder.take_failed(), [0]);
     }
 
     #[test]

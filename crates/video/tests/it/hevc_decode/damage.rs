@@ -52,8 +52,8 @@ fn only_the_picture_that_fails_is_not_handed_out() {
     for threads in [1, 2, 3, 4] {
         let (out, failed, _) = decode(&hvcc, &packets, threads, false);
         assert_eq!(failed, [5], "{threads} threads");
-        // every other picture comes out, also those predicted from the broken one; a late error may cost its call's
-        assert!(out.iter().all(|i| others.contains(i)), "{threads} threads: {out:?}");
+        // every other picture comes out, also those predicted from the broken one
+        assert_eq!(out, others, "{threads} threads");
         // a caller that reads the failed pictures gets them all, and no late error
         let (out, failed, errors) = decode(&hvcc, &packets, threads, true);
         assert_eq!((&out, failed.as_slice(), errors), (&others, &[5][..], 0), "{threads} threads");
