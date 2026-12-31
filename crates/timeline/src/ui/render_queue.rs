@@ -882,7 +882,7 @@ impl<'a> RenderQueueList<'a> {
                     out_events.push(RenderQueueEvent::Start);
                 }
                 let why_not = if stopping { &words.stopping } else { &words.not_running };
-                let stop = off_with(Button::new(words.stop.clone()), (!running).then_some(why_not.as_str()));
+                let stop = off_with(Button::new(words.stop.clone()), (!running || stopping).then_some(why_not.as_str()));
                 if clicked(&keyed(stop, key.as_ref(), "stop").show(ui)) {
                     out_events.push(RenderQueueEvent::Stop);
                 }

@@ -431,3 +431,16 @@ fn a_narrow_queue_keeps_its_buttons_words() {
         assert!(!run.elided, "{texts:?}");
     }
 }
+
+/// A queue told to stop keeps Stop off while its export is still being written, and says so.
+#[trial]
+fn a_stopping_queue_has_stop_off_and_says_why() {
+    let items = vec![item(1, RenderStatus::encoding(0.4, None))];
+    let mut selection = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = RenderQueueList::new("Queue", &items, Bind::bound(&mut selection)).running(true).stopping(true).automation_key("k").show(ui);
+    });
+    fixture.root_value(RenderQueueLook::Stacked);
+    fixture.room(vec2(400.0, 800.0)).settle();
+    assert_eq!(why(&fixture, "k.stop"), (true, "The queue is already stopping.".to_owned()));
+}
