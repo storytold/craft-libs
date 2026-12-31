@@ -166,15 +166,17 @@ pub fn level_limits(level_idx: u8) -> Option<LevelLimits> {
 }
 
 /// The `seq_level_idx` an [`Encoder`] with no level set writes for these frames: the lowest whose
-/// limits fit the picture, its rate and (in bitrate mode) `kbps`. `None` when none does.
+/// limits fit the picture, its rate and (in bitrate mode) `kbps`. `None` when none does; the encoder then writes 31,
+/// which claims no limits.
 pub fn lowest_level(width: u32, height: u32, fps_num: u32, fps_den: u32, kbps: Option<u32>) -> Option<u8> {
     let pic = width as u64 * height as u64;
-    let rate = pic * fps_num as u64 / fps_den.max(1) as u64;
+    // rounded up, and wide: the product of the largest sizes and rates does not fit 64 bits
+    let rate = (u128::from(pic) * u128::from(fps_num)).div_ceil(u128::from(fps_den.max(1)));
     let bitrate = kbps.map_or(0, |k| k as u64 * 1000);
     LEVELS
         .iter()
         .find(|&&(_, max_pic, max_h, max_v, max_rate, max_br)| {
-            pic <= max_pic && width <= max_h && height <= max_v && rate <= max_rate && bitrate <= max_br
+            pic <= max_pic && width <= max_h && height <= max_v && rate <= u128::from(max_rate) && bitrate <= max_br
         })
         .map(|l| l.0)
 }
@@ -812,6 +814,14 @@ mod level_tests {
             assert!(limits.max_kbps >= u64::from(kbps.unwrap_or(0)));
         }
         assert_eq!(lowest_level(16_384, 16_384, 30, 1, None), None);
+    }
+
+    /// Sizes and rates at the ends of the numbers get an answer, and a rate a hair over a limit is over it.
+    #[test]
+    fn a_huge_picture_or_a_rate_just_over_a_limit_is_answered() {
+        assert_eq!(lowest_level(u32::MAX, u32::MAX, 30, 1, None), None);
+        assert_eq!(lowest_level(512, 288, 30, 1, None), Some(0));
+        assert_eq!(lowest_level(512, 288, 30_000_001, 1_000_000, None), Some(1));
     }
 }
 

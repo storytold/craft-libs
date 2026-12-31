@@ -8516,7 +8516,9 @@ Breaking (migrate as shown):
 
 - `hevc::lowest_level` and `av1::lowest_level` (new) give the level an encoder with none set writes,
   and `level_limits` what a level allows, so an app can grey out levels that would label a stream falsely.
-- `av1::size_fits` (new) says whether the AV1 encoder takes a picture size. The encoders' output is unchanged.
+- `av1::size_fits` (new) says whether the AV1 encoder takes a picture size. `av1::lowest_level` answers `None` where
+  no level fits (the encoder writes 31). A rate a fraction over a level's limit now gets the next level; otherwise
+  the encoders' output is unchanged.
 
 ## v0.1.0 — 2026-10-12
 
