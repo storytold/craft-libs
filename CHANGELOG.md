@@ -189,6 +189,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When a file with a damaged package link holds one picture with data for each frame of the track, extra elements
   without data are skipped. Before, each one moved the later pictures by a frame.
 
+### craft-platform: crash and log files are bounded and hold no paths from panics
+
+- The crash log of a day is at most two files of 512 KiB, `crash-<day>.log` and `crash-<day>.1.log` with the entries
+  before it. Cleanup runs in `logs::crash::install` and with the first entry in a day's file. It removes files more
+  than a week away and cuts longer files down to their latest entries. The files of the nearest other day with an
+  entry stay at any age.
+- Panics that take turns are reported once a minute each, for up to 32 different panics. A panic is reported again on a
+  new day.
+- The paths in a panic's message are replaced by `<path>` in the crash log, the log, `take_last` and `Panicked::message`.
+  `logs::crash::record` replaces them too. Relative paths stay.
+- `logs::format_line` writes line breaks and other control characters as escapes (`\n`, `\u{1b}`), so each record is one
+  line. A test that expects a line break in a record has to change. A crash log entry has its head and message on one
+  line each.
+- On native targets, `logs::AppLogger::log_paths` and `logs::crash::log_paths` give the log files of this run and of
+  earlier ones. A log that was handed over is in neither list while its run goes on.
+- `logs::AppLogger::take_back` returns `false` also when the instance that took the lock has ended, since `<app>.log` is
+  then its log. Before, it returned `true` while the records went to `<app>.1.log`.
+
 ### craft-platform: long file lists, x32 libraries and opened files
 
 - On Linux and the BSDs, a clipboard file limit above the default also reads a list that long, and a list may name
