@@ -20,6 +20,15 @@ const PNG: Atom = 100;
 const SVG: Atom = 101;
 const OWNER: Window = 0x0060_0001;
 
+/// Ends a test whose clipboard owner does not answer. No answer here comes near it, also on a busy runner.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
+/// The CLIPBOARD selection as `target`, from an owner that has to answer. [`super::x11::read`] gives the first answer one
+/// second.
+fn read_answered(reader: &mut Reopen<super::x11::Reader>, target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    super::x11::ask_until(reader, target, limit, Instant::now() + HANG_GUARD, HANG_GUARD).map(super::x11::Content::bytes)
+}
+
 /// How the scripted owner answers each request.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {
@@ -1217,12 +1226,127 @@ fn native_x11_formats_and_grab_recovery() {
     assert_eq!(reader.read(&[crate::clipboard::PDF], 100), Ok(None), "a repeated failed target must retain its retry wait");
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
+    native_picture_answers_every_request();
     native_app_type_is_served();
     native_unanswered_text_is_left_to_the_closure();
     native_concurrent_publication();
     native_late_answer_keeps_the_selection();
     native_owner_answers_timestamp_and_multiple();
     native_marked_read_uses_one_owner_offer();
+}
+
+/// How the owner in [`native_picture_answers_every_request`] answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PictureOwner {
+    /// It lists `image/png` as its only format.
+    Lists,
+    /// It answers the request for its formats with the picture too, so it gives no list.
+    GivesNoList,
+    /// It lists only `image/png` and sends the picture in pieces.
+    SendsPieces,
+}
+
+/// An owner that answers every request with its picture, as `xclip` does: a read of text or HTML finds none and is no
+/// error, and the picture is read.
+fn native_picture_answers_every_request() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{
+        ChangeWindowAttributesAux, ConnectionExt, CreateWindowAux, EventMask, PropMode, Property, SelectionNotifyEvent, WindowClass,
+    };
+    use x11rb::wrapper::ConnectionExt as _;
+
+    use crate::clipboard::{ClipboardBackend, HTML, PNG, SystemClipboard, TEXT};
+
+    let picture = Arc::new(super::encode_png(&crate::clipboard::ClipboardImage { width: 1, height: 1, rgba: vec![9, 8, 7, 255] }).unwrap());
+    let own = |behavior: PictureOwner| {
+        let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+        let window = conn.generate_id().unwrap();
+        let root = conn.setup().roots[screen].root;
+        let (depth, visual) = (x11rb::COPY_DEPTH_FROM_PARENT, x11rb::COPY_FROM_PARENT);
+        conn.create_window(depth, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, visual, &CreateWindowAux::new()).unwrap().check().unwrap();
+        let [clipboard, targets, png, incr] =
+            [&b"CLIPBOARD"[..], b"TARGETS", PNG.as_bytes(), b"INCR"].map(|name| conn.intern_atom(false, name).unwrap().reply().unwrap().atom);
+        conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+        let (stop, picture) = (Arc::new(AtomicBool::new(false)), Arc::clone(&picture));
+        let stopped = Arc::clone(&stop);
+        let owner = std::thread::spawn(move || {
+            let mut pieces = Vec::<(Window, Atom, Atom, usize)>::new();
+            while !stopped.load(Ordering::Acquire) {
+                let Some(event) = conn.poll_for_event().unwrap() else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                match event {
+                    Event::SelectionRequest(request) => {
+                        let (to, property) = (request.requestor, request.property);
+                        if request.target == targets && behavior != PictureOwner::GivesNoList {
+                            conn.change_property32(PropMode::REPLACE, to, property, AtomEnum::ATOM, &[targets, png]).unwrap();
+                        } else if request.target != targets && behavior == PictureOwner::SendsPieces {
+                            // A reader that stopped has destroyed its window, so errors are left to the event queue.
+                            conn.change_window_attributes(to, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE)).unwrap();
+                            conn.change_property32(PropMode::REPLACE, to, property, incr, &[picture.len() as u32]).unwrap();
+                            pieces.retain(|&(window, ..)| window != to);
+                            pieces.push((to, property, request.target, 0));
+                        } else {
+                            conn.change_property8(PropMode::REPLACE, to, property, png, &picture).unwrap();
+                        }
+                        let answer = SelectionNotifyEvent {
+                            response_type: 31,
+                            sequence: 0,
+                            time: request.time,
+                            requestor: to,
+                            selection: request.selection,
+                            target: request.target,
+                            property,
+                        };
+                        conn.send_event(false, to, EventMask::NO_EVENT, answer).unwrap();
+                    }
+                    Event::PropertyNotify(event) if event.state == Property::DELETE => {
+                        if let Some((window, property, target, sent)) =
+                            pieces.iter_mut().find(|(window, property, ..)| (*window, *property) == (event.window, event.atom))
+                        {
+                            let end = picture.len().min(*sent + 32);
+                            // The first piece has the requested type, even when the next one does not.
+                            let kind = if *sent == 0 { *target } else { png };
+                            conn.change_property8(PropMode::REPLACE, *window, *property, kind, &picture[*sent..end]).unwrap();
+                            *sent = end;
+                        }
+                    }
+                    _ => {}
+                }
+                conn.flush().unwrap();
+            }
+        });
+        (stop, owner)
+    };
+
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    for behavior in [PictureOwner::Lists, PictureOwner::GivesNoList, PictureOwner::SendsPieces] {
+        let (stop, owner) = own(behavior);
+        for mime in [TEXT, HTML] {
+            assert_eq!(SystemClipboard::new().read(&[mime], 1 << 16), Ok(None), "{behavior:?}, {mime}");
+        }
+        let image = SystemClipboard::new().read_image(1 << 16).unwrap().expect("the picture");
+        assert_eq!(image.rgba, [9, 8, 7, 255], "{behavior:?}");
+        // A format is requested past a cut list, which is how one that isn't there reaches this reader.
+        let mut reader = Reopen::new(&LOGGED);
+        for _ in 0..2 {
+            assert_eq!(super::x11::read(&mut reader, "text/uri-list", 32, Duration::from_secs(2)), Ok(None), "{behavior:?}");
+            assert!(reader.opened().is_none(), "the reader with unread content was dropped");
+            assert!(!reader.failed(), "the next read can open a reader immediately");
+        }
+        assert_eq!(super::x11::read(&mut reader, "text/uri-list", 1 << 16, Duration::from_secs(2)), Ok(None), "{behavior:?}");
+        let whole = behavior != PictureOwner::SendsPieces;
+        assert_eq!(reader.opened().is_some(), whole, "{behavior:?}: a reader whose answer was read whole is kept");
+        let read = read_answered(&mut reader, PNG, 1 << 16);
+        assert_eq!(read.as_ref().map(Option::as_ref), Ok(Some(&*picture)), "{behavior:?}");
+        assert!(reader.opened().is_some(), "{behavior:?}");
+        stop.store(true, Ordering::Release);
+        owner.join().unwrap();
+    }
 }
 
 /// The marked read needs the marker in the same MULTIPLE response as the data.
@@ -1251,7 +1375,7 @@ fn native_marked_read_uses_one_owner_offer() {
     }
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut reader = Reopen::new(&LOGGED);
-    assert_eq!(super::x11::read(&mut reader, PNG, 512 * 1024, Duration::from_secs(2)), Ok(Some(large)));
+    assert_eq!(read_answered(&mut reader, PNG, 512 * 1024), Ok(Some(large)));
 }
 
 /// Serve a long TARGETS property in a single MULTIPLE reply, without thousands of atom lookups.
@@ -1517,10 +1641,10 @@ fn native_concurrent_publication() {
     let older = std::thread::spawn(move || {
         super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], move || {
             paused.send(()).unwrap();
-            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            resume.recv_timeout(HANG_GUARD).unwrap();
         })
     });
-    pause.recv_timeout(Duration::from_secs(2)).unwrap();
+    pause.recv_timeout(HANG_GUARD).unwrap();
     let (started, start) = mpsc::sync_channel(1);
     let (done, finished) = mpsc::sync_channel(1);
     let newer = std::thread::spawn(move || {
@@ -1529,7 +1653,7 @@ fn native_concurrent_publication() {
         done.send(()).unwrap();
         result
     });
-    start.recv_timeout(Duration::from_secs(2)).unwrap();
+    start.recv_timeout(HANG_GUARD).unwrap();
     // This is a causal ordering check, not a speed requirement: the newer write must
     // remain pending until the older publisher is allowed to finish. Allow more than
     // the native setup deadline for a broken publisher to finish before releasing it.
@@ -1540,7 +1664,7 @@ fn native_concurrent_publication() {
     assert!(!completed_while_paused, "a newer write must wait until the older publication finishes");
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut reader = Reopen::new(&LOGGED);
-    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    let bytes = read_answered(&mut reader, "UTF8_STRING", 10).unwrap().unwrap();
     assert_eq!(bytes, b"newer", "the newer owner must remain readable after both writers return");
 }
 
@@ -1551,7 +1675,7 @@ fn native_late_answer_keeps_the_selection() {
         .expect("a copy that has asked for the selection must hold it");
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut reader = Reopen::new(&LOGGED);
-    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    let bytes = read_answered(&mut reader, "UTF8_STRING", 10).unwrap().unwrap();
     assert_eq!(bytes, b"late", "the late owner must serve its offer");
 }
 
@@ -1602,7 +1726,7 @@ fn native_manager_handoff() {
                 if mode == "save" {
                     static LOGGED: AtomicBool = AtomicBool::new(false);
                     let mut reader = Reopen::new(&LOGGED);
-                    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 300 * 1024, Duration::from_secs(2)).unwrap().unwrap();
+                    let bytes = read_answered(&mut reader, "UTF8_STRING", 300 * 1024).unwrap().unwrap();
                     saved = Some(bytes);
                     conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
                 }
@@ -1684,7 +1808,7 @@ fn native_prepared_paths_and_complete_mismatch() {
     let mut file_reader = Reopen::new(&FILE_LOGGED);
     let expected = super::x11_write::serialize(&[first.canonicalize().unwrap(), second.canonicalize().unwrap(), first.canonicalize().unwrap()]);
     assert_eq!(
-        super::x11::read(&mut file_reader, crate::clipboard::URI_LIST, expected.len() as u64, Duration::from_secs(2)),
+        read_answered(&mut file_reader, crate::clipboard::URI_LIST, expected.len() as u64),
         Ok(Some(expected)),
         "the offer must outlive the object that wrote it"
     );
@@ -1833,11 +1957,11 @@ fn native_file_preparation_survives_removal_and_incremental_reads() {
     super::x11_write::NativeOffer::publish(vec![(crate::clipboard::URI_LIST, bytes.clone())]).unwrap();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut cache = Reopen::new(&LOGGED);
-    assert_eq!(super::x11::read(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64, Duration::from_secs(2)), Ok(Some(bytes)));
+    assert_eq!(read_answered(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64), Ok(Some(bytes)));
     let paths: Vec<_> = paths.iter().cycle().take(paths.len() * 4000).cloned().collect();
     let bytes = super::x11_write::serialize(&paths);
     super::x11_write::NativeOffer::publish(vec![(crate::clipboard::URI_LIST, bytes.clone())]).unwrap();
-    assert_eq!(super::x11::read(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64, Duration::from_secs(2)), Ok(Some(bytes)));
+    assert_eq!(read_answered(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64), Ok(Some(bytes)));
     assert_eq!(super::x11::read(&mut cache, "unsupported", 100, Duration::from_secs(2)), Ok(None));
     assert!(cache.opened().is_some(), "a refusal completes the request");
 }
@@ -1938,7 +2062,38 @@ fn a_captured_read_without_time_for_an_offered_format_times_out() {
     assert_eq!(super::read_x11_format(&mut state, svg, false, SVG_NAME, 1), Err(ClipboardError::TimedOut));
     assert_eq!(super::x11_files(&mut state, uris, false, 1), Err(ClipboardError::TimedOut));
     assert_eq!(super::x11_files(&mut state, gnome, false, 1), Err(ClipboardError::TimedOut));
-    assert_eq!(super::found_in_time(&state, Some(7)), Ok(Some(7)), "content that arrived is kept");
+}
+
+#[test]
+fn a_captured_read_that_gets_no_answer_before_its_deadline_times_out() {
+    const LATER: Duration = Duration::from_secs(3600);
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now() + LATER);
+    // Connections that failed at a time still to come aren't opened again, so nothing answers this read.
+    let failed = || Instant::now() + 2 * LATER;
+    assert!(state.x11.get(Asker::User, failed, || Err("no display".into()), |_| "X11").is_none());
+    assert!(state.content.get(Asker::User, failed, || Err("no display".into()), |_| "X11").is_none());
+    assert_eq!(super::x11_formats(&mut state), Err(ClipboardError::TimedOut), "an offer nobody listed isn't an empty one");
+    let formats = [SVG_NAME.to_owned()];
+    assert_eq!(super::read_x11_format(&mut state, &formats, false, SVG_NAME, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::read_x11_format(&mut state, &[], true, SVG_NAME, 1), Ok(None));
+    assert_eq!(state.content_targets(), (Vec::new(), false), "an ordinary read takes it for an empty clipboard");
+    assert_eq!(state.read_content(SVG_NAME, 1), Ok(None));
+}
+
+#[test]
+fn a_list_that_was_refused_is_not_one_that_got_no_answer() {
+    let (shared, probe) = probe();
+    let end = || shared.clock.get() + Duration::from_secs(30);
+    shared.answers.set(Owner::Refuses);
+    assert_eq!(probe.listed_until(end()), Some((Vec::new(), false)));
+    shared.owner.set(None);
+    assert_eq!(probe.listed_until(end()), Some((Vec::new(), false)), "nobody owns the clipboard");
+    shared.owner.set(Some(OWNER));
+    shared.answers.set(Owner::Silent);
+    let start = shared.clock.get();
+    assert_eq!(probe.listed_until(end()), None);
+    assert_eq!(shared.clock.get(), start + ANSWER_WAIT, "it gives up long before the read's deadline");
 }
 
 #[test]
@@ -1957,13 +2112,13 @@ fn target_discovery_respects_the_remaining_ordered_read_budget() {
     let start = shared.clock.get();
     shared.answers.set(Owner::Silent);
     let end = start + Duration::from_millis(80);
-    assert_eq!(probe.offered_and_cut_until(end), (Vec::new(), false));
+    assert_eq!(probe.listed_until(end), None);
     assert_eq!(shared.clock.get(), end);
     shared.answers.set(Owner::Answers);
     shared.holds(&[SVG]);
-    assert_eq!(probe.offered_and_cut_until(end + ANSWER_WAIT), (vec!["image/svg+xml".to_owned()], false));
+    assert_eq!(probe.listed_until(end + ANSWER_WAIT), Some((vec!["image/svg+xml".to_owned()], false)));
     let requests = shared.requests().len();
-    assert_eq!(probe.offered_and_cut_until(start), (Vec::new(), false));
+    assert_eq!(probe.listed_until(start), None);
     assert_eq!(shared.requests().len(), requests, "expired discovery must not send a request");
 }
 
@@ -2143,6 +2298,91 @@ fn an_x11_copy_with_html_is_told_by_its_html_too() {
     let marks = super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap();
     assert!(matches!(&marks[..], [_, super::X11Content::Bytes { target, .. }] if target == "UTF8_STRING"), "an SVG copy is told by its text too");
     assert!(marks[1].accepts(b"old") && !marks[1].accepts(b"new"));
+}
+
+#[test]
+fn a_cut_x11_list_guides_reads_of_listed_targets() {
+    use super::{FakeOffer, Offered, State, read_x11_html, read_x11_text, x11_lacks_image};
+
+    let mut state = State::new();
+    state.set_fake(FakeOffer {
+        formats: vec![],
+        payloads: [("STRING".into(), b"words".to_vec()), ("Text/HTML".into(), b"<b>a</b>".to_vec())].into(),
+        listed: Default::default(),
+    });
+    let list = |formats: &[&str]| {
+        Some(Offered { formats: formats.iter().map(|name| (*name).to_owned()).collect(), data_device: false, wayland: false, whole: false })
+    };
+    let mut offered = list(&["STRING", "Text/HTML"]);
+    assert_eq!(read_x11_text(&mut state, 8, &mut offered), Some(Ok(Some("words".into()))));
+    assert_eq!(read_x11_html(&mut state, 8, &mut offered), Some(Ok(Some("<b>a</b>".into()))));
+    assert!(!x11_lacks_image(&mut state, &mut offered));
+
+    for formats in [&["TARGETS"][..], &[]] {
+        let mut offered = list(formats);
+        assert_eq!(read_x11_text(&mut state, 8, &mut offered), None);
+        assert_eq!(read_x11_html(&mut state, 8, &mut offered), None);
+    }
+}
+
+/// arboard has its own time to wait, so it still gets text when another type of the read used up the read's time.
+#[test]
+fn text_and_html_read_after_the_end_of_the_read_are_left_to_arboard() {
+    use super::{FakeOffer, Offered, State, read_x11_html, read_x11_text};
+
+    let mut state = State::new();
+    state.set_fake(FakeOffer {
+        formats: vec![],
+        payloads: [("STRING".into(), b"words".to_vec()), ("Text/HTML".into(), b"<b>a</b>".to_vec())].into(),
+        listed: Default::default(),
+    });
+    let formats = || vec!["STRING".to_owned(), "Text/HTML".to_owned()];
+    let mut offered = Some(Offered { formats: formats(), data_device: false, wayland: false, whole: true });
+    state.read_end = Some(Instant::now());
+    assert_eq!(read_x11_text(&mut state, 8, &mut offered), None);
+    assert_eq!(read_x11_html(&mut state, 8, &mut offered), None);
+    state.read_end = None;
+    assert_eq!(read_x11_text(&mut state, 8, &mut offered), Some(Ok(Some("words".into()))));
+    assert_eq!(read_x11_html(&mut state, 8, &mut offered), Some(Ok(Some("<b>a</b>".into()))));
+}
+
+/// No X11 server is asked here, so the list of the read is the only one that can name the type. The read is over, so no
+/// compositor is asked either.
+#[test]
+fn an_app_type_is_read_by_the_list_of_the_read() {
+    use super::{FakeOffer, Offered, State, app};
+    use crate::clipboard::types::CRAFT_OBJECTS;
+
+    let mut state = State::new();
+    let payloads = [(CRAFT_OBJECTS.mime.to_owned(), b"objects".to_vec())].into();
+    state.set_fake(FakeOffer { formats: vec![], payloads, listed: Default::default() });
+    state.read_end = Some(Instant::now());
+    let mut read = |name: &str, whole| {
+        let mut offered = Some(Offered { formats: vec![name.to_owned()], data_device: false, wayland: false, whole });
+        app(&mut state, CRAFT_OBJECTS.mime, 8, &mut offered)
+    };
+    assert_eq!(read(CRAFT_OBJECTS.mime, true), Ok(Some(b"objects".to_vec())));
+    assert_eq!(read("STRING", false), Ok(Some(b"objects".to_vec())), "past the end of a cut list");
+    assert_eq!(read("STRING", true), Ok(None));
+}
+
+#[test]
+fn an_answer_of_another_mime_type_is_other_content() {
+    use super::x11::is_other_content;
+
+    assert!(is_other_content("UTF8_STRING", "image/png"));
+    assert!(is_other_content(URI_LIST, "image/png"));
+    assert!(is_other_content("text/html", "text/rtf"));
+    for (target, kind) in [
+        ("text/plain;charset=utf-8", "Text/Plain;charset=UTF-8"),
+        ("text/html", "text/html;charset=utf-8"),
+        ("text/plain", "UTF8_STRING"),
+        (URI_LIST, "STRING"),
+        (SVG_NAME, "text/plain"),
+        ("text/rtf", "application/rtf"),
+    ] {
+        assert!(!is_other_content(target, kind), "{kind} for {target}");
+    }
 }
 
 // Text that isn't UTF-8 goes out under the UTF-8 names with replacement characters, on Wayland and X11, and the X11

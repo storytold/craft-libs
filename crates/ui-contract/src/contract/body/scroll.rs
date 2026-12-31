@@ -13,7 +13,7 @@ use crate::runtime::egui::{repaint, sizing};
 use crate::runtime::env::Env;
 use crate::runtime::lazy;
 use crate::runtime::pass_state;
-use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
+use crate::style::{SurfaceKind, UiTokens, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
 use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
@@ -229,6 +229,17 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
     })
 }
 
+/// How far down the innermost scrolling body around `ui` is scrolled in this pass, in points; `None` outside every
+/// scrolling body. A collection that scrolls its own rows, such as a list, is not one. The value includes the wheel,
+/// scroll bar and glide moves the pass applied before it laid the content out, so a child that compares it with an
+/// earlier pass's sees every scroll. A pure read.
+pub fn scrolled_down_around(ui: &Ui) -> Option<f32> {
+    let view = Env::of(ui).view().lazy_view()?;
+    // A cached view around the caller runs again when the area scrolls.
+    crate::runtime::replay::note_scroll_offset(ui.ctx());
+    Some(view.down)
+}
+
 /// Whether the scrolling body `owner` is still bringing a `Lazy` child into view (`Lazy::reveal`): the request waits
 /// for the body's next pass, or the glide has not reached the child yet. Once it reads false after a reveal, the pass
 /// that ended the glide ran the child where it shows: a host that holds an automation request on a control inside the
@@ -242,6 +253,14 @@ pub fn scroll_revealing(ctx: &Context, owner: Id) -> bool {
 /// End-anchored bodies stop following the end. Resets made inside the body apply when its current layout finishes.
 /// Cached views containing the body run again to show the reset position.
 /// A container with a bound scroll position must reset its binding instead.
+///
+/// The newest request decides where the body rests. The reset drops every request to move the body made before it: the
+/// wheel, keys and accessibility actions the pass brought, a reveal still on its way through a scroll region inside,
+/// and the reveal of a focus change, which keeps its focus. A reveal or a focus change asked for after the reset moves
+/// the body.
+///
+/// The scroll bar stays with the pointer that presses or drags it: a press on its track in the pass of the reset, and
+/// the next move of a thumb the user holds, still set the position.
 pub fn reset_scroll(ctx: &Context, owner: Id) {
     if !crate::runtime::measure::effect(ctx, "reset_scroll") {
         return;
@@ -422,10 +441,11 @@ pub(super) struct Bar {
 }
 
 impl BodyHooks<'_> {
-    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on.
+    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on; an
+    /// unfaded scroll has none.
     pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
-        let look = scroll_bar_look(tokens, env.get::<ScrollBarRest>());
+        let looks = self.scroll_look();
         if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
             && let Some(strips) = self.strips(scroll, at)
@@ -433,10 +453,16 @@ impl BodyHooks<'_> {
             let max = self.max_offset(self.seen_view(scroll, at).size()).y;
             let (live, dead) = (crate::style::rgba_color(tokens.color.text.normal), crate::style::rgba_color(tokens.color.text.disabled));
             for (strip, back, moves) in [(strips.0, true, self.offset.y > 0.5), (strips.1, false, self.offset.y < max - 0.5)] {
-                ui.painter().add(ScrollBar::strip_arrow(strip, back, if moves { live } else { dead }));
+                let color = if moves { live } else { dead };
+                let mark = if back { crate::style::marks::SCROLL_UP } else { crate::style::marks::SCROLL_DOWN };
+                let square = egui::Rect::from_center_size(strip.center(), egui::Vec2::splat(strip.height()));
+                if !crate::primitives::paint_own_mark(ui.painter(), tokens, square, mark, color, false) {
+                    ui.painter().add(ScrollBar::strip_arrow(strip, back, color));
+                }
             }
         } else if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
+            && scroll.fades
         {
             // The content shades off where it is cut, which is at the bars' lanes, not under them.
             let view = self.seen_view(scroll, at);
@@ -444,7 +470,7 @@ impl BodyHooks<'_> {
             let content = Vec2::new(if scroll.horizontal_on() { ex } else { view.width() }, if scroll.vertical_on() { ey } else { view.height() });
             let offset = Vec2::new(self.offset.x as f32, self.offset.y as f32);
             let background = surface_style(tokens, SurfaceKind::under(own_surface(props, pass), env.surface)).fill;
-            ui.painter().extend(ScrollBar::fades(view, HiddenContent::new(content, view.size(), offset, rtl), background));
+            ui.painter().extend(ScrollBar::edges(view, HiddenContent::new(content, view.size(), offset, rtl), background, &looks.fade));
         }
         if let Some(view) = self.view {
             use crate::contract::Pointer as _;
@@ -459,7 +485,7 @@ impl BodyHooks<'_> {
                 }
                 let state = core.scroll_bar_state(bar.key);
                 let bar_rtl = if bar.axis == Axis::Y { self.frame_rtl } else { rtl };
-                ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, bar_rtl, &span, &state));
+                ui.painter().extend(ScrollBar::shapes(&looks.floating, bar.track, bar.axis, bar_rtl, &span, &state));
             }
         }
     }
@@ -574,10 +600,10 @@ impl<'b> BodyHooks<'b> {
         strips_of(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.thickness())
     }
 
-    /// Takes the thickness of the strips and the bars from `tokens`, for `thickness`.
+    /// Takes the thickness of the strips from `tokens` and that of the bars from the scroll style, for `thickness`.
     pub(super) fn read_thickness(&mut self, tokens: &UiTokens) {
         self.strip = scroll_strip_height(tokens);
-        self.bar = scroll_bar_thickness(tokens);
+        self.bar = self.scroll_look().floating.lane();
     }
 
     /// How thick the body's strips and bars are.

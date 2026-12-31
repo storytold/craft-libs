@@ -14,10 +14,11 @@ pub(crate) use nav::{enter_row, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
 
-use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
+use crate::runtime::egui::{areas, focus as egui_focus};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::inspect;
+use crate::runtime::moment::Moment;
 use crate::style::log_once;
 use craft_behavior::{DocKey, OwnerClass, PartRef};
 use egui::{Context, Id, IdSet, ViewportId};
@@ -102,6 +103,8 @@ pub(crate) struct ScopeRec {
     pub(crate) policy: FocusPolicy,
     pub(crate) parent: Option<Id>,
     pub(crate) label: Option<Arc<str>>,
+    /// For a pane: its rank in the F6 order (`order_pane`), which the panes inside it without one share.
+    pub(crate) pane_order: Option<u16>,
     /// The stop that held focus when the scope was first pushed, or for a scope that does not trap the stop focus last
     /// entered it from, which `restore` returns to.
     pub(crate) opener: Option<StopKey>,
@@ -112,6 +115,8 @@ pub(crate) struct ScopeRec {
     pub(crate) entering: Option<bool>,
     /// For a pane: the windows it holds, one shown at a time (`pane_windows`). A replay of the pane keeps them.
     pub(crate) windows: Option<Arc<PaneWindows>>,
+    /// The pane keeps its own place in the F6 order: it takes no rank from a pane around it (`mark_pane_boundary`).
+    pub(crate) pane_boundary: bool,
 }
 
 /// One of the windows a pane holds (`pane_windows`): its owner's key for it, and its name, which the window cycle
@@ -138,6 +143,22 @@ pub(crate) struct PaneWindows {
     pub(crate) owner: Id,
     pub(crate) windows: Vec<PaneWindow>,
     pub(crate) shown: u64,
+}
+
+/// Marks an open pane as one that keeps its own place in the F6 order inside a ranked pane (`order_pane`), including when
+/// only its header is shown.
+#[doc(hidden)]
+pub fn mark_pane_boundary(ctx: &Context, id: Id) {
+    if !crate::runtime::measure::effect(ctx, "focus::mark_pane_boundary") {
+        return;
+    }
+    with(ctx, |state| {
+        if state.open.iter().any(|(open, _)| *open == id)
+            && let Some(scope) = state.scopes.get_mut(&id).filter(|scope| scope.policy.kind == craft_behavior::ScopeKind::Pane)
+        {
+            scope.pane_boundary = true;
+        }
+    });
 }
 
 /// Declares the windows the innermost open pane holds, one shown at a time (a dock group's panels, or a floating window's),
@@ -170,6 +191,19 @@ pub fn take_brought(ctx: &Context, owner: Id) -> Option<u64> {
     })
 }
 
+/// A move of the window cycle that landed on a window which did not show yet.
+#[derive(Clone, Debug)]
+pub(crate) struct PaneMove {
+    /// The pane that holds the window, and the owner's key of the window.
+    pub(crate) pane: Id,
+    pub(crate) window: u64,
+    /// What is announced once the focus is in the window.
+    pub(crate) label: Option<String>,
+    pub(crate) forward: bool,
+    /// The places of the cycle that the move has not tried yet.
+    pub(crate) left: usize,
+}
+
 /// What the end hook recorded for the next input hook, which reads only `RawInput` and records.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FocusedRecord {
@@ -177,6 +211,9 @@ pub(crate) struct FocusedRecord {
     pub(crate) claims: Vec<craft_keymap::Chord>,
     /// The component of the focused stop: only its state-dependent claims hold.
     pub(crate) focused: Option<Id>,
+    /// A dialog, modal or modeless, owns the keys at the focused stop, whatever modal layer stands above it. Written by
+    /// the end hook.
+    pub(crate) dialog: bool,
     /// The focused stop is the app's own egui widget (`Stop::host`: one of the app's focusable egui widgets, or its
     /// canvas): it reads the presses it claims from egui.
     pub(crate) host: bool,
@@ -313,26 +350,43 @@ pub(crate) struct State {
     pub(crate) last_row_sets: Vec<RowGroups>,
     pub(crate) focused: FastMap<Id, StopKey>,
     pub(crate) focus_now: Option<Id>,
-    pub(super) pending: Option<FocusTarget>,
+    /// The target the next begin hook moves the focus to, whether it was asked for or gets the focus back, and when.
+    pub(super) pending: Option<(FocusTarget, FocusOrigin, Moment)>,
     pub(super) docs: FastMap<DocKey, Id>,
     /// Last pass's `docs`: a focus request made between passes resolves against the components that last showed.
     pub(super) last_docs: FastMap<DocKey, Id>,
-    pub(super) revealed: Option<StopKey>,
+    /// The stop the last request or move of focus landed on, until its component takes the reveal, and when focus was
+    /// asked to go there: a scroll owner reset since then stays where it is.
+    pub(super) revealed: Option<(StopKey, Moment)>,
+    /// This pass's resize reveal, the scroll owner that asked for it and when it did.
+    revealed_again: Option<(StopKey, Id, Moment)>,
+    scrolled_bodies: IdSet,
     /// The egui roots of the last pass's stops that lie behind egui's modal layer (`BeginIn::behind_modal`), as the
     /// running pass's begin hook found them.
     pub(super) behind_modal: IdSet,
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
-    pub(super) awaited: Option<StopKey>,
+    /// With it, when it was asked: its reveal is that old, not as new as the stop.
+    pub(super) awaited: Option<(StopKey, Moment)>,
     /// A child of a scroll area that a spatial roving move of the running pass went into before it ran (`lazy::Beside`),
     /// and the place, in its run's stops, of the member the move goes to: the child runs in this pass, in view or not,
-    /// and that stop takes the focus once it registered (`arrive_in_child`).
-    pub(super) awaited_child: Option<(Id, usize)>,
+    /// and that stop takes the focus once it registered (`arrive_in_child`). With them, when the move was made.
+    pub(super) awaited_child: Option<(Id, usize, Moment)>,
     /// The window the window cycle landed on in the running pass, by its pane's owner and key, until the owner takes it.
     pub(super) brought: Option<(Id, u64)>,
     /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
     /// end of the pass, once the window shows.
-    pub(super) enter_pane: Option<Id>,
+    pub(super) enter_pane: Option<PaneMove>,
+    /// The window cycle of the running pass that brought a window with no stop forward: the next pass goes on from it.
+    pub(super) pane_left: Option<PaneMove>,
+    /// The stop that the rest of the last pass's window cycle landed on, with the name of its pane or window, for the
+    /// announcement at the end of the running pass.
+    pub(super) pane_reached: Option<(Id, String)>,
+    /// A scope with `Initial::Control` that opened with only fields in its body, and the opener that kept the focus: the
+    /// next Tab from the opener enters the scope. Dropped once the focus leaves the opener or the scope goes.
+    pub(super) tab_into: Option<(Id, StopKey)>,
+    /// The scopes from whose opener the focus moved in the running pass while they were open: they hand no Tab over.
+    pub(super) opener_left: Vec<Id>,
     pub(super) seen: FastMap<Id, u64>,
     /// A scope moved focus to its initial stop in the running pass.
     pub(super) entered: bool,
@@ -350,12 +404,26 @@ pub(crate) struct State {
     pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
+    /// The menu bar that took the keyboard with nothing focused (`take_for_bar`), until it gives the keyboard back or
+    /// loses it. A bar the focus reached another way (Tab, a click on a title) is none.
+    bar_from_nothing: Option<Id>,
     pub(crate) press: press::PressState,
     /// The frame whose begin hook ran last; a move in the end hook belongs to the next frame.
     pub(super) frame: u64,
     /// The stop focus last moved onto, the frame whose passes see the move, and what moved it there. It stays until focus
     /// moves again: while the stop keeps the focus, it is how the stop got it (`origin`).
     pub(super) arrived: Option<(u64, StopKey, FocusOrigin)>,
+    /// The stops a press focused last, among those the user reached at all: a press on a stop adds it, also when the
+    /// stop had the focus already, and the keyboard or a request reaching it takes it out. A stop that gets the focus
+    /// back (`FocusOrigin::Returned`, `FocusOrigin::Removal`) is left as it was, so it is still known how the user got
+    /// to it. Stops that no longer show are dropped as a press adds another.
+    pub(super) pressed: Vec<StopKey>,
+    /// The shells of the viewport that hid their floating windows, or showed them again (`true`), in the frame beside
+    /// them, by the shell's id (`note_floating_windows`). Those of earlier frames go as another is noted.
+    pub(super) floating_changed: Vec<(u64, Id, bool)>,
+    /// The floating tool windows (`Initial::KeyboardControl`) that went as a shell last hid its own, until they show
+    /// again, each after the id of that shell. Two embedded shells of one window keep theirs apart.
+    pub(super) hidden_windows: Vec<(Id, Id)>,
     /// The unconsumed arrival event of this pass, separate from the held origin and frame facts.
     pub(super) own_arrival: Option<StopKey>,
     /// How many of egui's focus candidates of the running pass (`Memory::focus_candidates`) `take_app_widgets` has
@@ -368,6 +436,10 @@ pub(crate) struct State {
     held_canvas: Option<Id>,
     /// The canvases the running pass declared with `host_canvas`, which the end hook looks up among egui's widgets.
     host_canvases: SmallVec<[Id; 1]>,
+    /// Whether the running pass declared its document area empty (`host_empty_canvas`).
+    empty_canvas: bool,
+    /// `empty_canvas` of the last pass.
+    last_empty_canvas: bool,
     /// A text widget that gave its Escape on to the enclosing scopes and lets focus go at the end of the pass.
     surrender_after_scopes: Option<Id>,
     /// A text widget in a scope that gives focus back to its opener, held one more pass: the scope the Escape closes is
@@ -525,11 +597,14 @@ impl State {
         self.stop_ids.insert(stop.id);
         self.stop_roots.insert(stop.root);
         let rec = StopRec { stop, scope, group_position: false };
-        let acts = if self.awaited == Some(rec.stop.key()) {
-            self.awaited = None;
-            self.focus_stop(rec.clone())
-        } else {
-            Vec::new()
+        let acts = match self.awaited {
+            Some((key, asked)) if key == rec.stop.key() => {
+                self.awaited = None;
+                let acts = self.focus_stop(rec.clone());
+                self.date_reveal(asked);
+                acts
+            }
+            _ => Vec::new(),
         };
         self.stops.push(rec);
         acts
@@ -695,6 +770,26 @@ pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse) {
         with(ctx, |state| state.host_canvases.push(id));
     }
     register_stop(ctx, Stop::new(id, keys.with_chrome_key(true)).host());
+}
+
+/// Declares that the running pass shows its window's document area with no document in it, so the window has no canvas
+/// to register. With `RootEnv::tab_toggles_chrome` a bare Tab then toggles the window's panels as it does over a canvas:
+/// with nothing focused, or on a control a press focused. It moves the focus from a text field and from a control the
+/// keyboard focused. Shift+Tab moves the focus, as in any window with no canvas. Nothing joins the Tab order. Escape or
+/// F10 on a menu bar that took the keyboard with nothing focused lets go of it, as over a canvas it goes back to the
+/// canvas; a bar the focus reached by Tab or a click keeps it.
+///
+/// Call it in each pass that shows the empty area. A pass that shows something else there (a start page) makes no call.
+pub fn host_empty_canvas(ctx: &Context) {
+    crate::runtime::replay::journal(ctx, || (), |ctx, &()| host_empty_canvas(ctx));
+    if !crate::runtime::measure::active(ctx) {
+        with(ctx, |state| state.empty_canvas = true);
+    }
+}
+
+/// Whether `viewport` declared its document area empty in its last pass (`host_empty_canvas`). Read as [`canvas_stop`].
+pub(crate) fn canvas_empty(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.empty_canvas)
 }
 
 /// The stop of the document canvas `viewport` registered in its last pass (`KeyUse::chrome_key`), framework or the
@@ -910,15 +1005,19 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
     });
 }
 
-/// The component of the stop that holds focus and the component a request or Tab move asked its scroll owner to
-/// reveal. The focused stop, not the egui widget: the members of an arena share their root widget.
+/// The component of the stop that holds focus and the component a request, a Tab move or a resized view asked its
+/// scroll owner to reveal. The focused stop, not the egui widget: the members of an arena share their root widget.
 pub(crate) fn targets(ctx: &Context) -> [Option<Id>; 2] {
-    [focused_stop(ctx).map(|key| key.0), with(ctx, |state| state.revealed.map(|key| key.0))]
+    let revealed = |state: &mut State| {
+        let requested = state.revealed.map(|(key, _)| key.0);
+        requested.or(state.revealed_again.map(|(key, ..)| key.0))
+    };
+    [focused_stop(ctx).map(|key| key.0), with(ctx, revealed)]
 }
 
 /// The child of a scroll area a spatial roving move of the running pass went into before it ran: it runs in this pass.
 pub(crate) fn awaited_child(ctx: &Context) -> Option<Id> {
-    with(ctx, |state| state.awaited_child.map(|(child, _)| child))
+    with(ctx, |state| state.awaited_child.map(|(child, ..)| child))
 }
 
 /// After a real run of the child `child` of a scroll area that registered `ran`: when a spatial roving move awaits the
@@ -926,10 +1025,12 @@ pub(crate) fn awaited_child(ctx: &Context) -> Option<Id> {
 /// stop is revealed as any focus move's is.
 pub(crate) fn arrive_in_child(ctx: &Context, child: Id, ran: &Transcript) {
     let acts = with(ctx, |state| {
-        let (_, at) = state.awaited_child.filter(|(awaited, _)| *awaited == child)?;
+        let (_, at, asked) = state.awaited_child.filter(|(awaited, ..)| *awaited == child)?;
         state.awaited_child = None;
         let rec = ran.stops.get(at).or(ran.stops.last())?.clone();
-        Some(state.focus_stop(rec))
+        let acts = state.focus_stop(rec);
+        state.date_reveal(asked);
+        Some(acts)
     });
     if let Some(acts) = acts {
         apply(ctx, acts);
@@ -1107,10 +1208,14 @@ pub(crate) fn push_scope_from(
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
+        // A floating window that comes back with the panels has no opener: nothing opened it.
+        let shows = |shell: &Id| state.floating_changed.contains(&(state.frame, *shell, true));
+        let back = state.hidden_windows.iter().any(|(shell, window)| *window == id && shows(shell));
         // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
-        let focused = focused.filter(|_| policy.initial != Initial::KeyboardControl || state.visible);
+        let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
+        let noted = noted.filter(|_| !back);
         let opener = opener(state, id, noted, focused, entering == Some(true));
-        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
+        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None, pane_boundary: false, pane_order: None });
         state.scope_order.push(id);
         let first = state.stops.len();
         state.open.push((id, first));
@@ -1140,9 +1245,10 @@ fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, en
 
 /// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
 /// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
-/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is.
-pub(crate) fn end_scope(ctx: &Context, id: Id) {
-    with(ctx, |state| {
+/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is. `viewport` is the window
+/// the layer showed in.
+pub(crate) fn end_scope(ctx: &Context, viewport: ViewportId, id: Id) {
+    with_viewport(ctx, viewport, |state| {
         if let Some(scope) = state.scopes.get_mut(&id) {
             scope.closing = true;
         }
@@ -1153,6 +1259,37 @@ pub(crate) fn end_scope(ctx: &Context, id: Id) {
 #[doc(hidden)]
 pub fn open_scope(ctx: &Context) -> Option<Id> {
     with(ctx, |state| state.open.last().map(|(id, _)| *id))
+}
+
+/// Set the enclosing pane's F6 position for this pass. Unranked panes retain their relative
+/// order and come after ranked panes. Panes with the same rank keep their registration order.
+/// Call once from the pane's own body or shell slot, outside any optional or lazily shown content.
+/// An unranked pane inside a ranked one shares its rank and stays an F6 stop of its own. A nested dock group
+/// keeps its own place in the cycle.
+pub fn order_pane(ui: &egui::Ui, order: u16) {
+    let ctx = ui.ctx();
+    if ui.is_sizing_pass() || crate::runtime::measure::active(ctx) {
+        return;
+    }
+    let pane = with(ctx, |state| {
+        state
+            .open
+            .iter()
+            .rev()
+            .find_map(|(id, _)| state.scopes.get(id).filter(|scope| scope.policy.kind == craft_behavior::ScopeKind::Pane).map(|_| *id))
+    });
+    if let Some(pane) = pane {
+        crate::runtime::replay::journal(ctx, || (pane, order), |ctx, &(pane, order)| set_pane_order(ctx, pane, order));
+        set_pane_order(ctx, pane, order);
+    }
+}
+
+fn set_pane_order(ctx: &Context, pane: Id, order: u16) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&pane) {
+            scope.pane_order = Some(order);
+        }
+    });
 }
 
 /// Closes the innermost open scope. A scope pushed for the first time (or again after a gap of a frame)
@@ -1207,21 +1344,39 @@ pub fn takes_letters(keys: &KeyUse) -> bool {
 pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
     let held = focused_stop(ctx).filter(|(id, _)| *id != bar);
     let in_bar = held.is_none() && is_focused(ctx, bar);
+    let from_nothing = held.is_none() && !in_bar;
     with(ctx, |state| {
         let canvas = || state.stops.iter().chain(&state.last_stops).find(|rec| rec.stop.keys.chrome_key).map(|rec| rec.stop.key());
         let held = held.or_else(|| (!in_bar).then(canvas).flatten());
         if held.is_some() || state.bar_return.is_none() {
             state.bar_return = held.map(|held| (bar, held));
         }
+        // Only a bar that found nothing focused took the keyboard from nothing; focus already in the bar keeps the mark.
+        if !in_bar {
+            state.bar_from_nothing = from_nothing.then_some(bar);
+        }
     });
     request(ctx, target);
 }
 
-/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none.
+/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none; a bar that took the
+/// keyboard with nothing focused then lets go of it over an empty document area (`host_empty_canvas`), so Tab toggles
+/// the panels again. A bar the focus reached another way (Tab, a click on a title) keeps it.
 #[doc(hidden)]
 pub fn give_back_bar(ctx: &Context) -> bool {
-    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else { return false };
-    request(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)));
+    let from_nothing = with(ctx, |state| state.bar_from_nothing.take());
+    let Some((_, held)) = with(ctx, |state| state.bar_return.take()) else {
+        let empty = with(ctx, |state| {
+            // The last pass's declaration counts only while this pass has shown no canvas: a menu bar drawn above the
+            // document area runs before the pass's own call, and a document that just opened is no empty area.
+            state.empty_canvas || (state.last_empty_canvas && !state.stops.iter().any(|rec| rec.stop.keys.chrome_key))
+        });
+        if empty && from_nothing.is_some_and(|bar| is_focused(ctx, bar)) {
+            release_keyboard(ctx);
+        }
+        return false;
+    };
+    return_to(ctx, held);
     true
 }
 
@@ -1275,7 +1430,10 @@ pub(crate) fn menus_closed_from(ctx: &Context, layer: Id) -> Vec<Id> {
 /// to return to.
 #[doc(hidden)]
 pub fn forget_bar_return(ctx: &Context) {
-    with(ctx, |state| state.bar_return = None);
+    with(ctx, |state| {
+        state.bar_return = None;
+        state.bar_from_nothing = None;
+    });
 }
 
 /// What a pick closes before its command runs.
@@ -1306,7 +1464,7 @@ pub fn return_from_pick(ctx: &Context, picked: PickedIn) {
     let acts = with(ctx, |state| {
         state.focus_now = focused;
         match state.picked_focus(picked) {
-            Some(PickedFocus::To(rec)) => state.focus_stop(rec),
+            Some(PickedFocus::To(rec)) => state.give_back(rec),
             Some(PickedFocus::Leave(root)) => vec![Act::Surrender(root)],
             None => Vec::new(),
         }
@@ -1334,15 +1492,30 @@ pub(crate) fn register_doc(ctx: &Context, key: DocKey, id: Id) {
 /// end. The one public path to programmatic focus. `false` in a measuring
 /// run, which moves nothing: a caller that keeps a pending request keeps it until a run takes it.
 pub fn request(ctx: &Context, target: FocusTarget) -> bool {
+    request_from(ctx, target, FocusOrigin::Request)
+}
+
+/// [`request`] for a stop that gets back the focus a menu or a menu bar took from it: a stop that a press had focused is
+/// still a pressed one, so Tab hides the panels as before the menu opened (`reached_by_press`).
+pub(crate) fn return_to(ctx: &Context, (id, part): StopKey) -> bool {
+    request_from(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)), FocusOrigin::Returned)
+}
+
+/// Moves the focus to `target`, in the running pass or at the start of the next one, as `origin` says it got there.
+/// `false` in a measuring run, which moves nothing.
+fn request_from(ctx: &Context, target: FocusTarget, origin: FocusOrigin) -> bool {
     if !crate::runtime::measure::effect(ctx, "focus::request") {
         return false;
     }
     if crate::runtime::frame::in_pass(ctx) {
-        with(ctx, |state| state.asked = true);
-        request_now(ctx, target);
+        let acts = with(ctx, |state| {
+            state.asked = true;
+            state.apply_target(target, origin)
+        });
+        apply(ctx, acts);
         return true;
     }
-    with(ctx, |state| state.pending = Some(target));
+    with(ctx, |state| state.pending = Some((target, origin, Moment::now())));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     true
 }
@@ -1372,8 +1545,9 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionStops {
-    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
-    /// into the region. `None` when the region registered no such stop (a disabled control).
+    /// The first stop that Tab and a request reach, a text entry included, or its roving group's arrival member (a
+    /// radio group's selected option, as Tab arrives): what [`request`] gives the focus to move it into the region.
+    /// `None` when the region registered no such stop (a disabled control).
     pub first: Option<FocusTarget>,
     /// Focus is on one of the region's stops.
     pub focused: bool,
@@ -1386,7 +1560,8 @@ pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStop
     let from = stop_count(ctx);
     let out = content();
     let to = stop_count(ctx);
-    (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
+    let first = with(ctx, |state| state.arrival_in(from..to).map(|rec| target_of(&rec)));
+    (out, RegionStops { first, focused: focus_in(ctx, from..to) })
 }
 
 /// Runs `content` and returns its result and the focus ring state. The state is `Some(ring)` if focus is on a stop
@@ -1441,7 +1616,7 @@ pub fn document_focused(ctx: &Context) -> bool {
 
 /// Applies `target` now, for an AccessKit `Focus` action, which moves focus in the pass that carries it.
 pub(crate) fn request_now(ctx: &Context, target: FocusTarget) {
-    let acts = with(ctx, |state| state.apply_target(target));
+    let acts = with(ctx, |state| state.apply_target(target, FocusOrigin::Request));
     apply(ctx, acts);
 }
 
@@ -1564,6 +1739,9 @@ pub(crate) enum FocusOrigin {
     /// The focused child of a collection row went away and handed focus back to its row: neither the keyboard nor a
     /// request chose it, so it is no arrival by key and no scroll owner reveals it.
     Removal,
+    /// A scope that closed or a menu bar gave the focus back to the stop it took it from. It counts as an arrival by
+    /// key, as a request does, but the stop stays pressed when a press had focused it (`State::pressed`).
+    Returned,
 }
 
 /// What a component reads of focus in one pass.
@@ -1607,9 +1785,52 @@ pub(crate) fn origin(ctx: &Context, rec: &StopRec) -> Option<FocusOrigin> {
     with(ctx, |state| state.arrived.filter(|(_, arrived, _)| *arrived == key).map(|(.., origin)| origin))
 }
 
+/// Whether the user reached the focused stop `rec` by a press: the press focused it, or it had the focus already, or a
+/// flyout or a menu that closed, or a row's child that went away, gave the focus back to a stop that a press had
+/// focused. `false` once the keyboard or a request moves the focus onto it.
+pub(crate) fn reached_by_press(ctx: &Context, rec: &StopRec) -> bool {
+    origin(ctx, rec).is_some() && with(ctx, |state| state.pressed.contains(&rec.stop.key()))
+}
+
+/// The shell `shell` hides its floating windows in this frame, or shows them again (`shown`). A window that goes
+/// in the frame that hides them is hidden with them, and one of those that appears in the frame that shows them comes
+/// back, so it takes no focus. A window the shell did not hide is a new one, and takes the focus from the keyboard. A
+/// hidden window declares nothing, so one the app closed meanwhile and opens in the very frame that shows them counts as
+/// one that comes back. The shell calls it before its body runs. `false` in a measuring run, which notes nothing.
+#[doc(hidden)]
+pub fn note_floating_windows(ctx: &Context, shell: Id, shown: bool) -> bool {
+    if !crate::runtime::measure::effect(ctx, "focus::note_floating_windows") {
+        return false;
+    }
+    with(ctx, |state| {
+        let frame = state.frame;
+        state.floating_changed.retain(|(at, ..)| *at == frame);
+        state.floating_changed.push((frame, shell, shown));
+        if !shown {
+            // A window the app closed while it was hidden never came back.
+            state.hidden_windows.retain(|(by, _)| *by != shell);
+        }
+    });
+    true
+}
+
 /// `is_focused` and focus arrived by keyboard, so the ring shows.
 pub(crate) fn focus_visible(ctx: &Context, id: Id) -> bool {
     is_focused(ctx, id) && with(ctx, |state| state.visible)
+}
+
+/// Whether a request that moves the focus now shows the ring where it goes: the ring shows already, or the last press
+/// was a key, an app command's included (`State::enter_stop`).
+pub(crate) fn request_rings(ctx: &Context) -> bool {
+    with(ctx, |state| state.visible || state.keyed)
+}
+
+/// `request_now` with no ring where the focus goes, whatever was pressed last. The next key that shows the ring shows it
+/// there. It counts as a focus write, so a component's facts read before it are read again.
+pub(crate) fn request_ringless(ctx: &Context, target: FocusTarget) {
+    request_now(ctx, target);
+    with(ctx, |state| state.visible = false);
+    WRITES.fetch_add(1, Ordering::AcqRel);
 }
 
 /// The part of `id` that is the focus stop, when one is.
@@ -1659,6 +1880,27 @@ pub fn release_keyboard(ctx: &Context) {
             state.release_requested = true;
         }
     });
+    crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
+}
+
+/// [`release_keyboard`], for a command that fires in the same pass: the focused component gives up the focus at once, not
+/// at the pass's end, so a command fired after it (an edit command the palette's docked face picks) is offered to no
+/// component and reaches the window. A text part being edited commits its draft as on any focus loss. Outside a pass it
+/// is [`release_keyboard`].
+#[doc(hidden)]
+pub fn release_keyboard_now(ctx: &Context) {
+    if !with(ctx, |state| state.in_pass) {
+        release_keyboard(ctx);
+        return;
+    }
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        commit_focused_stop(state);
+        state.focus_now = None;
+    });
+    if let Some(widget) = focused {
+        egui_focus::surrender(ctx, widget);
+    }
     crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
 }
 
@@ -1744,6 +1986,11 @@ pub(crate) fn menu_bar(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with_viewport(ctx, viewport, |state| state.record.menu_bar)
 }
 
+/// Whether a `request` made outside a pass in `viewport` still waits for the next pass's begin hook to move focus.
+pub(crate) fn request_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.pending.is_some())
+}
+
 /// Whether the focused owner in `viewport` takes text editing keys, including a document editor.
 pub(crate) fn typing(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text))
@@ -1756,15 +2003,103 @@ pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
     })
 }
 
-/// Whether the last `request` or move of focus landed on component `id`, once, and on which of its parts: the
-/// component then asks the enclosing scroll owner to reveal it.
-pub(crate) fn take_reveal_of(ctx: &Context, id: Id) -> Option<Option<PartRef>> {
-    with(ctx, |state| {
-        state.revealed.filter(|key| key.0 == id).map(|key| {
-            state.revealed = None;
-            key.1
-        })
+/// A reveal of the focus that its component takes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Revealed {
+    /// The focused part, or `None` for the component itself.
+    pub(crate) part: Option<PartRef>,
+    /// When focus was asked to go there, or the scroll owner changed its size: a scroll owner reset since then stays
+    /// where it is.
+    pub(crate) asked: Moment,
+    /// Whether a resized scroll owner asked for it, not a move of focus.
+    pub(crate) resized: bool,
+}
+
+/// Takes the reveal for component `id`, which `target` scrolls, once: that of the last `request` or move of focus that
+/// landed on it, or that of a resize. The component then asks the enclosing scroll owner to reveal it. A resize reveal
+/// gives way to scroll input, `moves_queued` telling whether a key move waits for a scroll body.
+pub(crate) fn take_reveal_of(ctx: &Context, id: Id, target: Option<Id>, moves_queued: impl Fn(&Context, Id) -> bool) -> Option<Revealed> {
+    let (requested, resized) = with(ctx, |state| {
+        let requested = state.revealed.take_if(|(key, _)| key.0 == id);
+        let resized = state.revealed_again.take_if(|(key, ..)| key.0 == id);
+        let scrolled = |id: &Id| state.scrolled_bodies.contains(id);
+        // A collection that holds the focus itself scrolls its rows under its own id.
+        let resized = resized.filter(|(_, owner, _)| !scrolled(&id) && !scrolled(owner) && !target.is_some_and(|id| scrolled(&id)));
+        (requested, resized)
+    });
+    requested.map(|(key, asked)| Revealed { part: key.1, asked, resized: false }).or_else(|| {
+        let (key, owner, asked) = resized?;
+        // The focused child can queue a key move after the body read its input.
+        let still = !moves_queued(ctx, owner) && target.is_none_or(|id| id == owner || !moves_queued(ctx, id));
+        still.then_some(Revealed { part: key.1, asked, resized: true })
     })
+}
+
+/// Marks a scroll move already read by a body or a collection, before its children settle.
+pub(crate) fn note_body_scroll(ctx: &Context, owner: Id) {
+    with(ctx, |state| state.scrolled_bodies.insert(owner));
+}
+
+/// Marks the scroll body `inner` when `around`, the scroll owner that holds it, is marked: a resize reveal in `inner`
+/// goes on to `around` and would undo its scroll move.
+pub(crate) fn note_scroll_around(ctx: &Context, inner: Id, around: Id) {
+    with(ctx, |state| {
+        if state.scrolled_bodies.contains(&around) {
+            state.scrolled_bodies.insert(inner);
+        }
+    });
+}
+
+/// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed what holds the focus
+/// whole inside `view`: the focused part, the lead row of a focused collection as far as the collection shows it, or the
+/// component. It counts in the resized scroll owner's `layer`: on that layer, or in a transformed body on it at any
+/// depth. An overlay is neither. A native egui widget takes no reveal. `asked` is the pass's input moment, before every
+/// reset made in the pass, so a reset body keeps its start.
+pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: areas::Layer, view: egui::Rect, asked: Moment) {
+    let Some(key) = focused_stop(ctx) else { return };
+    let Some(record) = stop_rec(ctx, key).filter(|rec| !rec.stop.host) else { return };
+    let root = record.stop.root;
+    let widget_bounds = |id| egui_focus::last_widget(ctx, id).map(|widget| (widget.layer_id, widget.rect, widget.interact_rect));
+    let bounds = widget_bounds(key.0)
+        .or_else(|| (root != key.0).then(|| crate::runtime::pointer::last_member_bounds(ctx, root, key.0, None)).flatten())
+        .or_else(|| widget_bounds(root))
+        .and_then(|(from, rect, clip)| {
+            let part = key.1.and_then(|part| crate::runtime::pointer::last_member_bounds(ctx, root, key.0, Some(part)));
+            // A part of the rows' space of a zoomed collection is on the rows' layer, in the points of that layer.
+            let part = part.and_then(|(on, part, clip)| match on {
+                on if on == from => Some((part, clip)),
+                on if crate::runtime::pointer::in_body_on(ctx, on, from) => {
+                    Some((areas::between_layers(ctx, on, from, part), areas::between_layers(ctx, on, from, clip)))
+                }
+                _ => None,
+            });
+            match part {
+                Some((part, clip)) => {
+                    // A part can reach past the component, as the text of a field does, or lie beside it, as an edge
+                    // handle does.
+                    let inside = part.intersect(rect);
+                    let part = if inside.is_positive() { inside } else { part };
+                    part.is_positive().then_some((from, part, clip))
+                }
+                None if key.1.is_some() => Some((from, rect, clip)),
+                None => registration::shown_lead(ctx, key.0, rect).map(|lead| (from, lead, clip)),
+            }
+        });
+    // Within half a point it shows whole.
+    let shown = bounds.is_some_and(|(from, rect, clip)| {
+        let (rect, clip) = if from == layer {
+            (rect, clip)
+        } else if crate::runtime::pointer::in_body_on(ctx, from, layer) {
+            let into_owner = |rect| areas::between_layers(ctx, from, layer, rect);
+            (into_owner(rect), into_owner(clip))
+        } else {
+            return false;
+        };
+        view.expand(0.5).contains_rect(rect) && clip.expand(0.5).contains_rect(rect)
+    });
+    if shown {
+        with(ctx, |state| state.revealed_again = Some((key, owner, asked)));
+    }
 }
 
 /// The stops registered so far in the running pass that keyboard focus reaches, in Tab order, among those of the
@@ -1776,7 +2111,7 @@ pub(crate) fn tab_order(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<StopKey> 
 /// The component the last `request` or Tab move asked the enclosing scroll owner to reveal.
 #[cfg_attr(not(feature = "testing"), expect(dead_code, reason = "the component pipeline (F3) registers and reads it"))]
 pub(crate) fn take_reveal(ctx: &Context) -> Option<StopKey> {
-    with(ctx, |state| state.revealed.take())
+    with(ctx, |state| state.revealed.take()).map(|(key, _)| key)
 }
 
 /// The begin hook: applies a pending request and this pass's Tab and F6 moves, then classifies the press.
@@ -1796,6 +2131,8 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
+        state.revealed_again = None;
+        state.scrolled_bodies.clear();
         state.own_arrival = None;
         state.awaited = None;
         state.awaited_child = None;
@@ -1949,7 +2286,22 @@ pub(crate) fn end(ctx: &Context) {
     let focused = egui_focus::focused(ctx);
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
-    let acts = with(ctx, |state| nav::end(state, focused, on_app_widget, frame));
+    let (acts, entered, owner, scopes, goes_on) = with(ctx, |state| {
+        let (acts, entered) = nav::end(state, focused, on_app_widget, frame);
+        let rec = state.stop_of_focus();
+        let scopes = rec.as_ref().map(|rec| state.scopes_around(rec.scope)).unwrap_or_default();
+        (acts, entered, rec.map(|rec| rec.stop.keys.owner), scopes, state.pane_left.is_some())
+    });
+    if let Some(label) = entered {
+        crate::runtime::frame::announce(ctx, label);
+    }
+    if goes_on {
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
+    // The next pass's keys are routed by this record before the command board reads who owns them (`commands::begin`).
+    let present: SmallVec<[OwnerClass; 2]> = owner.into_iter().chain(crate::runtime::overlay::layer_class_at_end(ctx, &scopes)).collect();
+    let dialog = craft_behavior::focus::key_owner(false, &present) == craft_behavior::KeyOwner::Class(OwnerClass::Dialog);
+    with(ctx, |state| state.record.dialog = dialog);
     apply(ctx, acts);
     settle_given(ctx, app_widget);
     // Escape over a captured framework press or drag cancels it (`frame::begin_pass`), whatever egui has focused.

@@ -1,0 +1,498 @@
+diff --git a/src/chunk_container.rs b/src/chunk_container.rs
+index 023784f747..414d81dab8 100644
+--- a/src/chunk_container.rs
++++ b/src/chunk_container.rs
+@@ -1,6 +1,6 @@
+ use pdf_writer::{Chunk, Finish, Name, Pdf, Ref, Str, TextStr};
+ use std::collections::HashMap;
+-use std::sync::OnceLock;
++use std::sync::{Mutex, OnceLock, PoisonError};
+ use xmp_writer::{RenditionClass, XmpWriter};
+ 
+ use crate::configure::{PdfVersion, ValidationError};
+@@ -99,7 +99,78 @@ impl ChunkContainer {
+         }
+     }
+ 
+-    pub(crate) fn finish(self, sc: &mut SerializeContext) -> KrillaResult<Pdf> {
++    /// Moves all chunks out, in the order they are written to the PDF. The containers stay behind
++    /// empty, and the root references of `non_stream` stay in place for the document catalog.
++    fn take_sources(&mut self) -> Vec<ChunkSource> {
++        let non_stream = &mut self.non_stream;
++        let mut sources = vec![];
++
++        let rooted = [
++            &mut non_stream.page_tree,
++            &mut non_stream.outline,
++            &mut non_stream.page_label_tree,
++            &mut non_stream.destination_profiles,
++            &mut non_stream.struct_tree_root,
++        ];
++        sources.extend(
++            rooted
++                .into_iter()
++                .flatten()
++                .map(|(_, chunk)| ChunkSource::Chunk(take_chunk(chunk))),
++        );
++        sources.extend(non_stream.struct_elements.take().map(ChunkSource::Chunk));
++
++        let plain = [
++            &mut non_stream.page_labels,
++            &mut non_stream.annotations,
++            &mut non_stream.color_spaces,
++            &mut non_stream.destinations,
++            &mut non_stream.ext_g_states,
++            &mut non_stream.resource_dictionaries,
++            &mut non_stream.masks,
++            &mut non_stream.fonts,
++            &mut non_stream.shading_functions,
++            &mut non_stream.patterns,
++            &mut non_stream.pages,
++            &mut non_stream.embedded_files,
++            &mut non_stream.optional_content,
++        ];
++        sources.extend(
++            plain
++                .into_iter()
++                .map(|chunk| ChunkSource::Chunk(take_chunk(chunk))),
++        );
++
++        let embedded_pdfs = std::mem::take(&mut self.mixed.embedded_pdfs);
++        sources.extend(embedded_pdfs.into_iter().map(ChunkSource::EmbeddedPdf));
++
++        let streams = &mut self.streams;
++        for chunks in [
++            &mut streams.fonts,
++            &mut streams.shading_functions,
++            &mut streams.patterns,
++        ] {
++            sources.extend(std::mem::take(chunks).into_iter().map(ChunkSource::Chunk));
++        }
++        let pages = std::mem::take(&mut streams.pages);
++        sources.extend(pages.into_iter().map(ChunkSource::Page));
++        for chunks in [
++            &mut streams.embedded_files,
++            &mut streams.icc_profiles,
++            &mut streams.x_objects,
++        ] {
++            sources.extend(std::mem::take(chunks).into_iter().map(ChunkSource::Chunk));
++        }
++        let images = std::mem::take(&mut streams.images);
++        sources.extend(images.into_iter().map(ChunkSource::Image));
++
++        sources
++    }
++
++    pub(crate) fn finish(mut self, sc: &mut SerializeContext) -> KrillaResult<Pdf> {
++        let has_embedded_files = self.non_stream.embedded_files.len() != 0;
++        let sources = self.take_sources();
++
+         let mut remapped_ref = Ref::new(1);
+         let mut remapper = HashMap::new();
+ 
+@@ -113,13 +184,15 @@ impl ChunkContainer {
+         // easier down the road.
+         //
+         // It also allows us to estimate the capacity we will need for the new PDF.
+-        self.visit(sc, &mut |chunk| {
+-            for object_ref in chunk.refs() {
+-                let existing = remapper.insert(object_ref, remapped_ref.bump());
+-                debug_assert!(existing.is_none());
+-            }
+-            chunks_byte_len += chunk.len();
+-        })?;
++        for source in &sources {
++            source.visit(sc, &mut |chunk| {
++                for object_ref in chunk.refs() {
++                    let existing = remapper.insert(object_ref, remapped_ref.bump());
++                    debug_assert!(existing.is_none());
++                }
++                chunks_byte_len += chunk.len();
++            })?;
++        }
+ 
+         // Chunk length is not an exact number because the length might change as we renumber,
+         // so we add a bit of a padding by multiplying with 1.1. The 200 is additional padding
+@@ -138,10 +211,7 @@ impl ChunkContainer {
+             pdf.set_binary_marker(b"AAAA")
+         }
+ 
+-        // Write the chunks in all the fields.
+-        self.visit(sc, &mut |chunk| {
+-            chunk.renumber_into(&mut pdf, |old| remapper[&old]);
+-        })?;
++        write_chunks(sources, sc, &mut pdf, &remapper)?;
+ 
+         let missing_title = self.metadata.as_ref().is_none_or(|m| m.title.is_none());
+ 
+@@ -297,8 +367,8 @@ impl ChunkContainer {
+ 
+             let settings = sc.serialize_settings();
+             let validators = settings.validators();
+-            let write_embedded_files = self.non_stream.embedded_files.len() != 0
+-                || validators.requires_embedded_files_when_empty();
++            let write_embedded_files =
++                has_embedded_files || validators.requires_embedded_files_when_empty();
+ 
+             if !named_destinations.is_empty() || write_embedded_files {
+                 // Cannot use pdf-writer API here because it requires Ref's, while
+@@ -357,10 +427,54 @@ impl ChunkContainer {
+     }
+ }
+ 
++/// Moves the content of `chunk` out and leaves an empty chunk without a buffer.
++fn take_chunk(chunk: &mut Chunk) -> Chunk {
++    std::mem::replace(chunk, Chunk::with_capacity(0))
++}
++
++/// Writes the chunks to `pdf` with the references of `remapper`, and drops each one before it
++/// writes the next, so the chunks do not stay in memory next to the finished file.
++fn write_chunks<T: Visit>(
++    chunks: Vec<T>,
++    sc: &mut SerializeContext,
++    pdf: &mut Pdf,
++    remapper: &HashMap<Ref, Ref>,
++) -> KrillaResult<()> {
++    for chunk in chunks {
++        chunk.visit(sc, &mut |chunk| {
++            chunk.renumber_into(pdf, |old| remapper[&old]);
++        })?;
++    }
++    Ok(())
++}
++
++/// A part of the PDF, which another thread may still be producing.
++enum ChunkSource {
++    Chunk(Chunk),
++    Page(DChunk),
++    Image(Deferred<KrillaResult<Chunk>>),
++    EmbeddedPdf(Deferred<KrillaResult<EmbeddedPdfChunk>>),
++}
++
++/// The objects extracted from another PDF, with the references of that extraction.
+ pub(crate) struct EmbeddedPdfChunk {
+-    pub(crate) original_chunk: Chunk,
+-    pub(crate) root_ref_mappings: HashMap<Ref, Ref>,
+-    pub(crate) new_chunk: OnceLock<Chunk>,
++    /// Empty once `new_chunk` is set.
++    original_chunk: Mutex<Chunk>,
++    root_ref_mappings: HashMap<Ref, Ref>,
++    new_chunk: OnceLock<Chunk>,
++}
++
++impl EmbeddedPdfChunk {
++    /// `root_ref_mappings` gives the reference in the document for each object of `chunk` that
++    /// already has one.
++    #[cfg(any(test, feature = "pdf"))]
++    pub(crate) fn new(chunk: Chunk, root_ref_mappings: HashMap<Ref, Ref>) -> Self {
++        Self {
++            original_chunk: Mutex::new(chunk),
++            root_ref_mappings,
++            new_chunk: OnceLock::new(),
++        }
++    }
+ }
+ 
+ /// Visits all chunks in a type.
+@@ -381,119 +495,199 @@ impl Visit for EmbeddedPdfChunk {
+         // context, and all other objects are assigned new, unique references provided by the
+         // serialize context. Then, we renumber them once again by treating them like any other chunk.
+ 
+-        // Since we are calling `visit` twice, we also cache the renumbered chunk.
++        // Since we are calling `visit` twice, we also cache the renumbered chunk. The original is
++        // not needed after that, so it is freed here.
+ 
+         let renumbered = self.new_chunk.get_or_init(|| {
+             let mut remapper = self.root_ref_mappings.clone();
+-
+-            self.original_chunk
+-                .renumber(|old| *remapper.entry(old).or_insert_with(|| sc.new_ref()))
++            let original = take_chunk(
++                &mut self
++                    .original_chunk
++                    .lock()
++                    .unwrap_or_else(PoisonError::into_inner),
++            );
++
++            original.renumber(|old| *remapper.entry(old).or_insert_with(|| sc.new_ref()))
+         });
+ 
+         renumbered.visit(sc, f)
+     }
+ }
+ 
+-impl Visit for ChunkContainer {
++impl Visit for ChunkSource {
+     fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        self.non_stream.visit(sc, f)?;
+-        self.mixed.visit(sc, f)?;
+-        self.streams.visit(sc, f)?;
+-        Ok(())
++        match self {
++            Self::Chunk(chunk) => chunk.visit(sc, f),
++            Self::Page(chunk) => chunk.visit(sc, f),
++            Self::Image(chunk) => chunk.visit(sc, f),
++            Self::EmbeddedPdf(chunk) => chunk.visit(sc, f),
++        }
+     }
+ }
+ 
+-impl Visit for StreamChunks {
+-    fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        self.fonts.visit(sc, f)?;
+-        self.shading_functions.visit(sc, f)?;
+-        self.patterns.visit(sc, f)?;
+-        self.pages.visit(sc, f)?;
+-        self.embedded_files.visit(sc, f)?;
+-        self.icc_profiles.visit(sc, f)?;
+-        self.x_objects.visit(sc, f)?;
+-        self.images.visit(sc, f)?;
+-
++impl Visit for Chunk {
++    fn visit(&self, _: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
++        f(self);
+         Ok(())
+     }
+ }
+ 
+-impl Visit for MixedChunks {
++impl<T: Visit + Send + Sync + 'static> Visit for Deferred<T> {
+     fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        self.embedded_pdfs.visit(sc, f)?;
+-
+-        Ok(())
++        self.wait().visit(sc, f)
+     }
+ }
+ 
+-impl Visit for NonStreamChunks {
++impl<T: Visit> Visit for KrillaResult<T> {
+     fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        self.page_tree.visit(sc, f)?;
+-        self.outline.visit(sc, f)?;
+-        self.page_label_tree.visit(sc, f)?;
+-        self.destination_profiles.visit(sc, f)?;
+-        self.struct_tree_root.visit(sc, f)?;
+-        self.struct_elements.visit(sc, f)?;
+-        self.page_labels.visit(sc, f)?;
+-        self.annotations.visit(sc, f)?;
+-        self.color_spaces.visit(sc, f)?;
+-        self.destinations.visit(sc, f)?;
+-        self.ext_g_states.visit(sc, f)?;
+-        self.resource_dictionaries.visit(sc, f)?;
+-        self.masks.visit(sc, f)?;
+-        self.fonts.visit(sc, f)?;
+-        self.shading_functions.visit(sc, f)?;
+-        self.patterns.visit(sc, f)?;
+-        self.pages.visit(sc, f)?;
+-        self.embedded_files.visit(sc, f)?;
+-        self.optional_content.visit(sc, f)?;
+-
+-        Ok(())
++        self.as_ref().map_err(|e| e.clone())?.visit(sc, f)
+     }
+ }
+ 
+-impl Visit for Chunk {
+-    fn visit(&self, _: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        f(self);
+-        Ok(())
++#[cfg(test)]
++mod tests {
++    use std::cell::Cell;
++    use std::rc::Rc;
++
++    use super::*;
++    use crate::SerializeSettings;
++
++    /// A chunk that counts itself out of `alive` when it is dropped.
++    struct Counted {
++        chunk: Chunk,
++        alive: Rc<Cell<usize>>,
++        alive_at_visit: Rc<Cell<Vec<usize>>>,
+     }
+-}
+ 
+-impl Visit for Option<Chunk> {
+-    fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        if let Some(chunk) = self {
+-            chunk.visit(sc, f)?;
++    impl Visit for Counted {
++        fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
++            let mut seen = self.alive_at_visit.take();
++            seen.push(self.alive.get());
++            self.alive_at_visit.set(seen);
++            self.chunk.visit(sc, f)
+         }
+-        Ok(())
+     }
+-}
+ 
+-impl Visit for Option<(Ref, Chunk)> {
+-    fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        if let Some((_, chunk)) = self {
+-            chunk.visit(sc, f)?;
++    impl Drop for Counted {
++        fn drop(&mut self) {
++            self.alive.set(self.alive.get() - 1);
+         }
+-        Ok(())
+     }
+-}
+ 
+-impl<T: Visit + Send + Sync + 'static> Visit for Deferred<T> {
+-    fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        self.wait().visit(sc, f)
++    fn chunk_with(object: Ref, target: Ref) -> Chunk {
++        let mut chunk = Chunk::new();
++        chunk.indirect(object).primitive(target);
++        chunk
+     }
+-}
+ 
+-impl<T: Visit> Visit for KrillaResult<T> {
+-    fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        self.as_ref().map_err(|e| e.clone())?.visit(sc, f)
++    #[test]
++    fn each_chunk_is_freed_before_the_next_one_is_written() {
++        let mut sc = SerializeContext::new(SerializeSettings::default());
++        let refs = [sc.new_ref(), sc.new_ref(), sc.new_ref()];
++        let alive = Rc::new(Cell::new(refs.len()));
++        let alive_at_visit = Rc::new(Cell::new(vec![]));
++        let chunks = refs
++            .iter()
++            .map(|&object| Counted {
++                chunk: chunk_with(object, refs[0]),
++                alive: alive.clone(),
++                alive_at_visit: alive_at_visit.clone(),
++            })
++            .collect::<Vec<_>>();
++        let remapper = refs
++            .iter()
++            .enumerate()
++            .map(|(i, &old)| (old, Ref::new(i as i32 + 1)))
++            .collect::<HashMap<_, _>>();
++
++        let mut pdf = Pdf::new();
++        write_chunks(chunks, &mut sc, &mut pdf, &remapper).unwrap();
++
++        assert_eq!(alive_at_visit.take(), [3, 2, 1]);
++        assert_eq!(
++            pdf.refs().collect::<Vec<_>>(),
++            refs.map(|old| remapper[&old])
++        );
+     }
+-}
+ 
+-impl<T: Visit> Visit for Vec<T> {
+-    fn visit(&self, sc: &mut SerializeContext, f: &mut impl FnMut(&Chunk)) -> KrillaResult<()> {
+-        for field in self {
+-            field.visit(sc, f)?;
++    #[test]
++    fn an_embedded_pdf_keeps_only_its_renumbered_chunk() {
++        let mut sc = SerializeContext::new(SerializeSettings::default());
++        let page_ref = sc.new_ref();
++        let (old_page, old_font) = (Ref::new(500), Ref::new(501));
++        let mut original = chunk_with(old_page, old_font);
++        original.indirect(old_font).primitive(true);
++        let embedded = EmbeddedPdfChunk::new(original, HashMap::from([(old_page, page_ref)]));
++
++        let mut visits = vec![];
++        for _ in 0..2 {
++            embedded
++                .visit(&mut sc, &mut |chunk| {
++                    visits.push((chunk.refs().collect::<Vec<_>>(), chunk.as_bytes().to_vec()));
++                })
++                .unwrap();
++            assert_eq!(embedded.original_chunk.lock().unwrap().len(), 0);
+         }
+-        Ok(())
++
++        let [(first_refs, first_bytes), (second_refs, second_bytes)] = &visits[..] else {
++            panic!("each visit gives one chunk");
++        };
++        assert_eq!(first_refs.len(), 2);
++        assert_eq!(first_refs[0], page_ref);
++        assert_eq!(
++            (first_refs, first_bytes),
++            (second_refs, second_bytes),
++            "the second visit gives the same chunk as the first"
++        );
++    }
++
++    #[test]
++    fn chunks_are_taken_in_file_order_and_the_root_references_stay() {
++        let mut sc = SerializeContext::new(SerializeSettings::default());
++        let (tree_ref, page_ref, font_ref) = (sc.new_ref(), sc.new_ref(), sc.new_ref());
++        let (pdf_ref, content_ref, form_ref) = (sc.new_ref(), sc.new_ref(), sc.new_ref());
++        let image_refs = [sc.new_ref(), sc.new_ref()];
++        let mut container = ChunkContainer::new(&sc);
++        for image_ref in image_refs {
++            let image = Deferred::new(move || Ok(chunk_with(image_ref, image_ref)));
++            container.streams.images.push(image);
++        }
++        container.streams.x_objects = vec![chunk_with(form_ref, form_ref)];
++        container.streams.pages = vec![Deferred::new(move || chunk_with(content_ref, content_ref))];
++        container.streams.fonts = vec![chunk_with(font_ref, font_ref)];
++        container.mixed.embedded_pdfs = vec![Deferred::new(move || {
++            let mappings = HashMap::from([(pdf_ref, pdf_ref)]);
++            Ok(EmbeddedPdfChunk::new(
++                chunk_with(pdf_ref, pdf_ref),
++                mappings,
++            ))
++        })];
++        container.non_stream.pages = chunk_with(page_ref, tree_ref);
++        container.non_stream.page_tree = Some((tree_ref, chunk_with(tree_ref, page_ref)));
++
++        let mut order = vec![];
++        for source in container.take_sources() {
++            source
++                .visit(&mut sc, &mut |chunk| order.extend(chunk.refs()))
++                .unwrap();
++        }
++
++        let [first_image, second_image] = image_refs;
++        assert_eq!(
++            order,
++            [
++                tree_ref,
++                page_ref,
++                pdf_ref,
++                font_ref,
++                content_ref,
++                form_ref,
++                first_image,
++                second_image
++            ]
++        );
++        let (kept_ref, left) = container.non_stream.page_tree.as_ref().unwrap();
++        assert_eq!((*kept_ref, left.len()), (tree_ref, 0));
++        assert!(container.streams.fonts.is_empty());
+     }
+ }
+diff --git a/src/pdf.rs b/src/pdf.rs
+index b2666a7b60..e7223ab06c 100644
+--- a/src/pdf.rs
++++ b/src/pdf.rs
+@@ -4,7 +4,7 @@ use std::collections::HashMap;
+ use std::fmt::{self, Debug, Display, Formatter};
+ use std::hash::{Hash, Hasher};
+ use std::ops::Deref;
+-use std::sync::{Arc, OnceLock};
++use std::sync::Arc;
+ 
+ use hayro_write::hayro_syntax::page::Page;
+ use hayro_write::hayro_syntax::PdfVersion as HayroPdfVersion;
+@@ -273,11 +273,7 @@ impl PdfSerializerContext {
+                     root_ref_mappings.insert(assigned_ref, *should_ref);
+                 }
+ 
+-                Ok(EmbeddedPdfChunk {
+-                    root_ref_mappings,
+-                    original_chunk: result.chunk,
+-                    new_chunk: OnceLock::new(),
+-                })
++                Ok(EmbeddedPdfChunk::new(result.chunk, root_ref_mappings))
+             });
+ 
+             chunk_container.mixed.embedded_pdfs.push(deferred_chunk);

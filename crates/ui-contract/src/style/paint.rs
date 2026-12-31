@@ -5,7 +5,7 @@ use super::tokens::UiTokens;
 use craft_theme::{Rgba, Stateful, contrast_ratio, ensure_contrast, non_text_contrast_min, over, relative_luminance};
 use egui::Color32;
 
-use super::look::StyleColor;
+use super::look::{StyleColor, SurfaceKind};
 
 #[doc(hidden)]
 pub fn color(c: Rgba) -> Color32 {
@@ -85,6 +85,139 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     }
 }
 
+/// The one builder of the focus ring, read from `tokens`.
+pub(crate) fn focus_look(tokens: &UiTokens) -> super::FocusLook {
+    super::FocusLook::new(egui::Stroke::new(tokens.stroke.focus, style_color(tokens.color.line.focus).egui()), 0.0)
+}
+
+/// The look of the rules between the parts of a panel: the rule above a header
+/// ([`HeaderRegion::rule_above`](crate::contract::HeaderRegion::rule_above)) and a `Divider`. In bars and menus both keep
+/// `Theme`; an app gives a bar or a tool rail a look of its own with `Bar::rules` and `ToolRail::rules`. An app sets it
+/// around a panel's body (`with_values`); a layer opened from there (a menu, a popover, a dialog) starts with `Theme`.
+/// The colors come from the theme's panel, text and accent colors. With the high contrast setting
+/// every look is `Theme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PanelRules {
+    /// The theme's divider color, `line.divider`.
+    #[default]
+    Theme,
+    /// A line that stands out from the panel without the accent: `text.normal` toned toward the panel, which is gray
+    /// unless the theme tints them.
+    Neutral,
+    /// A line in the accent, toned toward the panel.
+    Accent,
+    /// A line in the accent that is strongest in its middle, with a soft glow above and below it. The glow takes no room
+    /// of its own and stays within the gap the line stands in: a line with no gap beside it, such as the rule above a
+    /// header under `SectionRhythm::Tight` or a `Divider` shown at a rect (`show_at`), has no glow. An upright line looks
+    /// as with `Accent`.
+    AccentGlow,
+}
+
+/// How far the glow of [`PanelRules::AccentGlow`] reaches above and below its line, in points.
+pub const RULE_GLOW_REACH: f32 = 3.0;
+
+/// The least contrast of a `PanelRules` line against the panel.
+const PANEL_RULE_CONTRAST: f64 = 1.4;
+
+/// The least contrast of a glow's ink against the panel.
+const GLOW_INK_CONTRAST: f64 = 1.6;
+
+/// The share of the ink in the middle of a glowing line, before the line is moved to [`PANEL_RULE_CONTRAST`].
+const GLOW_LINE_SHARE: f32 = 0.8;
+
+/// The line between two parts of a panel, and its glow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PanelRuleLook {
+    /// The plain line, used for every line that is not level even when a glow is set.
+    pub line: RuleLook,
+    /// The glow of a level line.
+    pub glow: Option<RuleGlow>,
+}
+
+/// The colors of a glowing line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RuleGlow {
+    /// The accent, which the glow shows at a share that falls outward and toward the line's ends.
+    pub ink: Color32,
+    /// The line at its middle: the ink toned toward the panel, with the least contrast of a panel's rule. It fades into
+    /// `panel` toward the line's ends.
+    pub line: Color32,
+    /// The panel under the line.
+    pub panel: Color32,
+}
+
+/// The look `rules` gives the line between two parts of a panel.
+pub fn panel_rule_look(tokens: &UiTokens, rules: PanelRules) -> PanelRuleLook {
+    let c = &tokens.color;
+    let panel = c.surface.panel;
+    let glow = (rules == PanelRules::AccentGlow && tokens.contrast() != craft_theme::Contrast::High).then(|| {
+        let ink = ensure_contrast(c.accent.indicator, panel, GLOW_INK_CONTRAST);
+        RuleGlow { ink: color(ink), line: toned(ink, GLOW_LINE_SHARE, panel), panel: color(panel) }
+    });
+    PanelRuleLook { line: plain_rule_look(tokens, rules, panel), glow }
+}
+
+/// The look `rules` gives a line between two groups of a bar or a tool rail that stands on `surface`. It has no glow:
+/// with [`PanelRules::AccentGlow`] it is the line of [`PanelRules::Accent`]. On a [`SurfaceKind::Scrim`], which shows
+/// what is behind it, it is the theme's divider.
+pub fn bar_rule_look(tokens: &UiTokens, rules: PanelRules, surface: SurfaceKind) -> RuleLook {
+    if surface == SurfaceKind::Scrim {
+        return rule_look(tokens, RuleKind::Divider);
+    }
+    let colors = &tokens.color;
+    plain_rule_look(tokens, rules, surface.fill_token().map_or(colors.surface.panel, |token| colors.get(token)))
+}
+
+/// The line of `rules` on the color `ground`, without a glow.
+fn plain_rule_look(tokens: &UiTokens, rules: PanelRules, ground: Rgba) -> RuleLook {
+    let c = &tokens.color;
+    let theme = rule_look(tokens, RuleKind::Divider);
+    if tokens.contrast() == craft_theme::Contrast::High {
+        return theme;
+    }
+    let dark = relative_luminance(ground) < relative_luminance(c.text.normal);
+    let color = match rules {
+        PanelRules::Theme => return theme,
+        PanelRules::Neutral => toned(c.text.normal, if dark { 0.16 } else { 0.29 }, ground),
+        PanelRules::Accent | PanelRules::AccentGlow => toned(c.accent.indicator, if dark { 0.36 } else { 0.55 }, ground),
+    };
+    RuleLook { color, ..theme }
+}
+
+/// `share` of `ink` over `ground`, with the least contrast of a panel's rule.
+fn toned(ink: Rgba, share: f32, ground: Rgba) -> Color32 {
+    let mixed = over(ink.with_alpha((share * 255.0).round() as u8), ground);
+    color(ensure_contrast(mixed, ground, PANEL_RULE_CONTRAST))
+}
+
+/// Set by a bar or a tool rail for what it holds: the look the app gave its rules and the surface they stand on. `None`
+/// where neither set a look: the rules are then the theme's in a bar and the scope's [`PanelRules`] elsewhere. A layer
+/// or pane opened from the bar starts without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[doc(hidden)]
+pub struct BarRules(pub Option<(PanelRules, SurfaceKind)>);
+
+impl BarRules {
+    /// `rules` on `surface`, or nothing for [`PanelRules::Theme`].
+    pub fn new(rules: PanelRules, surface: SurfaceKind) -> Self {
+        BarRules((rules != PanelRules::Theme).then_some((rules, surface)))
+    }
+
+    /// The look of a rule in a scope that has this value, is `in_bar` (`InBar`) and has the look `panel` for the rules
+    /// of its panel.
+    pub fn look(self, tokens: &UiTokens, in_bar: bool, panel: PanelRules) -> PanelRuleLook {
+        match self.0 {
+            Some((rules, surface)) => PanelRuleLook { line: bar_rule_look(tokens, rules, surface), glow: None },
+            None => panel_rule_look(tokens, if in_bar { PanelRules::Theme } else { panel }),
+        }
+    }
+}
+
 /// The line of a resize divider: a split handle between panes, a table column's edge.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -116,7 +249,20 @@ pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
     }
 }
 
-/// A canvas handle's fills and stroke.
+/// The outline of a handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum HandleShape {
+    /// A square.
+    #[default]
+    Square,
+    /// A circle.
+    Circle,
+    /// A square turned 45 degrees.
+    Diamond,
+}
+
+/// A canvas handle's shape, fills and stroke.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct HandleLook {
@@ -128,6 +274,10 @@ pub struct HandleLook {
     pub stroke: StyleColor,
     /// The stroke width.
     pub stroke_width: f32,
+    /// The outline of every handle drawn in this look. `None` keeps the one the component gives each point: a square
+    /// corner, a round direction end. Two marks keep their own: the round ports of a graph node, whose look is no public
+    /// field, and the cross at the start of a text on a path.
+    pub shape: Option<HandleShape>,
 }
 
 pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> HandleLook {
@@ -140,7 +290,7 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
     let fill = Stateful::new(rest)
         .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
         .when(craft_theme::Flags::SELECTED, style_color(c.accent.indicator));
-    HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
+    HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin, shape: None }
 }
 
 /// A colour marker: the mark on a colour field, wheel, disc or gradient line that shows where a colour sits. Its ring
@@ -202,7 +352,7 @@ pub struct ScrollBarLook {
     pub track: Stateful<StyleColor>,
     /// The thumb fill per state.
     pub thumb: Stateful<StyleColor>,
-    /// The bar's thickness: its track, and its thumb at its widest.
+    /// The bar's thickness: its track, the room content leaves for it, and its thumb at its widest.
     pub thickness: f32,
     /// The thumb's thickness per state: thin at rest along the track's outer edge, the bar's thickness under the
     /// pointer or while pressed.
@@ -215,17 +365,31 @@ pub struct ScrollBarLook {
 }
 
 impl ScrollBarLook {
+    /// The room the bar takes across its length: its `thickness`, or 0 where that is negative or not finite.
+    #[doc(hidden)]
+    pub fn lane(&self) -> f32 {
+        if self.thickness.is_finite() { self.thickness.max(0.0) } else { 0.0 }
+    }
+
     /// This look with a round grip at each end of a thumb whose ends zoom, under [`ZoomEnds::Grips`](super::ZoomEnds).
     pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
-        self.grips = (ends == super::ZoomEnds::Grips)
-            .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
-        // Each grip stands in a bar-thick end of the thumb, so a thumb with grips is at least two grips long and half a
-        // grip more: both ends show, with a part of the thumb between them that lights under the pointer.
-        if self.grips.is_some() {
-            self.min_thumb = self.min_thumb.max(2.5 * self.thickness);
-        }
+        self.grips = None;
+        if ends == super::ZoomEnds::Grips { self.with_grips(zoom_grips(tokens)) } else { self }
+    }
+
+    /// This look with `grips` at the thumb's ends. Each grip stands in a bar-thick end of the thumb, so a thumb with
+    /// grips is at least two grips long and half a grip more: both ends show, with a part of the thumb between them that
+    /// lights under the pointer.
+    pub(crate) fn with_grips(mut self, grips: (StyleColor, StyleColor, f32)) -> Self {
+        self.grips = Some(grips);
+        self.min_thumb = self.min_thumb.max(2.5 * self.thickness);
         self
     }
+}
+
+/// The grips of [`ZoomEnds::Grips`](super::ZoomEnds::Grips): ringed in the text ink on the chrome's fill.
+pub(crate) fn zoom_grips(tokens: &UiTokens) -> (StyleColor, StyleColor, f32) {
+    (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick)
 }
 
 /// The shortest a scroll bar's thumb gets along the bar, whatever the bar's kind.
@@ -233,7 +397,7 @@ pub(crate) fn min_thumb(tokens: &UiTokens) -> f32 {
     tokens.size.handle.md * 2.0
 }
 
-/// A scroll area's bar's thickness, the room it takes at its view's edge, at either rest.
+/// The thickness of a scroll area's bar in the theme, which the grip of a table column's edge is as wide as.
 pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
     scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
 }

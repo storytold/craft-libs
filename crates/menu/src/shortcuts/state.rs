@@ -1,7 +1,7 @@
 //! The dialog's persistent state and every action it takes, as calls on [`EditSession`],
 //! [`Recorder`], [`editor::holders`] and [`Profiles`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use craft_keymap::editor::{self, ClickRecorded, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
@@ -17,7 +17,7 @@ use super::page::{BindingEdit, ShortcutEdit};
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
 use super::words::{Say, around_chord};
-use super::{CellEdit, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
+use super::{CellEdit, ClickCells, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
 
 /// What the dialog edits this frame.
 pub(crate) struct Env<'e> {
@@ -37,6 +37,25 @@ pub(crate) struct Env<'e> {
 /// `draw` with the closure's lifetime cut to the borrow: `Env` is invariant in its lifetime.
 pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) + 'a)) -> &'s mut (dyn FnMut(&mut egui::Ui) + 's) {
     draw
+}
+
+/// The labels that more than one of the commands has.
+pub(crate) fn shared_labels<'a>(labeled: impl IntoIterator<Item = (&'a CommandRef, &'a str)>) -> HashSet<&'a str> {
+    let mut first: HashMap<&str, &CommandRef> = HashMap::new();
+    let mut shared = HashSet::new();
+    for (command, label) in labeled {
+        if *first.entry(label).or_insert(command) != command {
+            shared.insert(label);
+        }
+    }
+    shared
+}
+
+/// Joins the commands' names. A command with the same name twice is named once; two commands of one name are both named.
+pub(crate) fn join_names<'a>(named: impl IntoIterator<Item = (&'a CommandRef, String)>) -> String {
+    let mut seen = HashSet::new();
+    let once = named.into_iter().filter(|(command, name)| seen.insert((command.key(), name.clone())));
+    once.map(|(_, name)| name).collect::<Vec<_>>().join(", ")
 }
 
 impl Env<'_> {
@@ -77,20 +96,70 @@ impl Env<'_> {
         self.keymap.bindable(command).map_or_else(|| command.id.clone(), |b| self.text.command(b))
     }
 
-    /// `label (Scope)` for each holder, joined.
-    fn holder_labels(&self, holders: &[Holder]) -> String {
-        let mut out: Vec<String> = Vec::new();
-        for h in holders {
-            let label = self.label(&h.command);
-            let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.panel_name(self.keymap.scopes(), scope.as_str()))),
+    /// The menus of the command's main path, joined; empty for a command without menus.
+    pub(crate) fn menus(&self, command: &CommandRef) -> String {
+        let submenus = self.keymap.bindable(command).map(|b| rows::submenus_below(&rows::main_path(b), 0, self.text));
+        submenus.unwrap_or_default().join(rows::PATH_SEPARATOR)
+    }
+
+    /// Names each command with its menus when another command in the list has the same label.
+    pub(crate) fn command_names(&self, commands: &[&CommandRef]) -> Vec<String> {
+        let labels: Vec<String> = commands.iter().map(|command| self.label(command)).collect();
+        let shared = shared_labels(commands.iter().copied().zip(labels.iter().map(String::as_str)));
+        commands
+            .iter()
+            .zip(&labels)
+            .map(|(command, label)| {
+                let menus = if shared.contains(label.as_str()) { self.menus(command) } else { String::new() };
+                if menus.is_empty() { label.clone() } else { [menus.as_str(), label.as_str()].join(rows::PATH_SEPARATOR) }
+            })
+            .collect()
+    }
+
+    /// Whether the field's command already has its effective trigger in the same scope.
+    pub(crate) fn field_already_assigned(&self, field: &FieldChord) -> bool {
+        let Some(command) = self.keymap.bindable(&field.command) else { return false };
+        let platform = self.keymap.platform();
+        let trigger = field.binding.trigger.effective(platform);
+        let scope = field.binding.scope_or(&command.scope);
+        self.keymap
+            .bindings(&field.command)
+            .iter()
+            .any(|binding| binding.trigger.effective(platform) == trigger && binding.scope_or(&command.scope) == scope)
+    }
+
+    /// The names of the field's holders, and those of its shadows. A shadow in another scope than the field's shortcut
+    /// has that scope after its name, and that both work; one in the same scope shares the shortcut and has its name
+    /// alone.
+    pub(crate) fn field_names(&self, field: &FieldChord) -> (Vec<String>, Vec<String>) {
+        let commands: Vec<&CommandRef> = field.commands().collect();
+        let mut names = self.command_names(&commands);
+        let shadows = names.split_off(field.holders.len());
+        let home = |command: &CommandRef| self.keymap.bindable(command).map_or_else(Scope::app, |b| b.scope.clone());
+        let own_home = home(&field.command);
+        let own = field.binding.scope_or(&own_home);
+        let shadows = field.shadows.iter().zip(shadows).map(|(h, label)| {
+            let home = home(&h.command);
+            let scope = h.binding.scope_or(&home);
+            if scope == own {
+                return label;
+            }
+            fill!(self, label_scope_both_work, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope)))
+        });
+        (names, shadows.collect())
+    }
+
+    /// Joins the holders' names, each with the scope its shortcut names.
+    pub(crate) fn holder_labels(&self, holders: &[Holder]) -> String {
+        let commands: Vec<&CommandRef> = holders.iter().map(|h| &h.command).collect();
+        let named = holders.iter().zip(self.command_names(&commands)).map(|(h, label)| {
+            let name = match &h.binding.scope {
+                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope))),
                 None => label,
             };
-            if !out.contains(&s) {
-                out.push(s);
-            }
-        }
-        out.join(", ")
+            (&h.command, name)
+        });
+        join_names(named)
     }
 
     /// The window title and the summary's heading: [`Options::title`], else the dialog's own words.
@@ -188,8 +257,15 @@ pub(crate) struct FieldChord {
     pub binding: Binding,
     /// Commands whose bindings would clash ("Currently assigned to").
     pub holders: Vec<Holder>,
-    /// Commands with the same trigger in another scope that do not clash ("both work").
+    /// Commands with the same trigger that do not clash: in another scope ("both work"), or sharing it in the same one.
     pub shadows: Vec<Holder>,
+}
+
+impl FieldChord {
+    /// The commands of the holders, then those of the shadows.
+    pub(crate) fn commands(&self) -> impl Iterator<Item = &CommandRef> {
+        self.holders.iter().chain(&self.shadows).map(|h| &h.command)
+    }
 }
 
 /// The conflict bar, for one pending chord.
@@ -250,7 +326,12 @@ pub(crate) struct Message {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Then {
     Switch(String),
-    NewSet { name: String, based_on: Option<String> },
+    /// `saves`: the form came from Save on a built-in set, so Cancel keeps the new set.
+    NewSet {
+        name: String,
+        based_on: Option<String>,
+        saves: bool,
+    },
     Import,
 }
 
@@ -322,19 +403,29 @@ pub(crate) struct SetForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SetFormKind {
-    /// `None`: based on the current shortcuts.
+    /// Creates a new shortcut set.
     New {
+        /// `None`: based on the current shortcuts.
         based_on: Option<String>,
+        /// Opened by Save on a built-in set: the new set holds its edits, and Cancel keeps it.
+        saves: bool,
     },
-    Rename,
+    /// Renames an existing shortcut set.
+    Rename {
+        /// The set the form was opened for, also when the app makes another set active meanwhile.
+        from: String,
+    },
 }
 
+/// What Cancel goes back to: the dialog as it opened, or its shortcuts and sets as the last Save left them.
 #[derive(Clone, Debug)]
-struct Opened {
-    profiles: Option<Profiles>,
-    overrides: Overrides,
+pub(super) struct Opened {
+    pub(super) profiles: Option<Profiles>,
+    pub(super) overrides: Overrides,
     /// The hold setting as the app gave it, when it gave one.
     holds: Option<HoldSetting>,
+    /// Whether Save stored something since the dialog opened.
+    saved: bool,
 }
 
 /// Which way [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button steps the last change.
@@ -351,6 +442,17 @@ enum Phase {
     Closed,
 }
 
+/// Where the area shown came from, which says what happens when Show does not list it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AreaFrom {
+    /// Not picked from Show yet, or Show had no entry to move to: the next entry Show has is taken.
+    Nowhere,
+    /// An entry of Show. When it goes, the dialog moves to another one.
+    Show,
+    /// [`DialogState::go_to`] a command outside every entry: it stays until the user picks an entry.
+    GoTo,
+}
+
 /// The dialog's state between frames. Keep it while [`is_open`](Self::is_open) is true.
 #[derive(Clone, Debug)]
 pub struct DialogState {
@@ -363,6 +465,7 @@ pub struct DialogState {
     pub(crate) reveal: bool,
     pub(crate) areas: Vec<AreaEntry>,
     pub(crate) area: AreaId,
+    area_from: AreaFrom,
     pub(crate) filter: Filter,
     pub(crate) query: String,
     /// Match Case is ticked ([`Options::match_case`]).
@@ -380,6 +483,9 @@ pub struct DialogState {
     pub(crate) recording: Option<Recording>,
     /// [`CellEdit::Pending`]: the chord waiting in a shortcut cell.
     pub(crate) pending: Option<PendingCell>,
+    /// The command of the open shortcut cell, when an entry of Show listed it at the last pass or when a chord was put
+    /// into the cell since. It stays while the row is on screen after the rules took it out of Show.
+    cell_in_show: Option<CommandRef>,
     pub(crate) field: Option<FieldChord>,
     pub(crate) conflict: Option<ConflictBar>,
     conflict_revision: u64,
@@ -443,6 +549,7 @@ impl DialogState {
             reveal: false,
             areas: Vec::new(),
             area: AreaId::All,
+            area_from: AreaFrom::Nowhere,
             filter: Filter::All,
             query: String::new(),
             match_case: false,
@@ -453,6 +560,7 @@ impl DialogState {
             context: None,
             recording: None,
             pending: None,
+            cell_in_show: None,
             field: None,
             conflict: None,
             conflict_revision: 0,
@@ -574,6 +682,17 @@ impl DialogState {
 
     // ---- Frame ----
 
+    /// Each pass that shows the dialog: [`begin`](Self::begin), then what the app's rules and options changed since the
+    /// last pass. A call from outside a pass begins only, since it may come without the options the dialog shows with.
+    pub(crate) fn begin_shown(&mut self, env: &mut Env) {
+        self.begin(env);
+        if self.phase == Phase::Open {
+            let area = self.area.clone();
+            self.sync_areas(env);
+            self.leave_gone_cell(env, self.area != area);
+        }
+    }
+
     /// The first frame: snapshot for Cancel, the keymap's holds as the setting says, an edit session, the Show entries.
     pub(crate) fn begin(&mut self, env: &mut Env) {
         if self.phase != Phase::New {
@@ -584,19 +703,88 @@ impl DialogState {
         if let Some(setting) = &holds {
             env.keymap.set_holds(setting.on);
         }
-        self.opened = Some(Opened { profiles: env.sets.as_ref().map(|(p, _)| (**p).clone()), overrides: env.keymap.overrides().clone(), holds });
+        self.opened =
+            Some(Opened { profiles: env.sets.as_ref().map(|(p, _)| (**p).clone()), overrides: env.keymap.overrides().clone(), holds, saved: false });
         self.session = Some(EditSession::begin(env.keymap));
-        self.areas = rows::areas(env.keymap, env.options, env.text);
-        // Without All Commands in Show, the dialog opens on the area that lists the selected command, else the first.
-        if !self.areas.iter().any(|area| area.id == self.area) {
-            let listed = |id: &AreaId| self.areas.iter().any(|area| area.id == *id);
-            let selected = self.selected.as_ref().and_then(|command| env.keymap.bindable(command));
-            let home = selected.map(|b| rows::area_of(&self.areas, b, env.options)).filter(listed);
-            if let Some(area) = home.or_else(|| self.areas.first().map(|area| area.id.clone())) {
-                self.area = area;
-            }
-        }
+        self.sync_areas(env);
         self.sync_set(env);
+    }
+
+    /// Reads the Show entries. When Show does not list the shown area, because the dialog opens without All Commands in
+    /// Show or because the area's entry went, the dialog moves to the area that lists the selected command, else the
+    /// first. A page has no Show to come back with, so it stays on the area it shows once Show has listed that one; a
+    /// page that opened while Show had no entry takes the first entry Show gets.
+    fn sync_areas(&mut self, env: &Env) {
+        self.areas = rows::areas(env.keymap, env.options, env.text);
+        if self.shows_entry() {
+            self.area_from = AreaFrom::Show;
+            return;
+        }
+        match self.area_from {
+            AreaFrom::GoTo => return,
+            AreaFrom::Show if self.reporting => return,
+            AreaFrom::Show | AreaFrom::Nowhere => {}
+        }
+        let selected = self.selected.as_ref().and_then(|command| env.keymap.bindable(command));
+        let home = selected.and_then(|b| self.areas.iter().find(|area| rows::lists(&area.id, b, env.options)));
+        // The selected command's row is somewhere else in the area it moved to, maybe in a closed group.
+        if home.is_some() {
+            self.reveal = true;
+            self.collapsed.clear();
+        }
+        match home.or(self.areas.first()) {
+            Some(area) => {
+                self.area = area.id.clone();
+                self.area_from = AreaFrom::Show;
+            }
+            None => self.area_from = AreaFrom::Nowhere,
+        }
+    }
+
+    /// Whether the shown area is an entry of Show.
+    fn shows_entry(&self) -> bool {
+        self.areas.iter().any(|area| area.id == self.area)
+    }
+
+    /// Whether an entry of Show lists `command`.
+    fn shows_command(&self, env: &Env, command: &CommandRef) -> bool {
+        env.keymap.bindable(command).is_some_and(|b| self.areas.iter().any(|area| rows::lists(&area.id, b, env.options)))
+    }
+
+    /// Ends the recording in a row's cell, as leaving the cell does, once the dialog `moved` to another area or the
+    /// app's options took that cell out of the shown one: the cell is gone, so it cannot report that it lost focus. A
+    /// chord that waits in a row the rules took out of every area of Show and off the screen is dropped: no cell could
+    /// show what committing it does.
+    fn leave_gone_cell(&mut self, env: &mut Env, moved: bool) {
+        let lists = |area: &AreaId, command: &CommandRef| env.keymap.bindable(command).is_some_and(|b| rows::lists(area, b, env.options));
+        let click_column = env.options.clicks == ClickCells::Column;
+        let gone = match self.recording.as_ref().map(|recording| &recording.target) {
+            // A click has its chip in the Mouse column while there is one.
+            Some(Target::Cell { command, old }) => {
+                moved || !lists(&self.area, command) || click_column && old.as_ref().is_some_and(|old| old.trigger.is_click())
+            }
+            Some(Target::HoldCell { command, .. }) => moved || !lists(&self.area, command),
+            Some(Target::ClickCell { command, .. }) => moved || !lists(&self.area, command) || !click_column,
+            _ => false,
+        };
+        let target = self.pending.as_ref().map(|pending| &pending.target).or(self.recording.as_ref().map(|recording| &recording.target));
+        let cell = target.and_then(Target::command);
+        let in_show = cell.filter(|command| self.shows_command(env, command)).cloned();
+        // A command that no entry listed before either (`AreaFrom::GoTo`) keeps its chord when the user moves on.
+        let left_show = in_show.is_none() && cell.is_some() && self.cell_in_show.as_ref() == cell;
+        let on_screen = cell.is_some_and(|command| lists(&self.area, command));
+        let lost = cell.is_some_and(|command| !lists(&AreaId::All, command)) || left_show && !on_screen;
+        // One that the rules took out of Show loses its chord when its row leaves the screen, so it is remembered.
+        if !(left_show && on_screen) {
+            self.cell_in_show = in_show;
+        }
+        if gone {
+            self.stop_pending_recording(env);
+            self.stop_recording();
+        }
+        if lost {
+            self.pending = None;
+        }
     }
 
     /// When a single press waiting for its second press commits, for the view to ask a repaint at.
@@ -645,6 +833,7 @@ impl DialogState {
 
     pub(crate) fn set_area(&mut self, area: AreaId) {
         self.area = area;
+        self.area_from = AreaFrom::Show;
     }
 
     pub(crate) fn set_filter(&mut self, filter: Filter) {
@@ -676,6 +865,7 @@ impl DialogState {
         self.select_row(command);
         self.keys_pick = None;
         self.area = env.keymap.bindable(command).map_or(AreaId::All, |b| rows::area_of(&self.areas, b, env.options));
+        self.area_from = if self.shows_entry() { AreaFrom::Show } else { AreaFrom::GoTo };
         self.query.clear();
         self.query_by_key = false;
         self.filter = Filter::All;
@@ -693,7 +883,7 @@ impl DialogState {
     /// In a tree, opens the menus over `command` so its row shows, with or without a search typed; the other menus keep
     /// their state.
     pub(crate) fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
-        let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
+        let path = env.keymap.bindable(command).map(rows::main_path).unwrap_or_default();
         for depth in 1..path.len() {
             let key = rows::tree_key(&path[..depth]);
             self.collapsed.remove(&key);
@@ -942,6 +1132,8 @@ impl DialogState {
                 None => used,
             })
         };
+        // Use Default opens a cell that no pass has seen yet.
+        self.cell_in_show = self.shows_command(env, &command).then(|| command.clone());
         let target = Target::Cell { command, old };
         self.recording = Some(Recording { target: target.clone(), waiting: None, started: true, too_many: false });
         self.pending = Some(PendingCell { target, binding, holders, text, chord, reset });
@@ -1581,15 +1773,17 @@ impl DialogState {
 
     /// Cancel, window ×, or Escape when idle: everything back as it was when the dialog opened.
     /// When that undoes edits, Changed follows, so the app rebuilds its menus (and saves, if it
-    /// saved the edits live).
+    /// saved the edits live). What Save stored stays: the shortcuts and the sets go back to the last
+    /// Save, and the dialog reports Ok, so the app saves them.
     pub(crate) fn cancel(&mut self, env: &mut Env) {
         // Each edit of the command lists is applied at once and has no Cancel, so closing keeps them.
         if env.options.layout == Layout::CommandLists {
             self.ok(env);
             return;
         }
-        let mut undone = false;
+        let (mut undone, mut saved) = (false, false);
         if let Some(opened) = self.opened.take() {
+            saved = opened.saved;
             undone = *env.keymap.overrides() != opened.overrides;
             env.keymap.set_overrides(opened.overrides);
             if let (Some((p, _)), Some(profiles)) = (env.sets.as_mut(), opened.profiles) {
@@ -1602,8 +1796,24 @@ impl DialogState {
                 *setting = was;
             }
         }
-        self.close(Outcome::Cancel);
+        self.close(if saved { Outcome::Ok } else { Outcome::Cancel });
         self.changed = undone;
+    }
+
+    /// What the open dialog's Cancel goes back to, once Save stored something.
+    pub(super) fn saved(&self) -> Option<&Opened> {
+        self.opened.as_ref().filter(|opened| opened.saved)
+    }
+
+    /// After Save stored the edits: Cancel goes back to the shortcuts and the sets as they are now. The hold setting is
+    /// no part of a set, so Cancel still puts it back as it was when the dialog opened.
+    fn keep_saved(&mut self, env: &Env) {
+        let Some((profiles, _)) = env.sets.as_ref() else { return };
+        if let Some(opened) = self.opened.as_mut() {
+            opened.profiles = Some((**profiles).clone());
+            opened.overrides = env.keymap.overrides().clone();
+            opened.saved = true;
+        }
     }
 
     fn close(&mut self, outcome: Outcome) {
@@ -1652,12 +1862,21 @@ impl DialogState {
         env.custom_set_name()
     }
 
+    /// Gives a set that shares its name with a new built-in another name, as every change to the sets does, and reports
+    /// it: called before the change, so that it is reported also when the change is refused.
+    fn reconcile_sets(&mut self, env: &mut Env) {
+        if let Some((p, b)) = env.sets.as_mut() {
+            self.changed |= p.reconcile(b);
+        }
+    }
+
     /// Stores the overrides in the active set; a built-in's edits become a new set.
     fn store(&mut self, env: &mut Env) -> Result<(), ProfileError> {
         let custom = Self::custom_name(env);
         if let Some((p, b)) = env.sets.as_mut()
             && p.active_overrides(b) != env.keymap.overrides()
         {
+            self.changed |= p.reconcile(b);
             p.store(env.keymap.overrides().clone(), b, &custom)?;
             self.changed = true;
         }
@@ -1666,6 +1885,7 @@ impl DialogState {
 
     /// Makes `name` active and loads it, with a fresh undo history.
     fn load_set(&mut self, env: &mut Env, name: &str) -> Result<(), ProfileError> {
+        self.reconcile_sets(env);
         let Some((p, b)) = env.sets.as_mut() else { return Err(ProfileError::NotFound) };
         p.select(name, b)?;
         self.load_active(env);
@@ -1712,13 +1932,14 @@ impl DialogState {
     }
 
     /// New Set…: a copy of the current shortcuts (`based_on: None`) or of a set. A name that is
-    /// taken (ignoring case) is refused, before any prompt to save.
-    pub(crate) fn new_set(&mut self, env: &mut Env, name: &str, based_on: Option<&str>) {
+    /// taken (ignoring case) is refused, before any prompt to save. `saves`: Save on a built-in set
+    /// opened the form, so Cancel keeps the new set.
+    pub(crate) fn new_set(&mut self, env: &mut Env, name: &str, based_on: Option<&str>, saves: bool) {
         if Self::name_taken(env, name) {
             self.refuse(profile_error(env, &ProfileError::NameTaken));
             return;
         }
-        let then = Then::NewSet { name: name.to_string(), based_on: based_on.map(str::to_string) };
+        let then = Then::NewSet { name: name.to_string(), based_on: based_on.map(str::to_string), saves };
         if based_on.is_none() {
             self.run(env, then);
         } else {
@@ -1744,7 +1965,8 @@ impl DialogState {
     fn run(&mut self, env: &mut Env, then: Then) {
         let result = match then {
             Then::Switch(name) => self.load_set(env, &name),
-            Then::NewSet { name, based_on } => {
+            Then::NewSet { name, based_on, saves } => {
+                self.reconcile_sets(env);
                 // Saving edits to a built-in first can have made a set of this name.
                 let taken = Self::name_taken(env, &name);
                 let made = match (env.sets.as_mut(), based_on) {
@@ -1753,7 +1975,11 @@ impl DialogState {
                     (Some((p, b)), None) => p.save_as(&name, env.keymap.overrides().clone(), b),
                     (Some((p, b)), Some(from)) => p.duplicate(&from, &name, b),
                 };
-                made.and_then(|n| self.load_set(env, &n))
+                let loaded = made.and_then(|n| self.load_set(env, &n));
+                if saves && loaded.is_ok() {
+                    self.keep_saved(env);
+                }
+                loaded
             }
             Then::Import => {
                 let formats = std::iter::once(JSON_FORMAT).chain(env.options.import_formats.iter().map(|f| f.id)).collect();
@@ -1769,19 +1995,21 @@ impl DialogState {
         p.taken(&name, b)
     }
 
-    /// Rename… (not for built-ins).
-    pub(crate) fn rename_set(&mut self, env: &mut Env, to: &str) {
+    /// Renames `from` to `to`. Refuses built-ins and missing sets.
+    /// If the name is unchanged, the target keeps its name. Another set that shares its name with a new built-in
+    /// can still get a new name, which is reported as a change.
+    pub(crate) fn rename_set(&mut self, env: &mut Env, from: &str, to: &str) {
+        // Reconciling can give another set the name of one that is gone.
+        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(from, b).is_some());
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) => {
-                let from = p.active_name(b).to_string();
-                p.rename(&from, to, b).map(|_| ())
-            }
-            None => Err(ProfileError::NotFound),
+            Some((p, b)) if known => p.rename(from, to, b),
+            _ => Err(ProfileError::NotFound),
         };
-        if result.is_ok() {
+        if result.as_ref().is_ok_and(|name| name != from) {
             self.changed = true;
         }
-        self.report(env, result);
+        self.report(env, result.map(|_| ()));
     }
 
     /// Delete: asks first.
@@ -1797,12 +2025,14 @@ impl DialogState {
     /// Deletes a user set. Deleting the active set loads the one that becomes active, or no
     /// overrides when no set is left.
     fn delete_set(&mut self, env: &mut Env, name: &str) {
+        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(name, b).is_some());
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) => {
+            Some((p, b)) if known => {
                 let was_active = p.active_name(b) == name;
                 p.delete(name, b).map(|()| was_active)
             }
-            None => Err(ProfileError::NotFound),
+            _ => Err(ProfileError::NotFound),
         };
         match result {
             Ok(true) => self.load_active(env),
@@ -1812,9 +2042,12 @@ impl DialogState {
         self.report(env, result.map(|_| ()));
     }
 
-    /// Save: stores the edits; a built-in's become a copy. The undo history stays.
+    /// Save: stores the edits; a built-in's become a copy. The undo history stays, and Cancel keeps what was stored.
     pub(crate) fn save_set(&mut self, env: &mut Env) {
         let result = self.store(env);
+        if result.is_ok() {
+            self.keep_saved(env);
+        }
         self.report(env, result);
     }
 
@@ -1906,8 +2139,18 @@ impl DialogState {
             (_, Answer::Cancel) => {}
             (Prompt::ResetAll, Answer::Yes) => self.reset_all(env),
             (Prompt::DeleteSet(name), Answer::Yes) => self.delete_set(env, &name),
+            (Prompt::SaveChanges { .. }, Answer::Yes) if env.sets.is_none() => {
+                self.refuse(profile_error(env, &ProfileError::NotFound));
+            }
+            // The app made another set active meanwhile: the edits are over that one now, so the question names it.
+            (Prompt::SaveChanges { set, then }, Answer::Yes | Answer::No) if env.sets.as_ref().is_some_and(|(p, b)| p.active_name(b) != set) => {
+                self.after_save_prompt(env, then);
+            }
             (Prompt::SaveChanges { then, .. }, Answer::Yes) => match self.store(env) {
-                Ok(()) => self.run(env, then),
+                Ok(()) => {
+                    self.keep_saved(env);
+                    self.run(env, then);
+                }
                 Err(e) => self.refuse(profile_error(env, &e)),
             },
             // Don't Save reloads the stored set first, so an import does not start from the edits.
@@ -1972,6 +2215,7 @@ impl DialogState {
     /// Import as New Set (with sets), else applies the plan to the keymap as one undo step.
     pub(crate) fn import_reviewed(&mut self, env: &mut Env) {
         let Some(mut r) = self.review.take() else { return };
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
             Some((p, b)) => p.import_plan(&r.plan, env.keymap, Some(&r.name), b),
             None => {

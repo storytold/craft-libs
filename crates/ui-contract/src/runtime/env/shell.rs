@@ -248,7 +248,7 @@ impl ShellCx {
         self
     }
 
-    /// In body-only mode Shift+Tab flipped the end dock against the Tab reveal, or not.
+    /// In body-only mode Shift+Tab flipped the docked panels against the Tab reveal, or not.
     pub fn with_dock_flipped(mut self, flipped: bool) -> Self {
         Arc::make_mut(&mut self.inner).dock_flipped = flipped;
         self
@@ -317,24 +317,24 @@ impl ShellCx {
         self.inner.chrome_hidden
     }
 
-    /// Whether Shift+Tab flipped the end dock in body-only mode: it shows alone without the Tab reveal and hides under
-    /// it. Always false in normal mode.
+    /// Whether Shift+Tab flipped the docked panels in body-only mode: they show without the bars while the Tab reveal is
+    /// off, and the end dock hides under it ([`dock_visible`](Self::dock_visible)). Always false in normal mode.
     pub fn dock_flipped(&self) -> bool {
         self.inner.mode == BodyMode::Only && self.inner.dock_flipped
     }
 
     /// Whether the dock at `edge` shows: in normal mode and during the Tab reveal unless the panels are hidden or the
     /// editor's chrome is, and the `Start` and `End` docks also while that edge's reveal is on, in body-only mode or
-    /// while the panels are hidden. In body-only mode Shift+Tab flips the `End` dock: it shows alone without the Tab
-    /// reveal and hides under it, and the panels outside the start and end docks hide.
+    /// while the panels are hidden. In body-only mode Shift+Tab without the Tab reveal shows every docked panel and no
+    /// bar; the host hides what is a tool and not a panel. Under the Tab reveal it hides the `End` dock and the panels
+    /// outside the start and end docks.
     pub fn dock_visible(&self, edge: super::PaneEdge) -> bool {
         let inner = &*self.inner;
         let base = !inner.panels_hidden && !inner.chrome_hidden && (inner.mode == BodyMode::Normal || inner.tab_reveal);
         let base = match edge {
             _ if !self.dock_flipped() => base,
-            super::PaneEdge::Start => base,
-            super::PaneEdge::End => !inner.tab_reveal,
-            _ => false,
+            super::PaneEdge::Start => true,
+            _ => !inner.tab_reveal,
         };
         base || match edge {
             super::PaneEdge::Start => self.edge_revealed(RevealEdge::Start),
@@ -359,6 +359,12 @@ impl ShellCx {
     pub fn with_reveals_key(mut self, id: egui::Id) -> Self {
         Arc::make_mut(&mut self.inner).reveals = id;
         self
+    }
+
+    /// The key this shell records its reveals under, which tells it from every other shell of the app.
+    #[doc(hidden)]
+    pub fn reveals_key(&self) -> egui::Id {
+        self.inner.reveals
     }
 
     /// Registers `rect`, a revealed panel the body drew on this pass, as part of the revealed `edge`: the edge reveal

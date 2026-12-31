@@ -10,10 +10,10 @@ use crate::contract::cx::CxCore;
 use crate::contract::reorder::{self, Gap};
 use crate::contract::{
     Collection, Common, Component, Cx, DragPreview, DropMark, DropTarget, Focus as _, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role,
-    Show as _, WordSetCx as _,
+    Show as _, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{DataMode, DataWidth, PaintShape, Wrap};
-use crate::primitives::{IconSpec, TextRun, has_icon};
+use crate::primitives::{IconSpec, TextRun, draws_icon};
 use crate::runtime::access::items::{HeaderCell, report_header};
 use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
@@ -22,7 +22,9 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::words::HeaderWords;
-use crate::style::{ComponentStyle, ResizeLineLook, StateSet, StyleColor, StyleCx, TypeRole, resize_line_look, scroll_bar_thickness};
+use crate::style::{
+    ComponentStyle, ResizeLineLook, StateSet, Stateful, States, StyleColor, StyleCx, TypeRole, held, resize_line_look, scroll_bar_thickness, within,
+};
 use craft_behavior::grid::resolve_columns;
 use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, DropOperation, Flow, HitLevel, HitPriority, IconId, Insets, Intent, Metrics, NavMove, NavShape,
@@ -158,7 +160,7 @@ pub(crate) struct HeaderFacts {
 }
 
 /// What the header keeps in session memory under the collection's id.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct HeaderMemory {
     /// The user's arrangement: the display order (empty until the user moves a column), the user widths of `Content`
     /// and `Fill` columns and the columns hidden from the header menu. Empty while the collection binds its layout.
@@ -169,6 +171,12 @@ pub(super) struct HeaderMemory {
     /// The column the keyboard resize command works on.
     resizing: Option<ColumnKey>,
     grab: Option<Grab>,
+}
+
+impl crate::runtime::memory::Resting for HeaderMemory {
+    fn at_rest(&self) -> bool {
+        *self == HeaderMemory::default()
+    }
 }
 
 struct Cell {
@@ -200,6 +208,9 @@ pub(super) struct Header {
     /// (`ColumnSpec::min_width`) when wider, from the items' measure of this pass (`content_id`); zero for the other
     /// columns and while unknown. A `Fill` column's is only its natural width (`natural_width`): it still fills.
     content: Vec<f32>,
+    /// The widths this run's own measure of the items found for `content` (`note_cells`): a probe
+    /// (`layout_memory::probing`) reads no record of them.
+    cell_widths: Vec<(ColumnKey, f32)>,
     /// The column a double click on its edge fits to its widest cell in view, with its width as shown.
     pub(super) fit: Option<(ColumnKey, f32)>,
     /// The app's sort, drawn on the header and advanced by a press.
@@ -235,8 +246,8 @@ fn hash_of(key: &ColumnKey) -> u64 {
 
 /// The part of `rect` inside `into` across: a span outside it keeps its place at the nearer edge with no width.
 fn clamp_x(rect: Rect, into: Rect) -> Rect {
-    let x = rect.min.x.clamp(into.min.x, into.max.x);
-    Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, into.max.x), rect.y_range())
+    let x = within(rect.min.x, into.min.x, into.max.x);
+    Rect::from_x_y_ranges(x..=within(rect.max.x, x, into.max.x), rect.y_range())
 }
 
 impl Header {
@@ -244,7 +255,7 @@ impl Header {
     /// collection's `column_layout`) is the arrangement; the session memory keeps the menu and the resizes.
     pub(super) fn read(&mut self, stage: &mut MemoryStage, id: Id, props: &CollectionProps, bound: Option<ColumnLayout>, hosted: Vec<ColumnKey>) {
         self.hosted = hosted;
-        self.memory = stage.session::<HeaderMemory>(sub(id, "columns")).clone();
+        self.memory = stage.recall_session::<HeaderMemory>(sub(id, "columns"));
         self.bound = bound.is_some();
         if let Some(layout) = bound {
             self.memory.layout = layout;
@@ -322,8 +333,19 @@ impl Header {
         }
     }
 
+    /// Records the widest cell `wide` of the column `key` that a measure of the items of the collection `id` found in
+    /// the room `room`, for `read_content` in this run and in the later runs of the pass.
+    pub(super) fn note_cells(&mut self, ctx: &Context, id: Id, key: ColumnKey, (room, wide): (Vec2, f32)) {
+        layout_memory::emit_record(ctx, content_id(id, &key), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
+        match self.cell_widths.iter_mut().find(|(held, _)| *held == key) {
+            Some((_, held)) => *held = wide,
+            None => self.cell_widths.push((key, wide)),
+        }
+    }
+
     /// Reads the widest cell of each `Content`, `Even` and `Fill` column the items' measure recorded in this pass under
-    /// the collection `id`; every `Even` column takes the widest of theirs.
+    /// the collection `id`, or found in this run where a probe reads no record; every `Even` column takes the widest of
+    /// theirs.
     pub(super) fn read_content(&mut self, ctx: &Context, id: Id) {
         self.content = self
             .specs
@@ -332,7 +354,9 @@ impl Header {
                 if !(spec.width.from_cells() || matches!(spec.width, ColumnWidth::Fill { .. })) {
                     return 0.0;
                 }
-                layout_memory::measured(ctx, content_id(id, &spec.key)).map_or(0.0, |measured| measured.took.x).max(spec.min_width)
+                let found = || self.cell_widths.iter().find(|(key, _)| *key == spec.key).map(|(_, wide)| *wide);
+                let recorded = layout_memory::measured(ctx, content_id(id, &spec.key)).map(|measured| measured.took.x);
+                recorded.or_else(found).unwrap_or(0.0).max(spec.min_width)
             })
             .collect();
         let kinds: Vec<ColumnWidth> = self.specs.iter().map(|spec| spec.width).collect();
@@ -342,11 +366,6 @@ impl Header {
     /// Whether some column takes its width from its cells (`Content` or `Even`).
     pub(super) fn has_content_columns(&self) -> bool {
         self.specs.iter().any(|spec| spec.width.from_cells())
-    }
-
-    /// The `Content` and `Even` columns with their keys, in display order.
-    pub(super) fn content_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
-        self.specs.iter().enumerate().filter(|(_, spec)| spec.width.from_cells()).map(|(at, spec)| (at, &spec.key))
     }
 
     /// The columns whose widest cell the items' measure records, `Content`, `Even` and `Fill`, with their keys, in
@@ -366,7 +385,7 @@ impl Header {
         let text = env.resolve(&spec.header).as_str().to_owned();
         let mut label = HeaderText::new(Label::from(text), self.inset, self.sort_of(&spec.key));
         label.header_icon = spec.header_icon.clone();
-        label.measure_in(ui, Proposal::Ideal).x
+        crate::contract::Props::with_changes(label, ui).measure_in(ui, Proposal::Ideal).x
     }
 
     /// The width the columns take side by side with nothing to share: a fixed column its width, a `Content` column its
@@ -523,7 +542,7 @@ impl Header {
                 let edge = if rtl { within(rect.min.x, rect.min.x + grip) } else { within(rect.max.x - grip, rect.max.x) };
                 grip_rect = Some(shown(edge));
                 pcx.part(GRIP.at(hash), shown(edge))
-                    .sense(Sense::DRAG | Sense::CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");
@@ -577,10 +596,7 @@ impl Header {
         let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
         let flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, area.height())), rtl);
         let (_, mut flow) = flow.take_start(self.lead);
-        let shown = |rect: Rect| {
-            let x = rect.min.x.clamp(area.min.x, area.max.x);
-            Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, area.max.x), rect.y_range())
-        };
+        let shown = |rect: Rect| clamp_x(rect, area);
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
             flow = rest;
@@ -594,7 +610,7 @@ impl Header {
                 };
                 grip_rect = Some(shown(edge));
                 pcx.part(GRIP.at(hash), shown(edge))
-                    .sense(Sense::DRAG | Sense::CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");
@@ -662,6 +678,15 @@ impl Header {
         // The offset runs from the reading start: in a right-to-left header a larger offset moves the cells right.
         let by = if rtl { -by.x } else { by.x };
         (by != 0.0).then_some(f64::from(by))
+    }
+
+    /// The full rect of the header cell `part`, in view or not, and the header's view: `None` for a part that is no
+    /// header cell.
+    pub(super) fn cell_and_view(&self, part: PartRef) -> Option<(Rect, Rect)> {
+        if part.key != HEADER {
+            return None;
+        }
+        Some((self.cell_rect(part.index?)?, self.view()?))
     }
 
     fn sort(&mut self, key: &ColumnKey) {
@@ -753,7 +778,9 @@ impl Header {
         commands::register_instance(&ctx, ColumnCommands::SCOPE, id);
         let active =
             cx.active_part().filter(|part| part.key == HEADER).and_then(|part| self.cells.iter().position(|cell| Some(cell.hash) == part.index));
-        let keyed = active.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
+        // A sort by key flips the order, so a held key sorts once.
+        let keyed = active.is_some()
+            && (cx.intents.take_press(&ctx, &Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key && !activation.repeat));
         let remove_at = cx.active_part().filter(|part| part.key == REMOVE).and_then(|part| part.index);
         let keyed_remove = remove_at.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
         for at in 0..self.cells.len() {
@@ -1164,16 +1191,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 }
 
 /// The style of a header label: the sort mark's size and its gap after the text, the label's ink (the sorted
-/// column's reads stronger) and the column edge's line.
+/// column's reads stronger, and either is `text.disabled` in a disabled collection) and the column edge's line.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct HeaderTextStyle {
+#[non_exhaustive]
+pub struct HeaderTextStyle {
+    /// Padding and the least size: none. The header row sets each cell's rect, and the label's inset is the list's.
     #[style(metrics)]
-    metrics: Metrics,
-    mark: f32,
-    gap: f32,
-    ink: StyleColor,
-    sorted: StyleColor,
-    edge: ResizeLineLook,
+    pub metrics: Metrics,
+    /// The side of the sort arrow, of a column's icon and of its remove cross: `size.icon.sm`, at most the header's height.
+    pub mark: f32,
+    /// Between the label and the sort arrow: `space.gap.stack`.
+    pub gap: f32,
+    /// The label of a column the list is not sorted by: `text.muted`, `text.disabled` in a disabled collection.
+    pub ink: Stateful<StyleColor>,
+    /// The label of the column the list is sorted by: `text.normal`, `text.disabled` in a disabled collection.
+    pub sorted: Stateful<StyleColor>,
+    /// The line at a resizable column's end edge, under the pointer, while dragged and while the keyboard resizes the column.
+    #[style(focus)]
+    pub edge: ResizeLineLook,
 }
 
 /// The resize grip at a column's end edge, as the header cell paints it.
@@ -1255,7 +1290,8 @@ impl HeaderText<'_> {
         let draw = ui.draw();
         let draw = if mark.enabled { draw } else { draw.data(DataMode::Inactive) };
         let side = cx.style.mark.min(mark.rect.width()).min(mark.rect.height());
-        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(side)), &IconSpec::svg(IconId::new("close")));
+        let icon = IconSpec::svg(IconId::new("close")).color(cx.resolve(&cx.style.sorted));
+        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(side)), &icon);
     }
 
     /// The line of the column's end edge, inside the cell `rect`: the grip's line under the pointer and while dragged,
@@ -1285,12 +1321,14 @@ impl Component for HeaderText<'_> {
 
     fn style(cx: &StyleCx<'_>, _: HeaderTextStyleKey) -> HeaderTextStyle {
         let text = &cx.tokens.color.text;
+        let off = cx.color(text.disabled);
+        let ink = |rest: StyleColor| Stateful::new(rest).off(States::new(rest, rest, rest, off));
         HeaderTextStyle {
             metrics: Metrics::new(),
             mark: cx.tokens.size.icon.sm,
             gap: cx.tokens.space.gap.stack,
-            ink: cx.color(text.muted),
-            sorted: cx.color(text.normal),
+            ink: ink(cx.color(text.muted)),
+            sorted: ink(cx.color(text.normal)),
             edge: resize_line_look(cx.tokens),
         }
     }
@@ -1307,7 +1345,8 @@ impl Component for HeaderText<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let line = cx.layout(&self.run(cx.resolved.label)).size();
-        let width = self.header_icon.as_ref().filter(|icon| has_icon(icon)).map_or(line.x, |_| cx.style.mark);
+        let tokens = cx.env.shared_tokens();
+        let width = self.header_icon.as_ref().filter(|icon| draws_icon(&tokens, icon)).map_or(line.x, |_| cx.style.mark);
         let mark = if self.sort.is_some() { cx.style.mark + cx.style.gap } else { 0.0 };
         Vec2::new(self.lead + width + mark + 2.0 * self.inset, line.y)
     }
@@ -1323,12 +1362,14 @@ impl Component for HeaderText<'_> {
         let padded = Flow::new(cx.rect, rtl).inset(Insets::horizontal(self.inset));
         let lead = self.lead.min(padded.width());
         let inner = Flow::new(Flow::new(padded, rtl).span(lead, padded.width() - lead), rtl);
-        let ink = if self.sort.is_some() { cx.style.sorted } else { cx.style.ink };
+        let ink = cx.resolve(if self.sort.is_some() { &cx.style.sorted } else { &cx.style.ink });
         let run = self.run(cx.core.resolved.label).color(ink);
-        let header_icon = self.header_icon.as_ref().filter(|icon| has_icon(icon));
+        let tokens = cx.core.env.shared_tokens();
+        let header_icon = self.header_icon.as_ref().filter(|icon| draws_icon(&tokens, icon));
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An
         // end-aligned column puts the two at the cell's end.
-        let mark = self.sort.map(|descending| (descending, cx.style.mark, cx.style.gap));
+        let own = ui.with_style(cx.core.resolved.variant, |scx| scx.tokens.size.icon.sm);
+        let mark = self.sort.map(|descending| (descending, held(cx.style.mark, own, cx.rect.height()), cx.style.gap));
         // The remove control sits at the cell's end: the label and the mark keep clear of it.
         let width = inner.rect().width() - self.remove.map_or(0.0, |remove| remove.rect.width());
         let room = (width - mark.map_or(0.0, |(_, side, gap)| side + gap)).max(0.0);
@@ -1343,7 +1384,7 @@ impl Component for HeaderText<'_> {
         if let Some((descending, side, gap)) = mark {
             let slot = Flow::new(rest.span(gap, side), rtl);
             let id = IconId::new(if descending { "arrow_down" } else { "arrow_up" });
-            ui.draw().icon(slot.align(Vec2::splat(side), Align::Min, Align::Center), &IconSpec::svg(id));
+            ui.draw().icon(slot.align(Vec2::splat(side), Align::Min, Align::Center), &IconSpec::svg(id).color(ink));
         }
         self.paint_remove(ui, cx);
         self.paint_edge(ui, cx, rtl);

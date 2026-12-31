@@ -4,8 +4,9 @@
 use craft_behavior::Mixed;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::dialog::Dialog;
+use craft_ui::dialog::{Dialog, DialogPlacement};
 use craft_ui::edit::{GestureHost, StepName, UndoMarks};
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::{OuterEdit, take_output};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, trial};
@@ -202,4 +203,31 @@ fn a_close_through_the_open_binding_takes_the_dialogs_field_edits_back() {
     assert!(!app.host.is_active(), "the close ends the dialog's gesture");
     assert!(app.doc.steps.is_empty(), "the close leaves no undo step: {:?}", app.doc.steps);
     assert_eq!(app.doc.values, Values::default(), "the close restores both values");
+}
+
+/// A tool window lets the user work elsewhere. Closing it must leave those edits in the document.
+#[trial]
+fn dialog_placement_keeps_edits_outside_a_modeless_dialog() {
+    for embedded in [false, true] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        windows.ctx.set_embed_viewports(embedded);
+        let mut root = RootEnv::default();
+        root.values.set(DialogPlacement::Viewport);
+        windows.root_env(root);
+        let mut app = App::default();
+        let show = |mut open: bool| {
+            windows.frame(vec![], vec![], |ui| {
+                Dialog::new(TITLE).opened(Bind::bound(&mut open)).modeless().outer_gesture(true).show(ui, |ui, _| {
+                    Checkbox::new(Bind::given(false)).label("Show Grid").show(ui);
+                });
+            });
+        };
+        show(true);
+        app.drain(&windows.ctx);
+        app.doc.set(Values { snap: true, ..app.doc.values });
+        show(false);
+        app.drain(&windows.ctx);
+        assert!(app.doc.values.snap, "closing the tool leaves the document edit in place, embedded {embedded}");
+        assert!(app.outer.is_empty(), "the tool holds no undo step, embedded {embedded}: {:?}", app.outer);
+    }
 }

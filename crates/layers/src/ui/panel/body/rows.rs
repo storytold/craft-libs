@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::super::context::PanelContext;
 use super::super::events::LayerColumn;
-use super::super::row::{EYE, LOCK};
+use super::super::row::{EYE, LOCK, has_cells};
 use super::super::{EyeAlt, Groups, LayerRowLook, Session};
 use crate::ui::filter::LayerFilter;
 use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, SubRowGroup, sub_row_of};
@@ -190,11 +190,13 @@ impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 
     fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
-            LayerRowKey::Layer(id) if *column == LOCK => {
+            LayerRowKey::Layer(id) => {
                 let info = self.tree.info(id);
-                !info.inherited_lock || info.locks.any()
+                // A row without cells has nothing to flip: the columns' keys reach it when it leads.
+                has_cells(&info) && (*column != LOCK || !info.inherited_lock || info.locks.any())
             }
-            _ => true,
+            // Effects and Smart Filter rows have an eye and no lock.
+            _ => *column != LOCK,
         }
     }
 
@@ -328,13 +330,16 @@ pub(in crate::ui::panel) fn reveal_plan<T: LayerTree>(tree: &T, named: Option<(T
 
 /// The tree's selection as the list holds it: the selected layers and the sub-row selected on its own, that row or
 /// else the active layer as the lead, and the anchor the last pick left while the selection is still what that pick
-/// produced.
-pub(super) fn list_selection<T: LayerTree>(cx: &PanelContext<'_, T>, session: &Session<T::Id>) -> Selection<LayerRowKey<T::Id>> {
+/// produced, or the part of it the app kept ([`Session::holds_pick`]). `order` holds the rows shown.
+pub(super) fn list_selection<T: LayerTree>(
+    cx: &PanelContext<'_, T>,
+    session: &Session<T::Id>,
+    order: &[LayerRowKey<T::Id>],
+) -> Selection<LayerRowKey<T::Id>> {
     let mut items: Vec<LayerRowKey<T::Id>> = cx.selection.layers.iter().cloned().map(LayerRowKey::Layer).collect();
     items.extend(cx.selection.sub_row.clone());
     let lead = cx.selection.sub_row.clone().or_else(|| cx.selection.active.clone().map(LayerRowKey::Layer));
-    let same = session.produced.len() == cx.selection.layers.len() && session.produced.iter().all(|id| cx.selection.layers.contains(id));
-    let anchor = session.anchor.clone().filter(|_| same).or_else(|| lead.clone());
+    let anchor = session.anchor.clone().filter(|_| session.holds_pick(&cx.selection.layers, order)).or_else(|| lead.clone());
     Selection::new(items, lead, anchor)
 }
 

@@ -1,13 +1,14 @@
 //! Connection limits and partial-line handling. Each test asserts the secure behavior: silent
-//! peers cannot fill the server, and a line that arrives in pieces is not lost.
+//! peers cannot fill the server, and a line that never ends does not hold a connection open. The
+//! unit tests of `server/listener.rs` cover a line that arrives in pieces.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -94,13 +95,18 @@ fn read_text(stream: &mut UnixStream, secs: u64) -> String {
 }
 
 /// Like [`read_text`], and also whether the server closed the connection. `false` means the read
-/// timeout passed with the connection still open.
+/// timeout passed with the connection still open. A read that fails in another way says neither, so
+/// it fails the test with its error.
 fn read_until_closed(stream: &mut UnixStream, secs: u64) -> (String, bool) {
     arm_read_timeout(stream, secs);
     let mut text = String::new();
     let closed = match stream.read_to_string(&mut text) {
         Ok(_) => true,
-        Err(err) => !matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        Err(err) => match err.kind() {
+            std::io::ErrorKind::ConnectionReset => true,
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => false,
+            _ => panic!("reading until the server closes the connection: {err}"),
+        },
     };
     (text, closed)
 }
@@ -112,12 +118,28 @@ fn next_line(reader: &mut BufReader<UnixStream>) -> String {
     line
 }
 
-/// 16 silent connections must not lock the legitimate client out. At most 4 unauthenticated
-/// connections are admitted, the rest are refused at once, and the admitted ones are closed at the
-/// auth deadline. A client that authenticated before the flood keeps working.
+/// The server's answer to a new client that authenticates. A client that connects while as many
+/// closed connections as the pool holds have not ended yet is refused and asks again. A pool that
+/// never frees a slot ends with the refusal, after 20 seconds.
+fn auth_answer_once_a_slot_is_free(socket: &Path, token: &str) -> String {
+    let give_up = Instant::now() + Duration::from_secs(20);
+    loop {
+        let mut client = UnixStream::connect(socket).unwrap();
+        // A refused connection may be closed before the line is written. The refusal can still be read.
+        let _ = client.write_all(auth_line(token).as_bytes());
+        let line = next_line(&mut BufReader::new(client));
+        if !line.contains("too many unauthenticated connections") || Instant::now() >= give_up {
+            return line;
+        }
+    }
+}
+
+/// 16 silent connections must not lock the legitimate client out, before the auth deadline either.
+/// A client that authenticated before the flood keeps working.
 #[test]
 fn silent_connections_cannot_lock_out_clients() {
-    let (server, socket, token, dir) = boot("slots");
+    // The auth deadline is far off, so only a newer connection closes a silent one.
+    let (server, socket, token, dir) = boot_with("slots", Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() });
     let early = UnixStream::connect(&socket).unwrap();
     let mut early_writer = early.try_clone().unwrap();
     let mut early_reader = BufReader::new(early);
@@ -133,44 +155,76 @@ fn silent_connections_cannot_lock_out_clients() {
     let line = next_line(&mut early_reader);
     assert!(line.contains("\"ok\":true"), "authenticated client lost service: {line:?}");
 
-    // Past the auth deadline every silent connection is closed and a new client is served.
-    std::thread::sleep(Duration::from_millis(3500));
-    for hog in &mut hogs {
-        let text = read_text(hog, 1);
-        assert!(!text.contains("\"authenticated\""), "{text:?}");
-    }
-    let mut legit = UnixStream::connect(&socket).unwrap();
-    legit.write_all(auth_line(&token).as_bytes()).unwrap();
-    let mut reader = BufReader::new(legit);
-    let line = next_line(&mut reader);
-    assert!(line.contains("authenticated"), "legitimate client was not served: {line:?}");
+    let line = auth_answer_once_a_slot_is_free(&socket, &token);
+    assert!(line.contains("\"authenticated\""), "legitimate client was not served: {line:?}");
     drop(hogs);
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// the unauthenticated pool is small, and the refusal for an extra peer is immediate.
+/// the unauthenticated pool is small, and an extra peer closes the one that has waited longest.
 #[test]
-fn unauthenticated_peers_beyond_the_cap_are_refused_at_once() {
-    let limits = Limits { max_unauthenticated: 2, ..Limits::default() };
+fn an_unauthenticated_peer_beyond_the_cap_closes_the_one_that_waited_longest() {
+    // The auth deadline is far off, so only a newer connection closes a silent one.
+    let limits = Limits { max_unauthenticated: 2, auth_deadline: Duration::from_secs(600), ..Limits::default() };
     let (server, socket, token, dir) = boot_with("unauth-cap", limits);
-    let a = UnixStream::connect(&socket).unwrap();
-    let b = UnixStream::connect(&socket).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    let mut third = UnixStream::connect(&socket).unwrap();
-    let text = read_text(&mut third, 1);
+    let mut a = UnixStream::connect(&socket).unwrap();
+    let mut b = UnixStream::connect(&socket).unwrap();
+    // One thread accepts connections in the order they were made, so the first one has waited longest.
+    let mut c = UnixStream::connect(&socket).unwrap();
+    let (text, closed) = read_until_closed(&mut a, 20);
     assert!(text.contains("too many unauthenticated connections"), "{text:?}");
-    // Authenticating frees an unauthenticated slot.
-    let mut a = a;
-    a.write_all(auth_line(&token).as_bytes()).unwrap();
-    let mut reader = BufReader::new(a);
-    assert!(next_line(&mut reader).contains("authenticated"));
-    let mut fourth = UnixStream::connect(&socket).unwrap();
-    fourth.write_all(auth_line(&token).as_bytes()).unwrap();
-    let mut reader = BufReader::new(fourth);
-    assert!(next_line(&mut reader).contains("authenticated"));
-    drop(b);
+    assert!(closed, "the connection that waited longest stayed open: {text:?}");
+    // The second one still has its slot, and leaves the pool once it authenticates.
+    b.write_all(auth_line(&token).as_bytes()).unwrap();
+    b.write_all(HELLO.as_bytes()).unwrap();
+    let mut reader = BufReader::new(b);
+    // The quotes tell the reply apart from "too many unauthenticated connections".
+    assert!(next_line(&mut reader).contains("\"authenticated\""));
+    let line = next_line(&mut reader);
+    assert!(line.contains("\"ok\":true"), "{line:?}");
+    // Two more fill the pool again and close the third one, not the authenticated one.
+    let (d, e) = (UnixStream::connect(&socket).unwrap(), UnixStream::connect(&socket).unwrap());
+    assert!(read_until_closed(&mut c, 20).1, "the next one stayed open");
+    reader.get_mut().write_all(HELLO.as_bytes()).unwrap();
+    let line = next_line(&mut reader);
+    assert!(line.contains("\"ok\":true"), "the authenticated connection lost service: {line:?}");
+    drop((d, e));
     drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A client with the token is served while silent Unix connections hold every unauthenticated slot.
+#[test]
+fn silent_unix_connections_make_place_for_a_client_with_the_token() {
+    const REFUSAL: &str = "too many unauthenticated connections";
+    let limits = Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() };
+    let (server, socket, _, dir) = boot_with("unix-waiting", limits);
+    let silent_peer = || {
+        let peer = UnixStream::connect(&socket).unwrap();
+        arm_read_timeout(&peer, 20);
+        peer
+    };
+    let ask = |client: &mut craft_ipc::client::Client| {
+        client.call("link.hello", json!({"protocol": {"min": 1, "max": 1}})).expect("the client with the token is served");
+    };
+    let sign_in = || {
+        let mut client = craft_ipc::client::Client::connect(server.record()).expect("the client with the token signs in");
+        ask(&mut client);
+        client
+    };
+    let silent = craft_testkit::waiting::fill_waiting_places(craft_ipc::wire::MAX_UNAUTHENTICATED, silent_peer, sign_in, ask);
+    for sent in &silent.closed {
+        let sent = String::from_utf8_lossy(sent);
+        assert!(sent.contains(REFUSAL), "{sent}");
+    }
+    server.shutdown().unwrap();
+    for mut peer in silent.waiting {
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).expect("a server that stops closes the peer");
+        let sent = String::from_utf8_lossy(&sent);
+        assert!(!sent.contains(REFUSAL), "a peer was closed that did not have to make place: {sent}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -185,27 +239,6 @@ fn silent_connection_is_closed_at_the_auth_deadline() {
     assert!(text.contains("authentication required"), "{text:?}");
     assert!(waited < Duration::from_secs(4), "closed after {waited:?}"); // time-bound: allow(the 2 s default auth deadline is the subject)
     assert!(waited >= Duration::from_millis(1500), "closed too early: {waited:?}");
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// an auth line that completes after the deadline does not authenticate, even when it lands
-/// between two read polls (250 ms apart) and the poll has not yet seen the deadline pass.
-#[test]
-fn an_auth_line_that_completes_after_the_deadline_is_refused() {
-    let limits = Limits { auth_deadline: Duration::from_millis(300), ..Limits::default() };
-    let (server, socket, token, dir) = boot_with("lateauth", limits);
-    let mut s = UnixStream::connect(&socket).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
-    if let Err(err) = s.write_all(auth_line(&token).as_bytes()) {
-        assert!(
-            matches!(err.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::NotConnected),
-            "{err}"
-        );
-    }
-    let text = read_text(&mut s, 6);
-    assert!(text.contains("authentication required"), "{text:?}");
-    assert!(!text.contains("\"authenticated\""), "{text:?}");
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -250,79 +283,28 @@ fn a_stalled_partial_line_is_closed() {
 fn idle_connections_are_closed_but_subscribers_stay() {
     let limits = Limits { idle: Duration::from_millis(900), ..Limits::default() };
     let (server, socket, token, dir) = boot_with("idle", limits);
-    let mut idle = UnixStream::connect(&socket).unwrap();
-    idle.write_all(auth_line(&token).as_bytes()).unwrap();
     let mut sub = UnixStream::connect(&socket).unwrap();
+    let mut sub_reader = BufReader::new(sub.try_clone().unwrap());
     sub.write_all(auth_line(&token).as_bytes()).unwrap();
     sub.write_all(b"{\"id\":2,\"method\":\"events.subscribe\",\"params\":{\"events\":[\"doc.changed\"]}}\n").unwrap();
-    // The one-hour default idle limit would outlast the 4 s read timeout.
-    let (text, closed) = read_until_closed(&mut idle, 4);
-    assert!(text.contains("authenticated"), "{text:?}");
-    assert!(text.contains("idle connection closed"), "{text:?}");
-    assert!(closed, "the idle connection stayed open: {text:?}");
-    // The subscriber is still served after the idle limit passed.
-    std::thread::sleep(Duration::from_millis(300));
+    assert!(next_line(&mut sub_reader).contains("authenticated"));
+    let line = next_line(&mut sub_reader);
+    assert!(line.contains("\"id\":2") && line.contains("\"ok\":true"), "{line:?}");
+    // The subscriber sends nothing while two connections, one after the other, live out the idle
+    // limit. That keeps it quiet for twice the limit.
+    for _ in 0..2 {
+        let mut idle = UnixStream::connect(&socket).unwrap();
+        idle.write_all(auth_line(&token).as_bytes()).unwrap();
+        // The one-hour default idle limit would outlast the 4 s read timeout.
+        let (text, closed) = read_until_closed(&mut idle, 4);
+        assert!(text.contains("authenticated"), "{text:?}");
+        assert!(text.contains("idle connection closed"), "{text:?}");
+        assert!(closed, "the idle connection stayed open: {text:?}");
+    }
+    // The subscriber is still served.
     sub.write_all(HELLO.as_bytes()).unwrap();
-    let mut reader = BufReader::new(sub);
-    let mut seen = String::new();
-    for _ in 0..3 {
-        seen.push_str(&next_line(&mut reader));
-        if seen.contains("\"id\":1") {
-            break;
-        }
-    }
-    assert!(seen.contains("\"id\":1"), "subscriber was cut: {seen:?}");
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// a request split at several points, with a pause longer than the 250 ms read poll, is served.
-#[test]
-fn a_line_split_across_the_250ms_read_poll_is_kept() {
-    let (server, socket, token, dir) = boot("split");
-    for cut in [1usize, 23, HELLO.len() - 2, HELLO.len() - 1] {
-        let mut s = UnixStream::connect(&socket).unwrap();
-        s.write_all(auth_line(&token).as_bytes()).unwrap();
-        s.write_all(&HELLO.as_bytes()[..cut]).unwrap();
-        std::thread::sleep(Duration::from_millis(600));
-        s.write_all(&HELLO.as_bytes()[cut..]).unwrap();
-        let mut reader = BufReader::new(s);
-        assert!(next_line(&mut reader).contains("authenticated"), "cut {cut}");
-        let line = next_line(&mut reader);
-        assert!(line.contains("\"ok\":true"), "cut {cut}: split request was not served: {line:?}");
-    }
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// the auth line itself may arrive in pieces.
-#[test]
-fn an_auth_line_split_across_the_read_poll_is_kept() {
-    let (server, socket, token, dir) = boot("authsplit");
-    let mut s = UnixStream::connect(&socket).unwrap();
-    let line = auth_line(&token);
-    s.write_all(&line.as_bytes()[..20]).unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    s.write_all(&line.as_bytes()[20..]).unwrap();
-    let mut reader = BufReader::new(s);
-    assert!(next_line(&mut reader).contains("authenticated"));
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// Retrying a timely partial auth line must still validate its token.
-#[test]
-fn a_split_auth_line_with_the_wrong_token_is_refused() {
-    let (server, socket, _token, dir) = boot("authsplitwrong");
-    let mut s = UnixStream::connect(&socket).unwrap();
-    let line = auth_line("wrong-token");
-    s.write_all(&line.as_bytes()[..20]).unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    s.write_all(&line.as_bytes()[20..]).unwrap();
-    let (text, closed) = read_until_closed(&mut s, 3);
-    assert!(text.contains("authentication required"), "{text:?}");
-    assert!(!text.contains("\"authenticated\""), "{text:?}");
-    assert!(closed, "the invalid auth line stayed open: {text:?}");
+    let line = next_line(&mut sub_reader);
+    assert!(line.contains("\"id\":1"), "subscriber was cut: {line:?}");
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }

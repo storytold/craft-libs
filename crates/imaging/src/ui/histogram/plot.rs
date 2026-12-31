@@ -16,7 +16,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{IconSpec, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, TextLook};
+use craft_ui::style::{ComponentStyle, FocusLook, IconLook, RuleKind, RuleLook, StyleColor, StyleCx, TextLook};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
 /// The alpha (0..=255) of the band over a histogram's selected range, on `accent.indicator`: 35 %.
@@ -81,40 +81,48 @@ impl StaleMark {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct HistogramStyle {
+    /// The least size, which holds the plot's height. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The marker captions.
+    pub focus: FocusLook,
+    /// The marker captions; the quarter guides' labels are in its role.
     #[style(text)]
-    caption: TextLook,
+    pub caption: TextLook,
     /// The stale mark.
     #[style(icon)]
-    stale: IconLook,
-    /// The colours of the bars.
-    inks: HistogramInks,
-    /// The plot's well and edge.
-    frame: PlotFrame,
-    /// The selected range's band: `accent.indicator` at [`SELECTION_ALPHA`].
-    selection: Color32,
+    pub stale: IconLook,
+    /// The colours of the bars and of the outlines, and the plot behind ribbons.
+    pub inks: HistogramInks,
+    /// The plot's well, which ribbons replace with the scope of `inks`, and its edge.
+    pub frame: PlotFrame,
+    /// The selected range's band: `accent.indicator` at 35 % alpha.
+    pub selection: Color32,
     /// The transfer line: `accent.indicator`.
-    transfer: Color32,
+    pub transfer: Color32,
+    /// The rules at a quarter, a half and three quarters of the width, under the bars: divider rules with
+    /// [`QuarterGuides::Lines`] and [`QuarterGuides::Labelled`], else none.
+    pub quarter_rule: Option<RuleLook>,
     /// The colour of the quarter guides' labels: `text.muted`.
-    guide_label: StyleColor,
-    /// The height of the label row under the plot: a caption row with [`QuarterGuides::Labelled`], else none.
+    pub guide_label: StyleColor,
+    /// The height of the label row under the plot: a control's with [`QuarterGuides::Labelled`], which a higher line of the
+    /// captions deepens, else none.
+    #[style(closed = "the least height in `metrics` holds the plot and this row; a `TokenAdjust` changes both")]
     label_row: f32,
     /// Over the bins outside the kept range: `surface.scrim`.
-    scrim: Color32,
+    pub scrim: Color32,
     /// The distance between the diagonals that hatch the unused levels: `space.gap.inline`.
-    hatch: f32,
+    pub hatch: f32,
     /// The ink of the markers and their ticks: `text.normal`, or the sum of the ribbons on the scope.
-    marker: Color32,
-    /// Width of a marker tick and of the selection's edges: `stroke.medium`.
-    marker_width: f32,
+    pub marker: Color32,
+    /// Width of a marker tick, a cut, the transfer line and the selection's edges: `stroke.medium`.
+    pub marker_width: f32,
     /// Height of a marker tick, from the bottom of the plot: `size.icon.sm`.
-    marker_height: f32,
-    /// The room between a tick and its caption, and between the stale mark and the plot's corner.
-    gap: f32,
+    pub marker_height: f32,
+    /// The room between a tick and its caption, between the stale mark and the plot's corner, and the least between two
+    /// guide labels.
+    pub gap: f32,
 }
 
 /// The sizes of the marks on the plot, copied out of the style so `parts` can place them while it declares.
@@ -128,14 +136,9 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn of(style: &HistogramStyle) -> Self {
-        Self {
-            marker_width: style.marker_width,
-            marker_height: style.marker_height,
-            gap: style.gap,
-            side: style.stale.side,
-            label_row: style.label_row,
-        }
+    fn of(style: &HistogramStyle, sizes: &craft_theme::TypeTokens) -> Self {
+        let label_row = if style.label_row > 0.0 { style.label_row.max(style.caption.grown_line(TypeRole::Caption, sizes)) } else { 0.0 };
+        Self { marker_width: style.marker_width, marker_height: style.marker_height, gap: style.gap, side: style.stale.side, label_row }
     }
 
     /// The plot's well in the component's `rect`: all of it but the label row under it.
@@ -403,6 +406,7 @@ impl Component for Histogram<'_> {
             inks,
             selection: accent,
             transfer: super::data::color32(colors.accent.indicator),
+            quarter_rule: (key.guides != QuarterGuides::None).then(|| cx.rule(RuleKind::Divider)),
             guide_label: cx.color(colors.text.muted),
             label_row,
             scrim: super::data::color32(colors.surface.scrim),
@@ -415,7 +419,10 @@ impl Component for Histogram<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.picture_width(cx.tokens.size.plot.width, f32::INFINITY), 0.0)
+        // The style's least height is the plot's and its label row's; a taller line of the labels adds to it.
+        let deeper = Geometry::of(cx.style, &cx.tokens.typography).label_row - cx.style.label_row;
+        let height = if deeper > 0.0 { cx.style.metrics.min_size.y + deeper } else { 0.0 };
+        Vec2::new(cx.picture_width(cx.tokens.size.plot.width, f32::INFINITY), height)
     }
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
@@ -429,9 +436,10 @@ impl Component for Histogram<'_> {
     fn parts(&mut self, area: Rect, cx: &mut PartsCx<'_, Self>) {
         let bins = self.bins();
         let selectable = self.selectable();
-        let (geometry, role) = (Geometry::of(cx.style), cx.style.caption.role);
+        let style = cx.style;
+        let geometry = Geometry::of(style, &cx.tokens.typography);
         self.guide_sizes = if self.guides == QuarterGuides::Labelled {
-            GUIDE_LABELS.iter().map(|text| cx.layout(&TextRun::new(*text).role(role)).size()).collect()
+            GUIDE_LABELS.iter().map(|text| cx.layout(&TextRun::new(*text).look(&style.caption)).size()).collect()
         } else {
             Vec::new()
         };
@@ -466,7 +474,7 @@ impl Component for Histogram<'_> {
             .filter(|_| self.axis == HistogramAxis::LevelsAcross)
             .map(|(level, label)| {
                 let text = label.as_str().to_owned();
-                let size = cx.layout(&TextRun::new(text.clone()).role(role)).size();
+                let size = cx.layout(&TextRun::new(text.clone()).look(&style.caption)).size();
                 (*level, text, size)
             })
             .collect();
@@ -494,7 +502,7 @@ impl Component for Histogram<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let bins = self.bins();
-        let rect = Geometry::of(cx.style).well(cx.rect);
+        let rect = Geometry::of(cx.style, cx.env.type_sizes()).well(cx.rect);
         let press = cx.part(PLOT).press;
         let pointer = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some(pos),
@@ -562,7 +570,7 @@ impl Component for Histogram<'_> {
             cx.set(Some(self.stepped(Self::current(cx), target.key == START, by, last)));
         }
         for start in [true, false] {
-            if let Some(value) = cx.intents().take_set_value_at(if start { START } else { END }) {
+            if let Some(value) = cx.take_part_value(if start { START } else { END }) {
                 let level = value as f32;
                 let range = Self::current(cx).unwrap_or(LevelRange::new(level, level));
                 cx.set(Some(Self::edge_to(range, start, level, last)));
@@ -600,7 +608,7 @@ impl Component for Histogram<'_> {
         for (i, (_, text, _)) in self.shaped.iter().enumerate() {
             access.node(CAPTION.at(i as u64), Role::IMAGE).name = Name::Text(text.clone());
         }
-        let labels = Geometry::of(cx.style).guide_rects(cx.rect, &self.guide_sizes);
+        let labels = Geometry::of(cx.style, cx.env.type_sizes()).guide_rects(cx.rect, &self.guide_sizes);
         for (i, (text, _)) in GUIDE_LABELS.iter().zip(labels).enumerate().filter(|(_, (_, area))| area.is_some()) {
             access.node(GUIDE.at(i as u64), Role::IMAGE).name = Name::Text((*text).to_owned());
         }
@@ -611,13 +619,13 @@ impl Component for Histogram<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (style, bins, geometry) = (cx.style, self.bins(), Geometry::of(cx.style));
+        let (style, bins, geometry) = (cx.style, self.bins(), Geometry::of(cx.style, cx.env.type_sizes()));
         let rect = geometry.well(cx.rect);
         let painter = ui.content_painter(cx);
         let frame = if self.ribbons { style.frame.on(style.inks.scope()) } else { style.frame };
         paint_frame(&painter, rect, &frame, false);
-        if self.guides != QuarterGuides::None {
-            painter.with_draw(|draw| quarter_rules(draw, rect, false));
+        if let Some(rule) = &style.quarter_rule {
+            painter.with_draw(|draw| quarter_rules(draw, rect, false, rule));
         }
         if bins > 0 {
             // The unused levels lie under the series, the clipped ones over it.
@@ -662,12 +670,12 @@ impl Component for Histogram<'_> {
         let labels = geometry.guide_rects(cx.rect, &self.guide_sizes);
         for (text, area) in GUIDE_LABELS.iter().zip(labels) {
             if let Some(area) = area {
-                let _ = draw.text(area, &TextRun::new(*text).role(style.caption.role).color(style.guide_label));
+                let _ = draw.text(area, &TextRun::new(*text).look(&style.caption).color(style.guide_label));
             }
         }
         for (level, text, size) in &self.shaped {
             if let Some(area) = Self::caption_rect(rect, bins, *level, *size, geometry) {
-                let _ = draw.text(area, &TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color)));
+                let _ = draw.text(area, &TextRun::new(text.as_str()).look(&style.caption).color(cx.resolve(&style.caption.color)));
             }
         }
         if self.stale.is_some() {

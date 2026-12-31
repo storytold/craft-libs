@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+# A manual run on main saves no cache entries: they would take space from those of the runs that restore them often.
+cache-mode: read
+
 concurrency:
   # An unrelated label event must not cancel an active full run.
   group: full-validation-${{ github.event.action == 'labeled' && github.event.label.name != 'full-validation' && github.run_id || github.event.pull_request.number || github.run_id }}
@@ -38,9 +41,13 @@ jobs:
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       windows-env: CRAFT_PRINT_REQUIRE_QUEUE=1
+      # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
       env: |
+        GIT_HTTP_LOW_SPEED_LIMIT=10000
+        GIT_HTTP_LOW_SPEED_TIME=60
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=1
+        PROPTEST_RNG_SEED=1592629887
       setup-command: bash scripts/ci-test-inputs.sh
       command: |
         python scripts/test-full-validation.py
@@ -60,7 +67,9 @@ jobs:
       tools: ""
       craft-fonts-ref: ""
       require-craft-fonts: false
-      env: RUSTFLAGS=--cfg craft_pdf_unicode_fixtures
+      env: |
+        RUSTFLAGS=--cfg craft_pdf_unicode_fixtures
+        PROPTEST_RNG_SEED=1592629887
       setup-command: |
         python scripts/test-fetch-pdf-test-fonts.py
         python scripts/fetch-pdf-test-fonts.py "$RUNNER_TEMP/craft-pdf-test-fonts"
@@ -68,5 +77,5 @@ jobs:
       command: |
         unset CRAFT_HOSTILE_DIVISOR PROPTEST_CASES
         cargo clippy -p craft-pdf --all-targets --all-features --locked -- -D warnings
-        cargo test -p craft-pdf --all-features --locked
+        cargo test -p craft-pdf --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
         cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked

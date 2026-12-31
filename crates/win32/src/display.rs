@@ -11,9 +11,10 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 
 use windows_sys::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
-    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
-    GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use winsafe::{self as w, co};
@@ -64,6 +65,148 @@ pub fn displays() -> Vec<Display> {
     // Stable: the other displays keep the order Windows lists them in.
     list.sort_by_key(|d| !d.primary);
     list
+}
+
+/// The place and mode of one display, without a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Screen {
+    /// Left, top, width and height on the virtual desktop, in physical pixels with y down.
+    pub area: [i32; 4],
+    /// The part of `area` that the taskbar and docked toolbars leave free.
+    pub work_area: [i32; 4],
+    /// Whether this is the primary display.
+    pub primary: bool,
+    /// The effective DPI on Windows 8.1 and later. It reflects this monitor only in a per-monitor DPI-aware process.
+    pub dpi: Option<u32>,
+    /// The refresh rate in whole hertz. `None` when Windows gives only "the default rate".
+    pub refresh_hertz: Option<u32>,
+    /// Whether HDR is on. `None` before Windows 10 1703 and for a mirrored display whose targets differ.
+    pub hdr: Option<bool>,
+}
+
+/// The displays with their work areas, the primary one first.
+/// Skips mirroring drivers and displays that go away during enumeration.
+pub fn screens() -> Vec<Screen> {
+    use winsafe::prelude::Handle as _;
+    let mut mirrored = Vec::new();
+    for adapter in w::EnumDisplayDevices(None, None) {
+        let Ok(adapter) = adapter else { break };
+        if adapter.StateFlags.has(co::DISPLAY_DEVICE::MIRRORING_DRIVER) {
+            mirrored.push(adapter.DeviceName());
+        }
+    }
+    let hdr = hdr_states();
+    let mut list = Vec::new();
+    let listed = w::HDC::NULL.EnumDisplayMonitors(None, |monitor, _, _| {
+        if let Ok(info) = monitor.GetMonitorInfo() {
+            let device = info.szDevice();
+            if mirrored.iter().any(|adapter| adapter.eq_ignore_ascii_case(&device)) {
+                return true;
+            }
+            let sides = |r: w::RECT| [r.left, r.top, r.right.saturating_sub(r.left), r.bottom.saturating_sub(r.top)];
+            list.push(Screen {
+                area: sides(info.rcMonitor),
+                work_area: sides(info.rcWork),
+                primary: info.dwFlags == co::MONITORINFOF::PRIMARY,
+                dpi: crate::dpi_of_monitor(&monitor),
+                refresh_hertz: refresh_of(&device),
+                hdr: state_of(&hdr, &device),
+            });
+        }
+        true
+    });
+    if listed.is_err() {
+        return Vec::new();
+    }
+    list.sort_by_key(|screen| !screen.primary);
+    list
+}
+
+/// The refresh rate of the current mode; 0 and 1 stand for the hardware's default rate.
+fn refresh_of(device: &str) -> Option<u32> {
+    let mut mode = w::DEVMODE::default();
+    match w::EnumDisplaySettings(Some(device), w::GmidxEnum::Enum(co::ENUM_SETTINGS::CURRENT), &mut mode) {
+        Ok(true) => Some(mode.dmDisplayFrequency).filter(|&hertz| hertz > 1),
+        _ => None,
+    }
+}
+
+/// `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` (Windows 11 24H2), which windows-sys does not have.
+#[repr(C)]
+#[derive(Default)]
+struct AdvancedColorInfo2 {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+    color_encoding: i32,
+    bits_per_channel: u32,
+    /// `DISPLAYCONFIG_ADVANCED_COLOR_MODE`: 0 is SDR, 1 is wide color gamut and 2 is HDR.
+    active_mode: i32,
+}
+
+/// Whether HDR is on, by GDI device name, with one entry for each target of a device.
+fn hdr_states() -> Vec<(String, Option<bool>)> {
+    let state =
+        |path: DISPLAYCONFIG_PATH_INFO| Some((path_names(path)?.0, active_mode_is_hdr(&path).unwrap_or_else(|_| advanced_color_is_hdr(&path))));
+    active_display_paths().into_iter().flatten().filter_map(state).collect()
+}
+
+/// The answer of Windows 11 24H2 and later, which names the color mode.
+fn active_mode_is_hdr(path: &DISPLAYCONFIG_PATH_INFO) -> Result<Option<bool>, i32> {
+    /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2`.
+    const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
+    let mut color = AdvancedColorInfo2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: GET_ADVANCED_COLOR_INFO_2,
+            size: std::mem::size_of::<AdvancedColorInfo2>() as u32,
+            adapterId: path.targetInfo.adapterId,
+            id: path.targetInfo.id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: the header starts a writable packet and gives its complete size; an older Windows refuses the type.
+    let result = unsafe { DisplayConfigGetDeviceInfo((&raw mut color).cast()) };
+    if result == ERROR_SUCCESS as i32 { Ok(color_mode_is_hdr(color.active_mode)) } else { Err(result) }
+}
+
+fn color_mode_is_hdr(mode: i32) -> Option<bool> {
+    match mode {
+        0 | 1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// The answer of Windows 10 1703 and later.
+fn advanced_color_is_hdr(path: &DISPLAYCONFIG_PATH_INFO) -> Option<bool> {
+    let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+            size: std::mem::size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
+            adapterId: path.targetInfo.adapterId,
+            id: path.targetInfo.id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: the header starts a writable packet and gives its complete size.
+    if unsafe { DisplayConfigGetDeviceInfo((&raw mut color).cast()) } != ERROR_SUCCESS as i32 {
+        return None;
+    }
+    // SAFETY: both members of the union are the same 32 bits.
+    Some(flags_are_hdr(unsafe { color.Anonymous.value }))
+}
+
+/// `advancedColorEnabled` is bit 1. `wideColorEnforced`, bit 2, is also set when automatic color management turned it on
+/// for an SDR display.
+fn flags_are_hdr(flags: u32) -> bool {
+    flags & 0b110 == 0b010
+}
+
+/// The HDR state when every target of `device` answers and agrees.
+fn state_of(states: &[(String, Option<bool>)], device: &str) -> Option<bool> {
+    let mut of_device = states.iter().filter(|(source, _)| source.eq_ignore_ascii_case(device)).map(|(_, on)| *on);
+    let first = of_device.next()??;
+    of_device.all(|on| on == Some(first)).then_some(first)
 }
 
 /// The name and registry key of the first monitor on the display adapter `device`.
@@ -293,6 +436,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_hdr_mode_reports_hdr() {
+        assert_eq!([0, 1, 2, 3, -1].map(color_mode_is_hdr), [Some(false), Some(false), Some(true), None, None]);
+    }
+
+    #[test]
     fn the_friendly_name_follows_the_gdi_source_with_child_and_unnamed_fallbacks() {
         let targets = [
             (r"\\.\DISPLAY2".into(), "Desk monitor".into()),
@@ -306,6 +454,33 @@ mod tests {
         assert_eq!(display_name(&targets, r"\\.\DISPLAY3", Some("Mirrored monitor")), "Mirrored monitor");
         assert_eq!(display_name(&targets, r"\\.\DISPLAY4", Some(" Child display ")), "Child display");
         assert_eq!(display_name(&targets, r"\\.\DISPLAY5", Some(" ")), "");
+    }
+
+    #[test]
+    fn the_color_state_of_mirrored_targets_counts_only_when_they_agree() {
+        let states = [
+            (r"\\.\DISPLAY1".to_owned(), Some(true)),
+            (r"\\.\DISPLAY1".to_owned(), Some(true)),
+            (r"\\.\DISPLAY2".to_owned(), Some(true)),
+            (r"\\.\DISPLAY2".to_owned(), Some(false)),
+            (r"\\.\DISPLAY3".to_owned(), Some(true)),
+            (r"\\.\DISPLAY3".to_owned(), None),
+            (r"\\.\DISPLAY4".to_owned(), Some(false)),
+        ];
+        assert_eq!(state_of(&states, r"\\.\display1"), Some(true));
+        assert_eq!(state_of(&states, r"\\.\DISPLAY2"), None);
+        assert_eq!(state_of(&states, r"\\.\DISPLAY3"), None);
+        assert_eq!(state_of(&states, r"\\.\DISPLAY4"), Some(false));
+        assert_eq!(state_of(&states, r"\\.\DISPLAY5"), None);
+        // On, on for an SDR display's color management, and supported only.
+        assert_eq!([0b011, 0b111, 0b001].map(flags_are_hdr), [true, false, false]);
+    }
+
+    #[test]
+    fn a_screen_holds_its_work_area() {
+        for Screen { area: [x, y, width, height], work_area: [left, top, wide, high], .. } in screens() {
+            assert!(left >= x && top >= y && left + wide <= x + width && top + high <= y + height);
+        }
     }
 
     #[test]
