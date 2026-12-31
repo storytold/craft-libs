@@ -6,9 +6,11 @@
 //!
 //! The writer walks the equation tree ([`MNode`]) and wraps it in `<semantics>` with the linear
 //! format as an `application/x-unicodemath` annotation, which renderers ignore and WordCraft reads
-//! back exactly. The reader takes that annotation when present, else a TeX annotation, else
-//! builds the tree from the presentation elements (fractions, scripts, radicals, under/over
-//! limits, tables, fences); both bound their nesting and size.
+//! back exactly; an equation known by its LaTeX source ([`latex_to_mathml`]) also carries that source,
+//! as written, in an `application/x-tex` annotation after it. The reader takes the UnicodeMath
+//! annotation when present, else builds the tree from the presentation elements (fractions, scripts,
+//! radicals, under/over limits, tables, fences), else — when that tree is empty — a TeX annotation;
+//! both bound their nesting and size.
 
 use crate::math::{
     Arg, ColJc, FracKind, LimLoc, MAX_DEPTH, MClass, MNode, MRun, MScr, MSty, ScriptKind, is_integral, is_nary_char, math_alnum, math_class,
@@ -43,6 +45,54 @@ pub const UNICODEMATH: &str = "application/x-unicodemath";
 /// An equation as a `<math>` element. `linear` (the linear format) goes in an annotation for an
 /// exact round trip; empty = taken from the tree.
 pub fn to_mathml(nodes: &[MNode], display: bool, linear: &str) -> String {
+    to_mathml_with_latex(nodes, display, linear, None)
+}
+
+/// An equation known by its linear format, as a `<math>` element.
+pub fn linear_to_mathml(linear: &str, display: bool) -> String {
+    to_mathml(&crate::math::parse_linear(linear), display, linear)
+}
+
+/// An equation known by its LaTeX source, as a `<math>` element: the tree from
+/// [`parse_latex_checked`](crate::math_latex::parse_latex_checked), the UnicodeMath annotation as
+/// [`to_mathml`] writes it, and the source, as written, in an `application/x-tex` annotation.
+/// An error from the checked parser (or an empty, whitespace-only or treeless source, or one
+/// holding a character XML cannot carry) writes nothing.
+pub fn latex_to_mathml(source: &str, display: bool) -> Result<String, String> {
+    if source.trim().is_empty() {
+        return Err("the LaTeX source is empty".into());
+    }
+    if source.chars().any(|c| !craft_xml::is_xml_char(c)) {
+        return Err("the LaTeX source contains a character XML cannot carry".into());
+    }
+    let tree = crate::math_latex::parse_latex_checked(source)?;
+    if tree.is_empty() {
+        return Err("the LaTeX source is empty".into());
+    }
+    Ok(to_mathml_with_latex(&tree, display, "", Some(source)))
+}
+
+/// Escape the LaTeX source for its annotation: as [`esc`], but a carriage return is written as
+/// `&#13;` - a literal one would be read back as a line feed, so the source would not come back
+/// as written. (The caller has already refused characters XML cannot carry at all.)
+fn esc_latex(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\r' => o.push_str("&#13;"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+/// The element [`to_mathml`] writes, with the LaTeX source as an annotation after the UnicodeMath
+/// one when both are present.
+fn to_mathml_with_latex(nodes: &[MNode], display: bool, linear: &str, latex: Option<&str>) -> String {
     let mut o = String::new();
     o.push_str(&format!("<math xmlns=\"{NS}\""));
     if display {
@@ -55,13 +105,11 @@ pub fn to_mathml(nodes: &[MNode], display: bool, linear: &str) -> String {
     if !linear.is_empty() {
         o.push_str(&format!("<annotation encoding=\"{UNICODEMATH}\">{}</annotation>", esc(&linear)));
     }
+    if let Some(latex) = latex {
+        o.push_str(&format!("<annotation encoding=\"application/x-tex\">{}</annotation>", esc_latex(latex)));
+    }
     o.push_str("</semantics></math>");
     o
-}
-
-/// An equation known by its linear format, as a `<math>` element.
-pub fn linear_to_mathml(linear: &str, display: bool) -> String {
-    to_mathml(&crate::math::parse_linear(linear), display, linear)
 }
 
 /// An argument as a row of elements. `eq_arr`: a row of an equation array, whose `&` marks are
@@ -919,6 +967,98 @@ mod tests {
 
     fn pasted(xml: &str) -> Vec<(String, bool)> {
         parse(xml).and_then(|m| read(&m)).into_iter().collect()
+    }
+
+    #[test]
+    fn to_mathml_output_is_unchanged() {
+        let linear = "x=(-b±√(b^2-4ac))/2a";
+        assert_eq!(
+            linear_to_mathml(linear, true),
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><semantics><mrow><mi>x</mi><mo>=</mo><mfrac><mrow><mo>-</mo><mi>b</mi><mo>±</mo><msqrt><msup><mrow><mi>b</mi></mrow><mrow><mn>2</mn></mrow></msup><mo>-</mo><mn>4</mn><mi>a</mi><mi>c</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mrow><annotation encoding=\"application/x-unicodemath\">x=(-b±√(b^2-4ac))/2a</annotation></semantics></math>"
+        );
+        assert_eq!(
+            to_mathml(&crate::math::parse_linear("y=2x_s"), false, ""),
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mi>y</mi><mo>=</mo><mn>2</mn><msub><mrow><mi>x</mi></mrow><mrow><mi>s</mi></mrow></msub></mrow><annotation encoding=\"application/x-unicodemath\">y=2x_s</annotation></semantics></math>"
+        );
+    }
+
+    /// The decoded `application/x-tex` annotation of `xml`, when it has one.
+    fn tex_annotation(xml: &str) -> Option<String> {
+        let el = parse(xml)?;
+        el.els()
+            .find(|e| e.name == "semantics")?
+            .els()
+            .find(|a| a.name == "annotation" && a.attr("encoding") == Some("application/x-tex"))
+            .map(El::text)
+    }
+
+    #[test]
+    fn latex_mathml_keeps_its_source_in_a_tex_annotation() {
+        let source = r#"\frac{a<b"}{c \& d}"#;
+        // The literal escaped form, written out so the expectation does not move with `esc` itself.
+        let escaped = r"\frac{a&lt;b&quot;}{c \&amp; d}";
+        let tree = crate::math_latex::parse_latex_checked(source).expect("supported LaTeX");
+        for display in [true, false] {
+            let xml = latex_to_mathml(source, display).expect("supported LaTeX");
+            // The UnicodeMath annotation is still there, from the tree, exactly as to_mathml writes
+            // it, and the TeX annotation follows it.
+            let plain = to_mathml(&tree, display, "");
+            assert_eq!(
+                xml,
+                plain.replacen(
+                    "</semantics></math>",
+                    &format!("<annotation encoding=\"application/x-tex\">{escaped}</annotation></semantics></math>"),
+                    1,
+                ),
+                "display={display}"
+            );
+            // The decoded TeX annotation is the source byte for byte.
+            assert_eq!(tex_annotation(&xml).as_deref(), Some(source), "display={display}: {xml}");
+        }
+        // Surrounding whitespace and a CRLF line ending come back as written, not trimmed or
+        // line-end-normalized.
+        for source in ["  \\frac{1}{2}\n", "\\frac{1}{2}\r\n"] {
+            let xml = latex_to_mathml(source, false).expect("supported LaTeX");
+            assert_eq!(tex_annotation(&xml).as_deref(), Some(source), "{source:?}: {xml}");
+        }
+    }
+
+    #[test]
+    fn latex_mathml_refuses_what_the_checked_parser_refuses() {
+        // The checked parser's own error propagates, for a command and for a lost size alike.
+        assert_eq!(latex_to_mathml(r"\foo", false), Err("The command \\foo".to_string()));
+        assert_eq!(latex_to_mathml(r"\large x", false), Err(crate::math_latex::parse_latex_checked(r"\large x").unwrap_err()));
+        // Nothing, only whitespace, or a source with no tree behind it: names no equation.
+        for source in ["", "  ", "{}", "%x\n", "\\"] {
+            assert!(latex_to_mathml(source, false).is_err(), "{source:?}");
+        }
+        // Nested past the depth cap the rest is consumed, and that loss is an error here too.
+        let deep = format!("a+{}b{}+c", "{".repeat(100), "}".repeat(100));
+        assert!(latex_to_mathml(&deep, false).is_err());
+        // Characters XML cannot carry (a control, and the form feed `esc` would drop) are refused.
+        assert!(latex_to_mathml("\\text{a\u{1}b}", false).is_err());
+        assert!(latex_to_mathml("\\text{a\u{C}b}", false).is_err());
+    }
+
+    #[test]
+    fn latex_mathml_reads_back_by_its_unicodemath_annotation() {
+        // UnicodeMath (`y=2`), the tree (`x`) and TeX (`\frac{1}{2}`) all disagree: the reader takes
+        // the UnicodeMath annotation, so the TeX source never shadows the exact round trip - in
+        // either annotation order.
+        for xml in [
+            "<math><semantics><mrow><mi>x</mi></mrow>\
+                <annotation encoding='application/x-unicodemath'>y=2</annotation>\
+                <annotation encoding='application/x-tex'>\\frac{1}{2}</annotation></semantics></math>",
+            "<math><semantics><mrow><mi>x</mi></mrow>\
+                <annotation encoding='application/x-tex'>\\frac{1}{2}</annotation>\
+                <annotation encoding='application/x-unicodemath'>y=2</annotation></semantics></math>",
+        ] {
+            assert_eq!(pasted(xml).first().map(|g| g.0.as_str()), Some("y=2"), "{xml}");
+        }
+        // Without UnicodeMath the tree beats the TeX annotation.
+        let xml = "<math><semantics><mrow><mi>x</mi></mrow>\
+            <annotation encoding='application/x-tex'>\\frac{1}{2}</annotation></semantics></math>";
+        assert_eq!(pasted(xml).first().map(|g| g.0.as_str()), Some("x"), "{xml}");
     }
 
     #[test]

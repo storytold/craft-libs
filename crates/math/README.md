@@ -9,7 +9,7 @@ Equations as one tree, and the syntaxes it is read from and written to:
 | `math_latex` | LaTeX math, including MathLive's spellings | `parse_latex`, `parse_latex_checked` | `to_latex` |
 | `latex_text` | LaTeX math as text, keeping the source's spacing (for LaTeX documents) | `latex_to_linear` | `linear_to_latex` |
 | `omml` | Office Math Markup (`m:oMath`, DOCX/PPTX/XLSX) | `read_omath`, `read_str` | `write_equation`, `write_str`, `write_omath_drawingml` |
-| `mathml` | presentation MathML (HTML, ODF formulas, the clipboard) | `parse`, `read`, `to_tree` | `to_mathml`, `linear_to_mathml` |
+| `mathml` | presentation MathML (HTML, ODF formulas, the clipboard) | `parse`, `read`, `to_tree` | `to_mathml`, `linear_to_mathml`, `latex_to_mathml` |
 
 Beside them: `math_symbols` (LaTeX names of symbols), `math_tree` (the arguments of a node, a walk
 over every run), `symbol_fonts` (Symbol, Wingdings and the other symbol fonts as Unicode) and

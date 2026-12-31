@@ -194,6 +194,7 @@ impl Lp {
         let mut out: Arg = Vec::new();
         let mut color = None;
         if self.depth > MAX_DEPTH {
+            self.lose("The input is nested too deeply".into());
             self.i = self.t.len();
             self.depth -= 1;
             return out;
@@ -427,6 +428,7 @@ impl Lp {
 
     fn atom(&mut self) -> Arg {
         if self.depth > MAX_DEPTH {
+            self.lose("The input is nested too deeply".into());
             self.i = self.t.len();
             return Vec::new();
         }
@@ -1836,6 +1838,12 @@ mod tests {
         for src in [r"\color{red}x", r"\displaystyle \frac{a}{b}", r"\hbox{ab}", r"\pmb{x}", r"\alpha+\sin x"] {
             assert!(parse_latex_checked(src).is_ok(), "{src}");
         }
+        // Past MAX_DEPTH the rest is consumed, and the loss is reported like any other: the plain
+        // reader still returns the part before the deep nesting.
+        let deep = format!("a+{}b{}+c", "{".repeat(MAX_DEPTH + 40), "}".repeat(MAX_DEPTH + 40));
+        let err = parse_latex_checked(&deep).expect_err("nested past MAX_DEPTH");
+        assert!(err.contains("nested too deeply"), "{err}");
+        assert!(!parse_latex(&deep).is_empty());
     }
 
     #[test]
