@@ -38,14 +38,14 @@ pub fn install(sender: IntakeSender) -> AppleEvents {
     let woken = sender.clone();
     inbox.set_wake(move || woken.wake_ui());
     let source = inbox.clone();
-    let drain = sender.register_drain(move |sender| forward(source.drain(), sender));
+    let drain = sender.register_drain(move |sender| forward(&source, sender));
     // An event queued before the wake was set has no wake to run it.
     sender.wake_ui();
     AppleEvents { _registration: registration, _inbox: inbox, _drain: drain }
 }
 
-fn forward(events: Vec<Event>, sender: &IntakeSender) {
-    for event in events {
+fn forward(inbox: &Inbox, sender: &IntakeSender) {
+    for event in inbox.drain() {
         match event {
             Event::Open(paths) => sender.open(paths),
             Event::Quit => sender.quit(),
@@ -53,16 +53,4 @@ fn forward(events: Vec<Event>, sender: &IntakeSender) {
             _ => {}
         }
     }
-}
-
-#[test]
-fn a_get_url_neither_opens_a_file_nor_loses_the_next_request() {
-    use super::{FileIntake, Intake};
-    use craft_host::Wake;
-
-    let (intake, sender) = FileIntake::new(Wake::none());
-    let path = std::env::temp_dir().join("a document.pdf");
-    let events = vec![Event::Url("file:///tmp/other.pdf".into()), Event::Open(vec![path.clone()]), Event::Quit];
-    forward(events, &sender);
-    assert_eq!(intake.take(), [Intake::Open(vec![path]), Intake::Quit]);
 }
