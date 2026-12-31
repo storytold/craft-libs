@@ -11,6 +11,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the rows, and the sums never depend on the edits that led to them.
 - `ExtentLayout` places such rows in one column, as a list or a tree, as `SpanLayout::sized` does for the same heights,
   without reading every row each time it is built.
+- `ListWindow` holds the scroll position of such a list by a row, not by a distance from the top, so rows that are
+  measured, added, removed or folded out of view never move the rows in view. It says which rows to build and which to
+  measure first, follows the end of a growing list, and keeps a dragged thumb under the pointer.
 
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 

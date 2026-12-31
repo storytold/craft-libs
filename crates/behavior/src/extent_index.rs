@@ -107,6 +107,35 @@ impl ExtentIndex {
         first..last.max(first)
     }
 
+    /// How far row `to` starts after row `from`, below 0 where it starts before. The exact distance rounded once, so it is
+    /// as good between two rows far down a long list as at its top, where the difference of two `start`s is not.
+    pub(crate) fn distance(&self, from: usize, to: usize) -> f64 {
+        let (from, to) = (self.root.before(from), self.root.before(to));
+        if from <= to { points(to - from) } else { -points(from - to) }
+    }
+
+    /// The row that holds the place `distance` after the start of row `row`: the first row for a place before the
+    /// content, the number of rows for one at its end or past it.
+    pub(crate) fn row_from(&self, row: usize, distance: f64) -> usize {
+        match u128::try_from(self.unit_from(row, (distance * UNITS_PER_POINT).floor())) {
+            Ok(unit) if unit >= self.root.units => self.len(),
+            Ok(unit) => self.root.starting_before(unit + 1).saturating_sub(1),
+            Err(_) => 0,
+        }
+    }
+
+    /// The rows that intersect `from..to`, as in `span`, but as distances from the start of row `row`.
+    pub(crate) fn span_from(&self, row: usize, from: f64, to: f64) -> Range<usize> {
+        let first = self.row_from(row, from);
+        let end = u128::try_from(self.unit_from(row, (to * UNITS_PER_POINT).ceil())).unwrap_or(0);
+        if from < to { first..self.root.starting_before(end).max(first) } else { first..first }
+    }
+
+    /// The place `units` after the start of row `row`, in units from the start of the content.
+    fn unit_from(&self, row: usize, units: f64) -> i128 {
+        i128::try_from(self.root.before(row)).unwrap_or(i128::MAX).saturating_add(units as i128)
+    }
+
     /// Gives row `at` the extent `extent`; the rows after it move. A row past the last is ignored.
     pub fn set(&mut self, at: usize, extent: f32) {
         let (old, new) = (self.extent(at), stored(extent));

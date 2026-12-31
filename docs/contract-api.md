@@ -23,6 +23,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Arrangement`: re-export of `craft_behavior::arrangement::Arrangement`.
 - `craft_behavior::Arrows`: `pub enum Arrows { All, Horizontal, Vertical, None }`. Which arrow keys a roving group moves its lead with.
 - `craft_behavior::Axis`: re-export of `craft_behavior::flow::Axis`.
+- `craft_behavior::BuiltRows`: re-export of `craft_behavior::list_window::BuiltRows`.
 - `craft_behavior::Buttons`: re-export of `craft_behavior::press::Buttons`.
 - `craft_behavior::CancelReason`: re-export of `craft_behavior::value::CancelReason`.
 - `craft_behavior::CancelRule`: re-export of `craft_behavior::focus::CancelRule`.
@@ -116,6 +117,8 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::LabelPlacement`: re-export of `craft_behavior::label_column::LabelPlacement`.
 - `craft_behavior::Letters`: `pub enum Letters { None, TypeAhead }`. Whether a roving group matches typed letters to entries.
 - `craft_behavior::LineIndex`: re-export of `craft_behavior::item_layout::LineIndex`.
+- `craft_behavior::ListPosition`: re-export of `craft_behavior::list_window::ListPosition`.
+- `craft_behavior::ListWindow`: re-export of `craft_behavior::list_window::ListWindow`.
 - `craft_behavior::MarqueeMode`: re-export of `craft_behavior::item_marquee::MarqueeMode`.
 - `craft_behavior::MarqueeSelect`: re-export of `craft_behavior::item_marquee::MarqueeSelect`.
 - `craft_behavior::Metrics`: re-export of `craft_behavior::sizing::Metrics`.
@@ -160,6 +163,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::NumberCodec`: re-export of `craft_behavior::codec::NumberCodec`.
 - `craft_behavior::Outline`: re-export of `craft_behavior::item_source::Outline`.
 - `craft_behavior::OutlineWeight`: re-export of `craft_behavior::cursor::OutlineWeight`.
+- `craft_behavior::Overscan`: re-export of `craft_behavior::list_window::Overscan`.
 - `craft_behavior::OwnerClass`: re-export of `craft_behavior::focus::OwnerClass`.
 - `craft_behavior::PaintedCursor`: re-export of `craft_behavior::cursor::PaintedCursor`.
 - `craft_behavior::ParseNote`: re-export of `craft_behavior::codec::ParseNote`.
@@ -167,6 +171,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::PartRef`: re-export of `craft_behavior::part::PartRef`.
 - `craft_behavior::PassInput`: re-export of `craft_behavior::press::PassInput`.
 - `craft_behavior::PixelSize`: re-export of `craft_behavior::pixel_size::PixelSize`.
+- `craft_behavior::PlacedRow`: re-export of `craft_behavior::list_window::PlacedRow`.
 - `craft_behavior::PlacedSelection`: `pub struct PlacedSelection`. The selected cells by position in one display order: the rows and columns of each range, and the cells taken out of them.
   - `pub fn of_rows(spans: impl IntoIterator<Item = Range<usize>>) -> Self`. The selected rows `spans`, every column of each.
   - `pub fn of_cells(ranges: Vec<(Range<usize>, Range<u32>)>, mut removed: Vec<(usize, u32)>) -> Self`. The ranges `ranges` (row positions, column positions) without the cells `removed`.
@@ -196,6 +201,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Reader`: re-export of `craft_behavior::quantity::Reader`.
 - `craft_behavior::ReorderKeys`: re-export of `craft_behavior::keys::ReorderKeys`.
 - `craft_behavior::ResolveFor`: re-export of `craft_behavior::hit::ResolveFor`.
+- `craft_behavior::RevealAlign`: re-export of `craft_behavior::list_window::RevealAlign`.
 - `craft_behavior::RingTone`: re-export of `craft_behavior::cursor::RingTone`.
 - `craft_behavior::RoleRule`: re-export of `craft_behavior::role_rule::RoleRule`.
 - `craft_behavior::Roving`: `pub struct Roving { pub shape: NavShape, pub wrap: bool, pub home_end: bool, pub page: Option<usize>, pub letters: Letters, pub arrows: Arrows, pub first_column: Option<usize>, pub hands_back: bool, pub no_lead: bool, pub keeps_lead_moves: bool, pub keeps_extend_moves: bool, pub row_stops: bool, pub vertical_members: bool, pub grid: Option<&'static str> }`. A roving group's rules: one Tab stop whose members take moves.
@@ -216,7 +222,9 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `pub const fn row_of(&self, member: usize) -> Option<usize>`. The row of the member at `member` when each row is its own Tab entry (`row_stops` on a shape with columns), as the grid step lays members out: after the blank cells of `first_column` in the first row. `None` for every other group, which is one Tab entry.
   - `pub const fn state(&self, lead: Option<usize>) -> NavState`. The state a step over this group starts from, at `lead`, or from no lead when the group has none.
   - `pub const fn takes(&self, mv: NavMove, mods: MoveMods) -> bool`. Whether the group handles `mv` with `mods`: Page moves only with a page size and without `lead` (on a document canvas that scrolls sideways), Start and End only with Home and End, and no `lead_step` in a group that `keeps_lead_moves`.
+- `craft_behavior::RowAnchor`: re-export of `craft_behavior::list_window::RowAnchor`.
 - `craft_behavior::RowAt`: re-export of `craft_behavior::selection::RowAt`.
+- `craft_behavior::RowEntry`: re-export of `craft_behavior::list_window::RowEntry`.
 - `craft_behavior::RulerUnits`: `pub struct RulerUnits { pub per_doc: f64, pub ticks: Ticks, pub labels: TickLabels }`. The ruler unit of one document axis: its size, its ticks and how it labels them.
   - `pub const fn new(per_doc: f64, ticks: Ticks) -> Self`. Ruler units of `per_doc` per document unit, spaced by `ticks`, labelled as [`TickLabels::Distance`].
   - `pub const fn with_labels(mut self, labels: TickLabels) -> Self`. The units with their ticks written as `labels`.
@@ -1589,6 +1597,52 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn is_done(&self, now: f64) -> bool`. Whether the tween has reached its end at `now`.
 - `craft_behavior::layout_memory::measure_tolerance`: `pub fn measure_tolerance(pixels_per_point: f32) -> f32`. The tolerance in points under which a measured size equals the one placement used: half a physical pixel.
 - `craft_behavior::layout_memory::measured_change_asks_for_discard`: `pub fn measured_change_asks_for_discard(recorded: Option<Vec2>, real: Vec2, changed_last_frame: bool, tolerance: f32) -> bool`. Whether a measured size asks for a discard pass. `recorded` is the size placement used this frame (`None` on a block's first appearance), `real` the size the block measured, `changed_last_frame` whether the block's size also changed in the previous frame, `tolerance` the size under which two sizes are equal ([`measure_tolerance`]).
+
+## `craft_behavior::list_window`
+
+`ListWindow`: the scroll position of a long list whose rows are measured late, change size, come and go.
+
+- `craft_behavior::list_window::BuiltRows`: `pub struct BuiltRows<K> { pub range: Range<usize>, pub rows: Vec<PlacedRow<K>>, pub pending: Vec<K> }`. The rows of a [`ListWindow`] that intersect the view and its overscan ([`ListWindow::window`]).
+- `craft_behavior::list_window::ListPosition`: `pub enum ListPosition<K> { Row(RowAnchor<K>), End }`. Where a [`ListWindow`] stands.
+- `craft_behavior::list_window::ListWindow`: `pub struct ListWindow<K>`. The scroll position of a list of rows of any height, most of them out of view and not measured, for a log, a feed or a timeline of a hundred thousand rows.
+  - `pub fn new(view: f64, overscan: Overscan) -> Self`. A list without rows, in a view `view` points long, at its top.
+  - `pub fn end_anchored(mut self) -> Self`. The list starts at its end and follows it whenever the view is there.
+  - `pub fn end_aligned(mut self) -> Self`. Content shorter than the view lies at the view's bottom edge, not at its top.
+  - `pub fn len(&self) -> usize`. The number of rows.
+  - `pub fn is_empty(&self) -> bool`. Whether there are no rows.
+  - `pub fn index_of(&self, key: &K) -> Option<usize>`. The position of the row `key` in the list.
+  - `pub fn key_at(&self, at: usize) -> Option<&K>`. The key of the row at position `at`.
+  - `pub fn stamp(&self, key: &K) -> Option<u64>`. What the row `key` was measured for; `None` for one that is not measured or not in the list.
+  - `pub fn extents(&self) -> &ExtentIndex`. The extents of the rows, guesses included, for an [`ExtentLayout`](crate::ExtentLayout).
+  - `pub fn total(&self) -> f64`. The length of the content, guesses included.
+  - `pub fn offset(&self) -> f64`. How far the view's top edge lies from the start of the content, for a scroll bar.
+  - `pub fn position(&self) -> Option<ListPosition<K>>`. Where the list stands; `None` without rows.
+  - `pub fn at_end(&self) -> bool`. Whether the end of the content is in view, to within half a point.
+  - `pub fn follows_end(&self) -> bool`. Whether the end keeps its place while the content grows.
+  - `pub fn thumb(&self) -> (f64, f64)`. The scroll bar's thumb: how far along its way it stands, from 0 to 1, and how much of the bar it takes, 1 where the content fits the view.
+  - `pub fn window(&self) -> BuiltRows<K>`. The rows that intersect the view and its overscan, with their places.
+  - `pub fn take_measure_work(&mut self, most: usize) -> Vec<K>`. Up to `most` rows to measure ahead of need: those of the window first, then outward from it, two in the direction of the last scroll for one in the other.
+  - `pub fn scroll_by(&mut self, delta: f64)`. Scrolls by `delta` points, toward the end where it is above 0, up to the ends of the content.
+  - `pub fn reveal(&mut self, key: &K, align: RevealAlign) -> bool`. Scrolls until the row `key` shows as `align` says, as far as the content allows.
+  - `pub fn follow_end(&mut self)`. Scrolls to the end and follows it until the person scrolls away.
+  - `pub fn stop_following(&mut self)`. Stops following the end, without moving, until the view next comes to the end.
+  - `pub fn thumb_press(&mut self)`. The person takes hold of the scroll bar's thumb.
+  - `pub fn thumb_drag_to(&mut self, share: f64)`. The thumb, held by the person, is `share` of its way along the bar, from 0 to 1; without `thumb_press` before, this takes hold of it.
+  - `pub fn thumb_release(&mut self)`. The person lets go of the thumb, which goes back to showing the position.
+  - `pub fn set_view(&mut self, view: f64)`. The view is now `view` points long.
+  - `pub fn set_overscan(&mut self, overscan: Overscan)`. Builds rows this far past the view.
+  - `pub fn set_extent(&mut self, key: &K, extent: f32, stamp: u64) -> bool`. The row `key` is measured: `extent` points long, for what `stamp` names.
+  - `pub fn mark_pending<'a>(&mut self, keys: impl IntoIterator<Item = &'a K>) where K: 'a,`. The rows `keys` must be measured again.
+  - `pub fn mark_all_pending(&mut self)`. Every row must be measured again, as when the width of the list changed.
+  - `pub fn splice(&mut self, range: Range<usize>, rows: impl IntoIterator<Item = RowEntry<K>>) -> usize`. Replaces the rows at `range` with `rows`, and gives the number of rows added.
+- `craft_behavior::list_window::Overscan`: `pub struct Overscan { pub before: f64, pub after: f64 }`. How far past the view rows are built, in points, so that they are measured before they come into view.
+  - `pub fn new(before: f64, after: f64) -> Self`. `before` points before the view and `after` points after it.
+- `craft_behavior::list_window::PlacedRow`: `pub struct PlacedRow<K> { pub key: K, pub top: f64, pub extent: f32, pub stamp: Option<u64> }`. One row of a [`BuiltRows`].
+- `craft_behavior::list_window::RevealAlign`: `pub enum RevealAlign { Start, Center, End, Nearest }`. Where [`ListWindow::reveal`] puts a row.
+- `craft_behavior::list_window::RowAnchor`: `pub struct RowAnchor<K> { pub key: K, pub offset: f64 }`. The first row that intersects the view, with how far its top lies above the view's top edge: from 0 to less than its extent, and below 0 only where the content starts below the edge.
+- `craft_behavior::list_window::RowEntry`: `pub struct RowEntry<K>`. A row given to a [`ListWindow`], with its key and extent.
+  - `pub fn exact(key: K, extent: f32, stamp: u64) -> Self`. A measured row. `stamp` names what it was measured for, for example a hash of its content and width: the model only keeps it (`ListWindow::stamp`).
+  - `pub fn pending(key: K, guess: f32) -> Self`. A row not measured yet, about `guess` long.
 
 ## `craft_behavior::middle_scroll`
 

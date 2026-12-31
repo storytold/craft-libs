@@ -308,6 +308,7 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::keys` | The key table (spec 9.2): the one place that maps a key press to an intent and modifiers to `MoveMods` |
 | `craft_behavior::label_column` | `LabelColumn`: label-then-control geometry for one row |
 | `craft_behavior::layout_memory` | The tolerance rule of layout memory: when a measured size asks for a discard pass |
+| `craft_behavior::list_window` | `ListWindow`: the scroll position of a long list whose rows are measured late, change size, come and go |
 | `craft_behavior::middle_scroll` | The middle button's auto-scroll latch: the gesture state of one middle press |
 | `craft_behavior::monitor` | The connected monitors, as every window placement reads them |
 | `craft_behavior::motion` | The motion level an animation runs at |
