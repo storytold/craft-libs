@@ -83,6 +83,10 @@ theora-encode = ["craft-media/bitstream"]
 # Cinepak video decoder (`cinepak-decode`); the short name is a convenience aggregate.
 cinepak = ["cinepak-decode"]
 cinepak-decode = ["craft-media/bitstream"]
+# SMPTE VC-2 / Dirac Pro (SMPTE ST 2042-1): intra mezzanine decoder and encoder; `vc2-decode` or `vc2-encode` for one of them.
+vc2 = ["vc2-decode", "vc2-encode"]
+vc2-decode = ["craft-media/bitstream"]
+vc2-encode = ["craft-media/bitstream"]
 # Tiled AV1 fallback for frames that exceed the clean-room encoder's single-tile limits.
 av1-large-encode = ["av1-encode", "dep:rav1e"]
 # DV (IEC 61834-2, SMPTE ST 314): decoder of the 25 Mb/s and DVCPRO50 pictures; `dv` turns it on too.
