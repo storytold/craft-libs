@@ -26,6 +26,9 @@
 //! `open_new_file_without_list` creates a file with mode 0600 and no list, `replace_if_listed` replaces a new, empty file
 //! that got one, and `create_private_dir_where_kept` and `create_private_dir_all_where_kept` create folders with mode 0700
 //! and no list. On FAT32 and exFAT these succeed, and the volume keeps no permissions for the file or folder.
+//!
+//! On Linux and the other Unix systems `create_private_dir_where_kept`, `create_private_dir_all_where_kept` and
+//! `restrict_to_owner_where_kept` set the mode, so a program can call these three on every desktop system.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -38,6 +41,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod descriptor;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod unix;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub use unix::{create_private_dir_all_where_kept, create_private_dir_where_kept, restrict_to_owner_where_kept};
 
 #[cfg(target_os = "macos")]
 pub use macos::{
@@ -400,7 +408,7 @@ pub fn create_private_dir_all_where_kept(dir: &std::path::Path) -> std::io::Resu
 }
 
 /// [`std::fs::create_dir_all`] with `create` for each folder that does not exist yet.
-#[cfg(any(test, windows, target_os = "macos"))]
+#[cfg(any(test, windows, unix))]
 fn create_dir_all_with(dir: &std::path::Path, mut create: impl FnMut(&std::path::Path) -> std::io::Result<()>) -> std::io::Result<()> {
     // A relative path ends in an empty one, the current folder.
     let missing: Vec<_> = dir.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.is_dir()).collect();
