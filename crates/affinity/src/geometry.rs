@@ -4,8 +4,6 @@
 use crate::model::{Affine, Path, Point, Reader, SubPath};
 use crate::stream::{ObjId, Tag, Value};
 
-/// Nodes per curve object.
-const MAX_NODES: usize = 4_000_000;
 /// A shared-object stream is bounded, but a compound graph can expand exponentially. Count
 /// each visit and each curve record / generated contour / transformed segment across the whole
 /// outline, including repeated references. Match the document reader's nesting limit.
@@ -15,6 +13,7 @@ const MAX_OUTLINE_VISITS: usize = 100_000;
 struct OutlineBudget {
     active: Vec<ObjId>,
     visits: usize,
+    /// What is left of [`Limits::max_outline_nodes`](crate::Limits::max_outline_nodes).
     work: usize,
     failed: bool,
 }
@@ -48,7 +47,8 @@ impl OutlineBudget {
 /// The node-space outline of a curve, shape or compound node, and whether it fills even-odd.
 /// Instances (master-page or symbol copies) take the geometry of their master.
 pub(crate) fn outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine) -> Option<(Path, bool)> {
-    let mut budget = OutlineBudget { active: Vec::new(), visits: MAX_OUTLINE_VISITS, work: MAX_NODES, failed: false };
+    let work = r.archive.limits().max_outline_nodes;
+    let mut budget = OutlineBudget { active: Vec::new(), visits: MAX_OUTLINE_VISITS, work, failed: false };
     bounded_outline(r, id, class, world, &mut budget)
 }
 
@@ -172,8 +172,8 @@ fn curves(r: &mut Reader, crvs: ObjId, budget: &mut OutlineBudget) -> Option<Pat
         };
         let Value::Array(records) = fields.next()? else { return None };
         seen = seen.checked_add(records.len())?;
-        if seen > MAX_NODES {
-            budget.fail(r, "curves with more than four million nodes")?;
+        if seen > r.archive.limits().max_outline_nodes {
+            budget.fail(r, "curves with more nodes than one outline may have")?;
         }
         budget.spend(r, records.len())?;
         let anchors = anchors(records)?;

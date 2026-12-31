@@ -27,7 +27,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::pointer;
@@ -37,9 +37,9 @@ use egui::{Pos2, Rect, Response};
 use kurbo::ParamCurve as _;
 
 use hit_test::{Shown, nearest_on_screen, other_handles, shown_handles};
-pub(crate) use mark::paint_mark;
 pub use mark::{AnchorsShown, HitMark, SegmentMark};
 use mark::{Fill, Halo, Mark, MarkLooks, segment_path};
+pub(crate) use mark::{halo_side, paint_mark};
 use model::SelectedAnchors;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) use model::reads;
@@ -63,9 +63,9 @@ const ADD_ANCHOR_REACH: f32 = 5.0;
 /// the AccessKit tree either) (VectorCraft's `OVERLAY_MAX_ANCHORS`).
 pub const MAX_ANCHORS: usize = 100_000;
 
-/// What a Direct Selection anchor drag snaps to: guides and the grid, not layers, the document's bounds and centre or
-/// the selection.
-fn anchor_snap_kinds() -> SnapKinds {
+/// What a Direct Selection anchor drag and Convert Point's handle drags snap to: guides and the grid, not layers, the
+/// document's bounds and centre or the selection.
+fn guide_snap_kinds() -> SnapKinds {
     [SnapKind::Bounds, SnapKind::Center, SnapKind::LayerEdge, SnapKind::LayerCenter, SnapKind::Selection]
         .into_iter()
         .fold(SnapKinds::ALL, SnapKinds::without)
@@ -115,7 +115,9 @@ pub enum BezierTool {
     /// ([`CanvasSpace::precise`]).
     AddAnchor,
     /// Delete Anchor Point: a click on an anchor reports [`delete`](BezierOutput::delete) of that anchor; ⌥ makes it
-    /// Add Anchor Point, except that a ⌥ click on an anchor selects its whole subpath. Hover: the anchor mark.
+    /// Add Anchor Point, except that a ⌥ click on an anchor selects its whole subpath, and with only ⌥ held a drag from
+    /// it moves a copy of the subpath ([`PathEdit::DuplicateSubpath`]; nothing on a path that takes no copies, or when ⇧,
+    /// Ctrl or ⌘ was held at the press). Hover: the anchor mark.
     DeleteAnchor,
     /// The Pen's Auto Add/Delete while no path is being drawn: Add on a segment, Delete on an anchor that is not an
     /// open subpath's end (the pen draft takes those), no ⌥ swap, no marquee. Presses on empty canvas are left to the
@@ -123,7 +125,8 @@ pub enum BezierTool {
     AutoAddDelete,
     /// The Curvature Pen on finished paths: an anchor drags with the curve reflowing ([`PathEdit::MoveCurvature`]);
     /// a segment gets a smooth anchor that drags the same way ([`PathEdit::InsertCurvature`]); a double-click on an
-    /// anchor toggles smooth and corner ([`PathEdit::ToggleCurvature`]). Empty canvas is left to the pen draft.
+    /// anchor toggles smooth and corner ([`PathEdit::ToggleCurvature`]), and so does a click with ⌥ alone, whose drag
+    /// moves the anchor as a corner. Empty canvas is left to the pen draft.
     /// Arrows move the selected anchors, Enter toggles the picked one.
     Curvature,
 }
@@ -274,8 +277,12 @@ enum Target {
         /// Space moves the anchor with its handles, as in Add Anchor's drag.
         carried: Carried,
     },
+    /// Convert Point's press on an anchor that is not drawn ([`BezierOverlay::hidden_anchor_move`]): a drag moves the
+    /// anchor, grabbed at `from`, as Direct Selection does, and a click converts it.
+    ConvertHidden { path: u64, knot: KnotRef, from: Point },
     /// The Curvature tool's drag of one anchor, grabbed at `from`.
-    CurvatureMove { path: u64, knot: KnotRef, from: Point },
+    /// `corner`: ⌥ alone was held at the press, so a click toggles the anchor and a drag makes it a corner.
+    CurvatureMove { path: u64, knot: KnotRef, from: Point, corner: bool },
     /// The Curvature tool's insert into `segment` at `t`, dragged from `from`, the point of the curve at `t`.
     CurvatureInsert { path: u64, segment: KnotRef, t: f64, from: Point },
     /// Add Anchor's insert (also Auto Add/Delete's) into `segment` at `t`, dragged from `from`, the point of the curve
@@ -284,13 +291,14 @@ enum Target {
     /// Add Anchor's drag from a segment: `from` stays the original curve point, while Space moves the anchor with
     /// both handles (`carried`); `in_ctrl` is the in handle ⌥ left once it broke the pair.
     Pull { path: u64, segment: KnotRef, t: f64, from: Point, in_ctrl: Option<Point>, carried: Carried },
-    /// An ⌥ drag on a segment, or on the anchor `grabbed` under Add Anchor: a copy of `subpath` dragged from `from`, the
-    /// grabbed point.
+    /// An ⌥ drag on a segment, or on the anchor `grabbed` under Add Anchor and Delete Anchor: a copy of `subpath` dragged
+    /// from `from`, the grabbed point. A click on `grabbed` under Delete Anchor is a [`Target::Pick`]'s.
     Duplicate { path: u64, subpath: usize, from: Point, grabbed: Option<KnotRef> },
-    /// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath, a drag does nothing.
+    /// ⌥ with Delete Anchor on an anchor whose drag copies nothing (⇧, Ctrl or ⌘ held too, or a path that takes no
+    /// copies): a click picks the anchor's whole subpath, a drag does nothing.
     /// Reported on the click's release, so a drag selects nothing.
     Pick { path: u64, knot: KnotRef },
-    /// The second click of a double-click on an anchor: a toggle on release, never a drag.
+    /// The second click of a double-click on an anchor, without ⌥ alone: a toggle on release, never a drag.
     Toggle { path: u64, knot: KnotRef },
     /// A press on the empty canvas under Direct Selection: a marquee.
     Marquee,
@@ -676,11 +684,18 @@ pub struct BezierOverlay<'a> {
     /// Snapping stays the canvas's, in the document; the AccessKit values are document positions.
     #[prop(name = "object_transform")]
     object: Affine,
-    /// Direct Selection's unmodified segment drag keeps the two facing handle directions.
-    /// Off by default and latched at the press. Modifier presses and passes keep the ordinary
-    /// bend; handles, other tools, straight segments and unmeasured fallback cases are unchanged.
+    /// Direct Selection's unmodified segment drag keeps the two facing handles on their own lines and changes only their
+    /// lengths. Off by default and latched at the press. Modifier presses and passes keep the ordinary bend; handles,
+    /// other tools and straight segments are unchanged.
     #[prop]
     constrain_path_dragging: bool,
+    /// Convert Point only: a press without modifiers on an anchor the selection does not
+    /// [show](PathSelection::shows) drags that anchor instead of pulling its handles out, and draws the path's anchors
+    /// (photocraft#12743). The press chooses, so a key pressed during the drag does not turn it into a conversion. A
+    /// click still converts, and so does a drag from either end of an open subpath. A click on empty canvas hides the
+    /// anchors of the selection's path; the host sees both in [`BezierOutput::select`]. Off by default.
+    #[prop]
+    hidden_anchor_move: bool,
     /// The host's revision of the paths: the host changes it whenever a path changes, the overlay's own edits included.
     /// While it and everything else the drawing depends on stay the same, the overlay keeps its layout and the paths'
     /// flattened outlines from pass to pass instead of building them again. Without it they are built every pass.
@@ -748,6 +763,7 @@ impl<'a> BezierOverlay<'a> {
             anchor_tip: None,
             object: Affine::IDENTITY,
             constrain_path_dragging: false,
+            hidden_anchor_move: false,
             revision: None,
             anchor_reach_px: None,
             alt_takes_subpath: false,
@@ -1049,8 +1065,8 @@ impl<'a> BezierOverlay<'a> {
     }
 
     /// The target a press drags: for the tools that act on the press ([`BezierTool::clicks`]) an insert into a
-    /// segment they add to, a segment Delete Anchor drags, an anchor or handle Add Anchor edits, or the ⌥ pick of a
-    /// subpath, else nothing; for the others [`target`](Self::target).
+    /// segment they add to, a segment Delete Anchor drags, an anchor or handle Add Anchor edits, the ⌥ copy of an
+    /// anchor's subpath or the ⌥ pick of it, else nothing; for the others [`target`](Self::target).
     fn press_target(&mut self, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath]) -> Target {
         if !self.tool.clicks() {
             return self.target(hit, start, mods, paths);
@@ -1072,10 +1088,15 @@ impl<'a> BezierOverlay<'a> {
             // Add Anchor selects and edits the anchors and handles a path has, as Direct does (PhotoCraft #12708).
             BezierHit::Handle { .. } if self.tool == BezierTool::AddAnchor => self.target(hit, start, mods, paths),
             BezierHit::Anchor { .. } if self.tool == BezierTool::AddAnchor && !mods.alt => self.target(hit, start, mods, paths),
-            // With only ⌥ a drag from an anchor copies its subpath (PhotoCraft #33085). The press selects nothing: a click
-            // on the anchor, and a press with ⌘, Ctrl or ⇧ held too, were not measured and do nothing (PhotoCraft #12709).
+            // With only ⌥ a drag from an anchor copies its subpath (PhotoCraft #33085, #33470). The press selects nothing. A
+            // click on the anchor picks its subpath under Delete Anchor; under Add Anchor it was not measured and does
+            // nothing (PhotoCraft #12709). A drag with ⌘, Ctrl or ⇧ held too was not measured and does nothing.
             BezierHit::Anchor { path, knot }
-                if self.tool.takes_subpath(mods) && !mods.cmd && !mods.ctrl && !mods.shift && Self::path(paths, path).is_some_and(|p| p.copies) =>
+                if (self.tool.takes_subpath(mods) || self.tool.picks_subpath(mods))
+                    && !mods.cmd
+                    && !mods.ctrl
+                    && !mods.shift
+                    && Self::path(paths, path).is_some_and(|p| p.copies) =>
             {
                 let from = Self::path(paths, path).and_then(|p| p.knot(knot)).map_or(Point::ZERO, |k| k.anchor);
                 Target::Duplicate { path, subpath: knot.subpath, from, grabbed: Some(knot) }
@@ -1109,10 +1130,11 @@ impl<'a> BezierOverlay<'a> {
             }
             (BezierTool::Curvature, BezierHit::Anchor { path, knot }) => {
                 self.report.select = Some(self.selecting(path, vec![knot], None));
-                if start.clicks == 2 {
+                let corner = mods == Mods::ALT;
+                if start.clicks == 2 && !corner {
                     Target::Toggle { path, knot }
                 } else {
-                    Target::CurvatureMove { path, knot, from: knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor) }
+                    Target::CurvatureMove { path, knot, from: knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor), corner }
                 }
             }
             (BezierTool::Curvature, BezierHit::Segment { path, segment, t }) => {
@@ -1141,7 +1163,13 @@ impl<'a> BezierOverlay<'a> {
                 }
             }
             (BezierTool::Convert | BezierTool::DirectConvert, BezierHit::Anchor { path, knot }) => {
-                self.report.select = Some(self.selecting(path, vec![knot], None));
+                let interior = Self::path(paths, path).and_then(|p| p.subpaths.get(knot.subpath)).is_some_and(|s| Self::interior(s, knot));
+                let selection = self.selecting(path, vec![knot], None);
+                if self.moves_hidden_anchors() && mods == Mods::default() && interior && !self.selection.shows(path, knot.subpath) {
+                    self.report.select = Some(selection.shown(None));
+                    return Target::ConvertHidden { path, knot, from: knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor) };
+                }
+                self.report.select = Some(selection);
                 // ⌥ held at a press on a corner anchor: the drag pulls out one handle and the other
                 // stays where it is (PhotoCraft #12740, measured on a closed corner square). The
                 // presses the issue lists as not measured keep today's mirrored pair: a smooth
@@ -1149,7 +1177,6 @@ impl<'a> BezierOverlay<'a> {
                 // the ⌥ is the one of ⌘⌥ that made the tool Convert Point, so its drag pulls the pair.
                 let pressed = knot_at(path, knot);
                 let corner = pressed.is_some_and(|k| !k.smooth);
-                let interior = Self::path(paths, path).and_then(|p| p.subpaths.get(knot.subpath)).is_some_and(|s| Self::interior(s, knot));
                 let alt_is_convert_own = self.tool == BezierTool::Convert && mods.alt;
                 let carried = Carried::new(pressed.map_or(Point::ZERO, |k| k.out_ctrl), start.origin);
                 Target::Convert { path, knot, alone: alt_is_convert_own && !mods.shift && corner && interior, carried }
@@ -1235,19 +1262,29 @@ impl<'a> BezierOverlay<'a> {
         let delta = view.to_object(pointer) - view.to_object(origin);
         // ⇧ keeps an anchor or segment move on the axis within the axis band and on the diagonal past it, as the Line tool does.
         let locked = |delta: Vec2| if mods.shift { axis_or_diagonal(Point::ZERO, Point::ZERO + delta).to_vec2() } else { delta };
-        let snapped = |p: Point| view.snapped(snap, p, mods);
+        // The handles Convert Point pulls out or drags snap to guides only (photocraft#33382), as Direct Selection's anchor
+        // drag does; Direct Selection's handles and the other tools snap to every kind.
+        let kinds = match target {
+            Target::Convert { .. } => guide_snap_kinds(),
+            Target::Handle { .. } if tool.converts_handles() => guide_snap_kinds(),
+            _ => SnapKinds::ALL,
+        };
+        let snapped = |p: Point| view.snapped(snap, p, mods, kinds);
         // Direct Selection's anchor drag snaps to guides only (photocraft#19821), not to layers, the document's bounds or
-        // the selection; the grid was not measured and stays. Handles and the other tools snap to every kind. The point
-        // snaps in the document and comes back in the object's coordinates, as `snapped` does.
+        // the selection; the grid was not measured and stays. The point snaps in the document and comes back in the
+        // object's coordinates, as `snapped` does.
         let anchor_snapped = |p: Point| match snap {
             Some(snap) if tool.direct() => {
-                view.document_to_object(snap.point(view.to_document(p), mods, GestureSnap::default().kinds(anchor_snap_kinds())).0)
+                view.document_to_object(snap.point(view.to_document(p), mods, GestureSnap::default().kinds(guide_snap_kinds())).0)
             }
             _ => snapped(p),
         };
         Some(match target {
             Target::Anchors { path, anchors, from } => {
                 PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: anchor_snapped(*from + locked(delta)) - *from }
+            }
+            &Target::ConvertHidden { path, knot, from } => {
+                PathEdit::MoveAnchors { path, anchors: vec![knot], by: anchor_snapped(from + locked(delta)) - from }
             }
             &Target::Subpath { path, subpath, from } => PathEdit::MoveSubpath { path, subpath, by: snapped(from + locked(delta)) - from },
             &Target::Handle { path, knot, side, from, anchor } => {
@@ -1265,8 +1302,8 @@ impl<'a> BezierOverlay<'a> {
             &Target::Convert { path, knot, alone, carried } => {
                 PathEdit::Convert { path, knot, by: carried.by, out: Some(snapped(view.to_object(pointer))), alone }
             }
-            &Target::CurvatureMove { path, knot, from } => {
-                PathEdit::MoveCurvature { path, anchors: vec![knot], by: snapped(from + locked(delta)) - from }
+            &Target::CurvatureMove { path, knot, from, corner } => {
+                PathEdit::MoveCurvature { path, anchors: vec![knot], by: snapped(from + locked(delta)) - from, corner }
             }
             &Target::CurvatureInsert { path, segment, t, from } => {
                 PathEdit::InsertCurvature { path, segment, t, by: snapped(from + locked(delta)) - from }
@@ -1356,6 +1393,11 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
+    /// Whether the tool is a Convert Point whose host opted into [`hidden_anchor_move`](Self::hidden_anchor_move).
+    fn moves_hidden_anchors(&self) -> bool {
+        self.tool == BezierTool::Convert && self.hidden_anchor_move
+    }
+
     /// The selection with no anchor or segment selected: the path stays the one being edited.
     fn deselected(&self) -> PathSelection {
         match self.selection.path {
@@ -1395,17 +1437,19 @@ impl<'a> BezierOverlay<'a> {
         Some(self.selecting(path, anchors, None))
     }
 
-    /// The pointer on the canvas background under Add Anchor and Delete Anchor: their cursor, and a press or click off
-    /// the paths, and a secondary click there.
+    /// The pointer on the canvas background under Add Anchor, Delete Anchor and a Convert Point that moves hidden
+    /// anchors: their cursor, and a press or click off the paths, and a secondary click there.
     fn run_empty(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, has_paths: bool) {
-        if !matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) {
-            return;
-        }
+        let tool = match self.tool {
+            BezierTool::AddAnchor => PathTool::AddAnchor,
+            BezierTool::DeleteAnchor => PathTool::DeleteAnchor,
+            BezierTool::Convert if self.hidden_anchor_move => PathTool::ConvertPoint,
+            _ => return,
+        };
         let Some(result) = cx.part_if_declared(EMPTY) else { return };
         let (press, hover) = (result.press, cx.hover_pos(EMPTY));
         // The part covers the canvas background, so it owns the cursor the host tool shows off the paths too.
         if hover.is_some() {
-            let tool = if self.tool == BezierTool::AddAnchor { PathTool::AddAnchor } else { PathTool::DeleteAnchor };
             cx.cursor(Cursor::Painted(cursor_of(tool, press.mods, space.precise(), has_paths)), CursorPriority::Part);
         }
         if let Some(at) = context_click(&press) {
@@ -1420,6 +1464,9 @@ impl<'a> BezierOverlay<'a> {
         }
         if matches!(press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Primary) {
             self.report.clicked_empty = true;
+            if self.moves_hidden_anchors() && press.mods == Mods::default() {
+                self.report.select = Some(self.deselected().shown(Some(Vec::new())));
+            }
         }
     }
 
@@ -1634,8 +1681,10 @@ impl<'a> BezierOverlay<'a> {
             if let Some(edit) = Self::edit_pulled(self.tool, &mut target, at) {
                 self.propose(cx, &held.start, edit);
             }
-            // The copy is what was dragged: it ends up selected, not the source.
-            if let Target::Duplicate { path, subpath, .. } = held.target {
+            // The copy is what was dragged: it ends up selected, not the source. Escape during the drag made no copy.
+            if let Target::Duplicate { path, subpath, .. } = held.target
+                && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            {
                 self.report.select = Some(self.copied(&held.start, path, subpath));
             }
             cx.commit();
@@ -1643,8 +1692,14 @@ impl<'a> BezierOverlay<'a> {
         }
         match held.target {
             // The flag means nothing for the click: `None` is a corner either way, today's click.
-            Target::Convert { path, knot, .. } => self.set_always(cx, &held.start, PathEdit::convert(path, knot, None, false)),
+            Target::Convert { path, knot, .. } | Target::ConvertHidden { path, knot, .. } => {
+                self.set_always(cx, &held.start, PathEdit::convert(path, knot, None, false))
+            }
             Target::Toggle { path, knot } => self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot }),
+            // A press past the slop is no click, also when its release came before its drag could start.
+            Target::CurvatureMove { path, knot, corner: true, .. } if click => {
+                self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot });
+            }
             Target::CurvatureInsert { path, segment, t, .. } => {
                 self.set(cx, &held.start, PathEdit::InsertCurvature { path, segment, t, by: Vec2::ZERO });
                 self.report.select = Some(self.inserted(path, segment));
@@ -1654,12 +1709,18 @@ impl<'a> BezierOverlay<'a> {
                 self.report.select = Some(self.inserted(path, segment));
             }
             // A click without a drag (a press past the slop is no click) picks the anchor's whole subpath.
-            Target::Pick { path, knot } if click => {
-                let anchors = Self::subpath_anchors(paths, path, knot.subpath);
-                self.report.select = Some(self.selecting(path, anchors, None));
+            Target::Pick { path, knot } if click => self.pick_subpath(paths, path, knot),
+            Target::Duplicate { path, grabbed: Some(knot), .. } if click && held.tool == BezierTool::DeleteAnchor => {
+                self.pick_subpath(paths, path, knot);
             }
             _ => {}
         }
+    }
+
+    /// Selects every anchor of the subpath of `knot`.
+    fn pick_subpath(&mut self, paths: &[EditPath], path: u64, knot: KnotRef) {
+        let anchors = Self::subpath_anchors(paths, path, knot.subpath);
+        self.report.select = Some(self.selecting(path, anchors, None));
     }
 
     /// The keys of the focused overlay: picking parts, select all, nudges, Insert, Delete, Enter and Escape.
@@ -1731,7 +1792,7 @@ impl<'a> BezierOverlay<'a> {
                     {
                         let anchors = self.selection.anchors.clone();
                         let edit = if self.tool == BezierTool::Curvature {
-                            PathEdit::MoveCurvature { path, anchors, by }
+                            PathEdit::MoveCurvature { path, anchors, by, corner: false }
                         } else {
                             PathEdit::MoveAnchors { path, anchors, by }
                         };
@@ -1964,14 +2025,16 @@ impl Component for BezierOverlay<'_> {
                 .priority(HitPriority::new(HitLevel::Background, 0))
                 .pointer_only("⌘A selects every anchor and the arrows move the selected anchors");
         }
-        if matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) && (!scene.limited || self.tool == BezierTool::DeleteAnchor) {
+        let takes_empty = matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) || self.moves_hidden_anchors();
+        if takes_empty && (!scene.limited || self.tool == BezierTool::DeleteAnchor) {
             // Hidden or limited anchors still identify an editable target for its cursor, without taking clicks.
             // `CONTEXT_CLICK`: the part covers the canvas, so a secondary press it did not capture would reach no one.
             let sense = if scene.limited { Sense::HOVER } else { Sense::CLICK.union(Sense::CONTEXT_CLICK) };
-            cx.part(EMPTY, HitShape::Rect(rect))
-                .sense(sense)
-                .priority(HitPriority::new(HitLevel::Background, 0))
-                .pointer_only("Escape leaves the paths, as a press off them does");
+            let by_key = match self.tool {
+                BezierTool::Convert => "Escape deselects, as a click off the paths does",
+                _ => "Escape leaves the paths, as a press off them does",
+            };
+            cx.part(EMPTY, HitShape::Rect(rect)).sense(sense).priority(HitPriority::new(HitLevel::Background, 0)).pointer_only(by_key);
         }
         let arrival = self.selection.path.zip(self.selection.anchors.first().copied());
         let arrives = |item: &Item| item.kind == Kind::Anchor && item.shown && arrival == Some((item.key, item.knot));
@@ -1988,7 +2051,10 @@ impl Component for BezierOverlay<'_> {
             let keyboard = item.kind != Kind::Segment && item.shown;
             let selected = item.kind == Kind::Anchor && scene.selected.has_anchor(item.key, item.knot);
             let part = cx.part(item.part(), item.shape.clone()).priority(item.priority());
-            let part = if press { part.sense(PRESS) } else { part };
+            // A click on a handle's end changes nothing and a drag moves it by the pointer's travel, so a long hold may
+            // start the drag; a click on an anchor or a segment selects or edits it.
+            let hold = if matches!(item.kind, Kind::Handle(_)) { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let part = if press { part.sense(PRESS | hold) } else { part };
             // A press goes to the parts of the pass before it, so this one is declared before ⌥ is down: ⌥ and the button
             // can arrive in one pass. The open press on it goes on when ⌥ is let go.
             let part = if alt && !(held.is_some() && self.subpath_pass) { part.primary_modifiers(Mods::ALT) } else { part };
@@ -2084,17 +2150,18 @@ impl Component for BezierOverlay<'_> {
         let painter = ui.content_painter(cx);
         let draw = ui.draw();
         let handle_style = options.map_or(HandleStyle::Solid, |options| options.handles);
-        let mut anchor_look = style.anchor.clone();
+        let (mut anchor_look, mut control_look) = (style.anchor.clone(), style.control.clone());
         if let Some(side) = options.and_then(|options| options.anchor_size) {
-            anchor_look.side = side;
+            (anchor_look.side, control_look.side) = (side, side);
         }
-        // A handle end is a dot as wide as the anchor square, a large one as wide as the anchor under the pointer.
-        let mut control_look = style.control.clone();
-        control_look.side = if handle_style == HandleStyle::Large { style.close.side } else { anchor_look.side };
+        // A large handle end is a dot as wide as the anchor under the pointer.
+        if handle_style == HandleStyle::Large {
+            control_look.side = style.close.side;
+        }
         // A hollow end is filled as an unselected anchor and outlined; a solid or large one is a dot in the path's
         // colour with no outline, and takes the anchor's hover and pressed fills.
         let hollow = handle_style == HandleStyle::Hollow;
-        let handle_fill = &style.anchor.fill;
+        let handle_fill = &style.control.fill;
         let circles = self.anchors == AnchorsShown::Curvature;
         // A direction handle: its line from the anchor and its end dot.
         let handle_mark = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| Mark {
@@ -2104,10 +2171,10 @@ impl Component for BezierOverlay<'_> {
             fill,
             color: path.color,
         };
-        // The path's thickness is a document width; without one the lines take the theme's widths. A path with a
+        // The path's thickness is a document width; without one the lines take the style's widths. A path with a
         // thickness and no colour of its own keeps that width in the theme's line colour.
         let line = |shape: &PaintShape, segment: bool, color: Option<Srgba>| {
-            let named = if segment { StrokeWidth::Thick } else { StrokeWidth::Medium };
+            let named = DataWidth::points(if segment { style.segment_width } else { style.line_width });
             match (color, thickness) {
                 (color, Some(thickness)) => {
                     let ink = color.map_or(DataColor::new(style.line.egui()), |color| DataColor::new(color.into()));

@@ -103,6 +103,9 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
         |ctx, &(node, owner, part, focusable, numeric)| register_node(ctx, node, owner, part, focusable, numeric),
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
+    // A node drawn while its layer fades out takes no request from the next pass on: a stale Focus cannot move the
+    // focus the user has left the layer for.
+    let exiting = crate::runtime::overlay::drawing_exiting(ctx);
     current(ctx, |stage| {
         stage.nodes.insert(
             node_key(node),
@@ -119,6 +122,7 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
                 toggle: None,
                 item: None,
                 inert: false,
+                exiting,
             },
         );
     });

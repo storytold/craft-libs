@@ -106,6 +106,15 @@ fn page_with_kerning_case_position_and_roman_alignment(ui: &mut Ui, _: &mut Stor
 }
 
 #[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_of_a_paragraph_style_dialog_without_checks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = [StyleAttribute::Font, StyleAttribute::Size, StyleAttribute::Color, StyleAttribute::Underline, StyleAttribute::Align];
+    let mut values = StyleOptionValues::new("Heading", character_values());
+    values.paragraph = Some(paragraph_values());
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Paragraph Style Options", &values, &rows, &families, &styles).page("Basic Character Formats").unchecked().show(ui).into()
+}
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
 fn page_with_the_scales_baseline_shift_and_language(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let rows = [StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language];
     let mut character = character_values();
@@ -117,6 +126,20 @@ fn page_with_the_scales_baseline_shift_and_language(ui: &mut Ui, _: &mut StoryDa
     TextStyleOptions::new("Character Style Options", &values, &rows, &families, &styles)
         .page("Advanced Character Formats")
         .languages(&languages)
+        .show(ui)
+        .into()
+}
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_whose_unset_attributes_look_blank(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut character = character_values();
+    character.style = None;
+    let mut values = StyleOptionValues::new("Emphasis", character);
+    values.included = vec![StyleAttribute::Tracking, StyleAttribute::FauxItalic];
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Character Style Options", &values, &StyleAttribute::CHARACTER, &families, &styles)
+        .page("Basic Character Formats")
+        .blank_unset()
         .show(ui)
         .into()
 }

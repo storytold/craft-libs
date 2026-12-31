@@ -98,6 +98,9 @@ pub struct TextOutcome<V> {
     /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
     /// that meets such a draft is not reported.
     pub rejected: bool,
+    /// Enter met a draft that is not a value and the part let go of it (`TextOptions::cancel_rejected_submit`), in this
+    /// pass. Focus that leaves such a draft, with a press elsewhere or Tab, is not reported.
+    pub refused: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -119,6 +122,7 @@ impl<V> TextOutcome<V> {
             invalid: false,
             committed: None,
             rejected: false,
+            refused: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,

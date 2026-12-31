@@ -38,10 +38,11 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FooterBarStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// Draws the rule along the top edge.
-    rule: bool,
+    pub rule: bool,
 }
 
 /// A footer region's content: its body is the caller's closure, and each member is its own Tab stop, in display order.
@@ -278,8 +279,9 @@ impl FooterAction {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropActionStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop slot reports.
@@ -544,6 +546,8 @@ pub struct FooterButton {
     role: DialogRole,
     tag: Option<Id>,
     letter: Option<char>,
+    /// The bare letter presses nothing; only Alt with it does (`access_key`).
+    alt_only: bool,
     chord: Option<Chord>,
     enabled: bool,
     shown: bool,
@@ -596,6 +600,7 @@ impl FooterButton {
             role,
             tag: None,
             letter: None,
+            alt_only: false,
             chord: None,
             enabled: true,
             shown: true,
@@ -689,6 +694,18 @@ impl FooterButton {
     #[must_use]
     pub const fn letter(mut self, letter: char) -> Self {
         self.letter = Some(letter);
+        self.alt_only = false;
+        self
+    }
+
+    /// The letter that activates the button with Alt on Windows and Linux, as [`letter`](Self::letter) does, while the
+    /// bare letter does nothing: for a dialog whose fields take typed letters, or an answer a stray letter must not
+    /// give. The label underlines the letter while Alt is held. On macOS, where Option types characters, the button has
+    /// no letter.
+    #[must_use]
+    pub const fn access_key(mut self, letter: char) -> Self {
+        self.letter = Some(letter);
+        self.alt_only = true;
         self
     }
 
@@ -920,6 +937,11 @@ impl FooterBar {
         }
     }
 
+    pub(crate) fn button_gap(mut self, gap: crate::contract::Gap) -> Self {
+        self.props = self.props.body_gap(gap);
+        self
+    }
+
     /// The members stay on one line in the bar and do not continue on a new line when they do not fit: a dialog's side
     /// buttons standing in a row in a short window, which measures the row at its one-line width to decide whether the
     /// row fits beside the body.
@@ -986,12 +1008,14 @@ impl FooterBar {
     /// placed there by [`at_start`](FooterBar::at_start), under the same rule: a preset panel's size slider, a filter
     /// dialog's Preview box. `leading` gets the bar's body context. Returns what `leading` returned on its last run.
     /// The end group moves below the leading controls when they cannot fit beside its wrapped members, or when its
-    /// wrapped members would take three lines or more beside them.
+    /// wrapped members would take three lines or more beside them. Dialog buttons that do not fit beside the leading
+    /// controls on one line, with the labels of those controls whole, also move below them when they fit one line there.
     pub fn show_footer_leading<R>(self, ui: &mut Ui, leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> (FooterOutput, Option<R>) {
         self.show_footer_with(ui, Some(leading))
     }
 
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
+        self = self.with_changes(ui);
         let content = std::mem::take(&mut self.content);
         let action_key = self.automation_key_ref().map(str::to_owned);
         let owner_key = self.owner_key.clone();
@@ -1008,12 +1032,16 @@ impl FooterBar {
             // held in the flow (`show_end_group`).
             self.props.layout = self.props.layout.clone().align(RowAlign::Start);
         }
-        if matches!(content, Content::Buttons(_)) && !column && leading.is_none() && Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start
-        {
-            // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only where
-            // that runs out, not at the dialog's paragraph line.
-            self.props.layout = self.props.layout.clone().align(RowAlign::Start);
-            self.props = self.props.wrap_width(crate::contract::WrapWidth::Room);
+        if matches!(content, Content::Buttons(_)) && !column && leading.is_none() {
+            if Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start {
+                // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only
+                // where that runs out, not at the dialog's paragraph line.
+                self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+                self.props = self.props.wrap_width(crate::contract::WrapWidth::Room);
+            } else {
+                // Buttons on more lines end each line at the end edge, so the last one stands in the dialog's corner.
+                self.props.layout = self.props.layout.clone().align(RowAlign::EndEachLine);
+            }
         }
         if matches!(content, Content::Actions(_)) {
             if all_start {
@@ -1050,7 +1078,7 @@ impl FooterBar {
                     }
                     show_actions(ui, actions, 0..start, &mut shown, base, key);
                     if start < actions.len() {
-                        show_end_group(ui, bar, end, false, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
+                        show_end_group(ui, bar, end, None, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
                     }
                 } else {
                     show_actions(ui, actions, from_end(), &mut shown, None, key);
@@ -1117,7 +1145,7 @@ impl FooterBar {
                         if let Some(tip) = tip {
                             widget = widget.tooltip(TooltipSpec::new(tip.clone()).disabled_text(tip));
                         }
-                        if let Some(letter) = button.letter {
+                        if let Some(letter) = button.letter.filter(|_| !button.alt_only || os != Os::Mac) {
                             widget = widget.access_key(letter.to_ascii_uppercase());
                         }
                         if focus_at == Some(at) {
@@ -1135,7 +1163,7 @@ impl FooterBar {
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }
-                        widgets.push((at, widget));
+                        widgets.push((at, widget.with_changes(ui)));
                     }
                     if !column && !one_line && widgets.len() > 1 {
                         // Every button in a row is as wide as the widest: each keeps room for the widest one's label, as
@@ -1171,7 +1199,7 @@ impl FooterBar {
                         // Windows and Linux dialogs also take Alt with the letter, as their mnemonics do; on macOS Option
                         // with a letter types a character.
                         let key = button.letter.and_then(Key::from_char);
-                        let letter = key.map(Chord::plain).filter(|_| lettered);
+                        let letter = key.map(Chord::plain).filter(|_| lettered && !button.alt_only);
                         let alt = key.map(|key| Chord::new(Mods::ALT, key)).filter(|_| chorded && os != Os::Mac);
                         let modified = button.chord.filter(|_| chorded);
                         let chords = letter.into_iter().chain(alt).chain(modified);
@@ -1197,12 +1225,27 @@ impl FooterBar {
                         };
                         with_values(ui, beside_buttons, |ui| leading(ui, bar))
                     };
-                    let ran = run_leading(ui, bar, end, &mut leading);
                     let probe = !matches!(end, EndGroup::Show { .. });
+                    let room = ui.max_rect().width();
+                    let mut width = |name: &str, proposal| {
+                        let line = Row::new().id(bar.id.with(name));
+                        line.with_changes(ui).measure_in(ui, proposal, |ui, _| drop(run_leading(ui, bar, end, &mut leading))).x
+                    };
+                    let widths = match end {
+                        EndGroup::Probe { .. } => {
+                            let whole = width("footer.leading_line", Proposal::Width(crate::contract::MAX_EXTENT));
+                            // The least only matters for controls that take more than one line of the bar.
+                            let least = if whole > room { width("footer.leading_least", Proposal::Min) } else { 0.0 };
+                            LeadingWidths { whole, least }
+                        }
+                        EndGroup::WrappedProbe(..) => LeadingWidths { whole: 0.0, least: width("footer.leading_least", Proposal::Min) },
+                        EndGroup::Show { .. } => LeadingWidths::default(),
+                    };
+                    let ran = run_leading(ui, bar, end, &mut leading);
                     if !probe {
                         led = Some(ran);
                     }
-                    show_end_group(ui, bar, end, true, |ui| place(ui, &mut shown, base, probe));
+                    show_end_group(ui, bar, end, Some(widths), |ui| place(ui, &mut shown, base, probe));
                 } else {
                     place(ui, &mut shown, None, false);
                 }
@@ -1220,7 +1263,7 @@ impl FooterBar {
         if placement.below {
             self.props.layout = self.props.layout.clone().wrap(true);
         }
-        let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { wraps: placement.wraps, line }));
+        let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { placement, line }));
         let inner = shown.inner.unwrap_or_default();
         let mods = if inner.dropped.is_some() {
             crate::runtime::drag::drop_modifiers(ui.ctx())
@@ -1241,8 +1284,12 @@ impl FooterBar {
     }
 
     /// The probes measure the end group on one line and with wrapping after the leading controls narrow. Returns the
-    /// placement they find and the group's one-line width.
-    fn end_group_runs_past(&mut self, ui: &Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown) -> (EndPlacement, Option<f32>) {
+    /// placement they find and the group's size on one line.
+    fn end_group_runs_past(
+        &mut self,
+        ui: &Ui,
+        mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown,
+    ) -> (EndPlacement, Option<Vec2>) {
         let owner = self.next_id(ui);
         let mut room = crate::layout::room_in_flow(ui, owner, self.props.sizing);
         if !room.x.is_finite() {
@@ -1314,7 +1361,26 @@ impl FooterBar {
                 }
             }
         }
-        (placement, crate::runtime::layout_memory::width(ctx, line_id))
+        let line = crate::runtime::layout_memory::width(ctx, line_id).zip(crate::runtime::layout_memory::width(ctx, line_id.with("height")));
+        (placement, line.map(Vec2::from))
+    }
+}
+
+/// The widths of the controls that lead a bar of dialog buttons, as a probe measures them.
+#[derive(Clone, Copy, Default)]
+struct LeadingWidths {
+    /// On one line with their labels whole; zero in the second probe, which does not use it.
+    whole: f32,
+    /// The least they narrow to. The probes give the bar its width, where a leading row that fills it takes the rest
+    /// of the line and hides that its controls need more. A bar in a dialog sized from its content shows that row at
+    /// the width of its controls. Zero where the controls fit one line of the bar.
+    least: f32,
+}
+
+impl LeadingWidths {
+    /// Whether the controls at their least leave less than `group`, and a gap, of a line of `room`.
+    fn leave_less_than(self, group: f32, gap: f32, room: f32) -> bool {
+        self.least > 0.0 && self.least + gap + group > room + 0.5
     }
 }
 
@@ -1324,24 +1390,28 @@ enum EndGroup<'a> {
     /// The bar's probe (`FooterBar::end_group_runs_past`): the group stays on one line, and whether it runs past the
     /// bar's line in the run is set here; a later run of the measure sets it again.
     /// `state` is the body id of the bar shown next, whose memory the leading controls read (`run_leading`). The
-    /// group's one-line width goes forward through layout memory under `line_id`.
+    /// group's size on one line goes forward through layout memory: its width under `line_id`, and its height under
+    /// `line_id.with("height")`.
     Probe {
         ran_past: &'a Cell<Option<bool>>,
         line_id: Id,
         state: Id,
     },
     WrappedProbe(&'a Cell<Option<bool>>, Id),
-    /// The bar shown: the group continues on a new line when `wraps`. `line` is the group's one-line width as the
-    /// probe of this pass measured it.
+    /// The bar shown, with its group placed as the probes found. `line` is the group's size on one line as the probe
+    /// of this pass measured it.
     Show {
-        wraps: bool,
-        line: Option<f32>,
+        placement: EndPlacement,
+        line: Option<Vec2>,
     },
 }
 
+/// Where a bar shows its end group.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct EndPlacement {
+    /// The group continues on a new line where one line does not hold it.
     wraps: bool,
+    /// The group stands below the leading controls.
     below: bool,
 }
 
@@ -1397,25 +1467,36 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
 ///
-/// With `held_apart`, a group on one line keeps the room between itself and the leading controls in the bar's flow in
-/// the real run, as wide as the line leaves past the group's one-line width: a bar its dialog sizes from its content
-/// gives a filling row no more than its own width, so without it the group and the leading controls would stand
-/// together at one edge. The width is the probe's, not the one the group was last shown at: the room held before the
-/// group limits that one, so a group that grew would keep its old width and run past the bar's end.
-fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
-    let align = if held_apart { RowAlign::End } else { RowAlign::EndEachLine };
+/// `apart` holds dialog buttons apart from the leading controls, whose widths it carries in the probes. With it, a
+/// group on one line does not fill: it stands in a place of the size the probe measured, and keeps the room between
+/// itself and the leading controls in the bar's flow in the real run, as wide as the line leaves past the group's
+/// one-line width. A bar its dialog sizes from its content gives a filling row no more than its own width,
+/// so without that room the group and the leading controls would stand together at one edge. The width is the probe's,
+/// not the one the group was last shown at: the room held before the group limits that one, so a group that grew would
+/// keep its old width and run past the bar's end. A group held apart that does not fit beside the leading controls goes
+/// below them when the bar's own line holds it, so dialog buttons stay together. It also goes there where the leading
+/// controls would have to shorten their labels beside it and fit a line of the bar whole; a message longer than that
+/// line wraps beside the buttons instead. Leading controls that take more than a line and cannot narrow enough to leave
+/// the group its room, such as a check box and a link in a row that wraps, move it below them as well.
+fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, apart: Option<LeadingWidths>, mut body: impl FnMut(&mut Ui)) {
+    let align = RowAlign::EndEachLine;
     match end {
         EndGroup::Probe { ran_past, line_id, .. } => {
             let room = ui.max_rect();
             // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
             // a drop slot in the group a room of NaN width.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
             crate::runtime::layout_memory::emit_width(ui.ctx(), line_id, line.x);
+            crate::runtime::layout_memory::emit_width(ui.ctx(), line_id.with("height"), line.y);
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
                 // Half a point: less than a pixel shows at any scale the box runs.
-                ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
+                let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
+                let gap = ui.spacing().item_spacing.x;
+                let shortens =
+                    apart.is_some_and(|LeadingWidths { whole, .. }| whole.max(line.x) <= room.width() && whole + gap + line.x > room.width() + 0.5);
+                ran_past.set(Some(past || shortens || apart.is_some_and(|leading| leading.leave_less_than(line.x, gap, room.width()))));
             }
         }
         EndGroup::WrappedProbe(ran_past, _) => {
@@ -1423,31 +1504,55 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             // A group wrapped beside the leading controls onto three lines or more stands narrower than its members in a
             // row, a column down the bar's end; below the leading controls it takes fewer lines.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
+            // The group beside the leading controls is at least as wide as its widest button.
+            let widest = Row::new().id(bar.id.with("footer.end_least")).wrap(true).with_changes(ui).measure_in(ui, Proposal::Min, |ui, _| body(ui)).x;
+            let gap = ui.spacing().item_spacing.x;
+            let no_room = apart.is_some_and(|leading| leading.leave_less_than(widest, gap, room.width()));
             Row::new().fill_width().align(align).wrap(true).show(ui, |ui, _| {
                 body(ui);
                 let rect = ui.min_rect();
-                let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
-                ran_past.set(Some(past || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
+                let past = no_room || rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
+                let one_line_below = apart.is_some() && line.x <= room.width();
+                ran_past.set(Some(past || one_line_below || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
             });
         }
-        EndGroup::Show { wraps, line } => {
-            // A group held apart on one line stands at its own width, as the probe placed it: a filling row would take
+        EndGroup::Show { placement: EndPlacement { wraps, below }, line } => {
+            let real = !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx());
+            let whole = ui.max_rect().width();
+            // A group below the leading controls that fits one line stands at the bar's end edge. In a dialog sized
+            // from its content a filling row would take the group's own width, at the start edge.
+            if let Some(line) = line.filter(|line| line.x > 0.0 && line.x <= whole && ui.available_rect_before_wrap().width() < line.x)
+                && real
+                && below
+                && apart.is_some()
+            {
+                let rect = crate::layout::place_in_flow(ui, Vec2::new(whole, line.y));
+                let start = if Env::of(ui).direction.is_rtl() { rect.left() } else { rect.right() - line.x };
+                Row::new().align(align).show_at(ui, Rect::from_min_size(Pos2::new(start, rect.top()), line), |ui, _| body(ui));
+                return;
+            }
+            let row = Row::new().align(align).wrap(wraps);
+            let Some(line) = line.filter(|_| apart.is_some() && !wraps) else {
+                row.fill_width().show(ui, |ui, _| body(ui));
+                return;
+            };
+            // A group held apart on one line stands at its own size, as the probe placed it: a filling row would take
             // the held room again. Only the real run holds the room: a measuring run that held it would widen a dialog
             // sized from its content to the room it was offered, pass after pass.
-            let line = line.filter(|_| held_apart && !wraps);
-            if let Some(line) = line.filter(|_| !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx())) {
+            if real {
                 // The room left on the line, in either direction of the row.
                 let room = ui.available_rect_before_wrap().width();
                 let gap = ui.spacing().item_spacing.x;
-                let apart = room - line - gap;
-                if room.is_finite() && line > 0.0 && apart > 0.5 {
+                let apart = room - line.x - gap;
+                if room.is_finite() && line.x > 0.0 && apart > 0.5 {
                     let _ = crate::layout::place_in_flow(ui, Vec2::new(apart, 0.0));
                 }
             }
-            let row = Row::new().align(align).wrap(wraps);
-            let row = if line.is_some() { row } else { row.fill_width() };
-            row.show(ui, |ui, _| body(ui));
+            // The group takes its place whatever the leading controls take: as a unit of the bar's row it would be
+            // counted in the room they leave, and a message that wraps leaves none while the row counts it.
+            let rect = crate::layout::place_in_flow(ui, line);
+            row.show_at(ui, rect, |ui, _| body(ui));
         }
     }
 }

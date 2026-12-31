@@ -16,7 +16,7 @@
 //! [`MxfWriter`] ([`mod@write`]) writes OP1a and OP-Atom files (VC-3, ProRes, AVC byte stream, PCM)
 //! with index tables and start timecode, streaming to any `Write + Seek` sink.
 //!
-//! One dependency (`chrono`, for the writer's calendar dates), no `unsafe`, builds for
+//! One dependency (`jiff`, for the writer's calendar dates), no `unsafe`, builds for
 //! `wasm32-unknown-unknown`.
 //!
 //! From FilmCraft's `filmcraft-mxf` (storytold/filmcraft@4bec22b). Public items keep their names.

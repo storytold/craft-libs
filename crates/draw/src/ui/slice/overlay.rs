@@ -3,7 +3,7 @@
 //! slice has eight handle parts, so a press on a slice stays with the overlay and one elsewhere reaches the tool.
 
 use super::{EdgeSnap, Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_handle, snapped_move, whole};
-use crate::geometry::slice::{HANDLES, resized_rect};
+use crate::geometry::slice::{HANDLES, resized_rect, resized_rect_keep_ratio};
 use craft_behavior::geometry::SnapKinds;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
@@ -18,7 +18,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, TextRun, dashed};
+use craft_ui::primitives::{Dashes, Draw, HandleShape, PaintShape, StrokeWidth, TextRun, dashed};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
@@ -106,24 +106,46 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SliceOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    handle: HandleLook,
+    /// The eight resize handles of the selected user slice.
+    pub handle: HandleLook,
     /// The slice colour, unless the app's preference overrides it.
-    line: StyleColor,
-    /// The selected slice.
-    selected: StyleColor,
+    pub line: StyleColor,
+    /// The frame and the badge of the selected slice.
+    pub selected: StyleColor,
     /// An auto slice's badge.
-    auto_fill: StyleColor,
+    pub auto_fill: StyleColor,
     /// The badge text.
-    text: StyleColor,
+    pub text: StyleColor,
     /// A badge's padding around the number and its offset from the slice's corner.
-    gap: f32,
+    pub gap: f32,
     /// A badge's corner radius.
-    radius: f32,
-    /// The dash and the gap of an auto slice's line.
-    dash: f32,
-    dash_gap: f32,
+    pub radius: f32,
+    /// The length of a dash of an auto slice's line and of a slice being drawn: `stroke.dash`.
+    pub dash: f32,
+    /// The gap between those dashes: `stroke.dash_gap`.
+    pub dash_gap: f32,
+}
+
+impl SliceOverlayStyle {
+    /// The style in the theme of `cx`: the overlay's, and the line the tool draws a new slice in.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        let colors = &cx.tokens.color;
+        SliceOverlayStyle {
+            metrics: Metrics::new(),
+            handle: cx.handle(),
+            line: cx.color(colors.overlay.line),
+            selected: cx.color(colors.status.warn.solid),
+            auto_fill: cx.color(colors.text.muted),
+            text: cx.color(colors.text.on_status),
+            gap: cx.tokens.space.gap.tight,
+            radius: cx.tokens.shape.radius.sm,
+            dash: cx.tokens.stroke.dash,
+            dash_gap: cx.tokens.stroke.dash_gap,
+        }
+    }
 }
 
 /// What the control reports: the events of the pass in order.
@@ -155,13 +177,26 @@ enum Held {
         rect: DocRect,
         run: Run<DocRect>,
         start: Point,
+        /// Alt was held at the press under [`SliceRules::move_modifiers`]: the move is a copy once the pointer drags.
+        copy: bool,
+        /// The press became a drag. A click that only snaps the slice onto a guide stays a plain move.
+        dragged: bool,
     },
     Resize {
         number: usize,
         rect: DocRect,
         handle: [i8; 2],
+        /// Shift has stayed held since the press: a corner keeps the slice's proportions. Cleared on the first pass
+        /// that sees Shift up, before the drag starts or during it, so pressing it again later does not bring the
+        /// ratio back.
+        shift_held: bool,
         run: Run<DocRect>,
     },
+}
+
+fn slice_badge(screen: Rect, size: Vec2, inset: f32) -> Option<Rect> {
+    let badge = Rect::from_min_size(screen.left_top() + Vec2::splat(inset), size);
+    screen.contains_rect(badge).then_some(badge)
 }
 
 /// The slices drawn over the document, and in Select mode taken by the pointer and the keyboard.
@@ -173,8 +208,10 @@ enum Held {
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
-///   piece of it, snapped by the canvas's snapping; auto and layer slices only select. A double click opens the
-///   slice's options. The selected user slice has eight handles that resize it; a click on a handle resizes nothing.
+///   piece of it, snapped by the canvas's snapping (under [`SliceRules::move_modifiers`] Shift keeps the move
+///   horizontal or vertical and Alt held at the press makes it a copy); auto and layer slices only select. A double
+///   click opens the slice's options. The selected user slice has eight handles that resize it; Shift on a corner, held
+///   from the press, keeps the slice's proportions; a click on a handle resizes nothing.
 /// - Keys on the focused slice: the arrows move a user slice one pixel (Shift ten), Delete and Backspace delete a
 ///   stored slice (the key is taken, so the app's Delete Layer never sees it; on an auto slice nothing), Enter opens
 ///   its options. Escape cancels a drag.
@@ -254,6 +291,15 @@ impl<'a> SliceOverlay<'a> {
         self.items.iter().find(|item| item.number == number)
     }
 
+    /// The offset `by` a move dragged by `raw` takes: with Shift held under [`SliceRules::move_modifiers`], only its
+    /// part along the axis the pointer travelled further along, so the move stays horizontal or vertical.
+    fn axis_locked(&self, raw: DocVec, by: DocVec, mods: Mods) -> DocVec {
+        if !(self.rules.move_modifiers && mods.shift) {
+            return by;
+        }
+        if raw.x.abs() >= raw.y.abs() { DocVec::new(by.x, 0.0) } else { DocVec::new(0.0, by.y) }
+    }
+
     /// The pointer on the slices and the handles.
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
         let words = cx.words::<SliceToolWords>();
@@ -282,37 +328,44 @@ impl<'a> SliceOverlay<'a> {
                     }
                     let at = space.view.to_doc(start.origin);
                     held = Some(match item.origin {
-                        SliceOrigin::User => {
-                            Held::Move { number, rect: item.rect, run: Run::new(next_id(cx), words.move_slice.as_str().into(), item.rect), start: at }
-                        }
+                        SliceOrigin::User => Held::Move {
+                            number,
+                            rect: item.rect,
+                            run: Run::new(next_id(cx), words.move_slice.as_str().into(), item.rect),
+                            start: at,
+                            copy: self.rules.move_modifiers && press.mods.alt,
+                            dragged: false,
+                        },
                         _ => Held::Hold,
                     });
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                    if let Some(Held::Move { number, rect, run, start }) = held.as_mut() {
+                    if let Some(Held::Move { number, rect, run, start, copy, dragged }) = held.as_mut() {
+                        *dragged = true;
                         let raw = space.view.to_doc(pos) - *start;
-                        let by = whole(snapped_move(*rect, raw, &snapping(press.mods)));
+                        let by = self.axis_locked(raw, whole(snapped_move(*rect, raw, &snapping(press.mods))), press.mods);
                         if by != DocVec::ZERO || run.began() {
                             let events = run.follow(*rect + by);
-                            self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: *number, event }));
+                            self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: *number, event, copy: *copy }));
                         }
                     }
                 }
                 PressPhase::Release { pos, .. } => match held.take() {
-                    Some(Held::Move { number, rect, run, start }) => {
+                    Some(Held::Move { number, rect, run, start, copy, dragged }) => {
+                        let copy = copy && dragged;
                         let raw = space.view.to_doc(pos) - start;
-                        let by = whole(snapped_move(rect, raw, &snapping(press.mods)));
+                        let by = self.axis_locked(raw, whole(snapped_move(rect, raw, &snapping(press.mods))), press.mods);
                         if by != DocVec::ZERO || run.began() {
-                            self.events.extend(run.commit(rect + by).into_iter().map(|event| SliceEvent::Move { number, event }));
+                            self.events.extend(run.commit(rect + by).into_iter().map(|event| SliceEvent::Move { number, event, copy }));
                         }
                     }
                     Some(Held::Hold) | None => {}
                     other => held = other,
                 },
                 PressPhase::Cancel { reason, .. } => match held.take() {
-                    Some(Held::Move { number, run, .. }) => {
+                    Some(Held::Move { number, run, copy, .. }) => {
                         if let Some(event) = run.cancel(reason.into()) {
-                            self.events.push(SliceEvent::Move { number, event });
+                            self.events.push(SliceEvent::Move { number, event, copy });
                         }
                     }
                     other => held = other,
@@ -330,12 +383,20 @@ impl<'a> SliceOverlay<'a> {
                             number: user.number,
                             rect: user.rect,
                             handle,
+                            shift_held: press.mods.shift,
                             run: Run::new(next_id(cx), words.resize_slice.as_str().into(), user.rect),
                         });
                     }
+                    PressPhase::Held { .. } => {
+                        if let Some(Held::Resize { shift_held, .. }) = held.as_mut() {
+                            *shift_held &= press.mods.shift;
+                        }
+                    }
                     PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                        if let Some(Held::Resize { number, rect, handle, run }) = held.as_mut() {
-                            let now = resized_to(&space.view, *rect, *handle, pos, &snapping(press.mods));
+                        if let Some(Held::Resize { number, rect, handle, shift_held, run }) = held.as_mut() {
+                            *shift_held &= press.mods.shift;
+                            let keep_ratio = *shift_held;
+                            let now = resized_to(&space.view, *rect, *handle, pos, keep_ratio, &snapping(press.mods));
                             if now != *rect || run.began() {
                                 let events = run.follow(now);
                                 self.events.extend(events.into_iter().map(|event| SliceEvent::Resize { number: *number, event }));
@@ -343,8 +404,9 @@ impl<'a> SliceOverlay<'a> {
                         }
                     }
                     PressPhase::Release { pos, .. } => match held.take() {
-                        Some(Held::Resize { number, rect, handle, run }) => {
-                            let now = resized_to(&space.view, rect, handle, pos, &snapping(press.mods));
+                        Some(Held::Resize { number, rect, handle, shift_held, run }) => {
+                            let keep_ratio = shift_held && press.mods.shift;
+                            let now = resized_to(&space.view, rect, handle, pos, keep_ratio, &snapping(press.mods));
                             if now != rect || run.began() {
                                 self.events.extend(run.commit(now).into_iter().map(|event| SliceEvent::Resize { number, event }));
                             }
@@ -385,7 +447,7 @@ impl<'a> SliceOverlay<'a> {
             let doc = space.view.unmap_vec(direction);
             let rect = item.rect + whole(doc * (step / doc.hypot().max(f64::EPSILON)));
             let event = Run::set(words.move_slice.as_str().into(), item.rect, rect);
-            self.events.push(SliceEvent::Move { number: item.number, event });
+            self.events.push(SliceEvent::moved(item.number, event));
         }
         // Both intents are taken on every slice so the app's Delete Layer never sees the key; only a stored slice goes.
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
@@ -405,11 +467,13 @@ fn next_id<C: Component>(cx: &Cx<'_, C>) -> GestureId {
 }
 
 /// `rect` with `handle` dragged to the pointer at screen position `pos`: the travel is measured from the handle's own
-/// point, so a snapped pointer is where the edge ends up.
-fn resized_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, snap: &EdgeSnap<'_>) -> DocRect {
+/// point, so a snapped pointer is where the edge ends up. With `keep_ratio` (Shift) a corner keeps the slice's
+/// proportions at the press ([`resized_rect_keep_ratio`]).
+fn resized_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, keep_ratio: bool, snap: &EdgeSnap<'_>) -> DocRect {
     let doc = view.to_doc(pos);
     let to = snapped_handle(rect, handle, doc, snap);
-    resized_rect(rect, handle, to - handle_point(rect, handle))
+    let by = to - handle_point(rect, handle);
+    if keep_ratio { resized_rect_keep_ratio(rect, handle, by) } else { resized_rect(rect, handle, by) }
 }
 
 impl Component for SliceOverlay<'_> {
@@ -420,19 +484,7 @@ impl Component for SliceOverlay<'_> {
     type Output = SliceOverlayOutput;
 
     fn style(cx: &StyleCx<'_>, _: SliceOverlayStyleKey) -> SliceOverlayStyle {
-        let colors = &cx.tokens.color;
-        SliceOverlayStyle {
-            metrics: Metrics::new(),
-            handle: cx.handle(),
-            line: cx.color(colors.overlay.line),
-            selected: cx.color(colors.status.warn.solid),
-            auto_fill: cx.color(colors.text.muted),
-            text: cx.color(colors.text.on_status),
-            gap: cx.tokens.space.gap.tight,
-            radius: cx.tokens.shape.radius.sm,
-            dash: cx.tokens.stroke.dash,
-            dash_gap: cx.tokens.stroke.dash_gap,
-        }
+        SliceOverlayStyle::of(cx)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -543,10 +595,7 @@ impl Component for SliceOverlay<'_> {
                 let mark = if layer { layout.size().y * LAYER_MARK } else { 0.0 };
                 let gap = mark;
                 let size = Vec2::new(layout.size().x + gap + mark, layout.size().y) + Vec2::splat(style.gap) * 2.0;
-                if screen.width() <= size.x || screen.height() <= size.y {
-                    continue;
-                }
-                let badge = Rect::from_min_size(screen.left_top() + Vec2::splat(style.gap), size);
+                let Some(badge) = slice_badge(screen, size, style.gap) else { continue };
                 let fill = if auto {
                     style.auto_fill.egui()
                 } else if selected {
@@ -566,12 +615,9 @@ impl Component for SliceOverlay<'_> {
         if let Some(user) = self.selected_user().filter(|_| self.pick && !self.locked) {
             let look = &style.handle;
             for (index, handle) in HANDLES.into_iter().enumerate() {
-                let square = PaintShape::Rect(
-                    Rect::from_center_size(view.to_screen(handle_point(user.rect, handle)), Vec2::splat(look.side)),
-                    CornerRadius::ZERO,
-                );
+                let square = look.outline(HandleShape::Square, view.to_screen(handle_point(user.rect, handle)), look.side);
                 draw.fill(&square, cx.resolve_part(HANDLE.at(index as u64), &look.fill));
-                draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+                draw.stroke(&square, look.rim(), look.stroke);
             }
         }
     }
@@ -641,6 +687,21 @@ pub(crate) mod tests {
             }
         }
         dots
+    }
+
+    #[trial]
+    fn slice_badge_includes_its_inset_on_both_axes() {
+        let size = Vec2::new(24.0, 16.0);
+        let gap = 2.0;
+        let fit = size + Vec2::splat(gap);
+        let screen = |extent| Rect::from_min_size(Pos2::new(20.0, 30.0), extent);
+        for short in [Vec2::X, Vec2::Y] {
+            assert!(slice_badge(screen(fit - short), size, gap).is_none());
+        }
+        let exact = screen(fit);
+        let badge = slice_badge(exact, size, gap).expect("badge fits up to the edge");
+        assert_eq!(badge.max, exact.max);
+        assert_eq!(slice_badge(screen(fit + Vec2::splat(gap)), size, gap), Some(badge));
     }
 
     // An original fixture: a single user slice on an unrotated synthetic 2× canvas.

@@ -273,6 +273,35 @@ fn a_hold_ends_with_the_focus_or_the_window_it_began_in() {
     assert_eq!(rig.strokes.get(), 1, "its next press goes to the selected tool");
 }
 
+/// With repeats on, a Space that is down in the main window too takes the Hand over as the window that held it closes: the
+/// Hand then follows the modifiers of the main window. Each window counts its own presses, so both are the first one.
+#[trial]
+fn a_repeat_takes_over_the_hold_of_a_window_that_closed() {
+    let rig = Rig::new();
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.shortcuts_repeat = true;
+    rig.windows.root_env(root);
+    *rig.set.borrow_mut() = Momentary::new(NavigationOptions::default()).shift(MomentaryShift::RotateView);
+    // Neither window loses the focus, so both keep their Space down; the floating window's press is the later one.
+    for at in BOTH {
+        rig.step(at, vec![pointer::moved(rig.view(at).rect.center())]);
+        rig.step(at, vec![key_press(Key::Space, Modifiers::NONE)]);
+        rig.quiet(2);
+        assert_eq!(rig.held(), Some(MomentaryCommands::Hand), "{at:?}: Space holds the Hand");
+    }
+    rig.open.set(false);
+    for _ in 0..4 {
+        rig.step(At::Main, vec![craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE)]);
+        assert_eq!(rig.held(), Some(MomentaryCommands::Hand), "Space is down in the main window");
+    }
+    rig.modifiers(At::Main, Modifiers::SHIFT);
+    rig.quiet(2);
+    assert_eq!(rig.tool(At::Main), Some(MomentaryTool::RotateView), "the Hand follows the Shift of the main window");
+    rig.modifiers(At::Main, Modifiers::NONE);
+    rig.step(At::Main, vec![key_release(Key::Space, Modifiers::NONE)]);
+    assert_eq!(rig.held(), None, "Space up ends the Hand");
+}
+
 /// The modifiers held in the other window change nothing about the tool a key holds in this one.
 #[trial]
 fn the_other_windows_modifiers_leave_the_held_tool_alone() {

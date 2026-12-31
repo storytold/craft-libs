@@ -5,6 +5,7 @@
 //! are clamped to 0..=1 (no tone mapping or gamma), CMYK is converted
 //! naively (`r = c' * k' / 255` using the stored, inverted values).
 
+use crate::compression::MAX_DECODED_BYTES;
 use crate::error::{PsdError, Result};
 use crate::file::PsdFile;
 use crate::header::{ColorMode, Header, Version};
@@ -41,20 +42,26 @@ fn try_buffer(len: usize) -> Result<Vec<u8>> {
 /// Expands a 1-bit plane (MSB first, rows padded to bytes) to one byte per
 /// pixel (0 or 1). Errors with [`PsdError::Invalid`] when `bytes` is shorter
 /// than the packed plane, with [`PsdError::LimitExceeded`] when the plane
-/// size overflows or exceeds [`MAX_DECODED_BYTES`](crate::compression::MAX_DECODED_BYTES),
-/// and with [`PsdError::OutOfMemory`] when it cannot be allocated.
+/// size overflows or exceeds [`MAX_DECODED_BYTES`], and with
+/// [`PsdError::OutOfMemory`] when it cannot be allocated.
 pub fn unpack_bits(bytes: &[u8], width: usize, height: usize) -> Result<Vec<u8>> {
-    unpack_bits_with(bytes, width, height, |bit| bit)
+    unpack_bits_within(bytes, width, height, MAX_DECODED_BYTES)
+}
+
+/// [`unpack_bits`] with the caller's limit on the expanded plane in place of
+/// [`MAX_DECODED_BYTES`].
+pub fn unpack_bits_within(bytes: &[u8], width: usize, height: usize, max_bytes: u64) -> Result<Vec<u8>> {
+    unpack_bits_with(bytes, width, height, max_bytes, |bit| bit)
 }
 
 /// Shared 1-bit expansion; `map` turns each bit (0 or 1) into the output byte.
-fn unpack_bits_with(bytes: &[u8], width: usize, height: usize, map: impl Fn(u8) -> u8) -> Result<Vec<u8>> {
+fn unpack_bits_with(bytes: &[u8], width: usize, height: usize, max_bytes: u64, map: impl Fn(u8) -> u8) -> Result<Vec<u8>> {
     // The output is one byte per declared pixel, eight times the packed input: bound it like
     // every other decoded plane, and never size it past what the input actually holds.
     let len = width
         .checked_mul(height)
-        .filter(|&len| len as u64 <= crate::compression::MAX_DECODED_BYTES)
-        .ok_or(PsdError::LimitExceeded("expanded bitmap plane exceeds MAX_DECODED_BYTES"))?;
+        .filter(|&len| len as u64 <= max_bytes)
+        .ok_or(PsdError::LimitExceeded("expanded bitmap plane exceeds the decoded-byte limit"))?;
     let rb = width.div_ceil(8);
     if rb.checked_mul(height).is_none_or(|packed| bytes.len() < packed) {
         return Err(PsdError::invalid("bitmap plane is shorter than its rectangle"));
@@ -72,28 +79,40 @@ fn unpack_bits_with(bytes: &[u8], width: usize, height: usize, map: impl Fn(u8) 
 /// Converts one plane of samples at `depth` to 8-bit.
 ///
 /// At depth 1 this errors as [`unpack_bits`] does: [`PsdError::Invalid`] when `bytes` is shorter
-/// than the packed plane, [`PsdError::LimitExceeded`] when the expanded plane is over
-/// [`MAX_DECODED_BYTES`](crate::compression::MAX_DECODED_BYTES), and [`PsdError::OutOfMemory`]
-/// when it cannot be allocated. Other depths allocate the converted plane the same way and error
-/// with [`PsdError::OutOfMemory`] when they cannot, and an unsupported depth is
-/// [`PsdError::Unsupported`].
+/// than the packed plane, and [`PsdError::LimitExceeded`] when the expanded plane is over
+/// [`MAX_DECODED_BYTES`]. The other depths have no limit. A plane that cannot be allocated is
+/// [`PsdError::OutOfMemory`], and an unsupported depth is [`PsdError::Unsupported`]. Only depth 1
+/// checks `width` and `height`: the others convert the whole samples that `bytes` holds.
 pub fn plane_to_u8(bytes: &[u8], depth: u16, width: usize, height: usize) -> Result<Vec<u8>> {
+    let max_bytes = if depth == 1 { MAX_DECODED_BYTES } else { u64::MAX };
+    plane_to_u8_within(bytes, depth, width, height, max_bytes)
+}
+
+/// [`plane_to_u8`] with the caller's limit on the 8-bit output, at every depth. Output over
+/// `max_bytes` is [`PsdError::LimitExceeded`], returned before anything is allocated.
+pub fn plane_to_u8_within(bytes: &[u8], depth: u16, width: usize, height: usize, max_bytes: u64) -> Result<Vec<u8>> {
+    let output_buffer = |len: usize| {
+        if len as u64 > max_bytes {
+            return Err(PsdError::LimitExceeded("converted plane exceeds the decoded-byte limit"));
+        }
+        try_buffer(len)
+    };
     Ok(match depth {
-        1 => unpack_bits_with(bytes, width, height, |b| if b == 1 { 0 } else { 255 })?,
+        1 => unpack_bits_with(bytes, width, height, max_bytes, |b| if b == 1 { 0 } else { 255 })?,
         8 => {
-            let mut out = try_buffer(bytes.len())?;
+            let mut out = output_buffer(bytes.len())?;
             out.extend_from_slice(bytes);
             out
         }
         16 => {
             let chunks = bytes.as_chunks::<2>().0;
-            let mut out = try_buffer(chunks.len())?;
+            let mut out = output_buffer(chunks.len())?;
             out.extend(chunks.iter().map(|b| ((u32::from(u16::from_be_bytes(*b)) * 255 + 32767) / 65535) as u8));
             out
         }
         32 => {
             let chunks = bytes.as_chunks::<4>().0;
-            let mut out = try_buffer(chunks.len())?;
+            let mut out = output_buffer(chunks.len())?;
             out.extend(chunks.iter().map(|b| {
                 let v = f32::from_be_bytes(*b);
                 if v.is_nan() { 0 } else { (v.clamp(0.0, 1.0) * 255.0).round() as u8 }
@@ -147,10 +166,8 @@ fn interleave(
     if color.len() != color_channel_count(mode)? || color.iter().any(|p| p.len() != n) || alpha.is_some_and(|p| p.len() != n) {
         return Err(PsdError::invalid("channel size mismatch"));
     }
-    let len = n
-        .checked_mul(4)
-        .filter(|&len| len as u64 <= crate::compression::MAX_DECODED_BYTES)
-        .ok_or(PsdError::LimitExceeded("RGBA output exceeds MAX_DECODED_BYTES"))?;
+    // The callers check the output against their limit before they decode a plane.
+    let len = n.checked_mul(4).ok_or(PsdError::LimitExceeded("RGBA output size overflow"))?;
     let mut out = Vec::new();
     out.try_reserve_exact(len).map_err(|_| PsdError::OutOfMemory("not enough memory for RGBA output"))?;
     out.resize(len, 255);
@@ -275,7 +292,13 @@ impl<'a> Layer<'a> {
 
     /// Decodes a channel (planar, big-endian samples).
     pub fn channel_bytes(&self, id: i16) -> Result<Vec<u8>> {
-        self.record.decode_channel(id, self.header.depth, self.header.version)
+        self.channel_bytes_within(id, MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::channel_bytes`] with the caller's limit on the decoded bytes in place of
+    /// [`MAX_DECODED_BYTES`].
+    pub fn channel_bytes_within(&self, id: i16, max_bytes: u64) -> Result<Vec<u8>> {
+        self.record.decode_channel_within(id, self.header.depth, self.header.version, max_bytes)
     }
 
     /// Layer pixels as RGBA8 (transparency channel as alpha; the user mask is
@@ -286,6 +309,13 @@ impl<'a> Layer<'a> {
     /// transparency channel (it used to convert to an opaque image); an empty rectangle still
     /// gives an empty image.
     pub fn rgba8(&self) -> Result<RgbaImage> {
+        self.rgba8_within(MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::rgba8`] with the caller's limit in place of [`MAX_DECODED_BYTES`].
+    /// The RGBA output and 8-bit planes count as (color channels + 6) bytes per pixel, even
+    /// without alpha. The limit also applies to each decoded channel.
+    pub fn rgba8_within(&self, max_bytes: u64) -> Result<RgbaImage> {
         let rect = self.record.rect;
         let (w, h) = rect.size()?;
         let n = w.checked_mul(h).ok_or(PsdError::LimitExceeded("layer size overflow"))?;
@@ -294,8 +324,8 @@ impl<'a> Layer<'a> {
         let cc = color_channel_count(mode)?;
         // The planes (one per colour channel, filled in for channels the layer lacks, and alpha)
         // coexist with the RGBA output, so the cap covers all of them, not the output alone.
-        if n.checked_mul(cc + 2 + 4).is_none_or(|len| len as u64 > crate::compression::MAX_DECODED_BYTES) {
-            return Err(PsdError::LimitExceeded("RGBA output exceeds MAX_DECODED_BYTES"));
+        if n.checked_mul(cc + 2 + 4).is_none_or(|len| len as u64 > max_bytes) {
+            return Err(PsdError::LimitExceeded("RGBA output exceeds the decoded-byte limit"));
         }
         // A record with a rectangle but no pixel channel would have every plane synthesized from
         // the rectangle alone: nothing in the file backs that allocation.
@@ -308,16 +338,16 @@ impl<'a> Layer<'a> {
         for id in 0..cc as i16 {
             present.push(match self.record.channel(id) {
                 Some(_) => {
-                    let bytes = self.channel_bytes(id)?;
-                    Some(if depth == 8 { bytes } else { plane_to_u8(&bytes, depth, w, h)? })
+                    let bytes = self.channel_bytes_within(id, max_bytes)?;
+                    Some(if depth == 8 { bytes } else { plane_to_u8_within(&bytes, depth, w, h, max_bytes)? })
                 }
                 None => None,
             });
         }
         let alpha = match self.record.channel(CHANNEL_TRANSPARENCY) {
             Some(_) => {
-                let bytes = self.channel_bytes(CHANNEL_TRANSPARENCY)?;
-                Some(if depth == 8 { bytes } else { plane_to_u8(&bytes, depth, w, h)? })
+                let bytes = self.channel_bytes_within(CHANNEL_TRANSPARENCY, max_bytes)?;
+                Some(if depth == 8 { bytes } else { plane_to_u8_within(&bytes, depth, w, h, max_bytes)? })
             }
             None => None,
         };
@@ -347,16 +377,17 @@ impl<'a> Layer<'a> {
         Ok(RgbaImage { left: rect.left, top: rect.top, width: w as u32, height: h as u32, data })
     }
 
-    /// The user mask (channel -3 if present, else -2) as 8-bit gray, with its
-    /// rectangle and default color. `None` if the layer has no mask channel.
+    /// The user mask (channel -3 if it has data, else -2) as 8-bit gray, with its rectangle and
+    /// default color. `None` if the layer has no mask channel, an error if none has data.
     pub fn user_mask(&self) -> Option<Result<GrayImage>> {
-        let id = if self.record.channel(CHANNEL_REAL_USER_MASK).is_some() {
-            CHANNEL_REAL_USER_MASK
-        } else if self.record.channel(CHANNEL_USER_MASK).is_some() {
-            CHANNEL_USER_MASK
-        } else {
-            return None;
-        };
+        self.user_mask_within(MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::user_mask`] with the caller's limit on the decoded channel and the 8-bit output
+    /// together, in place of [`MAX_DECODED_BYTES`].
+    pub fn user_mask_within(&self, max_bytes: u64) -> Option<Result<GrayImage>> {
+        let present = || [CHANNEL_REAL_USER_MASK, CHANNEL_USER_MASK].into_iter().filter_map(move |id| self.record.channel(id));
+        let id = present().find(|c| c.compression.is_some()).or_else(|| present().next())?.id;
         Some((|| {
             let rect: Rect = self.record.channel_rect(id);
             let (w, h) = rect.size()?;
@@ -367,10 +398,10 @@ impl<'a> Layer<'a> {
                 .checked_mul(usize::from(self.header.depth))
                 .and_then(|bits| bits.div_ceil(8).checked_mul(h))
                 .and_then(|source| source.checked_add(n));
-            if total.is_none_or(|len| len as u64 > crate::compression::MAX_DECODED_BYTES) {
-                return Err(PsdError::LimitExceeded("mask output exceeds MAX_DECODED_BYTES"));
+            if total.is_none_or(|len| len as u64 > max_bytes) {
+                return Err(PsdError::LimitExceeded("mask output exceeds the decoded-byte limit"));
             }
-            let data = plane_to_u8(&self.channel_bytes(id)?, self.header.depth, w, h)?;
+            let data = plane_to_u8_within(&self.channel_bytes_within(id, max_bytes)?, self.header.depth, w, h, max_bytes)?;
             let default_value = match (self.record.layer_mask(), id) {
                 (Some(m), CHANNEL_REAL_USER_MASK) => m.real.map_or(m.default_color, |r| r.background),
                 (Some(m), _) => m.default_color,
@@ -397,19 +428,26 @@ impl PsdFile {
     /// extra channel when [`PsdFile::merged_has_alpha`] is true. Removes the
     /// white matte from RGB, grayscale and CMYK composites before reducing precision.
     pub fn composite_rgba8(&self) -> Result<RgbaImage> {
+        self.composite_rgba8_within(MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::composite_rgba8`] with the caller's limit in place of [`MAX_DECODED_BYTES`].
+    /// The limit applies separately to the RGBA output and to all decoded merged channels
+    /// combined, including extra channels.
+    pub fn composite_rgba8_within(&self, max_bytes: u64) -> Result<RgbaImage> {
         let h = &self.header;
         h.validate()?;
         let (w, hh) = (h.width as usize, h.height as usize);
         let n = w.checked_mul(hh).ok_or(PsdError::LimitExceeded("composite size overflow"))?;
         // Same budget as `Layer::rgba8`: refuse before decoding or converting any plane.
-        if n.checked_mul(4).is_none_or(|len| len as u64 > crate::compression::MAX_DECODED_BYTES) {
-            return Err(PsdError::LimitExceeded("RGBA output exceeds MAX_DECODED_BYTES"));
+        if n.checked_mul(4).is_none_or(|len| len as u64 > max_bytes) {
+            return Err(PsdError::LimitExceeded("RGBA output exceeds the decoded-byte limit"));
         }
         let cc = color_channel_count(h.color_mode)?;
         if usize::from(h.channels) < cc {
             return Err(PsdError::invalid("fewer channels than the color mode requires"));
         }
-        let all = self.decode_merged()?;
+        let all = self.decode_merged_within(max_bytes)?;
         let plane = h.row_bytes().checked_mul(hh).ok_or(PsdError::LimitExceeded("plane size overflow"))?;
         let alpha_bytes = if self.merged_has_alpha() {
             Some(all.get(cc * plane..(cc + 1) * plane).ok_or_else(|| PsdError::invalid("alpha channel size mismatch"))?)
@@ -418,7 +456,7 @@ impl PsdFile {
         };
         let get = |i: usize| -> Result<Cow<'_, [u8]>> {
             let bytes = all.get(i * plane..(i + 1) * plane).ok_or_else(|| PsdError::invalid("channel size mismatch"))?;
-            if h.depth == 8 { Ok(Cow::Borrowed(bytes)) } else { plane_to_u8(bytes, h.depth, w, hh).map(Cow::Owned) }
+            if h.depth == 8 { Ok(Cow::Borrowed(bytes)) } else { plane_to_u8_within(bytes, h.depth, w, hh, max_bytes).map(Cow::Owned) }
         };
         // Gray and CMYK (stored inverted, so white is no ink) are matted on their stored samples
         // like RGB. At 8 bits RGB and gray come off after interleaving (gray is copied into
@@ -601,6 +639,31 @@ mod tests {
         assert!(matches!(layer.user_mask(), Some(Err(PsdError::LimitExceeded(_)))));
     }
 
+    /// A channel -3 without data does not hide channel -2.
+    #[test]
+    fn user_mask_takes_the_channel_that_has_data() {
+        let mut file = crate::testgen::small(Version::Psd, crate::Compression::Raw);
+        let depth = file.header.depth;
+        let encoded = crate::layer::ChannelData::encode(
+            CHANNEL_USER_MASK,
+            crate::Compression::Raw,
+            &vec![255; crate::header::row_bytes(1, depth)],
+            1,
+            1,
+            depth,
+            Version::Psd,
+        );
+        file.layers_mut().push(LayerRecord {
+            channels: vec![crate::layer::ChannelData::new(CHANNEL_REAL_USER_MASK, None, Vec::new()), encoded.unwrap()],
+            mask: crate::layer::MaskData::Mask(crate::layer::LayerMask::new(Rect::from_xywh(3, 4, 1, 1), 7, 0)),
+            ..Default::default()
+        });
+        let mask = file.iter_layers().last().unwrap().user_mask().unwrap().unwrap();
+        assert_eq!((mask.left, mask.top, mask.width, mask.height, mask.default_value), (3, 4, 1, 1, 7));
+        file.layers_mut().last_mut().unwrap().channels.pop();
+        assert!(file.iter_layers().last().unwrap().user_mask().unwrap().is_err());
+    }
+
     /// 1-bit expansion is bounded by its packed input and by the decode cap on its 8-bit output.
     #[test]
     fn bitmap_expansion_is_bounded_by_its_input_and_the_decode_cap() {
@@ -652,7 +715,7 @@ mod tests {
         file.header.channels = 1;
         file.header.width = 60_000;
         file.header.height = 60_000;
-        assert!(matches!(file.composite_rgba8(), Err(PsdError::LimitExceeded("RGBA output exceeds MAX_DECODED_BYTES"))));
+        assert!(matches!(file.composite_rgba8(), Err(PsdError::LimitExceeded("RGBA output exceeds the decoded-byte limit"))));
     }
 
     #[test]

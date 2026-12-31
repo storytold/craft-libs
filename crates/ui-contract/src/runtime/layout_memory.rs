@@ -70,11 +70,14 @@ pub(crate) struct Measured {
     /// container measures content-sized in its column's first sweep and across the column in the second, in rooms that
     /// can differ by less than the tolerance: the two are different measures.
     pub wide: bool,
+    /// Whether a leaf in the container showed less than its whole content in this room. A cut line ends where its last
+    /// whole character does, so the container can take less than a room that bounded it.
+    pub cut: bool,
 }
 
 impl Measured {
     pub(crate) fn new(room: Vec2, took: Vec2) -> Measured {
-        Measured { room, took, inputs: 0, wide: false }
+        Measured { room, took, inputs: 0, wide: false, cut: false }
     }
 
     /// Whether this record serves a run offered `now` along one axis, where it was offered `was` and what it measures
@@ -97,6 +100,13 @@ pub(crate) trait Contribution: Send + Sync {
 
     /// What takes the contribution back, read before it is made: a [`draft`] that is taken back runs it.
     fn undo(&self, ctx: &Context) -> TakeBack;
+
+    /// What [`contribute_again`] makes in place of this contribution: `None` unless it goes to the label scope of
+    /// `container`. `awaits_min`: no control of the scope had reported its narrowest width when the repeat began. The
+    /// result has no [`report`](Self::report): the transcript of the body this one was made in holds it.
+    fn again(&self, _container: Id, _awaits_min: bool) -> Option<Arc<dyn Contribution>> {
+        None
+    }
 }
 
 /// Restores what a contribution changed in its aggregator ([`Contribution::undo`]).
@@ -277,6 +287,9 @@ struct Draft {
 enum Undo {
     /// The record under the id, before the draft's emit replaced it.
     Record(Id, Option<Found>),
+    /// What a recalled record stands for (`recall_handed`), before the draft's emit took its place.
+    #[cfg(feature = "testing")]
+    Recalled(Id, Option<Found>),
     /// The body's kept and served transcripts, before the draft's run of the body replaced them.
     Kept(Id, Option<Kept>, Option<Arc<Transcript>>),
     /// The draft added an alias to the body's kept transcript.
@@ -380,6 +393,9 @@ pub(crate) struct Entries {
     /// By kind, the size the blocks of that kind recorded last (`typical`).
     typical: IdMap<Typical>,
     measured: IdMap<Found>,
+    /// What each record of `recall_handed` replaced, while the run that reads it goes on and has not written its own.
+    #[cfg(feature = "testing")]
+    recalled: IdMap<Option<Found>>,
     kept: IdMap<Kept>,
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
     served: IdMap<Arc<Transcript>>,
@@ -615,6 +631,8 @@ impl Entries {
                     Some(found) => drop(self.measured.insert(id, found)),
                     None => drop(self.measured.remove(&id)),
                 },
+                #[cfg(feature = "testing")]
+                Undo::Recalled(id, before) => drop(self.recalled.insert(id, before)),
                 Undo::Kept(body, kept, served) => {
                     match kept {
                         Some(kept) => drop(self.kept.insert(body, kept)),
@@ -1063,6 +1081,43 @@ pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
     }
 }
 
+/// Gives this pass the texts and widths of `handed`, what a memoized view's last sizing run handed forward, where the
+/// pass holds none under their ids: a pass that takes a kept transcript of the body around the view does not run the
+/// view's sizing run, and the run that the replay audit compares with the view's replay reads them. Returns their ids
+/// for [`forget_recalled`], since a replay gives the pass none of them.
+#[cfg(feature = "testing")]
+pub(crate) fn recall_handed(ctx: &Context, handed: &Handed) -> Vec<Id> {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        let mut recalled = Vec::new();
+        // The last record under an id stands, as it does after the sizing run.
+        for handing in handed.handings.iter().rev() {
+            if let Handing::Record(id, recorded @ (Recorded::Text(_) | Recorded::Width(_))) = handing
+                && memory.measured.get(id).is_none_or(|found| found.pass != moment.pass)
+            {
+                let last = memory.measured.insert(*id, Found { pass: moment.pass, recorded: recorded.clone(), kept: None });
+                memory.recalled.insert(*id, last);
+                recalled.push(*id);
+            }
+        }
+        recalled
+    })
+}
+
+/// Takes the records `recalled` by [`recall_handed`] back after the run that read them, except those the run wrote.
+#[cfg(feature = "testing")]
+pub(crate) fn forget_recalled(ctx: &Context, recalled: &[Id]) {
+    with(ctx, &Moment::of(ctx), |memory| {
+        for id in recalled {
+            match memory.recalled.remove(id) {
+                Some(Some(last)) => drop(memory.measured.insert(*id, last)),
+                Some(None) => drop(memory.measured.remove(id)),
+                None => {}
+            }
+        }
+    });
+}
+
 fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
     let moment = Moment::of(ctx);
     let pass = moment.pass;
@@ -1084,6 +1139,12 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
             handing.push(Handing::Record(id, recorded.clone()));
         }
         let last = memory.measured.insert(id, Found { pass, recorded: recorded.clone(), kept: None });
+        #[cfg(feature = "testing")]
+        if let Some(before) = memory.recalled.remove(&id)
+            && let Some(draft) = memory.drafts.last_mut()
+        {
+            draft.undo.push(Undo::Recalled(id, before));
+        }
         // A run of a hole (`Kept::holes`) may write a record more than once (a row's first sweep, then its second): the
         // last records of the whole run are checked against the transcript around it when it ends (`check_hole`).
         let in_hole = memory.measuring.iter().any(|open| matches!(open, Open::Body { id, .. } if memory.holes.contains_key(id)));
@@ -1474,6 +1535,31 @@ pub(crate) fn contribute_by<R>(
     share: impl FnOnce() -> Arc<dyn Contribution>,
 ) -> R {
     make(ctx, contribution, apply, share, true)
+}
+
+/// Gives the label scope open for `container` what the components of `body` contributed to it when the body ran in this
+/// pass, in the same order. Each run of `container` opens its label scope anew, and a run that takes the body's record
+/// does not run the components. `awaits_min`: no control of the scope has reported its narrowest width yet.
+pub(crate) fn contribute_again(ctx: &Context, body: Id, container: Id, awaits_min: bool) {
+    fn collect(transcript: &Transcript, scope: (Id, bool), out: &mut Vec<Arc<dyn Contribution>>) {
+        for item in &transcript.items {
+            match item {
+                Item::Contribute(contribution) => out.extend(contribution.again(scope.0, scope.1)),
+                Item::Body(_, nested) => collect(nested, scope, out),
+                Item::Record(..) => {}
+            }
+        }
+    }
+    let again = with(ctx, &Moment::of(ctx), |memory| {
+        let mut again = Vec::new();
+        if let Some(kept) = memory.kept.get(&body) {
+            collect(&kept.transcript, (container, awaits_min), &mut again);
+        }
+        again
+    });
+    for contribution in again {
+        contribute(ctx, contribution);
+    }
 }
 
 /// Makes `contribution` with `apply`: a measuring run's open draft can take it back, and the innermost memoized view's
@@ -1952,15 +2038,15 @@ pub(crate) fn measures_afresh(ctx: &Context) -> bool {
     with(ctx, &Moment::of(ctx), |memory| memory.afresh > 0)
 }
 
-#[cfg(test)]
-#[test]
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn measuring_afresh_restores_the_outer_scope_after_unwinding() {
     let ctx = Context::default();
     let depth = || with(&ctx, &Moment::of(&ctx), |memory| memory.afresh);
     measuring_afresh(&ctx, || {
         assert_eq!(depth(), 1);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            measuring_afresh(&ctx, || panic!("measurement interrupted"));
+            measuring_afresh(&ctx, || std::panic::resume_unwind(Box::new("measurement interrupted")));
         }));
         assert!(unwound.is_err());
         assert_eq!(depth(), 1);
@@ -2584,11 +2670,16 @@ pub(crate) mod guard {
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewChildren", "view children: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
+        ("layout::body::HeldCells", "held cells: opened and closed by each measuring sweep of the grid's cells"),
         (
             "layout::body::LineBreaks",
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
         ),
         ("layout::body::CountedRows", "columns in no room: frames the row's counting sweep opens and closes; reports go through contribute"),
+        (
+            "layout::body::CutLabels",
+            "cut labels: frames a measuring run and a spread row's placing sweep open and close; reports go through contribute",
+        ),
         (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",
@@ -2601,6 +2692,10 @@ pub(crate) mod guard {
             "flow starts: opened by each sweep of the body and closed by its first child in flow; a child reads its body's at its own start, and its measure key holds what it read",
         ),
         ("layout::body::Brackets", "bracket reports: opened by each sweep of the bracketed row and taken after its body"),
+        (
+            "layout::body::AskedWidths",
+            "asked widths: emptied by each sweep of the body and taken after it; what the container asks for goes through emit_record",
+        ),
         ("layout::body::Cursors", "grid and spread cursors: opened and closed by the body's own run"),
         ("layout::body::ShrinkReports", "shrink reports: opened and closed by the row's own first sweep; the widths go through emit_record"),
         ("layout::body::LeastReports", "least reports: opened and closed by the row's own least sweep; the widths go through emit_record"),

@@ -97,10 +97,13 @@ fn boot_with_limits(tcp_port: Option<u16>, limits: Limits) -> Running {
     Running { _tmp: Tmp(path), server, socket, token }
 }
 
+/// Ends a test of a server that does not answer. No answer here comes near it, also on a busy runner.
+const HANG_GUARD: Duration = Duration::from_secs(20);
+
 fn read_closed_line(socket: &Path, payload: &[u8]) -> Value {
     let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    stream.set_write_timeout(Some(HANG_GUARD)).unwrap();
     stream.write_all(payload).unwrap();
     let mut text = String::new();
     stream.read_to_string(&mut text).unwrap_or_else(|err| panic!("socket did not close after auth failure: {err}"));
@@ -156,8 +159,8 @@ fn tcp_is_off_when_the_port_is_none() {
 
 fn tcp_exchange(port: u16, payload: &[u8]) -> String {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    stream.set_write_timeout(Some(HANG_GUARD)).unwrap();
     stream.write_all(payload).unwrap();
     let mut text = String::new();
     let _ = stream.read_to_string(&mut text);
@@ -199,7 +202,7 @@ fn tcp_with_the_record_token_works_and_the_record_publishes_the_port() {
     let mut record = running.server.record().clone();
     record.endpoint = craft_ipc::Endpoint::Tcp { port };
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let auth = json!({"id": 0, "method": "auth", "params": {"token": running.token}});
     let mut bytes = serde_json::to_vec(&auth).unwrap();
     bytes.extend_from_slice(b"\n{\"id\":7,\"method\":\"engine.commands\",\"params\":{}}\n");
@@ -232,35 +235,40 @@ fn tcp_is_not_published_when_it_is_off() {
     running.server.shutdown().unwrap();
 }
 
+/// A client with the token is served while silent TCP connections hold every unauthenticated slot:
+/// each new connection closes the one that has waited longest.
 #[test]
-fn silent_tcp_connections_hit_the_unauthenticated_cap() {
+fn silent_tcp_connections_make_place_for_a_client_with_the_token() {
     const REFUSAL: &str = "too many unauthenticated connections";
-    // No silent peer reaches its auth deadline here, so the server closes one only to refuse it or to stop.
+    // No silent peer reaches its auth deadline here, so the server closes one only for a newer one or to stop.
     let running = boot_with_limits(Some(0), Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() });
     let port = running.server.tcp_port().expect("tcp port");
-    // One silent peer more than the cap. Each reports what the server sent once its connection is closed.
-    let (closed, answers) = std::sync::mpsc::channel();
-    for _ in 0..=craft_ipc::wire::MAX_UNAUTHENTICATED {
-        let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let closed = closed.clone();
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = peer.read_to_string(&mut text);
-            let _ = closed.send(text);
-        });
+    let silent_peer = || {
+        let peer = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // Only stops a hung test.
+        peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        peer
+    };
+    let ask = |client: &mut craft_ipc::client::Client| {
+        client.call("link.hello", json!({"protocol": {"min": 1, "max": 1}})).expect("the client with the token is served");
+    };
+    let sign_in = || {
+        let mut client = craft_ipc::client::Client::connect_tcp(running.server.record()).expect("the client with the token signs in");
+        ask(&mut client);
+        client
+    };
+    let silent = craft_testkit::waiting::fill_waiting_places(craft_ipc::wire::MAX_UNAUTHENTICATED, silent_peer, sign_in, ask);
+    for sent in &silent.closed {
+        let sent = String::from_utf8_lossy(sent);
+        assert!(sent.contains(REFUSAL), "{sent}");
     }
-    drop(closed);
-    // The refusal shows that the server holds as many silent peers as it admits.
-    let refused = answers.recv_timeout(Duration::from_secs(20)).expect("no silent peer was refused");
-    assert!(refused.contains(REFUSAL), "{refused}");
-    // The server accepts connections in order. Its answer to one more shows that it has admitted or
-    // refused every peer above, so none of them is still waiting when it stops.
-    let last = tcp_exchange(port, b"");
-    assert!(last.contains(REFUSAL), "{last}");
     running.server.shutdown().unwrap();
-    let admitted: Vec<String> = answers.iter().collect();
-    assert_eq!(admitted.len(), craft_ipc::wire::MAX_UNAUTHENTICATED, "{admitted:?}");
-    assert!(admitted.iter().all(|text| !text.contains(REFUSAL)), "a peer below the cap was refused: {admitted:?}");
+    for mut peer in silent.waiting {
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).expect("a server that stops closes the peer");
+        let sent = String::from_utf8_lossy(&sent);
+        assert!(!sent.contains(REFUSAL), "a peer was closed that did not have to make place: {sent}");
+    }
 }
 
 #[test]

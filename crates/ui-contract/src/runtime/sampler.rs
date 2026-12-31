@@ -275,8 +275,8 @@ pub fn take_window_pick(ctx: &Context) -> Option<(ViewportId, Pos2)> {
 }
 
 /// Keeps the first primary press of `events`, which the modal blocking `viewport` drops, for an armed window pick; the
-/// pick is used up.
-pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived], hole: Option<&Hole>) {
+/// pick is used up. Returns whether it kept one.
+pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived], hole: Option<&Hole>) -> bool {
     // A press the modal admits through a kept canvas (`Hole`) is that canvas's, not a pick.
     let Some(at) = events.iter().find_map(|arrived| match arrived.event {
         Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. }
@@ -286,14 +286,16 @@ pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Ar
         }
         _ => None,
     }) else {
-        return;
+        return false;
     };
     let now = pass::root_frame_nr(ctx);
     Service::<Registry>::run(ctx, |registry| {
-        if registry.window_pick.take().is_some_and(|made| made + 1 >= now) {
+        let armed = registry.window_pick.take().is_some_and(|made| made + 1 >= now);
+        if armed {
             registry.picked = Some((viewport, at));
         }
-    });
+        armed
+    })
 }
 
 /// The body part made in this root frame or the last (one per app, the latest wins), with the host's gestures for the

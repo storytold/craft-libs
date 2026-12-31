@@ -1,9 +1,10 @@
 //! Focus movement: Tab and F6, roving groups, initial focus, restore, programmatic requests and focus after
 //! removal. Every movement reads last pass's registrations and returns the egui changes to apply.
 
-use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedFocus, PickedIn, State, Stop, StopKey, StopRec, TabReach};
+use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PaneMove, PickedFocus, PickedIn, State, Stop, StopKey, StopRec, TabReach};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
+use crate::runtime::moment::Moment;
 use craft_behavior::nav::step;
 use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavShape, NavStep, ScopeKind};
 use egui::{Context, Id};
@@ -314,6 +315,23 @@ impl State {
         Lists { stops: &self.stops, groups: &self.groups, row_sets: &self.row_sets, rows: &self.row_focus }
     }
 
+    /// The stop a request into the stops the running pass registered in `range` arrives at: the first one Tab and a
+    /// request reach, at its roving group's arrival member, as Tab arrives there. An arrival member outside `range` (a
+    /// group the region's control joined, whose earlier members belong to a region around it) leaves the first one.
+    pub(crate) fn arrival_in(&self, range: std::ops::Range<usize>) -> Option<StopRec> {
+        let region = self.stops.get(range.start..range.end.min(self.stops.len()))?;
+        let first = region.iter().find(|rec| !rec.stop.press_only)?;
+        let lists = self.this();
+        let arrival = first
+            .stop
+            .group
+            .and_then(|group| lists.group(group))
+            .filter(|group| !group.row)
+            .and_then(|group| lists.arrival(&group))
+            .filter(|arrival| region.iter().any(|rec| rec.stop.key() == arrival.stop.key()));
+        Some(arrival.unwrap_or_else(|| first.clone()))
+    }
+
     /// The registered roving group `id` of last pass: a plain group, else one of a collection's row groups.
     pub(crate) fn group(&self, id: Id) -> Option<super::Group> {
         self.last().group(id)
@@ -335,6 +353,13 @@ impl State {
         recorded
             .or_else(|| self.find_stop((root, None)))
             .or_else(|| self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.root == root).cloned())
+    }
+
+    /// The scope `from` and the scopes around it, innermost first, as the running pass declared them, or the last one
+    /// where it has not yet.
+    pub(super) fn scopes_around(&self, from: Option<Id>) -> Vec<Id> {
+        let parent = |id: &Id| self.scopes.get(id).or_else(|| self.last_scopes.get(id)).and_then(|scope| scope.parent);
+        std::iter::successors(from, parent).collect()
     }
 
     /// Whether `id`, holding egui focus, is an app's own widget: as `made` says, no widget a component made
@@ -421,9 +446,17 @@ impl State {
         let key = rec.stop.key();
         let acts = self.enter_stop_from(rec, origin, source);
         if origin != FocusOrigin::Removal {
-            self.revealed = Some(key);
+            self.revealed = Some((key, Moment::now()));
         }
         acts
+    }
+
+    /// Makes the reveal of the focus move just made, and of the stop it awaits, as old as `asked`, when the move was
+    /// asked for: a scroll reset may have come between the request and the move.
+    pub(super) fn date_reveal(&mut self, asked: Moment) {
+        for at in self.revealed.iter_mut().chain(&mut self.awaited).map(|(_, at)| at) {
+            *at = asked.min(*at);
+        }
     }
 
     /// Moves focus to `rec` without a reveal: a press focuses a stop under the pointer, which is on screen already,
@@ -730,18 +763,27 @@ impl State {
     /// With `windows` it is the window cycle: a pane that holds windows (`focus::pane_windows`) is a place for each of
     /// them, and the cycle lands on the next window, the pane's shown one or one behind it. Its owner brings it to the
     /// front (`take_brought`); a window behind takes focus on the pane's first stop at the end of this pass, which shows it.
-    pub(super) fn pane(&mut self, forward: bool, all_controls: bool, windows: bool) -> (Vec<Act>, Vec<String>) {
+    ///
+    /// With `after` it goes on with the window cycle of the last pass, from the window that turned out to hold no stop.
+    pub(super) fn pane(&mut self, forward: bool, all_controls: bool, windows: bool, after: Option<PaneMove>) -> (Vec<Act>, Vec<String>) {
         let current = self.stop_of_focus();
         if self.trap_of(current.as_ref()).is_some() {
             return (Vec::new(), Vec::new());
         }
         let held = |id: &Id| self.last_scopes.get(id).and_then(|scope| scope.windows.clone()).filter(|_| windows);
-        let panes: Vec<Id> = self
+        let mut panes: Vec<Id> = self
             .last_scope_order
             .iter()
             .copied()
             .filter(|id| self.last_scopes.get(id).is_some_and(|scope| scope.policy.kind == ScopeKind::Pane))
             .collect();
+        let ordered = !windows && panes.iter().any(|id| self.pane_rank(*id).is_some());
+        if ordered {
+            panes.sort_by_cached_key(|id| {
+                let rank = self.pane_rank(*id);
+                (rank.is_none(), rank)
+            });
+        }
         // A pane around panes that hold windows (a floating window around its groups) is no place of the cycle: their
         // windows are its places.
         let holders: Vec<Id> = panes.iter().copied().filter(|id| held(id).is_some()).collect();
@@ -764,29 +806,48 @@ impl State {
                 // Focus on a pane around the places (a floating window's own controls): the first place inside it.
                 .or_else(|| places.iter().position(|(id, _)| self.within(Some(*id), pane)))
         });
-        let next = match (at, forward) {
-            (Some(at), true) => (at + 1) % places.len(),
-            (Some(at), false) => (at + places.len() - 1) % places.len(),
-            (None, true) => 0,
-            (None, false) => places.len().saturating_sub(1),
-        };
-        let Some((pane, key)) = places.get(next).copied() else { return (Vec::new(), Vec::new()) };
-        let held = held(&pane);
-        let window = key.zip(held.as_ref()).and_then(|(key, held)| held.windows.iter().find(|window| window.key == key));
-        let label = match window {
-            Some(window) => Some(window.label.to_string()),
-            None => self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string()),
-        };
-        if let (Some(held), Some(key)) = (held.as_ref(), key) {
-            self.brought = Some((held.owner, key));
-            if key != held.shown {
-                self.enter_pane = Some(pane);
-                self.press.by_keys = true;
-                return (Vec::new(), label.into_iter().collect());
-            }
+        let count = places.len();
+        if count == 0 {
+            return (Vec::new(), Vec::new());
         }
-        let Some(entry) = self.entries(Some(pane), all_controls).into_iter().next() else { return (Vec::new(), Vec::new()) };
-        (self.focus_stop(entry.arrival().clone()), label.into_iter().collect())
+        let (start, steps) = match after {
+            Some(after) => match places.iter().position(|place| *place == (after.pane, Some(after.window))) {
+                Some(at) => (at, after.left.min(count)),
+                None => return (Vec::new(), Vec::new()),
+            },
+            None => (at.unwrap_or(if forward { count - 1 } else { 0 }), count),
+        };
+        for step in 1..=steps {
+            let next = if forward { (start + step) % count } else { (start + count - step) % count };
+            let (pane, key) = places[next];
+            let held = held(&pane);
+            let window = key.zip(held.as_ref()).and_then(|(key, held)| held.windows.iter().find(|window| window.key == key));
+            let label = match window {
+                Some(window) => Some(window.label.to_string()),
+                None => self.entered_label(pane, current.as_ref()),
+            };
+            // A window behind this one has no registered stops in the current pass. Give its
+            // owner a chance to show it before looking for a stop in that pane.
+            if let (Some(held), Some(key)) = (held.as_ref(), key)
+                && key != held.shown
+            {
+                self.brought = Some((held.owner, key));
+                self.enter_pane = Some(PaneMove { pane, window: key, label, forward, left: steps - step });
+                self.press.by_keys = true;
+                return (Vec::new(), Vec::new());
+            }
+            let target = if ordered {
+                self.ordered_pane_entry(pane, all_controls)
+            } else {
+                self.entries(Some(pane), all_controls).into_iter().next().map(|entry| entry.arrival().clone())
+            };
+            let Some(target) = target else { continue };
+            if let (Some(held), Some(key)) = (held.as_ref(), key) {
+                self.brought = Some((held.owner, key));
+            }
+            return (self.focus_stop(target), label.into_iter().collect());
+        }
+        (Vec::new(), Vec::new())
     }
 
     /// The first Tab entry of the pane `pane` among the running pass's stops, where the pass shows it.
@@ -796,6 +857,63 @@ impl State {
         }
         let entries = self.this().entries(|rec| self.within(rec.scope, pane), all_controls);
         entries.first().map(|entry| entry.arrival().clone())
+    }
+
+    /// The rank of the pane `pane` in the F6 order: its own, or that of the ranked pane around it, whose place it shares.
+    /// A pane that is a boundary or holds windows takes no rank from outside it, and a pane in a layer that Tab does not
+    /// reach from the ranked pane takes none from that pane.
+    fn pane_rank(&self, pane: Id) -> Option<u16> {
+        let mut at = Some(pane);
+        while let Some(id) = at {
+            let scope = self.last_scopes.get(&id)?;
+            if scope.policy.kind == ScopeKind::Pane && (scope.pane_order.is_some() || scope.pane_boundary || scope.windows.is_some()) {
+                return scope.pane_order.filter(|_| self.reaches(Some(pane), Some(id)));
+            }
+            at = scope.parent;
+        }
+        None
+    }
+
+    /// What F6 announces as it moves from the stop `from` to the pane `pane`: the pane's label, or for a pane without one
+    /// the label of the closest labeled pane around it that the move enters. A move inside that pane announces nothing, and
+    /// neither does one that comes back to the pane it left.
+    fn entered_label(&self, pane: Id, from: Option<&StopRec>) -> Option<String> {
+        if from.is_some_and(|rec| self.pane_of(rec) == Some(pane)) {
+            return None;
+        }
+        let mut at = Some(pane);
+        while let Some(id) = at {
+            let scope = self.last_scopes.get(&id)?;
+            let inside = from.is_some_and(|rec| self.in_scope(rec.scope, Some(id)));
+            if id != pane && (inside || !self.reaches(Some(pane), Some(id))) {
+                return None;
+            }
+            if let Some(label) = scope.label.as_ref().filter(|_| scope.policy.kind == ScopeKind::Pane) {
+                return Some(label.to_string());
+            }
+            at = scope.parent;
+        }
+        None
+    }
+
+    /// The first Tab entry of the pane `pane` that no pane inside it holds: each of those is a place of its own.
+    fn ordered_pane_entry(&self, pane: Id, all_controls: bool) -> Option<StopRec> {
+        let lists = self.last();
+        let keep = |rec: &StopRec| self.reaches(rec.scope, Some(pane)) && self.pane_of(rec) == Some(pane);
+        lists.entries(keep, all_controls).into_iter().find_map(|entry| {
+            if keep(entry.arrival()) {
+                return Some(entry.arrival().clone());
+            }
+            // A roving group's preferred arrival may be in a different pane.
+            lists
+                .stops
+                .iter()
+                .find(|rec| {
+                    let group = rec.stop.group.map(|group| lists.outermost(group));
+                    keep(rec) && entry.holds(rec, group)
+                })
+                .cloned()
+        })
     }
 
     pub(super) fn pane_of(&self, rec: &StopRec) -> Option<Id> {
@@ -830,8 +948,9 @@ impl State {
             Some(rec) => self.focus_stop_from(rec, origin),
             // An app's own widget, or a stop that registers later in this pass, which then takes the focus.
             None => {
-                self.revealed = Some(key);
-                self.awaited = Some(key);
+                let asked = Moment::now();
+                self.revealed = Some((key, asked));
+                self.awaited = Some((key, asked));
                 self.focus_now = Some(key.0);
                 self.leave_openers(None);
                 vec![Act::Focus(key.0, Default::default())]
@@ -948,7 +1067,7 @@ impl State {
         match step(group.roving.shape, &outline, &mut state, mv, mods) {
             NavStep::Moved(to) if to < skip => {
                 let (_, child, place) = unbuilt[to];
-                self.awaited_child = Some((child, place));
+                self.awaited_child = Some((child, place, Moment::now()));
                 Some(Vec::new())
             }
             NavStep::Moved(to) => {
@@ -1180,6 +1299,21 @@ impl State {
         false
     }
 
+    /// Whether the scope `from` lies inside a layer that is itself inside `scope`: a layer of any kind (a dialog, a
+    /// popup, a floating window, a menu, one with no policy), which put its own stops in order when it closed
+    /// (`order_regions`). A scope pushed outside a layer host counts as one when it is a dialog, popup or window.
+    fn in_inner_layer(&self, from: Option<Id>, scope: Id) -> bool {
+        let mut at = from;
+        while let Some(id) = at.filter(|id| *id != scope) {
+            let Some(record) = self.scopes.get(&id).or_else(|| self.last_scopes.get(&id)) else { return false };
+            if record.entering.is_some() || matches!(record.policy.kind, ScopeKind::Dialog | ScopeKind::Popup | ScopeKind::Window) {
+                return true;
+            }
+            at = record.parent;
+        }
+        false
+    }
+
     /// The innermost menu scope around the scope `from`, `from` included.
     /// The container that runs the menu level the focused stop sits in: the owner of the innermost body around the
     /// stop, while it is inside a menu.
@@ -1299,7 +1433,9 @@ fn cycle(entries: &[Entry], current: Option<&StopRec>, top: Option<Id>, forward:
 }
 
 /// Puts the stops of the innermost open scope in Tab order: the body's, then the footer's, then the header's, so a
-/// dialog's or a window's title row comes last. A pane in the page (not a layer's scope) keeps its regions in reading
+/// dialog's or a window's title row comes last. Within the body of a dialog or a popup the scope's own stops that
+/// declare `KeyUse::tab_last` follow the others; a layer closed inside the body keeps the order it has. A pane in the
+/// page (not a layer's scope) keeps its regions in reading
 /// order, as the page around it does: its header (a dock group's tabs, a section's title row) comes before its body.
 /// Inner scopes closed already and lie within one region, so they move with it. Returns how many stops the body holds,
 /// now the scope's first ones; `None` when the scope marked no body or keeps reading order.
@@ -1326,7 +1462,22 @@ pub(super) fn order_regions(state: &mut State) -> Option<usize> {
     let first = first.min(end);
     let body = body.clamp(first, end);
     state.stops[first..end].rotate_left(body - first);
-    Some(body_end.map_or(end, |body_end| body_end.clamp(body, end)) - body)
+    let count = body_end.map_or(end, |body_end| body_end.clamp(body, end)) - body;
+    // Only a dialog's or a popup's own stops move: a layer closed inside the body has its order already, its `tab_last`
+    // stops before its footer, and stays as it is; a window, a menu or a group keeps the order it has. Stable, so each
+    // half keeps its reading order.
+    let moves = state.scopes.get(&scope).is_some_and(|rec| matches!(rec.policy.kind, ScopeKind::Dialog | ScopeKind::Popup));
+    let last: Vec<bool> =
+        state.stops[first..first + count].iter().map(|rec| moves && rec.stop.keys.tab_last && !state.in_inner_layer(rec.scope, scope)).collect();
+    if last.iter().any(|last| *last) {
+        let body = &mut state.stops[first..first + count];
+        let (mut rest, moved): (Vec<_>, Vec<_>) = body.iter().cloned().zip(last).partition(|(_, last)| !*last);
+        rest.extend(moved);
+        for (slot, (rec, _)) in body.iter_mut().zip(rest) {
+            *slot = rec;
+        }
+    }
+    Some(count)
 }
 
 /// Closes the innermost open scope; a scope shown for the first time moves focus to its initial stop. `body` is how
@@ -1424,8 +1575,21 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
             state.tab_into = None;
         }
     }
-    if let Some((target, origin)) = state.pending.take() {
+    // The user's next move or press, and a request, stand in for the rest of the last pass's window cycle.
+    let nav = &input.nav;
+    let moves = state.pending.is_some() || input.press.is_some() || !(nav.tabs.is_empty() && nav.panes.is_empty() && nav.windows.is_empty());
+    state.pane_reached = None;
+    if let Some(after) = state.pane_left.take().filter(|_| !moves) {
+        let (moved, said) = state.pane(after.forward, input.tab_all_controls, true, Some(after));
+        state.press.by_keys |= !moved.is_empty();
+        // No key of the user's stands behind this move: what the app asks for in this pass can still take the focus, and
+        // the pane can be gone from it.
+        state.pane_reached = focus_after(&moved, None).zip(said.into_iter().next());
+        acts.extend(moved);
+    }
+    if let Some((target, origin, asked)) = state.pending.take() {
         acts.extend(state.apply_target(target, origin));
+        state.date_reveal(asked);
     }
     for forward in input.nav.tabs {
         // The stop the Tab leaves is the one focus is on now: a request this pass applied above may have moved it on
@@ -1443,7 +1607,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     }
     let panes = input.nav.panes.into_iter().map(|forward| (forward, false));
     for (forward, windows) in panes.chain(input.nav.windows.into_iter().map(|forward| (forward, true))) {
-        let (moved, said) = state.pane(forward, input.tab_all_controls, windows);
+        let (moved, said) = state.pane(forward, input.tab_all_controls, windows, None);
         state.press.by_keys |= !moved.is_empty();
         acts.extend(moved);
         announcements.extend(said);
@@ -1454,19 +1618,30 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     (acts, announcements)
 }
 
+/// What has the focus after `acts`, where `focused` had it before them.
+fn focus_after(acts: &[Act], focused: Option<Id>) -> Option<Id> {
+    acts.last().map_or(focused, |act| match act {
+        Act::Focus(id, _) => Some(*id),
+        Act::Surrender(_) => None,
+    })
+}
+
 /// The end hook's focus moves, and the record the next input hook reads.
 /// `on_app_widget`: `focused` is an app's own widget (`State::app_widget`).
-pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, frame: u64) -> Vec<Act> {
+/// Returns the name of the window or pane the window cycle entered as well, for its announcement.
+pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, frame: u64) -> (Vec<Act>, Option<String>) {
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
     state.note_hidden_windows(frame);
-    let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
-    // press of the pass does not take it back.
-    if state.entered || state.asked {
-        acts.clear();
-    }
+    // press of the pass does not take it back, and an opener that keeps the focus still hands the next Tab over.
+    let mut acts = if state.entered || state.asked {
+        state.pass_over_press();
+        Vec::new()
+    } else {
+        state.apply_press(focused, on_app_widget)
+    };
     if acts.is_empty() {
         acts = match state.restored_focus(focused) {
             Some(rec) => state.give_back(rec),
@@ -1474,13 +1649,23 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         };
     }
     // The window the window cycle brought forward in this pass shows now: the first stop of its pane takes the focus.
-    if let Some(rec) = state.enter_pane.take().and_then(|pane| state.pane_entry(pane, state.tab_all_controls)) {
-        acts = state.focus_stop(rec);
+    // Where it has none, the next pass goes on to the window after it. A component that asked for the focus in this
+    // pass, or a layer that took it, came after the move and keeps it.
+    let taken = state.entered || state.asked;
+    let mut entered = None;
+    if let Some(entering) = state.enter_pane.take().filter(|_| !taken) {
+        match state.pane_entry(entering.pane, state.tab_all_controls) {
+            Some(rec) => {
+                acts = state.focus_stop(rec);
+                entered = entering.label;
+            }
+            None => state.pane_left = Some(entering).filter(|entering| entering.left > 0),
+        }
     }
-    let now = acts.last().map_or(focused, |act| match act {
-        Act::Focus(id, _) => Some(*id),
-        Act::Surrender(_) => None,
-    });
+    let now = focus_after(&acts, focused);
+    if let Some((_, label)) = state.pane_reached.take().filter(|(stop, _)| !taken && now == Some(*stop)) {
+        entered = Some(label);
+    }
     state.focus_now = now;
     state.focused.retain(|root, _| Some(*root) == now);
     let stop = state.stop_of_focus().map(|rec| rec.stop);
@@ -1488,6 +1673,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     state.record = super::FocusedRecord {
         claims: keys.map(|keys| keys.claims.to_vec()).unwrap_or_default(),
         focused: stop.as_ref().map(|stop| stop.id),
+        dialog: false,
         host: stop.as_ref().is_some_and(|stop| stop.host),
         root: stop.as_ref().filter(|stop| stop.root != stop.id && !stop.text).map(|stop| stop.root),
         menu: state.focused_menu_level(),
@@ -1504,7 +1690,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         host_text: false,
         label_selection: false,
     };
-    acts
+    (acts, entered)
 }
 
 /// Applies a roving move of the group that `from` belongs to. `None` when `from` is no group member or the

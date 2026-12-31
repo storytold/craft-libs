@@ -176,7 +176,7 @@ pub(crate) fn show_bands(
 ) {
     let rule = |_: &DropHover<'_, ()>| None;
     let target =
-        Target { rule: &rule, area, rows, axis, targets, overlay, mods: Mods::NONE, drop_mods: Mods::NONE, reach: 0.0, payload: PhantomData };
+        Target { rule: &rule, area, rows, axis, targets, overlay: None, mods: Mods::NONE, drop_mods: Mods::NONE, reach: 0.0, payload: PhantomData };
     let lane_left = target.lane_left();
     let hover =
         DropHover { payload: &(), track: None, new_track: None, at: Tick::ZERO, op: DropOperation::Move, pointer, mods: Mods::NONE, in_lane: false };
@@ -194,7 +194,9 @@ struct Target<'r, P> {
     rows: &'r [TimelineRow],
     axis: &'r TimeAxis,
     targets: &'r SnapTargets,
-    overlay: &'r Overlay,
+    /// Where the hover shows: `None` while another window keeps the pointer from the panes, when the target is asked all
+    /// the same.
+    overlay: Option<&'r Overlay>,
     mods: Mods,
     /// The modifiers of the pass's release: a drop's own.
     drop_mods: Mods,
@@ -227,7 +229,9 @@ impl<P: Clone> DropTarget<P> for Target<'_, P> {
         let hover = DropHover { payload, track, new_track, at: time, op, pointer: at, mods: self.mods, in_lane };
         let preview = (self.rule)(&hover)?;
         let (mark, shapes, parts) = self.shown(&preview, &hover, lane_left);
-        self.overlay.show_drop(shapes, parts);
+        if let Some(overlay) = self.overlay {
+            overlay.show_drop(shapes, parts);
+        }
         Some(Landing { drop: TimelineDrop { payload: payload.clone(), track, new_track, at: time, op, mods: self.drop_mods }, mark })
     }
 
@@ -241,7 +245,9 @@ impl<P> Target<'_, P> {
     /// targets quantise, else at the nearest frame.
     fn snapped(&self, t: Tick) -> Tick {
         let (to, target) = snap_time(self.targets, t, &self.axis.view, self.reach);
-        self.overlay.snapped(target);
+        if let Some(overlay) = self.overlay {
+            overlay.snapped(target);
+        }
         if target.is_some() {
             to
         } else if self.targets.quantises() {
@@ -398,6 +404,7 @@ impl<'a, P: Clone + Send + Sync + 'static> TimelineDropLayer<'a, P> {
 
 /// The drop layer has no look of its own: the view's overlay draws the bands.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted drop target over the panes; the view's overlay draws the drop bands")]
 #[non_exhaustive]
 pub struct TimelineDropLayerStyle {
     #[style(metrics)]
@@ -427,7 +434,7 @@ impl<P: Clone + Send + Sync + 'static> Component for TimelineDropLayer<'_, P> {
             rows: self.rows,
             axis: &axis,
             targets: self.targets,
-            overlay: self.overlay,
+            overlay: cx.dragging::<P>().is_some().then_some(self.overlay),
             mods: craft_ui::runtime::pointer::mods(&cx.ctx),
             drop_mods: frame.pick_mods,
             reach: frame.target,

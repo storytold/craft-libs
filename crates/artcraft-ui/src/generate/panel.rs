@@ -584,8 +584,8 @@ fn invitation(ui: &mut Ui, words: &ArtCraftWords, presses: &Presses, take_focus:
     }
     // The links stand side by side, or one under the other where they do not fit; both ways in the middle.
     let links = [(&words.create_account, WebPage::CreateAccount), (&words.about_credits, WebPage::AboutCredits)];
-    let mut both = Row::new().gap(Gap::Section);
-    let width = both.measure_in(ui, Proposal::Ideal, |ui, _| {
+    let both = Row::new().gap(Gap::Section);
+    let width = both.with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| {
         for (label, page) in links {
             page_link(ui, words, label.clone(), page);
         }

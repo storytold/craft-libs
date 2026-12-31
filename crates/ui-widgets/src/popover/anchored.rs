@@ -16,8 +16,9 @@ use egui::{Pos2, Response, Ui};
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PopoverStyle {
+    /// The padding around the body, beside the surface's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a popover or popup list returns: its response and how it closed in this pass.

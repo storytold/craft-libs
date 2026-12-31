@@ -1,4 +1,4 @@
-//! Samsung SRW: the variants that store the sensor samples uncompressed.
+//! Samsung SRW: uncompressed samples and the private difference codings.
 //!
 //! Sources: TIFF 6.0 (container: a big- or little-endian TIFF whose IFD0 points at sub-IFDs, one of them the raw
 //! image), Exif 2.3 (`CFAPattern`, `PixelXDimension`, `PixelYDimension`; maker note `0x927c`), the ExifTool Samsung
@@ -15,15 +15,16 @@
 //!   NX1100): 12-bit samples, two in three bytes, rows without padding. The NX5/NX10/NX11 files read them MSB-first,
 //!   the others LSB-first; the file doesn't say which, the image does: in the wrong order neighbouring same-colour
 //!   samples differ 5 to 11 times more (10 files, every one decided by that margin), see [`lsb_is_smoother`].
-//! - Every other shape of those and of the other private values (32770 with fewer bytes: NX30, NX300, NX2000,
-//!   EK-GN120; 32772: NX mini, NX3000, NX3300; 32773: NX1, NX500) is a compressed coding: reported as unsupported.
+//! - Compressed strips: the V1 row directory (32770), continuous Huffman differences (32772) and V3
+//!   predicted blocks (32773). See [`compressed`] for the measured layouts and sample IDs.
+//!   The compressed files' TIFF pattern is not always the phase of the decoded mosaic.
 //! - The maker note is a plain IFD whose value offsets count from the start of the note, not of the TIFF. Several
 //!   vectors are stored offset by `EncryptionKey`, 11 integers in every file (element `i` of a vector uses key
 //!   `i mod 11`): `WB_RGGBLevelsUncorrected` and `WB_RGGBLevelsBlack` hold `value + key`, `RawData` holds
 //!   `value - key`, found by trying both signs and keeping the one that gives plausible numbers (green levels
 //!   4096 in all but one file, saturation levels 4095 or 16383, black levels 0 to 3, the dark-column level).
-//! - `SensorAreas`: the second rectangle (left, top, right, bottom) is the camera JPEG's framing (its size equals the
-//!   JPEG's in every file but WB2000's), used as the active area. Registered against the JPEG its centre agrees to
+//! - `SensorAreas`: the second rectangle (left, top, right, bottom) usually gives the JPEG framing (its size equals the
+//!   JPEG's except for V1 and WB2000), used as the active area. Registered against the JPEG its centre agrees to
 //!   within 2 pixels (NX10 family; the NX20 family's JPEG is lens-corrected, edges differ).
 //! - The Exif picture size is smaller than the framing in one direction only on the WB2000 (16:9 from a 4:3 sensor):
 //!   the JPEG is the centre of the framing (registration: top offset 366 = framing top 22 + (2736 - 2048) / 2).
@@ -39,6 +40,8 @@ use crate::{BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orien
 use craft_tiff::image::chunk_bytes;
 use craft_tiff::{ByteOrder, Ifd, Tiff, tags as t};
 use rayon::prelude::*;
+
+mod compressed;
 
 const SENSOR_AREAS: u16 = 0xa010;
 const ENCRYPTION_KEY: u16 = 0xa020;
@@ -70,21 +73,65 @@ fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
     tiff.all_ifds().into_iter().find(|i| i.u16(t::COMPRESSION).is_some_and(|c| COMPRESSIONS.contains(&c)) && i.contains(t::IMAGE_WIDTH))
 }
 
-/// How the samples of an IFD are stored, when uncompressed.
+/// How the samples of an IFD are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Coding {
+enum Coding<'a> {
     /// One little-endian 16-bit word per sample.
     Words,
     /// 12-bit samples, two in three bytes: read MSB-first (the NX5, NX10 and NX11 files) or LSB-first (the later
     /// bodies' files); the file does not say which, the smoother image does ([`lsb_is_smoother`]).
     Packed12,
+    V1(&'a [u8]),
+    Huffman,
+    V3,
 }
 
-fn coding(compression: u16, w: usize, h: usize, strip: u64) -> Option<Coding> {
-    let n = (w as u64).checked_mul(h as u64)?;
+fn coding<'a>(file: &'a [u8], raw: &Ifd, src: &[u8], w: usize, h: usize) -> Option<Coding<'a>> {
+    let n = w.checked_mul(h)?;
+    let size = src.len();
+    let compression = raw.u16(t::COMPRESSION)?;
+    if compression == 32769 && size == n.checked_mul(2)? {
+        return Some(Coding::Words);
+    }
+    if !w.is_multiple_of(2) {
+        return None;
+    }
+    let has_header = size >= 16;
+    let depth = raw.u16(t::BITS_PER_SAMPLE);
+    let le = |i: usize| usize::from(u16::from_le_bytes([src[i], src[i + 1]]));
     match compression {
-        32769 if strip == n.checked_mul(2)? => Some(Coding::Words),
-        32770 if w.is_multiple_of(2) && strip == n.checked_mul(12)? / 8 => Some(Coding::Packed12),
+        // A row directory identifies V1 even if compression happens to give the packed size.
+        32770 if raw.contains(0xa010) || raw.contains(0xa011) => {
+            if !has_header || src[2..4] != *b"1V" || depth != Some(12) || !h.is_multiple_of(2) || le(5) != h || le(10) != w * 2 {
+                return None;
+            }
+            Some(Coding::V1(compressed::row_table(file, raw, w, h, size)?))
+        }
+        32770 if size == n.checked_mul(3)? / 2 => Some(Coding::Packed12),
+        32772 if depth == Some(12) => {
+            // Six to 22 bits per sample. Leave room for the bit reader's
+            // 64-bit lookahead in its usize bit position on 32-bit hosts.
+            let max_bits = n.checked_mul(22)?;
+            max_bits.checked_add(64)?;
+            (size >= (6 * n).div_ceil(8) && size <= max_bits.div_ceil(8)).then_some(Coding::Huffman)
+        }
+        32773
+            if has_header
+                && src[2..4] == *b"3V"
+                && w.is_multiple_of(16)
+                && le(6) == w
+                && le(4) == h
+                && matches!((src[0], le(8)), (0x45, 0) | (0x4b, 0x500))
+                && matches!(src[1], 0x6b | 0x6d)
+                && depth == Some(u16::from(src[1] & 15) + 1)
+                && size.is_multiple_of(16) =>
+        {
+            // A mode flag plus either eight bits of width commands (lossless)
+            // or a skip flag and two quantizer bits per four blocks (normal).
+            let blocks = w / 16;
+            let bits = if src[0] == 0x45 { 2 * blocks + 2 * blocks.div_ceil(4) } else { 9 * blocks };
+            (size >= 16 + h * bits.div_ceil(128) * 16).then_some(Coding::V3)
+        }
         _ => None,
     }
 }
@@ -95,23 +142,34 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let raw = raw_ifd(&tiff).ok_or_else(|| RawError::Unsupported("Samsung raw image not found".into()))?;
     let info = raw.image()?;
     let (w, h) = (info.width as usize, info.height as usize);
-    let n = w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    let n =
+        w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples() && *n <= isize::MAX as usize / 2).ok_or(RawError::Limit("image too large"))?;
     let chunks = info.chunks(bytes.len() as u64);
-    let strip = chunks.iter().fold(0u64, |a, c| a.saturating_add(c.len));
-    let Some(coding) = coding(info.compression, w, h, strip).filter(|_| chunks.len() == 1) else {
+
+    let src = match chunks.as_slice() {
+        [chunk] => {
+            chunk_bytes(bytes, chunk).filter(|s| s.len() as u64 == chunk.len).ok_or_else(|| RawError::Corrupt("SRW strip outside file".into()))?
+        }
+        _ => return Err(RawError::Unsupported("Samsung compressed raw with multiple strips".into())),
+    };
+    let Some(coding) = coding(bytes, raw, src, w, h) else {
         return Err(RawError::Unsupported(format!(
             "Samsung compressed raw (compression {}, {:.2} stored bits per sample)",
             info.compression,
-            strip as f64 * 8.0 / n as f64
+            src.len() as f64 * 8.0 / n as f64
         )));
     };
-    let data = if mode == Mode::Full {
-        let src = chunk_bytes(bytes, &chunks[0]).ok_or_else(|| RawError::Corrupt("SRW strip outside file".into()))?;
-        if src.len() as u64 != strip {
-            return Err(RawError::Corrupt("SRW strip shorter than its rows".into()));
-        }
-        let mut d = vec![0u16; n];
+    let full = mode == Mode::Full;
+    // Reject unknown initial codes even on a header probe.
+    if !full && coding == Coding::Huffman {
+        compressed::huffman(src, w, &mut [0; 2], false)?;
+    }
+    let mut d = vec![0u16; if full { n } else { 0 }];
+    if full {
         match coding {
+            Coding::V1(table) => compressed::v1(src, table, w, &mut d)?,
+            Coding::Huffman => compressed::huffman(src, w, &mut d, true)?,
+            Coding::V3 => compressed::v3(src, w, &mut d)?,
             Coding::Words => read_u16s(src, ByteOrder::Little, &mut d),
             Coding::Packed12 => {
                 let stride = w / 2 * 3;
@@ -119,10 +177,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
                 d.par_chunks_mut(w).zip(src.par_chunks(stride)).for_each(|(row, s)| unpack(s, 12, row));
             }
         }
-        RawData::U16(d)
-    } else {
-        RawData::U16(Vec::new())
-    };
+    }
 
     let mn = maker_note(bytes, &tiff);
     // the camera JPEG's framing (left, top, right, bottom), when it lies inside the stored array
@@ -130,15 +185,36 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         .as_ref()
         .and_then(|m| m.u64s(SENSOR_AREAS))
         .filter(|v| v.len() == 8)
-        .map(|v| (v[4] as usize, v[5] as usize, v[6] as usize, v[7] as usize))
+        .map(|v| match (coding, w, h, v.as_slice()) {
+            // V1 names a wider sensor array without a stored origin. The inner
+            // rectangle is 24 columns narrower than the 5472x3648 picture.
+            // Centre registration to the embedded JPEG (881, 1832, 5365,
+            // 6880) puts its origin at (40..54, 25..31) in stored pixels.
+            // Approximate the origin by the mean rounded to a Bayer cell,
+            // before aspect crops. See docs/srw-geometry.md for the residuals.
+            (Coding::V1(_), 5536 | 5546, 3714, [0, 0, 5632, 3714, 78, 16, 5526, 3664]) => (48, 28, 48 + 5472, 28 + 3648),
+            _ => (v[4] as usize, v[5] as usize, v[6] as usize, v[7] as usize),
+        })
         .filter(|&(l, tp, r, b)| l < r && tp < b && r <= w && b <= h)
         .map_or(Rect::new(0, 0, w, h), |(l, tp, r, b)| Rect::new(l, tp, r - l, b - tp));
-    let cfa = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
+    let mut cfa = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
         (Some([2, 2]), Some(p)) if p.len() == 4 && p.iter().all(|&c| c <= 2) => {
             Cfa { width: 2, height: 2, pattern: p.to_vec(), origin_x: 0, origin_y: 0 }
         }
         _ => return Err(RawError::Unsupported("Samsung raw without a 2x2 CFAPattern".into())),
     };
+    // V1 restores GRBG after transposing the coded cells. The continuous
+    // Huffman streams all declare GBRG despite two distinct readouts. Both
+    // crop origins are even. Red/blue chroma registered to the camera JPEG
+    // identifies the stored phase. Maker tag 0x0050 is absent on all
+    // three. Limit the measured exceptions to those two readouts.
+    match (coding, w, h, cfa.pattern.as_slice()) {
+        (Coding::V1(_), ..) => cfa.pattern = vec![1, 0, 2, 1],
+        (Coding::Huffman, 5600, 3714, [1, 2, 0, 1]) => cfa.pattern = vec![1, 0, 2, 1], // 1190, 6854
+        (Coding::Huffman, 5664, 3710, [1, 2, 0, 1]) => cfa.pattern = vec![0, 1, 1, 2], // 3765
+        _ => {}
+    }
+    let data = RawData::U16(d);
     // saturation levels and black levels (R, G1, G2, B), in the file's own words
     let levels = mn.as_ref().and_then(|m| keyed(m, RAW_DATA, 1)).filter(|v| v.len() == 12);
     let RawData::U16(samples) = &data else { return Err(RawError::Unsupported("float SRW".into())) };
@@ -505,8 +581,41 @@ mod tests {
         assert_eq!(r.cfa.unwrap().name(), "RGGB");
     }
 
-    /// Files whose strip is not exactly the uncompressed size (or that use another private value) are compressed
-    /// codings: reported as such, still recognised as SRW.
+    #[test]
+    fn a_dark_huffman_frame_keeps_the_sensor_phase() {
+        // Four zero residuals per three bytes. No green diagonal can be
+        // inferred from an unexposed scene. A probe must still report RGGB.
+        let (w, h) = (5664, 3710);
+        let bytes = srw(Spec {
+            w,
+            h,
+            compression: 32772,
+            strip: [0xd3, 0x4d, 0x34].repeat((w * h / 4) as usize),
+            pattern: Some([1, 2, 0, 1]),
+            note: None,
+            picture: None,
+        });
+        assert_eq!(probe_info(&bytes).unwrap().cfa.unwrap().name(), "RGGB");
+    }
+
+    #[test]
+    fn v3_too_few_commands_for_the_declared_rows() {
+        for (mode, width) in [(0x4b, 256u16), (0x45, 1024)] {
+            // One 16-byte unit per row fits the old two-bits-per-block check.
+            // Neither variant can actually encode this many blocks in it.
+            let mut strip = vec![0; 48];
+            strip[..6].copy_from_slice(&[mode, 0x6b, b'3', b'V', 2, 0]);
+            strip[6..8].copy_from_slice(&width.to_le_bytes());
+            if mode == 0x4b {
+                strip[9] = 5;
+            }
+            let bytes = srw(Spec { w: width.into(), h: 2, compression: 32773, strip, pattern: Some([1, 0, 2, 1]), note: None, picture: None });
+            assert!(probe_info(&bytes).is_err(), "mode {mode}");
+            assert!(decode(&bytes).is_err());
+        }
+    }
+
+    /// Unrecognised strips must not be mistaken for a valid compressed or packed stream.
     #[test]
     fn compressed_codings_are_reported_not_misread() {
         let plain = |compression, strip: Vec<u8>| {

@@ -1,6 +1,7 @@
 //! The transform box: corner, edge, turn and distort drags.
 
 use craft_behavior::Anchor9;
+use craft_behavior::geometry::quad::outset;
 use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode, drag};
 use craft_keymap::Mods;
 use kurbo::{Point, Rect, Vec2};
@@ -12,6 +13,16 @@ fn p(x: f64, y: f64) -> Point {
 /// 100 by 50 at the origin, the reference point at its centre.
 fn session() -> BoxState {
     BoxState::from_rect(Rect::new(0.0, 0.0, 100.0, 50.0))
+}
+
+/// The area of a unit square there is far below the rounding of its products of coordinates.
+#[test]
+fn a_small_quad_far_from_the_origin_grows_outward_in_either_winding() {
+    let at = |x: f32, y: f32| emath::pos2(100_000.0 + x, 100_000.0 + y);
+    let (quad, grown) = ([at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], [at(-1.0, -1.0), at(2.0, -1.0), at(2.0, 2.0), at(-1.0, 2.0)]);
+    let reversed = |[a, b, c, d]: [emath::Pos2; 4]| [d, c, b, a];
+    assert_eq!(outset(&quad, 1.0), grown);
+    assert_eq!(outset(&reversed(quad), 1.0), reversed(grown));
 }
 
 #[test]

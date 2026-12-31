@@ -10,6 +10,17 @@ std::thread_local! {
     /// The name operations this thread has done: `compare_names` calls, sibling keys made by
     /// `write::name_key`, and comparisons of two such keys.
     static NAME_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The sectors this thread has visited while it followed sector chains.
+    static CHAIN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one visited sector of a chain (called by `CompoundFile::follow_chain` in test builds).
+pub(crate) fn count_chain_step() {
+    CHAIN_STEPS.with(|n| n.set(n.get() + 1));
+}
+
+fn chain_steps() -> usize {
+    CHAIN_STEPS.with(|n| n.get())
 }
 
 /// Count one name operation (called by `compare_names`, `write::name_key` and the keys' `eq` in

@@ -19,10 +19,15 @@ Single pictures and grid-tiled photos, 4:2:0 and monochrome, 8- to 10-bit, alpha
 ICC, EXIF and XMP, and the file's thumbnail item. 4:2:2 and 4:4:4 (Canon/Sony "HIF") are refused
 with `Error::Unsupported`: heic-rs 0.1.1 loses sync on them. Read-only.
 
+A `clap` that is below one pixel on a side, or that reaches outside the image after it is rounded to
+whole pixels, crops nothing; the other transforms still apply. A photo whose `clap` has a zero
+denominator is `Error::Malformed`, and a thumbnail with one is passed over.
+
 ```rust
 let info = craft_heif::probe(&bytes)?;           // size, depth, alpha: check limits first
 let img = craft_heif::decode(&bytes, &craft_heif::Options::default())?;
 // img.width, img.height, img.has_alpha, img.bit_depth, img.data (RGB/RGBA u16), img.colour, img.icc, img.exif, img.xmp
+let raw = craft_heif::decode_ne_bytes(&bytes, &Default::default())?; // raw.data: two bytes a sample, native order
 let thumb = craft_heif::decode_thumbnail(&bytes, 256, &Default::default())?; // Option<Decoded>
 let (exif, xmp) = craft_heif::read_metadata(&bytes)?;  // no picture decoded: for cataloguing
 ```
@@ -42,7 +47,9 @@ without heic-rs:
 
 - `items::read` returns the photo's own EXIF and XMP: the items `cdsc` ties to the primary image or
   to an image it is made from (`dimg`: grid tiles, `iden`, `iovl`, `tmap`), else those tied to no
-  image. A thumbnail's or depth map's metadata is not the photo's.
+  image. A thumbnail's or depth map's metadata is not the photo's. The first XMP packet that is valid
+  UTF-8 wins. When none is valid, `items::read` returns the first one with replacement characters, and
+  the decoder's `read_metadata` returns no XMP.
 - `items::scan` returns every EXIF and XMP item, whichever image it describes, and says when it
   can't be sure it saw them all: `Scan::complete` is false for an incomplete or damaged item
   catalog, and an item whose bytes can't be read comes back as `Unreadable`. An app that must

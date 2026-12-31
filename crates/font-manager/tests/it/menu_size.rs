@@ -10,9 +10,11 @@ use craft_font_manager::picker::{
     HostFontRow, IndicFontPreset,
 };
 use craft_theme::{Size, TextSize};
+use craft_ui::buttons::IconButtonStyle;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Show as _};
-use craft_ui::runtime::env::{Label, Scale};
+use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::runtime::env::{Label, Overrides, Scale, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
@@ -47,11 +49,12 @@ struct Menu {
     family: &'static str,
     layout: FilterLayout,
     kind: FontPickerKind,
+    change: fn(&mut Overrides),
     /// The host binds the filters.
     filtered: bool,
     /// The scripts the toolbar's Script select offers; without any it shows none.
     scripts: &'static [FontScript],
-    /// The sample text.
+    /// The preview text, which the banner shows.
     text: &'static str,
     recent: &'static [&'static str],
     served: &'static [&'static str],
@@ -72,6 +75,7 @@ impl Menu {
             family: "Plain 01",
             layout: FilterLayout::Toolbar,
             kind: FontPickerKind::Library,
+            change: |_| {},
             filtered: true,
             scripts: &[FontScript::Latin, FontScript::Devanagari],
             text: "Sample",
@@ -89,7 +93,7 @@ impl Menu {
 
     /// The open menu, and the filters it binds.
     fn open(self) -> (Fixture, Rc<RefCell<FontFilters>>) {
-        let Menu { catalog, family, layout, kind, filtered, scripts, text, preview, window, density, text_size, scale, .. } = self;
+        let Menu { catalog, family, layout, kind, change, filtered, scripts, text, preview, window, density, text_size, scale, .. } = self;
         let served: Vec<String> = self.served.iter().map(|family| (*family).to_owned()).collect();
         let actions: Vec<Label> = self.actions.iter().map(|action| Label::from(*action)).collect();
         let host: Vec<HostFontRow> = self.host.iter().map(|name| HostFontRow::face(*name, *name, None)).collect();
@@ -114,7 +118,7 @@ impl Menu {
             if filtered {
                 picker = picker.filters(Bind::bound(&mut *filters));
             }
-            picker.show(ui);
+            with_env(ui, change, |ui| picker.show(ui));
         });
         fx.density(density).text_size(text_size).scale(Scale::new(scale)).window(window);
         fx.settle();
@@ -432,9 +436,9 @@ fn hiding_the_class_column_gives_its_room_to_the_list() {
 fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
     let faces: [&[u8]; 2] = [epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT];
     let open = |preview| {
-        // The ink of "Hp" reaches from the top of a capital to the foot of a descender.
+        // The rows show the sample word: its ink reaches from the top of a capital to the foot of a descender.
         let window = Vec2::new(1600.0, 1400.0);
-        Menu { family: "Hack", preview, text: "Hp", scripts: &[], window, ..Menu::new(catalog_of(&faces)) }.open().0
+        Menu { family: "Hack", preview, scripts: &[], window, ..Menu::new(catalog_of(&faces)) }.open().0
     };
     let plain = open(FontPreviewSize::None).by_label("Hack").expect("the family's row").rect.height();
     let sizes = [
@@ -448,12 +452,12 @@ fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
     for (preview, rows) in sizes {
         let mut fx = open(preview);
         let row = fx.by_label("Hack").expect("the family's row").rect;
-        let band = fx.by_label("Hack: Hp").expect("the family's sample").rect;
+        let band = fx.by_label("Hack: Sample").expect("the family's sample").rect;
         let within = if rows > 1.0 { 0.1 } else { 0.01 };
         assert!((row.height() / plain - rows).abs() < within, "{preview:?}: {row:?} is {rows} times as high as a plain row, {plain}");
         assert!(row.contains_rect(band), "{preview:?}: the sample {band:?} in its row {row:?}");
         assert!(band.height() > last_band, "{preview:?}: the sample {band:?} is taller than the last, {last_band}");
-        let (ink, baseline) = fx.frame_shapes().iter().find_map(|shape| sample_ink(shape, "Hp", row)).expect("the painted sample");
+        let (ink, baseline) = fx.frame_shapes().iter().find_map(|shape| sample_ink(shape, "Sample", row)).expect("the painted sample");
         assert!(ink.top() >= row.top() && ink.bottom() <= row.bottom(), "{preview:?}: the ink {ink:?} in its row {row:?}");
         let capital = baseline - ink.top();
         assert!(capital > last_capital, "{preview:?}: a capital of {capital} is higher than the last, {last_capital}");
@@ -465,8 +469,23 @@ fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
     }
 }
 
+static BIG_BUTTONS: Adjust<IconButtonStyle> = Adjust::new("test.big-buttons", |style, _| style.metrics.min_size = Vec2::splat(50.0));
+
+/// The filter area keeps the room of the button that ends Show Similar Fonts, however large an app makes its icon
+/// buttons, so the list stays where it is when the view turns on.
+#[trial]
+fn the_list_stays_in_place_beside_larger_buttons_when_similar_fonts_show() {
+    let change = |scope: &mut Overrides| _ = scope.adjust(&BIG_BUTTONS);
+    let (mut fx, filters) = Menu { layout: FilterLayout::Chips, change, ..Menu::new(families(12)) }.open();
+    let list = |fx: &Fixture| fx.by_role(Role::LIST_BOX)[0].rect;
+    let before = list(&fx);
+    filtered(&mut fx, &filters, |filters| filters.similar = Some("Plain 01".to_owned()));
+    let after = list(&fx);
+    assert!((after.top() - before.top()).abs() < 0.5, "{before:?} then {after:?}");
+}
+
 /// The ink and the baseline of the text `text` that `shape` paints inside `row`.
-fn sample_ink(shape: &Shape, text: &str, row: Rect) -> Option<(Rect, f32)> {
+pub(super) fn sample_ink(shape: &Shape, text: &str, row: Rect) -> Option<(Rect, f32)> {
     let Shape::Text(painted) = shape else { return None };
     let ink = painted.galley.mesh_bounds.translate(painted.pos.to_vec2());
     if painted.galley.job.text != text || !row.contains(ink.center()) {

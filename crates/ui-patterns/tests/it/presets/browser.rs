@@ -1683,3 +1683,41 @@ fn a_secondary_click_picks_nothing_after_a_drift_onto_another_column_or_row() {
         assert!(!picked, "a click before {reached} that the pointer carries onto it in the pass of its release");
     }
 }
+
+/// Another `lead_version`, with the selection cleared, leaves the list with no lead where it is scrolled, in both views.
+#[trial]
+fn another_lead_version_starts_the_lead_over_and_keeps_the_scroll() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let browser = Id::unique("lead version");
+        let (selection, version) = (Rc::new(RefCell::new(Selection::single(1))), Rc::new(Cell::new(0)));
+        let (held, given) = (selection.clone(), version.clone());
+        let rows = PresetSource::new((), PresetFns::new(|_, _| (1..=200).map(|key| PresetRow::item(key, format!("Preset {key}"), 0)).collect()));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .browser_id(browser)
+                    .view_lock(view)
+                    .selection(Bind::given(held.borrow().clone()))
+                    .lead_version(given.get())
+                    .show(ui);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        click_preset(&mut fixture, 1, Modifiers::NONE);
+        fixture.key(Key::End, Modifiers::NONE);
+        fixture.idle(30);
+        let lead = |fixture: &Fixture| craft_ui::contract::lead_position(fixture.ctx(), PresetBrowser::<u32>::list_id(browser));
+        let place = |fixture: &Fixture| fixture.by_label("Preset 200").map(|row| row.rect);
+        assert_eq!(lead(&fixture), Some(199), "{view:?}: the keys reach the last preset");
+        let (before, focused) = (place(&fixture), fixture.focused());
+        assert!(before.is_some_and(|row| BROWSER.contains_rect(row)), "{view:?}: the list is scrolled to its end: {before:?}");
+
+        *selection.borrow_mut() = Selection::default();
+        version.set(1);
+        fixture.frame(Vec::new()).settle();
+        assert_eq!(lead(&fixture), None, "{view:?}: no row is the lead");
+        assert_eq!(place(&fixture), before, "{view:?}: the list stays where it was");
+        assert_eq!(fixture.focused(), focused, "{view:?}: the key focus stays");
+    }
+}

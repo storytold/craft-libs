@@ -198,6 +198,11 @@ pub fn current(ctx: &Context) -> Facts {
     ctx.input(|input| facts_of(input.viewport()))
 }
 
+/// Whether the running pass's input has an event that took the focus from its window, which can have it again by now.
+pub(crate) fn lost_focus_in_input(ctx: &Context) -> bool {
+    ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))))
+}
+
 /// Whether the last input of `viewport` says it has the keys (`RawInput::focused`): the web tells the page's focus here
 /// and not in the window's facts.
 pub(crate) fn input_focused(ctx: &Context, viewport: ViewportId) -> bool {
@@ -244,6 +249,8 @@ pub(crate) struct Commanded<'a> {
     /// The places the commands give the top-left corner of the window's frame, and the inner sizes, in the window's points.
     pub corners: Vec<Pos2>,
     pub sizes: Vec<SentSize>,
+    /// How many of `sizes` come before the last corner.
+    pub sized_first: usize,
 }
 
 /// The inner size a command gives a window, in the window's points. The backend resizes a window that a limit does not
@@ -259,62 +266,103 @@ impl SentSize {
     /// The sizes a window of the sizes `now` can get: the one where the window system takes an exact size outside the
     /// window's limits, as Wayland does, and the one where it keeps the window within them, as Windows does. A limit goes
     /// into `limits`: the backend takes away the whole limit for one that is not finite on both axes. It asks for at least
-    /// a point on each axis of an exact size.
-    pub(crate) fn of(self, [free, held]: [Vec2; 2], limits: &mut SizeLimits) -> [Vec2; 2] {
+    /// a point on each axis of an exact size. `scale` is how many desktop units a point of the window has now, once that is
+    /// known.
+    pub(crate) fn of(self, [free, held]: [Vec2; 2], limits: &mut SizeLimits, scale: Option<f32>) -> [Vec2; 2] {
         let free = match self {
             SentSize::Exact(size) => {
                 let size = size.max(Vec2::splat(1.0));
-                return [size, limits.hold(size)];
+                return [size, limits.hold(size, scale)];
             }
             SentSize::AtLeast(size) => {
-                limits.least = if size.is_finite() { size } else { SizeLimits::default().least };
-                free.max(limits.least)
+                let size = if size.is_finite() { size } else { Vec2::ZERO };
+                limits.least = SizeLimit { size, scale };
+                free.max(size)
             }
             SentSize::AtMost(size) => {
-                limits.greatest = if size.is_finite() { size } else { SizeLimits::default().greatest };
-                free.min(limits.greatest)
+                let size = if size.is_finite() { size } else { Vec2::INFINITY };
+                limits.greatest = SizeLimit { size, scale };
+                free.min(size)
             }
         };
-        [free, limits.hold(held)]
+        [free, limits.hold(held, scale)]
     }
 }
 
-/// The inner sizes a window is kept within, in its points.
+/// A limit of a window's inner size. The backend turns it into pixels as it gets it and keeps those, so in the window's
+/// points it changes with the interface zoom and with the scale of the window's display.
+#[derive(Clone, Copy)]
+struct SizeLimit {
+    /// In the points the window had when the limit was sent.
+    size: Vec2,
+    /// How many desktop units such a point had, once that is known.
+    scale: Option<f32>,
+}
+
+impl SizeLimit {
+    /// The limit in the points of a window that has `scale` desktop units per point now.
+    fn at(self, scale: Option<f32>) -> Vec2 {
+        self.scale.zip(scale).map_or(self.size, |(sent, now)| self.size * (sent / now))
+    }
+}
+
+/// The inner sizes a window is kept within.
 #[derive(Clone, Copy)]
 pub(crate) struct SizeLimits {
-    least: Vec2,
-    greatest: Vec2,
+    least: SizeLimit,
+    greatest: SizeLimit,
 }
 
 impl Default for SizeLimits {
     fn default() -> Self {
-        Self { least: Vec2::ZERO, greatest: Vec2::INFINITY }
+        Self { least: SizeLimit { size: Vec2::ZERO, scale: None }, greatest: SizeLimit { size: Vec2::INFINITY, scale: None } }
     }
 }
 
 impl SizeLimits {
     /// The limits of a window that opens as `builder` says.
     pub(crate) fn of(builder: &ViewportBuilder) -> Self {
-        let none = Self::default();
-        Self { least: builder.min_inner_size.unwrap_or(none.least), greatest: builder.max_inner_size.unwrap_or(none.greatest) }
+        let mut limits = Self::default();
+        limits.least.size = builder.min_inner_size.unwrap_or(limits.least.size);
+        limits.greatest.size = builder.max_inner_size.unwrap_or(limits.greatest.size);
+        limits
     }
 
-    fn hold(self, size: Vec2) -> Vec2 {
-        size.max(self.least).min(self.greatest)
+    /// Takes `scale`, the desktop units per point of the window as it reports its place, for the limits it got before it
+    /// reported any.
+    pub(crate) fn note_scale(&mut self, scale: f32) {
+        for limit in [&mut self.least, &mut self.greatest] {
+            limit.scale.get_or_insert(scale);
+        }
+    }
+
+    fn hold(self, size: Vec2, scale: Option<f32>) -> Vec2 {
+        size.max(self.least.at(scale)).min(self.greatest.at(scale))
     }
 }
 
 impl<'a> Commanded<'a> {
     /// What `commands` say of the window of `viewport`, built as `builder`.
     pub(crate) fn of(viewport: ViewportId, builder: &'a ViewportBuilder, commands: &[ViewportCommand]) -> Self {
-        let mut commanded =
-            Commanded { viewport, builder, levels: Vec::new(), passes_pointer: None, visible: None, corners: Vec::new(), sizes: Vec::new() };
+        let mut commanded = Commanded {
+            viewport,
+            builder,
+            levels: Vec::new(),
+            passes_pointer: None,
+            visible: None,
+            corners: Vec::new(),
+            sizes: Vec::new(),
+            sized_first: 0,
+        };
         for command in commands {
             match command {
                 ViewportCommand::WindowLevel(level) => commanded.levels.push(*level),
                 ViewportCommand::MousePassthrough(on) => commanded.passes_pointer = Some(*on),
                 ViewportCommand::Visible(on) => commanded.visible = Some(*on),
-                ViewportCommand::OuterPosition(corner) => commanded.corners.push(*corner),
+                ViewportCommand::OuterPosition(corner) => {
+                    commanded.corners.push(*corner);
+                    commanded.sized_first = commanded.sizes.len();
+                }
                 ViewportCommand::InnerSize(size) => commanded.sizes.push(SentSize::Exact(*size)),
                 ViewportCommand::MinInnerSize(size) => commanded.sizes.push(SentSize::AtLeast(*size)),
                 ViewportCommand::MaxInnerSize(size) => commanded.sizes.push(SentSize::AtMost(*size)),
@@ -410,7 +458,8 @@ pub(crate) fn raise(ctx: &Context, viewport: ViewportId) {
 /// Brings `viewport`'s window in front of the app's other windows without giving it focus, by standing it above every
 /// window and then back at `level`, its own level. egui-winit ignores `Focus` for a window that has focus, and the
 /// window holding a modal usually has it; on Windows the level change also puts the window in front of the ordinary
-/// windows that were made ordinary before it. A Wayland compositor gives clients no stacking control.
+/// windows that were made ordinary before it. A window that stands above every window already stays where it is, as a window
+/// system ignores a level a window has. A Wayland compositor gives clients no stacking control.
 pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
     let viewport = super::root::target(ctx, viewport);
     command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
@@ -419,7 +468,8 @@ pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLeve
 }
 
 /// Brings `viewport`'s window in front of the others at `level`, its own level, without giving it focus: it leaves the
-/// level and comes back to it, as a window system ignores a level a window has.
+/// level and comes back to it, as a window system ignores a level a window has. On macOS a window that comes back in the
+/// same frame keeps its place ([`crate::runtime::windows`] has AppKit put a layer's window in front there).
 pub(crate) fn restack(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
     let away = if level == WindowLevel::AlwaysOnTop { WindowLevel::Normal } else { WindowLevel::AlwaysOnTop };
     command(ctx, viewport, ViewportCommand::WindowLevel(away));
@@ -439,6 +489,16 @@ pub(crate) fn close_cancelled(ctx: &Context) -> bool {
 /// Asks the OS to close `viewport`.
 pub(crate) fn close(ctx: &Context, viewport: ViewportId) {
     command(ctx, viewport, ViewportCommand::Close);
+}
+
+/// Asks the root to close in `output`, whose pass has already handed its commands over: one sent to the context now
+/// would go out with the next pass.
+pub(crate) fn close_root_in(ctx: &Context, output: &mut egui::FullOutput) {
+    if let Some(root) = output.viewport_output.get_mut(&ViewportId::ROOT) {
+        root.commands.push(ViewportCommand::Close);
+        root.repaint_delay = std::time::Duration::ZERO;
+    }
+    ctx.request_repaint_of(ViewportId::ROOT);
 }
 
 /// egui's resize direction for `edge`.

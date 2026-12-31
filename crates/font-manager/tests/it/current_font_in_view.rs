@@ -3,7 +3,7 @@
 use craft_font_manager::picker::{FontFilters, FontPicker, FontPickerSettings, FontPreviewSize};
 use craft_ui::contract::{Bind, SaveKey, Show as _};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Rect, Vec2};
+use egui::{Event, Key, Modifiers, Rect, Vec2};
 
 use super::picker::{catalog_of, classified_face, open};
 
@@ -21,7 +21,8 @@ fn opened(family: &str, preview: FontPreviewSize, window: Vec2, resizable: bool)
         let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
             .filters(Bind::bound(&mut filters))
-            .emoji_section(true);
+            .emoji_section(true)
+            .search_styles(true);
         if resizable {
             picker = picker.remember_popup_size(SaveKey::new("craft_font_manager_tests.current_font_in_view"));
         }
@@ -34,7 +35,7 @@ fn opened(family: &str, preview: FontPreviewSize, window: Vec2, resizable: bool)
 
 /// The visible part of each painted list row named `family`: a row's text is painted with that part as its clip.
 fn shown_rows(fx: &mut Fixture, family: &str) -> Vec<Rect> {
-    let banner = fx.by_label("Font preview: Plain 02").or_else(|| fx.by_label("Font preview: Plain 30")).expect("the preview banner").rect;
+    let banner = (0..40).find_map(|at| fx.by_label(&format!("Font preview: Plain {at:02}"))).expect("the preview banner").rect;
     let shapes = fx.frame_clipped_shapes();
     let rows = shapes.into_iter().filter_map(|(clip, shape)| match shape {
         egui::Shape::Text(text) if text.galley.job.text.starts_with(family) => {
@@ -79,5 +80,42 @@ fn the_opened_list_shows_the_current_font_whole_and_fills_its_height() {
         let others = shown_rows(&mut fx, "Plain").iter().map(|clip| clip.top()).fold(f32::INFINITY, f32::min);
         assert!(first.is_finite(), "{preview:?} in {window}: the recent row is painted");
         assert_eq!(first, others, "{preview:?} in {window}: the recent row heads the list");
+    }
+}
+
+/// Where the topmost painted row is, and the text it starts with.
+fn top_row(fx: &mut Fixture) -> (f32, String) {
+    let rows = (0..40).map(|at| format!("Plain {at:02}")).filter_map(|name| {
+        let top = shown_rows(fx, &name).iter().map(|clip| clip.top()).reduce(f32::min)?;
+        Some((top, name))
+    });
+    rows.collect::<Vec<_>>().into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("a painted row")
+}
+
+/// Results of a search typed into a list that opened on a font far down show from the best one, and the user can still
+/// scroll them.
+#[trial]
+fn a_search_in_the_opened_list_shows_its_first_result() {
+    for (preview, resizable) in [(FontPreviewSize::None, false), (FontPreviewSize::Medium, true), (FontPreviewSize::Huge, false)] {
+        let mut fx = opened("Plain 30", preview, Vec2::new(1440.0, 900.0), resizable);
+        let list_top = top_row(&mut opened("Plain 02", preview, Vec2::new(1440.0, 900.0), resizable)).0;
+        assert_ne!(top_row(&mut fx).1, "Plain 02", "{preview:?}: the list opens further down");
+        for typed in ["plain", "pla"] {
+            fx.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            let (top, first) = top_row(&mut fx);
+            assert!(first.as_str() <= "Plain 02", "{preview:?}, {typed}: {first} heads the list");
+            assert!((top - list_top).abs() < 1.0, "{preview:?}, {typed}: {first} is whole at {top}, the list starts at {list_top}");
+            let row = shown_rows(&mut fx, &first)[0].center();
+            fx.frame(vec![Event::PointerMoved(row)]);
+            fx.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -400.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            fx.settle();
+            assert_ne!(top_row(&mut fx).1, first, "{preview:?}, {typed}: the results stay where they are scrolled");
+        }
     }
 }

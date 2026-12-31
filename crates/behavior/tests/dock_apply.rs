@@ -266,6 +266,8 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
     assert_eq!(set.rename("edit", "Cut"), Err(WorkspaceError::BuiltinKeepsName));
     assert_eq!(set.rename(&mine, "other"), Err(WorkspaceError::NameTaken), "another saved workspace has the name");
     assert_eq!(set.rename(&mine, "Color"), Err(WorkspaceError::NameTaken), "a built-in has the name");
+    set.reserved = vec!["Focus Room".to_owned()];
+    assert_eq!(set.check_name(" focus room"), Err(WorkspaceError::NameTaken), "the app reserves the name");
     set.rename(&mine, "Mine Too").unwrap();
     assert_eq!(set.find(&mine).map(|w| w.name.as_str()), Some("Mine Too"));
     assert_eq!(set.current, other, "a rename leaves the current workspace current");
@@ -285,6 +287,42 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
     set.select("color", &mut live).unwrap();
     set.restore_original("edit", &mut live).unwrap();
     assert!(live.layout().contains(&2) && !live.layout().contains(&1), "live still shows the current workspace");
+}
+
+/// A name is refused for the first rule it breaks and kept as typed (storytold/photocraft#29159); a stored one stays.
+#[test]
+fn a_workspace_name_refuses_some_characters_and_keeps_its_spaces() {
+    let mut set: WorkspaceSet<u32> = WorkspaceSet::new(vec![NamedWorkspace::new("painting", "Painting", Workspace::default())]).reserved(["Kept"]);
+    let save = |set: &mut WorkspaceSet<u32>, name: &str| set.save(name, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE);
+    for name in ["a&b", "a/b", "a:b", "a\\b", "a.b/c", "a*b&c"] {
+        assert_eq!(save(&mut set, name), Err(WorkspaceError::SpecialCharacters), "{name}");
+    }
+    for name in ["a*b.c", " .", "Painting."] {
+        assert_eq!(save(&mut set, name), Err(WorkspaceError::Period), "{name}");
+    }
+    assert_eq!(save(&mut set, "   "), Err(WorkspaceError::EmptyName));
+    assert_eq!(save(&mut set, " painting "), Err(WorkspaceError::NameTaken));
+    assert_eq!(save(&mut set, " kept "), Err(WorkspaceError::NameTaken));
+    assert!(set.saved.is_empty(), "a refused name saves nothing");
+
+    let id = save(&mut set, "Mine").unwrap();
+    assert_ne!(save(&mut set, "\u{2028} Mine \n"), Ok(id), "a name with spaces around it is another name");
+    save(&mut set, "a*?\"<>|").unwrap();
+    for stored in ["a&b.", "Kept"] {
+        set.save_stored(stored, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    }
+    let names: Vec<&str> = set.saved.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["Mine", " Mine ", "a*?\"<>|", "a&b.", "Kept"]);
+
+    // A stored name with a control character at an end (the earlier trim kept it) stays its own workspace: a save under
+    // it updates it and leaves the plain name's layout and edit alone.
+    let plain = set.saved[0].id.clone();
+    let legacy = set.save_stored("\u{1}Mine", Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    assert_ne!(legacy, plain);
+    set.edited.insert(plain.clone(), Workspace::default());
+    assert_eq!(save(&mut set, "\u{1}Mine"), Ok(legacy));
+    assert!(set.edited.contains_key(&plain), "the plain name's edit is kept");
+    assert_eq!(set.saved.iter().filter(|w| w.name.contains("Mine")).count(), 3, "no name took another's place");
 }
 
 /// By default the current workspace can't be deleted and the live layout stays; another saved one can. A set that never
@@ -1743,4 +1781,142 @@ fn an_edit_keeps_the_heights_of_two_areas_apart() {
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
         assert_heights(&workspace, &[(1, canvas), (third, 800.0 - canvas)], name);
     }
+}
+
+/// Whether the tree group showing `panel` has its tabs hidden.
+fn tabs_hidden(layout: &Layout<u32>, panel: u32) -> bool {
+    let place = layout.place(&panel).expect("the panel is placed");
+    let path = place.tree_path().expect("the panel is in the tree");
+    match node_at(layout.root.as_ref().expect("a root"), path) {
+        Some(Node::Tabs { tabs_hidden, .. }) => *tabs_hidden,
+        node => panic!("{node:?}"),
+    }
+}
+
+/// A group whose tabs are hidden keeps them hidden when it moves to a split or to an edge of the tree.
+#[test]
+fn a_group_with_hidden_tabs_keeps_them_hidden_when_it_moves_to_a_split_or_an_edge() {
+    let start = || {
+        let column = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0));
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), column);
+        let mut layout = Layout::new(Some(root), Vec::new());
+        layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+        layout
+    };
+    for placement in [DockPlacement::Split(DockSide::End), DockPlacement::Edge(DockSide::Bottom)] {
+        let mut layout = start();
+        layout.apply(Action::move_group(3, Target::at(1, placement.clone()))).unwrap();
+        assert!(tabs_hidden(&layout, 3), "{placement:?}: the moved group keeps its tabs hidden");
+        assert!(!tabs_hidden(&layout, 1), "{placement:?}: the anchor's tabs stay shown");
+    }
+}
+
+#[test]
+fn hiding_tabs_requires_a_tab_group() {
+    let mut layout = Layout::new(Some(Node::stack(vec![StackEntry::new(1)])), Vec::new());
+    let before = layout.clone();
+    for (panel, error) in [(2, DockError::MissingPanel), (1, DockError::InvalidPlacement)] {
+        assert_eq!(layout.apply(Action::set_tabs_hidden(panel, true)), Err(error));
+        assert_eq!(layout, before, "a refused action leaves the layout unchanged");
+    }
+}
+
+#[test]
+fn a_sized_split_drop_keeps_hidden_tabs_only_for_a_single_group() {
+    for multiple in [false, true] {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2], 0));
+        let mut groups = vec![g(&[3, 4], 0)];
+        if multiple {
+            groups.push(g(&[5], 0));
+        }
+        let mut layout = Layout::new(Some(root), vec![Floating::stack(1, groups, window()).unwrap()]);
+        layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+        let placement = DockPlacement::split_sized(DockSide::Start, SplitSize::Ratio(0.5), SplitSize::Ratio(0.25));
+        layout.apply(Action::move_window(3, Target::at(2, placement))).unwrap();
+        assert!(layout.floating.is_empty(), "the window docked");
+        let place = layout.place(&3).expect("the moved tabs are in the split");
+        assert_eq!(layout.place(&4), Some(place.clone()), "the original group stays together");
+        if multiple {
+            assert_eq!(layout.place(&5), Some(place), "both groups merge into one tab strip");
+        }
+        assert_eq!(tabs_hidden(&layout, 3), !multiple, "only the original group keeps its hidden strip");
+        assert!(!tabs_hidden(&layout, 2), "the anchor's strip stays visible");
+    }
+}
+
+/// A split of the shown group of 1 and the group of 2 and 3, whose tabs are hidden.
+fn hidden_beside_shown() -> Layout<u32> {
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2, 3], 0))), Vec::new());
+    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    layout
+}
+
+/// A tree group whose tabs are hidden keeps them hidden when its last panel closes and comes back, alone in the tree
+/// too; a panel that joins a group takes the group's strip as it is.
+#[test]
+fn a_restored_tree_group_keeps_its_tabs_hidden() {
+    let mut layout = hidden_beside_shown();
+    layout.apply(Action::close(3)).unwrap();
+    let original = layout.clone();
+    let location = layout.location(&2).unwrap();
+    layout.apply(Action::close(2)).unwrap();
+    layout.restore(2, &location).unwrap();
+    assert_eq!(layout, original, "the group comes back with its tabs hidden");
+    assert!(layout.location(&1).unwrap().group.is_none(), "a tree group that shows its tabs saves no group state");
+
+    let mut alone = Layout::new(Some(tabs(&[2], 0)), Vec::new());
+    alone.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    let location = alone.location(&2).unwrap();
+    let mut empty = Layout::new(None, Vec::new());
+    empty.restore(2, &location).unwrap();
+    assert_eq!(empty, alone, "the only group comes back with its tabs hidden");
+
+    let mut joined = hidden_beside_shown();
+    let location = joined.location(&3).unwrap();
+    joined.apply(Action::close(3)).unwrap();
+    joined.apply(Action::set_tabs_hidden(2, false)).unwrap();
+    joined.restore(3, &location).unwrap();
+    assert!(!tabs_hidden(&joined, 2), "the group shown meanwhile stays shown when the panel joins it");
+}
+
+/// Closed panels that come back through a hidden neighbour's place bring their own strip: the hidden group comes back
+/// hidden, and a group that showed its tabs does not take the neighbour's hidden ones.
+#[test]
+fn a_panel_restored_at_a_hidden_neighbours_place_keeps_its_own_tabs_state() {
+    let mut workspace = Workspace::new(hidden_beside_shown());
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert!(tabs_hidden(workspace.layout(), 2), "the hidden group comes back hidden");
+
+    let right = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0));
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), right)), Vec::new());
+    layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+    let mut workspace = Workspace::new(layout);
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert!(!tabs_hidden(workspace.layout(), 2), "the shown group does not take its neighbour's hidden tabs");
+    workspace.set_visible(3, true, None, false, allow).unwrap();
+    assert!(tabs_hidden(workspace.layout(), 3), "the neighbour comes back with its own");
+}
+
+#[test]
+fn a_hidden_tab_group_reopens_through_a_closed_accordion_neighbor() {
+    let right = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), Node::stack(vec![StackEntry::new(3)]));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), right);
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    let mut workspace = Workspace::new(layout);
+
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert_eq!(workspace.layout().tabs_hidden(&2), Some(true));
+
+    workspace.set_visible(3, true, None, false, allow).unwrap();
+    let layout = workspace.layout();
+    assert_eq!(layout.tabs_hidden(&2), Some(true));
+    let place = layout.place(&3).expect("the accordion entry reopened");
+    assert!(matches!(layout.node_of(&place), Some(Node::Stack { .. })));
 }

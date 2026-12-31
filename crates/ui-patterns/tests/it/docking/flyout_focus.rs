@@ -5,12 +5,14 @@
 
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, Workspace};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
+use craft_ui::value_drag::Slider;
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -109,6 +111,8 @@ struct Shared {
     asks: RefCell<VecDeque<FocusTarget>>,
     /// Whether the body shows a button before the field.
     button: Cell<bool>,
+    /// Whether the body shows a slider before the field.
+    slider: Cell<bool>,
     /// Whether the body leaves the field out.
     fieldless: Cell<bool>,
 }
@@ -125,6 +129,9 @@ impl DockPanels<usize> for FieldBody {
         }
         if self.0.button.get() {
             Button::new("Options").show(ui);
+        }
+        if self.0.slider.get() {
+            Slider::new(Bind::given(5.0), 0.0..=10.0).label("Amount").show(ui);
         }
         if !self.0.fieldless.get() {
             TextField::new("Search", Bind::bound(&mut *self.0.text.borrow_mut())).show(ui);
@@ -237,6 +244,38 @@ fn tab_goes_on_from_an_icon_the_body_gave_the_focus_back_to() {
     assert!(shared.asks.borrow().is_empty(), "the body asked for both icons");
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
     assert!(on_icon(&fixture, icons[2]), "Tab goes on to the next icon");
+}
+
+/// The flyout of [`opened_by_enter`] with a slider before its field, and the slider's rect.
+fn opened_with_slider() -> (Fixture, [Pos2; 3], Rc<Shared>, Rect) {
+    let (mut fixture, icons, shared) = opened_by_enter();
+    shared.slider.set(true);
+    fixture.settle();
+    let slider = fixture.by_label("Amount").expect("the body shows the slider").rect;
+    assert!(on_icon(&fixture, icons[1]), "the focus stays on the icon");
+    fixture.frame(vec![moved(slider.center())]).idle(1);
+    (fixture, icons, shared, slider)
+}
+
+/// A press on the slider whose focus move gives way to the body's request for the icon leaves the focus on the icon,
+/// so the next Tab still goes into the flyout.
+#[trial]
+fn tab_enters_the_flyout_after_a_press_that_moved_no_focus() {
+    let (mut fixture, icons, _, slider) = opened_with_slider();
+    fixture.frame(vec![press(slider.center())]).frame(vec![release(slider.center())]).idle(2);
+    assert!(!on_icon(&fixture, icons[1]), "a press on the slider alone takes the focus off the icon");
+
+    let (mut fixture, icons, shared, slider) = opened_with_slider();
+    let (owner, part) = fixture.focused_stop().expect("the icon has the focus");
+    let icon = FocusTarget::Part(owner, part.expect("the icon is a part of its column"));
+    shared.asks.borrow_mut().push_back(icon);
+    fixture.frame(vec![press(slider.center())]);
+    assert!(shared.asks.borrow().is_empty(), "the body asked for the icon in the pass of the press");
+    fixture.frame(vec![release(slider.center())]).idle(2);
+    assert!(on_icon(&fixture, icons[1]), "the focus stays on the icon, not at {:?}", focus_rect(&fixture));
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    let focus = focus_rect(&fixture);
+    assert!(focus.is_some_and(|rect| slider.contains(rect.center())), "Tab goes to the slider at {slider:?}, not to {focus:?}");
 }
 
 /// With `DockConfig::flyout_pointer_keeps_focus`, Tab after a click opened the flyout is no move into it either.

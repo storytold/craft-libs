@@ -295,13 +295,18 @@ pub fn dragged_margin(edge: MarginEdge, at: f64, rules: &MarginRules) -> MarginC
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MarginHandlesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// How far from an edge the pointer still grabs it.
-    grab: f32,
+    pub grab: f32,
     /// The ruler strips' thickness: the edges lie on the strips along the top and left of the canvas.
+    #[style(closed = "the canvas rulers lay out the strips it lies on by the same tokens; a `TokenAdjust` changes both")]
     strip: f32,
-    active: StyleColor,
+    /// The line across the strip at a margin edge while it is hovered, pressed or focused: `accent.indicator`.
+    #[style(focus)]
+    pub active: StyleColor,
 }
 
 /// The press that began a drag: the edges, and the pointer's start.
@@ -521,7 +526,7 @@ impl Component for MarginHandles<'_> {
                 }
                 _ => {}
             }
-            if let Some(value) = cx.intents().take_set_value_at(EDGE.at(visible.index())) {
+            if let Some(value) = cx.take_part_value(EDGE.at(visible.index())) {
                 cx.set(edges.with(clamp_margin(stored, value, &self.rules(edges, 0.0))));
             }
         }
