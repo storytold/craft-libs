@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: a paragraph is a heading when Heading N is far up its style chain
+
+- An ODT paragraph whose style reaches Heading 1 to 6, Title, Quotations or Preformatted Text only at the 17th style of
+  its chain or later is read as that kind of paragraph. A size in percent in it is of that style's size, and text that
+  states the style's size again has no size of its own. The reader followed 16 styles of a chain and left out the rest.
+- The same holds for what else is read along a chain: the alignment, breaks and text formatting of a paragraph's or a
+  span's automatic styles, the size a custom style's percent is of, and the properties of table, cell, section and
+  graphic styles.
+- The reader now follows 64 styles of a chain. What a style past them states is not read. A loop still ends the chain.
+
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 
 - In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another

@@ -1125,6 +1125,13 @@ fn widows(a: &Attrs) -> Option<bool> {
 /// Most font faces kept from `office:font-face-decls` (hostile input).
 const MAX_FACES: usize = 10_000;
 
+/// How many styles of a chain the reader follows, the style itself included: twice the 32 the
+/// document follows (`StyleSheet::chain`), so a chain the document can hold is within it with
+/// the paragraph's automatic style before it and Standard after. Every paragraph and span
+/// walks its chain, so this bounds what a file with long chains costs to read; what a style
+/// past it states isn't read.
+const MAX_CHAIN: usize = 64;
+
 #[derive(Default)]
 pub(super) struct Styles {
     map: HashMap<String, StyleInfo>,
@@ -1384,18 +1391,30 @@ impl Styles {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.para_shading).or(self.default_shading)
     }
 
+    /// The style `name` and its parents, nearest first: at most [`MAX_CHAIN`] styles, each once
+    /// (a loop ends the chain).
     fn chain<'a>(&'a self, name: &'a str) -> Vec<(&'a str, &'a StyleInfo)> {
-        let mut out = Vec::new();
+        let mut out: Vec<(&str, &StyleInfo)> = Vec::new();
+        // The names in `out`, once it is long: nearly every chain is a few styles, which are
+        // quicker to compare than to hash.
+        let mut seen: Option<std::collections::HashSet<&str>> = None;
         let mut cur = Some(name);
         while let Some(n) = cur {
-            if out.len() >= 16 {
+            if out.len() >= MAX_CHAIN {
                 break;
             }
             let Some(s) = self.map.get(n) else { break };
-            if out.iter().any(|(m, _): &(&str, &StyleInfo)| *m == n) {
+            let repeated = match seen.as_mut() {
+                Some(seen) => !seen.insert(n),
+                None => out.iter().any(|(m, _)| *m == n),
+            };
+            if repeated {
                 break;
             }
             out.push((n, s));
+            if out.len() == 16 {
+                seen = Some(out.iter().map(|(m, _)| *m).collect());
+            }
             cur = s.parent.as_deref();
         }
         out
