@@ -77,18 +77,18 @@ fn key_of(id: &'static str, of: TypeId, function: impl Hash) -> u64 {
 
 /// A change that alters nothing and counts for every component: in its scope a debug build stops at any component
 /// measured before its changes ran, whichever types an app changes. The suite shows each story in one.
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 #[derive(Debug)]
 pub(crate) struct Probe;
 
 /// The [`Probe`] the suite shows stories under.
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) const PROBE: Probe = Probe;
 
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 impl sealed::Sealed for Probe {}
 
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 impl AnyChange for Probe {
     fn key(&self) -> u64 {
         key_of("craft.probe", TypeId::of::<Probe>(), ())
