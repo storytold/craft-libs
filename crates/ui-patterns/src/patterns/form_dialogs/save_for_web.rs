@@ -636,6 +636,10 @@ pub struct SaveForWebDialog<'a> {
     /// host opens its own settings.
     #[prop(flag)]
     output_settings: bool,
+    /// Shows the Blur field under the JPEG quality. Off by default: the field only sets [`SaveForWebOptions::blur`], so
+    /// an app turns it on once its encoder applies that blur to the preview and the saved file.
+    #[prop(flag)]
+    blur: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -680,6 +684,7 @@ impl<'a> SaveForWebDialog<'a> {
             optimize: false,
             table_files: false,
             output_settings: false,
+            blur: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -717,6 +722,7 @@ impl<'a> SaveForWebDialog<'a> {
             optimize,
             table_files,
             output_settings,
+            blur,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -906,6 +912,7 @@ impl<'a> SaveForWebDialog<'a> {
                         optimize,
                         table_files,
                         output_settings,
+                        blur,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)

@@ -77,6 +77,7 @@ pub struct HostedSaveForWeb {
     optimize: bool,
     table_files: bool,
     output_settings: bool,
+    blur: bool,
     ok_label: Option<Label>,
     /// The next confirm answers Done: the settings with no path.
     done: bool,
@@ -161,6 +162,15 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn output_settings(mut self) -> Self {
         self.output_settings = true;
+        self
+    }
+
+    /// Shows the Blur field under the JPEG quality; the value comes back in [`SaveForWebOptions::blur`]. Off by
+    /// default: turn it on once the encoder applies the blur, so the field never shows a setting that does nothing.
+    /// Automation's `blur` field sets the value either way, like the other settings fields.
+    #[must_use]
+    pub fn blur(mut self) -> Self {
+        self.blur = true;
         self
     }
 
@@ -266,6 +276,7 @@ impl HostedSaveForWeb {
             optimize: false,
             table_files: false,
             output_settings: false,
+            blur: false,
             ok_label: None,
             done: false,
             inputs: Vec::new(),
@@ -648,6 +659,7 @@ impl StackDialog for HostedSaveForWeb {
                 optimize: self.optimize,
                 table_files: self.table_files,
                 output_settings: self.output_settings,
+                blur: self.blur,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },

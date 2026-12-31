@@ -146,6 +146,8 @@ pub(super) struct Kit<'k> {
     pub(super) table_files: bool,
     /// "Output Settings…" shows.
     pub(super) output_settings: bool,
+    /// The JPEG rows have the Blur field.
+    pub(super) blur: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -368,7 +370,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, l
             }
         }
         WebFormat::Jpeg => {
-            jpeg_quality_rows(ui, words, units, options, &mut live.quality_before);
+            jpeg_quality_rows(ui, words, units, options, &mut live.quality_before, kit.blur);
             if let Some(on) = check(ui, &words.progressive, "progressive", options.progressive) {
                 options.progressive = on;
             }
@@ -430,7 +432,14 @@ fn quality_name(quality: u8) -> u8 {
 /// It also keeps the quality the gesture last left, so a quality the app set since is not taken back (automation's
 /// Quality or preset also drops `before`, since it may set the very quality the list previews); nor is one put back when
 /// the rows were taken away under the open list (a preset of another format) and show again.
-fn jpeg_quality_rows(ui: &mut Ui, words: &SaveForWebWords, units: &Units, options: &mut SaveForWebOptions, before: &mut Option<(u8, u8)>) {
+fn jpeg_quality_rows(
+    ui: &mut Ui,
+    words: &SaveForWebWords,
+    units: &Units,
+    options: &mut SaveForWebOptions,
+    before: &mut Option<(u8, u8)>,
+    blur: bool,
+) {
     let jpeg = Env::of(ui).words::<JpegWords>();
     let names = [&jpeg.low, &jpeg.medium, &jpeg.high, &jpeg.very_high, &jpeg.maximum];
     let entries: Vec<Entry<u8>> = QUALITY_NAMES.into_iter().zip(names).map(|(quality, name)| Entry::new(quality, name.clone())).collect();
@@ -464,6 +473,9 @@ fn jpeg_quality_rows(ui: &mut Ui, words: &SaveForWebWords, units: &Units, option
         }
         quality_row(ui, words, options);
     });
+    if !blur {
+        return;
+    }
     row(ui, &jpeg.blur, "blur", |ui| {
         let field = NumberField::new(jpeg.blur.clone(), Bind::given(Some(options.blur)))
             .codec(NumberCodec::new(units.reader(None), 2).fixed())

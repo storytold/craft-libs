@@ -1549,7 +1549,7 @@ fn a_quality_set_under_the_open_jpeg_quality_name_list_stays() {
 #[trial]
 fn escape_keeps_only_a_previewed_jpeg_quality_the_app_set() {
     for field in ["quality", "preset", "blur"] {
-        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).blur());
         host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
         fixture.settle();
         let name = fixture.by_label("Quality name").expect("the quality name list");
@@ -1603,11 +1603,22 @@ fn a_preset_that_brings_the_jpeg_rows_back_keeps_its_quality() {
     assert_eq!(current(&host).quality, previewed, "the preset's quality stays once the list shows again");
 }
 
+/// JPEG's Blur shows only for an app that turned it on, since only that app's encoder applies it; the quality name
+/// list needs no encoder and always shows.
+#[trial]
+fn the_jpeg_blur_field_shows_only_when_the_app_turns_it_on() {
+    let (_host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    assert!(fixture.by_label("Quality name").is_some(), "the quality name list needs no encoder support");
+    assert!(fixture.by_label("Blur").is_none(), "no Blur field until the app turns it on");
+    let (_host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).blur());
+    assert!(fixture.by_label("Blur").is_some(), "the Blur field shows once the app turns it on");
+}
+
 /// JPEG's Blur takes 0.00 to 2.00 and holds typed and scripted numbers past either end to it; settings remembered
 /// before Blur existed read as no blur.
 #[trial]
 fn the_jpeg_blur_field_holds_its_range() {
-    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).blur());
     let blur = |fixture: &mut Fixture, value: &str| {
         let field = fixture.by_label("Blur").expect("the Blur field");
         fixture.click(&field).idle(2);
