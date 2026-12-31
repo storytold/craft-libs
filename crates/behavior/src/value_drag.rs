@@ -143,8 +143,8 @@ impl ValueDrag {
         self
     }
 
-    /// Holds the pointer while the drag runs: hidden, its motion endless so no window edge stops the drag, and back at
-    /// the press point when it ends. The component asks for the hold on each pass of the drag.
+    /// Sets whether the component should request a pointer hold on each pass of the drag so the pointer stays
+    /// hidden, moves past window edges and returns to the press point at the end.
     pub const fn hold_pointer(mut self, on: bool) -> Self {
         self.hold_pointer = on;
         self
