@@ -466,7 +466,7 @@ fn a_small_fixed_aspect_box_resizes_by_the_drag_and_not_to_a_minimum() {
 #[trial]
 fn a_move_slips_within_screen_points_on_a_turned_page() {
     for zoom in ZOOMS {
-        for (rotation, flip_x) in [(std::f64::consts::FRAC_PI_2, false), (0.7, true)] {
+        for (rotation, flip_x) in [(90.0, false), (40.0, true)] {
             let mut tool = AnnotateTool::new(AnnotationTool::Select, 0);
             tool.annotations = vec![annotation(1, AnnotationKind::Rectangle, page_rect(zoom, (-100.0, -80.0, 100.0, 80.0)))];
             let view = move |room| {
