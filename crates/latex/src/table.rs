@@ -213,15 +213,22 @@ fn trim_cell(toks: &[Tok]) -> &[Tok] {
     while let Some(t) = toks.get(a) {
         if skip(t) {
             a += 1;
-        } else if matches!(t, Tok::Cmd(c) if c == "cline" || c == "cmidrule" || c == "addlinespace") {
+        } else if let Tok::Cmd(c) = t
+            && matches!(c.as_str(), "cline" | "cmidrule" | "addlinespace")
+        {
             // `\cline{2-3}`, `\cmidrule(lr){1-2}`: the command and its argument.
             a += 1;
-            while let Some(Tok::Text(s)) = toks.get(a) {
-                if s.trim().is_empty() || s.trim_start().starts_with('(') || s.trim_start().starts_with('[') {
-                    a += 1;
-                } else {
-                    break;
+            if c == "addlinespace" {
+                while let Some(Tok::Text(s)) = toks.get(a) {
+                    if s.trim().is_empty() || s.trim_start().starts_with('(') || s.trim_start().starts_with('[') {
+                        a += 1;
+                    } else {
+                        break;
+                    }
                 }
+            } else if let Some(open) = super::rules::rule_range(toks, a) {
+                // Its options too, which the lexer splits at each brace: `(l{2pt}r{2pt})`.
+                a = open;
             }
             if toks.get(a) == Some(&Tok::Open) {
                 while let Some(t) = toks.get(a) {

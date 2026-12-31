@@ -683,6 +683,33 @@ fn a_rule_past_the_last_column_keeps_the_grid() {
     assert!(body.contains("\\cline{2-2}") && !body.contains("\\hline"), "{body}");
 }
 
+/// A `\cmidrule`'s width and trim are options before its columns, whatever they hold
+/// (storytold/craft-libs#13159): a trim with a length, or a width before the trim, left option
+/// text in the cell and, beside a column bar, lost the rule.
+#[test]
+fn a_cmidrule_with_a_trim_length_or_a_width_is_a_rule() {
+    let table = |spec: &str, rule: &str| format!("\\begin{{tabular}}{{{spec}}}\nOne & Two \\\\\n{rule}\nThree & Four \\\\\n\\end{{tabular}}\n");
+    for spec in ["l|l", "ll"] {
+        let plain = exported_tabular(&table(spec, "\\cmidrule{1-1}"));
+        assert!(plain.1.contains("\\cline{1-1}"), "{}", plain.1);
+        for rule in
+            ["\\cmidrule(lr){1-1}", "\\cmidrule(l{2pt}r{2pt}){1-1}", "\\cmidrule[1pt](l{2pt}){1-1}", "\\cmidrule[\\heavyrulewidth] (r{.75em}) {1-1}"]
+        {
+            assert_eq!(exported_tabular(&table(spec, rule)), plain, "{spec} {rule}");
+        }
+    }
+}
+
+/// An option of a `\cmidrule` that never closes is not one: the row's text after it stays.
+#[test]
+fn an_unclosed_cmidrule_option_does_not_take_the_row() {
+    for rule in ["\\cmidrule(l", "\\cmidrule[1pt", "\\cmidrule(l) [1pt", "\\cmidrule(see) {1-1}", "\\cline(l"] {
+        let source = format!("\\begin{{tabular}}{{l|l}}\nOne & Two \\\\\n{rule} Three (3) {{and}} more & Four \\\\\n\\end{{tabular}}\n");
+        let (_, body) = exported_tabular(&source);
+        assert!(body.contains("Three (3) and more & Four"), "{rule}: {body}");
+    }
+}
+
 /// A table ruled on every side of every cell is a grid, whichever commands drew it: stated with
 /// `\cmidrule` and `\multicolumn` bars only, it lost every rule.
 #[test]

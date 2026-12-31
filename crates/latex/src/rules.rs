@@ -1,7 +1,7 @@
 //! Where a `tabular`'s rules are: read as its cells' borders, and written from them.
 
 use super::lex::Tok;
-use super::limits::MAX_SPEC;
+use super::limits::{MAX_RULE_OPTION, MAX_SPEC};
 use super::units::spec_bars;
 use super::{Cell, FTable};
 use craft_wordmodel::props::{Border, BorderStyle, Borders};
@@ -29,6 +29,44 @@ fn col_bits(g: usize, span: usize) -> u64 {
     (g..g.saturating_add(span)).take_while(|k| *k < 64).fold(0, |m, k| m | (1u64 << k))
 }
 
+/// Where the `{` of a `\cline` or `\cmidrule`'s columns is, from `at`, the token after the
+/// command: after blanks and a `\cmidrule`'s options, `[width]` and `(trim)`. The lexer splits an
+/// option at each brace and command (`(l{2pt}r{2pt})`, `[\heavyrulewidth]`), so one is read across
+/// tokens. `None` when no `{` follows there: after text that is no option, or after an option
+/// that is not closed within [`MAX_RULE_OPTION`] tokens or holds what none does (a trim anything
+/// but `l`, `r` and a braced length after each; a width a parenthesis or bracket), which is then
+/// the row's text.
+pub(super) fn rule_range(toks: &[Tok], at: usize) -> Option<usize> {
+    // The character that closes the option being read, and the braces open inside it.
+    let mut close: Option<char> = None;
+    let mut depth = 0usize;
+    for (k, t) in toks.iter().enumerate().skip(at).take(MAX_RULE_OPTION) {
+        match (t, close) {
+            (Tok::Open, None) => return Some(k),
+            (Tok::Open, Some(_)) => depth += 1,
+            (Tok::Close, Some(_)) if depth > 0 => depth -= 1,
+            // A length by name: in a width, or in a trim's braces.
+            (Tok::Cmd(_), Some(c)) if depth > 0 || c == ']' => {}
+            (Tok::Text(s), _) => {
+                for ch in s.chars() {
+                    match close {
+                        _ if depth > 0 => {}
+                        None if ch.is_whitespace() => {}
+                        None if ch == '(' => close = Some(')'),
+                        None if ch == '[' => close = Some(']'),
+                        Some(c) if ch == c => close = None,
+                        Some(')') if ch == 'l' || ch == 'r' || ch.is_whitespace() => {}
+                        Some(']') if ch != '(' && ch != '[' => {}
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// The rules at the start of a row's first cell, which are those above the row: the commands
 /// the table reader takes off it.
 pub(super) fn row_rules(toks: &[Tok]) -> RowRules {
@@ -47,13 +85,8 @@ pub(super) fn row_rules(toks: &[Tok]) -> RowRules {
             Tok::Cmd(c) => match c.as_str() {
                 "hline" | "toprule" | "midrule" | "bottomrule" => out.full = true,
                 "cline" | "cmidrule" => {
-                    while matches!(toks.get(i), Some(Tok::Text(s)) if aside(s)) {
-                        i += 1;
-                    }
-                    if toks.get(i) != Some(&Tok::Open) {
-                        continue;
-                    }
-                    i += 1;
+                    let Some(open) = rule_range(toks, i) else { continue };
+                    i = open + 1;
                     // `2-3`: the first and last column, counted from 1.
                     let mut range = String::new();
                     while let Some(t) = toks.get(i) {
