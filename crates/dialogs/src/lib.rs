@@ -295,6 +295,25 @@ impl From<Answer> for DialogAnswer {
     }
 }
 
+/// A [`DialogAnswer`] as its panel closed.
+pub(crate) struct PanelAnswer {
+    pub(crate) answer: DialogAnswer,
+    /// No file was found at the name a Save panel answered as it closed, so the panel cannot have asked about replacing
+    /// one. A symbolic link that leads to no file counts as none, and so does a name that cannot be looked up.
+    pub(crate) free: bool,
+}
+
+impl From<DialogAnswer> for PanelAnswer {
+    fn from(answer: DialogAnswer) -> Self {
+        let free = match &answer.answer {
+            // The document portal puts a file at the name it answers with. A panel can follow links, so this does too.
+            Answer::Saved { path, .. } => !service::in_document_portal(path) && std::fs::metadata(path).is_err(),
+            _ => false,
+        };
+        Self { answer, free }
+    }
+}
+
 /// The answer of a dialog whose worker ended without answering (it panicked, or couldn't start).
 pub(crate) const STOPPED: &str = "the dialog stopped without an answer";
 
@@ -302,13 +321,14 @@ pub(crate) const STOPPED: &str = "the dialog stopped without an answer";
 /// without an answer (a worker that panicked or never started), it still wakes the app, which then
 /// answers [`Answer::Unavailable`], so a dialog never stays open for good.
 pub(crate) struct Reply {
-    tx: Option<Sender<DialogAnswer>>,
+    tx: Option<Sender<PanelAnswer>>,
     wake: Wake,
 }
 
 impl Reply {
     pub(crate) fn send(mut self, answer: impl Into<DialogAnswer>) {
         if let Some(tx) = self.tx.take() {
+            let answer: DialogAnswer = answer.into();
             // The app gone meanwhile has no use for the answer.
             let _ = tx.send(answer.into());
         }
@@ -335,7 +355,7 @@ enum Show {
 /// The dialog on screen.
 struct Open<T> {
     then: T,
-    answer: Receiver<DialogAnswer>,
+    answer: Receiver<PanelAnswer>,
     shown: native::Shown,
     /// An Open or Folder dialog, which [`Dialogs::cancel_open_if`] sets aside when nobody waits
     /// for it, since it cannot be closed from outside.
@@ -352,7 +372,7 @@ pub struct Dialogs<T> {
     /// Open or Folder dialogs still on screen that nobody waits for any more; their late answers
     /// still come back from [`Self::take_answers`], for the caller to drop.
     set_aside: Vec<Open<T>>,
-    answers: Vec<(T, DialogAnswer)>,
+    answers: Vec<(T, PanelAnswer)>,
     show: Show,
     hook: Option<ShowHook>,
     /// Tests: the hint of each request shown, in order.
@@ -442,7 +462,7 @@ impl<T> Dialogs<T> {
                 Ok(shown) => shown,
                 Err(panic) => {
                     let why = panic_text(panic.as_ref()).unwrap_or(STOPPED);
-                    self.answers.push((then, Answer::Unavailable(format!("the dialog couldn't be shown: {why}")).into()));
+                    self.answers.push((then, unavailable(format!("the dialog couldn't be shown: {why}"))));
                     continue;
                 }
             };
@@ -453,11 +473,11 @@ impl<T> Dialogs<T> {
 
     /// The answers that came in since the last call, in the order the dialogs were asked.
     pub fn take_answers(&mut self) -> Vec<(T, Answer)> {
-        self.take_panel_answers().into_iter().map(|(then, answer)| (then, answer.answer)).collect()
+        self.take_panel_answers().into_iter().map(|(then, panel)| (then, panel.answer.answer)).collect()
     }
 
     /// Collects the answers together with native name information used by the file service.
-    pub(crate) fn take_panel_answers(&mut self) -> Vec<(T, DialogAnswer)> {
+    pub(crate) fn take_panel_answers(&mut self) -> Vec<(T, PanelAnswer)> {
         self.poll();
         std::mem::take(&mut self.answers)
     }
@@ -521,19 +541,24 @@ impl<T> Dialogs<T> {
             match open.answer.try_recv() {
                 Ok(answer) => self.answers.push((open.then, answer)),
                 Err(TryRecvError::Empty) => self.set_aside.push(open),
-                Err(TryRecvError::Disconnected) => self.answers.push((open.then, Answer::Unavailable(STOPPED.into()).into())),
+                Err(TryRecvError::Disconnected) => self.answers.push((open.then, unavailable(STOPPED.into()))),
             }
         }
         let Some(open) = &self.open else { return };
         let answer = match open.answer.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Answer::Unavailable(STOPPED.into()).into(),
+            Err(TryRecvError::Disconnected) => unavailable(STOPPED.into()),
         };
         if let Some(open) = self.open.take() {
             self.answers.push((open.then, answer));
         }
     }
+}
+
+/// The answer of a dialog that could not be shown or stopped, which says `why`.
+fn unavailable(why: String) -> PanelAnswer {
+    PanelAnswer { answer: Answer::Unavailable(why).into(), free: false }
 }
 
 fn panic_text(panic: &(dyn std::any::Any + Send)) -> Option<&str> {

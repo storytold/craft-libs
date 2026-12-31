@@ -12,7 +12,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use crate::exact::doubled_area;
 #[cfg(test)]
 use crate::mesh::tests::reservation;
-use crate::mesh::{check_uv_values, corner_cross, try_copy, try_filled, try_push, try_with_capacity};
+use crate::mesh::{check_uv_values, corner_cross, or_abort, try_copy, try_filled, try_push, try_with_capacity};
 use crate::{GeomError, MAX_NUMBERED_TRIANGLES, Mesh, Result};
 
 mod projection;
@@ -74,12 +74,7 @@ pub fn try_weld_ids(positions: &[Vec3]) -> Result<Vec<u32>> {
 /// [`try_weld_ids`], ending the process when memory cannot be allocated.
 #[deprecated(note = "use try_weld_ids")]
 pub fn weld_ids(positions: &[Vec3]) -> Vec<u32> {
-    weld_ids_or_abort(positions)
-}
-
-/// [`try_weld_ids`] for the callers that return no error.
-pub(crate) fn weld_ids_or_abort(positions: &[Vec3]) -> Vec<u32> {
-    fill_weld_ids(positions, HashMap::with_capacity(positions.len()), Vec::with_capacity(positions.len()))
+    or_abort(try_weld_ids(positions), positions.len())
 }
 
 /// The empty cells and ids for `count` vertices.
@@ -155,25 +150,6 @@ impl Chart {
     fn size(&self) -> DVec2 {
         (self.hi - self.lo).max(DVec2::ZERO)
     }
-}
-
-/// Area-weighted smooth normals over the index buffer, as [`Mesh::compute_normals`] computes
-/// them, returned instead of stored.
-fn smooth_normals(mesh: &Mesh) -> Result<Vec<Vec3>> {
-    let mut normals = try_filled(mesh.positions.len(), DVec3::ZERO, "normal sums")?;
-    for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
-        let (a, b, c) = (a as usize, b as usize, c as usize);
-        let (Some(pa), Some(pb), Some(pc)) = (mesh.positions.get(a), mesh.positions.get(b), mesh.positions.get(c)) else { continue };
-        let face = corner_cross(*pa, *pb, *pc);
-        for v in [a, b, c] {
-            if let Some(x) = normals.get_mut(v) {
-                *x += face;
-            }
-        }
-    }
-    let mut out = try_with_capacity(normals.len(), "normals")?;
-    out.extend(normals.into_iter().map(|v| v.try_normalize().map(|normal| normal.as_vec3()).unwrap_or(Vec3::Y)));
-    Ok(out)
 }
 
 /// `Invalid` when a mesh of `vertices` vertices and `triangles` triangles, whose submeshes list
@@ -285,9 +261,10 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// error as well. [`auto_unwrap_with_limits`] takes other limits. The UVs that the layout replaces
 /// are not checked, so a mesh whose UVs are not finite or are out of range gets usable ones.
 ///
-/// Memory that cannot be reserved for the layout is [`GeomError::OutOfMemory`], which leaves the
-/// mesh unchanged as well. The new tangents come from [`Mesh::compute_tangents`], which ends the
-/// process when it cannot allocate memory.
+/// Memory that cannot be reserved for the layout or the new tangents is [`GeomError::OutOfMemory`],
+/// which leaves the mesh unchanged as well. The exceptions are MikkTSpace's own working buffer
+/// allocations and Rayon's thread pool allocations for starting threads and queuing work. See
+/// [`Mesh::try_compute_tangents`].
 pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Result<usize> {
     auto_unwrap_with_limits(mesh, padding_texels, resolution, UnwrapLimits::default())
 }
@@ -314,7 +291,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
         return Err(GeomError::Invalid("UV resolution must be at least 1 texel".into()));
     }
     // Kept apart from the mesh until the layout is packed, so an error leaves the mesh as it was.
-    let computed_normals = if mesh.normals.len() != mesh.positions.len() { Some(smooth_normals(mesh)?) } else { None };
+    let computed_normals = if mesh.normals.len() != mesh.positions.len() { Some(mesh.area_normals()?) } else { None };
     let old_normals = computed_normals.as_deref().unwrap_or(&mesh.normals);
     let n = mesh.triangle_count();
     let weld = try_weld_ids(&mesh.positions)?;
@@ -552,8 +529,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
         std::mem::replace(&mut mesh.indices, indices),
         std::mem::take(&mut mesh.tangents),
     );
-    mesh.compute_tangents();
-    if let Err(e) = mesh.validate_with_limit(limits.max_triangles) {
+    if let Err(e) = mesh.try_compute_tangents().and_then(|()| mesh.validate_with_limit(limits.max_triangles)) {
         (mesh.positions, mesh.normals, mesh.uvs, mesh.extra_uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
         return Err(e);
     }
@@ -948,7 +924,7 @@ mod tests {
     fn missing_normals_keep_tiny_and_large_face_directions() {
         for scale in [1e-25, 1e25] {
             let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::Y * scale, Vec3::Z * scale], indices: vec![0, 1, 2], ..Mesh::default() };
-            assert_eq!(smooth_normals(&mesh).unwrap(), vec![Vec3::X; 3], "scale={scale}");
+            assert_eq!(mesh.area_normals().unwrap(), vec![Vec3::X; 3], "scale={scale}");
         }
     }
 
@@ -1655,7 +1631,7 @@ mod tests {
             assert_eq!(m, before, "after {reservations} reservations");
         }
         m.validate().unwrap();
-        // The last one is reserved once the mesh has its new arrays.
+        // The last three are reserved once the mesh has its new arrays.
         for name in [
             "normals",
             "weld cells",
@@ -1668,6 +1644,8 @@ mod tests {
             "the overlap search tree",
             "unwrapped vertices",
             "unwrapped UVs",
+            "corner tangents",
+            "MikkTSpace faces",
             "submesh ranges",
         ] {
             assert!(names.contains(name), "{name} is not in {names:?}");

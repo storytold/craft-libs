@@ -224,6 +224,69 @@ fn the_wheel_over_a_focused_list_wins_over_a_resize_of_the_body_around() {
     }
 }
 
+/// The view around a capped list keeps the offset the wheel gives it when a scrolling body in a row, which holds the
+/// focus, gets shorter in the same pass, as when that body keeps its height.
+#[trial]
+fn the_wheel_around_a_capped_list_wins_over_a_resize_of_a_body_in_its_row() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ColumnSpec, Scroll, Show as _, ShowContainer as _, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::Block;
+    use craft_ui::testing::pointer;
+    use egui::Rect;
+    use std::cell::Cell;
+    const CONTROLS: ColumnKey = ColumnKey::new("controls");
+
+    let offset_with = |body_height: f32| {
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let (body, control) = (Id::unique("body in a row"), Id::unique("control in the body"));
+        let height = Rc::new(Cell::new(180.0));
+        let shown = height.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 60.0)).show(ui);
+                let source = keyed(&[0_usize], |key| *key);
+                let columns = vec![ColumnSpec::new(CONTROLS, "Controls", ColumnWidth::fill(1.0))];
+                List::new("Layers").id(list).columns(columns).max_rows(1).show_items(ui, &source, &mut |_, icx| {
+                    let height = shown.clone();
+                    ListRow::new("Layer").cells(icx.cells()).cell_body(
+                        CONTROLS,
+                        Stack::new(),
+                        move |ui, _| {
+                            let view = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(200.0, height.get()));
+                            Stack::new().id(body).fill().scroll(Scroll::vertical()).show_at_taking_room(ui, view, |ui, _| {
+                                Block::new(Vec2::new(100.0, 120.0)).show(ui);
+                                Button::new("Bake").id(control).show(ui);
+                                Block::new(Vec2::new(100.0, 800.0)).show(ui);
+                            });
+                        },
+                        |_| {},
+                    )
+                });
+                Block::new(Vec2::new(100.0, 1200.0)).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        request(fixture.ctx(), FocusTarget::Id(control));
+        fixture.settle();
+        assert!(craft_ui::testing::focus::is_focused(fixture.ctx(), control), "the control in the row takes the focus");
+        assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
+        assert_eq!(scroll_position(fixture.ctx(), body).y, 0.0);
+        // Above the list, so the view around it takes the wheel.
+        let around = fixture.node_of(list).expect("the list").rect;
+        fixture.frame(vec![pointer::moved(around.center_top() - Vec2::new(0.0, 30.0))]).settle();
+        height.set(body_height);
+        fixture.frame(vec![pointer::wheel(-300.0)]).settle();
+        scroll_position(fixture.ctx(), owner).y
+    };
+    let kept = offset_with(180.0);
+    assert!(kept > 240.0, "the wheel scrolls the body in the row out of view: {kept}");
+    let resized = offset_with(100.0);
+    assert!((resized - kept).abs() <= 0.5, "the view around the list keeps its offset: {resized} against {kept}");
+}
+
 /// The leading icon adds no node of its own: the row's name says what it shows, and a screen reader meets that name
 /// once, on the row. The icon stays a pointer part of the row, at the icon's place.
 #[trial]
@@ -1316,6 +1379,31 @@ fn picks_in(seen: &Events) -> usize {
     seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Selection { .. })).count()
 }
 
+/// With `menu_moves_lead(false)` neither a secondary nor a middle press on a row moves the lead, also where they pick.
+#[trial]
+fn only_a_primary_press_moves_the_lead_where_a_menu_does_not() {
+    use craft_ui::testing::pointer;
+    for moves in [true, false] {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Brushes").menu_moves_lead(moves).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let leads = |fixture: &mut Fixture, row: usize, button: fn(egui::Pos2, bool) -> egui::Event| {
+            let at = fixture.by_label(NAMES[row]).expect("the row").rect.center();
+            seen.borrow_mut().clear();
+            fixture.frame(vec![pointer::moved(at), button(at, true)]).frame(vec![button(at, false)]).idle(1);
+            seen.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, .. } if *key == row))
+        };
+        assert_eq!(leads(&mut fixture, 1, pointer::middle), moves, "a middle press");
+        assert_eq!(leads(&mut fixture, 2, pointer::secondary), moves, "a secondary press");
+    }
+}
+
 /// A list with `primary_picks` picks a row on a primary press only: a secondary press asks for the row's menu and
 /// leaves the selection, and a middle press picks nothing. Without it, the secondary press picks the row it lands on.
 #[trial]
@@ -2181,7 +2269,7 @@ fn a_link_in_a_cell_is_as_wide_as_its_text_and_a_press_past_it_acts_on_the_row()
 /// A row's label band takes the toggle columns it leaves empty next to it, up to the nearest toggle it fills: a row
 /// without toggles starts its label at the row's start, a row with the first toggle only starts it inside the second
 /// column, and a row with both starts it past them. A row without toggles that keeps its label in the label column
-/// starts it past them too.
+/// starts it past them too. A row that keeps a toggle column empty starts its label as a row with that toggle does.
 #[trial]
 fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
     use craft_behavior::{ColumnKey, ColumnWidth};
@@ -2191,13 +2279,13 @@ fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
     const INCLUDE: ColumnKey = ColumnKey::new("include");
     const DIALOG: ColumnKey = ColumnKey::new("dialog");
     const NAME: ColumnKey = ColumnKey::new("name");
-    const LABELS: [&str; 4] = ["Set", "Action", "Step", "Tip"];
+    const LABELS: [&str; 6] = ["Set", "Action", "Step", "Tip", "Empty action", "Plain step"];
     let ends = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
     let held = ends.clone();
     let mut fixture = Fixture::new(move |ui| {
         let toggle = |key| ColumnSpec::toggle(key, "", ToggleColumn::default());
         let columns = vec![toggle(INCLUDE), toggle(DIALOG), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
-        let keys = [0_usize, 1, 2, 3];
+        let keys = [0_usize, 1, 2, 3, 4, 5];
         let source = keyed(&keys, |key: &usize| *key);
         let _ = List::new("Actions").columns(columns).show_items(ui, &source, &mut |key, icx| {
             let end = |column| icx.cell(&column).map_or(0.0, |cell| cell.right());
@@ -2208,11 +2296,13 @@ fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
                 0 => row,
                 1 => row.toggle(check(INCLUDE)),
                 2 => row.toggle(check(INCLUDE)).toggle(check(DIALOG)),
-                _ => row.in_label_column(),
+                3 => row.in_label_column(),
+                4 => row.keep_column(INCLUDE),
+                _ => row.toggle(check(INCLUDE)).keep_column(DIALOG),
             }
         });
     });
-    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.room(Vec2::new(300.0, 300.0));
     fixture.settle();
     let shapes = fixture.frame_shapes();
     let start = |label: &str| {
@@ -2229,6 +2319,293 @@ fn a_rows_label_takes_the_empty_toggle_columns_next_to_it() {
     assert!(start("Action") > include && start("Action") < dialog, "a row with the first toggle starts its label in the second column");
     assert!(start("Step") > dialog, "a row with both toggles starts its label past them");
     assert!(start("Tip") > dialog, "a row that keeps its label in the label column leaves the toggle columns empty");
+    assert_eq!(start("Empty action"), start("Action"), "a row that keeps the first toggle column starts its label as one with that toggle");
+    assert_eq!(start("Plain step"), start("Step"), "a row that keeps the second toggle column starts its label past both");
+}
+
+/// Empty toggle columns outside the label span take as much room from wrapped lines as filled columns do.
+#[trial]
+fn wrapped_lines_respect_empty_toggle_columns_outside_the_label_span() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    const FIRST: ColumnKey = ColumnKey::new("first");
+    const SECOND: ColumnKey = ColumnKey::new("second");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const LABELS: [&str; 4] = ["Both", "Kept", "In name", "First"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let toggle = |key| ColumnSpec::toggle(key, "", ToggleColumn::default());
+        let columns = vec![toggle(FIRST), toggle(SECOND), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let check = |column| ToggleCell::check(column, ToggleState::On, "Include {row}");
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone());
+            match key {
+                0 => row.toggle(check(FIRST)).toggle(check(SECOND)),
+                1 => row.keep_column(SECOND),
+                2 => row.in_label_column(),
+                _ => row.toggle(check(FIRST)),
+            }
+        });
+    });
+    fixture.room(Vec2::new(170.0, 600.0)).settle();
+    let [both, kept, in_name, first] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+    assert!(both > first, "spanning the empty toggle column leaves fewer wrapped lines");
+    assert_eq!(kept, both, "keeping the second column leaves both columns outside the label span");
+    assert_eq!(in_name, both, "confining the label to its own column leaves both toggle columns outside its span");
+}
+
+/// A row measures its wrapped lines beside the trailing items it paints: where an optional item drops out, the row is as
+/// high as one without the item, also in a list whose room holds the item but whose label column does not.
+#[trial]
+fn wrapped_lines_measure_without_a_dropped_trailing_item() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    const FIRST: ColumnKey = ColumnKey::new("first");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const LABELS: [&str; 2] = ["Counted", "Plain"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::toggle(FIRST, "", ToggleColumn::default()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let check = ToggleCell::check(FIRST, ToggleState::On, "Include {row}");
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone()).toggle(check);
+            if *key == 0 { row.optional("12 items") } else { row }
+        });
+    });
+    let (mut kept, mut dropped) = (0, 0);
+    for width in (120..=260).step_by(4) {
+        fixture.room(Vec2::new(width as f32, 900.0)).settle();
+        if fixture.texts().iter().any(|text| text.text == "12 items") {
+            kept += 1;
+            continue;
+        }
+        dropped += 1;
+        let [counted, plain] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+        assert!((counted - plain).abs() < 0.5, "without its item the row is {counted} high in a list {width} wide, not {plain}");
+    }
+    assert!(kept > 0 && dropped > 0, "the lists hold both a kept and a dropped item: {kept} and {dropped}");
+}
+
+/// A row that leaves a second content column empty keeps its label in the first, so its lines measure there too: it is as
+/// high as a row with a text in that column.
+#[trial]
+fn wrapped_lines_measure_beside_an_empty_content_column() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::ColumnSpec;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const LABELS: [&str; 2] = ["Filled", "Empty"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)), ColumnSpec::new(KIND, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone());
+            if *key == 0 { row.cell(KIND, "Text") } else { row }
+        });
+    });
+    fixture.room(Vec2::new(260.0, 900.0)).settle();
+    let [filled, empty] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+    assert!((filled - empty).abs() < 0.5, "the row with the empty column is {empty} high, the other {filled}");
+}
+
+/// A sub-row spanning an empty toggle column wraps to the same height in either direction.
+#[trial]
+fn wrapped_sub_rows_measure_the_same_height_in_both_directions() {
+    use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
+    use craft_i18n::Direction;
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const CHECK: ColumnKey = ColumnKey::new("check");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    struct Rows;
+    impl DisplayOrder<usize> for Rows {
+        fn len(&self) -> usize {
+            2
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+    }
+    impl ItemSource<usize> for Rows {
+        fn sub_row(&self, at: usize) -> Option<usize> {
+            (at == 1).then_some(1)
+        }
+    }
+    let height = |direction| {
+        let mut fixture = Fixture::new(|ui| {
+            let columns = vec![
+                ColumnSpec::new(KIND, "", ColumnWidth::Fixed(120.0)),
+                ColumnSpec::toggle(CHECK, "", ToggleColumn::default()),
+                ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)),
+            ];
+            List::new("Layers").columns(columns).natural_height(true).show_items(ui, &Rows, &mut |key, icx| {
+                if *key == 0 {
+                    ListRow::new("Layer").cells(icx.cells())
+                } else {
+                    ListRow::new("Effect").cells(icx.cells()).cell(KIND, "Blur").lines("Soft edges ".repeat(12) + "soft edges")
+                }
+            });
+        });
+        fixture.room(Vec2::new(260.0, 600.0)).direction(direction).settle();
+        let row = fixture.by_label("Effect").expect("the effect row shows").rect;
+        let painted = |prefix: &str| fixture.texts().iter().find(|run| run.text.starts_with(prefix)).expect("the text shows").rect;
+        let (label, wrapped) = (painted("Effect"), painted("Soft edges"));
+        let block = label.union(wrapped);
+        let gap = wrapped.top() - label.bottom();
+        assert!(row.expand(0.5).contains_rect(block), "{direction:?}: the painted lines {block:?} fit in {row:?}");
+        assert!((row.height() - block.height() - gap).abs() < 2.0, "{direction:?}: {row:?} fits the text {block:?} and its padding");
+        row.height()
+    };
+    let (ltr, rtl) = (height(Direction::Ltr), height(Direction::Rtl));
+    assert!((ltr - rtl).abs() < 0.5, "the sub-row measures {ltr} left to right and {rtl} right to left");
+}
+
+#[trial]
+fn wrapped_lines_fit_a_live_right_to_left_row_with_columns() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_i18n::Direction;
+    use craft_ui::contract::{ColumnSpec, Show as _};
+    use craft_ui::display::Text;
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(KIND, "Kind", ColumnWidth::Fixed(88.0)), ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        List::new("Layers").columns(columns).natural_height(true).show_items(ui, &source, &mut |_, icx| {
+            icx.detail(|ui| {
+                Text::new("Details below").show(ui);
+            });
+            ListRow::new("Effect").cells(icx.cells()).cell(KIND, "Blur").lines("Soft edges ".repeat(12) + "soft edges")
+        });
+    });
+    fixture.direction(Direction::Rtl).room(Vec2::new(240.0, 500.0)).settle();
+    let row = fixture.by_label("Effect").expect("the effect row").rect;
+    let painted = |prefix: &str| fixture.texts().iter().find(|run| run.text.starts_with(prefix)).expect("the text is painted").rect;
+    let wrapped = painted("Soft edges");
+    assert!(painted("Blur").left() > wrapped.right() - 0.5, "the columns are mirrored");
+    assert!(painted("Details below").top() >= row.bottom() - 0.5, "the detail body is below the leaf");
+    assert!(row.expand(0.5).contains_rect(wrapped), "the wrapped lines {wrapped:?} fit in the row {row:?}");
+}
+
+/// With `level_indent` the names of one level start at the same place in every list width, whether or not a row has a
+/// required trailing item; without it the item takes room from its row's indent in a narrow list.
+#[trial]
+fn level_indent_starts_the_names_of_one_level_at_the_same_place() {
+    use craft_behavior::IconId;
+    use craft_ui::primitives::IconSpec;
+    let widest_step = |level: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = List::new("Tree").id(list_id()).tree(true).show_items(ui, &source, &mut |key, _| {
+                let row = ListRow::new(NAMES[*key]).depth(4);
+                let row = if level { row.level_indent() } else { row };
+                if *key == 0 { row.trailing_icon(IconSpec::svg(IconId::new("circle")), "Recording") } else { row }
+            });
+        });
+        (60..=300).step_by(8).fold(0.0_f32, |widest, width| {
+            fixture.room(Vec2::new(width as f32, 200.0)).settle();
+            let texts = fixture.texts();
+            let start = |name: &str| texts.iter().find(|text| text.text == name).expect("the row paints its name").rect.left();
+            widest.max((start(NAMES[0]) - start(NAMES[1])).abs())
+        })
+    };
+    assert!(widest_step(false) > 1.0, "some list is narrow enough for the item to take room from the indent");
+    let step = widest_step(true);
+    assert!(step < 0.5, "names of one level start {step} apart");
+}
+
+#[trial]
+fn level_indent_gives_way_to_a_wrapping_label_field() {
+    use craft_behavior::IconId;
+    use craft_ui::contract::Bind;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::text::TextField;
+    const CAPTION: &str = "The quick brown fox jumps over the lazy dog";
+    let field_rect = |level: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0_usize], |key: &usize| *key);
+            List::new("Tree").tree(true).show_items(ui, &source, &mut |_, _| {
+                let field = TextField::new("Caption text", Bind::given(CAPTION.to_owned())).lines(1).max_lines(8);
+                let row = ListRow::new("File").depth(8).label_field(field, |_| {}).trailing_icon(IconSpec::svg(IconId::new("circle")), "Recording");
+                if level { row.level_indent() } else { row }
+            });
+        });
+        fixture.room(Vec2::new(150.0, 400.0)).settle();
+        let row = fixture.by_label("File").expect("the row").rect;
+        let field = fixture.by_label("Caption text").expect("the editor").rect;
+        let text = fixture.texts().iter().find(|run| run.text == CAPTION).expect("the caption is painted");
+        assert!(text.rect.height() > 2.0 * (text.baseline - text.rect.top()), "the caption wraps");
+        assert!(row.expand(0.5).contains_rect(text.rect), "the wrapped caption fits the row");
+        field
+    };
+    let (ordinary, level) = (field_rect(false), field_rect(true));
+    assert!((ordinary.left() - level.left()).abs() < 0.5 && (ordinary.width() - level.width()).abs() < 0.5, "the editor keeps its room");
+}
+
+/// A row outside a collection that keeps a column empty starts its label where the row with a toggle in that column does.
+#[trial]
+fn a_row_on_its_own_keeps_a_column_empty() {
+    use craft_behavior::ColumnKey;
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::ToggleCell;
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let start = |dress: fn(ListRow<'static>) -> ListRow<'static>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let (origin, height) = (ui.cursor().min, 24.0);
+            let cells = [
+                (EYE, egui::Rect::from_min_size(origin, Vec2::splat(height))),
+                (NAME, egui::Rect::from_min_size(origin + Vec2::new(height, 0.0), Vec2::new(200.0, height))),
+            ];
+            dress(ListRow::new("Layer 1").cells(&cells)).show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 100.0)).settle();
+        fixture.texts().iter().find(|text| text.text == "Layer 1").expect("the label shows").rect.left()
+    };
+    let toggled = start(|row| row.toggle(ToggleCell::eye(EYE, true)));
+    assert_eq!(start(|row| row.keep_column(EYE)), toggled, "the kept column stays empty");
+    assert_eq!(start(|row| row.keep_column(EYE).keep_column(EYE)), toggled, "keeping it twice takes no more room");
+    let bare = start(|row| row);
+    assert!(bare < toggled, "without it the label starts in the first column");
+    assert_eq!(start(|row| row.keep_column(ColumnKey::new("hidden"))), bare, "a column the row does not list changes nothing");
+}
+
+/// A kept toggle column after the label takes as much room from the label's wrapped lines as a toggle in it does.
+#[trial]
+fn a_kept_column_after_the_label_stays_empty() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::ToggleCell;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const LABELS: [&str; 3] = ["Shown", "Kept", "Bare"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)), ColumnSpec::toggle(EYE, "", ToggleColumn::default())];
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone());
+            match key {
+                0 => row.toggle(ToggleCell::eye(EYE, true)),
+                1 => row.keep_column(EYE),
+                _ => row,
+            }
+        });
+    });
+    fixture.room(Vec2::new(140.0, 600.0)).settle();
+    let [shown, kept, bare] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+    assert_eq!(kept, shown, "the kept column leaves the lines as narrow as a toggle does");
+    assert!(kept > bare, "without it the lines take the column's room");
 }
 
 /// In a list of toggle columns only, the label takes the room past the last column: it shows whole, as measure counts
@@ -4056,6 +4433,40 @@ fn document_rows_take_the_documents_size_and_alignment() {
     assert!((centred.center().x - centred_row.center().x).abs() < 1.0, "a centred label centres on the row: {centred:?} in {centred_row:?}");
 }
 
+/// A row of document text shows its further shortcuts only when its whole label fits beside them, measured at the
+/// document's size and where its alignment puts it. The first shortcut always shows.
+#[trial]
+fn a_document_row_keeps_its_whole_label_before_its_further_shortcuts() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::list::DocumentRows;
+    use craft_ui::primitives::HAlign;
+    const LABEL: &str = "Quarterly figures";
+    const KEYS: [&str; 3] = ["Ctrl+Shift+F1", "Ctrl+Shift+F2", "Ctrl+Shift+F3"];
+    for align in [HAlign::Start, HAlign::Center] {
+        // The shortcuts that show in a list `width` wide, and whether the whole label does.
+        let shown_in = |width: f32| {
+            let mut fixture = Fixture::new(move |ui| {
+                let keys = [0_usize];
+                let source = keyed(&keys, |key: &usize| *key);
+                let list = List::new("Fields").document_rows(DocumentRows::new(FontRef::proportional(), 32.0, align));
+                let chords = KEYS.map(|key| (key.to_owned(), key.to_owned()));
+                let _ = list.show_items(ui, &source, &mut |_, _| ListRow::new(LABEL).trailing_chords(chords.clone()));
+            });
+            fixture.room(Vec2::new(width, 300.0));
+            fixture.settle();
+            let shown = KEYS.iter().filter(|key| painted_at(&fixture.frame_shapes(), key).is_some()).count();
+            let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label paints");
+            (shown, !label.elided && label.clip.expand(0.5).contains_rect(label.rect))
+        };
+        let seen: Vec<(usize, bool)> = (0..60).map(|at| shown_in(200.0 + 20.0 * at as f32)).collect();
+        assert_eq!(seen.first(), Some(&(1, false)), "{align:?}: a narrow row keeps the first shortcut");
+        assert_eq!(seen.last(), Some(&(3, true)), "{align:?}: a wide row shows everything");
+        let cut: Vec<_> = seen.iter().filter(|(shown, whole)| *shown > 1 && !whole).collect();
+        assert_eq!(cut, Vec::<&(usize, bool)>::new(), "{align:?}: {seen:?}");
+        assert!(seen.is_sorted_by_key(|(shown, _)| *shown), "{align:?}: {seen:?}");
+    }
+}
+
 /// The texts among `names` the latest frame painted, top to bottom.
 fn painted_rows(fixture: &Fixture, names: &[&str]) -> Vec<String> {
     let mut runs: Vec<(f32, String)> =
@@ -5047,6 +5458,33 @@ fn a_wrapping_label_field_measures_its_wrapped_lines() {
     let (short, line) = height("Hello");
     let (two, _) = height("The quick brown fox jumps over the lazy dog");
     assert!(two > short + 0.75 * line, "the wrapped field is a line taller: {two} against {short}, a line {line}");
+}
+
+/// A wrapped field fits its row when the label column drops the optional item.
+#[trial]
+fn a_wrapping_label_field_fits_when_its_optional_item_drops() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{Bind, ColumnSpec};
+    use craft_ui::text::TextField;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const CAPTION: &str = "The quick brown fox jumps over the lazy dog";
+    const OPTIONAL: &str = "An optional count of filtered items";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::Fixed(120.0)), ColumnSpec::new(KIND, "", ColumnWidth::fill(1.0))];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |_, icx| {
+            let field = TextField::new("Caption text", Bind::given(CAPTION.to_owned())).lines(1).max_lines(8);
+            ListRow::new("File").cells(icx.cells()).cell(KIND, "Text").label_field(field, |_| {}).optional(OPTIONAL)
+        });
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+    let row = fixture.by_label("File").expect("the row shows").rect.expand(0.5);
+    let field = fixture.by_label("Caption text").expect("the field shows").rect;
+    let text = fixture.texts().iter().find(|run| run.text == CAPTION).expect("the caption is painted");
+    assert!(!fixture.texts().iter().any(|run| run.text == OPTIONAL), "the optional item drops");
+    assert!(text.rect.height() > 2.0 * (text.baseline - text.rect.top()), "the caption wraps");
+    assert!(row.contains_rect(field) && row.contains_rect(text.rect), "the field {field:?} and its text {:?} fit in {row:?}", text.rect);
 }
 
 /// Two job cards one under the other stand apart: each card's painted fill ends above the next card's, with the

@@ -104,6 +104,12 @@ pub struct Options<'a> {
     /// with more is an error. Each run of text in front of an element counts as one element. More
     /// than 2 147 483 647 is read as that number.
     ///
+    /// It is also the most elements that are converted, where an element counts each time and runs of
+    /// text do not count. The content of a pattern, clip path, mask, filter or marker is converted or
+    /// copied again for each shape that needs its own, such as one in a viewport of another size. A
+    /// drawing that needs more is
+    /// [`Error::ElementsLimitReached`](crate::Error::ElementsLimitReached).
+    ///
     /// Default: 1 000 000
     pub max_elements: usize,
 

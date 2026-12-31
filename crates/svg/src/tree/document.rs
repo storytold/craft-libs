@@ -284,6 +284,7 @@ impl Document {
     }
 
     /// Draw a source subtree named by a [`NodePath`] without exposing usvg traversal to callers.
+    /// After an error, `target` may hold a part of the drawing.
     #[cfg(feature = "tree-render")]
     pub fn draw_subtree(
         &self,

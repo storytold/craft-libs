@@ -20,9 +20,9 @@ use crate::language_packs::PackRemovalRoot;
 
 mod unfinished;
 mod unfinished_installs;
-use unfinished::Record;
-pub(super) use unfinished::{WHOLE, forget};
-use unfinished_installs::{delete_superseded, forget_install, is_waiting, note_install, old_name};
+use unfinished::{Record, forget};
+pub(super) use unfinished::{WHOLE, forget_failed};
+use unfinished_installs::{NewFile, delete_superseded, forget_install, is_waiting, keep_for_user, new_name, note_install, old_name};
 
 const LOCK_POLL: Duration = Duration::from_millis(10);
 /// The ledger's name in a removal's stage. Managed file names cannot start with a dot.
@@ -152,7 +152,7 @@ impl FontStore {
                     Err(TryLockError::WouldBlock) => {
                         #[cfg(test)]
                         if let Some(contended) = &self.lock_contended {
-                            let _ = contended.send(());
+                            let _ = contended.send(true);
                         }
                         std::thread::sleep(LOCK_POLL);
                     }
@@ -165,7 +165,7 @@ impl FontStore {
                 Err(TryLockError::WouldBlock) => {
                     #[cfg(test)]
                     if let Some(contended) = &self.lock_contended {
-                        let _ = contended.send(());
+                        let _ = contended.send(false);
                     }
                     file.lock().map_err(io("locking the font store"))?;
                 }
@@ -254,7 +254,18 @@ impl FontStore {
         }
         // What is at the path of a stage that was renamed isn't the store's.
         if result.is_err() || !taken.stage.in_place() {
-            forget(&taken.stage, &stage.dir);
+            // The record goes, and nothing else keeps the earlier files of the fonts from going back. After an
+            // error they are kept, or the record stays until they are. They go also when the manifest isn't flushed: the
+            // next call would put them back.
+            if result.is_ok()
+                && let Err(error) = record.delete_waiting(&self.dir)
+            {
+                log::warn!("cannot delete the earlier files of the removed fonts: {error}");
+            }
+            if !taken.needs_record {
+                let forget = if result.is_err() && taken.stage.in_place() { forget_failed } else { forget };
+                forget(&taken.stage, &stage.dir);
+            }
             stage.keep_for_recovery();
             return result;
         }
@@ -297,7 +308,7 @@ impl FontStore {
         if let Err(restore) = self.write_manifest(&before) {
             // The manifest lists the files as removed, so they stay out, in the stage.
             taken.kept = true;
-            record.keep_waiting(&self.dir, &taken.stage);
+            taken.needs_record = !record.keep_waiting(&self.dir, &taken.stage, &stage.dir);
             return Err(kept_in(&taken.stage.place(), &error, "restoring manifest.json", std::io::Error::other(restore)));
         }
         Err(error)
@@ -321,6 +332,7 @@ impl FontStore {
         let (place, in_place) = (taken.stage.place(), taken.stage.in_place());
         if failed.is_some() || !in_place || !stage.remove_on_drop.get() {
             // What stays is kept for recovery, not for the next call to put back or delete.
+            let forget = if failed.is_some() && in_place { forget_failed } else { forget };
             forget(&taken.stage, &stage.dir);
         }
         // Closes the stage, which is deleted with `stage`.
@@ -582,12 +594,14 @@ pub(super) struct TakenOut<'a> {
     ledger: Option<PathBuf>,
     /// The files stay out.
     pub(super) kept: bool,
+    /// The removal failed, and its record has to stay: an earlier file of the fonts isn't kept yet.
+    pub(super) needs_record: bool,
 }
 
 impl<'a> TakenOut<'a> {
     pub(super) fn new(folder: &'a Folder, stage: &Stage) -> Result<Self, Error> {
         let stage = open_stage(&stage.dir).map_err(io("opening the temporary folder"))?;
-        Ok(Self { folder, stage, moved: Vec::new(), ledger: None, kept: false })
+        Ok(Self { folder, stage, moved: Vec::new(), ledger: None, kept: false, needs_record: false })
     }
 
     /// Moves each file in the folder from the first path to the second; one that isn't there is
@@ -662,7 +676,11 @@ impl<'a> Commit<'a> {
         if self.folder.find(&dest).is_ok() {
             // So that the replaced file goes back when the process ends before the new one is in.
             if !self.noted {
-                note_install(store_of(self.stage), &self.folder, staged, &self.opened)?;
+                // The ones before this one are in the folder already.
+                let written = |file: &Staged| find_staged(&self.opened, &file.path).ok()?.modified().ok().map(|time| time.into_std());
+                let time = |i: usize, file| self.moved.get(i).map_or_else(|| written(file), |moved| moved.stamp.map(|(_, _, time)| time));
+                let files = staged.iter().enumerate().map(|(i, file)| NewFile::new(&file.name, &file.sha256, time(i, file))).collect();
+                note_install(store_of(self.stage), &self.folder, files, &self.opened)?;
                 self.noted = true;
             }
             let old = self.stage.dir.join(old_name(name));
@@ -704,6 +722,7 @@ impl<'a> Commit<'a> {
     /// first one's path and error.
     fn put_all_back(&mut self) -> Option<(String, PathBuf, std::io::Error)> {
         self.kept = true;
+        self.note_new_files();
         let (mut left, mut first) = (Vec::new(), None);
         for moved in std::mem::take(&mut self.moved).into_iter().rev() {
             for (staged, error) in self.put_back(&moved) {
@@ -718,6 +737,20 @@ impl<'a> Commit<'a> {
         failed
     }
 
+    /// Records the new files, unless the record is there already, before the first one is taken out again: the next call
+    /// then puts back another program's file that went out with them when the process ends.
+    fn note_new_files(&mut self) {
+        if self.noted || self.moved.is_empty() {
+            return;
+        }
+        let new_file = |moved: &MovedIn| Some(NewFile::new(moved.dest.file_name()?.to_str()?, &moved.sha256, moved.stamp.map(|(_, _, time)| time)));
+        let files = self.moved.iter().filter_map(new_file).collect();
+        match note_install(store_of(self.stage), &self.folder, files, &self.opened) {
+            Ok(()) => self.noted = true,
+            Err(error) => log::warn!("the new fonts are deleted where they are: {error}"),
+        }
+    }
+
     /// Whether the file that was moved in is still there. One that was edited since isn't the store's to
     /// delete either.
     fn is_ours(&self, MovedIn { dest, installed, sha256, stamp, .. }: &MovedIn) -> bool {
@@ -726,15 +759,17 @@ impl<'a> Commit<'a> {
             && regular_file_sha256(&self.folder, dest).is_ok_and(|there| there.as_ref() == Some(sha256))
     }
 
-    /// Moves a new file to the temporary folder and gives its path there. One that can't move and that
-    /// replaced nothing is deleted. Runs `before_delete` when the move failed.
-    fn take_new_out(&self, moved: &MovedIn, before_delete: &dyn Fn()) -> Option<PathBuf> {
+    /// Moves a new file to the temporary folder, once the record is there, and gives its path there. One that can't
+    /// move and that replaced nothing is deleted. Runs `before_move` once it was looked at, and `before_delete` when it
+    /// didn't move.
+    fn take_new_out(&self, moved: &MovedIn, before_move: &dyn Fn(), before_delete: &dyn Fn()) -> Option<PathBuf> {
         if !self.is_ours(moved) {
             return None;
         }
+        before_move();
         let name = moved.dest.file_name().unwrap_or_default().to_string_lossy();
-        let new = self.stage.dir.join(format!("{name}.new"));
-        if self.folder.move_out(&moved.dest, &self.opened, &new).is_ok() {
+        let new = self.stage.dir.join(new_name(&name));
+        if self.noted && self.folder.move_out(&moved.dest, &self.opened, &new).is_ok() {
             return Some(new);
         }
         before_delete();
@@ -750,7 +785,7 @@ impl<'a> Commit<'a> {
     fn put_back(&self, moved: &MovedIn) -> Vec<(PathBuf, std::io::Error)> {
         let MovedIn { dest, backup, sha256, stamp, .. } = moved;
         let mut left = Vec::new();
-        let mut aside = self.take_new_out(moved, &|| {});
+        let mut aside = self.take_new_out(moved, &|| {}, &|| {});
         // Another program can have put its file there since the first look. The number isn't compared: on
         // some file systems it changes with the name.
         let is_new = |path: &Path| {
@@ -776,8 +811,8 @@ impl<'a> Commit<'a> {
     }
 
     /// Moves `files` from the temporary folder, which is swept, to one in [`REMOVING`], and tells
-    /// where they are. What can't move there stays until a sweep. No other folder will do: font scans
-    /// skip only these two.
+    /// where they are. What can't move there is kept where it is ([`keep_for_user`]), and the sweep passes over
+    /// the folder until the user took it. No other folder will do: font scans skip only these two.
     fn keep_for_recovery(&self, files: &[PathBuf]) -> String {
         let recovery = Stage::in_dir(&store_of(self.stage).join(REMOVING)).and_then(|stage| {
             let opened = open_stage(&stage.dir).map_err(io("opening the recovery folder"))?;
@@ -796,9 +831,16 @@ impl<'a> Commit<'a> {
         }
         if !left.is_empty() {
             self.stage.keep();
-            // The user gets the path, so no later call moves the files or keeps the folder.
-            forget_install(&self.opened);
-            places.push(format!("{} (move them soon: a later install deletes this folder)", self.opened.place()));
+            // The record stays: it can say that they are kept, and the next call deletes one with no use.
+            let keep = |file: &PathBuf| keep_for_user(&self.opened, file);
+            let place = self.opened.place();
+            places.push(match left.iter().map(keep).fold(Ok(()), std::io::Result::and) {
+                Ok(()) => place,
+                Err(error) => {
+                    log::warn!("cannot record that the fonts in {place} are kept: {error}");
+                    format!("{place} (move them soon: a later call can put them back or delete them)")
+                }
+            });
         }
         places.join(" and ")
     }

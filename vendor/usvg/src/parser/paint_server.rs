@@ -23,32 +23,50 @@ pub(crate) fn convert(
     cache: &mut converter::Cache,
 ) -> Option<ServerOrColor> {
     // Check for existing.
-    if let Some(paint) = cache.paint.get(node.element_id()) {
+    // Craft patch (shared definitions in several viewports).
+    if let Some(paint) = cache
+        .shared_id(node, state)
+        .and_then(|id| cache.paint.get(id))
+    {
         return Some(ServerOrColor::Server(paint.clone()));
     }
+    let reads = state.view_box_reads.get();
+    let mut id = NonEmptyString::new(node.element_id().to_string())?;
+    let is_again = cache.paint.contains_key(id.get());
 
     // Unwrap is safe, because we already checked for is_paint_server().
-    let paint = match node.tag_name().unwrap() {
-        EId::LinearGradient => convert_linear(node, state),
-        EId::RadialGradient => convert_radial(node, state),
-        EId::Pattern => convert_pattern(node, state, cache),
+    let tag_name = node.tag_name().unwrap();
+    if is_again {
+        id = match tag_name {
+            EId::LinearGradient => cache.gen_linear_gradient_id(),
+            EId::RadialGradient => cache.gen_radial_gradient_id(),
+            _ => cache.gen_pattern_id(),
+        };
+    }
+    let id_copy = id.get().to_string();
+    let paint = match tag_name {
+        EId::LinearGradient => convert_linear(node, id, state, cache),
+        EId::RadialGradient => convert_radial(node, id, state, cache),
+        EId::Pattern => convert_pattern(node, id, state, cache),
         _ => unreachable!(),
     };
 
     if let Some(ServerOrColor::Server(paint)) = &paint {
-        cache
-            .paint
-            .insert(node.element_id().to_string(), paint.clone());
+        cache.paint.insert(id_copy.clone(), paint.clone());
+        cache.share(node, state, reads, id_copy);
     }
 
     paint
 }
 
 #[inline(never)]
-fn convert_linear(node: SvgNode, state: &converter::State) -> Option<ServerOrColor> {
-    let id = NonEmptyString::new(node.element_id().to_string())?;
-
-    let stops = convert_stops(find_gradient_with_stops(node)?);
+fn convert_linear(
+    node: SvgNode,
+    id: NonEmptyString,
+    state: &converter::State,
+    cache: &mut converter::Cache,
+) -> Option<ServerOrColor> {
+    let stops = find_stops(node, cache)?;
     if stops.len() < 2 {
         return stops_to_color(&stops);
     }
@@ -82,10 +100,13 @@ fn convert_linear(node: SvgNode, state: &converter::State) -> Option<ServerOrCol
 }
 
 #[inline(never)]
-fn convert_radial(node: SvgNode, state: &converter::State) -> Option<ServerOrColor> {
-    let id = NonEmptyString::new(node.element_id().to_string())?;
-
-    let stops = convert_stops(find_gradient_with_stops(node)?);
+fn convert_radial(
+    node: SvgNode,
+    id: NonEmptyString,
+    state: &converter::State,
+    cache: &mut converter::Cache,
+) -> Option<ServerOrColor> {
+    let stops = find_stops(node, cache)?;
     if stops.len() < 2 {
         return stops_to_color(&stops);
     }
@@ -149,12 +170,11 @@ fn convert_radial(node: SvgNode, state: &converter::State) -> Option<ServerOrCol
 #[inline(never)]
 fn convert_pattern(
     node: SvgNode,
+    id: NonEmptyString,
     state: &converter::State,
     cache: &mut converter::Cache,
 ) -> Option<ServerOrColor> {
     let node_with_children = find_pattern_with_children(node)?;
-
-    let id = NonEmptyString::new(node.element_id().to_string())?;
 
     let view_box = {
         let n1 = resolve_attr(node, AId::ViewBox);
@@ -232,9 +252,9 @@ pub(crate) fn convert_units(node: SvgNode, name: AId, def: Units) -> Units {
     node.attribute(name).unwrap_or(def)
 }
 
-fn find_gradient_with_stops<'a, 'input: 'a>(
-    node: SvgNode<'a, 'input>,
-) -> Option<SvgNode<'a, 'input>> {
+// Craft patch (limit of a drawing): the stops of a gradient element are read once.
+/// The stops of the gradient `node`: its own, or those of the first gradient it links to that has some.
+fn find_stops(node: SvgNode, cache: &mut converter::Cache) -> Option<Arc<[Stop]>> {
     for link in node.href_iter() {
         if !link.tag_name().unwrap().is_gradient() {
             log::warn!(
@@ -245,8 +265,12 @@ fn find_gradient_with_stops<'a, 'input: 'a>(
             return None;
         }
 
-        if link.children().any(|n| n.tag_name() == Some(EId::Stop)) {
-            return Some(link);
+        let stops = cache
+            .stops
+            .entry(link.id())
+            .or_insert_with(|| convert_stops(link).into());
+        if !stops.is_empty() {
+            return Some(stops.clone());
         }
     }
 
@@ -869,6 +893,11 @@ fn process_context_paint(
             }));
         }
         Paint::Pattern(pat) => {
+            // Craft patch (limit of a drawing)
+            if !cache.count_group(&pat.root) {
+                return None;
+            }
+
             let transform = pat.transform.post_concat(rev_transform);
             *paint = Paint::Pattern(Arc::new(Pattern {
                 id: cache.gen_pattern_id(),
@@ -1027,6 +1056,11 @@ impl Paint {
 
                     patt.content_units = Units::UserSpaceOnUse;
                 } else {
+                    // Craft patch (limit of a drawing)
+                    if !cache.count_group(&patt.root) {
+                        return None;
+                    }
+
                     let mut root = if patt.content_units == Units::ObjectBoundingBox
                         && patt.view_box.is_none()
                     {

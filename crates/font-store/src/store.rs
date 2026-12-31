@@ -40,7 +40,7 @@ use crate::index::{
 };
 use crate::pin::IndexPin;
 use crate::service::{LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource};
-use crate::source::{is_source_url, safe_dir, safe_file_name, slug};
+use crate::source::{is_source_address, safe_dir, safe_file_name, same_source_address, slug};
 use crate::sources::{MAX_SOURCES_BYTES, SourceEntry, SourcesFile};
 use crate::verify::{VerifyError, is_font, sha256_hex, verify_font};
 use crate::{Conflict, UserSource};
@@ -61,7 +61,7 @@ pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
 pub use own::{MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, OwnFontError, OwnInstallError, own_source};
 pub(crate) use transaction::Stage;
-use transaction::{Commit, LEDGER_BACKUP, Removal, StoreLock, TakenOut, WHOLE, forget, merge_entry};
+use transaction::{Commit, LEDGER_BACKUP, Removal, StoreLock, TakenOut, WHOLE, forget_failed, merge_entry};
 
 const SETTINGS: &str = "settings.json";
 const MANIFEST: &str = "manifest.json";
@@ -108,8 +108,8 @@ pub enum Error {
     /// Downloading is off; the user turns it on in the app.
     #[error("downloading fonts is turned off")]
     NetworkOff,
-    /// An agent tried what only the user may do: turn the network on, change a setting, or add
-    /// or remove a family's copies in the OS user font folder.
+    /// An agent tried what only the user may do: turn the network on, change a setting or the list
+    /// of sources, or add or remove a family's copies in the OS user font folder.
     #[error("only the user can do this, in the app")]
     NotAllowed,
     /// Not an https URL a source can be added from.
@@ -360,9 +360,9 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
-    /// Signals that a call tried the lock while it was held.
+    /// Signals that a call tried the lock while it was held, and whether it looks for a cancel before it tries again.
     #[cfg(test)]
-    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
+    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<bool>>,
     /// Runs after sharing finishes copying the files.
     #[cfg(test)]
     pub(crate) after_share: Option<fn(&Cancel)>,
@@ -845,7 +845,9 @@ impl FontStore {
                 record.finish(&self.dir, &taken.stage, &dir);
             } else {
                 let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
-                forget(&taken.stage, &dir);
+                if !taken.needs_record {
+                    forget_failed(&taken.stage, &dir);
+                }
             }
             // Closes the stage, which is deleted below.
             drop(taken);

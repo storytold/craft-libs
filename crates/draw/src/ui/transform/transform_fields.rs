@@ -560,6 +560,8 @@ pub struct TransformFields<'a> {
     position_decimals: Option<fn(UnitKind) -> usize>,
     /// The step of the length fields, set by [`length_steps`](Self::length_steps).
     length_steps: Option<fn(UnitKind) -> f64>,
+    /// The unit of a number typed without one, set by [`bare_lengths`](Self::bare_lengths).
+    bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -590,6 +592,7 @@ impl<'a> TransformFields<'a> {
             length_decimals: None,
             position_decimals: None,
             length_steps: None,
+            bare_lengths: None,
         }
     }
 
@@ -725,6 +728,17 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The unit of a number typed without one into X, Y and a length W or H, in place of the unit the field shows
+    /// ([`LengthUnits::bare_in`](craft_ui::runtime::env::LengthUnits::bare_in) for these fields): with a rule that
+    /// returns [`UnitKind::Points`] for [`UnitKind::Picas`], `12` typed into a field in picas is 12 points, and
+    /// `12 pica` stays 12 picas. Each field asks `rule` for its own unit; `None`, and a unit that is neither pixels nor a
+    /// length, keep the field's unit. Percentages, the angle and the skews do not ask. A field that draws the unit apart
+    /// from its text keeps its length when the number it shows is typed again.
+    pub fn bare_lengths(mut self, rule: fn(UnitKind) -> Option<UnitKind>) -> Self {
+        self.bare_lengths = Some(rule);
+        self
+    }
+
     /// The most decimals X and Y show for their unit, in place of [`length_decimals`](Self::length_decimals) and the
     /// unit's own; W and H keep theirs. `rule(UnitKind::Pixels)` returning 2 shows a reference point on a half pixel
     /// as 257.5.
@@ -760,6 +774,7 @@ impl<'a> TransformFields<'a> {
             length_decimals,
             position_decimals,
             length_steps,
+            bare_lengths,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -789,6 +804,7 @@ impl<'a> TransformFields<'a> {
             length_decimals,
             position_decimals,
             length_steps,
+            bare_lengths,
             out: Out::default(),
         };
         let response = if bar {
@@ -856,6 +872,7 @@ struct Cells<'a> {
     length_decimals: Option<fn(UnitKind) -> usize>,
     position_decimals: Option<fn(UnitKind) -> usize>,
     length_steps: Option<fn(UnitKind) -> f64>,
+    bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>,
     out: Out,
 }
 
@@ -924,6 +941,7 @@ impl Cells<'_> {
             pixels_per_inch: self.pixels_per_inch,
             position_decimals: self.position_decimals,
             length_steps: self.length_steps,
+            bare_lengths: self.bare_lengths,
         };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
         let shown = cx.memory::<ShownTarget>();

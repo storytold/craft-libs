@@ -1,13 +1,13 @@
 //! Selective Color: its value and editor.
 
-use craft_ui::choice::{Radio, RadioGroup};
-use craft_ui::contract::{Bind, EditResponse, Entry, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_theme::Srgba;
+use craft_ui::choice::{Radio, RadioGroup, Swatch, SwatchShape};
+use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{Label, UnitKind};
 use egui::Ui;
 
-use super::Tables;
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
 use crate::ui::adjust::{AdjustContext, AdjustField};
 
@@ -52,6 +52,20 @@ struct SelectiveMemory {
 /// The number of ranges.
 const RANGES: usize = 9;
 
+/// The fill of each range's swatch, Reds … Blacks: the range's own colour, data and not a theme token. Neutrals is a
+/// mid grey.
+const RANGE_COLORS: [Srgba; RANGES] = [
+    Srgba::rgb(1.0, 0.0, 0.0),
+    Srgba::rgb(1.0, 1.0, 0.0),
+    Srgba::rgb(0.0, 1.0, 0.0),
+    Srgba::rgb(0.0, 1.0, 1.0),
+    Srgba::rgb(0.0, 0.0, 1.0),
+    Srgba::rgb(1.0, 0.0, 1.0),
+    Srgba::rgb(1.0, 1.0, 1.0),
+    Srgba::rgb(0.5, 0.5, 0.5),
+    Srgba::rgb(0.0, 0.0, 0.0),
+];
+
 /// What a [`SelectiveColorEditor`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -83,10 +97,12 @@ impl std::ops::Deref for SelectiveColorOutput {
     }
 }
 
-/// Selective Color: the Colors select, the Cyan, Magenta, Yellow and Black rows of that range, and the Relative or
-/// Absolute method.
+/// Selective Color: one row of nine round swatches that picks the range (a radio group named Colors, each swatch filled
+/// with its range's colour and named after it), the Cyan, Magenta, Yellow and Black rows of that range, and the
+/// Relative or Absolute method.
 ///
-/// The range shown is view state of the editor, Reds at first; a row edits the range shown only.
+/// The range shown is view state of the editor, Reds at first; a row edits the range shown only, and every range keeps
+/// its own values.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 pub struct SelectiveColorEditor<'a> {
@@ -127,18 +143,28 @@ impl<'a> SelectiveColorEditor<'a> {
                 &words.neutrals,
                 &words.blacks,
             ];
-            let entries: Vec<Entry<usize>> = names.iter().enumerate().map(|(i, name)| Entry::new(i, (*name).clone())).collect();
             let fields: Vec<AdjustField> = [("cyan", &words.cyan), ("magenta", &words.magenta), ("yellow", &words.yellow), ("black", &words.black)]
                 .into_iter()
                 .map(|(key, name)| AdjustField::new(key, name.clone(), -100.0..=100.0, 0.0).unit_kind(UnitKind::Percent))
                 .collect();
             let mut run = Run::start(&mut value, context, now, memory.began);
-            let tables = Tables { name: words.colors.clone(), entries: &entries, picked: range, fields: &fields, values: &now.ranges[range] };
-            let picked = tables.show(ui, cx, &mut run, move |now: &SelectiveColor, i, x| {
-                let mut next = *now;
-                next.ranges[range][i] = x;
-                next
-            });
+            let picked = RadioGroup::new(words.colors.clone(), Bind::given(range))
+                .show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        for (i, name) in names.iter().enumerate() {
+                            Swatch::new((*name).clone(), RANGE_COLORS[i]).shape(SwatchShape::Round).member(i).show(ui);
+                        }
+                    });
+                })
+                .value()
+                .copied();
+            for (i, field) in fields.iter().enumerate() {
+                run.slider_row(ui, cx, field, now.ranges[range][i], move |now: &SelectiveColor, x| {
+                    let mut next = *now;
+                    next.ranges[range][i] = x;
+                    next
+                });
+            }
             let mut method = None;
             Field::new(words.relative_absolute.clone()).id_salt("method").show(ui, |ui, _| {
                 let group = RadioGroup::new(words.relative_absolute.clone(), Bind::given(now.method)).show(ui, |ui, _| {

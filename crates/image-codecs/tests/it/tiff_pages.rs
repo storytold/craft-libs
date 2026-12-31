@@ -633,12 +633,19 @@ fn the_resolution_of_each_directory_is_read() {
             page(0, ratio(100, 1), ratio(50, 1)).tag(296, SHORT, &[3]),
             page(0, ratio(1, 1), ratio(1, 1)).tag(296, SHORT, &[1]),
             page(0, ratio(300, 0), ratio(300, 1)),
+            // Without a readable YResolution, the XResolution is that of both axes.
             gray_page(2, 1, 1, None).tag(282, RATIONAL, &[ratio(300, 1)]),
+            page(0, ratio(100, 1), ratio(300, 0)).tag(296, SHORT, &[3]),
+            page(0, ratio(300, 1), ratio(0, 1)),
+            gray_page(2, 1, 1, None).tag(283, RATIONAL, &[ratio(300, 1)]),
         ];
-        let b = build(little, big, &dirs, &[0, 1, 2, 3, 4, 5]);
+        let b = build(little, big, &dirs, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
         let default = tiff_default_page(&b.bytes).unwrap();
         assert_eq!((default.index, default.ifd_offset), (1, b.ifd_at[1]));
-        let want = [Some((72.0, 72.0)), Some((300.5, 150.0)), Some((254.0, 127.0)), None, None, None];
+        assert_eq!(decode_ok(&b.bytes).meta.dpi, Some((150.0, 300.5)), "page 1 is turned upright");
+        assert_eq!(file_resolution(&b.bytes), Some((150.0, 300.5)), "the probe answers for the page decode opens");
+        let want =
+            [Some((72.0, 72.0)), Some((300.5, 150.0)), Some((254.0, 127.0)), None, None, Some((300.0, 300.0)), Some((254.0, 254.0)), None, None];
         for (i, want) in want.into_iter().enumerate() {
             let read = tiff_directory_resolution(&b.bytes, b.ifd_at[i]);
             assert_eq!(read, want, "page {i} little {little} big {big}");
@@ -648,9 +655,14 @@ fn the_resolution_of_each_directory_is_read() {
         for outside in [0, b.bytes.len() as u64, u64::MAX] {
             assert_eq!(tiff_directory_resolution(&b.bytes, outside), None);
         }
+        let b = build(little, big, &[dirs[0].clone(), page(1, ratio(96, 1), ratio(96, 1))], &[0, 1]);
+        assert_eq!(file_resolution(&b.bytes), Some((72.0, 72.0)));
+        let b = build(little, big, &[dirs[0].clone(), gray_page(2, 1, 1, None)], &[0, 1]);
+        assert_eq!(file_resolution(&b.bytes), None);
         // A unit that is not a number counts as inches.
         let b = build(little, big, &[page(0, ratio(300, 1), ratio(300, 1)).tag(296, ASCII, &[3])], &[0]);
         assert_eq!(tiff_directory_resolution(&b.bytes, b.ifd_at[0]), Some((300.0, 300.0)));
+        assert_eq!(file_resolution(&b.bytes), Some((300.0, 300.0)));
         // DOUBLEs that are not positive, not finite, or outside the range of the image's resolution.
         for value in [0.0f64, f64::INFINITY, 1e308, 1e40, 1e-60] {
             let bits = [value.to_bits()];

@@ -2,10 +2,11 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use craft_settings::recovery::backup_path;
 use craft_settings::store::{CONFIG_FILE, MAX_CONFIG_BYTES};
-use craft_settings::{LoadReport, Location, OpenOptions, Portable, Probe, ReadOnlyReason, Rule, SettingsStore, paths};
+use craft_settings::{LoadReport, Location, OpenOptions, Portable, Probe, ReadOnlyReason, Rule, SettingsFiles, SettingsStore, paths};
 
 use crate::{LibraryData, Stamp};
 
@@ -53,7 +54,8 @@ pub struct SkippedValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LibraryState {
-    /// Everything in the file that this build knows was read.
+    /// Everything in the file that this build knows was read. For a blank or damaged file with a good
+    /// backup beside it, the file is the backup.
     Loaded,
     /// The file was read except for these values, which are at their defaults: a list with one
     /// damaged entry is empty.
@@ -62,7 +64,7 @@ pub enum LibraryState {
     NoFolder,
     /// There is no file: the user has no font library.
     Missing,
-    /// The file isn't valid TOML.
+    /// The file isn't valid TOML, and it has no good backup.
     Damaged,
     /// The file is larger than `max` bytes. Its data is ignored.
     TooLarge {
@@ -108,10 +110,8 @@ impl Library {
         let failed = match report.read_only {
             Some(ReadOnlyReason::NewerSchema { file, app }) => Some(LibraryState::Newer { file, supported: app }),
             Some(ReadOnlyReason::Unreadable(e)) if e.kind() == io::ErrorKind::FileTooLarge => Some(LibraryState::TooLarge { max: MAX_CONFIG_BYTES }),
-            // Not UTF-8, which is TOML's encoding.
-            Some(ReadOnlyReason::Unreadable(e)) if e.kind() == io::ErrorKind::InvalidData => Some(LibraryState::Damaged),
             Some(why) => Some(LibraryState::Unreadable(why.to_string())),
-            None if report.damaged.is_some() => Some(LibraryState::Damaged),
+            None if report.damaged.is_some() && report.restored_from.is_none() => Some(LibraryState::Damaged),
             None if report.source == craft_settings::Source::Defaults => Some(LibraryState::Missing),
             None => None,
         };
@@ -147,6 +147,38 @@ impl Seen {
     }
 }
 
+/// Records the backup's metadata if the settings loader tries to read it.
+struct LibraryFiles {
+    files: Arc<dyn SettingsFiles>,
+    backup: PathBuf,
+    seen_backup: OnceLock<Seen>,
+}
+
+impl SettingsFiles for LibraryFiles {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        if path == self.backup.as_path() {
+            self.seen_backup.get_or_init(|| Seen::at(path));
+        }
+        self.files.read_bytes(path)
+    }
+
+    fn write(&self, _path: &Path, _text: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn move_aside(&self, _path: &Path) -> io::Result<PathBuf> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn write_backup(&self, _path: &Path, _text: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn check_writable(&self, _dir: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// The user's library data, read again when its file changes.
 ///
 /// It only reads: nothing is written, locked, moved aside or repaired, whatever is wrong with the
@@ -168,6 +200,7 @@ impl Seen {
 pub struct LibraryReader {
     path: Option<PathBuf>,
     seen: Seen,
+    seen_backup: Option<Seen>,
     library: Arc<Library>,
     revision: u64,
     reads: u64,
@@ -189,6 +222,7 @@ impl LibraryReader {
         let mut reader = Self {
             path: dir.map(|dir| dir.join(CONFIG_FILE)),
             seen: Seen::Nothing,
+            seen_backup: None,
             library: Arc::new(Library::empty(LibraryState::NoFolder)),
             revision: 0,
             reads: 0,
@@ -220,15 +254,19 @@ impl LibraryReader {
         self.reads
     }
 
-    /// Looks at the file again and returns true when the library changed. An unchanged file costs one
-    /// look at its metadata. A file that couldn't be opened ([`LibraryState::Unreadable`]) is tried
-    /// again on each refresh, even when its metadata is unchanged. This can read up to 16 MiB, so
-    /// call it from a background thread where that is too long.
+    /// Looks at the file again and returns true when the library changed. Checks the file's metadata
+    /// and also the backup's when the file was blank or damaged. A file that couldn't be opened
+    /// ([`LibraryState::Unreadable`]) is tried again on each refresh, even when its metadata is
+    /// unchanged. This can read up to 16 MiB per file, so call it from a background thread where
+    /// that is too long.
     pub fn refresh(&mut self) -> bool {
         let Some(path) = self.path.clone() else { return false };
         let seen = Seen::at(&path);
         // A file that couldn't be read may be readable now without having changed.
-        if seen == self.seen && !matches!(self.library.state, LibraryState::Unreadable(_)) {
+        if seen == self.seen
+            && !matches!(self.library.state, LibraryState::Unreadable(_))
+            && self.seen_backup.as_ref().is_none_or(|old| Seen::at(&backup_path(&path)) == *old)
+        {
             return false;
         }
         // The stamp is from before the read: a file replaced in between is read again next time.
@@ -244,6 +282,7 @@ impl LibraryReader {
 
     /// Reads the file at `path`, which `self.seen` describes.
     fn load(&mut self, path: &Path) -> Library {
+        self.seen_backup = None;
         match &self.seen {
             Seen::Nothing => Library::empty(LibraryState::Missing),
             Seen::Unreadable(why) => Library::empty(LibraryState::Unreadable(why.clone())),
@@ -252,7 +291,10 @@ impl LibraryReader {
                 self.reads += 1;
                 let dir = path.parent().unwrap_or(path).to_path_buf();
                 // `read` takes the same load path as the owning app's store, and touches nothing on disk.
-                let (data, report) = SettingsStore::<LibraryData>::read(&OpenOptions::new(Location::Dir(dir)));
+                let options = OpenOptions::new(Location::Dir(dir));
+                let files = Arc::new(LibraryFiles { files: options.files.clone(), backup: backup_path(path), seen_backup: OnceLock::new() });
+                let (data, report) = SettingsStore::<LibraryData>::read(&options.files(files.clone()));
+                self.seen_backup = files.seen_backup.get().cloned();
                 Library::from_report(data, report)
             }
         }

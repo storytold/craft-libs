@@ -156,12 +156,15 @@ pub(crate) fn channel_name(model: &dyn ColorModel, channel: usize, visible: &[&d
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TrackRampStyle {
+    /// The least size of a ramp that stands on its own. It fills its rect: padding only makes it larger.
     #[style(metrics)]
-    metrics: craft_behavior::Metrics,
-    edge: StyleColor,
-    /// The ramp's own size when nothing sets it: a value track's length and groove.
-    length: f32,
-    thickness: f32,
+    pub metrics: craft_behavior::Metrics,
+    /// The line round the ramp: `line.control_edge`.
+    pub edge: StyleColor,
+    /// The width of a ramp that stands on its own, `size.length.track`; a slider's track sets its ramp's.
+    pub length: f32,
+    /// The height of a ramp that stands on its own, `size.ramp.bar`; a slider's track sets its ramp's.
+    pub thickness: f32,
 }
 
 /// The look of a slider's track that shows colours: stops spread evenly from the start to the end, over the
@@ -379,12 +382,14 @@ const UNITS: PartKey = PartKey::new("units");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UnitsCellStyle {
+    /// The least size. The cell has no content for padding and a gap to space.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The cell's size: `size.icon.glyph_sm` wide, a control high, so it fills the row's line.
-    size: Vec2,
+    pub size: Vec2,
 }
 
 /// The blank cell after a channel row's number field ([`ChannelRow::show_with_units`]): highlighted under the pointer, it

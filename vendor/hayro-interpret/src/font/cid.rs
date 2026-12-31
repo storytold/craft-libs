@@ -2,7 +2,8 @@ use crate::font::blob::{CffFontBlob, OpenTypeFontBlob, Type1FontBlob};
 use crate::font::generated::glyph_names;
 use crate::font::standard_font::{COMPOSITE_GLYPH_BASE, composed_outline, composite_id, select_standard_font};
 use crate::font::{
-    FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph, strip_subset_prefix,
+    CharCode, FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph,
+    strip_subset_prefix,
 };
 use crate::{CMapResolverFn, CacheKey, FontResolverFn};
 use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
@@ -16,7 +17,6 @@ use kurbo::{BezPath, Vec2};
 use skrifa::attribute::Style;
 use skrifa::charmap::MapVariant;
 use skrifa::raw::TableProvider;
-use skrifa::raw::collections::int_set::Domain;
 use skrifa::raw::tables::gsub::{ExtensionSubtable, Gsub, SingleSubst, SubstitutionLookup};
 use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
 use skrifa::raw::types::Tag;
@@ -224,21 +224,13 @@ impl Type0Font {
         })
     }
 
-    pub(crate) fn map_code(&self, code: u32) -> GlyphId {
+    pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
         let Some(cid) = self.code_to_cid(code) else {
             return GlyphId::NOTDEF;
         };
 
-        // UCS2 maps are indexed by CIDs, while embededd `ToUnicode` maps are
-        // indexed by character code.
-        let to_unicode_key = if self.to_unicode_is_cid_indexed {
-            cid
-        } else {
-            code
-        };
-
         if self.fallback
-            && let Some(glyph) = self.map_via_unicode(to_unicode_key, cid)
+            && let Some(glyph) = self.map_via_unicode(code, cid)
         {
             // Yay, Unicode worked!
             return glyph;
@@ -289,25 +281,63 @@ impl Type0Font {
         }
     }
 
-    /// Map a character code (or CID) to a glyph ID
+    /// The text that `/ToUnicode`, or the collection's UCS2 `CMap` in its place, gives `code`,
+    /// whose CID is `cid`.
+    fn to_unicode_text(&self, code: CharCode, cid: u32) -> Option<BfString> {
+        let to_unicode = self.to_unicode.as_ref()?;
+        // PdfCraft patch (85): a `/ToUnicode` written as a CID CMap (`begincidrange` /
+        // `begincidchar`, whose destinations are numbers) gives the code's Unicode value as
+        // that number, as pdftotext and PDFium extract it. ISO 32000-2 §9.10.3 has
+        // `beginbfrange` / `beginbfchar` here; Word writes CID ranges, and such text extracted
+        // nothing.
+        // Craft patch (unmapped codes): only a numeric range can supply text on this path.
+        // The CID lookup's bf fallback can accept a text entry written at a different length.
+        let number = |key, len| {
+            to_unicode
+                .lookup_cid_code_in_ranges(key, len)
+                .and_then(char::from_u32)
+                .map(BfString::Char)
+        };
+        let of_any_length = |key| {
+            // A length-independent lookup also accepts the CID lookup's bf fallback.
+            to_unicode.lookup_bf_string(key).or_else(|| {
+                (1..=4).find_map(|len| {
+                    to_unicode
+                        .lookup_cid_code(key, len)
+                        .and_then(char::from_u32)
+                        .map(BfString::Char)
+                })
+            })
+        };
+
+        // UCS2 maps are indexed by CIDs, while embedded `ToUnicode` maps are
+        // indexed by character code.
+        if self.to_unicode_is_cid_indexed {
+            return of_any_length(cid);
+        }
+        // Craft patch (unmapped codes): the bf entry of the code's own length first. Some files write
+        // the entries with another length than the codes have; such an entry is this code's unless
+        // a code of another length has the same value and a CID.
+        to_unicode
+            .lookup_bf_string_of_len(code.value, code.len)
+            .or_else(|| {
+                let shared = (1..=4).any(|len| {
+                    len != code.len && self.encoding.lookup_cid_code(code.value, len).is_some()
+                });
+                if shared {
+                    number(code.value, code.len)
+                } else {
+                    of_any_length(code.value)
+                }
+            })
+    }
+
+    /// Map a character code to a glyph ID
     /// by first getting its Unicode and then looking up the codepoint in the
     /// font's cmap. `cid` is the code's CID.
-    fn map_via_unicode(&self, key: u32, cid: u32) -> Option<GlyphId> {
-        let to_unicode = self.to_unicode.as_ref()?;
-
-        let (character, selector) = to_unicode
-            .lookup_bf_string(key)
-            .or_else(|| {
-                for len in 0..4 {
-                    if let Some(code) = to_unicode.lookup_cid_code(key, len)
-                        && let Some(code) = char::from_u32(code.to_u32())
-                    {
-                        return Some(BfString::Char(code));
-                    }
-                }
-
-                None
-            })
+    fn map_via_unicode(&self, code: CharCode, cid: u32) -> Option<GlyphId> {
+        let (character, selector) = self
+            .to_unicode_text(code, cid)
             .and_then(|bf| match bf {
                 BfString::Char(c) => Some((c, None)),
                 // PdfCraft patch: a character and a variation selector is that character in a
@@ -403,17 +433,12 @@ impl Type0Font {
         Some(c.glyph_index_by_name(name).unwrap_or(GlyphId::NOTDEF))
     }
 
-    fn code_to_cid(&self, code: u32) -> Option<u32> {
-        for byte_len in 1..=4_u8 {
-            if let Some(cid) = self.encoding.lookup_cid_code(code, byte_len) {
-                return Some(cid);
-            }
-        }
-
-        None
+    /// The CID of a code, looked up at the code's own length (Craft patch, unmapped codes).
+    fn code_to_cid(&self, code: CharCode) -> Option<u32> {
+        self.encoding.lookup_cid_code(code.value, code.len)
     }
 
-    pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: u32) -> BezPath {
+    pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: CharCode) -> BezPath {
         let path = match &self.font_type {
             FontType::OpenType(t) => t.outline_glyph(glyph),
             FontType::Cff(c) => {
@@ -529,7 +554,7 @@ impl Type0Font {
         }
     }
 
-    pub(crate) fn code_advance(&self, code: u32) -> Vec2 {
+    pub(crate) fn code_advance(&self, code: CharCode) -> Vec2 {
         let cid = self.code_to_cid(code).unwrap_or(0);
         if self.horizontal {
             Vec2::new(self.horizontal_width(cid) as f64, 0.0)
@@ -543,7 +568,7 @@ impl Type0Font {
     /// PdfCraft patch: the code's width w0 (its horizontal displacement, from `/W` or `/DW`)
     /// in either writing mode. In vertical writing it is the glyph's extent across the column
     /// (ISO 32000-2 §9.7.4.3).
-    pub(crate) fn code_horizontal_width(&self, code: u32) -> f32 {
+    pub(crate) fn code_horizontal_width(&self, code: CharCode) -> f32 {
         self.horizontal_width(self.code_to_cid(code).unwrap_or(0))
     }
 
@@ -555,22 +580,24 @@ impl Type0Font {
         self.horizontal
     }
 
-    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
-        let mut code = 0_u32;
-        let remaining = bytes.len() - offset;
+    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
+        let codes = || {
+            (1_u8..=4).zip(&bytes[offset..]).scan(0_u32, |value, (len, byte)| {
+                *value = (*value << 8) | u32::from(*byte);
+                Some(CharCode { value: *value, len })
+            })
+        };
 
-        for n in 0..4.min(remaining) {
-            code = (code << 8) | bytes[offset + n] as u32;
-
-            if self.encoding.lookup_cid_code(code, (n + 1) as u8).is_some() {
-                return (code, n + 1);
-            }
-        }
-
-        (0, 1)
+        // Craft patch (unmapped codes): a code of the codespace that has no CID takes all its
+        // bytes and draws .notdef (ISO 32000-2 §9.7.6.3). Read one byte on, its other bytes joined
+        // the next code, so the text after it became other characters.
+        codes()
+            .find(|code| self.code_to_cid(*code).is_some())
+            .or_else(|| codes().find(|code| self.encoding.in_codespace(code.value, code.len)))
+            .unwrap_or(CharCode { value: 0, len: 1 })
     }
 
-    pub(crate) fn origin_displacement(&self, code: u32) -> Vec2 {
+    pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
         let cid = self.code_to_cid(code).unwrap_or(0);
 
         if self.is_horizontal() {
@@ -584,36 +611,16 @@ impl Type0Font {
 
     /// The text a character code stands for, or `None` when the font gives none (or, for an
     /// identity `/ToUnicode` name, when the code is a control or a lone surrogate).
-    pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
+    pub(crate) fn char_code_to_unicode(&self, code: CharCode) -> Option<BfString> {
         if self.identity_to_unicode {
             // Controls and lone surrogates are not text. The same rule builds the editing
             // map, `identity_to_unicode` in crates/fonts/src/pdf.rs: keep both alike.
-            return char::from_u32(code)
+            return char::from_u32(code.value)
                 .filter(|c| !c.is_control())
                 .map(BfString::Char);
         }
-        if let Some(to_unicode) = &self.to_unicode {
-            let key = if self.to_unicode_is_cid_indexed {
-                self.code_to_cid(code).unwrap_or(0)
-            } else {
-                code
-            };
-            // PdfCraft patch (85): a `/ToUnicode` written as a CID CMap (`begincidrange` /
-            // `begincidchar`, whose destinations are numbers) gives the code's Unicode value as
-            // that number, as glyph lookup already reads it (`map_via_unicode`) and as pdftotext
-            // and PDFium extract it. ISO 32000-2 §9.10.3 has `beginbfrange` / `beginbfchar` here;
-            // Word writes CID ranges, and such text extracted nothing.
-            if let Some(s) = to_unicode.lookup_bf_string(key).or_else(|| {
-                (1..=4)
-                    .find_map(|len| {
-                        to_unicode
-                            .lookup_cid_code(key, len)
-                            .and_then(|cid| char::from_u32(cid.to_u32()))
-                    })
-                    .map(BfString::Char)
-            }) {
-                return Some(s);
-            }
+        if let Some(s) = self.to_unicode_text(code, self.code_to_cid(code).unwrap_or(0)) {
+            return Some(s);
         }
         // PdfCraft patch (84): then the collection's UCS2 CMap, by the code's CID.
         if let Some(ucs2) = self.ucs2.as_ref().and_then(Ucs2::cmap)

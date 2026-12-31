@@ -6,9 +6,11 @@ use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
 use craft_ui::canvas_controls::{CanvasControlWords, GuideDragLine, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
-use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, BodyCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Draw, StrokeWidth};
 use craft_ui::style::{DataColor, StyleColor};
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -98,6 +100,54 @@ fn a_command_press_takes_a_guide_when_the_guides_are_not_interactive() {
     fixture.drag_from(pos2(100.0, 300.0), vec2(200.0, 0.0));
     assert!(at(&guides, Axis::Y, 240.0).is_some(), "a tool drag across a guide leaves it: {:?}", guides.borrow());
     assert_eq!(fixture.tool().presses, 3, "the press reaches the tool");
+}
+
+/// Assistive technology moves an interactive guide within the control's bounds. A locked guide, and one of a control
+/// that is not interactive, offer no value to set; a request during a drag is dropped.
+#[trial]
+fn a_set_value_request_moves_a_guide_that_can_move() {
+    let mut locked = guide(2, Axis::Y, 400.0);
+    locked.locked = true;
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 80.0), locked]));
+    let interactive = Rc::new(Cell::new(true));
+    let (shown, live) = (Rc::clone(&guides), Rc::clone(&interactive));
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let _ =
+            Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *shown.borrow_mut())).interactive(live.get()).bounds(BOUNDS).show_at(ui, cx.rect);
+    });
+    let fixture = fixture.fixture();
+    fixture.settle();
+    let positions = || guides.borrow().iter().map(|guide| guide.position).collect::<Vec<_>>();
+    let sliders = fixture.by_role(Role::SLIDER);
+    let [target] = sliders[..] else { panic!("the unlocked guide alone has a node: {}", sliders.len()) };
+    let shown = fixture.tree().numeric_of(target.node).and_then(|number| number.value).expect("the guide has a position");
+    assert!(shown < BOUNDS.x0);
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        if fixture.tree().focused_key() == target.node {
+            break;
+        }
+    }
+    assert_eq!(fixture.tree().focused_key(), target.node);
+    assert_eq!(positions(), [shown, 400.0], "keyboard focus leaves the guide outside the movement bounds");
+    fixture.access(AccessActionKind::SetValue(shown), &target).settle();
+    assert_eq!(positions(), [shown, 400.0]);
+
+    fixture.access(AccessActionKind::SetValue(260.0), &target).settle();
+    assert_eq!(positions(), [260.0, 400.0]);
+
+    fixture.drag_hold_at(pos2(260.0, 300.0), vec2(40.0, 0.0));
+    let dragged = positions();
+    fixture.access(AccessActionKind::SetValue(100.0), &target).settle();
+    assert_eq!(positions(), dragged);
+    fixture.release_at(pos2(300.0, 300.0)).settle();
+
+    interactive.set(false);
+    fixture.settle();
+    assert!(!fixture.tree().declares_key(target.node, Declared::SetValue), "a guide that cannot move offers no value to set");
+    interactive.set(true);
+    fixture.settle().access(AccessActionKind::SetValue(1e9), &target).settle();
+    assert_eq!(positions(), [BOUNDS.x1, 400.0]);
 }
 
 #[trial]
@@ -861,4 +911,16 @@ fn a_marked_distance_end_gets_an_open_arrowhead_of_one_size_at_every_zoom() {
         assert!(upright.iter().all(|back| back.y > 0.0) && upright[0].x * upright[1].x < 0.0, "{upright:?}");
     }
     assert!(reach.iter().all(|r| *r > 2.0 && (r - reach[0]).abs() < 0.05), "one size in points at every zoom and scale: {reach:?}");
+}
+
+/// A slow click on a guide leaves it where it is, a drift within slop included.
+#[trial]
+fn a_slow_click_on_a_guide_moves_nothing() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0)]));
+    let shown = Rc::clone(&guides);
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *shown.borrow_mut())).interactive(true).show_at(ui, cx.rect);
+    });
+    fixture.fixture().drag_slowly_at(pos2(200.0, 300.0), vec2(2.0, 0.0)).settle();
+    assert!(at(&guides, Axis::Y, 200.0).is_some(), "{:?}", guides.borrow());
 }

@@ -1,0 +1,39 @@
+{
+  "capabilities_request": {"protocol": {"min": 1, "max": 1}},
+  "capabilities": {
+    "protocol": 1,
+    "jobs": [
+      {"job": "segment", "ready": true},
+      {"job": "upscale", "ready": false, "missing": [{"what": "model", "id": "sharp-2", "message": "The model Sharp 2 is not installed."}]}
+    ]
+  },
+  "protocol_unsupported": {"server_min": 2, "server_max": 3},
+  "start_with_clicks": {
+    "job": "segment",
+    "picture": "00112233445566778899aabbccddeeff",
+    "prompt": {"clicks": [{"x": 12.5, "y": 40.0, "include": true}, {"x": 3.0, "y": 4.0, "include": false}]}
+  },
+  "start_with_description": {
+    "job": "segment",
+    "picture": "00112233445566778899aabbccddeeff",
+    "prompt": {"description": "red car"}
+  },
+  "job": {"id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"},
+  "running": {"state": "running", "fraction": 0.25},
+  "failed": {"state": "failed", "error": "The graphics card has no memory left."},
+  "result": {
+    "origin": {"model": "Outline 3", "left_computer": false},
+    "output": {"job": "segment", "w": 640, "h": 480}
+  },
+  "online_result": {
+    "origin": {"service": "Example Service", "left_computer": true},
+    "output": {"job": "segment", "w": 640, "h": 480}
+  },
+  "models": {
+    "models": [
+      {"id": "outline-3", "name": "Outline 3", "installed": true, "jobs": ["segment"], "download_bytes": 1700000000, "license": "Apache-2.0"},
+      {"id": "sharp-2", "name": "Sharp 2", "installed": false, "jobs": ["upscale"]}
+    ]
+  },
+  "model": {"model": "outline-3"}
+}
