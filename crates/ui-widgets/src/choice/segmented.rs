@@ -17,10 +17,12 @@ use crate::contract::{
     PartsCx, Pointer as _, Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::menu::Menu;
-use crate::primitives::{IconSpec, PaintShape};
+use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use crate::style::marks;
-use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, grown};
+use crate::style::{
+    ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, grown,
+};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Contrast, Rgba, Stateful, States, Variant};
 use egui::{CornerRadius, Rect, Vec2, pos2, vec2};
@@ -47,6 +49,8 @@ pub struct SegmentedStyle {
     /// The corners of a segment, which the outline of a disabled one follows.
     #[style(closed = "they are the segment's; an `Adjust` of `SegmentStyle::surface` changes both")]
     radius: CornerRadius,
+    /// The line round a framed strip.
+    pub frame: StyleColor,
     /// The side of the folded strip's icon, whose corner the dot sits in.
     #[style(closed = "the folded icon is a segment's; an `Adjust` of `SegmentStyle::icon` changes both")]
     glyph: f32,
@@ -87,10 +91,16 @@ pub struct Segmented<'a, T: Value + 'static> {
     /// How the segments are dressed: the plain row, or each as a button.
     #[prop]
     look: SegmentedLook,
+    /// The segments touch and one line goes round them all, so an unpicked segment reads as a choice and not as loose
+    /// text.
+    #[prop(flag)]
+    framed: bool,
     /// The value of an optional row that picks no entry: picking the picked segment writes it.
     none: Option<T>,
     /// The folded button's cell in this pass, while the strip is folded.
     folded: Option<Rect>,
+    /// What the segments of this pass cover, which the line of a framed strip goes round.
+    covered: Option<Rect>,
 }
 
 /// How a [`Segmented`] row dresses its segments.
@@ -146,8 +156,10 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
             entries,
             layout: SegmentedLayout::default(),
             look: SegmentedLook::default(),
+            framed: false,
             none: None,
             folded: None,
+            covered: None,
         }
         .label(label)
     }
@@ -209,7 +221,13 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     fn segment_gap(&self, style: &SegmentedStyle) -> f32 {
         let mut segments = self.segments().peekable();
         let icons_only = segments.peek().is_some() && segments.all(|(_, entry)| entry.icon_spec().is_some());
-        if icons_only { style.icon_gap } else { style.gap }
+        if self.framed {
+            0.0
+        } else if icons_only {
+            style.icon_gap
+        } else {
+            style.gap
+        }
     }
 
     /// The height of one line of the strip's segments.
@@ -334,6 +352,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             gap: cx.tokens.space.gap.item,
             icon_gap: cx.tokens.space.gap.tight,
             radius: segment.surface.radius,
+            frame: cx.color(cx.tokens.color.line.control_edge),
             glyph: segment.icon.side,
             marker: MarkerStyle::of(cx),
             grown: [SegmentedLook::Plain, SegmentedLook::Buttons]
@@ -394,8 +413,10 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             self.arrange(cx, rect.width())
         };
         let current = self.position_of(cx.value());
+        let mut covered: Option<Rect> = None;
         for (slot, (at, entry)) in self.segments().enumerate() {
             let cell = placement.rect(slot, rect, gap, rtl);
+            covered = Some(covered.map_or(cell, |covered| covered.union(cell)));
             let mut part = cx.part(Self::part(at), cell);
             let named = entry.icon_spec().is_some() || cell.width() < placement.wants[slot] - 0.5;
             let tip = match (entry.why_disabled(), entry.description_text()) {
@@ -415,6 +436,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
                 part.flags(Flags::CHECKED).selected();
             }
         }
+        self.covered = covered;
         // Parts are keyed by entry index, so the flat roving order is reading order across lines.
         cx.roving(Roving::new(NavShape::Flat));
     }
@@ -492,6 +514,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         }
         for (at, entry) in self.segments() {
             ui.face(Self::part(at), self.face(entry, cx.resolved.sizing()));
+        }
+        if let Some(covered) = self.covered.filter(|_| self.framed) {
+            ui.draw().stroke(&PaintShape::Rect(covered, cx.style.radius), StrokeWidth::Thin, cx.style.frame);
         }
         // The faces of a disabled row leave the outline to the row. A plain segment has an edge to break only while it is
         // picked, so the row outlines the others.

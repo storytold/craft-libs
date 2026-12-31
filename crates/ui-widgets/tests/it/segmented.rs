@@ -550,3 +550,19 @@ fn only_the_accent_look_at_high_contrast_changes_a_picked_segments_edge() {
     let own_pressed = edges(picked_row(ActiveLook::Accent, Some(ActiveLook::Pressed), false), Mode::Dark, Contrast::High);
     assert_eq!(own_pressed.picked, [own_pressed.control], "a text segment whose own look is the pressed one");
 }
+
+/// A framed strip's segments touch, so one line can go round them all; an unframed one keeps the item gap.
+#[trial]
+fn a_framed_strips_segments_touch() {
+    for framed in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(0_u8, "One"), Entry::new(1_u8, "Two")];
+            let strip = Segmented::new("Pick", Bind::given(0_u8), &entries);
+            let _ = if framed { strip.framed() } else { strip }.show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 80.0)).settle();
+        let rect = |name: &str| fixture.by_label(name).expect("a segment").rect;
+        let apart = rect("Two").left() - rect("One").right();
+        assert_eq!(apart < 0.5, framed, "framed {framed}: {apart} apart");
+    }
+}
