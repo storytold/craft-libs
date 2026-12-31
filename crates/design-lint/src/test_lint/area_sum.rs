@@ -9,8 +9,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, BinOp, Block, Expr, ExprBinary, ExprClosure, ExprForLoop, ExprIndex, ExprLet, ExprMethodCall, Ident, Item, Lit, Local, Member, Pat, Stmt,
-    Token, UnOp,
+    Arm, BinOp, Block, Expr, ExprAssign, ExprBinary, ExprClosure, ExprForLoop, ExprIndex, ExprLet, ExprMethodCall, Ident, Item, Lit, Local, Member,
+    Pat, Stmt, Token, UnOp,
 };
 
 use super::shipped::{bare, bodies, bound_names};
@@ -26,7 +26,7 @@ const WINDOWS: [&str; 4] = ["array_windows", "circular_tuple_windows", "tuple_wi
 
 /// Whether the file can hold a finding.
 pub(super) fn applies(src: &str) -> bool {
-    [".sum", "+=", "-="].iter().any(|sum| src.contains(sum)) && ["cross(", "perp_dot(", ".x", ".0", "[0]"].iter().any(|point| src.contains(point))
+    ["cross(", "perp_dot(", ".x", ".0", "[0]"].iter().any(|point| src.contains(point))
 }
 
 /// The findings of a file that ships.
@@ -48,6 +48,16 @@ enum Bound<'ast> {
     /// A part of the value of the code, or of an item of the iterator that it makes.
     Part(&'ast Expr),
     Unknown,
+}
+
+/// What becomes of the result of a closure.
+#[derive(Clone, Copy)]
+enum Outcome {
+    /// It is a term of a sum.
+    Term,
+    /// It is the sum of the closure's first input and a term, as in a `fold`.
+    Sum,
+    Other,
 }
 
 struct Sums<'ast> {
@@ -114,51 +124,90 @@ impl<'ast> Sums<'ast> {
     fn method(&mut self, e: &'ast ExprMethodCall, summed: bool) {
         /// The calls that give back items they get.
         const KEEP: [&str; 9] = ["chain", "filter", "fuse", "inspect", "rev", "skip", "skip_while", "take", "take_while"];
-        let feeds = e.method == "sum" || summed && KEEP.iter().any(|name| e.method == name);
+        let folds = e.method == "fold";
+        let feeds = e.method == "sum" || summed && KEEP.iter().any(|name| e.method == name) || folds && e.args.iter().any(adds_items);
         match bare(&e.receiver) {
             Expr::MethodCall(inner) => self.method(inner, feeds),
             receiver => self.visit_expr(receiver),
         }
-        let summed = summed && (e.method == "map" || e.method == "filter_map");
+        let result = if folds {
+            Outcome::Sum
+        } else if summed && (e.method == "map" || e.method == "filter_map") {
+            Outcome::Term
+        } else {
+            Outcome::Other
+        };
         for arg in &e.args {
             match arg {
-                Expr::Closure(closure) => self.closure(closure, Bound::Item(&e.receiver), summed),
+                Expr::Closure(closure) => self.closure(closure, Bound::Item(&e.receiver), result),
                 _ => self.visit_expr(arg),
             }
         }
     }
 
-    /// Reads a closure that gets `item`. `summed`: its result is a term of a sum.
-    fn closure(&mut self, closure: &'ast ExprClosure, item: Bound<'ast>, summed: bool) {
+    /// Reads a closure that gets `item`, after the sum when its result is the sum.
+    fn closure(&mut self, closure: &'ast ExprClosure, item: Bound<'ast>, result: Outcome) {
         let outer = self.names.len();
-        let item = if closure.inputs.len() == 1 { item } else { Bound::Unknown };
-        for input in &closure.inputs {
+        let mut inputs = closure.inputs.iter();
+        let sum = if matches!(result, Outcome::Sum) && closure.inputs.len() == 2 { inputs.next() } else { None };
+        let item = if inputs.len() == 1 { item } else { Bound::Unknown };
+        if let Some(sum) = sum {
+            self.bind(sum, Bound::Unknown);
+        }
+        for input in inputs {
             self.bind(input, item);
         }
-        if let Expr::Block(body) = &*closure.body {
+        let value = if let Expr::Block(body) = &*closure.body {
             for stmt in &body.block.stmts {
                 self.visit_stmt(stmt);
             }
-            if summed && let Some(Stmt::Expr(term, None)) = body.block.stmts.last() {
-                self.judge(term);
+            match body.block.stmts.last() {
+                Some(Stmt::Expr(value, None)) => Some(value),
+                _ => None,
             }
         } else {
             self.visit_expr(&closure.body);
-            if summed {
-                self.judge(&closure.body);
-            }
+            Some(&*closure.body)
+        };
+        match (result, value, sum) {
+            (Outcome::Term, Some(term), _) => self.judge(term),
+            (Outcome::Sum, Some(value), Some(sum)) => self.added(value, |part| is_name(part, sum)),
+            _ => {}
         }
         self.names.truncate(outer);
     }
 
+    /// Judges what `value` adds to a sum, or takes from it. `is_sum`: whether code is the sum so far.
+    fn added(&mut self, value: &'ast Expr, is_sum: impl Fn(&Expr) -> bool) {
+        let Expr::Binary(e) = bare(value) else { return };
+        match e.op {
+            BinOp::Add(_) if is_sum(&e.right) => self.judge(&e.left),
+            BinOp::Add(_) | BinOp::Sub(_) if is_sum(&e.left) => self.judge(&e.right),
+            // `sum + a.x * b.y - b.x * a.y` subtracts the second product from the sum with the first one.
+            BinOp::Sub(_) => {
+                if let Expr::Binary(first) = bare(&e.left)
+                    && matches!(first.op, BinOp::Add(_))
+                    && is_sum(&first.left)
+                    && let Some((a, b)) = cross_product(&first.right, &e.right)
+                {
+                    self.judge_points(a, b, value.span());
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Reports `term`, which code adds to a sum, when it is the cross product of two neighboring points.
     fn judge(&mut self, term: &'ast Expr) {
-        if let Some((a, b)) = self.crossed(term)
-            && !self.is_relative(a)
-            && !self.is_relative(b)
-            && self.are_neighbors(a, b, DEPTH)
-        {
-            self.report(term.span());
+        if let Some((a, b)) = self.crossed(term) {
+            self.judge_points(a, b, term.span());
+        }
+    }
+
+    /// Reports a term of a sum, the cross product of `a` and `b`, when they are neighboring points.
+    fn judge_points(&mut self, a: &'ast Expr, b: &'ast Expr, term: Span) {
+        if !self.is_relative(a) && !self.is_relative(b) && self.are_neighbors(a, b, DEPTH) {
+            self.report(term);
         }
     }
 
@@ -182,7 +231,7 @@ impl<'ast> Sums<'ast> {
                 Expr::Binary(e) => match e.op {
                     BinOp::Mul(_) | BinOp::Div(_) if matches!(*e.right, Expr::Lit(_)) => &*e.left,
                     BinOp::Mul(_) if matches!(*e.left, Expr::Lit(_)) => &*e.right,
-                    BinOp::Sub(_) => return cross_product(e),
+                    BinOp::Sub(_) => return cross_product(&e.left, &e.right),
                     _ => return None,
                 },
                 // `Some(term)` in a `filter_map`.
@@ -321,7 +370,13 @@ impl<'ast> Visit<'ast> for Sums<'ast> {
     }
 
     fn visit_expr_closure(&mut self, e: &'ast ExprClosure) {
-        self.closure(e, Bound::Unknown, false);
+        self.closure(e, Bound::Unknown, Outcome::Other);
+    }
+
+    // `area = area + term`.
+    fn visit_expr_assign(&mut self, e: &'ast ExprAssign) {
+        self.added(&e.right, |part| same(bare(part), &e.left));
+        visit::visit_expr_assign(self, e);
     }
 
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
@@ -391,9 +446,28 @@ fn subtracts(code: &Expr) -> bool {
     found.0
 }
 
-/// The points `a` and `b` of `a.x * b.y - b.x * a.y`, with the factors in any order.
-fn cross_product(e: &ExprBinary) -> Option<(&Expr, &Expr)> {
-    let ((a, b), (c, d)) = (factors(&e.left)?, factors(&e.right)?);
+/// Whether `code` is the name that `pat` binds.
+fn is_name(code: &Expr, pat: &Pat) -> bool {
+    matches!((bare(code), pat), (Expr::Path(e), Pat::Ident(p)) if e.path.get_ident() == Some(&p.ident))
+}
+
+/// Whether the closure or function given to a `fold` adds up the items that it gets.
+fn adds_items(folder: &Expr) -> bool {
+    match folder {
+        Expr::Path(e) => e.path.segments.last().is_some_and(|name| name.ident == "add"),
+        Expr::Closure(e) => {
+            let mut inputs = e.inputs.iter();
+            let (Some(sum), Some(item), Expr::Binary(body)) = (inputs.next(), inputs.next(), bare(&e.body)) else { return false };
+            let adds = |sum_part: &Expr, item_part: &Expr| is_name(sum_part, sum) && is_name(item_part, item);
+            matches!(body.op, BinOp::Add(_)) && (adds(&body.left, &body.right) || adds(&body.right, &body.left))
+        }
+        _ => false,
+    }
+}
+
+/// The points `a` and `b` of `a.x * b.y - b.x * a.y`, which is `left - right`, with the factors in any order.
+fn cross_product<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+    let ((a, b), (c, d)) = (factors(left)?, factors(right)?);
     (same(a, d) && same(b, c) && !same(a, b)).then_some((a, b))
 }
 

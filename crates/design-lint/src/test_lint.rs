@@ -264,9 +264,9 @@
 //!   `png::Decoder` when its transformations expand palettes, in a function that has not called `craft_png::check_palette`
 //!   or `check_icon_palettes` before. A check in another branch does not count, and one in an `if` counts after it. The
 //!   rule does not compare the bytes. A decoder that another function configured is not seen;
-//! - `geometry/area-from-origin`: a sum, through `sum()` or `+=`, of the cross products of neighboring points of a polygon,
-//!   written as `cross`, `perp_dot` or `a.x * b.y - b.x * a.y`, when neither point is a difference. Coordinates that are
-//!   locals of their own, as in `ax * by - bx * ay`, are not seen;
+//! - `geometry/area-from-origin`: a sum, through `sum()`, `fold`, `+=`, `-=` or `area = area + ..`, of the cross products of
+//!   neighboring points of a polygon, written as `cross`, `perp_dot` or `a.x * b.y - b.x * a.y`, when neither point is a
+//!   difference. Coordinates that are locals of their own, as in `ax * by - bx * ay`, are not seen;
 //! - `vendor/unlisted-patch`: a file that `SOURCE.json` of a copy in `vendor` records with a local change, and that the
 //!   `README.craft.md` beside it does not name. A copy without one of the two files passes.
 //!

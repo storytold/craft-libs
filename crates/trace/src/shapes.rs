@@ -270,6 +270,16 @@ mod tests {
         }
     }
 
+    /// The products of coordinates there round by more than the area of the circle.
+    #[test]
+    fn a_circle_far_from_the_origin_keeps_its_middle_and_its_radius() {
+        let c = Point::new(1e8, 1e8);
+        match is(TracedShape::Ellipse { center: c, rx: 20.0, ry: 20.0, rotation: 0.0 }) {
+            Some(TracedShape::Ellipse { center, rx, .. }) => assert!(center.distance(c) < 0.05 && (rx - 20.0).abs() < 0.05, "{center:?} {rx}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn what_only_resembles_a_shape_is_none() {
         // A star, an L, a rectangle with one corner cut, an egg.

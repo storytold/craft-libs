@@ -34,7 +34,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `geometry::quad::outset`, `fill_polygon`, the transform box, the shape presets, focus rings, cloud borders, 3D
   triangles, traced outlines and torus checks measure a polygon's area from one of its corners. Before, rounding could
   give the area of a small shape far from the origin the wrong sign, and `outset` then moved its sides inward.
-- A PNG app icon with a palette that ends inside a color is refused before it is decoded.
+
+### craft-platform, craft-ui-contract: the palette of a clipboard picture and of an app icon is checked before it is decoded
+
+- The decoder of clipboard bitmaps and PNG files checks the palette itself, and so does the decoder of a PNG app icon. A
+  palette that ends inside a color still gives no picture, now without a panic inside the icon's decoder.
 
 ### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
 

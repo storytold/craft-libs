@@ -802,6 +802,25 @@ fn a_small_polygon_far_from_the_origin_fills_clockwise_in_either_winding() {
 }
 
 #[trial]
+fn the_focus_ring_of_a_small_polygon_far_from_the_origin_is_outside_it_in_either_winding() {
+    use craft_ui::primitives::{FocusKind, FocusRing, PaintShape};
+    use craft_ui::style::FocusLook;
+    use egui::{Color32, Pos2, Shape, Stroke};
+
+    let at = |x: f32, y: f32| pos2(100_000.0 + x, 100_000.0 + y);
+    let square = vec![at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+    let around = vec![at(-1.0, -1.0), at(2.0, -1.0), at(2.0, 2.0), at(-1.0, 2.0)];
+    let look = FocusLook::new(Stroke::new(1.0, Color32::WHITE), 1.0);
+    let ring = |points: Vec<Pos2>| match FocusRing::shapes(&look, FocusKind::Ring, &PaintShape::Polygon(points), 1.0).as_slice() {
+        [Shape::Path(path)] => path.points.clone(),
+        other => panic!("one path, got {other:?}"),
+    };
+    let reversed = |points: &[Pos2]| points.iter().rev().copied().collect::<Vec<_>>();
+    assert_eq!(ring(square.clone()), around);
+    assert_eq!(ring(reversed(&square)), reversed(&around));
+}
+
+#[trial]
 fn a_rounded_ramp_keeps_inside_its_corners_and_a_square_one_fills_its_rect() {
     use craft_behavior::Axis;
     use craft_ui::style::DataColor;

@@ -126,6 +126,36 @@ fn a_local_wait_mode_can_come_from_a_branch_or_block() {
     );
 }
 
+#[test]
+fn options_and_modes_are_followed_through_branches_and_blocks() {
+    let imports = "use interprocess::ConnectWaitMode::{self as Wait, Unbounded as Forever};";
+    reports(
+        UNBOUNDED_CONNECT,
+        imports,
+        &[
+            "let o = if slow { options().wait_mode(long) } else { options() }; o.connect_sync()",
+            "let o = match kind { Kind::Near => options(), Kind::Far => options().wait_mode(long) }; o.connect_sync()",
+            "let o = { options().wait_mode(long); options() }; o.connect_sync()",
+            "let o = options().wait_mode(if slow { Forever } else { Wait::Timeout(limit) }); o.connect_sync()",
+            "options().wait_mode(long).wait_mode(match kind { Kind::Near => Forever, Kind::Far => long }).connect_sync()",
+            "let mut o = options().wait_mode(long); o = if slow { o } else { options() }; o.connect_sync()",
+        ],
+    );
+    passes(
+        imports,
+        &[
+            "let o = if slow { options().wait_mode(long) } else { options().wait_mode(short) }; o.connect_sync()",
+            "let o = match kind { Kind::Near => options().wait_mode(short), Kind::Far => options().wait_mode(long) }; o.connect_sync()",
+            "let o = match kind { Kind::Near => return None, Kind::Far => options().wait_mode(long) }; o.connect_sync()",
+            "let o = if slow { return None; } else { options().wait_mode(long) }; o.connect_sync()",
+            "let o = { let inner = options().wait_mode(long); inner.name(name) }; o.connect_sync()",
+            "(if slow { options().wait_mode(long) } else { options().wait_mode(short) }).name(name).connect_sync()",
+            "options().wait_mode({ let unused = Forever; Wait::Timeout(limit) }).connect_sync()",
+            "options().wait_mode(Forever).wait_mode(long).connect_sync()",
+        ],
+    );
+}
+
 /// Each module and each block has its own imports, and those of test code do not count.
 #[test]
 fn a_name_is_the_one_that_the_code_around_it_imports() {
@@ -245,6 +275,15 @@ fn an_area_measured_from_the_origin_is_found() {
             "for i in 0..n { let (a, b) = (p[i], p[(i + 1) % n]); let cross = a.x * b.y - b.x * a.y; area += cross; }",
             "for i in 0..n { let (a, b) = (p[i].at, p[(i + 1) % n].at); area -= 0.5 * (a[0] * b[1] - b[0] * a[1]); }",
             "for (i, a) in p.iter().enumerate() { let b = p[(i + 1) % n]; area += a.x * b.y - b.x * a.y; }",
+            "for w in p.windows(2) { area = area + w[0].cross(w[1]); }",
+            "for w in p.windows(2) { self.area = w[0].cross(w[1]) + self.area; }",
+            "for i in 0..n { let (a, b) = (p[i], p[(i + 1) % n]); area = area + a.x * b.y - b.x * a.y; }",
+            "p.windows(2).fold(0.0, |s, w| s + w[0].cross(w[1]))",
+            "p.windows(2).fold(0.0, |s, w| { let part = w[0].cross(w[1]); s - 0.5 * part })",
+            "p.windows(2).fold(0.0, |mut s, w| { s += w[0].cross(w[1]); s })",
+            "p.iter().zip(p.iter().cycle().skip(1)).fold(0.0, |s, (a, b)| s + a.x * b.y - b.x * a.y)",
+            "p.windows(2).map(|w| w[0].cross(w[1])).fold(0.0, |s, part| s + part)",
+            "p.windows(2).map(|w| w[0].cross(w[1])).fold(0.0, f64::add)",
         ],
     );
     passes(
@@ -262,6 +301,10 @@ fn an_area_measured_from_the_origin_is_found() {
             "forces.iter().zip(&arms).map(|(f, r)| r.cross(*f)).sum::<f64>()",
             "p.windows(2).map(|w| w[0].cross(w[1]).atan2(w[0].dot(w[1]))).sum::<f64>()",
             "p.windows(2).map(|w| w[0].x * w[1].x + w[0].y * w[1].y).sum::<f64>()",
+            "p.windows(2).fold(0.0, |s, w| s + (w[0] - first).cross(w[1] - first))",
+            "p.windows(2).map(|w| w[0].cross(w[1])).fold(0.0, f64::max)",
+            "p.windows(2).fold(0.0, |s, w| if w[0].cross(w[1]) > 0.0 { s + 1.0 } else { s })",
+            "for w in p.windows(2) { turn = w[0].cross(w[1]); }",
         ],
     );
 }

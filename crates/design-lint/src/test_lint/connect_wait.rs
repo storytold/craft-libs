@@ -52,21 +52,37 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     let mut findings = Vec::new();
     let interprocess = names_interprocess(tree);
     for body in bodies(tree) {
-        let mut connects = Connects { imports: body.imports, locals: Vec::new(), findings: Vec::new(), interprocess, unbounded_value: false };
+        let mut connects = Connects { imports: body.imports, locals: Vec::new(), findings: Vec::new(), interprocess, value: Value::default() };
         connects.visit_block(body.block);
         findings.append(&mut connects.findings);
     }
     findings
 }
 
+/// What an expression can give.
+#[derive(Clone, Copy, Default)]
+struct Value {
+    /// Options of `interprocess` that have a limit whichever way the code takes.
+    limited: bool,
+    /// The wait mode without a limit, on some way through the code.
+    unbounded: bool,
+}
+
+impl Value {
+    /// The value of code that leaves the function or the loop, so nothing connects with it.
+    const NEVER: Self = Self { limited: true, unbounded: false };
+
+    /// The value of code that takes one of two ways.
+    fn or(self, other: Self) -> Self {
+        Self { limited: self.limited && other.limited, unbounded: self.unbounded || other.unbounded }
+    }
+}
+
 /// A local of the code read so far.
 #[derive(Clone)]
 struct Held {
     name: String,
-    /// Whether it holds options of `interprocess` with a limit.
-    limited: bool,
-    /// Whether it holds the wait mode without a limit.
-    unbounded: bool,
+    value: Value,
 }
 
 struct Connects {
@@ -76,18 +92,17 @@ struct Connects {
     findings: Vec<Finding>,
     /// Whether the file names the `interprocess` crate.
     interprocess: bool,
-    /// Whether the expression just visited can give the wait mode without a limit.
-    unbounded_value: bool,
+    /// The value of the expression just visited.
+    value: Value,
 }
 
 impl Connects {
-    /// Whether `mode` names the wait mode of `interprocess` without a limit.
-    fn is_unbounded(&self, mode: &Expr) -> bool {
-        let Expr::Path(e) = bare(mode) else { return false };
-        if let Some(held) = e.path.get_ident().and_then(|name| self.locals.iter().rfind(|held| *name == held.name)) {
-            return held.unbounded;
+    /// What a path names: a local, or the wait mode of `interprocess` without a limit.
+    fn named(&self, path: &syn::Path) -> Value {
+        if let Some(held) = path.get_ident().and_then(|name| self.locals.iter().rfind(|held| *name == held.name)) {
+            return held.value;
         }
-        full_path(&e.path, &self.imports).rsplit("::").next() == Some("Unbounded")
+        Value { limited: false, unbounded: full_path(path, &self.imports).rsplit("::").next() == Some("Unbounded") }
     }
 
     fn report(&mut self, name: &syn::Ident) {
@@ -99,26 +114,6 @@ impl Connects {
                  has a time limit"
             ),
         ));
-    }
-
-    /// Whether the options that a chain of calls gives have a limit: the last `wait_mode` in it decides.
-    fn is_limited(&self, mut options: &Expr) -> bool {
-        loop {
-            options = match bare(options) {
-                Expr::MethodCall(e) if e.method == "wait_mode" => {
-                    return !e.args.iter().any(|arg| match bare(arg) {
-                        Expr::Path(_) => self.is_unbounded(arg),
-                        _ => Words::of(arg.to_token_stream()).has("Unbounded"),
-                    });
-                }
-                Expr::MethodCall(e) => &e.receiver,
-                Expr::Path(e) => {
-                    let Some(name) = e.path.get_ident() else { return false };
-                    return self.locals.iter().rev().find(|held| *name == held.name).is_some_and(|held| held.limited);
-                }
-                _ => return false,
-            };
-        }
     }
 
     /// Reads the body of a loop, which may not run.
@@ -133,8 +128,7 @@ impl Connects {
     fn join(&mut self, other: &[Held]) {
         self.locals.truncate(other.len());
         for (held, other) in self.locals.iter_mut().zip(other) {
-            held.limited &= other.limited;
-            held.unbounded |= other.unbounded;
+            held.value = held.value.or(other.value);
         }
     }
 }
@@ -144,7 +138,7 @@ impl<'ast> Visit<'ast> for Connects {
     fn visit_item(&mut self, _: &'ast Item) {}
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
-        self.unbounded_value = false;
+        self.value = Value::default();
         if !for_tests(stmt_attrs(stmt)) {
             visit::visit_stmt(self, stmt);
         }
@@ -156,47 +150,48 @@ impl<'ast> Visit<'ast> for Connects {
             self.imports = imports;
         }
         visit::visit_block(self, block);
-        self.unbounded_value &= matches!(block.stmts.last(), Some(Stmt::Expr(_, None)));
+        self.value = match block.stmts.last() {
+            Some(Stmt::Expr(_, None)) => self.value,
+            Some(Stmt::Expr(Expr::Return(_) | Expr::Break(_) | Expr::Continue(_), Some(_))) => Value::NEVER,
+            _ => Value::default(),
+        };
         self.imports = outer;
         self.locals.truncate(locals);
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
         self.visit_pat(&local.pat);
-        let (limited, unbounded) = if let Some(init) = &local.init {
+        let mut value = Value::default();
+        if let Some(init) = &local.init {
             self.visit_expr(&init.expr);
-            let unbounded = self.unbounded_value;
+            value = self.value;
             if let Some((_, diverge)) = &init.diverge {
                 self.visit_expr(diverge);
             }
-            (self.is_limited(&init.expr), unbounded)
-        } else {
-            (false, false)
-        };
-        self.locals.extend(bound_names(&local.pat).into_iter().map(|name| Held { name: name.to_string(), limited, unbounded }));
+        }
+        self.locals.extend(bound_names(&local.pat).into_iter().map(|name| Held { name: name.to_string(), value }));
     }
 
     fn visit_expr(&mut self, e: &'ast Expr) {
         let e = bare(e);
-        self.unbounded_value = false;
+        self.value = Value::default();
         visit::visit_expr(self, e);
-        self.unbounded_value = match e {
-            Expr::Block(_) | Expr::If(_) | Expr::Match(_) => self.unbounded_value,
-            Expr::Path(_) => self.is_unbounded(e),
-            _ => false,
+        self.value = match e {
+            Expr::Block(_) | Expr::If(_) | Expr::Match(_) | Expr::MethodCall(_) => self.value,
+            Expr::Path(e) => self.named(&e.path),
+            Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => Value::NEVER,
+            _ => Value::default(),
         };
     }
 
     fn visit_expr_assign(&mut self, e: &'ast ExprAssign) {
-        visit::visit_expr_assign(self, e);
-        let limited = self.is_limited(&e.right);
-        let unbounded = self.unbounded_value;
+        self.visit_expr(&e.left);
+        self.visit_expr(&e.right);
         if let Expr::Path(local) = &*e.left
             && let Some(name) = local.path.get_ident()
-            && let Some(held) = self.locals.iter_mut().rev().find(|held| *name == held.name)
+            && let Some(held) = self.locals.iter_mut().rfind(|held| *name == held.name)
         {
-            held.limited = limited;
-            held.unbounded = unbounded;
+            held.value = self.value;
         }
     }
 
@@ -204,31 +199,30 @@ impl<'ast> Visit<'ast> for Connects {
         self.visit_expr(&e.cond);
         let before = self.locals.clone();
         self.visit_block(&e.then_branch);
-        let then_unbounded = self.unbounded_value;
+        let then_value = std::mem::take(&mut self.value);
         let then = std::mem::replace(&mut self.locals, before);
-        self.unbounded_value = false;
         if let Some((_, branch)) = &e.else_branch {
             self.visit_expr(branch);
         }
         self.join(&then);
-        self.unbounded_value |= then_unbounded;
+        self.value = self.value.or(then_value);
     }
 
     fn visit_expr_match(&mut self, e: &'ast ExprMatch) {
         self.visit_expr(&e.expr);
         let before = self.locals.clone();
         let mut after: Option<Vec<Held>> = None;
-        let mut unbounded = false;
+        let mut value = Value::NEVER;
         for arm in &e.arms {
             self.locals.clone_from(&before);
             self.visit_arm(arm);
-            unbounded |= self.unbounded_value;
+            value = value.or(self.value);
             if let Some(after) = &after {
                 self.join(after);
             }
             after = Some(self.locals.clone());
         }
-        self.unbounded_value = unbounded;
+        self.value = value;
     }
 
     fn visit_expr_while(&mut self, e: &'ast ExprWhile) {
@@ -254,10 +248,24 @@ impl<'ast> Visit<'ast> for Connects {
     }
 
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
-        if self.interprocess && e.method == "connect_sync" && e.args.is_empty() && !self.is_limited(&e.receiver) {
+        self.visit_expr(&e.receiver);
+        let mut options = self.value;
+        if self.interprocess && e.method == "connect_sync" && e.args.is_empty() && !options.limited {
             self.report(&e.method);
         }
-        visit::visit_expr_method_call(self, e);
+        let mut unbounded = false;
+        for arg in &e.args {
+            self.visit_expr(arg);
+            unbounded |= match bare(arg) {
+                Expr::Block(_) | Expr::If(_) | Expr::Match(_) | Expr::Path(_) => self.value.unbounded,
+                _ => Words::of(arg.to_token_stream()).has("Unbounded"),
+            };
+        }
+        // The last `wait_mode` of a chain decides.
+        if e.method == "wait_mode" {
+            options.limited = !unbounded;
+        }
+        self.value = Value { unbounded: false, ..options };
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
