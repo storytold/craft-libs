@@ -363,6 +363,41 @@ fn a_kept_size_follows_the_order_of_the_axis() {
     assert_eq!(width.get() - mirrored, WIDTHS.0 - WIDTHS.1, "the size is the one measured left to right");
 }
 
+#[trial]
+fn reusing_more_kept_sizes_needs_no_more_context_service_lookups() {
+    use craft_ui::runtime::egui::memory::service_lookups;
+    use craft_ui::testing::Frames;
+    use craft_ui_test_kit::contract::Panel;
+
+    let lookups = |count: usize| {
+        let mut frames = Frames::new();
+        let reads = Reads::default();
+        let mut show = |ui: &mut Ui| {
+            Panel::new().id_salt("keepers").show(ui, |ui, _| {
+                for index in 0..count {
+                    Keeper { common: Common::new(), reads: reads.clone() }.id_salt(index).show(ui);
+                }
+            });
+        };
+        frames.idle(3, &mut show);
+        assert!(reads.borrow().measured.contains_key("kept size"));
+        reads.borrow_mut().measured.clear();
+
+        let before = service_lookups();
+        frames.frame(Vec::new(), &mut show);
+        let lookups = service_lookups() - before;
+        assert!(reads.borrow().measured.is_empty(), "a warm size must reuse the child's measurement");
+
+        // After a long absence the first measure must discard old sizes even when no other leaf has read the cache.
+        frames.idle(70, |_| {});
+        frames.frame(Vec::new(), show);
+        assert!(reads.borrow().measured.contains_key("kept size"), "an unused size must expire");
+        lookups
+    };
+
+    assert_eq!(lookups(2), lookups(12));
+}
+
 /// A leaf that shows a `Reader` as the look of its one part; the face keeps an axis of its own when `kept`.
 #[derive(craft_ui::contract::Component)]
 struct Faced {

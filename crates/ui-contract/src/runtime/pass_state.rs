@@ -84,6 +84,7 @@ pass_state! {
     services {
         frame: crate::runtime::frame::FrameState,
         measuring: crate::runtime::measure::Measuring,
+        kept_measures: crate::contract::KeptMeasures,
         registry: crate::runtime::memory::Registry,
         closes: crate::runtime::overlay::Closes,
         running_popups: crate::runtime::overlay::RunningPopups,

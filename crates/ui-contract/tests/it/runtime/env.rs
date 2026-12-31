@@ -11,6 +11,56 @@ use craft_ui::testing::{Frames, trial};
 struct Units(&'static str);
 
 #[trial]
+fn replacing_a_scoped_value_keys_only_the_effective_style_and_layout() {
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::runtime::env::with_values;
+    use craft_ui::style::{ScrollBarRest, ScrollBarSize};
+
+    let keys = |ui: &mut egui::Ui| {
+        let env = Env::of(ui);
+        (env.key, env.inherited_key(ui.ctx()).expect("the scope follows its inputs"))
+    };
+    Frames::new().frame(vec![], |ui| {
+        let direct = with_values(
+            ui,
+            |values| {
+                values.set(ScrollBarSize::Slim).set(ScrollBarRest::Solid).set(Units("mm"));
+            },
+            keys,
+        );
+        with_values(
+            ui,
+            |values| {
+                values.set(Units("mm")).set(ScrollBarRest::Thin).set(ScrollBarSize::Slim);
+            },
+            |ui| {
+                let original = keys(ui);
+                assert_ne!(original.0, direct.0, "the two scroll bar styles must not share a cache entry");
+                let replaced = with_values(
+                    ui,
+                    |values| {
+                        values.set(ScrollBarRest::Thin).set(ScrollBarRest::Solid);
+                    },
+                    keys,
+                );
+                assert_eq!(replaced, direct, "the old style must drop out when the inner scope replaces it");
+
+                let moved = with_values(
+                    ui,
+                    |values| {
+                        values.set(PopupRegion::new(Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(32.0, 32.0)))));
+                    },
+                    keys,
+                );
+                assert_eq!(moved.0, original.0, "changing available room does not change the style");
+                assert_ne!(moved.1, original.1, "a cached size must follow available room");
+                assert_eq!(keys(ui), original, "temporary overrides must leave the parent intact");
+            },
+        );
+    });
+}
+
+#[trial]
 fn length_conversions_require_representable_scales() {
     use craft_ui::runtime::env::{LengthUnits, UnitKind};
 

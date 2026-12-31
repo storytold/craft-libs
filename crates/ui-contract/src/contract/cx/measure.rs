@@ -5,7 +5,7 @@ use crate::contract::{ColumnLead, Component, Resolved, Show, ValueOf};
 use crate::primitives::{LeastLayout, TextEnv, TextLayout, TextRun};
 use crate::runtime::commands::{self, CommandRef, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
-use crate::runtime::layout_memory;
+use crate::runtime::{frame, layout_memory, pass_state};
 use crate::style::{ComponentStyle as _, Ink, UiTokens};
 use craft_behavior::Proposal;
 use egui::{Id, Ui, Vec2};
@@ -414,12 +414,14 @@ impl<C: Component> MeasureCx<'_, C> {
         let key = std::hash::Hasher::finish(&hasher);
         let ctx = self.ui.ctx();
         let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
-        let pass = ctx.cumulative_pass_nr();
-        if let Some(size) = crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.get(self.id, key, &fonts, pass)) {
+        let pass = frame::facts(ctx).pass_nr;
+        if let Some(size) = pass_state::with::<KeptMeasures, _>(ctx, |kept| kept.get(self.id, key, &fonts, pass)) {
             return size;
         }
+
+        // Measuring a child can ask for another kept size, so release the cache before calling it.
         let size = measure();
-        crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.keep(self.id, KeptMeasure { key, fonts, size, used: pass }));
+        pass_state::with::<KeptMeasures, _>(ctx, |kept| kept.keep(self.id, KeptMeasure { key, fonts, size, used: pass }));
         size
     }
 
@@ -448,33 +450,45 @@ struct KeptMeasure {
 
 /// The sizes `MeasureCx::kept` keeps, by component: the last two keys of each, the newer first.
 #[derive(Default)]
-struct KeptMeasures {
+pub(crate) struct KeptMeasures {
     by_id: egui::IdMap<[Option<KeptMeasure>; 2]>,
-    /// The pass of the last prune.
-    pass: u64,
+    /// Lower bound on the last use of every size. Viewports can have different pass counters.
+    oldest: u64,
 }
 
 impl KeptMeasures {
     /// The size kept for `id` under `key` with `fonts`, marked read in `pass`.
     fn get(&mut self, id: Id, key: u64, fonts: &egui::epaint::text::FontCacheRevision, pass: u64) -> Option<Vec2> {
-        if self.pass != pass {
-            self.pass = pass;
-            self.by_id.retain(|_, slots| {
-                for slot in slots.iter_mut() {
-                    if slot.as_ref().is_some_and(|kept| pass.saturating_sub(kept.used) >= KEPT_UNUSED_PASSES) {
-                        *slot = None;
-                    }
-                }
-                slots.iter().any(Option::is_some)
-            });
+        if pass.saturating_sub(self.oldest) >= KEPT_UNUSED_PASSES {
+            self.prune(pass);
         }
+
         let kept = self.by_id.get_mut(&id)?.iter_mut().flatten().find(|kept| kept.key == key && kept.fonts == *fonts)?;
         kept.used = pass;
+        self.oldest = self.oldest.min(pass);
         Some(kept.size)
+    }
+
+    /// Skip scanning the whole cache again until at least one surviving size could expire.
+    fn prune(&mut self, pass: u64) {
+        let mut oldest = pass;
+        self.by_id.retain(|_, slots| {
+            for slot in slots.iter_mut() {
+                let Some(kept) = slot else { continue };
+                if pass.saturating_sub(kept.used) >= KEPT_UNUSED_PASSES {
+                    *slot = None;
+                } else {
+                    oldest = oldest.min(kept.used);
+                }
+            }
+            slots.iter().any(Option::is_some)
+        });
+        self.oldest = oldest;
     }
 
     /// Keeps `kept` as `id`'s newest size; the older of its two goes.
     fn keep(&mut self, id: Id, kept: KeptMeasure) {
+        self.oldest = self.oldest.min(kept.used);
         let slots = self.by_id.entry(id).or_default();
         let [first, second] = std::mem::take(slots);
         let older = first.filter(|old| old.key != kept.key).or_else(|| second.filter(|old| old.key != kept.key));
