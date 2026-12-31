@@ -35,9 +35,9 @@ const READ_LIMITS: ReadLimits = ReadLimits {
 };
 
 /// The parts of a package, in the order they are zipped.
-struct Parts {
+pub(crate) struct Parts {
     /// Part name without the leading `/`, and bytes.
-    list: Vec<(String, Vec<u8>)>,
+    pub list: Vec<(String, Vec<u8>)>,
     /// The names of those written back as the file had them. The document keeps their bytes even
     /// when the reader can't parse them, so one it refuses is not lost.
     kept: HashSet<String>,
@@ -125,6 +125,7 @@ impl ReadLimits {
         }
     }
 }
+
 /// The error of a save that would write a file the reader refuses.
 pub(crate) fn too_large(why: &str) -> DocxError {
     DocxError::Limit(format!("the document is too large to save in this format, because the file could not be opened again: {why}"))
@@ -137,13 +138,6 @@ pub(crate) fn too_large(why: &str) -> DocxError {
 /// an error when it is still over the reader's limits: the caller must not report it as saved.
 pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
     write_parts_within(doc, flavor, options, &READ_LIMITS)
-}
-
-/// [`write_parts`] without splitting runs by direction, for a format with less room than a package.
-pub(crate) fn write_parts_unsplit(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
-    let parts = package_parts(doc, flavor, options, false)?;
-    READ_LIMITS.hold(&parts)?;
-    Ok(parts.list)
 }
 
 fn write_parts_within(doc: &Document, flavor: Flavor, options: WriteOptions, limits: &ReadLimits) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
@@ -159,7 +153,7 @@ fn write_parts_within(doc: &Document, flavor: Flavor, options: WriteOptions, lim
 /// The parts for [`write_parts`], not checked against any limit. Runs are split where their
 /// direction changes when `split_directions`: that only tells other programs how to order the text,
 /// which is the same without it.
-fn package_parts(doc: &Document, flavor: Flavor, options: WriteOptions, split_directions: bool) -> Result<Parts, DocxError> {
+pub(crate) fn package_parts(doc: &Document, flavor: Flavor, options: WriteOptions, split_directions: bool) -> Result<Parts, DocxError> {
     // A checkbox SDT has no radio-group semantics. Never silently turn mutually exclusive
     // choices into independently editable boxes.
     if doc.has_radio_controls() && !options.flatten_radio_controls {

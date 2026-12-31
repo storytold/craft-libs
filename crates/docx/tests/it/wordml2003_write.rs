@@ -414,3 +414,49 @@ fn formatting_revisions_round_trip_through_wordml2003() {
     assert_eq!(back.revisions[sc.rev as usize].date, "2026-10-03T00:00:00Z");
     assert!(!sc.old.landscape);
 }
+
+fn picture(media: &str) -> InlineObject {
+    let (float, fx) = Default::default();
+    InlineObject::Image { media: media.into(), w: 10.0, h: 10.0, alt: String::new(), float, crop: [0.0; 4], fx, ole: None }
+}
+
+/// How many parts a package of the document would have doesn't matter to a file that has none of
+/// them. This one has 20,001 pictures, in a format the file can't hold.
+#[test]
+fn more_parts_than_a_package_may_have_still_export() {
+    let mut d = Document::new();
+    let svg = std::sync::Arc::new(b"<svg/>".to_vec());
+    for i in 0..20_001 {
+        let key = format!("p{i}.svg");
+        d.media.insert(key.clone(), svg.clone());
+        let mut p = Paragraph::with_text("x", CharProps::default());
+        p.insert_object(0, picture(&key), &CharProps::default()).unwrap();
+        d.body.push(para_block(p));
+    }
+    let package = craft_docx::write(&d);
+    assert!(matches!(package, Err(craft_docx::DocxError::Limit(_))), "{:?}", package.map(|b| b.len()));
+    let back = read_xml(&write_wordml2003(&d).expect("write")).expect("read");
+    assert_eq!(paras(&back).iter().filter(|p| p.text == "x").count(), 20_001);
+}
+
+/// Opened, a Word 2003 file is a package again, with a part for each header and one for the
+/// relationships of a header with a picture. A file with more of them than the reader takes is an
+/// error, not one that can't be opened.
+#[test]
+fn more_headers_than_the_reader_takes_are_an_error() {
+    let mut d = Document::new();
+    d.media.insert("p.png".into(), std::sync::Arc::new(tiny_png()));
+    d.body = (0..10_001)
+        .map(|_| {
+            let mut head = Paragraph::with_text("h", CharProps::default());
+            head.insert_object(0, picture("p.png"), &CharProps::default()).unwrap();
+            let mut s = d.last_section.clone();
+            s.headers.default = Some(d.add_part(PartKind::Header, vec![para_block(head)]));
+            let mut p = Paragraph::with_text("x", CharProps::default());
+            p.section = Some(Box::new(s));
+            para_block(p)
+        })
+        .collect();
+    let out = write_wordml2003(&d);
+    assert!(matches!(out, Err(craft_docx::DocxError::Limit(_))), "{:?}", out.map(|b| read_xml(&b).err()));
+}

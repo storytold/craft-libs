@@ -359,6 +359,7 @@ impl Package {
     pub(crate) fn xml_as_written(&self, name: &str) -> Result<Option<craft_xml::El>, DocxError> {
         self.parsed(name, xml::parse_as_written_counted)
     }
+
     /// Read only XML attributes, once per canonical package part. This never invokes
     /// an altChunk importer or fetches additional data. Non-XML extensions are valid OPC
     /// targets too. Errors end a lenient part exactly as the normal XML reader does;
