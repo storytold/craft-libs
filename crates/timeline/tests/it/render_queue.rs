@@ -86,7 +86,7 @@ fn a_stacked_queue_rows_buttons_report_their_item_in_order() {
         RenderQueueStyle::Queue,
         RenderQueueLook::Stacked,
     );
-    for key in ["k.item.1.up", "k.item.2.up", "k.item.3.down", "k.item.2.remove"] {
+    for key in ["k.item.1.up", "k.item.2.up", "k.item.2.down", "k.item.3.down", "k.item.2.remove"] {
         assert!(fixture.tree().is_disabled_key(target(&fixture, key).node), "{key} is disabled");
     }
     let positions: Vec<_> =
@@ -112,6 +112,32 @@ fn a_stacked_queue_rows_buttons_report_their_item_in_order() {
     assert!(matches!(actions[2], RenderQueueEvent::Cancel(id) if *id == RenderItemId::new(2)));
     assert!(matches!(actions[3], RenderQueueEvent::Retry(id) if *id == RenderItemId::new(3)));
     assert!(matches!(actions[4], RenderQueueEvent::Remove(id) if *id == RenderItemId::new(1)));
+}
+
+/// An ended row says what the app says of it, in either look, and one that made a file has the button for it.
+#[trial]
+fn an_ended_row_says_its_result_and_reveals_its_file() {
+    for look in [RenderQueueLook::Stacked, RenderQueueLook::Standard] {
+        let (mut fixture, seen) = fixture(
+            vec![
+                item(1, RenderStatus::Done).with_result("Check the file").needing_attention(true).revealable(true),
+                item(2, RenderStatus::failed("error", None)),
+                item(3, RenderStatus::Ready).with_result("Not yet").revealable(true),
+            ],
+            RenderQueueStyle::Queue,
+            look,
+        );
+        let painted: String = fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>().join(" | ");
+        assert!(painted.contains("Check the file"), "{look:?}: {painted}");
+        assert!(!painted.contains("Not yet"), "a waiting item has no result: {painted}");
+        for key in ["k.item.2.reveal", "k.item.3.reveal"] {
+            assert!(fixture.tree().find_key(key).is_empty(), "{look:?}: no file, no {key}");
+        }
+        click(&mut fixture, "k.item.1.reveal");
+        let moves = fixture.tree().find_key("k.item.1.up").len() + fixture.tree().find_key("k.item.1.down").len();
+        assert_eq!(moves, 0, "{look:?}: the row's room goes to its file");
+        assert!(seen.borrow().events.iter().any(|event| matches!(event, RenderQueueEvent::Reveal(id) if *id == RenderItemId::new(1))), "{look:?}");
+    }
 }
 
 /// A queue started from its Start button whose items then finish settles: every frame after runs one pass. A row's
@@ -331,4 +357,77 @@ fn a_large_job_cancel_glyph_is_larger_than_the_controls() {
     use craft_timeline::ui::JobCancelGlyph;
     let (control, large) = (cancel_glyph_side(JobCancelGlyph::Control), cancel_glyph_side(JobCancelGlyph::Large));
     assert!(large > control, "the large cross ({large}) is larger than the control glyph ({control})");
+}
+
+fn why(fixture: &Fixture, key: &str) -> (bool, String) {
+    let node = target(fixture, key).node;
+    let tree = fixture.tree();
+    (tree.is_disabled_key(node), tree.description_of(node).unwrap_or_default().to_owned())
+}
+
+/// A button that is off says why.
+#[trial]
+fn a_queue_button_that_is_off_says_why() {
+    let (fixture, _) = fixture(
+        vec![item(1, RenderStatus::encoding(0.4, None)), item(2, RenderStatus::cancelled(None))],
+        RenderQueueStyle::Queue,
+        RenderQueueLook::Stacked,
+    );
+    for (key, reason) in [
+        ("k.item.1.up", "Not while it is encoding."),
+        ("k.item.1.down", "Not while it is encoding."),
+        ("k.item.1.remove", "Not while it is encoding."),
+        ("k.item.2.down", "Already last."),
+        ("k.start", "Nothing is waiting."),
+        ("k.stop", "The queue is not running."),
+    ] {
+        assert_eq!(why(&fixture, key), (true, reason.to_owned()), "{key}");
+    }
+    let (fixture, _) = self::fixture(vec![item(1, RenderStatus::Ready)], RenderQueueStyle::Queue, RenderQueueLook::Stacked);
+    assert_eq!(why(&fixture, "k.item.1.up"), (true, "Already first.".to_owned()));
+    assert_eq!(why(&fixture, "k.clear"), (true, "Nothing has finished.".to_owned()));
+}
+
+/// While the app says why nothing can start, Start Queue and Retry are off and say it.
+#[trial]
+fn a_blocked_queue_starts_nothing_and_says_why() {
+    let items = vec![item(1, RenderStatus::Ready), item(2, RenderStatus::cancelled(None))];
+    let mut selection = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = RenderQueueList::new("Queue", &items, Bind::bound(&mut selection)).blocked("An export is running.").automation_key("k").show(ui);
+    });
+    fixture.root_value(RenderQueueLook::Stacked);
+    fixture.room(vec2(400.0, 800.0)).settle();
+    for key in ["k.start", "k.item.2.retry"] {
+        assert_eq!(why(&fixture, key), (true, "An export is running.".to_owned()), "{key}");
+    }
+}
+
+/// In the narrow stacked column the state is read first, and a failure's reason is not cut off.
+#[trial]
+fn a_narrow_row_keeps_its_state_and_its_failure() {
+    let long = "The disk that holds the folder ran out of room";
+    let (mut fixture, _) = fixture(
+        vec![item(1, RenderStatus::encoding(0.4, Some(std::time::Duration::from_secs(15)))), item(2, RenderStatus::failed(long, None))],
+        RenderQueueStyle::Queue,
+        RenderQueueLook::Stacked,
+    );
+    fixture.room(vec2(300.0, 800.0)).settle();
+    let texts = fixture.texts();
+    let run = |start: &str| texts.iter().find(|run| run.text.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {texts:?}"));
+    assert!(run("Encoding 40%").text.contains("15 s left"), "{texts:?}");
+    let failed = run("Failed: ");
+    assert!(!failed.elided && failed.text.contains(long), "{texts:?}");
+}
+
+/// A column too narrow for the three queue buttons puts them on further lines; none loses its words.
+#[trial]
+fn a_narrow_queue_keeps_its_buttons_words() {
+    let (mut fixture, _) = fixture(vec![item(1, RenderStatus::encoding(0.4, None))], RenderQueueStyle::Queue, RenderQueueLook::Stacked);
+    fixture.room(vec2(170.0, 500.0)).settle();
+    let texts = fixture.texts();
+    for words in ["Start Queue", "Stop", "Clear Finished"] {
+        let run = texts.iter().find(|run| run.text == words).unwrap_or_else(|| panic!("no {words}: {texts:?}"));
+        assert!(!run.elided, "{texts:?}");
+    }
 }

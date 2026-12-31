@@ -15,7 +15,8 @@ use craft_ui::buttons::{Button, ButtonOutput, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
     Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Container, ContainerProps, Cx, Held, LeastWidth, Mount, NoValue, Outcome, Overlay,
-    Pad, Pattern, Props, ReorderMove, ReorderRule, Role, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked, toast,
+    Pad, Pattern, Props, ReorderMove, ReorderRule, Role, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, TooltipSpec,
+    clicked, toast,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -51,6 +52,14 @@ craft_ui::words! {
         no_jobs: "renderQueue.noJobs" = "No background jobs.";
         reveal: "renderQueue.reveal" = "Show in file manager";
         dismiss: "renderQueue.dismiss" = "Dismiss";
+        at_top: "renderQueue.atTop" = "Already first.";
+        at_bottom: "renderQueue.atBottom" = "Already last.";
+        while_encoding: "renderQueue.whileEncoding" = "Not while it is encoding.";
+        nothing_ready: "renderQueue.nothingReady" = "Nothing is waiting.";
+        already_running: "renderQueue.alreadyRunning" = "The queue is already running.";
+        not_running: "renderQueue.notRunning" = "The queue is not running.";
+        stopping: "renderQueue.stopping" = "The queue is already stopping.";
+        nothing_finished: "renderQueue.nothingFinished" = "Nothing has finished.";
     }
 }
 
@@ -190,8 +199,15 @@ pub struct RenderQueueItem {
     pub preset: String,
     /// The item's state.
     pub status: RenderStatus,
-    /// Whether the output can be shown in the file manager (the `Strip`'s Reveal button).
+    /// Whether the output can be shown in the file manager: the Reveal button of the `Strip`, and of an ended row of
+    /// the queue.
     pub revealable: bool,
+    /// What the app says of how the item ended, shown in place of the status's own words (`Queue` and `Jobs`).
+    pub result: Option<String>,
+    /// Something in what was made wants a look: a done item's status takes the warning tone.
+    pub attention: bool,
+    /// Why this ended item cannot run again as things are: its Retry is off and says it.
+    pub retry_refused: Option<String>,
     /// The row's automation key, in place of `{list}.item.{id}`; its buttons are `<key>.cancel`, `<key>.reveal` and
     /// `<key>.dismiss`.
     pub key: Option<Arc<str>>,
@@ -200,12 +216,41 @@ pub struct RenderQueueItem {
 impl RenderQueueItem {
     /// An item `id` that renders `source` to `file` with `preset`, in `status`.
     pub fn new(id: RenderItemId, source: impl Into<String>, file: impl Into<String>, preset: impl Into<String>, status: RenderStatus) -> Self {
-        RenderQueueItem { id, source: source.into(), file: file.into(), preset: preset.into(), status, revealable: false, key: None }
+        RenderQueueItem {
+            id,
+            source: source.into(),
+            file: file.into(),
+            preset: preset.into(),
+            status,
+            revealable: false,
+            result: None,
+            attention: false,
+            retry_refused: None,
+            key: None,
+        }
     }
 
     /// Whether the output can be shown in the file manager.
     pub fn revealable(mut self, on: bool) -> Self {
         self.revealable = on;
+        self
+    }
+
+    /// The same item, saying `result` of how it ended.
+    pub fn with_result(mut self, result: impl Into<String>) -> Self {
+        self.result = Some(result.into());
+        self
+    }
+
+    /// The same item, marked as wanting a look when `attention` is set.
+    pub fn needing_attention(mut self, attention: bool) -> Self {
+        self.attention = attention;
+        self
+    }
+
+    /// The same item, whose Retry is off and says `why` when there is a reason.
+    pub fn refusing_retry(mut self, why: Option<String>) -> Self {
+        self.retry_refused = why;
         self
     }
 
@@ -226,11 +271,11 @@ pub enum RenderQueueEvent {
     Selection(SelectionChange<RenderItemId>),
     /// Cancel the item.
     Cancel(RenderItemId),
-    /// Run a failed or cancelled item again.
+    /// Run an ended item again.
     Retry(RenderItemId),
     /// The row's Remove button, or Delete or Backspace on the selection (one event per item, in order).
     Remove(RenderItemId),
-    /// The `Strip`'s Reveal button: show the item's output in the file manager.
+    /// A Reveal button: show the item's output in the file manager.
     Reveal(RenderItemId),
     /// Start the queue.
     Start,
@@ -377,6 +422,8 @@ struct QueueRows<'a, 'r> {
     label: &'a str,
     /// Where the rows' button actions go.
     events: &'r RefCell<Vec<RenderQueueEvent>>,
+    /// Why nothing can be started now, when the app says so.
+    blocked: Option<&'a str>,
 }
 
 /// Builds the row of `item`, the `index`th shown, and reports its button actions to the list's events.
@@ -416,6 +463,24 @@ fn report_click(events: &RefCell<Vec<RenderQueueEvent>>, event: RenderQueueEvent
     }
 }
 
+/// `button`, off and saying `why` on hover and to a screen reader when there is a reason.
+fn off_with<'b>(button: Button<'b>, why: Option<&str>) -> Button<'b> {
+    match why {
+        Some(why) => button.enabled(false).tooltip(TooltipSpec::new(why.to_owned()).disabled_text(why.to_owned())),
+        None => button,
+    }
+}
+
+/// Whether the job is over: done, failed or cancelled.
+fn has_ended(status: &RenderStatus) -> bool {
+    !matches!(status, RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. })
+}
+
+/// Whether the row of `item` offers to show its output: it has ended, made a file, and the host has a file system.
+fn offers_reveal(env: &Env, item: &RenderQueueItem) -> bool {
+    has_ended(&item.status) && item.revealable && env.view().shell().caps.contains(Caps::FILE_SYSTEM)
+}
+
 /// The text of a status: in the stacked look an encoding item's time left is part of it.
 fn status_text(env: &Env, words: &RenderQueueWords, status: &RenderStatus, stacked: bool) -> String {
     match status {
@@ -439,9 +504,15 @@ fn status_text(env: &Env, words: &RenderQueueWords, status: &RenderStatus, stack
 /// The row's name and detail line: a job's name over its status, a queue item's "source \u{2192} file" over its preset
 /// and status.
 fn name_and_detail(rows: QueueRows<'_, '_>, item: &RenderQueueItem, stacked: bool) -> (String, String) {
-    let status = status_text(rows.env, rows.words, &item.status, stacked);
+    let status = match &item.result {
+        Some(result) if has_ended(&item.status) => result.clone(),
+        _ => status_text(rows.env, rows.words, &item.status, stacked),
+    };
     if rows.style == RenderQueueStyle::Jobs {
         (item.source.clone(), status)
+    } else if stacked {
+        // In the narrow column the state is read first: what is cut off is the end of the preset's name.
+        (format!("{} \u{2192} {}", item.source, item.file), format!("{status} \u{b7} {}", item.preset))
     } else {
         (format!("{} \u{2192} {}", item.source, item.file), format!("{} \u{b7} {status}", item.preset))
     }
@@ -496,15 +567,21 @@ fn standard_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, row_key: Op
     let QueueRows { env, words, events, .. } = rows;
     let id = item.id;
     let (name, detail) = name_and_detail(rows, item, false);
-    let row = ListRow::new(name).detail(detail).trailing_field(
-        row_button(row_key, &words.remove, "remove").enabled(!item.status.is_running()),
-        report_click(events, RenderQueueEvent::Remove(id)),
-    );
+    let why_no_move = item.status.is_running().then_some(words.while_encoding.as_str());
+    let mut row = ListRow::new(name)
+        .detail(detail)
+        .trailing_field(off_with(row_button(row_key, &words.remove, "remove"), why_no_move), report_click(events, RenderQueueEvent::Remove(id)));
+    if offers_reveal(env, item) {
+        row = row.trailing_field(row_button(row_key, &words.reveal, "reveal"), report_click(events, RenderQueueEvent::Reveal(id)));
+    }
     let row = match item.status {
         RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
             row.trailing_field(row_button(row_key, &words.cancel, "cancel"), report_click(events, RenderQueueEvent::Cancel(id)))
         }
-        _ => row.trailing_field(row_button(row_key, &words.retry, "retry"), report_click(events, RenderQueueEvent::Retry(id))),
+        _ => row.trailing_field(
+            off_with(row_button(row_key, &words.retry, "retry"), item.retry_refused.as_deref().or(rows.blocked)),
+            report_click(events, RenderQueueEvent::Retry(id)),
+        ),
     };
     match &item.status {
         RenderStatus::Encoding { progress, remaining: Some(time) } => {
@@ -518,10 +595,11 @@ fn standard_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, row_key: Op
 
 /// The tone of a card's status line. A job list reads a job by its bar, so its percentage and its Done are plain
 /// text.
-fn card_tone(style: RenderQueueStyle, status: &RenderStatus) -> Tone {
-    match status {
+fn card_tone(style: RenderQueueStyle, item: &RenderQueueItem) -> Tone {
+    match &item.status {
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } | RenderStatus::Done if style == RenderQueueStyle::Jobs => Tone::Neutral,
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => Tone::Accent,
+        RenderStatus::Done if item.attention => Tone::Warn,
         RenderStatus::Done => Tone::Good,
         RenderStatus::Failed { .. } => Tone::Bad,
         // A job list marks a job that stopped short as it marks a failed one.
@@ -535,7 +613,13 @@ fn card_tone(style: RenderQueueStyle, status: &RenderStatus) -> Tone {
 fn card_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize, row_key: Option<&str>) -> ListRow<'r> {
     let style = rows.style;
     let (name, detail) = name_and_detail(rows, item, true);
-    let row = ListRow::new(name.clone()).detail(detail).detail_tone(card_tone(style, &item.status));
+    let row = ListRow::new(name.clone()).detail_tone(card_tone(style, item));
+    // A stacked queue's failure wraps to a second line, so its reason is not cut off.
+    let row = if style == RenderQueueStyle::Queue && matches!(item.status, RenderStatus::Failed { .. }) {
+        row.lines(detail).line_limit(2)
+    } else {
+        row.detail(detail)
+    };
     let row = if style == RenderQueueStyle::Jobs {
         row.strong(true).progress_layout(ProgressLayout::Card)
     } else {
@@ -557,7 +641,7 @@ fn card_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize, r
 /// The queue's buttons in a line under the item's name and status, so the name keeps the row's width: Up, Down, then
 /// Cancel or Retry, then Remove.
 fn queue_buttons<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize, row_key: Option<&str>, row: ListRow<'r>) -> ListRow<'r> {
-    let QueueRows { words, len, label, events, .. } = rows;
+    let QueueRows { env, words, len, label, events, blocked, .. } = rows;
     let id = item.id;
     let button = |text: &Label, part: &str| row_button(row_key, text, part);
     let on_click = |event| report_click(events, event);
@@ -570,14 +654,24 @@ fn queue_buttons<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usi
             None,
         ))
     };
-    let row = row.below(button(&words.up, "up").enabled(index > 0 && !item.status.is_running()), on_click(reorder(index.saturating_sub(1))));
-    let row = row.below(button(&words.down, "down").enabled(index + 1 < len), on_click(reorder(index + 1)));
+    let why_no_move = item.status.is_running().then_some(words.while_encoding.as_str());
+    // A row with a file has its button in place of Up and Down: all of them would not fit the narrow column, and the
+    // order of an export that is made no longer matters (a drag and the reorder keys still move it).
+    let row = if offers_reveal(env, item) {
+        row.below(button(&words.reveal, "reveal"), on_click(RenderQueueEvent::Reveal(id)))
+    } else {
+        let up = why_no_move.or_else(|| (index == 0).then_some(words.at_top.as_str()));
+        let down = why_no_move.or_else(|| (index + 1 >= len).then_some(words.at_bottom.as_str()));
+        let row = row.below(off_with(button(&words.up, "up"), up), on_click(reorder(index.saturating_sub(1))));
+        row.below(off_with(button(&words.down, "down"), down), on_click(reorder(index + 1)))
+    };
     let row = if running {
         row.below(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)))
     } else {
-        row.below(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id)))
+        let why = item.retry_refused.as_deref().or(blocked);
+        row.below(off_with(button(&words.retry, "retry"), why), on_click(RenderQueueEvent::Retry(id)))
     };
-    row.below(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)))
+    row.below(off_with(button(&words.remove, "remove"), why_no_move), on_click(RenderQueueEvent::Remove(id)))
 }
 
 /// A running job's row ends with a cancel glyph named Cancel.
@@ -629,6 +723,13 @@ pub struct RenderQueueList<'a> {
     /// Whether the queue is encoding: it enables Stop and disables Start.
     #[prop]
     running: bool,
+    /// Why nothing can be started now: Start Queue and Retry are off and say it.
+    #[prop(into)]
+    blocked: Option<String>,
+    /// The queue was told to stop and the export it was writing is still finishing: Stop is off and says that rather
+    /// than that nothing runs.
+    #[prop]
+    stopping: bool,
     /// How the list shows its items.
     #[prop]
     style: RenderQueueStyle,
@@ -652,6 +753,8 @@ impl<'a> RenderQueueList<'a> {
             items,
             selection,
             running: false,
+            blocked: None,
+            stopping: false,
             style: RenderQueueStyle::Queue,
             show_finished: None,
             key: None,
@@ -661,7 +764,7 @@ impl<'a> RenderQueueList<'a> {
 
     /// Shows the list and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> RenderQueueListOutput {
-        let RenderQueueList { label, items, selection, running, style, show_finished, key, corner } = self;
+        let RenderQueueList { label, items, selection, running, blocked, stopping, style, show_finished, key, corner } = self;
         let strip = style == RenderQueueStyle::Strip;
         let env = Env::of(ui);
         let words = env.words::<RenderQueueWords>();
@@ -726,8 +829,16 @@ impl<'a> RenderQueueList<'a> {
                 let out = list.show_items(ui, &source, &mut |item_key, _| {
                     let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
                     let item = &visible[index];
-                    let rows =
-                        QueueRows { env: &env, words: &words, len: visible.len(), list_key: key.as_ref(), style, label: &name, events: &events };
+                    let rows = QueueRows {
+                        env: &env,
+                        words: &words,
+                        len: visible.len(),
+                        list_key: key.as_ref(),
+                        style,
+                        label: &name,
+                        events: &events,
+                        blocked: blocked.as_deref(),
+                    };
                     queue_row(rows, item, index)
                 });
                 let mut out_events = events.borrow_mut();
@@ -755,20 +866,28 @@ impl<'a> RenderQueueList<'a> {
             }
         }
         let footer = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            Row::new().show(ui, |ui, _| {
+            // A narrow queue puts the buttons on further lines.
+            Row::new().wrap(true).show(ui, |ui, _| {
                 let mut out_events = events.borrow_mut();
                 // Start Queue is the footer's primary button; in the stacked look the three are plain alike, as the
                 // queue's commands are peers.
-                let start = Button::new(words.start.clone()).enabled(!running && ready);
+                let start_why = blocked
+                    .as_deref()
+                    .or_else(|| running.then_some(words.already_running.as_str()))
+                    .or_else(|| (!ready).then_some(words.nothing_ready.as_str()));
+                let start = off_with(Button::new(words.start.clone()), start_why);
                 let start = if stacked { start } else { start.variant(Variant::PRIMARY) };
                 let start = keyed(start, key.as_ref(), "start").show(ui);
                 if clicked(&start) {
                     out_events.push(RenderQueueEvent::Start);
                 }
-                if clicked(&keyed(Button::new(words.stop.clone()).enabled(running), key.as_ref(), "stop").show(ui)) {
+                let why_not = if stopping { &words.stopping } else { &words.not_running };
+                let stop = off_with(Button::new(words.stop.clone()), (!running).then_some(why_not.as_str()));
+                if clicked(&keyed(stop, key.as_ref(), "stop").show(ui)) {
                     out_events.push(RenderQueueEvent::Stop);
                 }
-                if clicked(&keyed(Button::new(words.clear_finished.clone()).enabled(finished), key.as_ref(), "clear").show(ui)) {
+                let clear = off_with(Button::new(words.clear_finished.clone()), (!finished).then_some(words.nothing_finished.as_str()));
+                if clicked(&keyed(clear, key.as_ref(), "clear").show(ui)) {
                     out_events.push(RenderQueueEvent::ClearFinished);
                 }
             });
