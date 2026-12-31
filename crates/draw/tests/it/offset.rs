@@ -19,32 +19,35 @@ fn control_id() -> Id {
 }
 
 struct Host {
+    outline: Vec<Point>,
     handles: Vec<OffsetHandle>,
     events: Vec<EditKind>,
 }
 
 fn rig(rate: f64, distance: f64, reversed: bool) -> (Fixture, Rc<RefCell<Host>>) {
+    let mut outline = OUTLINE.to_vec();
+    if reversed {
+        outline.reverse();
+    }
     let host = Rc::new(RefCell::new(Host {
+        outline,
         handles: vec![OffsetHandle::new(1, "Feather", 20.0, distance, OffsetMark::Circle, OffsetPlace::Top).rate(rate).min(0.0)],
         events: Vec::new(),
     }));
     let state = Rc::clone(&host);
-    let mut outline = OUTLINE;
-    if reversed {
-        outline.reverse();
-    }
     let mut fixture = Fixture::new(move |ui| {
         let mut host = state.borrow_mut();
+        let Host { outline, handles, events } = &mut *host;
         let room = ui.available_rect_before_wrap();
         let view = CanvasView::new(room, Point::new(200.0, 200.0), 1.0);
         let out = Canvas::new("Document")
             .view(view)
-            .show(ui, |ui, body| OffsetHandles::new("Offsets", &outline, Bind::bound(&mut host.handles)).id(control_id()).show_at(ui, body.rect));
+            .show(ui, |ui, body| OffsetHandles::new("Offsets", outline, Bind::bound(handles)).id(control_id()).show_at(ui, body.rect));
         if ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("exercise a second pass");
         }
         if let Some(out) = out.inner {
-            host.events.extend(out.edit.events.iter().filter_map(EditKind::of));
+            events.extend(out.edit.events.iter().filter_map(EditKind::of));
         }
     });
     fixture.room(vec2(400.0, 400.0));
@@ -78,6 +81,24 @@ fn a_set_value_request_sets_an_offset_handle() {
     let dragged = host.borrow().handles[0].value;
     fixture.access(AccessActionKind::SetValue(90.0), &target).settle();
     assert_eq!(host.borrow().handles[0].value, dragged);
+}
+
+/// A handle whose outline is gone takes no value and is no slider, and works again once the outline is back.
+#[trial]
+fn a_set_value_request_for_a_handle_without_an_outline_is_dropped() {
+    let (mut fixture, host) = rig(1.0, 10.0, false);
+    let target = fixture.by_label("Feather").expect("handle");
+    let outline = std::mem::take(&mut host.borrow_mut().outline);
+    fixture.access(AccessActionKind::SetValue(35.0), &target).settle();
+    assert_eq!(host.borrow().handles[0].value, 20.0);
+    assert!(host.borrow().events.is_empty());
+    assert!(fixture.by_label("Feather").is_none());
+
+    host.borrow_mut().outline = outline;
+    fixture.settle();
+    assert_eq!(host.borrow().handles[0].value, 20.0, "the request does not wait for the outline");
+    fixture.access(AccessActionKind::SetValue(35.0), &target).settle();
+    assert_eq!(host.borrow().handles[0].value, 35.0);
 }
 
 fn dragged(rate: f64, by: egui::Vec2) -> (f64, Vec<EditKind>) {

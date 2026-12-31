@@ -41,16 +41,17 @@ pub enum ToolCursorSize {
     Standard,
     /// Five sixths of the art's size or less at every display scale, about as tall as the system's own arrow, with
     /// hairlines, halos and straight edges on whole pixels of the cursor image (points on macOS, which sizes the image in
-    /// points). The size steps by whole pixels and rounds down, so no
-    /// scale draws a cursor larger than `Standard` with [`WindowsToolCursorScale::Continuous`] does at that scale;
-    /// [`WindowsToolCursorScale`] does not apply. The crosshair keeps its size and takes the whole pixels only. Brush tips,
-    /// the badge beside the system's arrow, the precise painting pointers and strokes the app draws do not change.
+    /// points). The size steps by whole pixels and rounds down, so no scale draws a cursor larger than `Standard` with
+    /// [`WindowsToolCursorScale::Continuous`] does at that scale; [`WindowsToolCursorScale`] does not apply. The crosshair
+    /// keeps its size and takes the whole pixels only. Brush tips, the rings round a tool's pointer, the badge beside the
+    /// system's arrow, the precise painting pointers and strokes the app draws do not change.
     Compact,
 }
 
-/// Where the marks of a brush tip go (its centre cross and badge, a small tip's arms) when the window cannot take the
-/// whole tip as its cursor image: the tip is too large for one, leaves its canvas, or lies under a panel. Set this in
-/// `RootEnv::values`. A tip the window takes whole is one image either way.
+/// Where the marks of a brush tip go (its centre cross and badge, a small tip's arms, a tool's own pointer inside
+/// [`PaintedCursor::Ringed`]'s rings) when the window cannot take the whole tip as its cursor image: the tip is too large
+/// for one, leaves its canvas, or lies under a panel. Set this in `RootEnv::values`. A tip the window takes whole is one
+/// image either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BrushTipMarks {
@@ -323,9 +324,11 @@ pub(crate) fn for_lift(ctx: &Context) -> CursorIcon {
 }
 
 fn system_fallback(won: Option<&Cursor>, hides: bool) -> CursorIcon {
+    let i_beam = |pointer: &PaintedCursor| matches!(pointer, PaintedCursor::IBeam);
     match won {
         Some(Cursor::System(icon)) => *icon,
-        Some(Cursor::Painted(PaintedCursor::IBeam)) => CursorIcon::Text,
+        Some(Cursor::Painted(PaintedCursor::Ringed { pointer, .. })) if i_beam(pointer) => CursorIcon::Text,
+        Some(Cursor::Painted(pointer)) if i_beam(pointer) => CursorIcon::Text,
         Some(Cursor::Painted(PaintedCursor::Badged { base, .. })) => *base,
         Some(Cursor::Painted(PaintedCursor::Hidden)) if hides => CursorIcon::None,
         _ => CursorIcon::Default,

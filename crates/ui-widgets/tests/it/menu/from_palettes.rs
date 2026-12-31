@@ -15,7 +15,7 @@ use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{Event, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
 
-use super::above_palettes::Floating;
+use super::above_palettes::{Floating, fills_corners};
 
 /// More frames than the app waits for a focus on its way between two of its windows.
 const PAST_THE_WAIT: usize = 40;
@@ -148,6 +148,16 @@ impl Palette {
     fn until_closed(&self, object: ViewportId, hide: ViewportId, events: Vec<Event>) -> Out {
         self.windows.send(object, events);
         (0..PAST_THE_WAIT).map(|_| self.frame()).find(|out| !Self::shows(out, hide)).expect("the submenu closes")
+    }
+}
+
+/// The window of a rounded menu opened in a palette is filled up to its corners on Windows, where an unpainted part of a
+/// window is black. Elsewhere the corners stay clear.
+#[trial]
+fn a_menu_of_a_palette_leaves_no_corner_of_its_window_unpainted_on_windows() {
+    for (os, filled) in [(Os::Windows, true), (Os::Linux, false), (Os::Mac, false)] {
+        let (palette, object) = Palette::with_object_open(os);
+        assert_eq!(fills_corners(&palette.windows, &palette.frame(), object), filled, "{os:?}");
     }
 }
 

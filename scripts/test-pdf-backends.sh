@@ -75,3 +75,6 @@ test_locked kurbo --all-features
 test_locked linesweeper --example visualize_op
 test_locked linesweeper --example curve_metrics --features metrics
 cargo check --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --all-targets --all-features
+# Clippy looks for clippy.toml in the folders above the manifest, so the root file's bans apply to the
+# vendored folder and not to the copy in $test_root.
+cargo clippy --manifest-path "$root/vendor/linesweeper/Cargo.toml" --locked --all-targets --all-features -- -D warnings

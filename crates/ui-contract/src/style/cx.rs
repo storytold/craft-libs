@@ -97,13 +97,30 @@ pub struct StyleCx<'a> {
     on_fill: bool,
     /// The line height per point of text of the interface face, as the scope's frame began.
     line_ratio: f32,
-    ctx: &'a Context,
+    pub(crate) ctx: &'a Context,
     values: &'a AppValues,
+    /// The adjustments of the instance the style is for; the key folds them in.
+    adjust: Option<&'a super::Adjustments>,
     /// The component whose motion memory `exiting` reads, and the motion policy it runs under; set by the collection
     /// hook for the layout it asks of the component.
     owner: Option<(Id, MotionPolicy)>,
     /// The `Ui` a collection's layout hook measures faces in; none elsewhere.
     pub(crate) measuring: Option<&'a egui::Ui>,
+    /// The shared styles being resolved, in whose adjustments this context is; the key folds them in.
+    within: Option<&'a Within<'a>>,
+}
+
+/// A shared style that is being resolved ([`shared_style`](super::shared_style)), and those around it.
+pub(super) struct Within<'a> {
+    style: std::any::TypeId,
+    outer: Option<&'a Within<'a>>,
+}
+
+impl<'a> Within<'a> {
+    /// `S` inside what `cx` is within.
+    pub(super) fn new<S: super::ComponentStyle>(cx: &StyleCx<'a>) -> Self {
+        Within { style: std::any::TypeId::of::<S>(), outer: cx.within }
+    }
 }
 
 /// A variant's look as style parts.
@@ -208,8 +225,10 @@ impl<'a> StyleCx<'a> {
             line_ratio,
             ctx,
             values,
+            adjust: None,
             owner: None,
             measuring: None,
+            within: None,
         }
     }
 
@@ -253,7 +272,7 @@ impl<'a> StyleCx<'a> {
 
     /// Runs `f` with the root style at the tokens `scope` resolves, for code that has a context and no `Ui`.
     pub fn with_root_scoped<R>(ctx: &Context, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
-        let env = crate::runtime::env::Env::of_root(ctx).derive_local(|scoped| scope.apply(ctx, scoped));
+        let env = crate::runtime::env::Env::of_root(ctx).derive(|scoped| scope.apply(ctx, scoped));
         f(&StyleCx::of_env(ctx, &env))
     }
 
@@ -297,16 +316,81 @@ impl<'a> StyleCx<'a> {
         crate::runtime::motion::peek_exiting(self.ctx, id, policy, name, spec, &listed)
     }
 
+    /// Makes this the context of an instance whose own adjustments are `adjust`, in place of those it has. The key tells
+    /// the two apart, also where the new instance has none.
+    #[inline]
+    pub(crate) fn set_adjust(&mut self, adjust: Option<&'a super::Adjustments>) {
+        if self.adjust != adjust {
+            (self.adjust, self.key) = (adjust, self.key.folded(adjust.map_or(0, super::Adjustments::key)));
+        }
+    }
+
+    /// Fills in what the pipeline knows of one instance: its surface ink, the glyph role its icon-only buttons show and
+    /// its adjustments. In place, since the context is built for every component shown.
+    #[inline]
+    pub(crate) fn of_instance(&mut self, ink: Ink, glyphs: GlyphRole, adjust: Option<&'a super::Adjustments>) {
+        (self.surface_ink, self.key) = (ink, self.key.folded(ink.key()));
+        if glyphs != GlyphRole::Control {
+            (self.glyphs, self.key) = (glyphs, self.key.folded(glyphs as u64 + 1));
+        }
+        self.set_adjust(adjust);
+    }
+
+    /// `style` with the app's adjustments and those of the scopes around the component run on it. The pipeline runs them
+    /// on every component's style; a style function that takes values from another component's style passes what that
+    /// function returned through here, `cx.adjusted_style(ListRow::style(cx, key))`, so an adjustment reaches both. An
+    /// `Adjust` that branches on `cx.variant` sees the variant of the component this context is for, not the other one's.
+    /// A style function never passes its own component's style through it, or the adjustments run twice.
+    pub fn adjusted_style<S: super::ComponentStyle>(&self, mut style: S) -> S {
+        #[cfg(feature = "suite")]
+        crate::testing::suite::adjusted::fields::saw(&style);
+        super::adjust::run(&super::replacements::Frozen::adjustments(self.ctx), &mut style, self);
+        self.values.get::<super::Adjustments>().run(&mut style, self);
+        style
+    }
+
+    /// Whether an adjustment of the app, of the scopes around or of the instance changes the style `S` here. Code that
+    /// builds another component's style only to compare it with the adjusted one asks this first and builds nothing where
+    /// the answer is no: a style built outside the pipeline is not cached, so it would cost that work in every frame.
+    pub fn adjusts<S: super::ComponentStyle>(&self) -> bool {
+        // The suite learns from `adjusted_style` which styles reach a story, before it adjusts any.
+        #[cfg(feature = "suite")]
+        if crate::testing::suite::adjusted::fields::watching() {
+            return true;
+        }
+        self.adjust.is_some_and(super::Adjustments::has::<S>)
+            || self.values.get::<super::Adjustments>().has::<S>()
+            || super::adjust::has::<S>(&super::replacements::Frozen::adjustments(self.ctx))
+    }
+
+    /// Runs the adjustments of the instance the style is for on `style`.
+    pub(crate) fn adjust_instance<S: super::ComponentStyle>(&self, style: &mut S) {
+        if let Some(adjust) = self.adjust {
+            adjust.run(style, self);
+        }
+    }
+
+    /// Whether this context is that of an adjustment of the shared style `S`, or of a style one asked for.
+    pub(super) fn is_within<S: super::ComponentStyle>(&self) -> bool {
+        std::iter::successors(self.within, |within| within.outer).any(|within| within.style == std::any::TypeId::of::<S>())
+    }
+
+    /// The same context inside `within`. The key folds in both that and the tokens, which a replaced style may have put
+    /// in place of the scope's: a style resolved here can differ from the one elsewhere.
+    pub(super) fn within<'b>(&'b self, within: &'b Within<'b>) -> StyleCx<'b> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        within.style.hash(&mut hasher);
+        let mut cx: StyleCx<'b> = *self;
+        cx.key = self.key.with_tokens(self.tokens.key()).folded(hasher.finish());
+        cx.within = Some(within);
+        cx
+    }
+
     /// The same context with another variant.
     #[doc(hidden)]
     pub fn with_variant(&self, variant: Variant) -> StyleCx<'a> {
         StyleCx { variant, ..*self }
-    }
-
-    /// The same context in a scope whose icon-only buttons show their glyph in `role`.
-    pub(crate) fn with_glyphs(&self, role: GlyphRole) -> StyleCx<'a> {
-        let key = if role == GlyphRole::Control { self.key } else { self.key.folded(role as u64 + 1) };
-        StyleCx { glyphs: role, key, ..*self }
     }
 
     /// The same context for a component shown as the face of a part whose text colour is `ink` and whose muted text
@@ -369,9 +453,9 @@ impl<'a> StyleCx<'a> {
         self.color(craft_theme::ensure_contrast(Rgba::from(color.0), on, craft_theme::text_contrast_min(self.contrast())))
     }
 
-    /// The one builder of the focus ring: the line's focus colour at the medium stroke, on the shape's edge.
+    /// The shared focus ring: the line's focus colour at the medium stroke, on the shape's edge.
     pub fn focus_look(&self) -> FocusLook {
-        FocusLook::new(egui::Stroke::new(self.tokens.stroke.focus, self.color(self.tokens.color.line.focus).egui()), 0.0)
+        super::paint::focus_look(self.tokens)
     }
 
     /// The colour text and icons of `tone` read in.
@@ -475,6 +559,13 @@ impl<'a> StyleCx<'a> {
             Ink::Muted => c.muted,
             Ink::Tone(tone) => tone.ink(self.tokens),
         })
+    }
+
+    /// The colour of text on `surface`: the ink of its kind, or of the surface around the component where it has none, and
+    /// `text.disabled` when disabled.
+    pub fn text_on(&self, surface: &SurfaceLook) -> Stateful<StyleColor> {
+        let ink = self.ink(surface.kind.map_or(self.surface_ink, |kind| kind.ink()));
+        Stateful::new(ink).off(States::new(ink, ink, ink, self.color(self.tokens.color.text.disabled)))
     }
 
     /// The height, icon side, padding, gap and field widths of a control at the ambient size.
@@ -724,14 +815,18 @@ impl<'a> StyleCx<'a> {
         marker_look(self.tokens)
     }
 
-    /// The look of a scroll bar.
+    /// The look of a scroll area's bar ([`scroll_style`](Self::scroll_style)).
     pub fn scroll_bar(&self) -> ScrollBarLook {
-        super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
+        self.scroll_style().floating.clone()
     }
 
-    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`.
+    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`: a docked bar's, or that of
+    /// a canvas's floating bar, which is thin at rest whatever the app's `ScrollBarRest`.
     pub fn scroll_bar_of(&self, kind: ScrollBarKind) -> ScrollBarLook {
-        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>(), self.env::<super::ScrollBarSize>())
+        match kind {
+            ScrollBarKind::Docked => self.scroll_style().docked.clone(),
+            ScrollBarKind::Floating => self.canvas_scroll_bar(kind, false),
+        }
     }
 
     /// The state layer: the theme's hover and press fills, clear at rest and while disabled. A part declared

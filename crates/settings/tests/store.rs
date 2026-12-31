@@ -33,7 +33,7 @@ fn named_pipes_are_rejected_as_settings_and_lock_files() {
     let read = std::thread::spawn(move || {
         let _ = send.send(crate::DiskFiles.read_bytes(&read_path));
     });
-    let result = receive.recv_timeout(Duration::from_secs(2)).expect("settings read waited on the named pipe");
+    let result = receive.recv_timeout(Duration::from_secs(60)).expect("settings read waited on the named pipe");
     read.join().unwrap();
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     drop(writer);

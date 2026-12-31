@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef, StopRow};
-use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient, LinePart, at};
+use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient, LinePart, at, midpoint_location};
 use craft_draw::ui::gradient::gradient_overlay::GradientLineDraw;
 use craft_draw::ui::gradient::{GradientOverlay, GradientStyle};
 use craft_theme::Srgba;
@@ -25,6 +25,14 @@ fn gradient() -> LineGradient {
         GradientLine::new(Point::new(20.0, 100.0), Point::new(220.0, 100.0)),
         GradientStops::new(vec![ColorStop::new(0.0, black()), ColorStop::new(0.5, black()), ColorStop::new(1.0, black())]),
     )
+}
+
+#[trial]
+fn a_midpoint_diamond_sits_where_the_two_colors_mix_half_and_half() {
+    for (stored, share) in [(0.25, 0.25), (0.0, 0.01), (1.0, 0.99), (f32::NAN, 0.5)] {
+        let stops = GradientStops::new(vec![ColorStop::new(0.0, black()).with_midpoint(stored), ColorStop::new(1.0, black())]);
+        assert_eq!(midpoint_location(&stops, 0), Some(share), "stored {stored}");
+    }
 }
 
 struct Shown {
@@ -878,6 +886,43 @@ fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
     assert_eq!(diamond_outline(&mut s.fixture, midpoint.center()), neutral, "pointer selection keeps its neutral outline");
 }
 
+#[trial]
+fn an_arrow_moves_a_midpoint_stored_on_its_stop_from_where_its_diamond_shows() {
+    let mut start = gradient();
+    start.stops.color[0].midpoint = 0.0;
+    let mut s = shown_with(start, None, false);
+    s.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    for _ in 0..4 {
+        if *s.selected.borrow() == Some(StopRef::Midpoint(StopRow::Color, 0)) {
+            break;
+        }
+        s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    }
+    s.fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+    let stored = s.value.borrow().stops.color[0].midpoint;
+    assert!((stored - 0.11).abs() < 1e-6, "Shift+Right moves the diamond from 1% to 11%, got {stored}");
+}
+
+/// The rules hold a midpoint to 5% at the least, which is right of a diamond drawn at 1%.
+#[trial]
+fn a_left_arrow_leaves_a_midpoint_below_its_range_where_it_is() {
+    let mut start = gradient();
+    start.stops.color[0].midpoint = 0.0;
+    let mut s = shown_with(start, None, false);
+    s.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    for _ in 0..4 {
+        if *s.selected.borrow() == Some(StopRef::Midpoint(StopRow::Color, 0)) {
+            break;
+        }
+        s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    }
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Midpoint(StopRow::Color, 0)));
+    s.fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(s.value.borrow().stops.color[0].midpoint, 0.0);
+    s.fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(s.value.borrow().stops.color[0].midpoint, 0.05, "the other way brings it into the range");
+}
+
 /// The overlay of [`flat`] at zoom 1 with an added colour, for the add band's trials: what it holds, what it selected,
 /// how many edits it ended and whether the canvas under it took a drag.
 struct Adds {
@@ -1511,4 +1556,46 @@ fn angle_small_circle_midpoint_press_edits_the_midpoint_not_the_center() {
         assert_eq!(*s.selected.borrow(), Some(StopRef::Midpoint(StopRow::Color, 0)));
         assert_eq!(s.commits.get(), 1);
     }
+}
+
+/// A slow drag smaller than slop moves the whole line by the drag, wherever on the line it begins; a click does nothing,
+/// a slow one included. A slow click on a stop picks it and moves nothing, and a slow Shift+click on the line asks for no
+/// new line where Shift draws one.
+#[trial]
+fn a_slow_press_drags_the_line_and_picks_a_stop() {
+    let by = egui::vec2(2.0, 2.0);
+    let on_line = |s: &Shown| {
+        let end = |name: &str| s.fixture.by_label(name).expect("the line's end").center();
+        end("Start point").lerp(end("End point"), 0.35)
+    };
+    let mut s = shown();
+    let before = s.value.borrow().clone();
+    let at = on_line(&s);
+    s.fixture.drag_at(at, by).settle();
+    assert_eq!(*s.value.borrow(), before, "a click moves nothing");
+    s.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    assert_ne!(s.value.borrow().line, before.line, "a slow small drag moves the line");
+    assert_eq!(s.value.borrow().stops, before.stops);
+    let moved = s.value.borrow().line.start - before.line.start;
+
+    let mut s = shown();
+    let end = |name: &str| s.fixture.by_label(name).expect("the line's end").center();
+    let elsewhere = end("Start point").lerp(end("End point"), 0.65);
+    s.fixture.drag_slowly_at(elsewhere, egui::Vec2::ZERO).settle();
+    assert_eq!(s.ended.borrow().0, 0, "a slow click edits nothing");
+    s.fixture.advance(1.0).drag_slowly_at(elsewhere, by).settle();
+    let again = s.value.borrow().line.start - before.line.start;
+    assert!((again - moved).hypot() < 0.01, "the line moves by the drag alone: {again:?} and {moved:?}");
+
+    let mut s = shown();
+    let stop = s.fixture.by_label("Color stop 2 of 3").expect("the middle stop").center();
+    s.fixture.drag_slowly_at(stop, by).settle();
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(1)), "a slow click picks the stop");
+    assert_eq!(*s.value.borrow(), before, "and moves nothing");
+
+    let mut s = shown_options(false, true);
+    let at = on_line(&s);
+    s.fixture.hold(Modifiers::SHIFT).drag_slowly_at(at, by).settle();
+    assert!(s.drawn.borrow().is_empty(), "a slow Shift+click draws no line");
+    assert_eq!(*s.value.borrow(), before);
 }

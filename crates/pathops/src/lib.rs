@@ -18,6 +18,7 @@ mod offset;
 mod pathfinder;
 mod planar;
 mod scanline;
+mod straight;
 mod sweep_axis;
 mod thickness;
 mod trap;
@@ -34,7 +35,7 @@ pub use edit::{
     smooth_options, smooth_part, split_into_grid, start_nearest, start_nearest_with_anchors,
 };
 pub use fit::{fit_cubics, fit_cubics_through};
-pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path};
+pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path, try_stroke_region};
 pub use pathfinder::{
     FaceMerger, FilledSweep, PathfinderOp, Raised, Region, Shape, Weave, WovenSplit, merge_regions, pathfinder, pathfinder_with, pathfinder_woven,
     region_at, regions, regions_with, regions_within, regions_woven, try_pathfinder_with, try_pathfinder_woven, try_regions_woven,
@@ -47,7 +48,7 @@ pub use planar::{
     try_shape_builder_with_gap_report, try_shape_builder_with_mixed_lines, try_shape_builder_with_sweep,
 };
 pub use thickness::{MAX_DOCUMENT_THICKNESS_WORK, MAX_THICKNESS_PIECES, ThicknessBudget, thinner_than, thinner_than_within};
-pub use trap::{TRAP_HEIGHT_WIDTH_RANGE, TRAP_MAX_WIDTH, TRAP_MIN_WIDTH, trap_band};
+pub use trap::{TRAP_HEIGHT_WIDTH_RANGE, TRAP_MAX_WIDTH, TRAP_MIN_WIDTH, trap_band, try_trap_band};
 
 /// Errors from fallible operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

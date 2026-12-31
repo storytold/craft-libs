@@ -93,12 +93,13 @@ impl<K> TreeEntry<K> {
 pub struct TreePickerStyle {
     /// The field well; the face carries the padding.
     #[style(surface)]
-    surface: SurfaceLook,
-    /// No padding of its own: the face carries the field's.
+    pub surface: SurfaceLook,
+    /// No padding of its own: the face, which fills the box, carries the field's (`SelectFaceStyle::metrics`).
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What the picker keeps while its popup is open: the folders shown open.

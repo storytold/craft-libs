@@ -11,9 +11,10 @@ use super::toggle::ToggleCell;
 use super::view::DocumentRows;
 use super::words::ListWords;
 use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show};
+use crate::display::Kbd;
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::StyleColor;
+use crate::style::{StyleColor, TextLook};
 use craft_behavior::{ColumnKey, Cursor, PartRef};
 use craft_i18n::Word;
 use craft_theme::variant::Tone;
@@ -40,6 +41,7 @@ pub use placement::indent_steps;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
+pub(super) use placement::sub_row_indent;
 pub use placement::{TreeLeaves, tree_steps};
 pub(crate) use placement::{chip_column_width, chip_strip_width};
 pub use style::{ChosenOption, CommandHighlight, HoverTint, ListRowStyle, RowStyleCx, SelectedTint, ThumbRows, TreeIndent};
@@ -330,9 +332,10 @@ impl<'a> LeadColumn<'a> {
         self
     }
 
-    /// The role `widest` measures in: the mono role for a column with a time, else the row's lead role.
-    pub(super) fn widest_role(&self, lead_role: TypeRole) -> TypeRole {
-        if self.at_start { TypeRole::Mono } else { lead_role }
+    /// The run of `widest`, for lines set as `detail`: in the mono role for a column with a time, else in the row's lead
+    /// role.
+    pub(super) fn widest_run(&self, detail: &TextLook, lead_role: TypeRole) -> TextRun<'_> {
+        placement::lead_run(&self.widest, detail, if self.at_start { TypeRole::Mono } else { lead_role })
     }
 
     /// A line of text in the lead role.
@@ -404,6 +407,8 @@ pub struct ListRow<'a> {
     pub(super) thumb_keys: Vec<(usize, Arc<str>)>,
     /// Whole automation keys of trailing items, by position in `trailing`.
     pub(super) trailing_keys: Vec<(usize, Arc<str>)>,
+    /// Each command shortcut's position in `trailing` and its spoken text for the row's accessible shortcut list.
+    pub(super) chord_items: Vec<(usize, String)>,
     /// Names the lead column for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     pub(super) lead_key: Option<Arc<str>>,
@@ -766,6 +771,14 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The row without the icon it was built with, for a caller that changes a row another component built (the Layers
+    /// panel's `row`). Its leading slot closes up.
+    #[must_use]
+    pub fn no_icon(mut self) -> Self {
+        self.icon = None;
+        self
+    }
+
     /// Makes the row the divider of a group head under `GroupHeads::Rule`.
     #[must_use]
     pub(super) fn rule_head(mut self) -> Self {
@@ -804,6 +817,7 @@ impl<'a> ListRow<'a> {
             rows: RowHeight::Control,
             thumb_keys: Vec::new(),
             trailing_keys: Vec::new(),
+            chord_items: Vec::new(),
             lead_key: None,
             sub_row: false,
             sub_steps: 0,
@@ -1046,6 +1060,23 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// Changes the toggle cell the row already has in `column`, for a caller that gets a row another component built (the
+    /// Layers panel's `row`): `change` gets the cell and returns the one to show, so what it leaves alone stays as it
+    /// was, the cell's name, state and fill too. The cell keeps its column. A row without a cell there stays as it is.
+    ///
+    /// ```ignore
+    /// row.change_toggle(EYE, ToggleCell::empty_off)
+    /// ```
+    #[must_use]
+    pub fn change_toggle(mut self, column: ColumnKey, change: impl FnOnce(ToggleCell) -> ToggleCell) -> Self {
+        if let Some(at) = self.toggles.iter().position(|cell| cell.column == column) {
+            let mut cell = change(self.toggles.remove(at));
+            cell.column = column;
+            self.toggles.insert(at, cell);
+        }
+        self
+    }
+
     /// `text` in the column `column` of `cells(..)`, in the body role and the row's ink on one line, elided. One call
     /// per text column; a column that `cells(..)` does not list (hidden, or a plain list) shows nothing. A press on
     /// it acts on the row.
@@ -1264,13 +1295,43 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A text at the trailing end that drops out when the label would get narrower than its least width with it. A row
-    /// sized to its content makes room for it.
+    /// A text at the trailing end that drops out when it would leave the label less than its least width, or cut
+    /// the label beside a kept further shortcut. A row sized to its content makes room for it.
     #[must_use]
     pub fn optional(mut self, text: impl Into<Label>) -> Self {
         self.trailing
             .push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false, short: None, accent: false }, optional: true });
         self
+    }
+
+    /// Shows the command's shortcuts as texts at the trailing end. The first is outermost and always shows. Further
+    /// shortcuts show only when the whole label fits beside them. The row's accessible shortcut includes shortcuts
+    /// that drop out for room. Each pair is `(drawn text, spoken text)`.
+    #[must_use]
+    pub fn trailing_chords(mut self, chords: impl IntoIterator<Item = (String, String)>) -> Self {
+        for (nth, (drawn, spoken)) in chords.into_iter().enumerate() {
+            self.chord_items.push((self.trailing.len(), spoken));
+            self = if nth == 0 { self.trailing(drawn) } else { self.optional(drawn) };
+        }
+        self
+    }
+
+    /// Shows the command's shortcuts as named keycaps, dimmed unless `enabled`. Uses the same placement and
+    /// accessible shortcut list as [`trailing_chords`](Self::trailing_chords). Each pair is `(drawn text, spoken text)`.
+    #[must_use]
+    pub fn trailing_keycaps(mut self, chords: impl IntoIterator<Item = (String, String)>, enabled: bool) -> Self {
+        use crate::contract::Props as _;
+        for (nth, (drawn, spoken)) in chords.into_iter().enumerate() {
+            self.chord_items.push((self.trailing.len(), spoken));
+            let key = Kbd::new(drawn).keycap(true).enabled(enabled);
+            self = if nth == 0 { self.trailing_field(key, |_| ()) } else { self.optional_field(key, |_| ()) };
+        }
+        self
+    }
+
+    /// Whether a further shortcut stands at the row's end, which drops out before the label is cut.
+    pub(super) fn has_further_chords(&self) -> bool {
+        self.chord_items.len() > 1
     }
 
     /// An icon at the trailing end, as wide as the row's icon, in the row's ink (its `trailing_tone` when set) unless the spec names a colour. It

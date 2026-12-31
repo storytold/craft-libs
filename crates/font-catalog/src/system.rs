@@ -7,6 +7,7 @@
 //! One fontique collection serves the whole process: the catalog lists its files, and the UI's
 //! font fallback ([`collection`]) queries the same collection. On Linux and FreeBSD each build
 //! loads fontconfig's fonts twice, once through fontique and once to list the files directly.
+//! If fontconfig has no fonts, the build leaves out fontique's system fonts.
 //! Fontique lists files one family at a time, and each family costs a sort of every installed
 //! font. The shared collection and file list are kept until a refresh.
 
@@ -39,10 +40,15 @@ mod imp {
 
     static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
-    /// A new collection of the system's fonts. `None` when fontique panics (its DirectWrite
-    /// backend unwraps a failed factory).
+    /// A new collection of the system's fonts. `None` when fontique panics: its DirectWrite backend
+    /// unwraps a failed factory, and its fontconfig backend a sort of no fonts.
     fn build() -> Option<Collection> {
-        std::panic::catch_unwind(|| Collection::new(CollectionOptions { shared: false, system_fonts: true })).ok()
+        std::panic::catch_unwind(|| {
+            #[cfg(test)]
+            assert!(!SYSTEM_FAILS.get(), "the test's system collection fails");
+            Collection::new(CollectionOptions { shared: false, system_fonts: true })
+        })
+        .ok()
     }
 
     /// `system` with the font store's fonts added; `system` alone when there is no store or fontique
@@ -144,12 +150,28 @@ mod imp {
             slot => {
                 #[cfg(target_os = "macos")]
                 let loaded = loaded_files();
-                let collection = build().unwrap_or_else(|| Collection::new(CollectionOptions { shared: false, system_fonts: false }));
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                let fontconfig = craft_font_os_fontconfig::font_files();
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                let system_fonts = fontconfig.as_ref().is_none_or(|files| !files.is_empty()) || craft_font_os_fontconfig::has_fonts() != Some(false);
+                #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                let system_fonts = true;
+                let collection = system_fonts
+                    .then(build)
+                    .flatten()
+                    .unwrap_or_else(|| Collection::new(CollectionOptions { shared: false, system_fonts: false }));
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 let mut collection = collection;
+                // Recheck an empty list only when using system fonts. Otherwise, keep it empty so the next refresh can find a newly installed font.
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                let fontconfig = if system_fonts {
+                    fontconfig.filter(|files| !files.is_empty()).or_else(craft_font_os_fontconfig::font_files)
+                } else {
+                    fontconfig
+                };
                 // Without fontconfig, the files of the collection's fonts.
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                let files = craft_font_os_fontconfig::font_files().unwrap_or_else(|| family_files(&mut collection));
+                let files = fontconfig.unwrap_or_else(|| family_files(&mut collection));
                 slot.insert(Shared {
                     generation: generation + 1,
                     collection,
@@ -242,6 +264,8 @@ mod imp {
     thread_local! {
         /// How many families [`family_files`] looked up on this thread.
         static FAMILY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Whether [`build`] panics on this thread when it asks for the system's fonts.
+        static SYSTEM_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     pub fn generic_family_names(generic: crate::Generic) -> Vec<String> {
@@ -389,6 +413,52 @@ mod imp {
             by_family.sort();
             by_family.dedup();
             assert_eq!(by_family, paths);
+            assert!(collection().family_by_name("Stored").is_some());
+        }
+
+        /// Without an installed font, the font store's fonts are in the shared collection, and nothing
+        /// panics. A font installed later is there after a refresh.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[test]
+        fn a_system_without_fonts_has_the_font_stores() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static PANICS: AtomicUsize = AtomicUsize::new(0);
+            let Some(root) = fontconfig_process("a_system_without_fonts_has_the_font_stores") else { return };
+            let hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                PANICS.fetch_add(1, Ordering::Relaxed);
+                hook(info);
+            }));
+            let stored = root.join("store/family/Stored.ttf");
+            std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+            std::fs::write(&stored, test_font("Stored")).unwrap();
+            assert!(font_files(true).is_empty());
+            assert!(collection().family_by_name("Stored").is_some());
+            assert_eq!(generic_family_names(crate::Generic::SansSerif), Vec::<String>::new());
+
+            let installed = root.join("fonts/FamOne.ttf");
+            std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+            std::fs::write(&installed, test_font("FamOne")).unwrap();
+            assert_eq!(font_files(true), [installed]);
+            for family in ["FamOne", "Stored"] {
+                assert!(collection().family_by_name(family).is_some(), "{family}");
+            }
+
+            // Fontconfig has a font, but none it calls a TrueType or OpenType font.
+            let config = root.join("fonts.conf");
+            let text = std::fs::read_to_string(&config).unwrap();
+            let relabel = "<match target=\"scan\"><edit name=\"fontformat\" mode=\"assign\"><string>PCF</string></edit></match></fontconfig>";
+            std::fs::write(&config, text.replace("</fontconfig>", relabel)).unwrap();
+            std::fs::remove_dir_all(root.join("cache")).unwrap();
+            assert!(font_files(true).is_empty());
+            assert!(collection().family_id("FamOne").is_some());
+            assert_eq!(PANICS.load(Ordering::Relaxed), 0);
+
+            // The store's fonts stay when the system's can't be read.
+            SYSTEM_FAILS.set(true);
+            assert!(font_files(true).is_empty());
+            assert_eq!(PANICS.load(Ordering::Relaxed), 1);
+            assert!(collection().family_id("FamOne").is_none());
             assert!(collection().family_by_name("Stored").is_some());
         }
 

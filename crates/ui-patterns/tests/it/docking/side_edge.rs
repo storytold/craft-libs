@@ -42,9 +42,9 @@ impl DockPanels<usize> for Panels {
     }
 }
 
-/// The layout before and after a drag of Layers' tab, alone in the column beside the canvas, to `by` points inside the
-/// canvas' end edge.
-fn dragged(columns: bool, by: f32) -> (Layout<usize>, Layout<usize>) {
+/// The layout before and after a drag of Layers' tab, alone in the column beside the canvas, to `by` points over the canvas
+/// from that column's edge.
+fn dragged(config: DockConfig, columns: bool, by: f32) -> (Layout<usize>, Layout<usize>) {
     let column = |panel: usize| Column::new(vec![Group::new(vec![panel], 0)]).with_width(200.0);
     let dock = Node::dock(DockEdge::End, vec![column(COLOR), column(LAYERS)]);
     let before = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![CANVAS], 0), dock)), Vec::new());
@@ -53,14 +53,14 @@ fn dragged(columns: bool, by: f32) -> (Layout<usize>, Layout<usize>) {
     let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&canvas), Tracked::new(Specs { columns }));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels(Rc::clone(&seen)), DockConfig::default()).show(ui);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels(Rc::clone(&seen)), config.clone()).show(ui);
         *held.borrow_mut() = workspace;
     });
     fixture.room(Vec2::new(1000.0, 600.0)).settle();
 
     let name = format!("Panel {LAYERS}");
     let tab = fixture.by_role(Role::TAB).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(&name)).expect("the tab shows");
-    let (from, to) = (tab.rect.center(), Pos2::new(canvas.get().right() - by, canvas.get().center().y));
+    let (from, to) = (tab.rect.center(), Pos2::new(tab.rect.left() - by, canvas.get().center().y));
     fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
     for step in 1..=4 {
         fixture.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))]);
@@ -70,14 +70,18 @@ fn dragged(columns: bool, by: f32) -> (Layout<usize>, Layout<usize>) {
     (before, after)
 }
 
-/// Released on the edge its column stands at, the panel stays in the column instead of floating. Past the edge's band
-/// the same drag floats it, and without [`Permissions::side_edge_columns`] the edge takes it out of the dock.
+/// Released on the edge its column stands at, the panel stays in the column instead of floating: on the column's own band, and
+/// without the new-dock zones also on the frame band of that side. Past the bands the same drag floats it, and without
+/// [`Permissions::side_edge_columns`] the frame band takes it out of the dock.
 #[trial]
 fn a_lone_panel_released_on_its_own_columns_edge_stays_docked() {
-    let (before, after) = dragged(true, 6.0);
-    assert!(after.same_arrangement(&before), "{after:?}");
-    let (_, floated) = dragged(true, 200.0);
-    assert!(floated.floating.iter().any(|window| window.contains(&LAYERS)), "{floated:?}");
-    let (before, framed) = dragged(false, 6.0);
-    assert!(!framed.same_arrangement(&before) && framed.floating.is_empty(), "{framed:?}");
+    let framed = DockConfig::default().new_dock_zones(false);
+    for (config, by) in [(DockConfig::default(), 8.0), (framed.clone(), 8.0), (framed.clone(), 16.0)] {
+        let (before, after) = dragged(config.clone(), true, by);
+        assert!(after.same_arrangement(&before), "{by}: {after:?}");
+        let (_, floated) = dragged(config, true, 200.0);
+        assert!(floated.floating.iter().any(|window| window.contains(&LAYERS)), "{floated:?}");
+    }
+    let (before, after) = dragged(framed, false, 16.0);
+    assert!(!after.same_arrangement(&before) && after.floating.is_empty(), "{after:?}");
 }
