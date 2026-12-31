@@ -889,12 +889,18 @@ impl<'a> Draw<'a> {
     /// Paints `count` upright ticks of `look` centred on `centre`, side by side on a level line, `gap` points apart and
     /// `across` points tall (`Rule::ticks`): a grip's row of marks, `count` of them at every display scale.
     pub fn grip_ticks(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32) {
+        self.grip_ticks_along(look, Vec2::X, centre, count, gap, across);
+    }
+
+    /// [`grip_ticks`](Self::grip_ticks) on a line in `direction`: along `Vec2::Y` the ticks lie level, one above the
+    /// other, as a grip at the start of a row shows them.
+    pub fn grip_ticks_along(&self, look: &crate::style::RuleLook, direction: Vec2, centre: Pos2, count: u16, gap: f32, across: f32) {
         let ppp = self.painter.pixels_per_point().max(f32::EPSILON);
         let (side, gap_px) = (look.width.pixels(ppp), (gap * ppp).round().max(1.0));
         // The run `Rule::ticks` fits exactly `count` marks into: their sides, the gaps between them and the one free
         // pixel it keeps.
         let length = f32::from(count) * side + f32::from(count.saturating_sub(1)) * gap_px + 1.0;
-        let half = egui::vec2(length / ppp / 2.0, 0.0);
+        let half = direction * (length / ppp / 2.0);
         self.ticked_rule_with(look, centre - half, centre + half, gap, across);
     }
 

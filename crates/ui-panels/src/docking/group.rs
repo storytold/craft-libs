@@ -101,18 +101,23 @@ impl GripMarks {
     }
 
     /// Paints the row in the grip strip `strip`: centred across it, and [`GRIP_ABOVE`] below its middle, so the strip
-    /// keeps that much more room above the marks than below them.
+    /// keeps that much more room above the marks than below them. In a strip taller than wide, at the start of a tool
+    /// rail that lies flat, the marks run down its middle.
     pub(super) fn paint_in(&self, ui: &PaintUi<'_>, strip: Rect) {
-        self.paint(ui, strip.center() + Vec2::new(0.0, GRIP_ABOVE / 2.0));
+        if strip.height() > strip.width() {
+            self.paint(ui, Vec2::Y, strip.center());
+        } else {
+            self.paint(ui, Vec2::X, strip.center() + Vec2::new(0.0, GRIP_ABOVE / 2.0));
+        }
     }
 
-    /// Paints the row centred on `centre`.
-    fn paint(&self, ui: &PaintUi<'_>, centre: Pos2) {
+    /// Paints the row centred on `centre`, on a line in `direction`.
+    fn paint(&self, ui: &PaintUi<'_>, direction: Vec2, centre: Pos2) {
         if self.look == DockGripMarks::Hidden {
             return;
         }
         let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(GRIP_TICK_WIDTH) };
-        ui.draw().grip_ticks(&look, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
+        ui.draw().grip_ticks_along(&look, direction, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
     }
 }
 
