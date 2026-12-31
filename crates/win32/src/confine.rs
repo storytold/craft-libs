@@ -203,7 +203,7 @@ pub fn link_target(file: &File) -> io::Result<PathBuf> {
     let mut overlapped = OVERLAPPED::default();
     // The low-order bit of hEvent asks that no completion packet be queued to a completion port the handle
     // may be associated with; the event itself is still used for the wait.
-    overlapped.hEvent = (event as usize | 1) as HANDLE;
+    overlapped.hEvent = (event as usize | 1) as windows_sys::Win32::Foundation::HANDLE;
     let mut bytes = 0;
     // SAFETY: file stays open, buffer has 16 KiB of writable storage, bytes and overlapped live until the
     // request is waited on below, and the request has no input.
