@@ -876,7 +876,13 @@ fn set_aside_unless(path: &Path, own: impl Fn(&Path) -> bool) -> Result<(), Stri
 /// Give the file `aside` its name `path` back. A file saved at `path` since is newer: it stays, and `aside` stays beside
 /// it.
 fn put_back(aside: &Path, path: &Path) -> Result<(), String> {
-    match craft_atomic::rename_new(aside, path) {
+    put_back_with(&craft_atomic::RealFs, aside, path)
+}
+
+/// [`put_back`] through `fs`. The agent thread saves nothing in the meantime.
+fn put_back_with(fs: &dyn craft_atomic::AtomicFs, aside: &Path, path: &Path) -> Result<(), String> {
+    let _saves = crate::session::lock_saves();
+    match craft_atomic::rename_new_custom(fs, aside, path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(format!("can't put the saved chat back: {}", crate::private_error(&e))),
@@ -1829,6 +1835,72 @@ mod tests {
             assert_eq!(std::fs::read(&session).expect("session"), expected.0, "saves again: {saves_again}");
             assert_eq!(std::fs::read(&aside).ok().as_deref(), expected.1, "saves again: {saves_again}");
         }
+    }
+
+    /// A volume whose only rename that keeps an existing file is an empty new file and a rename over it. It says when it
+    /// is between the two, and whether the agent thread could save then.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct TwoSteps {
+        between: Sender<()>,
+        saves_wait: std::cell::Cell<Option<bool>>,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl craft_atomic::AtomicFs for TwoSteps {
+        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> std::io::Result<std::fs::File> {
+            craft_atomic::RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+            craft_atomic::RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.saves_wait.set(Some(crate::session::saves_are_held()));
+            let _ = self.between.send(());
+            craft_atomic::RealFs.rename(from, to)
+        }
+        fn hard_link(&self, _from: &Path, _to: &Path) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.remove(path)
+        }
+        fn sync_dir(&self, dir: &Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.sync_dir(dir)
+        }
+        fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+            craft_atomic::RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+            craft_atomic::RealFs.set_group(file, gid)
+        }
+    }
+
+    /// The agent thread saves the next turn while the renamed conversation gets its name back in two steps. The save
+    /// waits, so the newer conversation is the one that stays.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_conversation_saved_while_the_older_one_gets_its_name_back_is_kept() {
+        let dir = craft_testkit::temp::TempDir::new("agent-put-back-race").expect("dir");
+        let (session, aside) = (dir.path().join("session.json"), dir.path().join("session.unread-1.json"));
+        std::fs::write(&aside, UNREAD_SESSION).expect("the renamed conversation");
+        let (_bridge, remote) = bridge::pair(Arc::new(|| {}));
+        let mut agent = crate::session::Agent::new(Connection::new(CliKind::ClaudeCode, ""), Arc::new(App), remote);
+        agent.set_usage(Usage { input: 7, output: 9 });
+        let (between, wait) = std::sync::mpsc::channel();
+        let fs = TwoSteps { between, saves_wait: std::cell::Cell::new(None) };
+        std::thread::scope(|threads| {
+            let saved = threads.spawn(|| {
+                let (agent, wait) = (agent, wait);
+                wait.recv().expect("between the steps");
+                let saved = agent.save_history(&session);
+                (saved, agent.is_saved_in(&session))
+            });
+            assert_eq!(put_back_with(&fs, &aside, &session), Ok(()));
+            assert_eq!(saved.join().expect("the agent thread"), (Ok(()), true));
+        });
+        assert_eq!(fs.saves_wait.get(), Some(true), "a save waits between the two steps");
+        assert!(!aside.exists(), "the older conversation was put back before the save");
     }
 
     /// The panel on a saved chat that can't be read, while a turn of a new request in it runs. What the

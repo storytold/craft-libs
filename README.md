@@ -394,6 +394,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-model-list`](crates/model-list/README.md): the list of models that a runner can offer for download, with
+  the exact revision, size, SHA-256 and license of each. The reader leaves out a bad entry with a reason. The `check`
+  feature has the program `model-list-check`, which asks the hosts whether the entries are right.
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
@@ -643,7 +646,8 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
   on Windows and macOS. `craft-platform` exposes it as `owner_only`.
 - `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
-  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
+  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`,
+  `craft-ui-contract-tests`.
 
 Framework docs:
 

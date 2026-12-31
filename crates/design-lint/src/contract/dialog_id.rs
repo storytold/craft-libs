@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned as _;
@@ -110,21 +110,45 @@ struct Shown {
 
 /// What the ordinal of an automatic id is counted under.
 struct Place {
-    /// The `Ui`, and the assignments that can have given it to the local in the code. A dialog in a branch that assigns the
-    /// local and one after the branch have the assignment in common.
-    uis: Vec<Spot>,
+    /// The `Ui`, those that a branch before can have given the local in its place, and the assignments that can have given
+    /// it to the local in the code. A dialog in a branch that assigns the local and one after the branch have the
+    /// assignment in common.
+    uis: Vec<Target>,
     /// The type given to `IdSource::AutoFor`; empty for a plain automatic id.
     source: String,
 }
 
 impl Place {
-    fn meets(&self, other: &Self) -> bool {
-        self.source == other.source && self.uis.iter().any(|ui| other.uis.contains(ui))
+    /// Whether the two can be one `Ui` where `known` holds.
+    fn meets(&self, other: &Self, known: &[Fact]) -> bool {
+        let same = |one: &Target| other.uis.iter().any(|other| one.spot == other.spot && one.can_be_with(other, known));
+        self.source == other.source && self.uis.iter().any(same)
     }
 }
 
-/// A `Ui` as written, empty for a local, and the binding its first name refers to. For an assignment, [`ASSIGNED`] and its
-/// number.
+/// What a local can stand for.
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    spot: Spot,
+    /// The cases in which it can stand for it.
+    when: Vec<Case>,
+}
+
+impl Target {
+    fn always(spot: Spot) -> Self {
+        Self { spot, when: vec![Vec::new()] }
+    }
+
+    /// Whether both can stand for their `Ui` at once where `known` holds: not one in a branch and the other in its `else`.
+    fn can_be_with(&self, other: &Self, known: &[Fact]) -> bool {
+        let possible = |case: &&Case| taken(case, known) != Some(false);
+        let fits = |one: &Case| other.when.iter().filter(possible).any(|other| taken(other, one) != Some(false));
+        self.when.iter().filter(possible).any(fits)
+    }
+}
+
+/// The fields of a `Ui` as written after the name of the local, empty for the local itself, and the binding of the local.
+/// For an assignment, [`ASSIGNED`] and its number.
 type Spot = (String, usize);
 
 /// Starts the text of an assignment in a [`Spot`]. The fields of what the local holds follow.
@@ -257,12 +281,42 @@ struct Value {
     id: usize,
     /// The field this local refers to.
     field: Option<Spot>,
-    /// The assignment that gave it this value, and those of the branches before.
-    assigned: Vec<Spot>,
+    /// The assignment that gave it this value, and what the branches before can have given it, with their assignments.
+    assigned: Vec<Target>,
     /// Bound by a `for`, or in a round of one over an array, with another value in each round.
     in_rounds: bool,
     /// The [`origin`] of a name that a pattern or a `let` binds.
     origin: Option<String>,
+}
+
+impl Value {
+    fn spot(&self) -> Spot {
+        self.field.clone().unwrap_or_else(|| (String::new(), self.id))
+    }
+
+    /// Adds what a branch that is taken in the cases `when` gives the name.
+    fn join(&mut self, given: Self, when: &[Case]) {
+        let spot = given.spot();
+        if spot != self.spot() {
+            self.can_be(Target { spot, when: when.to_vec() });
+        }
+        for target in given.assigned {
+            if self.assigned.contains(&target) {
+                continue;
+            }
+            // With too many cases, the local can always stand for it.
+            let when = if target.spot.0.starts_with(ASSIGNED) { None } else { cross(when, &target.when) };
+            self.can_be(Target { spot: target.spot, when: when.unwrap_or_else(|| vec![Vec::new()]) });
+        }
+    }
+
+    fn can_be(&mut self, target: Target) {
+        match self.assigned.iter_mut().find(|known| known.spot == target.spot) {
+            Some(known) if known.when.len() + target.when.len() > CASES => *known = Target::always(target.spot),
+            Some(known) => known.when.extend(target.when),
+            None => self.assigned.push(target),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -298,16 +352,17 @@ impl Reader {
 
     /// The nodes that `read` adds. They may not run, so the values that they give to names from outside end with them.
     fn gather(&mut self, read: impl FnOnce(&mut Self)) -> Vec<Node> {
+        self.gather_in(&[Vec::new()], read)
+    }
+
+    /// As [`Self::gather`], for nodes that run in the cases `when`.
+    fn gather_in(&mut self, when: &[Case], read: impl FnOnce(&mut Self)) -> Vec<Node> {
         let outer = std::mem::take(&mut self.nodes);
         let values: Vec<Value> = self.names.iter().map(|binding| binding.value.clone()).collect();
         read(self);
         for (binding, value) in self.names.iter_mut().zip(values) {
             let given = std::mem::replace(&mut binding.value, value);
-            for spot in given.assigned {
-                if !binding.value.assigned.contains(&spot) {
-                    binding.value.assigned.push(spot);
-                }
-            }
+            binding.value.join(given, when);
         }
         std::mem::replace(&mut self.nodes, outer)
     }
@@ -359,13 +414,13 @@ impl Reader {
             }
             expr @ Expr::Field(_) => {
                 let mut uis = self.place(expr, String::new()).map(|place| place.uis).unwrap_or_default().into_iter();
-                value.field = uis.next();
+                value.field = uis.next().map(|own| own.spot);
                 value.assigned = uis.collect();
             }
             _ => {}
         }
         if assigned {
-            value.assigned.push((ASSIGNED.to_owned(), self.bound));
+            value.assigned.push(Target::always((ASSIGNED.to_owned(), self.bound)));
         }
         let before = self.names.iter().rev().find(|binding| binding.name == name).map(|binding| &binding.value);
         if mentions(init.to_token_stream(), name) {
@@ -468,14 +523,15 @@ impl Reader {
         path.path.get_ident()?;
         // A reborrow of a `Ui` may have another name, so a local is told by its binding alone.
         let written = text(ui);
-        let is_name = matches!(ui, Expr::Path(_));
         let Some(Value { id, field, assigned, .. }) = self.named(path).map(|binding| &binding.value) else {
-            return Some(Place { uis: vec![(written, 0)], source });
+            return Some(Place { uis: vec![Target::always((written, 0))], source });
         };
-        let suffix = written.strip_prefix(text(path).as_str());
-        let below = |(whole, binding): &Spot| suffix.map(|suffix| (format!("{whole}{suffix}"), *binding));
-        let own = field.as_ref().and_then(below).unwrap_or_else(|| (if is_name { String::new() } else { written.clone() }, *id));
-        Some(Place { uis: std::iter::once(own).chain(assigned.iter().filter_map(below)).collect(), source })
+        // The fields below the local, without its name.
+        let suffix = written.strip_prefix(text(path).as_str()).unwrap_or(&written);
+        let below = |(whole, binding): &Spot| (format!("{whole}{suffix}"), *binding);
+        let own = Target::always(field.as_ref().map_or_else(|| (suffix.to_owned(), *id), below));
+        let others = assigned.iter().map(|target| Target { spot: below(&target.spot), when: target.when.clone() });
+        Some(Place { uis: std::iter::once(own).chain(others).collect(), source })
     }
 }
 
@@ -625,9 +681,9 @@ impl<'ast> Visit<'ast> for Reader {
         let Sides { holds, fails } = sides(&branch.cond, &self.names);
         let then = self.scoped(|reader| {
             reader.visit_expr(&branch.cond);
-            reader.gather(|reader| reader.visit_block(&branch.then_branch))
+            reader.gather_in(&holds, |reader| reader.visit_block(&branch.then_branch))
         });
-        let other = self.gather(|reader| {
+        let other = self.gather_in(&fails, |reader| {
             if let Some((_, other)) = &branch.else_branch {
                 reader.visit_expr(other);
             }
@@ -648,22 +704,23 @@ impl<'ast> Visit<'ast> for Reader {
         let mut ways = Vec::new();
         for arm in &looked.arms {
             let mut fits = matched(&looked.expr, &arm.pat, &self.names);
-            let (guard, body) = self.scoped(|reader| {
+            let way = self.scoped(|reader| {
                 reader.bind_to(&subject, &arm.pat);
-                let guard = arm.guard.as_ref().map(|(_, guard)| sides(guard, &reader.names));
-                let body = reader.gather(|reader| {
+                if let Some((_, guard)) = &arm.guard {
+                    // With too many cases, the guard says nothing.
+                    let with_guard = fits.and(&sides(guard, &reader.names));
+                    fits = with_guard.unwrap_or_else(|| Sides { holds: std::mem::take(&mut fits.holds), fails: vec![Vec::new()] });
+                }
+                let when = cross(&passed, &fits.holds).unwrap_or_else(|| fits.holds.clone());
+                let body = reader.gather_in(&when, |reader| {
                     if let Some((_, guard)) = &arm.guard {
                         reader.visit_expr(guard);
                     }
                     reader.visit_expr(&arm.body);
                 });
-                (guard, body)
+                Way { when, body }
             });
-            if let Some(guard) = guard {
-                // With too many cases, the guard says nothing.
-                fits = fits.and(&guard).unwrap_or(Sides { holds: fits.holds, fails: vec![Vec::new()] });
-            }
-            ways.push(Way { when: cross(&passed, &fits.holds).unwrap_or(fits.holds), body });
+            ways.push(way);
             if let Some(rest) = cross(&passed, &fits.fails) {
                 passed = rest;
             }
@@ -746,20 +803,43 @@ impl<'ast> Visit<'ast> for Reader {
     }
 }
 
+/// The part of the head of a loop that [`breaks_in`] is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoopHead {
+    None,
+    /// The pattern of a `for` or of a `let` in a `while`. Braces in it hold the fields of a struct.
+    Pattern,
+    /// What comes after it, up to the braces of the body.
+    Value,
+}
+
 /// Adds the label of each `break` in the tokens of a macro, `None` for one without a label. `in_loop`: a loop of the macro is
-/// around them, which one without a label leaves.
+/// around them, which one without a label leaves. The tokens that a macro in them only quotes run nothing.
 fn breaks_in(tokens: TokenStream, in_loop: bool, labels: &mut BTreeSet<Option<Lifetime>>) {
     let mut tokens = tokens.into_iter().peekable();
-    // The next braces are the body of a loop.
-    let mut starts_loop = false;
+    let mut head = LoopHead::None;
+    // The token before is the first part of an operator such as `==` or `..=`.
+    let mut joint = false;
     while let Some(token) = tokens.next() {
+        let after_joint = std::mem::replace(&mut joint, matches!(&token, TokenTree::Punct(mark) if mark.spacing() == Spacing::Joint));
         match token {
             TokenTree::Group(group) => {
-                let body = starts_loop && group.delimiter() == Delimiter::Brace;
-                starts_loop &= !body;
+                let body = head == LoopHead::Value && group.delimiter() == Delimiter::Brace;
+                if body {
+                    head = LoopHead::None;
+                }
                 breaks_in(group.stream(), in_loop || body, labels);
             }
-            TokenTree::Ident(word) if word == "loop" || word == "while" || word == "for" => starts_loop = true,
+            TokenTree::Punct(mark) if mark.as_char() == '=' && !after_joint && !joint && head == LoopHead::Pattern => head = LoopHead::Value,
+            TokenTree::Ident(word) if is_quoting(&word) => {
+                if tokens.next_if(|next| matches!(next, TokenTree::Punct(mark) if mark.as_char() == '!')).is_some() {
+                    tokens.next_if(|next| matches!(next, TokenTree::Group(_)));
+                }
+            }
+            TokenTree::Ident(word) if word == "for" => head = LoopHead::Pattern,
+            TokenTree::Ident(word) if word == "loop" || word == "while" => head = LoopHead::Value,
+            TokenTree::Ident(word) if word == "let" && head == LoopHead::Value => head = LoopHead::Pattern,
+            TokenTree::Ident(word) if word == "in" && head == LoopHead::Pattern => head = LoopHead::Value,
             TokenTree::Ident(word) if word == "break" => {
                 let quote = tokens.next_if(|next| matches!(next, TokenTree::Punct(mark) if mark.as_char() == '\''));
                 let name = quote.and_then(|quote| match tokens.next() {
@@ -974,7 +1054,7 @@ impl Tally<'_> {
             };
             rest.nodes = nodes;
             match node {
-                Node::Show(shown) => sum = sum.saturating_add(usize::from(shown.place.meets(self.place))),
+                Node::Show(shown) => sum = sum.saturating_add(usize::from(shown.place.meets(self.place, known))),
                 Node::Branch(ways) if self.matters(node) => {
                     self.fork(ways, rest, sum, known);
                     return;
@@ -1053,7 +1133,7 @@ impl Tally<'_> {
     /// Whether `node` shows a dialog of the place on some way.
     fn shows(&self, node: &Node) -> bool {
         match node {
-            Node::Show(shown) => shown.place.meets(self.place),
+            Node::Show(shown) => shown.place.meets(self.place, &[]),
             Node::Branch(ways) => ways.iter().any(|way| way.body.iter().any(|node| self.shows(node))),
             Node::Loop { body, .. } => body.iter().any(|node| self.shows(node)),
             Node::Jump(_) => false,
@@ -1276,7 +1356,9 @@ fn told(cond: &Expr) -> Option<(&Expr, bool)> {
 fn fact(cond: &Expr, names: &[Binding]) -> Fact {
     let compared = |compared: &ExprBinary| {
         let (left, right) = (plain(&compared.left), plain(&compared.right));
-        let (looked, value) = if fixed(right, names) || builds_value(right) {
+        // `PICK == Some(row)` goes by `row`, although the build decides `PICK`.
+        let by_right = fixed(left, names) && matches!(right, Expr::Call(call) if !call.args.iter().all(|arg| fixed(arg, names)));
+        let (looked, value) = if fixed(right, names) || builds_value(right) && !by_right {
             (left, right)
         } else if fixed(left, &[]) || matches!(left, Expr::Call(call) if builds_value(left) && call.args.iter().all(|arg| fixed(arg, names))) {
             // `Tab::One == state.tab` looks at `state.tab`, and `Some(3) == state.row` at `state.row`.
