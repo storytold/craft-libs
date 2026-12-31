@@ -361,6 +361,10 @@ fn spot_action<P: Clone + Eq + Hash>(
             None => place(outside(layout, after, &moved)?, DockPlacement::group(false, None)),
         },
         DockSpot::Row { canvas, .. } => {
+            // The band is of the previous pass, and the row can go in beside a hidden panel instead.
+            if !permissions(canvas).accepts_splits {
+                return None;
+            }
             // The new row takes its room from the canvas, and the row below keeps its height.
             let mut rest = layout.clone();
             for panel in &moved {

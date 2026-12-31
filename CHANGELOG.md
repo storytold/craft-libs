@@ -62,8 +62,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-panels: a row dropped under the canvas goes in at the boundary the user sees
 
-- With a hidden row that shares a split with the canvas, a panel dropped on the boundary between the canvas and the row shown
-  under it goes in below the hidden row. It went above it, so the rows had another order once the hidden one showed again.
+- With a hidden row that shares a split with the canvas and takes frames beside it, a panel dropped on the boundary between the
+  canvas and the row shown under it goes in below the hidden row. It went above it, so the rows had another order once the
+  hidden one showed again.
 - The row under the canvas dropped on its own boundary stays where it is, also with hidden rows around it.
 
 ### craft-ui-contract, craft-ui-widgets, craft-automation: narrow forms and list rows keep their columns
