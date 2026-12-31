@@ -709,5 +709,13 @@ fn group_rows_are_filled_and_a_selected_group_in_hand_is_marked_weaker() {
     let [group, selected, property] = list_fills(false);
     assert!(group.len() > property.len(), "a group is filled, a property is not: {group:?} {property:?}");
     let [_, within, _] = list_fills(true);
-    assert!(within != selected, "the mark is weaker while the work is on a row under the group: {selected:?} {within:?}");
+    // a selected group keeps a mark over its own fill in both states, a weaker one while the work is under it
+    let mark = |cell: &[egui::Color32]| {
+        let mut own = group.clone();
+        cell.iter().copied().find(|fill| own.iter().position(|color| color == fill).map(|at| own.remove(at)).is_none())
+    };
+    let (Some(full), Some(weak)) = (mark(&selected), mark(&within)) else {
+        panic!("a selected group has its mark: {selected:?} {within:?}");
+    };
+    assert!(weak.a() > 0 && weak.a() < full.a(), "the mark is weaker while the work is on a row under the group: {full:?} {weak:?}");
 }
