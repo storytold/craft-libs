@@ -548,7 +548,12 @@ fn unreadable_maker_note(value: &craft_tiff::Value) -> Result<(), InventoryError
     if WITH_PREVIEWS.iter().any(|header| note.starts_with(header)) {
         return Err(InventoryError::Incomplete("cannot inspect maker-note previews".into()));
     }
-    if (0..note.len()).any(|at| METADATA.iter().any(|mark| note[at..].starts_with(mark))) {
+    // A record 2 dataset outside a Photoshop resource: its header, then as much text as it declares.
+    let dataset = |bytes: &[u8]| {
+        let [0x1c, 2, _, 0, length, text @ ..] = bytes else { return false };
+        *length > 0 && text.get(..usize::from(*length)).is_some_and(|text| text.iter().all(|&byte| byte >= b' '))
+    };
+    if (0..note.len()).any(|at| dataset(&note[at..]) || METADATA.iter().any(|mark| note[at..].starts_with(mark))) {
         return Err(InventoryError::Incomplete("unreadable maker note holds metadata".into()));
     }
     Ok(())
@@ -1325,8 +1330,7 @@ fn jxl_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilder
             b"brob" => {
                 let kind = payload.get(..4).ok_or_else(|| InventoryError::Unreadable("truncated JPEG XL brob box".into()))?;
                 if kind != b"Exif" && kind != b"xml " {
-                    TiffPreviews::check_gap(payload)?;
-                    continue;
+                    return Err(InventoryError::Incomplete("unsupported compressed JPEG XL box".into()));
                 }
                 let stream = payload.get(4..).ok_or_else(|| InventoryError::Unreadable("truncated JPEG XL brob box".into()))?;
                 let limit = MAX_BROB.min(builder.decode_limit());
@@ -1339,6 +1343,9 @@ fn jxl_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilder
                     jxl_add_xmp(builder, &data)?;
                 }
             }
+            // What rebuilds a losslessly converted JPEG: its other segments, IPTC and Extended XMP among
+            // them, compressed where a search cannot see them.
+            b"jbrd" => return Err(InventoryError::Incomplete("unsupported JPEG XL reconstruction data".into())),
             _ => TiffPreviews::check_gap(payload)?,
         }
     }
@@ -1927,7 +1934,9 @@ mod tests {
         assert_eq!(read(private).unwrap().exif.len(), 1);
         let packet = xmp("");
         let resource = b"8BIM\x04\x04\0\0\0\0\0\x06\x1c\x02\x5a\x00\x01A";
-        for hidden in [packet.as_bytes(), b"Exif\0\0II*\0", resource, &simple_jpeg(&packet)] {
+        // The start of an IPTC dataset, by chance, in binary data is not one.
+        read(b"HDRP\x02\x1c\x02\x5a\x00\x04\x00\x01\x02\x03").unwrap();
+        for hidden in [packet.as_bytes(), b"Exif\0\0II*\0", resource, &simple_jpeg(&packet), b"\x1c\x02\x5a\x00\x04Rome"] {
             assert!(matches!(read(&[private, hidden].concat()), Err(InventoryError::Incomplete(_))));
         }
         // These vendors keep pointers to previews in the note, so a damaged one is not passed over.
@@ -1985,6 +1994,12 @@ mod tests {
         assert_eq!(read(&unlinked).unwrap().xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet]);
         let inline = b"II*\0\x08\0\0\0\x01\0\x01\0\x03\0\x01\0\0\0\x07\0\0\0";
         assert_eq!(read(inline).unwrap().exif, [inline.to_vec()]);
+        // The bytes of a value that also link to a directory are ambiguous.
+        let mut shared = b"II*\0\x08\0\0\0\x01\0\x01\0\x01\0\x05\0\0\0\x16\0\0\0".to_vec();
+        shared.extend(32u32.to_le_bytes());
+        shared.extend([0; 6]);
+        shared.extend(b"\x01\0\xbb\x83\x07\0\x09\0\0\0\x32\0\0\0\0\0\0\0\x1c\x02\x5a\x00\x04Rome");
+        assert!(matches!(read(&shared), Err(InventoryError::Incomplete(_))));
         // A next field that no value covers is still a link to follow, or to refuse when it is broken.
         let mut linked =
             TiffWriter::new(ByteOrder::Little, false).write(&[IfdBuilder::new().with(tags::ISO_SPEED, Value::Short(vec![100]))]).unwrap();
@@ -1992,6 +2007,22 @@ mod tests {
         read(&linked).unwrap();
         linked[next] = 0xff;
         assert!(matches!(read(&linked), Err(InventoryError::Incomplete(_))));
+    }
+
+    #[test]
+    fn jxl_compressed_boxes_that_are_not_inspected_are_refused() {
+        use std::io::Write;
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
+        let read = |boxes: &[u8]| inventory(&[&b"\0\0\0\x0cJXL \r\n\x87\n"[..], boxes].concat());
+        // A JPEG kept losslessly has the segments that are not Exif or XMP in here, IPTC among them.
+        let segment = seg(0xed, b"Photoshop 3.0\08BIM\x04\x04\0\0\0\0\0\x0a\x1c\x02\x5a\x00\x04Rome\0");
+        let mut packed = Vec::new();
+        brotli::CompressorWriter::new(&mut packed, 4096, 9, 22).write_all(&[&b"Photoshop 3.1 8BIN Rome ".repeat(40), &segment[..]].concat()).unwrap();
+        assert!(!packed.windows(13).any(|bytes| bytes == b"Photoshop 3.0"), "the marker is only visible once decoded");
+        for hidden in [bx(b"jbrd", &packed), bx(b"brob", &[b"jumb", &packed[..]].concat())] {
+            assert!(matches!(read(&hidden), Err(InventoryError::Incomplete(_))));
+        }
+        assert_eq!(read(&bx(b"jxlc", &[0xff, 0x0a, 1, 2])), Ok(MetadataInventory::default()));
     }
 
     #[test]

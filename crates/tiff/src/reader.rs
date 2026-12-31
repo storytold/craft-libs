@@ -232,7 +232,9 @@ pub(crate) fn parse_unlinked(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, 
     ctx.inventory = true;
     ctx.unlinked = Some(first);
     let (ifd, _) = ctx.ifd(first, 0, 0)?;
-    Ok((Tiff { order, bigtiff: big, ifds: vec![ifd] }, ctx.complete))
+    // A value's bytes that also lead to a directory could be either.
+    let links = order.read_u32(data, end).is_some_and(|next| next != 0 && directory_entries(data, next.into(), order, big, opts.max_entries).is_ok());
+    Ok((Tiff { order, bigtiff: big, ifds: vec![ifd] }, ctx.complete && !links))
 }
 
 /// Parse one IFD at absolute `offset` whose value offsets (and child IFD pointers) are relative to
