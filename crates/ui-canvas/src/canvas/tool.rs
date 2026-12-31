@@ -573,6 +573,12 @@ impl<'a> ToolContext<'a> {
         }
     }
 
+    /// The view the canvas settles on after a tool pans to `view` ([`pan_view`](Self::pan_view)): clamped to the
+    /// document with Overscroll off, and `view` itself otherwise.
+    pub(crate) fn pan_clamped(&self, view: CanvasView) -> CanvasView {
+        self.navigation.as_ref().map_or(view, |navigation| super::clamped_scroll_bounds(view, self.view_target, navigation))
+    }
+
     /// [`set_view`](Self::set_view) for a change that eases to `view` as a zoom step
     /// ([`ZoomAnimation`](super::ZoomAnimation), [`spec::ZOOM_STEP`](crate::runtime::motion::spec::ZOOM_STEP)),
     /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. Returns the ease's

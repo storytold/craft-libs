@@ -614,7 +614,7 @@ impl ViewRequest {
 /// The Hand tool: a drag pans the view with the document under the pointer; a release while still moving glides on
 /// with [`FlickPan`] when Flick Panning is on, unless the drag scrolls all windows (the Scroll All Windows option, or
 /// Shift held at the press: no glide, as in the reference application, photocraft#16007); Escape during the drag puts
-/// the view back. It does not autoscroll.
+/// the view back. A wheel zoom or scroll during the drag stays, and the drag pans on from it. It does not autoscroll.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct HandTool {
@@ -622,14 +622,13 @@ pub struct HandTool {
     pub options: NavigationOptions,
     /// The view and pointer when the drag began.
     start: Option<(CanvasView, Pos2)>,
-    /// The view and pointer the drag maps from: `start`, rebased to the settled target when a wheel zoom lands
-    /// during the drag, so the next drag pans from the zoomed view instead of undoing it. `start` itself stays
-    /// the press-time view `cancel` restores.
+    /// The view and pointer the drag maps from: `start`, or the canvas's view and the last pointer once something else
+    /// (a wheel zoom or scroll, a page key) moved the view during the drag; a scroll replaces only the axis it moved.
+    /// `start` stays the view `cancel` restores.
     base: Option<(CanvasView, Pos2)>,
-    /// The zoom the drag last emitted through [`ToolContext::pan_view`], or the settled target's zoom at the press
-    /// before any drag, so a zoom that lands between drags is told from an ease still running at the press and from
-    /// the drag's own emission of the displayed zoom.
-    seen_zoom: Option<f64>,
+    /// The view the drag last set, or the canvas's target at the press before any drag: a target that differs from it
+    /// was moved by something else.
+    seen: Option<CanvasView>,
     /// The pointer at the previous drag pass: a drag step is the flick's input.
     last: Pos2,
     flick: FlickPan,
@@ -649,7 +648,7 @@ impl HandTool {
             options,
             start: None,
             base: None,
-            seen_zoom: None,
+            seen: None,
             last: Pos2::ZERO,
             flick: FlickPan::default(),
             birds_eye: None,
@@ -736,16 +735,35 @@ impl HandTool {
         cx.space().map_or(offset, |space| whole_device_pixels(offset, space.pixels_per_point))
     }
 
-    /// Rebases the drag mapping when the settled target's zoom moved since the last drag or release read it, to
-    /// `(target, last)`: the pan that follows applies from the last pointer, not the press, so it does not re-pan
-    /// what the drag already panned. A zoom still easing at the press leaves `start` the mapping, as before.
-    fn rebase_on_zoom(&mut self, cx: &ToolContext<'_>) {
-        let Some(space) = cx.space() else { return };
+    /// Maps the drag from the canvas's view and the last pointer when something else moved the view since the drag last
+    /// set it, so the pan keeps that move. The canvas's own clamp of the view the drag set is not such a move, and
+    /// neither is a zoom that was already easing at the press. A scroll of an upright view leaves the axis it did not
+    /// move as it was, so a drag past an edge on that axis still comes back from where the pointer went.
+    fn rebase_on_moved_view(&mut self, cx: &ToolContext<'_>) {
+        let (Some(space), Some(mut seen), Some((base, from))) = (cx.space(), self.seen, self.base.as_mut()) else { return };
         let target = space.target();
-        let changed = self.seen_zoom.is_some_and(|seen| seen > 0.0 && (target.zoom - seen).abs() > 1e-6 * seen);
-        self.seen_zoom = Some(target.zoom);
-        if changed {
-            self.base = Some((target, self.last));
+        seen.rect = target.rect;
+        let rezoomed = |zoom: f64| (target.zoom - zoom).abs() > 1e-6 * zoom;
+        let turned = (target.rotation - seen.rotation).abs() > 1e-6 || target.flip_x != seen.flip_x;
+        // Scrolls move by whole device pixels, so half of one tells them from rounding.
+        let scrolled_from = |view: CanvasView| {
+            let moved = target.map_vec(target.center - view.center).abs() * space.pixels_per_point;
+            (moved.x > 0.5, moved.y > 0.5)
+        };
+        let (set, settled) = (scrolled_from(seen), scrolled_from(cx.pan_clamped(seen)));
+        let (x, y) = (set.0 && settled.0, set.1 && settled.1);
+        if rezoomed(seen.zoom) || turned || ((x || y) && (rezoomed(base.zoom) || target.rotation.abs() > 1e-8)) {
+            (*base, *from) = (target, self.last);
+            return;
+        }
+        let offset = self.last - *from;
+        let remainder = offset - Self::drag_offset(offset, cx);
+        let origin = self.last - remainder;
+        if x {
+            (base.center.x, from.x) = (target.center.x, origin.x);
+        }
+        if y {
+            (base.center.y, from.y) = (target.center.y, origin.y);
         }
     }
 }
@@ -785,7 +803,7 @@ impl CanvasTool for HandTool {
         // During a zoom ease, a real drag still takes over from the currently displayed view.
         self.start = cx.space().map(|space| (if space.easing() { space.view } else { space.target() }, pointer.pos));
         self.base = self.start;
-        self.seen_zoom = cx.space().map(|space| space.target().zoom);
+        self.seen = cx.space().map(|space| space.target());
         self.last = pointer.pos;
         self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
             cx.space()
@@ -814,18 +832,15 @@ impl CanvasTool for HandTool {
             cx.request_repaint();
             return;
         }
-        if self.start.is_none() {
-            return;
-        }
-        self.rebase_on_zoom(cx);
-        let Some((view, from)) = self.base.or(self.start) else { return };
+        self.rebase_on_moved_view(cx);
+        let Some((view, from)) = self.base else { return };
         let delta = pointer.pos - self.last;
         self.last = pointer.pos;
         let mut next = view;
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         self.limit_pan(&view, &mut next, cx);
         cx.pan_view(next, self.scroll_all);
-        self.seen_zoom = Some(next.zoom);
+        self.seen = Some(next);
         self.flick.drag(pointer.time, delta);
         if delta != egui::Vec2::ZERO {
             cx.request_repaint();
@@ -837,14 +852,14 @@ impl CanvasTool for HandTool {
             overview.move_to(pointer.pos);
             self.start = None;
             self.base = None;
-            self.seen_zoom = None;
+            self.seen = None;
             cx.set_view(overview.restored());
             return;
         }
-        let Some((start_view, start_from)) = self.start.take() else { return };
-        self.rebase_on_zoom(cx);
-        let (view, from) = self.base.take().unwrap_or((start_view, start_from));
-        self.seen_zoom = None;
+        self.rebase_on_moved_view(cx);
+        self.start = None;
+        self.seen = None;
+        let Some((view, from)) = self.base.take() else { return };
         let mut next = view;
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         // The drag's own end, before the glide: the same limit the drag stops at.
@@ -872,7 +887,7 @@ impl CanvasTool for HandTool {
             cx.set_view(view);
         }
         self.base = None;
-        self.seen_zoom = None;
+        self.seen = None;
         self.flick.stop();
     }
 
