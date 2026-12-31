@@ -177,6 +177,26 @@ fn shortening_keeps_an_entry_at_the_cutoff() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// A process that opened the file before it was moved aside can write to it while it is shortened.
+#[test]
+fn shortening_keeps_an_entry_written_meanwhile() {
+    let dir = temp_dir("meanwhile");
+    let path = dir.join(earlier_name(TODAY));
+    let [older, latest, late, later] = ["older", "latest", "late", "later"].map(|message| entry("=== App 1 (unix 1)", message, ""));
+    std::fs::write(&path, older + &latest).expect("write the entries");
+    let writer = open(&path).expect("open the file");
+    let again = open(&path).expect("open the file again");
+    let max = u64::try_from(latest.len()).expect("a small number");
+    shorten_with(&path, max, || {
+        assert!(write_kept(&dir, TODAY, writer, &late).expect("write"), "the file still has its name");
+    })
+    .expect("shorten the file");
+    assert_eq!(read(path.clone()), format!("{latest}{late}"));
+    assert!(!write_kept(&dir, TODAY, again, &later).expect("write"), "the longer file has no name now");
+    assert_eq!(read(path), latest + &late);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // However old it is, the last crash before today stays; and a clock that jumped leaves no more days than a right one.
 #[test]
 fn the_nearest_day_stays_and_the_days_are_bounded() {
