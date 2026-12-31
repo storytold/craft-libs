@@ -229,14 +229,18 @@ fn a_parsed_flow_has_the_colours_of_its_text() {
         style("Half", "text", "", r##"fo:color="#0000ff" loext:opacity="50%""##),
     ]
     .concat();
-    let body = r#"<text:p><text:span text:style-name="Red">red</text:span><text:span text:style-name="Half">half<text:page-number text:select-page="current">1</text:page-number><text:ruby><text:ruby-base>base</text:ruby-base><text:ruby-text>top</text:ruby-text></text:ruby></text:span></text:p>"#;
+    let body = r#"<text:p><text:span text:style-name="Red">red</text:span><text:span text:style-name="Half">half<text:page-number text:select-page="current">1</text:page-number><text:ruby><text:ruby-base>base</text:ruby-base><text:ruby-text>top</text:ruby-text></text:ruby><text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>note</text:p></text:note-body></text:note></text:span></text:p>"#;
     let content = format!(
         "<office:document-content {NS_T} {LOEXT}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"
     );
     let flow = crate::text::parse(&package(&content, None)).unwrap();
-    let shown = drawn(&craft_flow::to_doc(&flow));
-    assert_eq!(shown.first(), Some(&run("red", RED, 0.0)));
-    assert!(shown.len() > 1 && shown.iter().skip(1).all(|(_, color, transparency)| (*color, *transparency) == (BLUE, 50.0)), "{shown:?}");
+    // The field, the ruby text and the note's reference are an object character each.
+    let shown: Vec<_> = drawn(&craft_flow::to_doc(&flow))
+        .into_iter()
+        .flat_map(|(text, color, transparency)| text.chars().map(|c| (c, color, transparency)).collect::<Vec<_>>())
+        .collect();
+    let expected: Vec<_> = "red".chars().map(|c| (c, RED, 0.0)).chain("half\u{FFFC}\u{FFFC}\u{FFFC}".chars().map(|c| (c, BLUE, 50.0))).collect();
+    assert_eq!(shown, expected);
 }
 
 /// ODF doesn't say what tracked formatting replaced, so the text as it is stands in for it: with the same fill.
