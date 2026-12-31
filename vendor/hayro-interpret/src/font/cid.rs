@@ -315,17 +315,20 @@ impl Type0Font {
         if self.to_unicode_is_cid_indexed {
             return of_any_length(cid);
         }
-        // Craft patch (unmapped codes): the entry of the code's own length first. Some files write
+        // Craft patch (unmapped codes): the bf entry of the code's own length first. Some files write
         // the entries with another length than the codes have; such an entry is this code's unless
         // a code of another length has the same value and a CID.
         to_unicode
             .lookup_bf_string_of_len(code.value, code.len)
-            .or_else(|| number(code.value, code.len))
             .or_else(|| {
                 let shared = (1..=4).any(|len| {
                     len != code.len && self.encoding.lookup_cid_code(code.value, len).is_some()
                 });
-                if shared { None } else { of_any_length(code.value) }
+                if shared {
+                    number(code.value, code.len)
+                } else {
+                    of_any_length(code.value)
+                }
             })
     }
 

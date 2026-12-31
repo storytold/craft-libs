@@ -499,9 +499,12 @@ impl CMap {
     }
 
     /// Craft patch (unmapped codes): whether a code of `byte_len` bytes lies in a codespace range,
-    /// with or without a CID. `false` for a `CMap` without codespace ranges.
+    /// with or without a CID. A CMap without its own ranges uses those of its base.
+    /// Returns `false` if no CMap in the chain has ranges or if the code does not fit.
     pub fn in_codespace(&self, code: u32, byte_len: u8) -> bool {
-        self.codespace_allows(code, byte_len, 0) == Some(true)
+        (1..=4).contains(&byte_len)
+            && code.checked_shr(u32::from(byte_len) * 8).unwrap_or(0) == 0
+            && self.codespace_allows(code, byte_len, 0) == Some(true)
     }
 
     /// PdfCraft patch (4): whether this level's bf entry for `code` was written with `byte_len`

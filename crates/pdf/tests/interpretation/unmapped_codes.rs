@@ -91,12 +91,13 @@ fn a_byte_that_is_no_code_is_stepped_over_alone() {
 }
 
 /// `UniJIS-UTF16-H` has no CID for U+E000 (two bytes) or U+1F600 (a surrogate pair, four bytes).
-/// Read one byte on, the text after them became other characters.
+/// `UniJIS-UTF16-V` inherits its codespace from `UniJIS-UTF16-H`.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn the_character_after_an_unmapped_code_is_drawn() {
-    let bracket = u32::from(glyph('「'));
-    for unmapped in ["E000", "D83DDE00"] {
-        assert_eq!(glyphs(&pdf("UniJIS-UTF16-H", &format!("{unmapped}300C")), TINY_GLYF), [0, bracket], "<{unmapped}> then 「");
+    for (encoding, codes, next) in
+        [("UniJIS-UTF16-H", "E000300C", '「'), ("UniJIS-UTF16-H", "D83DDE00300C", '「'), ("UniJIS-UTF16-V", "E0000041", 'A')]
+    {
+        assert_eq!(glyphs(&pdf(encoding, codes), TINY_GLYF), [0, u32::from(glyph(next))], "{encoding} <{codes}>");
     }
 }
