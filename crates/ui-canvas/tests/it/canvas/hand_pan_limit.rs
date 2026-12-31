@@ -696,6 +696,32 @@ fn a_wheel_scroll_at_a_half_pixel_drag_offset_stays_after_release() {
     }
 }
 
+/// An app that keeps the view's center in single precision rounds it after every frame. Far from the origin at a high
+/// zoom that rounding is not a scroll, and it does not add up in the drag.
+#[trial]
+fn a_hand_drag_ignores_the_rounding_of_a_center_kept_in_single_precision() {
+    let navigation = overscroll();
+    let drag = |rounds: bool| {
+        let mut rig = Rig::new(HandTool::new(navigation), navigation, None, Size::new(60_000.0, 40_000.0), 90.0);
+        let (from, by) = (Pos2::new(900.0, 400.0), Vec2::new(-7.3, 3.7));
+        rig.press(from);
+        let mut shown = rig.view();
+        for step in 1..=60 {
+            if rounds {
+                let mut kept = shown;
+                kept.center = Point::new(f64::from(shown.center.x as f32), f64::from(shown.center.y as f32));
+                rig.view.set(kept);
+            }
+            rig.tick(FRAME, vec![pointer::moved(from + by * step as f32)]);
+            shown = rig.view();
+        }
+        shown.center
+    };
+    let (exact, rounded) = (drag(false), drag(true));
+    assert!((exact.x - 30_000.0).abs() > 4.0, "setup: the drag pans the view: {exact:?}");
+    assert!((exact - rounded).hypot() * 90.0 < 0.01, "the drag pans by the pointer's distance: {exact:?} -> {rounded:?}");
+}
+
 /// Subpixel Hand moves add up while wheel scrolls move the view along the same axis.
 #[trial]
 fn a_hand_drag_keeps_subpixel_motion_during_consecutive_wheel_scrolls() {

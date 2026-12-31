@@ -745,9 +745,12 @@ impl HandTool {
         seen.rect = target.rect;
         let rezoomed = |zoom: f64| (target.zoom - zoom).abs() > 1e-6 * zoom;
         let turned = (target.rotation - seen.rotation).abs() > 1e-6 || target.flip_x != seen.flip_x;
-        // This tolerance absorbs single-precision rounding when measuring the scroll in device pixels.
+        // This tolerance absorbs single-precision rounding when measuring the scroll in device pixels. A host can also
+        // keep the center itself in single precision: the view the drag set then comes back with a rounded center.
         let scrolled_from = |view: CanvasView| {
-            let moved = target.map_vec(target.center - view.center).abs() * space.pixels_per_point;
+            let moved = |center: Point| target.map_vec(target.center - center).abs() * space.pixels_per_point;
+            let rounded = Point::new(f64::from(view.center.x as f32), f64::from(view.center.y as f32));
+            let moved = moved(view.center).min(moved(rounded));
             (moved.x > 0.05, moved.y > 0.05)
         };
         let (set, settled) = (scrolled_from(seen), scrolled_from(cx.pan_clamped(seen)));
