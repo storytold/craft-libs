@@ -286,7 +286,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-plugin-ui`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
 | Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-guard`, `craft-memory`, `craft-model-store`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-barcode`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
-| Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-owner-only`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-native-crash`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
+| Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-owner-only`, `craft-unix-connect`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-native-crash`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
 | Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `ci-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-ui-contract-tests`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
 Six crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, picture-window, file security, pipe, socket, job object, disk space and caret blink calls), `craft-appkit` (the AppKit, Core Graphics, CoreText, Accessibility and process memory calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration and font change calls), `craft-font-os-fontconfig` (the fontconfig calls that read its font set) and `craft-native-crash` (signal handlers and the Windows exception filter). The workspace lint table sets `unsafe_code = "forbid"`. These six crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs` and `changes.rs`; craft-native-crash allows it on its `unix`, `windows` and `tests` modules. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
@@ -2038,6 +2038,10 @@ Test kits the library crates' integration binaries share: components written wit
 | `text` | `TextField<C>` and `NumberField` on the text part | exists |
 | `tile_grid` | `Tile` and `ThumbnailSlider` | exists |
 | `value_drag` | `Slider`, `RangeSlider`, `AngleDial`, `PointPicker`, `ThumbRow`, on `ValueDrag` | exists |
+
+#### craft-unix-connect
+
+A connection to a Unix socket that ends at a time limit ([README](../crates/unix-connect/README.md)); empty on Windows and on the web. `craft-ipc`, `craft-ipp`, `craft-print` and `craft-wayland` connect with it. One module at the root; exists.
 
 #### craft-update
 
