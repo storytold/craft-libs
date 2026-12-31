@@ -322,6 +322,14 @@ Sanitization, animation fitting and numeric output policy remain caller-owned.
 
 `crates/evm` extracts Craft Anything `crates/formats/src/evm.rs` at `a31e995858f4312e0f1d59a007112da191ef2d26` (MIT OR Apache-2.0). Eight separate source-history ports preserve Brandon Thomas, Afloat, RRFZ and NetterSilver as primary authors with immutable source references. Synthetic EVM fixtures and deterministic mutation helpers come from the same app source; regression files retain their source provenance. Neutral errors and workspace integration are subsequent changes. No code execution or transaction behavior is imported.
 
+## STEP and Gaussian splat meshes
+
+`crates/mesh/src/step.rs` and `splat.rs` adapt el-j's EncoderCraft (MIT OR Apache-2.0):
+[`step.rs` at 17cb8b34](https://github.com/el-j/encoderCraft/blob/17cb8b3404b88e6af20603cc64a0e28fc16f48df/crates/spatial-io/src/step.rs) and
+[`splat.rs` at c9911b0b](https://github.com/el-j/encoderCraft/blob/c9911b0bf6dc2da5aaae2c3b1c9317d93bde86a1/crates/spatial-io/src/splat.rs), rewritten for `craft-mesh`'s `Scene` and `Limits`.
+EncoderCraft's notice for this code: "Copyright (c) 2026 ArtCraft Team and the EncoderCraft contributors", licensed MIT OR Apache-2.0,
+the licences of this repository (`LICENSE-MIT`, `LICENSE-APACHE`).
+
 ## XFDF field reader
 
 `crates/xfdf` extracts PDFCraft field reading from #5937 refresh `cb564fd827f572818e9ddb0ea5989a432b1f39fd` (MIT OR Apache-2.0). App-side annotation and form policy remains local; source history is retained in the original repository.
