@@ -1779,10 +1779,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let ruled = self.ruled(&cx.env, false, names);
         let name = cx.env.resolve(&parts_name(cx.label(), cx.field_label())).as_str().to_owned();
-        let text =
-            if self.shows_blank(Some(value)) && !self.derives(Some(value)) { BLANK.to_owned() } else { self.rest_text(value, &ruled, &cx.env) };
-        let unit = self.painted_unit(&cx.env.units(), Some(value)).map(|unit| cx.env.resolve(&unit).as_str().to_owned());
-        let parts = [Some(name), Some(text), unit];
+        // A value that holds no number reads as the dash a face of its own paints, with no unit.
+        let shown = Some(self.rest_text(value, &ruled, &cx.env))
+            .filter(|text| !text.is_empty() && (!self.shows_blank(Some(value)) || self.derives(Some(value))));
+        let unit = self.painted_unit(&cx.env.units(), Some(value)).filter(|_| shown.is_some());
+        let unit = unit.map(|unit| cx.env.resolve(&unit).as_str().to_owned());
+        let parts = [Some(name), Some(shown.unwrap_or_else(|| BLANK.to_owned())), unit];
         let said: Vec<String> = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
         announce(&cx.response.ctx, said.join(" "), Politeness::Polite);
     }

@@ -567,11 +567,11 @@ impl State {
         } else {
             let last = &self.last;
             // Whether a scroll region under the pointer takes the running gesture, or moved without the wheel (Page Down, a
-            // glide to a row).
+            // glide to a row). A region whose content now fits registers no more, so the pass before says which took it.
             let scrolled = || {
-                last.iter().filter(|taker| taker.scrolls && at.is_some_and(|at| taker.rect.contains(at))).any(|taker| {
-                    self.gesture.owner == Some(taker.owner)
-                        || before.iter().find(|old| old.owner == taker.owner).is_some_and(|old| old.room != taker.room)
+                before.iter().filter(|old| old.scrolls && at.is_some_and(|at| old.rect.contains(at))).any(|old| {
+                    self.gesture.owner == Some(old.owner)
+                        || last.iter().find(|taker| taker.owner == old.owner).is_some_and(|taker| taker.room != old.room)
                 })
             };
             self.brought.retain(|id| over.iter().any(|(owner, _)| *owner == *id));
