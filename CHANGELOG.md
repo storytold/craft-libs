@@ -30,6 +30,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   place where it held the thumb. Before, it moved back as soon as the pointer turned around. A view that the app moves
   during the drag is kept, and the drag goes on from it.
 
+### craft-image-codecs: JPEG XL export writes readable files for grain beside blank areas
+
+- A picture with film grain, a photo or a hatch beside a large blank area could be exported to a JPEG XL file that did
+  not open, and the export reported success. New exports open with the pixels that were exported. A damaged file from an
+  earlier version stays damaged: export the picture again.
+- The crate pins `zune-jpegxl` 0.5.3, which needs `zune-core` 0.5.4. An app that takes this version updates both in its
+  `Cargo.lock`. No public item changes.
+
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
 - `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
