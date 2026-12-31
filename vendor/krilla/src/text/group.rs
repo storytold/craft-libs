@@ -491,3 +491,35 @@ fn check_text_span_prop(
         pdf_font.set_codepoints(pdf_glyph, text.to_string(), glyph.location());
     }
 }
+
+/// Add the glyphs of a run inside a replacement text to the font, and map those that have no
+/// codepoints yet to their own text, for readers that ignore the replacement.
+///
+/// The first glyph of a cluster gets the mapping, and the others only with
+/// `requires_codepoints`, as in [`GlyphSpanner`]. A glyph with an empty range is left without
+/// one, so that a use of it outside the replacement can still set it.
+pub(crate) fn map_replaced_glyphs(
+    glyphs: &[impl Glyph],
+    text: &str,
+    requires_codepoints: bool,
+    context_color: rgb::Color,
+    font_container: &mut FontContainer,
+) {
+    let mut previous_range = None;
+    for glyph in glyphs {
+        let (identifier, pdf_glyph) =
+            font_container.add_glyph(ColoredGlyph::new(glyph.glyph_id(), context_color));
+        let pdf_font = font_container.get_from_identifier_mut(identifier).unwrap();
+
+        let range = glyph.text_range();
+        let first = previous_range.as_ref() != Some(&range);
+        if !range.is_empty()
+            && (first || requires_codepoints)
+            && pdf_font.get_codepoints(pdf_glyph).is_none()
+        {
+            let codepoints = text[range.clone()].to_string();
+            pdf_font.set_codepoints(pdf_glyph, codepoints, glyph.location());
+        }
+        previous_range = Some(range);
+    }
+}
