@@ -1,8 +1,10 @@
 //! Where a collection's items come from: the data traits and the one way to show a slice.
 
 use crate::columns::ColumnKey;
+use crate::extent_cache::ExtentKey;
 use crate::item_layout::ItemLayout;
 use crate::nav::NavOutline;
+use crate::row_plan::ContentHash;
 use crate::scroll::ScrollPos;
 use emath::{Rect, Vec2};
 use std::borrow::Cow;
@@ -20,6 +22,23 @@ pub enum SizeHint {
     /// A size the app gives, in points.
     Rect(Vec2),
 }
+
+/// What a source knows of the height of an entry, for a collection whose rows a [`RowWindow`](crate::RowWindow) places.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum RowExtent {
+    /// The height of the entry as it is painted, in points.
+    Exact(f32),
+    /// The entry is not measured yet for the key it was asked for. It is about `guess` points high: the scroll bar counts
+    /// it so, and nothing is painted by it.
+    Pending {
+        /// The guess, which counts as one point where it is not above 0.
+        guess: f32,
+    },
+}
+
+/// The guess for an entry whose source says nothing of its height: a few lines of text.
+const GUESS: f32 = 48.0;
 
 /// The order a collection shows its entries in. The library never owns the data.
 pub trait DisplayOrder<K> {
@@ -121,6 +140,31 @@ pub trait ItemSource<K>: DisplayOrder<K> {
     /// The size entry `at` wants.
     fn size_hint(&self, _at: usize) -> SizeHint {
         SizeHint::Auto
+    }
+
+    /// The height of entry `at` laid out by `key`, or that it is not known. Only a collection whose rows a
+    /// [`RowWindow`](crate::RowWindow) places asks, of the entries near its view, so a source may look it up in a cache. By
+    /// default it is the height the [`size_hint`](Self::size_hint) gives, and pending without one.
+    fn extent(&self, at: usize, _key: &ExtentKey) -> RowExtent {
+        match self.size_hint(at) {
+            SizeHint::Height(height) => RowExtent::Exact(height),
+            SizeHint::Rect(size) => RowExtent::Exact(size.y),
+            SizeHint::Auto | SizeHint::Aspect(_) => RowExtent::Pending { guess: GUESS },
+        }
+    }
+
+    /// What entry `at` shows, as a hash. A row window then notices by itself that an entry near the view changed, and finds
+    /// its height again when the collection goes back to a width it had. `None`, the default, does neither: the app marks an
+    /// entry that changed ([`ListWindow::mark_pending`](crate::ListWindow::mark_pending)).
+    fn content(&self, _at: usize) -> Option<ContentHash> {
+        None
+    }
+
+    /// Measures entry `at` as laid out by `key` now, in the frame, for the few rows a frame has time for
+    /// ([`RowWindow::budget`](crate::RowWindow::budget)): a row that grows while it is written. `None`, the default, leaves
+    /// it to whoever takes the window's work ([`RowWindow::take_work`](crate::RowWindow::take_work)).
+    fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<f32> {
+        None
     }
 
     /// Every row is auto-height, every key is unique, and `index_of` looks up a key without

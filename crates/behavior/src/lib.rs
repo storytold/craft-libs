@@ -56,6 +56,7 @@ pub mod quantity;
 pub mod role_rule;
 mod row_order;
 pub mod row_plan;
+pub mod row_window;
 pub mod scroll;
 pub mod selection;
 pub mod sense;
@@ -105,7 +106,7 @@ pub use input::Input;
 pub use intent::{AccessRequest, EditCommand, Granularity, Intent, MoveMods, NavMove, TextPos};
 pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout, TileNav};
 pub use item_marquee::{MarqueeMode, MarqueeSelect};
-pub use item_source::{DisplayOrder, ItemSource, Keyed, Outline, SizeHint, keyed};
+pub use item_source::{DisplayOrder, ItemSource, Keyed, Outline, RowExtent, SizeHint, keyed};
 pub use keys::{CopyKeys, DropOperation, KeyRole, ReorderKeys};
 pub use label_column::{LabelColumn, LabelPlacement};
 pub use layout_memory::SizeTween;
@@ -132,6 +133,7 @@ pub use row_plan::{
     BlockExtent, ContentHash, FixedPart, FlowItem, KeyMismatch, KeyedExtent, MeasureId, MeasureParts, NestedBlocks, PlanBlock, PlanExtent, PlanMemo,
     RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap,
 };
+pub use row_window::{Arranged, Placeholder, RowWindow, RowWork, Showing};
 pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};
 pub use selection::{
     CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, PlacedSelection, Positions, RowAt, Selection, SelectionChange,

@@ -1,6 +1,7 @@
 //! Item geometry: where each item of a collection sits for a scroll offset and viewport.
 
 use crate::columns::{ColumnKey, GridSection, GridView};
+use crate::extent_index::ExtentIndex;
 use crate::item_source::{DisplayOrder, ItemSource, SizeHint};
 use crate::nav::NavShape;
 use crate::scroll::ScrollPos;
@@ -122,6 +123,16 @@ pub trait ItemLayout {
 
     /// Takes the measured heights of the auto items: `heights(at)` is `None` before the item's first measure.
     fn measured(&mut self, _heights: &dyn Fn(usize) -> Option<f32>) {}
+
+    /// The layout of rows of these heights, `width` wide, one below the other, for a collection whose rows a
+    /// [`RowWindow`](crate::RowWindow) places; `None`, the default, for a layout that cannot place them so. Only the rows
+    /// `built`, ascending, take a hit: the others are not on screen, or a placeholder stands for them.
+    fn of_extents(_extents: &ExtentIndex, _width: f32, _built: &[usize]) -> Option<Self>
+    where
+        Self: std::marker::Sized,
+    {
+        None
+    }
 
     /// Restores the measured heights by position for a layout with an indexed, all-auto source.
     /// Returns whether it accepted the measurements, and calls `heights` only if it needs them.

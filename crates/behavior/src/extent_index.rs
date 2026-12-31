@@ -167,7 +167,7 @@ impl ExtentIndex {
 }
 
 /// The extent a row keeps for a given one: from 0 to the greatest, a whole number of units.
-fn stored(extent: f32) -> f32 {
+pub(crate) fn stored(extent: f32) -> f32 {
     if extent > 0.0 { ((f64::from(extent.min(MAX_EXTENT)) * UNITS_PER_POINT).round() / UNITS_PER_POINT) as f32 } else { 0.0 }
 }
 

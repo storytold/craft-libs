@@ -1,7 +1,10 @@
 //! Helpers for the tests of code that builds on this crate.
 
+use crate::extent_cache::ExtentKey;
+use crate::item_source::ItemSource;
 use crate::list_window::{BuiltRows, PlacedRow};
 use crate::row_plan::{MeasureId, TextExtent, TextMeasure, TextSpec, TextWrap, is_line_break};
+use crate::row_window::RowWindow;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
@@ -59,6 +62,30 @@ impl TextMeasure for MonospaceMeasure {
     fn identity(&self) -> MeasureId {
         self.id
     }
+}
+
+/// Gives heights to up to `most` rows that `window` asks for, as `measure` finds them by the row's position in `source` and
+/// what it is laid out by: a worker that answers at once. How many it measured.
+pub fn measure_rows<K: Clone + Eq + Hash>(
+    window: &mut RowWindow<K>,
+    source: &(impl ItemSource<K> + ?Sized),
+    most: usize,
+    mut measure: impl FnMut(usize, &ExtentKey) -> f32,
+) -> usize {
+    let Some(work) = window.take_work(source, most) else { return 0 };
+    for key in &work.keys {
+        if let Some(at) = window.list().index_of(key) {
+            window.answer(&work, key, source.content(at), measure(at, &work.extent_key));
+        }
+    }
+    work.keys.len()
+}
+
+/// The rows a collection painted, for [`moved_rows`]: each with its top edge from the view's top edge and its height, from
+/// position `first` on with none between them left out.
+pub fn painted_rows<K>(first: usize, rows: impl IntoIterator<Item = (K, f64, f32)>) -> BuiltRows<K> {
+    let rows: Vec<PlacedRow<K>> = rows.into_iter().map(|(key, top, extent)| PlacedRow { key, top, extent, stamp: 0 }).collect();
+    BuiltRows { range: first..first + rows.len(), rows }
 }
 
 /// The rows that moved although a [`ListWindow`](crate::ListWindow) promises they do not, by the windows painted `before`

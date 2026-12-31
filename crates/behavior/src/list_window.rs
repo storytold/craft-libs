@@ -44,6 +44,11 @@ impl<K> RowEntry<K> {
     pub fn pending(key: K, guess: f32) -> Self {
         Self { key, extent: if guess > 0.0 { guess } else { LEAST_GUESS }, stamp: None }
     }
+
+    /// A row with this measurement.
+    pub(crate) fn measured(key: K, measured: &Measurement) -> Self {
+        Self::exact(key, measured.extent, measured.stamp)
+    }
 }
 
 /// A row's measured extent, for [`ListWindow::set_extent`].
@@ -600,6 +605,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     pub fn start_attached(mut self, on: bool) -> Self {
         self.start_attached = on;
         self
+    }
+
+    /// The length of the view, in points.
+    pub fn view(&self) -> f64 {
+        self.view
     }
 
     /// The number of rows.

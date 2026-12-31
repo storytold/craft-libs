@@ -168,6 +168,26 @@ impl MemoryExtentCache {
         self.len() == 0
     }
 
+    /// Keeps the extent of a row that was not measured from a [`RowPlan`](crate::RowPlan), as `put` keeps one that was. The
+    /// caller vouches that `extent` is what `content` takes when it is laid out by `key`. One that no row can have (below
+    /// 0, above 2^40 or not a number) is not kept.
+    pub fn remember(&mut self, content: ContentHash, key: &ExtentKey, extent: f32) {
+        if !(0.0..=MAX_EXTENT).contains(&extent) {
+            return;
+        }
+        let rows = self.rows;
+        if let Some(table) = self.table(key) {
+            table.put(content, extent, rows);
+            return;
+        }
+        if self.tables.len() >= self.keys {
+            self.tables.remove(0);
+        }
+        let mut table = Table::new(*key);
+        table.put(content, extent, rows);
+        self.tables.push(table);
+    }
+
     /// The table of `key`, which is now the one used last.
     fn table(&mut self, key: &ExtentKey) -> Option<&mut Table> {
         let at = self.tables.iter().rposition(|table| table.key == *key)?;
@@ -268,17 +288,7 @@ impl ExtentCache for MemoryExtentCache {
     }
 
     fn put(&mut self, extent: &KeyedExtent) {
-        let rows = self.rows;
-        if let Some(table) = self.table(extent.key()) {
-            table.put(extent.content(), extent.extent(), rows);
-            return;
-        }
-        if self.tables.len() >= self.keys {
-            self.tables.remove(0);
-        }
-        let mut table = Table::new(*extent.key());
-        table.put(extent.content(), extent.extent(), rows);
-        self.tables.push(table);
+        self.remember(extent.content(), extent.key(), extent.extent());
     }
 }
 

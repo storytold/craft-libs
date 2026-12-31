@@ -29,6 +29,8 @@ pub struct ExtentLayout {
     /// The width of each row up to the last that is as wide as it measured (`set_fit`), `NO_FIT` for the others: an index
     /// for its cheap clone, not for its sums.
     fits: ExtentIndex,
+    /// The rows that take a hit, ascending; all without this.
+    built: Option<Arc<[usize]>>,
 }
 
 /// The entry of a row as wide as the rows are, above every width: the greatest extent an index keeps.
@@ -41,7 +43,7 @@ impl ExtentLayout {
     /// The index must have as many rows as the collection's source. With more, the collection asks the source for rows it
     /// does not have; with fewer, the last rows of the source never show.
     pub fn new(extents: ExtentIndex, width: f32) -> Self {
-        Self { extents, width, columns: Arc::new([]), column_lead: 0.0, tree: false, auto: false, fits: ExtentIndex::default() }
+        Self { extents, width, columns: Arc::new([]), column_lead: 0.0, tree: false, auto: false, fits: ExtentIndex::default(), built: None }
     }
 
     /// Rows as tall as they measure themselves, for a caller that keeps no heights of its own: the item step measures the
@@ -94,6 +96,10 @@ impl ItemLayout for ExtentLayout {
         ScrollPos { x: f64::from(self.width), y: self.extents.total() }
     }
 
+    fn of_extents(extents: &ExtentIndex, width: f32, built: &[usize]) -> Option<Self> {
+        Some(ExtentLayout { built: Some(built.into()), ..ExtentLayout::new(extents.clone(), width) })
+    }
+
     fn visible(&self, offset: ScrollPos, view: Vec2, out: &mut Vec<usize>) {
         out.extend(self.extents.span(offset.y, offset.y + f64::from(view.y)));
     }
@@ -105,6 +111,9 @@ impl ItemLayout for ExtentLayout {
 
     fn hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
         let (at, _) = self.extents.at(f64::from(point.y) + offset.y)?;
+        if self.built.as_ref().is_some_and(|built| built.binary_search(&at).is_err()) {
+            return None;
+        }
         // A row as wide as it measured takes no point past its end.
         self.fit(at).is_none_or(|fit| f64::from(point.x) + offset.x < f64::from(fit.min(self.width))).then_some(at)
     }
