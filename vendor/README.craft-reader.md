@@ -305,7 +305,10 @@ Hostile-input bounds (CodeRabbit findings):
   are refused, and a declared count longer than the data is refused before any entry is
   inserted, so a tiny stream cannot declare billions of entries.
 - Each object stream's `/N` header pairs are parsed once per document and cached beside its
-  decoded data, instead of on every compressed-object lookup.
+  decoded data, instead of on every compressed-object lookup. Both are kept by the number of the
+  stream and the offset that the table has for it, so after a repair the copy that the rebuilt table
+  found is read, and an object whose read repairs the table is looked up again in the rebuilt one
+  (`Craft patch (repaired object streams)`).
 - An embedded JBIG2 page over the document's pixel limit (2^28 by default) is refused before the output buffer is allocated,
   and that buffer is reserved fallibly (`Bitmap::reinitialize` allocates before touching the
   existing bitmap, so a failed reservation leaves it intact). A `JBIG2Globals` stream with an image filter is
@@ -682,6 +685,18 @@ and `end_text_object` are called at `BT` and `ET` (a text object without an `ET`
 the glyphs of each `Tj`, `TJ`, `'` and `"`. `TextShow` holds the operator's text knockout (`TK` of a
 graphics state parameter dictionary, ISO 32000-2 §9.3.8) and the constant alpha that it fills with
 and that it strokes with, if it does. All four default to no-ops. Tests: `text_operator_tests`.
+A device whose `groups_text_fill_and_stroke` returns `true` gets text of rendering modes 2 and 6 in
+the implicit knockout group of a fill and a stroke (ISO 32000-2 §11.7.4.4): one
+group for the operator with text knockout on, and one for each glyph with it off. `hayro`'s renderer
+and the PDF reader of `craft-prepress` do. The default is `false`, for a device that composites the
+two itself. A fill and a stroke of which one paints nothing (`paints_nothing` in
+`interpret/path.rs`: the `None` colorant, or overprinting on a plate it has no ink for) have no group
+for paths or with text knockout off. With text knockout on, all glyphs of the operator share a group
+for the passes that mark the page. A pass that paints nothing runs outside the group, and there is
+no group when neither pass marks the page. A color of an `Indexed` space over the `None` colorant
+paints nothing either (`ColorSpace::is_none`).
+Tests: `text_operator_tests`, `crates/pdf/tests/text_fill_stroke.rs`, `crates/pdf/tests/plates.rs`
+and `crates/prepress/tests/flatten_pdf.rs`.
 
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
@@ -861,7 +876,7 @@ A craft-libs patch, labeled `Craft patch (knockout groups)` in code comments of 
 
 `hayro`'s renderer draws each element once (`Renderer::paint_path`), so a render budget (`RenderSettings::max_coverage`) has room for all of an element or for none. A path goes straight into the group where that gives the same pixels. A group that blends in DeviceCMYK is drawn on canvases of its own, and inside a knockout group a third pass there finds its shape; the bands it is drawn in are a third smaller for that. Its color and its shape are two draws, so `RenderContext::room_to_draw_twice` tells first whether both fit the budget. 
 
-The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases.
+The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases. A paint in the `None` colorant is not drawn at all (`is_none_color`), so it has no shape in a group or in a cell (§8.6.6.4). That includes the text of an uncolored cell: `StencilPatternDevice` in `hayro-interpret` hands on glyphs in the paint of the pattern (`Craft patch (uncolored cells)`), as it does paths. Before, they had the initial black (`crates/pdf/tests/text_fill_stroke.rs`).
 
 The transparent frame of a Type 3 glyph's image (`GLYPH_IMAGE_FRAME`) is told from the image by its alpha alone. In a knockout group an image whose alpha is not shape is therefore drawn without the frame, as it is outside a glyph (`Renderer::prepare_raster`).
 
@@ -874,3 +889,7 @@ A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `ha
 ## Text of an embedded Identity CID font without /ToUnicode (PdfCraft #1699)
 
 Ported from storytold/pdfcraft#1901. `Type0Font::char_code_to_unicode` in hayro-interpret `font/cid.rs` ends in `unicode_from_embedded_glyph` (marked `PdfCraft patch`): for an embedded OpenType/TrueType program, when `/ToUnicode` and the UCS2 CMap give nothing for a code, the glyph the code draws (CID, then `/CIDToGIDMap`) is looked up in the font's own `cmap`, reversed once per font; a symbol (3,0) `cmap` gives no text, controls and Private Use Area code points are skipped and the lowest code point wins when several share a glyph. It applies to every character collection, Adobe-Identity included. Tests: `crates/pdf/tests/interpretation/embedded_font_text.rs`.
+
+## PNG palettes that end inside a color
+
+A craft-libs patch, labeled `Craft patch (PNG palettes)` in code comments of `vello_common`. `png` 0.18 panics when it expands a palette that ends inside a color. `Pixmap::from_png` returns an error for an indexed PNG with such a palette. The `vello_cpu` paints example calls this function to load an image for a pattern. Test: `pixmap::pdfcraft_tests::a_png_with_a_cut_palette_is_an_error` in `vello_common`.

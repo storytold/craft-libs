@@ -17,7 +17,9 @@ use std::io::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use winprint::printer::{DxgiPrintContextError, GdiPdfPrinter, GdiPdfPrinterError, JobStatus, PrinterDevice, WinPdfPrinter, WinPdfPrinterError};
-use winprint::ticket::document::{NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, reader::ParsableXmlDocument as _};
+use winprint::ticket::document::{
+    NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, WithScoredProperties as _, reader::ParsableXmlDocument as _,
+};
 use winprint::ticket::{
     FeatureOptionPack as _, FeatureOptionPackWithPredefined as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder,
 };
@@ -98,15 +100,22 @@ pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {
 /// that name or its PrintCapabilities can't be read.
 pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {
     let media = media_options_named(name);
-    ticket::paper_catalog(media.iter().map(media_offer))
+    ticket::paper_catalog(media_offers(&media))
 }
 
 pub(crate) fn paper_choices_named(printer: &str) -> Vec<WindowsPaperChoice> {
-    let media = media_options_named(printer);
+    paper_choices(printer, &media_options_named(printer))
+}
+
+/// The choices of the queue `printer` whose driver has the paper options `media`.
+fn paper_choices(printer: &str, media: &[PageMediaSize]) -> Vec<WindowsPaperChoice> {
     let mut papers: Vec<WindowsPaperChoice> = Vec::new();
-    for option in &media {
-        let Some(paper) = media_offer(option).paper() else { continue };
+    for (option, offer) in media.iter().zip(media_offers(media)) {
+        // A form has both of its sides from the driver; a paper with one is used by its size.
+        let complete = media_micrometres(option) == (offer.width, offer.height);
+        let Some(paper) = offer.paper() else { continue };
         let form = paper_identity(option)
+            .filter(|_| complete)
             .filter(|identity| media.iter().filter(|option| paper_identity(option).as_ref() == Some(identity)).count() == 1)
             .map(|(namespace, name)| WindowsPaperForm {
                 printer: printer.into(),
@@ -141,9 +150,41 @@ fn media_micrometres(media: &PageMediaSize) -> (u32, u32) {
     (size.width_in_micron(), size.height_in_micron())
 }
 
-fn media_offer(m: &PageMediaSize) -> ticket::MediaOffer<'_> {
+/// The driver's paper options, with the standard size for one it gives one side of
+/// ([`ticket::completed_sizes`]).
+fn media_offers(media: &[PageMediaSize]) -> Vec<ticket::MediaOffer<'_>> {
+    let mut offers: Vec<ticket::MediaOffer<'_>> = media
+        .iter()
+        .map(|m| {
+            let (width, height) = media_micrometres(m);
+            ticket::MediaOffer { width, height, display_name: m.display_name(), standard_name: m.as_predefined_name().map(|n| format!("{n:?}")) }
+        })
+        .collect();
+    let papers: Vec<Paper<'_>> = media.iter().map(media_paper).collect();
+    for (index, (width, height)) in ticket::completed_sizes(&papers, |index| readable_keyword(&media[index])) {
+        (offers[index].width, offers[index].height) = (width, height);
+    }
+    offers
+}
+
+/// The option as a job compares it with its sheet ([`ticket::matching_paper`]).
+fn media_paper(m: &PageMediaSize) -> Paper<'_> {
     let (width, height) = media_micrometres(m);
-    ticket::MediaOffer { width, height, display_name: m.display_name(), standard_name: m.as_predefined_name().map(|n| format!("{n:?}")) }
+    Paper { width, height, name: m.display_name(), keyword: paper_identity(m).is_some_and(|(namespace, _)| namespace == NS_PSK) }
+}
+
+/// The option's Print Schema keyword, if it has no Print Schema `PSWidth` or `PSHeight` scored
+/// property and every supplied media side is a whole number independent of the ticket.
+fn readable_keyword(m: &PageMediaSize) -> Option<&str> {
+    if ["PSWidth", "PSHeight"].into_iter().any(|side| m.option().get_scored_property(side, Some(NS_PSK)).is_some()) {
+        return None;
+    }
+    let readable = ["MediaSizeWidth", "MediaSizeHeight"].into_iter().all(|side| {
+        m.option()
+            .get_scored_property(side, Some(NS_PSK))
+            .is_none_or(|side| side.parameter_ref.is_none() && side.value.as_ref().and_then(|value| value.integer()).is_some())
+    });
+    paper_identity(m).filter(|(namespace, _)| readable && *namespace == NS_PSK).map(|(_, keyword)| keyword)
 }
 
 fn paper_identity(media: &PageMediaSize) -> Option<(&str, &str)> {
@@ -248,15 +289,15 @@ pub(crate) fn paper_catalog(name: &str) -> Option<crate::WindowsPaperCatalog> {
     };
     crate::xml::parse(std::str::from_utf8(&xml).ok()?).ok()?;
     let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&xml).ok()? };
-    let papers = capabilities
-        .page_media_sizes()
-        .filter(|media| {
-            let size = media.size();
-            !size.is_roll() && size.width_in_micron() != 0 && size.height_in_micron() != 0
-        })
+    let media: Vec<PageMediaSize> = capabilities.page_media_sizes().collect();
+    let sizes: Vec<(u32, u32)> = media_offers(&media).iter().map(|offer| (offer.width, offer.height)).collect();
+    let papers = media
+        .into_iter()
+        .zip(sizes)
+        .filter(|(_, (width, height))| *width != 0 && *height != 0)
         .take(MAX_CATALOG_PAPERS)
         .enumerate()
-        .map(|(index, media)| catalog_paper(&device, media, index < MAX_CATALOG_MARGIN_QUERIES))
+        .map(|(index, (media, size))| catalog_paper(&device, media, size, index < MAX_CATALOG_MARGIN_QUERIES))
         .collect();
     Some(crate::WindowsPaperCatalog { default_key: default_media_key(&device), papers })
 }
@@ -282,9 +323,7 @@ pub(crate) fn paper_sizes(name: &str) -> Option<Vec<crate::WindowsPaperSize>> {
     })
 }
 
-fn catalog_paper(device: &PrinterDevice, media: PageMediaSize, ask_margins: bool) -> crate::WindowsPaper {
-    let size = media.size();
-    let (width, height) = (size.width_in_micron(), size.height_in_micron());
+fn catalog_paper(device: &PrinterDevice, media: PageMediaSize, (width, height): (u32, u32), ask_margins: bool) -> crate::WindowsPaper {
     let key = media.option().name.as_ref().map(|name| name.local_name.clone()).unwrap_or_default();
     let name = media.display_name().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(&key).to_owned();
     let margins = if ask_margins {
@@ -491,13 +530,7 @@ fn driver_ticket(
     let media = if let Some(form) = form {
         Some(resolve_paper_form(&medias, form, device.name(), sheet, job.scaling)?)
     } else {
-        let papers: Vec<Paper<'_>> = medias
-            .iter()
-            .map(|m| {
-                let (width, height) = media_micrometres(m);
-                Paper { width, height, name: m.display_name(), keyword: paper_identity(m).is_some_and(|(namespace, _)| namespace == NS_PSK) }
-            })
-            .collect();
+        let papers: Vec<Paper<'_>> = medias.iter().map(media_paper).collect();
         ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i))
     };
     let wanted = match (media, job.scaling) {
@@ -1157,6 +1190,45 @@ pub(crate) mod tests {
         let notice = queue_receipt(native);
         assert_eq!(notice.job_id, Some(JobId::Windows(73)));
         assert_eq!(notice.status, Some(NativeStatus::WindowsHResult(0)));
+    }
+
+    /// The paper options of capabilities that list a full Letter, and A4 with the width 210000 and
+    /// this height property.
+    fn letter_and_a4(height: &str) -> Vec<PageMediaSize> {
+        let side = |name: &str, value: &str| {
+            format!(r#"<f:ScoredProperty name="k:MediaSize{name}"><f:Value t:type="x:integer">{value}</f:Value></f:ScoredProperty>"#)
+        };
+        let option = |key: &str, name: &str, sides: String| {
+            format!(
+                r#"<f:Option name="k:{key}"><f:Property name="k:DisplayName"><f:Value t:type="x:string">{name}</f:Value></f:Property>{sides}</f:Option>"#
+            )
+        };
+        let letter = option("NorthAmericaLetter", "Letter", side("Width", "215900") + &side("Height", "279400"));
+        let a4 = option("ISOA4", "A4", side("Width", "210000") + height);
+        let (psf, xsi, xsd) = (ticket::NS_PSF, "http://www.w3.org/2001/XMLSchema-instance", "http://www.w3.org/2001/XMLSchema");
+        let xml = format!(
+            r#"<f:PrintCapabilities xmlns:f="{psf}" xmlns:k="{NS_PSK}" xmlns:t="{xsi}" xmlns:x="{xsd}" version="1"><f:Feature name="k:PageMediaSize">{letter}{a4}</f:Feature></f:PrintCapabilities>"#
+        );
+        let document = PrintCapabilitiesDocument::parse_from_bytes(xml.as_bytes()).unwrap();
+        PrintCapabilities { document }.page_media_sizes().collect()
+    }
+
+    /// Fails when A4 with one side is dropped, gets a form no exact job accepts, or is completed
+    /// from a height that can't be read.
+    #[trial]
+    fn a_standard_paper_with_one_side_is_a_choice_by_its_size_only() {
+        let height = |value: &str| format!(r#"<f:ScoredProperty name="k:MediaSizeHeight">{value}</f:ScoredProperty>"#);
+        for missing in [String::new(), height(r#"<f:Value t:type="x:integer">0</f:Value>"#)] {
+            let choices = paper_choices("Office", &letter_and_a4(&missing));
+            let listed: Vec<(&str, bool)> = choices.iter().map(|choice| (choice.paper.name.as_str(), choice.form.is_some())).collect();
+            assert_eq!(listed, [("Letter", true), ("A4", false)], "a height of {missing:?}");
+            assert_eq!((choices[1].paper.width, choices[1].paper.height), (595.28, 841.89));
+        }
+        for unread in [r#"<f:Value t:type="x:string">wide</f:Value>"#, r#"<f:ParameterRef name="k:PageMediaSizeMediaSizeHeight"/>"#] {
+            assert_eq!(paper_choices("Office", &letter_and_a4(&height(unread))).len(), 1, "{unread}");
+        }
+        let ps_height = r#"<f:ScoredProperty name="k:PSHeight"><f:ParameterRef name="k:PageMediaSizePSHeight"/></f:ScoredProperty>"#;
+        assert_eq!(paper_choices("Office", &letter_and_a4(ps_height)).len(), 1, "{ps_height}");
     }
 
     #[trial]

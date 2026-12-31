@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
-use craft_geom::{Anchor, AnchorKind, FillRule, PathData, SubPath, shapes};
-use kurbo::{BezPath, CubicBez, ParamCurve, Point, Shape, Vec2};
+use craft_geom::{Anchor, AnchorKind, FillRule, PathData, SubPath, shapes, signed_area};
+use kurbo::{BezPath, CubicBez, ParamCurve, Point, Vec2};
 
 use crate::boolean::{DEFAULT_PRECISION, try_unite_all_with};
 
@@ -51,7 +51,7 @@ pub fn circle_of(path: &PathData) -> Option<Circle> {
         }
     }
     // Around once: a path going around twice, or back on itself, encloses a different area.
-    let area = path.to_bezpath().area().abs();
+    let area = signed_area(&path.to_bezpath()).abs();
     ((area - PI * radius * radius).abs() <= 4.0 * ROUND * area).then_some(Circle { center, radius })
 }
 
@@ -276,7 +276,7 @@ pub fn bridge_many(circles: &[Circle], arc: ArcRadius, reach: f64) -> Result<Bri
         outline.subpaths.retain(|sp| {
             contour.truncate(0);
             sp.to_bezpath_into(&mut contour);
-            contour.area().abs() >= speck
+            signed_area(&contour).abs() >= speck
         });
         out.joined.push(Joined { members, outline });
     }
@@ -436,6 +436,7 @@ fn arc(out: &mut Vec<CubicBez>, center: Point, r: f64, from: Point, to: Point, t
 #[cfg(test)]
 mod tests {
     use craft_geom::shapes;
+    use kurbo::Shape as _;
 
     use super::*;
 
@@ -583,7 +584,7 @@ mod tests {
             let crossings = (0..pts.len()).filter(|&i| (pts[i].y > 0.0) != (pts[(i + 1) % pts.len()].y > 0.0)).count();
             assert_eq!(crossings, 2, "{a:?} {b:?} {r}");
             // It encloses more than the larger circle.
-            let area = PathData::single(sp).to_bezpath().area().abs();
+            let area = sp.signed_area().abs();
             assert!(area > PI * a.radius.max(b.radius).powi(2), "{area}");
         }
     }
@@ -656,6 +657,10 @@ mod tests {
         let [one] = b.joined.as_slice() else { panic!("{} shapes", b.joined.len()) };
         assert!(inside(&one.outline, 12.0, 12.0) && inside(&one.outline, 36.0, 36.0));
         assert_eq!(one.outline.subpaths.len(), 1);
+        // Also far from the origin.
+        let far: Vec<Circle> = grid().iter().map(|c| circle(c.center.x + 1e9, c.center.y + 1e9, c.radius)).collect();
+        let b = bridge_many(&far, ArcRadius::Gap(4.0), 15.0).unwrap();
+        assert_eq!(b.joined.iter().map(|j| j.outline.subpaths.len()).collect::<Vec<_>>(), [1]);
     }
 
     #[test]
@@ -686,7 +691,7 @@ mod tests {
         // The hole's edge is 14 from the origin all the way round: a circle of radius 10 there
         // would be 4 from the shape everywhere, the same as from each of the six.
         let hole = one.outline.subpaths.iter().min_by(|p, q| {
-            let size = |sp: &SubPath| PathData::single(sp.clone()).to_bezpath().area().abs();
+            let size = |sp: &SubPath| sp.signed_area().abs();
             size(p).total_cmp(&size(q))
         });
         let edge = outline(hole.unwrap());
@@ -846,6 +851,8 @@ mod tests {
         let round = shapes::ellipse(kurbo::Rect::new(10.0, 20.0, 50.0, 60.0));
         let c = circle_of(&round).unwrap();
         assert!(c.center.distance(Point::new(30.0, 40.0)) < 1e-9 && (c.radius - 20.0).abs() < 1e-9);
+        let far = shapes::ellipse(kurbo::Rect::from_center_size((1e9, -1e9), (10.0, 10.0)));
+        assert!(circle_of(&far).is_some_and(|c| (c.radius - 5.0).abs() < 1e-6));
         let oval = shapes::ellipse(kurbo::Rect::new(0.0, 0.0, 50.0, 40.0));
         assert_eq!(circle_of(&oval), None);
         let square = PathData::single(SubPath::polyline(&[Point::ZERO, Point::new(10.0, 0.0), Point::new(10.0, 10.0), Point::new(0.0, 10.0)], true));

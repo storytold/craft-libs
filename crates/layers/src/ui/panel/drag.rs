@@ -257,7 +257,8 @@ fn copy_beside_itself<T: LayerTree>(
 
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
-/// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
+/// A stacking key that takes effects or Smart Filter rows from the top level to a layer's first slot also sets `over` to
+/// that layer's row. Otherwise
 /// (`over` is `None`), it may land right below the owner's row only when it has children and is open; a gap among its
 /// later effects or Smart Filter rows lands before the owner (see `host_place`). Smart Filter rows released on the
 /// top half of their own layer's row stay there: that gap would hand them to the layer above.
@@ -283,15 +284,28 @@ pub(super) fn accepts_gap<K: Clone + PartialEq>(
     })
 }
 
+/// Whether the dragged `rows` are layers that lie only at the top level. Effects and Smart Filters belong to a layer and
+/// move between layers, so the tree is not asked about them.
+pub(super) fn only_on_top<T: LayerTree>(tree: &T, rows: &[LayerRowKey<T::Id>]) -> bool {
+    rows.iter().all(LayerRowKey::is_layer) && tree.top_level_only(rows)
+}
+
+/// Whether two rows lie in the same group of the tree: layers with one parent, or sub-rows of one layer.
+pub(super) fn share_group<T: LayerTree>(tree: &T, a: &LayerRowKey<T::Id>, b: &LayerRowKey<T::Id>) -> bool {
+    if a.is_layer() && b.is_layer() { tree.parent(a.layer()) == tree.parent(b.layer()) } else { a.layer() == b.layer() }
+}
+
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
 /// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order`, `gap` and `relaxed`), in the
 /// group it lands in.
+/// A move `by_key` leaves rows the tree keeps off the top level in the group that holds them, also where a filter lists
+/// them without it.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
     gap: usize,
-    relaxed: bool,
+    (relaxed, by_key): (bool, bool),
     mods: Mods,
 ) -> bool {
     match accepted_layer_drop(tree, mv, order, gap, relaxed) {
@@ -301,8 +315,10 @@ pub(super) fn accepts_drop<T: LayerTree>(
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
             // Check the resolved parent even when a flattened view matches neighbors alone: a drop beside a top-level
-            // layer must still obey the tree's top-level restriction, as must a gap below its effects.
-            if parent.is_none() && !tree.top_level_takes(&mv.keys) {
+            // layer must still obey the tree's top-level restrictions, as must a gap below its effects.
+            let leaves_group = || mv.keys.iter().any(|row| tree.parent(row.layer()) != parent);
+            if (parent.is_none() || (by_key && leaves_group())) && !tree.top_level_takes(&mv.keys) || parent.is_some() && only_on_top(tree, &mv.keys)
+            {
                 return false;
             }
             tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)

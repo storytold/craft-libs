@@ -103,6 +103,7 @@ pub(crate) fn decode_fitted(bytes: &[u8]) -> Result<SignatureImage, PickError> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(PickError::TooLarge);
     }
+    craft_png::check_palette(bytes).map_err(|_| PickError::Unreadable)?;
     let refused = |error: image::ImageError| if matches!(error, image::ImageError::Limits(_)) { PickError::TooLarge } else { PickError::Unreadable };
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| PickError::Unreadable)?;
     let mut limits = image::Limits::default();
@@ -273,5 +274,20 @@ impl SignatureDraft {
             SignatureTab::Draw => SavedSignature::Drawn(self.strokes.clone()),
             SignatureTab::Image | SignatureTab::Scan => SavedSignature::Image(self.image.clone()?),
         })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    #![allow(clippy::unwrap_used)]
+    use craft_png::test_support::{cut_palette_png, indexed_png};
+    use craft_ui::testing::trial;
+
+    use super::{PickError, decode_fitted};
+
+    #[trial]
+    fn a_png_with_a_cut_palette_is_unreadable() {
+        assert!(decode_fitted(&indexed_png(1, 1, &[10, 20, 30]).unwrap()).is_ok());
+        assert!(matches!(decode_fitted(&cut_palette_png(1, 1).unwrap()), Err(PickError::Unreadable)));
     }
 }

@@ -448,7 +448,8 @@ fn the_canvas_above_and_below_a_bounded_dock_keeps_its_own_end_edge() {
         let keep = Tracked::new([TOOLBAR, NAVIGATOR].iter().map(PanelKey::of).collect::<BTreeSet<_>>());
         let mut fixture = Fixture::new(move |ui| {
             let mut panels = ClickPanels(Rc::default());
-            let config = DockConfig::default().overlay_edge_reveals(true).docks_over_canvas(true);
+            // The end edge takes a frame only without the new-dock zones.
+            let config = DockConfig::default().overlay_edge_reveals(true).docks_over_canvas(true).new_dock_zones(false);
             DockArea::new("Bounded bands", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, config)
                 .edge_reveal_bounds([None, Some(bounds)])
                 .hide(HidePanels::Except(&keep))
