@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: segments that a cut leaves whole keep their points and handles
+
+- `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut
+  from the path as it is, and an anchor between two such segments keeps its kind. Before, the handles were calculated
+  again and could differ in their last digits, or overflow when they were extremely far away, and a corner anchor whose
+  handles are in line became smooth. An end of the result still moves onto the cut point or stop beside it.
+- The Pathfinder's Outline, `divide_dashes`, slicing a parametric shape, and the step that cuts the two edges for a
+  shared-edge merge all keep the original handles on uncut segments.
+
 ### craft-ui, craft-ipc, craft-platform, craft-control: the `ui-snapshot` feature builds alone, and process names on Linux need not be UTF-8
 
 - `ui-snapshot` of `craft`, and `snapshot` of `craft-ui`, compile without `suite` of `craft-ui`. Before, the build failed.
