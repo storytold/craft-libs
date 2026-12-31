@@ -174,10 +174,16 @@ fn typed_marks(text: &str) -> Vec<(usize, bool)> {
 /// Fill in `c`, a piece now written complex script, the complex-script font, size, bold and italic
 /// it was drawn with where `m` (all its formatting, merged as the resolver merges it) sets none:
 /// Word draws a `w:cs` run with those values alone (10 pt without a `w:szCs` anywhere), while
-/// WordCraft drew the text with the ordinary ones there. What the run sets itself is kept.
+/// WordCraft drew the text with the ordinary ones there. The values the run sets itself are kept,
+/// except a complex-script theme slot (`w:cstheme`).
 fn fill_complex(c: &mut CharProps, m: &CharProps) {
-    if m.font_cs.is_none() && m.font_cs_theme.is_none() {
-        c.font_cs = m.font.clone();
+    if m.font_cs.is_none() || m.font_cs_theme.is_some() {
+        // WordCraft never draws from a theme slot: it drew the named complex-script font, else the
+        // ordinary one, else the body font. Word reads a run's own slot over the font named beside
+        // it, so that slot goes; an inherited one gives way to the font named on the run.
+        let drawn = m.font_cs.as_ref().or(m.font.as_ref());
+        c.font_cs = Some(drawn.cloned().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string()));
+        c.font_cs_theme = None;
     }
     if m.size_cs.is_none() {
         c.size_cs = Some(m.size.unwrap_or(craft_wordmodel::props::DEFAULT_FONT_SIZE));

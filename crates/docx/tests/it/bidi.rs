@@ -558,6 +558,7 @@ fn a_tracked_changes_before_copy_is_marked_where_only_it_needs_it() {
         }
     }
 }
+
 /// Each run of `p` as (text, `w:cs`).
 fn run_cs(p: &Paragraph) -> Vec<(&str, Option<bool>)> {
     p.run_ranges().map(|(r, c)| (&p.text[r], c.cs)).collect()
@@ -663,4 +664,92 @@ fn a_run_already_marked_complex_script_round_trips_unchanged() {
     let wps = docx(r#"<w:p><w:r><w:rPr><w:rFonts w:cs="TH SarabunPSK"/><w:lang w:bidi="th-TH"/></w:rPr><w:t>ตามที่ได้แจ้งไว้</w:t></w:r></w:p>"#);
     let xml = document_xml(&craft_docx::write(&craft_docx::read(&wps).unwrap()).unwrap());
     assert!(run_xml(&xml, "ตามที่ได้แจ้งไว้").contains(r#"w:cs="TH SarabunPSK""#), "{xml}");
+}
+
+/// The font WordCraft draws the Thai text of a run of formatting `props` in.
+fn thai_font(d: &Document, props: &CharProps) -> String {
+    let rc = d.styles.resolve_char(None, props);
+    if rc.uses_complex('ท') { rc.font_cs } else { rc.font }
+}
+
+/// Saves Thai text in a run of formatting `run` under the run defaults `defaults`, and checks that
+/// it draws in `want` before and after, and that its `w:cs` run names that font with no theme slot
+/// of its own, which Word would read over it.
+fn thai_draws_in(case: &str, defaults: CharProps, run: CharProps, want: &str) {
+    let mut d = Document::new();
+    std::sync::Arc::make_mut(&mut d.styles).default_chr = CharProps { size: Some(12.0), ..defaults };
+    d.body = vec![para_block(Paragraph::with_text("ทดสอบ", run))];
+    assert_eq!(thai_font(&d, &paras(&d)[0].runs[0].props), want, "{case}: in WordCraft");
+    let bytes = craft_docx::write(&d).unwrap();
+    let xml = document_xml(&bytes);
+    let run = run_xml(&xml, "ทดสอบ");
+    assert!(run.contains("<w:cs/>") && run.contains(&format!(r#"w:cs="{want}""#)), "{case}: {run}");
+    assert!(!run.contains("w:cstheme"), "{case}: the slot would win in Word: {run}");
+    let again = craft_docx::read(&bytes).unwrap();
+    assert_eq!(thai_font(&again, &paras(&again)[0].runs[0].props), want, "{case}: saved and read back");
+}
+
+/// A complex-script theme slot (`w:cstheme`) on the run: WordCraft draws Thai in the named
+/// complex-script font, else the ordinary font, else its body font, never in the slot's. The
+/// `w:cs` run a save writes names that font and drops the slot.
+#[test]
+fn thai_in_a_run_with_a_complex_script_theme_slot_keeps_its_font_after_a_save() {
+    let slot = CharProps { font_cs_theme: Some(craft_wordmodel::props::ThemeFont::MinorBidi), ..Default::default() };
+    let named = |font: &str| CharProps { font: Some(font.into()), ..Default::default() };
+    thai_draws_in("ordinary font inherited", named("Leelawadee UI"), slot.clone(), "Leelawadee UI");
+    thai_draws_in("ordinary font on the run", named("Georgia"), CharProps { font: Some("Leelawadee UI".into()), ..slot.clone() }, "Leelawadee UI");
+    thai_draws_in("no font", CharProps::default(), slot.clone(), craft_wordmodel::styles::BODY_FONT);
+    let both = CharProps { font_cs: Some("Tahoma".into()), ..named("Georgia") };
+    thai_draws_in("complex-script font inherited", both, slot.clone(), "Tahoma");
+    thai_draws_in("complex-script font on the run", named("Georgia"), CharProps { font_cs: Some("Tahoma".into()), ..slot }, "Tahoma");
+}
+
+/// The same with the slot inherited: the font named on the run wins over it in Word.
+#[test]
+fn thai_under_an_inherited_complex_script_theme_slot_keeps_its_font_after_a_save() {
+    let slot = CharProps { font_cs_theme: Some(craft_wordmodel::props::ThemeFont::MinorBidi), ..Default::default() };
+    let ordinary = CharProps { font: Some("Leelawadee UI".into()), ..slot.clone() };
+    thai_draws_in("ordinary font", ordinary.clone(), CharProps::default(), "Leelawadee UI");
+    thai_draws_in("no font", slot, CharProps::default(), craft_wordmodel::styles::BODY_FONT);
+    thai_draws_in("complex-script font", CharProps { font_cs: Some("Tahoma".into()), ..ordinary }, CharProps::default(), "Tahoma");
+}
+
+/// Thai where nothing names a font at all, ordinary or complex script: WordCraft draws it in its
+/// body font, and the `w:cs` run a save writes names that font, or Word draws its default
+/// complex-script font instead.
+#[test]
+fn thai_with_no_font_named_anywhere_keeps_its_body_font_after_a_save() {
+    thai_draws_in("no font", CharProps::default(), CharProps::default(), craft_wordmodel::styles::BODY_FONT);
+}
+
+/// A tracked formatting change's "before" copy names the font it was drawn in too, with no theme
+/// slot of its own, so rejecting the change in Word brings that font back.
+#[test]
+fn a_tracked_changes_before_copy_keeps_its_font_beside_a_theme_slot() {
+    use craft_wordmodel::props::{PropChange, ThemeFont};
+    use craft_wordmodel::{Revision, RevisionKind};
+    let slot = Some(ThemeFont::MinorBidi);
+    let body_font = craft_wordmodel::styles::BODY_FONT;
+    for (case, inherited, own, font, want) in [
+        ("own slot", None, slot, Some("Leelawadee UI"), "Leelawadee UI"),
+        ("inherited slot", slot, None, Some("Leelawadee UI"), "Leelawadee UI"),
+        ("no font", None, None, None, body_font),
+    ] {
+        let mut d = Document::new();
+        std::sync::Arc::make_mut(&mut d.styles).default_chr = CharProps { size: Some(12.0), font_cs_theme: inherited, ..Default::default() };
+        d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None, date_utc: None });
+        let before = CharProps { font: font.map(str::to_string), font_cs_theme: own, ..Default::default() };
+        // The run itself names its complex-script font, so only the before copy needs one.
+        let run = CharProps { font_cs: Some("Tahoma".into()), fmt_change: PropChange::boxed(0, before.clone()), ..Default::default() };
+        d.body = vec![para_block(Paragraph::with_text("ทดสอบ", run))];
+        assert_eq!(thai_font(&d, &before), want, "{case}: in WordCraft");
+        let bytes = craft_docx::write(&d).unwrap();
+        let xml = document_xml(&bytes);
+        let (now, old) = run_xml(&xml, "ทดสอบ").split_once("<w:rPrChange").expect("the change is written");
+        assert!(now.contains(r#"w:cs="Tahoma""#), "{case}: the run keeps its own font: {now}");
+        assert!(old.contains("<w:cs/>") && old.contains(&format!(r#"w:cs="{want}""#)) && !old.contains("w:cstheme"), "{case}: {old}");
+        let again = craft_docx::read(&bytes).unwrap();
+        let old = paras(&again)[0].runs[0].props.fmt_change.as_ref().map(|c| c.old.clone()).expect("kept");
+        assert_eq!(thai_font(&again, &old), want, "{case}: saved and read back");
+    }
 }
