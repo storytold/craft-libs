@@ -3,7 +3,7 @@
 use crate::cache::Cache;
 use crate::color::{Color, ColorSpace, DefaultColorSpaces, Plate};
 use crate::context::{Context, InterpreterCache, drawing_within, forms_drawing};
-use crate::device::Device;
+use crate::device::{Device, TextShow};
 use crate::font::Glyph;
 use crate::interpret::state::{ActiveTransferFunction, State};
 use crate::shading::Shading;
@@ -80,17 +80,27 @@ impl<'a> Pattern<'a> {
             Self::Tiling(p) => {
                 p.non_stroking_paint = p.non_stroking_paint.clone().opaque();
                 p.stroke_paint = p.stroke_paint.clone().opaque();
+                p.opacity = 1.0;
             }
         }
         self
+    }
+
+    /// The fill or stroke opacity that the pattern is painted with.
+    pub(crate) fn opacity(&self) -> f32 {
+        match self {
+            Self::Shading(p) => p.opacity,
+            Self::Tiling(p) => p.opacity,
+        }
     }
 
     /// PdfCraft patch (#3246): set the alpha of the graphics state in effect when the pattern is
     /// painted. A `gs` can come after `scn`/`SCN`, so the alpha must not be captured when the
     /// pattern is selected.
     pub(crate) fn set_alpha(&mut self, alpha: f32) {
-        if let Self::Shading(p) = self {
-            p.opacity = alpha;
+        match self {
+            Self::Shading(p) => p.opacity = alpha,
+            Self::Tiling(p) => p.opacity = alpha,
         }
     }
 
@@ -182,9 +192,14 @@ pub struct TilingPattern<'a> {
     pub(crate) settings: InterpreterSettings,
     pub(crate) xref: &'a XRef,
     nesting_depth: u32,
+    /// PdfCraft patch (107), #5318: fill or stroke opacity at paint time, applied to the whole cell.
+    pub opacity: f32,
     /// PdfCraft patch (89): the forms being drawn where the pattern was set; its cell is drawn
     /// nested in them, not in the forms that paint with it.
     forms_drawing: Vec<ObjectIdentifier>,
+    /// Craft patch (alpha is shape): the `AIS` its cell starts with, that at the start of the
+    /// content that set the pattern.
+    alpha_is_shape: bool,
 }
 
 impl TilingPattern<'_> {
@@ -256,12 +271,12 @@ impl<'a> TilingPattern<'a> {
         let non_stroking_paint = Color::new(
             fill_cs,
             state.graphics_state.non_stroke_color.clone(),
-            state.graphics_state.non_stroke_alpha,
+            1.0,
         );
         let stroke_paint = Color::new(
             stroke_cs,
             state.graphics_state.stroke_color.clone(),
-            state.graphics_state.stroke_alpha,
+            1.0,
         );
         let nesting_depth = ctx.nesting_depth() + 1;
 
@@ -281,7 +296,9 @@ impl<'a> TilingPattern<'a> {
             cache: ctx.interpreter_cache.clone(),
             xref: ctx.xref,
             nesting_depth,
+            opacity: 1.0,
             forms_drawing: forms_drawing(),
+            alpha_is_shape: ctx.stream_alpha_is_shape,
         })
     }
 
@@ -313,7 +330,9 @@ impl<'a> TilingPattern<'a> {
             warn!("tiling pattern nesting depth or paint budget exceeded");
             return None;
         }
-        let state = State::new(initial_transform);
+        let mut state = State::new(initial_transform);
+        // Craft patch (alpha is shape)
+        state.graphics_state.alpha_is_shape = self.alpha_is_shape;
 
         let mut context = Context::new_with(
             state.ctm,
@@ -425,11 +444,12 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         g: &Glyph<'a>,
         transform: Affine,
         glyph_transform: Affine,
-        p: &Paint<'a>,
+        _: &Paint<'a>,
         draw_mode: &GlyphDrawMode,
     ) {
+        // Craft patch (uncolored cells): text takes the paint of the pattern too (§8.7.3.3).
         self.inner
-            .draw_glyph(g, transform, glyph_transform, p, draw_mode);
+            .draw_glyph(g, transform, glyph_transform, &self.paint, draw_mode);
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
@@ -437,6 +457,23 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
             s.paint = self.paint.clone();
             self.inner.draw_image(Image::Stencil(s), transform);
         }
+    }
+
+    // Craft patch (text operators): text in the cell is the inner device's to group too.
+    fn begin_text_object(&mut self) {
+        self.inner.begin_text_object();
+    }
+
+    fn end_text_object(&mut self) {
+        self.inner.end_text_object();
+    }
+
+    fn begin_text_show(&mut self, show: TextShow) {
+        self.inner.begin_text_show(show);
+    }
+
+    fn end_text_show(&mut self) {
+        self.inner.end_text_show();
     }
 
     fn pop_clip_path(&mut self) {

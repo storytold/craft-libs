@@ -3,6 +3,7 @@ use super::{
     INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra, ShapeKind, StoryCtx,
     TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
 };
+use craft_wordmodel::para::{RelSize, SizeFrom};
 
 impl Reader<'_> {
     // ---- drawings ----
@@ -12,7 +13,7 @@ impl Reader<'_> {
     /// text and drawing ids are carried into the object. Returns `None` when the frame or payload
     /// cannot be read. Ink written by WordCraft keeps its tool's caps rather than an outline cap.
     pub(super) fn read_drawing(&mut self, sc: &mut StoryCtx, d: &El, rels: &Rels) -> Option<InlineObject> {
-        let Frame { c, anchored, w, h, alt, mut float } = drawing_frame(d, self.file_orders)?;
+        let Frame { c, anchored, w, h, mut alt, mut float } = drawing_frame(d, self.file_orders)?;
         let gd = c.child("a:graphic").and_then(|g| g.child("a:graphicData"))?;
         // Checked by URI before the blip search: a diagram's data can hold a blip further down.
         let uri = gd.attr("uri").unwrap_or("");
@@ -71,6 +72,13 @@ impl Reader<'_> {
             let g = super::locked_canvas::as_group(lc, &self.doc.settings.theme_colors);
             self.read_group(sc, &g, rels, w, h, float)?
         } else if direct_shape.is_none() && gd.find("a:blip").is_some() {
+            // Only a direct picture can supply missing frame metadata. Take it as a unit:
+            // a stale decorative mark must not silence a description on the frame.
+            if !c.child("wp:docPr").is_some_and(has_alt_properties)
+                && let Some(pic) = gd.child("pic:pic")
+            {
+                (alt, float.alt) = nv_alt(pic.child("pic:nvPicPr").and_then(|p| p.child("pic:cNvPr")));
+            }
             self.read_pic(gd, rels, w, h, alt.clone(), float)?
         } else {
             let wsp = direct_shape.or_else(|| gd.find("wps:wsp"))?;
@@ -328,16 +336,8 @@ impl Reader<'_> {
             return None;
         };
         let media = self.media_for(rels, embed)?;
-        let mut crop = [0.0f32; 4];
-        if let Some(sr) = pic.find("a:srcRect") {
-            for (i, n) in ["l", "t", "r", "b"].iter().enumerate() {
-                if let Some(v) = sr.attr(n).and_then(int)
-                    && let Some(slot) = crop.get_mut(i)
-                {
-                    *slot = (v.clamp(0, 100_000) as f32 / 100_000.0).clamp(0.0, 1.0);
-                }
-            }
-        }
+        let rect = pic.find("a:srcRect");
+        let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crop_fraction).unwrap_or(0.0));
         let radius = props
             .and_then(|e| e.child("a:effectLst"))
             .and_then(|e| e.child("a:softEdge"))
@@ -695,6 +695,19 @@ impl Reader<'_> {
     }
 }
 
+/// An `a:srcRect` edge (ECMA-376 Part 1, `ST_Percentage`): `12.5%` and `12500` crop the same fraction.
+fn crop_fraction(value: &str) -> Option<f32> {
+    let value = value.trim();
+    if value.len() > 40 {
+        return None;
+    }
+    let fraction = match value.strip_suffix('%') {
+        Some(percent) => craft_xml::value::to_f64(percent)? / 100.0,
+        None => int(value)? as f64 / 100_000.0,
+    };
+    Some(fraction.clamp(0.0, 1.0) as f32)
+}
+
 /// The frame of a `w:drawing`: its `wp:inline` or `wp:anchor` element, the size in points,
 /// the alternative text, and the placement with its effect extent (rotation not yet settled).
 struct Frame<'a> {
@@ -739,14 +752,23 @@ fn nv_alt(p: Option<&El>) -> (String, AltText) {
     let Some(p) = p else { return Default::default() };
     let title = cap_alt(p.attr("title").unwrap_or(""));
     let descr = p.attr("descr").filter(|s| !s.is_empty()).map(cap_alt).unwrap_or_else(|| title.clone());
-    let decorative = p
-        .child("a:extLst")
+    let decorative = decorative_values(p).any(|v| !crate::units::is_off_val(v));
+    (descr, AltText { text: String::new(), title, decorative })
+}
+
+/// An empty description or title and an explicit `decorative` off are not omissions.
+fn has_alt_properties(p: &El) -> bool {
+    p.attr("descr").is_some() || p.attr("title").is_some() || decorative_values(p).next().is_some()
+}
+
+fn decorative_values(p: &El) -> impl Iterator<Item = &str> {
+    p.child("a:extLst")
         .into_iter()
         .flat_map(|l| l.children("a:ext"))
         .filter(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(crate::xml::DECORATIVE_EXT)))
         .flat_map(|x| x.els())
-        .any(|d| d.local() == "decorative" && on_off_attr(d, "val"));
-    (descr, AltText { text: String::new(), title, decorative })
+        .filter(|d| d.local() == "decorative")
+        .filter_map(|d| d.attr("val"))
 }
 
 fn anchor_float(c: &El, orders: craft_wordmodel::para::FileOrders) -> Float {
@@ -774,6 +796,17 @@ fn anchor_float(c: &El, orders: craft_wordmodel::para::FileOrders) -> Float {
                 f.wrap_polygon = k.child("wp:wrapPolygon").and_then(wrap_polygon).map(Arc::new);
             }
             "wp:wrapTopAndBottom" => f.wrap = Wrap::TopAndBottom,
+            "wp14:sizeRelH" | "wp14:sizeRelV" => {
+                let horiz = k.name == "wp14:sizeRelH";
+                let pct = k.child(if horiz { "wp14:pctWidth" } else { "wp14:pctHeight" }).and_then(|p| p.text().trim().parse::<u32>().ok());
+                let rel = k.attr("relativeFrom").and_then(|v| SizeFrom::from_ooxml(v, horiz)).zip(pct);
+                let rel = rel.map(|(from, pct)| RelSize { from, pct: pct.min(RelSize::MAX_PCT) });
+                if horiz {
+                    f.rel_w = rel;
+                } else {
+                    f.rel_h = rel;
+                }
+            }
             "wp:wrapNone" => f.wrap = if behind { Wrap::BehindText } else { Wrap::InFrontOfText },
             "wp:positionH" | "wp:positionV" => {
                 let horiz = k.name == "wp:positionH";

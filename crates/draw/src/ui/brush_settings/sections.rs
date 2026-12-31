@@ -51,17 +51,20 @@ pub struct BrushSection<K> {
     pub enabled: Option<bool>,
     /// The lock's state; `None`: the row has no lock.
     pub locked: Option<bool>,
+    /// Whether the section applies to the current tool. An unavailable row shows greyed with its box and lock in
+    /// their stored states, disabled: keys and clicks skip it and it reports no events.
+    pub available: bool,
 }
 
 impl<K> BrushSection<K> {
     /// A pane section without an enable box or lock.
     pub fn pane(key: K, name: impl Into<String>) -> Self {
-        Self { key, name: name.into(), kind: BrushSectionKind::Pane, enabled: None, locked: None }
+        Self { key, name: name.into(), kind: BrushSectionKind::Pane, enabled: None, locked: None, available: true }
     }
 
     /// A switch row, on or off.
     pub fn switch(key: K, name: impl Into<String>, on: bool) -> Self {
-        Self { key, name: name.into(), kind: BrushSectionKind::Switch, enabled: Some(on), locked: None }
+        Self { key, name: name.into(), kind: BrushSectionKind::Switch, enabled: Some(on), locked: None, available: true }
     }
 
     /// Gives the row an enable box in this state.
@@ -75,6 +78,14 @@ impl<K> BrushSection<K> {
     #[must_use]
     pub fn locked(mut self, locked: bool) -> Self {
         self.locked = Some(locked);
+        self
+    }
+
+    /// Makes the row available (the default) or not: an unavailable row is greyed and takes no input (a section the
+    /// current tool does not use).
+    #[must_use]
+    pub fn available(mut self, available: bool) -> Self {
+        self.available = available;
         self
     }
 
@@ -115,7 +126,7 @@ pub enum BrushSectionEvent<K> {
         /// The new state.
         on: bool,
     },
-    /// The "Brushes" link row was clicked: open the Brushes panel.
+    /// The "Brushes" link row was clicked: show the Brushes panel, or hide it if it shows.
     OpenLink,
 }
 
@@ -206,6 +217,12 @@ impl<'a, K: Clone + Eq> Rows<'a, K> {
     fn section(&self, key: &K) -> Option<&'a BrushSection<K>> {
         self.sections.iter().find(|section| section.key == *key)
     }
+
+    /// The section at `slot`, if it is a section and available.
+    fn available(&self, slot: &Slot<K>) -> Option<&'a BrushSection<K>> {
+        let Slot::Section(key) = slot else { return None };
+        self.section(key).filter(|section| section.available)
+    }
 }
 
 impl<K: Clone + Eq> DisplayOrder<Slot<K>> for Rows<'_, K> {
@@ -219,6 +236,13 @@ impl<K: Clone + Eq> DisplayOrder<Slot<K>> for Rows<'_, K> {
 
     fn is_section(&self, at: usize) -> bool {
         matches!(self.slots[at], Slot::Gap(_) | Slot::Rule)
+    }
+
+    fn enabled(&self, at: usize) -> bool {
+        match &self.slots[at] {
+            Slot::Section(key) => self.section(key).is_none_or(|section| section.available),
+            _ => true,
+        }
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
@@ -242,6 +266,13 @@ impl<K: Clone + Eq> ItemSource<Slot<K>> for Rows<'_, K> {
         let Some(section) = self.section(key) else { return false };
         if *column == LOCK { section.locked == Some(true) } else { section.enabled == Some(true) }
     }
+
+    fn toggle_enabled(&self, at: usize, _: &ColumnKey) -> bool {
+        match &self.slots[at] {
+            Slot::Section(key) => self.section(key).is_none_or(|section| section.available),
+            _ => true,
+        }
+    }
 }
 
 /// Photoshop's Brush Settings section list: an optional "Brushes" link row, the pane rows with
@@ -253,13 +284,20 @@ impl<K: Clone + Eq> ItemSource<Slot<K>> for Rows<'_, K> {
 ///   have no AccessKit node. The link row has the brush icon.
 /// - **Pointer.** A click on a pane row reports `Select` and, if its box is clear, `Enable { on: true }`; the box
 ///   toggles only the flag; the lock toggles only the lock; a click on a switch row toggles it (`Switch`). A press on the row (not its lock)
-///   shows the box pressed.
+///   shows the box pressed. A secondary click on a pane row's label does what a click on it does (`Select`, and
+///   `Enable { on: true }` if its box is clear); on a box, a lock, a switch row or an unavailable row, and from the
+///   context-menu key, it reports nothing. A secondary press and release on different rows or columns is no click: it
+///   turns no section on.
 /// - **Keys.** One Tab stop. The list's own keys (Up, Down, Home, End, Page Up and Page Down) move the lead; onto a
 ///   pane row it also reports `Select`. Space toggles the lead's box or switch, Shift+Space its lock; Enter selects a
 ///   pane row and turns it on.
 /// - **Selection.** `shown` is the pane shown; a switch row or the link row never takes the selection.
+/// - **Availability.** A section made unavailable ([`BrushSection::available`]) shows greyed, its box and lock in their
+///   stored states and disabled; the lead skips it, a click does nothing and it reports no events.
 /// - **AccessKit.** A table named by the label; a pane row's box is a check box "Enable {name}", its lock a button
 ///   named "Lock: {name}"; a switch row has one check box.
+/// - **Tooltips.** A lock's says what a click does and names its section; the link row's says that it shows or hides
+///   the Brushes panel.
 /// - **RTL.** Mirrors: the box at the reading start, the lock at the reading end.
 #[must_use = "show the list with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
@@ -317,11 +355,15 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
             let out = table.show_items(ui, &rows, &mut |key, icx| match key {
                 Slot::Gap(_) => ListRow::spacer(),
                 Slot::Rule => ListRow::separator(),
-                Slot::Link => ListRow::new(words.brushes.clone()).cells(icx.cells()).icon(IconSpec::svg(IconId::new("brush"))),
+                Slot::Link => ListRow::new(words.brushes.clone())
+                    .cells(icx.cells())
+                    .icon(IconSpec::svg(IconId::new("brush")))
+                    .tooltip(words.brushes_tip.clone()),
                 Slot::Section(key) => {
                     let Some(section) = rows.section(key) else { return ListRow::spacer() };
-                    let mut row =
-                        ListRow::new(Label::from(section.name.clone())).strong(rows.sections.first().is_some_and(|first| first.key == *key));
+                    let mut row = ListRow::new(Label::from(section.name.clone()))
+                        .strong(rows.sections.first().is_some_and(|first| first.key == *key))
+                        .enabled(section.available);
                     match section.kind {
                         BrushSectionKind::Switch => {
                             let state = ToggleState::of(section.enabled == Some(true));
@@ -334,7 +376,8 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                         },
                     }
                     if let Some(locked) = section.locked {
-                        let tip = if locked { words.unlock_tip.clone() } else { words.lock_tip.clone() };
+                        let tip = if locked { &words.unlock_tip } else { &words.lock_tip };
+                        let tip = tip.fill(&[("name", &section.name)]);
                         row = row.toggle(ToggleCell::lock(LOCK, locked).name(lock_name.clone()).tooltip(tip).always_visible());
                     }
                     row.cells(icx.cells())
@@ -376,9 +419,8 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
             match event {
                 CollectionEvent::Toggle(_) => {
                     let Some(toggle) = pressed else { continue };
-                    let Slot::Section(key) = &toggle.key else { continue };
-                    let Some(section) = rows.section(key) else { continue };
-                    let key = key.clone();
+                    let Some(section) = rows.available(&toggle.key) else { continue };
+                    let key = section.key.clone();
                     events.push(if toggle.column == LOCK {
                         BrushSectionEvent::Lock { key, on: toggle.on }
                     } else if section.kind == BrushSectionKind::Switch {
@@ -389,8 +431,9 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                 }
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     for slot in keys.iter().filter(|slot| !toggled.contains(slot)) {
-                        let Slot::Section(key) = slot else { continue };
-                        let pane_row = rows.section(key).is_some_and(|section| section.kind == BrushSectionKind::Pane);
+                        let Some(section) = rows.available(slot) else { continue };
+                        let key = &section.key;
+                        let pane_row = section.kind == BrushSectionKind::Pane;
                         let select = BrushSectionEvent::Select(key.clone());
                         if pane_row && pane != Some(key) && !events.contains(&select) {
                             events.push(select);
@@ -400,8 +443,9 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                 CollectionEvent::Activate(slot) if !toggled.contains(&slot) => match slot {
                     Slot::Link => events.push(BrushSectionEvent::OpenLink),
                     Slot::Gap(_) | Slot::Rule => {}
-                    Slot::Section(key) => {
-                        let Some(section) = rows.section(&key) else { continue };
+                    Slot::Section(_) => {
+                        let Some(section) = rows.available(&slot) else { continue };
+                        let key = section.key.clone();
                         match section.kind {
                             BrushSectionKind::Pane => {
                                 let select = BrushSectionEvent::Select(key.clone());
@@ -418,6 +462,16 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                         }
                     }
                 },
+                // A secondary click on a pane row's label acts as a click on it: the press selected the row, which opens
+                // its page, and the release turns a section that is off on. On its box or lock, on a switch row, from the
+                // context-menu key and after a drift onto another row or column it does nothing.
+                CollectionEvent::ContextMenu(request)
+                    if request.click && request.column.as_ref().is_none_or(|column| *column != CHECK && *column != LOCK) =>
+                {
+                    if let Some(section) = rows.available(&request.key).filter(|section| section.kind == BrushSectionKind::Pane && section.is_off()) {
+                        events.push(BrushSectionEvent::Enable { key: section.key.clone(), on: true });
+                    }
+                }
                 _ => {}
             }
         }

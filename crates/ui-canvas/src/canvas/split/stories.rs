@@ -1,6 +1,6 @@
 //! Stories of the split views.
 
-use super::{DIVIDER, PANE, PanePress, SplitAt, SplitLayout, SplitPaneAt, SplitViews};
+use super::{ActiveMark, DIVIDER, PANE, PanePress, SplitAt, SplitLayout, SplitPaneAt, SplitViews};
 use crate::canvas::Canvas;
 use crate::canvas::RasterSource as _;
 use crate::canvas::testing::canvas_story::{StoryDocument, show_document};
@@ -121,6 +121,19 @@ fn interactive_panes(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (at, at_at) = data.value_at("split", SplitAt::default());
     SplitViews::new("Views", SplitLayout::TwoUpVertical, at_at.bind(at))
         .active(MAIN_OF_TWO)
+        .pane_press(PanePress::Interact)
+        .show_panes(ui, |ui, _, pane| show_pane(ui, pane))
+        .output
+        .into()
+}
+
+/// Two views with no active edge (`ActiveMark::None`): the divider alone parts them, as a 3D view beside its UV view.
+#[story(SplitViews<'static>, covers = [], drive = Drive::Custom(click_inactive_pane))]
+fn views_without_an_active_edge(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (at, at_at) = data.value_at("split", SplitAt::default());
+    SplitViews::new("Views", SplitLayout::TwoUpVertical, at_at.bind(at))
+        .active(MAIN_OF_TWO)
+        .active_mark(ActiveMark::None)
         .pane_press(PanePress::Interact)
         .show_panes(ui, |ui, _, pane| show_pane(ui, pane))
         .output

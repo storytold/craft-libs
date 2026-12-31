@@ -288,3 +288,52 @@ fn a_tight_pair_shows_its_first_body_alone_by_the_lanes_measured_height() {
     fixture.settle();
     assert_eq!(shown.borrow().1.len(), 2, "a pair without it keeps both bodies when tight");
 }
+
+/// A slow drag smaller than slop edits a transition in its own lane by the drag, wherever on the part it begins, and the
+/// cut by the handles above and below it; a click there does nothing, a slow one included. A slow click on a transition in
+/// a clip lane picks it.
+#[trial]
+fn a_slow_press_edits_in_the_transitions_own_lane_and_picks_in_a_clip_lane() {
+    let (mut fixture, events, phases) = lane(SnapTargets::new(), false);
+    let rect = fixture.by_label("Dissolve").expect("the transition").rect;
+    let by = vec2(2.5, 0.0);
+    let mut still = Vec::new();
+    // The span, its start and the cut.
+    for at in [pos2(rect.left() + rect.width() * 0.3, rect.center().y), pos2(rect.left() + 1.0, rect.center().y), rect.center()] {
+        phases.borrow_mut().clear();
+        fixture.advance(1.0).drag_at(at, by).settle();
+        assert!(phases.borrow().is_empty(), "a click at {at:?} changes nothing");
+        fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        if events.borrow_mut().pop().is_none() {
+            still.push(at);
+        }
+    }
+    assert!(still.is_empty(), "a slow small drag edits at each of them: {still:?}");
+
+    // The span at two places, its start at two, and the cut's handles over the clips above and below at two.
+    let start = |x: f32| pos2(rect.left() + x, rect.center().y);
+    let cut = |x: f32, y: f32| pos2(rect.center().x + x, y);
+    let (above, below) = (rect.top() - rect.height() / 2.0, rect.bottom() + rect.height() / 2.0);
+    for [one, other] in [
+        [start(rect.width() * 0.3), start(rect.width() * 0.2)],
+        [start(1.0), start(4.0)],
+        [cut(0.0, above), cut(2.5, above)],
+        [cut(0.0, below), cut(-2.5, below)],
+    ] {
+        let slowly = |at: egui::Pos2, by: egui::Vec2| {
+            let (mut fixture, events, phases) = lane(SnapTargets::new(), false);
+            fixture.drag_slowly_at(at, by).settle();
+            assert_eq!(phases.borrow().is_empty(), by == egui::Vec2::ZERO, "at {at:?}: only a drag edits: {:?}", phases.borrow());
+            events.borrow_mut().pop()
+        };
+        assert_eq!(slowly(other, egui::Vec2::ZERO), None, "a slow click at {other:?} changes nothing");
+        let edit = slowly(one, by);
+        assert!(edit.is_some(), "a slow small drag at {one:?} edits");
+        assert_eq!(slowly(other, by), edit, "the edit is the drag's alone");
+    }
+
+    let (mut fixture, picks) = lane_with_a_transition();
+    let at = fixture.by_label("Dissolve").expect("the transition").center();
+    fixture.drag_slowly_at(at, by).settle();
+    assert!(!picks.borrow().is_empty(), "a slow click picks the transition");
+}

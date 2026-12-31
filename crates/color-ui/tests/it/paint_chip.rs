@@ -3,18 +3,19 @@
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_color_ui::ui::{GradientPreview, Paint, PaintChip, PaintChipSize};
-use craft_theme::Srgba;
+use craft_theme::{AppSizes, ControlSize, Size, Srgba};
 use craft_ui::buttons::PopupMark;
-use craft_ui::contract::{Bind, Gap, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, Gap, Props as _, Role, Show as _, ShowContainer as _, Tracked};
 use craft_ui::docking::{DockGrid, DockSizes};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::MixedMark;
 use craft_ui::rails::{LastUsed, RailDensity, RailTool, ToolRail, ToolSlot};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Shape};
+use egui::{Rect, Shape, Vec2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Every shape of the frame, groups opened.
 fn flat(shapes: Vec<Shape>) -> Vec<Shape> {
@@ -48,6 +49,66 @@ fn a_wide_ring_chip_keeps_an_open_middle() {
         assert!(hole.height() >= well.height() / 3.0, "the hole is {:?} in a {:?} well", hole.size(), well.size());
         let (side, top) = (hole.left() - well.left(), hole.top() - well.top());
         assert!((side - top).abs() < 0.5, "the band is {side} at the sides and {top} at the top");
+    }
+}
+
+/// A compact chip is as high as its control, also where an app's `sizes.json` makes the well in it higher: only an
+/// adjustment that enlarges the well makes the chip higher.
+#[trial]
+fn a_compact_chip_is_as_high_as_its_control_under_an_apps_sizes() {
+    let rows: [(&str, ControlSize, Vec2); 2] = [
+        (r#""size.icon.md": 28, "size.icon.lg": 28"#, ControlSize::Md, vec2(36.0, 24.0)),
+        (r#""size.icon.md": 24, "size.icon.lg": 24"#, ControlSize::Sm, vec2(32.0, 20.0)),
+    ];
+    for (sizes, size, expected) in rows {
+        let seen = Rc::new(Cell::new(Vec2::ZERO));
+        let out = seen.clone();
+        let mut root = RootEnv::new();
+        root.sizes = Arc::new(AppSizes::parse(format!("{{ \"all\": {{ {sizes} }} }}").as_bytes()).expect("valid app sizes"));
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().show(ui, |ui, _| {
+                let chip = PaintChip::new("Fill", Bind::given(Paint::None), Srgba::BLACK).chip_size(PaintChipSize::Compact).size(size);
+                seen.set(chip.show(ui).edit.response.rect.size());
+            });
+        });
+        fixture.root(root).density(Size::Compact);
+        for scale in [1.0, 1.25, 1.75] {
+            fixture.pixels_per_point(scale).settle();
+            assert!((out.get() - expected).abs().max_elem() < 0.01, "{sizes} at {scale}: {:?}, not {expected:?}", out.get());
+        }
+    }
+}
+
+/// The ground that fills a ring chip's open middle ends at the outline round it on every side, at a scale where the
+/// chip's height and lines are not whole pixels: for No Color, filled as one color, and for a gradient, a ramp under
+/// the ground.
+#[trial]
+fn a_ring_chips_open_middle_meets_its_outline_at_a_fractional_scale() {
+    let gradient = GradientPreview::new(vec![(0.0, Srgba::rgb(0.2, 0.4, 0.8)), (1.0, Srgba::WHITE)]);
+    for (paint, scale) in [(Paint::None, 1.25), (Paint::Gradient(gradient.clone()), 1.25), (Paint::None, 1.5), (Paint::Gradient(gradient), 1.5)] {
+        let shown = paint.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PaintChip::new("Stroke", Bind::given(shown.clone()), Srgba::BLACK).chip_size(PaintChipSize::Compact).ring(true).show(ui);
+        });
+        fixture.pixels_per_point(scale).settle();
+        let center = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well").rect.center();
+        let rects: Vec<_> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.rect.center().distance(center) < 1.0 => Some(rect),
+                _ => None,
+            })
+            .collect();
+        let smallest = |of: &dyn Fn(&egui::epaint::RectShape) -> bool| {
+            rects.iter().filter(|rect| of(rect)).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned()
+        };
+        let ground = smallest(&|rect| rect.fill.a() > 0).expect("the open middle's fill").rect;
+        let outline = smallest(&|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).expect("the outline round the open middle");
+        let inside = outline.rect.shrink(outline.stroke.width);
+        let gaps = [inside.left() - ground.left(), inside.top() - ground.top(), ground.right() - inside.right(), ground.bottom() - inside.bottom()];
+        assert!(gaps.iter().all(|gap| gap.abs() < 0.01), "{paint:?} at {scale}: the fill {ground:?} and the outline's inside {inside:?}");
+        let on_grid = |v: f32| ((v * scale).round() - v * scale).abs() < 0.01;
+        assert!([outline.rect.min, outline.rect.max].iter().all(|at| on_grid(at.x) && on_grid(at.y)), "{paint:?} at {scale}: {:?}", outline.rect);
     }
 }
 
@@ -172,10 +233,11 @@ fn row_swatches(wrap: bool, width: f32) -> Vec<Rect> {
 }
 
 /// Three swatch chips a tight gap apart share one line under a one-column tool rail's tools and fit across its row, at
-/// either density and at UI scales 1 and 2.
+/// either density, unscaled and at 150 percent, and at UI scales 1 and 2.
 #[trial]
 fn three_swatch_chips_a_tight_gap_apart_fit_a_rail_cell() {
-    for density in [RailDensity::Regular, RailDensity::Dense] {
+    let large = [RailDensity::Regular.scaled(150), RailDensity::Dense.scaled(150)];
+    for density in [RailDensity::Regular, RailDensity::Dense].into_iter().chain(large) {
         for scale in [1.0, 2.0] {
             let rail = rail_swatches(1, density, scale);
             assert_one_line_within(&rail.chips, rail.row);
@@ -198,6 +260,17 @@ fn swatch_chips_grow_with_a_two_column_rail() {
             assert!(span > wide.row.span() - CHIPS_IN_A_ROW, "{at}: the chips {span} take the row {:?}: {:?}", wide.row, wide.chips);
             assert!(wide.chips[0].width() <= wide.button + 0.01, "{at}: at most a rail button {}: {:?}", wide.button, wide.chips);
         }
+    }
+}
+
+/// A scaled rail draws larger swatch chips than the unscaled one at the same number of columns.
+#[trial]
+fn swatch_chips_grow_with_a_scaled_rail() {
+    for columns in [1, 2] {
+        let (regular, large) = (rail_swatches(columns, RailDensity::Regular, 1.0), rail_swatches(columns, RailDensity::Regular.scaled(150), 1.0));
+        assert_one_line_within(&large.chips, large.row);
+        assert_square_and_one_size(&large.chips, "a scaled rail");
+        assert!(large.chips[0].width() > regular.chips[0].width(), "{columns} columns: {:?} against {:?}", large.chips, regular.chips);
     }
 }
 
@@ -336,7 +409,9 @@ fn switching_to_display_only_cancels_a_picker_drag() {
     display_only.set(true);
     fixture.idle(1);
     assert!(canceled.get(), "the drag reports a cancellation");
+    assert_eq!(*paint.borrow(), original, "the canceled drag leaves no preview in the binding");
     fixture.release_at(area.center()).idle(4);
+    assert_eq!(*paint.borrow(), original, "the release writes nothing");
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the picker closes");
     display_only.set(false);
     fixture.idle(4);
@@ -408,6 +483,167 @@ fn a_click_on_a_swatch_chip_opens_nothing_and_reports_the_click() {
     fixture.click(&chip).idle(4);
     assert!(clicked.get(), "the click is reported");
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
+}
+
+/// A None swatch in the popover's swatch list sets No Color. A chip that offers no No Color leaves None swatches
+/// out of its list, so a color swatch with the same name can be picked. Picking None closes the popover and returns focus to the chip.
+#[trial]
+fn a_none_swatch_in_the_popover_sets_no_color_where_it_is_offered() {
+    use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchPaint};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for allowed in [true, false] {
+        let none_name = if allowed { "Knockout" } else { "Red" };
+        let entries = vec![SwatchEntry::with_paint(none_name, SwatchPaint::None), SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))];
+        let groups = vec![SwatchGroup { name: String::new(), entries }];
+        let host = Rc::new(RefCell::new(Paint::Solid(Srgba::WHITE)));
+        let held = Rc::clone(&host);
+        let mut state = PresetState::<SwatchKey>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = held.borrow().clone();
+            let _ = PaintChip::new("Fill", Bind::bound(&mut paint), Srgba::BLACK)
+                .none_allowed(allowed)
+                .swatches(&groups, Bind::bound(&mut state))
+                .show(ui);
+            *held.borrow_mut() = paint;
+        });
+        fixture.room(egui::vec2(480.0, 720.0)).settle();
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.tree().focused_key(), chip.node, "Tab focuses the chip");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let red = fixture.by_label("Red, #ff0000").expect("the list shows the color swatch");
+        let none = fixture.by_label(&format!("{none_name}, No Color"));
+        assert_eq!(none.is_some(), allowed, "No Color {allowed}: the list shows the None swatch only where No Color is offered");
+        if let Some(none) = none {
+            fixture.access(AccessActionKind::Focus, &none).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(matches!(*host.borrow(), Paint::None), "picking the None swatch sets No Color: {:?}", host.borrow());
+            assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "picking the None swatch closes the popover");
+            assert_eq!(fixture.tree().focused_key(), chip.node, "closing the popover returns focus to the chip");
+        } else {
+            fixture.access(AccessActionKind::Focus, &red).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(*host.borrow(), Paint::Solid(Srgba::rgb(1.0, 0.0, 0.0)), "picking the visible Red swatch sets red");
+        }
+    }
+}
+
+/// The popover of a No Color chip lists the recent colors and the swatches, and picking one sets that color and keeps
+/// the popover open with the focus in it (photocraft#33937).
+#[trial]
+fn a_no_color_chip_offers_the_recent_colors_and_swatches() {
+    use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for (pick, expected) in [("Red, #ff0000", Srgba::rgb(1.0, 0.0, 0.0)), ("#0000ff", Srgba::rgb(0.0, 0.0, 1.0))] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+        let host = Rc::new(RefCell::new(Paint::None));
+        let held = Rc::clone(&host);
+        let mut state = PresetState::<SwatchKey>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = held.borrow().clone();
+            let _ = PaintChip::new("Stroke", Bind::bound(&mut paint), Srgba::WHITE)
+                .recent(&[Srgba::rgb(0.0, 0.0, 1.0)])
+                .swatches(&groups, Bind::bound(&mut state))
+                .show(ui);
+            *held.borrow_mut() = paint;
+        });
+        fixture.room(egui::vec2(480.0, 720.0)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let cell = fixture.by_label(pick).unwrap_or_else(|| panic!("the No Color page lists {pick}"));
+        fixture.access(AccessActionKind::Focus, &cell).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*host.borrow(), Paint::Solid(expected), "picking {pick} sets its color");
+        assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover stays open");
+        // The chip and its popover are all there is: focus on neither the root nor the chip is in the popover.
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+        let focused = fixture.tree().focused_key();
+        assert!(Some(focused) != fixture.tree().root_key() && focused != chip.node, "the focus stays in the popover");
+    }
+}
+
+/// A None swatch pick leaves the popover open if the binding refuses No Color or substitutes a solid paint.
+#[trial]
+fn a_none_swatch_pick_keeps_the_popover_open_when_the_binding_requires_a_solid() {
+    use craft_color_ui::palette::{SwatchEntry, SwatchGroup, SwatchPaint};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::contract::Validity;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for fix_none in [false, true] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::with_paint("Knockout", SwatchPaint::None)] }];
+        let host = Rc::new(RefCell::new(Paint::Solid(Srgba::WHITE)));
+        let held = Rc::clone(&host);
+        let refused = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&refused);
+        let mut state = PresetState::<SwatchKey>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = held.borrow().clone();
+            let binding = Bind::bound(&mut paint).check_with(fix_none, |fix_none, paint| match paint {
+                Paint::None if *fix_none => Validity::Fix(Paint::Solid(Srgba::BLACK)),
+                Paint::None => Validity::Refuse(Message::new("A fill is required")),
+                _ => Validity::Ok,
+            });
+            let out = PaintChip::new("Fill", binding, Srgba::BLACK).swatches(&groups, Bind::bound(&mut state)).show(ui);
+            seen.set(seen.get() || matches!(out.edit.validity, Validity::Refuse(_)));
+            *held.borrow_mut() = paint;
+        });
+        fixture.room(egui::vec2(480.0, 720.0)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let none = fixture.by_label("Knockout, No Color").expect("the list shows the None swatch");
+        fixture.access(AccessActionKind::Focus, &none).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(refused.get(), !fix_none, "the chip reports whether the binding refused the pick");
+        let expected = if fix_none { Srgba::BLACK } else { Srgba::WHITE };
+        assert_eq!(*host.borrow(), Paint::Solid(expected), "the chip keeps the paint chosen by the binding");
+        assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover's kind switch still shows");
+    }
+}
+
+/// A None swatch pick that the binding accepts with a warning lands No Color, closes the popover and returns focus
+/// to the chip.
+#[trial]
+fn a_none_swatch_pick_closes_the_popover_when_the_binding_warns() {
+    use craft_color_ui::palette::{SwatchEntry, SwatchGroup, SwatchPaint};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::contract::Validity;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+
+    let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::with_paint("Knockout", SwatchPaint::None)] }];
+    let host = Rc::new(RefCell::new(Paint::Solid(Srgba::WHITE)));
+    let held = Rc::clone(&host);
+    let mut state = PresetState::<SwatchKey>::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut paint = held.borrow().clone();
+        let binding = Bind::bound(&mut paint).check(|paint| match paint {
+            Paint::None => Validity::Warn(Message::new("The fill will be invisible")),
+            _ => Validity::Ok,
+        });
+        let _ = PaintChip::new("Fill", binding, Srgba::BLACK).swatches(&groups, Bind::bound(&mut state)).show(ui);
+        *held.borrow_mut() = paint;
+    });
+    fixture.room(egui::vec2(480.0, 720.0)).settle();
+    let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    let none = fixture.by_label("Knockout, No Color").expect("the list shows the None swatch");
+    fixture.access(AccessActionKind::Focus, &none).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*host.borrow(), Paint::None, "the warning allows No Color to land");
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "picking the None swatch closes the popover");
+    assert_eq!(fixture.tree().focused_key(), chip.node, "closing the popover returns focus to the chip");
 }
 
 /// A chip of a mixed paint shows the dash unless `mixed_mark` asks for the question mark, which it draws inside its

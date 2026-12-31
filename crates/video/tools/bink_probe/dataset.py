@@ -1,9 +1,13 @@
 """Collect (dc, q, coefs) -> pixel blocks from ffmpeg for fitting the exact dequantisation and transform."""
 import sys, os, json, random
+from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from idct1 import block
 from concurrent.futures import ThreadPoolExecutor
-rnd = random.Random(int(sys.argv[2])); n = int(sys.argv[1]); out = sys.argv[3]; qfix = int(sys.argv[4]) if len(sys.argv) > 4 else None
+rnd = random.Random(int(sys.argv[2])); n = int(sys.argv[1])
+base = Path.cwd().resolve(); out = Path(sys.argv[3]).resolve()
+if not out.is_relative_to(base): raise SystemExit('%s is outside the working directory %s' % (sys.argv[3], base))
+qfix = int(sys.argv[4]) if len(sys.argv) > 4 else None
 if qfix is not None and not 0 <= qfix <= 15: raise SystemExit('the quantiser is a 4-bit field: 0 to 15')
 cases = []
 for i in range(n):

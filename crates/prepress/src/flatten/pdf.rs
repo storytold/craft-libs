@@ -21,7 +21,7 @@
 //!   Function-based and mesh shadings, and tiling patterns past [`MAX_TILING_CELLS`] cells or
 //!   [`MAX_TILING_ITEMS`] items, become images at [`ReadOptions::raster_dpi`]; other tiling patterns expand into their cells.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -226,6 +226,7 @@ pub(crate) fn read_page_in(
         spots: HashMap::new(),
         report,
         masks: HashMap::new(),
+        buffers: Buffers::default(),
         fonts: FontCache::new(),
         scale: f64::from(dpi) / 72.0,
         sweep_limits: *limits,
@@ -266,10 +267,37 @@ struct Shared {
     report: ReadReport,
     /// Soft masks read so far, by hayro's cache key.
     masks: HashMap<u128, Option<Mask>>,
+    /// The samples, alpha and JPEG data of the images read so far.
+    buffers: Buffers,
     fonts: FontCache,
     /// Raster pixels per point.
     scale: f64,
     sweep_limits: super::FlattenSweepLimits,
+}
+
+/// Image data that the page's items share: an image drawn many times is held once. Buffers are the
+/// same when their bytes are, because one image object can decode differently for two draws (another
+/// default color space in scope).
+#[derive(Default)]
+struct Buffers {
+    held: HashSet<Arc<[u8]>>,
+    /// Items that were read may have been dropped since [`Self::share`] last let go of their buffers.
+    dropped_items: bool,
+}
+
+impl Buffers {
+    /// `bytes` as a buffer the page's items share.
+    fn share(&mut self, bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>) -> Arc<[u8]> {
+        if std::mem::take(&mut self.dropped_items) {
+            self.held.retain(|held| Arc::strong_count(held) > 1);
+        }
+        if let Some(held) = self.held.get(bytes.as_ref()) {
+            return held.clone();
+        }
+        let held: Arc<[u8]> = bytes.into();
+        self.held.insert(held.clone());
+        held
+    }
 }
 
 /// How a paint composites: what wraps it in a group of its own.
@@ -329,6 +357,8 @@ struct Reader<'s, 'a> {
     frames: Vec<Frame>,
     soft_mask: Option<SoftMask<'a>>,
     blend: BlendMode,
+    /// `AIS`.
+    alpha_is_shape: bool,
     /// `op`, `OP` and `OPM`.
     overprint: (bool, bool, u8),
     run: Option<Run<'a>>,
@@ -353,6 +383,23 @@ fn clip_group((clip, rule): (BezPath, FillRule)) -> GroupItem {
     GroupItem { clip_rule: rule, ..plain_group(Some(clip)) }
 }
 
+/// The shared opacity of opaque items and groups that fade or clip opaque children.
+/// `None` when the opacities differ, the list is empty, or a group has other effects. The text that a
+/// group stands for is no effect.
+fn shared_opacity(items: &[Item]) -> Option<f32> {
+    let mut opacities = items.iter().map(|item| match item {
+        Item::Group(g) => {
+            // Shading opacity wraps the clip and its paints, which are already opaque.
+            let fades_or_clips =
+                g.blend == BlendMode::Normal && !g.isolated && !g.knockout && g.mask.is_none() && shared_opacity(&g.children) == Some(1.0);
+            fades_or_clips.then_some(g.opacity)
+        }
+        _ => Some(1.0),
+    });
+    let first = opacities.next()??;
+    opacities.all(|opacity| opacity == Some(first)).then_some(first)
+}
+
 impl<'s, 'a> Reader<'s, 'a> {
     fn nonzero(&self, path: &BezPath, rule: FillRule) -> (BezPath, FillRule) {
         let limits = self.shared.sweep_limits;
@@ -367,6 +414,7 @@ impl<'s, 'a> Reader<'s, 'a> {
             frames: vec![Frame { kind: FrameKind::Root, group: plain_group(None) }],
             soft_mask: None,
             blend: BlendMode::Normal,
+            alpha_is_shape: false,
             overprint: (false, false, 0),
             run: None,
         }
@@ -390,6 +438,8 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn close_top(&mut self) {
         let Some(frame) = self.frames.pop_if(|f| f.kind != FrameKind::Root) else { return };
         if frame.group.children.is_empty() {
+            // The mask of a stencil whose pattern paints nothing goes with it.
+            self.shared.buffers.dropped_items |= frame.group.mask.is_some();
             return;
         }
         // A group that changes nothing (hayro wraps every image in one) adds its children.
@@ -575,7 +625,6 @@ impl<'s, 'a> Reader<'s, 'a> {
                         && s.shading.background.is_none()
                         && matches!(s.shading.shading_type.as_ref(), ShadingType::RadialAxial { extend: [true, true], .. }) =>
                 {
-                    overprint.nonzero = mode == 1 && s.shading.color_space.is_device_cmyk();
                     let (gradient, _) = self.gradient(s)?;
                     Some(Painted::Flat(gradient, self.look(s.opacity), overprint))
                 }
@@ -739,7 +788,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         if cell.is_empty() {
             return;
         }
-        let look = self.look(1.0);
+        let look = self.look(t.opacity);
         let offset = |i: i64, j: i64| m * Point::new(i as f64 * xs, j as f64 * ys) - m * Point::ORIGIN;
         let items = count.saturating_mul(item_count(&cell) as u128);
         let child = if count <= MAX_TILING_CELLS as u128 && items <= MAX_TILING_ITEMS as u128 {
@@ -754,6 +803,8 @@ impl<'s, 'a> Reader<'s, 'a> {
             self.shared.report.tiling_cells += count as usize;
             children
         } else {
+            // The cell's own items are not kept.
+            self.shared.buffers.dropped_items = true;
             // Every pixel samples each cell over it: one, or more where cells are larger than
             // their step and overlap. Cells stacked deeper than MAX_TILING_CELLS paint nothing,
             // like fills past the range of `cells`.
@@ -788,6 +839,8 @@ impl<'s, 'a> Reader<'s, 'a> {
                     }
                 }
             }
+            // Before a soft mask is read, whose images let go of the buffers of dropped items.
+            drop(cell);
             let image = canvas.into_image(Overprint { fill: flag, stroke: flag, nonzero: false });
             self.shared.report.rasterized_tilings += 1;
             vec![Item::Image(image)]
@@ -820,7 +873,7 @@ impl<'s, 'a> Reader<'s, 'a> {
                 shade::resample(&a.data, (a.width as usize, a.height as usize), (w, h))
             }
         });
-        let smask = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(Arc::from);
+        let smask = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(|a| self.shared.buffers.share(a));
         let (sx, sy) = im.scale_factors;
         let transform = transform * Affine::scale_non_uniform(w as f64 * f64::from(sx), h as f64 * f64::from(sy));
         let (op, _, _) = self.overprint;
@@ -828,15 +881,9 @@ impl<'s, 'a> Reader<'s, 'a> {
         self.flush();
         let device = matches!(im.space, InkSpace::Gray | InkSpace::Cmyk { converted: false });
         let jpeg = if device && smask.is_none() { dct_passthrough(image.stream(), im.width, im.height) } else { None };
-        self.add(Item::Image(ImageItem {
-            space: inks.image_space(),
-            size: (im.width, im.height),
-            samples: samples.into(),
-            transform,
-            smask,
-            overprint,
-            jpeg,
-        }));
+        let jpeg = jpeg.map(|data| self.shared.buffers.share(data));
+        let samples = self.shared.buffers.share(samples);
+        self.add(Item::Image(ImageItem { space: inks.image_space(), size: (im.width, im.height), samples, transform, smask, overprint, jpeg }));
     }
 
     /// A stencil mask: a fill traced from the mask, or past [`MAX_STENCIL_RECTS`] an image of
@@ -876,27 +923,18 @@ impl<'s, 'a> Reader<'s, 'a> {
                 };
                 let samples: Vec<u8> = value.iter().copied().cycle().take(value.len() * w * h).collect();
                 self.flush();
-                self.push(
-                    Item::Image(ImageItem {
-                        space,
-                        size,
-                        samples: samples.into(),
-                        transform: unit,
-                        smask: Some(luma.data.into()),
-                        overprint,
-                        jpeg: None,
-                    }),
-                    &look,
-                );
+                let samples = self.shared.buffers.share(samples);
+                let smask = Some(self.shared.buffers.share(luma.data));
+                self.push(Item::Image(ImageItem { space, size, samples, transform: unit, smask, overprint, jpeg: None }), &look);
             }
             Some(_) => {
                 // A pattern paint: the paint over the image's square, masked by the stencil.
                 let shape = ImageItem {
                     space: ImageSpace::Gray,
                     size,
-                    samples: vec![0; w * h].into(),
+                    samples: self.shared.buffers.share(vec![0; w * h]),
                     transform: unit,
-                    smask: Some(luma.data.into()),
+                    smask: Some(self.shared.buffers.share(luma.data)),
                     overprint: Overprint::default(),
                     jpeg: None,
                 };
@@ -973,7 +1011,17 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn type3_glyph(&mut self, glyph: &craft_pdf::interpret::font::Type3Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &PdfPaint<'a>) {
         let (run_paint, look, overprint) = match self.paint(paint, false) {
             Some(Painted::Flat(paint, look, overprint)) => (Some(paint), look, overprint),
-            Some(Painted::Area) => (None, self.look(1.0), Overprint::default()),
+            // What is read in the glyph has no opacity of its own, so its group has that of the pattern.
+            Some(Painted::Area) => {
+                let opacity = match paint {
+                    PdfPaint::Color(color) => color.opacity(),
+                    PdfPaint::Pattern(pattern) => match pattern.as_ref() {
+                        Pattern::Shading(s) => s.opacity,
+                        Pattern::Tiling(t) => t.opacity,
+                    },
+                };
+                (None, self.look(opacity), Overprint::default())
+            }
             None => return,
         };
         let mut reader = Reader::new(&mut *self.shared, true, self.bounds);
@@ -1010,6 +1058,14 @@ impl<'s, 'a> Reader<'s, 'a> {
 }
 
 impl<'a> Device<'a> for Reader<'_, 'a> {
+    fn collects_type3_glyph_shapes(&self) -> bool {
+        self.glyph
+    }
+
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        true
+    }
+
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
         self.soft_mask = mask;
     }
@@ -1041,6 +1097,42 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
         let (opacity, blend_mode) = if self.glyph { (1.0, BlendMode::Normal) } else { (opacity, blend(blend_mode)) };
         let group = GroupItem { opacity, blend: blend_mode, mask: mask.map(Box::new), ..plain_group(None) };
         self.frames.push(Frame { kind: FrameKind::Group, group });
+    }
+
+    /// Where the alpha is shape (`AIS`), a see-through stroke replaces a part of the fill below it, as
+    /// large as its alpha (ISO 32000-2 §11.4.6): painted over the fill it leaves the same colors. A
+    /// [`GroupItem`] has no shape apart from its opacity, so such a group is not a knockout group.
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: PdfBlend) {
+        self.push_transparency_group(1.0, mask, blend_mode);
+        if !self.alpha_is_shape {
+            self.set_knockout();
+        }
+    }
+
+    /// Where the stroke overprints and has the opacity of the fill, the group has that opacity and holds
+    /// the two opaque, so that the stroke leaves the fill on the plates it has no ink for (ISO 32000-2
+    /// §11.7.4.4).
+    fn pop_fill_stroke_group(&mut self) {
+        self.flush();
+        if self.overprint.1
+            && let Some(frame) = self.frames.last_mut().filter(|f| f.kind == FrameKind::Group && f.group.knockout)
+            && let Some(opacity) = shared_opacity(&frame.group.children)
+        {
+            frame.group.knockout = false;
+            if opacity < 1.0 {
+                frame.group.opacity = opacity;
+                for item in &mut frame.group.children {
+                    if let Item::Group(group) = item {
+                        group.opacity = 1.0;
+                    }
+                }
+            }
+        }
+        self.pop_transparency_group();
+    }
+
+    fn set_alpha_is_shape(&mut self, alpha_is_shape: bool) {
+        self.alpha_is_shape = alpha_is_shape;
     }
 
     fn set_knockout(&mut self) {
@@ -1390,6 +1482,20 @@ fn closed(path: &BezPath) -> BezPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A buffer that only dropped items used is let go when the next one is shared, and one that an
+    /// item still uses stays.
+    #[test]
+    fn buffers_of_dropped_items_are_let_go() {
+        let mut buffers = Buffers::default();
+        let kept = buffers.share(vec![1; 3]);
+        drop(buffers.share(vec![2; 3]));
+        assert_eq!(buffers.held.len(), 2);
+        buffers.dropped_items = true;
+        assert!(Arc::ptr_eq(&buffers.share(vec![1; 3]), &kept));
+        assert_eq!(buffers.held.len(), 1);
+        assert!(!buffers.dropped_items);
+    }
 
     #[test]
     fn page_reader_uses_explicit_sweep_limits_for_even_odd_clips() {

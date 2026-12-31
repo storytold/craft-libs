@@ -145,7 +145,7 @@ fn a_pane_offers_and_takes_only_its_dock_edges() {
     let mut start = PaneState::docked(PaneEdge::Start, 200.0);
     start.float_rect = Some(FLOAT);
     let mut bed = bed(PaneEdges::SIDES, start);
-    let menu = bed.fixture.by_label("More actions").expect("the docked pane's menu button");
+    let menu = bed.fixture.by_label("Pane 0 menu").expect("the docked pane's menu button, named after its title");
     bed.fixture.click(&menu).idle(2);
     assert!(bed.menu_has("Move to Start") && bed.menu_has("Move to End") && bed.menu_has("Float"), "the side moves and Float are listed");
     // Start, End, Float and Close: a row for Top or Bottom, under any label, makes the count larger.

@@ -25,9 +25,10 @@ pub mod versions;
 pub mod vote;
 
 pub use annotate::{
-    AnnotateTool, AnnotateWords, AnnotationOverlay, AnnotationToolbar, AnnotationToolbarOutput, BodyPaint, DrawOptions, PALETTE, SelectOptions,
+    AnnotateTool, AnnotateWords, AnnotationOverlay, AnnotationOverlayStyle, AnnotationToolbar, AnnotationToolbarOutput, BodyPaint, DrawOptions,
+    PALETTE, SelectOptions,
 };
-pub use avatar::{Avatar, AvatarOutput, paint_avatar};
+pub use avatar::{Avatar, AvatarOutput, AvatarStyle, paint_avatar};
 pub use balloons::{BalloonItem, BalloonPlace, BalloonWords, CommentBalloons, CommentBalloonsOutput};
 pub use chat::{ChatWords, CursorChatBox, CursorChatBoxOutput, ReviewCommand, paint_chat_bubble};
 pub use comments::{
@@ -36,7 +37,7 @@ pub use comments::{
 };
 pub use join::{JoinField, JoinFieldOutput, JoinWords};
 pub use presence::{
-    FollowCommand, FollowFrame, FollowFrameOutput, PeopleBar, PeopleBarOutput, PresenceWords, RemoteCursor, RemoteCursors, paint_pointer,
+    CursorStyle, FollowCommand, FollowFrame, FollowFrameOutput, PeopleBar, PeopleBarOutput, PresenceWords, RemoteCursor, RemoteCursors, paint_pointer,
 };
 pub use revisions::{RevisionsPanel, RevisionsPanelOutput, RevisionsWords};
 pub use signature::{ScanEvent, SignaturePadDialog, SignaturePadResult, SignatureSettings, SignatureWords, paint_signature};
