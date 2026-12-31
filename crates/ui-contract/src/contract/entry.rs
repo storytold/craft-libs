@@ -3,6 +3,7 @@
 
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
+use crate::style::Hue;
 use craft_theme::Srgba;
 
 /// The label of a separator, which has none.
@@ -34,11 +35,33 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
+    menu_only: bool,
+    marked: bool,
+    hue: Option<Hue>,
     key: Option<std::sync::Arc<str>>,
     full_key: Option<std::sync::Arc<str>>,
+    shortcut: Option<Label>,
+    spoken_shortcut: Option<Label>,
 }
 
 impl<T> Entry<T> {
+    /// The entry's word reads in `hue` in every chooser. A heading or separator has none.
+    #[must_use]
+    pub fn hue(mut self, hue: impl Into<Hue>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.hue = Some(hue.into());
+        }
+        self
+    }
+
+    /// The hue the entry's word reads in, for the widgets that show the entry. A heading or separator has none.
+    pub fn hue_of(&self) -> Option<Hue> {
+        match &self.row {
+            Row::Item(item) => item.hue,
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
     /// An entry reporting `value` when picked, shown as `label`: enabled and unchecked, without an icon.
     pub fn new(value: T, label: impl Into<Label>) -> Self {
         Entry {
@@ -52,8 +75,13 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
+                menu_only: false,
+                marked: false,
+                hue: None,
                 key: None,
                 full_key: None,
+                shortcut: None,
+                spoken_shortcut: None,
             })),
         }
     }
@@ -157,11 +185,115 @@ impl<T> Entry<T> {
         self
     }
 
+    /// Whether the entry shows only in a menu of the entries: a strip that lays its entries out side by side (a
+    /// `Segmented` row) leaves it out and gives it no room, and a strip that folds lists it in its folded menu only (a
+    /// type that is not offered yet, after the types a narrow shelf folds away). A heading or separator has none.
+    #[must_use]
+    pub fn menu_only(mut self, on: bool) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.menu_only = on;
+        }
+        self
+    }
+
+    /// Marks the entry as modified (default off): a chooser that shows the mark puts a small dot in the entry's ink after
+    /// its label and adds ", modified" to its accessible name. A heading or separator takes none.
+    #[must_use]
+    pub fn marked(mut self, on: bool) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.marked = on;
+        }
+        self
+    }
+
     /// Whether the entry shows as the current choice.
     #[must_use]
     pub fn checked(mut self, on: bool) -> Self {
         if let Row::Item(item) = &mut self.row {
             item.checked = on;
+        }
+        self
+    }
+
+    /// The text of the key that picks the entry, as the caller writes it ("Alt+3"): an open pick list (a select's, a
+    /// combo box's) shows it at the end of the entry's row in the muted text colour and reads it after the label in the
+    /// row's accessible name. It is text only: it binds no key, and the closed control, type-ahead and the list's search
+    /// keep the label. A heading or separator takes none.
+    #[must_use]
+    pub fn shortcut(mut self, text: impl Into<Label>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.shortcut = Some(text.into());
+        }
+        self
+    }
+
+    /// The shortcut as a screen reader says it ("Option+3" where the list shows "⌥3"): it replaces the
+    /// [`Entry::shortcut`] text in the row's accessible name, and the list keeps showing that text. Without it the name
+    /// reads the shown text. A heading or separator takes none.
+    #[must_use]
+    pub fn spoken_shortcut(mut self, text: impl Into<Label>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.spoken_shortcut = Some(text.into());
+        }
+        self
+    }
+
+    /// The same entry reporting `f(value)`: its label, icon, states, reason and description carry over, and a heading
+    /// or separator stays one.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Entry<U> {
+        let row = match self.row {
+            Row::Item(item) => {
+                let Item {
+                    value,
+                    label,
+                    closed,
+                    icon,
+                    enabled,
+                    reason,
+                    description,
+                    checked,
+                    stepped,
+                    menu_only,
+                    marked,
+                    hue,
+                    key,
+                    full_key,
+                    shortcut,
+                    spoken_shortcut,
+                } = *item;
+                Row::Item(Box::new(Item {
+                    value: f(value),
+                    label,
+                    closed,
+                    icon,
+                    enabled,
+                    reason,
+                    description,
+                    checked,
+                    stepped,
+                    menu_only,
+                    marked,
+                    hue,
+                    key,
+                    full_key,
+                    shortcut,
+                    spoken_shortcut,
+                }))
+            }
+            Row::Heading(label) => Row::Heading(label),
+            Row::Separator { emphasized } => Row::Separator { emphasized },
+        };
+        Entry { row }
+    }
+
+    /// The same entry shown as `label`; everything else carries over. A heading takes it as its caption; a separator
+    /// has none.
+    #[must_use]
+    pub fn relabel(mut self, label: impl Into<Label>) -> Self {
+        match &mut self.row {
+            Row::Item(item) => item.label = label.into(),
+            Row::Heading(caption) => *caption = label.into(),
+            Row::Separator { .. } => {}
         }
         self
     }
@@ -215,6 +347,23 @@ impl<T> Entry<T> {
         }
     }
 
+    /// The shortcut text set with [`Entry::shortcut`]; `None` for an entry without one, a heading or a separator.
+    pub fn shortcut_text(&self) -> Option<&Label> {
+        match &self.row {
+            Row::Item(item) => item.shortcut.as_ref(),
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
+    /// The shortcut as a screen reader says it: the text set with [`Entry::spoken_shortcut`], else the
+    /// [`Entry::shortcut`] text; `None` for an entry without a shortcut, a heading or a separator.
+    pub fn spoken_shortcut_text(&self) -> Option<&Label> {
+        match &self.row {
+            Row::Item(item) => item.shortcut.as_ref().map(|shown| item.spoken_shortcut.as_ref().unwrap_or(shown)),
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
     /// Whether the entry can be picked; false for a separator.
     pub fn is_enabled(&self) -> bool {
         matches!(&self.row, Row::Item(item) if item.enabled)
@@ -249,6 +398,16 @@ impl<T> Entry<T> {
             Row::Item(item) if !item.enabled => item.reason.as_ref(),
             _ => None,
         }
+    }
+
+    /// Whether the entry shows only in a menu of the entries ([`Entry::menu_only`]).
+    pub fn is_menu_only(&self) -> bool {
+        matches!(&self.row, Row::Item(item) if item.menu_only)
+    }
+
+    /// Whether the entry is marked as modified ([`Entry::marked`]).
+    pub fn is_marked(&self) -> bool {
+        matches!(&self.row, Row::Item(item) if item.marked)
     }
 
     /// Whether the entry shows as the current choice.

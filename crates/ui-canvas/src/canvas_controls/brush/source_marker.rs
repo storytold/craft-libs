@@ -13,18 +13,21 @@ use egui::{Pos2, Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SourceMarkerStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The arms.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The halo under the arms, so they read on any image.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The length of one arm from the crosshair's centre.
-    arm: f32,
+    pub arm: f32,
 }
 
 /// The clone source's crosshair at document point `at`: two arms through the view, a thin line over a thick halo.
-/// Display only.
+/// Display only. Shown over the whole view, it is an image node named by its label at the crosshair, so a screen
+/// reader and a test find where the source is.
 #[derive(crate::contract::Component)]
 #[component(canvas_control, content_painter)]
 pub struct SourceMarker {
@@ -38,10 +41,18 @@ impl SourceMarker {
     pub fn new(label: impl Into<Label>, at: Point) -> Self {
         SourceMarker { common: Common::new(), at }.label(label)
     }
+
+    /// The crosshair's centre on screen; `None` off a canvas or at a point that is not finite, where nothing is drawn.
+    fn centre(&self, cx: &Cx<'_, Self>) -> Option<Pos2> {
+        if !(self.at.x.is_finite() && self.at.y.is_finite()) {
+            return None;
+        }
+        canvas_space(&cx.env).map(|space| space.view.to_screen(self.at))
+    }
 }
 
 impl Component for SourceMarker {
-    const ROLE: Role = Role::GROUP;
+    const ROLE: Role = Role::IMAGE;
     const ALT_ROLES: &'static [Role] = &[Role::None];
     const INPUT: Input = Input::Display;
     const PARTS: bool = false;
@@ -65,11 +76,7 @@ impl Component for SourceMarker {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        if !(self.at.x.is_finite() && self.at.y.is_finite()) {
-            return;
-        }
-        let Some(space) = canvas_space(&cx.env) else { return };
-        let centre = space.view.to_screen(self.at);
+        let Some(centre) = self.centre(cx) else { return };
         let arm = cx.style.arm;
         let draw = ui.draw();
         for ends in [
@@ -82,8 +89,15 @@ impl Component for SourceMarker {
         }
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        access.role(Role::None);
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        match self.centre(cx) {
+            Some(centre) => {
+                access.bounds(egui::Rect::from_center_size(centre, Vec2::splat(cx.style.arm * 2.0)));
+            }
+            None => {
+                access.role(Role::None);
+            }
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

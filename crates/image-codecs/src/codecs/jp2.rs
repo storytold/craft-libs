@@ -1,7 +1,11 @@
 //! JPEG 2000 (JP2 container and raw J2K codestream) decoding via `hayro-jpeg2000`.
 //!
 //! Decodes within `Limits`, rejecting unsupported JPX multi-layer/composition boxes and
-//! checking declared SIZ/tile/palette/channel-definition bounds before pixel allocation.
+//! checking declared SIZ/tile/palette/channel-definition bounds before pixel allocation. The working
+//! set checked against `max_alloc` includes the decoder's records for tiles, precincts, code blocks
+//! and layers.
+
+mod memory;
 
 use hayro_jpeg2000::{ColorSpace, DecodeSettings, DecoderContext, Image as Jp2Image};
 
@@ -11,10 +15,8 @@ use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
 
 const F: Format = Format::Jp2;
-const JP2_SIGNATURE: &[u8] = b"\0\0\0\x0cjP  \r\n\x87\n";
 const MAX_PROFILE: usize = 4 * 1024 * 1024;
 const MAX_TILES: u64 = 65_535;
-const TILE_COMPONENT_BYTES: u64 = 256;
 
 /// Boxes at one JP2 nesting level. Invalid lengths stop the walk at that level.
 fn boxes(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -24,7 +26,12 @@ fn boxes(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
         let size = u32::from_be_bytes(header.get(..4)?.try_into().ok()?);
         let (length, head) = match size {
             0 => (b.len().checked_sub(at)?, 8usize),
-            1 => (usize::try_from(u64::from_be_bytes(b.get(at.checked_add(8)?..at.checked_add(16)?)?.try_into().ok()?)).ok()?, 16usize),
+            1 => {
+                let size = u64::from_be_bytes(b.get(at.checked_add(8)?..at.checked_add(16)?)?.try_into().ok()?);
+                // Match the decoder's payload length, which can truncate on 32-bit targets.
+                let payload = size.checked_sub(16)? as usize;
+                (payload.checked_add(16)?, 16usize)
+            }
             n => (n as usize, 8usize),
         };
         if length < head {
@@ -64,8 +71,16 @@ fn unsupported_jpx_content(bytes: &[u8]) -> bool {
     false
 }
 
-fn codestream_size(bytes: &[u8]) -> Option<(u64, u32, u32, u64)> {
-    let stream = if bytes.starts_with(b"\xff\x4f") { bytes } else { boxes(bytes).find_map(|(ty, data)| (ty == b"jp2c").then_some(data))? };
+fn is_raw_codestream(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\xff\x4f")
+}
+
+/// The codestream in raw codestream or JP2 file `bytes`.
+fn codestream(bytes: &[u8]) -> Option<&[u8]> {
+    if is_raw_codestream(bytes) { Some(bytes) } else { boxes(bytes).find_map(|(ty, data)| (ty == b"jp2c").then_some(data)) }
+}
+
+fn codestream_size(stream: &[u8]) -> Option<(u64, u32, u32, u64)> {
     if stream.get(..4)? != b"\xff\x4f\xff\x51" {
         return None;
     }
@@ -95,7 +110,7 @@ fn single_header_boxes(bytes: &[u8]) -> bool {
 }
 
 fn channel_definitions(bytes: &[u8]) -> Option<u64> {
-    if bytes.starts_with(b"\xff\x4f") {
+    if is_raw_codestream(bytes) {
         return None;
     }
     let header = boxes(bytes).find_map(|(ty, data)| (ty == b"jp2h").then_some(data))?;
@@ -120,7 +135,7 @@ fn channel_definitions(bytes: &[u8]) -> Option<u64> {
 }
 
 fn palette_columns(bytes: &[u8], components: u64) -> Result<Option<u64>, ()> {
-    if bytes.starts_with(b"\xff\x4f") {
+    if is_raw_codestream(bytes) {
         return Ok(None);
     }
     let Some(header) = boxes(bytes).find_map(|(ty, data)| (ty == b"jp2h").then_some(data)) else {
@@ -156,15 +171,21 @@ fn palette_columns(bytes: &[u8], components: u64) -> Result<Option<u64>, ()> {
 
 pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let malformed = |msg: &str| CodecError::malformed(F, msg);
-    if bytes.starts_with(JP2_SIGNATURE) && unsupported_jpx_content(bytes) {
-        return Err(CodecError::unsupported(F, "unsupported color space or JPX content"));
+    if !is_raw_codestream(bytes) {
+        if unsupported_jpx_content(bytes) {
+            return Err(CodecError::unsupported(F, "unsupported color space or JPX content"));
+        }
+        if !single_header_boxes(bytes) {
+            return Err(malformed("invalid JP2 header boxes"));
+        }
     }
-    if bytes.starts_with(JP2_SIGNATURE) && !single_header_boxes(bytes) {
-        return Err(malformed("invalid JP2 header boxes"));
-    }
-    let (codestream_channels, declared_w, declared_h, tile_count) = codestream_size(bytes).ok_or_else(|| malformed("invalid codestream SIZ"))?;
+    let stream = codestream(bytes).ok_or_else(|| malformed("no codestream"))?;
+    let (codestream_channels, declared_w, declared_h, tile_count) = codestream_size(stream).ok_or_else(|| malformed("invalid codestream SIZ"))?;
     if tile_count == 0 || tile_count > MAX_TILES {
         return Err(malformed("invalid tile count"));
+    }
+    if codestream_channels > memory::MAX_COMPONENTS {
+        return Err(CodecError::unsupported(F, "more than 255 components"));
     }
     let max_alloc = limits.max_alloc;
     let declared_pixels = u64::from(declared_w).checked_mul(u64::from(declared_h));
@@ -174,9 +195,14 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
         || declared_h > limits.max_height
         || declared_pixels.is_none_or(|n| n > limits.max_pixels)
         || declared_pixels.and_then(|n| n.checked_mul(codestream_channels)).and_then(|n| n.checked_mul(4)).is_none_or(|n| n > max_alloc)
-        || tile_count.checked_mul(codestream_channels).and_then(|n| n.checked_mul(TILE_COMPONENT_BYTES)).is_none_or(|n| n > max_alloc)
     {
         return Err(CodecError::LimitExceeded(format!("dimensions {declared_w}x{declared_h} exceed decode limits")));
+    }
+    // Checked here too because the decoder copies the parameters of each component as it reads the
+    // main header.
+    let coding_bytes = memory::coding_bytes(stream).ok_or_else(|| malformed("invalid codestream tile grid"))?;
+    if coding_bytes > max_alloc {
+        return Err(CodecError::LimitExceeded(format!("tiles, code blocks and layers of {coding_bytes} bytes exceed max_alloc {max_alloc}")));
     }
     let header = boxes(bytes).find_map(|(ty, data)| (ty == b"jp2h").then_some(data)).unwrap_or_default();
     if boxes(header).any(|(ty, data)| ty == b"colr" && data.len() > MAX_PROFILE + 3) {
@@ -229,6 +255,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     let working = size
         .checked_add(plane_bytes)
         .and_then(|n| n.checked_add(scratch_bytes))
+        .and_then(|n| n.checked_add(coding_bytes))
         .ok_or_else(|| CodecError::LimitExceeded("memory overflow".into()))?;
     if working > max_alloc {
         return Err(CodecError::LimitExceeded(format!("working set {working} exceeds max_alloc {max_alloc}")));

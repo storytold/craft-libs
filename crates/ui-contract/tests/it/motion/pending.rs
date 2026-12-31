@@ -120,6 +120,46 @@ fn a_measuring_run_leaves_a_landed_result_for_the_next_real_pass() {
     assert_eq!(attempts.load(Ordering::Relaxed), 1, "submitted once");
 }
 
+/// The result of `"k"` under a stage the memoized view below owns, once it is ready.
+fn memo_poll(_: &mut (), ui: &mut egui::Ui) -> Option<u32> {
+    let mut stage = Stage::open(ui.ctx(), global("pending.trial", "memo"));
+    let ready = match stage.pending("k", || Job::new(|_, _| Ok::<u32, String>(7))) {
+        Pending::Ready(value) => Some(*value),
+        _ => None,
+    };
+    stage.finish();
+    ready
+}
+
+// A memoized view that read a loading result runs in the pass after the job lands, takes the result, and replays from
+// then on: the landing reaches it although none of its props changed.
+#[trial]
+fn a_memoized_view_runs_when_its_pending_result_lands() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs};
+    use std::rc::Rc;
+    let jobs = Arc::new(ManualJobs::new());
+    let seen: Rc<RefCell<Option<u32>>> = Rc::default();
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(result) = MemoView::new("pending view", (), memo_poll).show(ui) {
+            *shown.borrow_mut() = result;
+        }
+    });
+    fixture.host(host_over(jobs.clone()));
+    fixture.room(egui::Vec2::new(200.0, 100.0)).settle().idle(2);
+    assert_eq!(*seen.borrow(), None, "loading until the job runs");
+    assert_eq!(jobs.waiting(), 1, "submitted once");
+    let runs = |fixture: &Fixture, wanted: MemoRun| last_frame_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == wanted).count();
+    jobs.run_all();
+    fixture.frame(Vec::new());
+    assert!(runs(&fixture, MemoRun::Ran) > 0, "the landing runs the view");
+    assert_eq!(*seen.borrow(), Some(7), "and it shows the result");
+    fixture.idle(2);
+    assert_eq!(runs(&fixture, MemoRun::Ran), 0, "a view showing a landed result replays");
+    assert_eq!(*seen.borrow(), Some(7));
+}
+
 // A job without progress reports that ends after the pass read its slot, and calls its wake only after the end hook
 // disarmed it (a lane thread that is late), still gets the pass that shows its result: the end hook took its marker.
 #[trial]
