@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: glyphs with their own colors in the Glyphs panel
+
+- `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
+  layers has. The Glyphs panel and `glyph_painter` then paint the picture as it is. The default is `false`: the picture
+  takes the text color, as before.
+
+### craft-model-list: a new crate with the list of models that a runner can offer, and checks of every entry
+
+- Each entry names one exact revision, and the address, size, SHA-256 and format of every file. It also has the license
+  with the SHA-256 of the text that was read. `ModelList::read` leaves out an entry that breaks a rule, with the reason.
+- `model-list-check` (feature `check`) asks the hosts about each address, size, SHA-256 and license text, and can
+  download every file to its end without storing it. A workflow runs it every day.
+- The list has two entries. Both are candidates, so `Entry::is_offered` is `false` for them.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
