@@ -4,6 +4,7 @@
 //! whether it has limits, `guard-probe chatter` prints without a pause, and `guard-probe echo` gives its
 //! input of 100,000 bytes back in two records. `guard-probe cut-off` gives a good record and a cut-off
 //! record. It does nothing on a system without processes.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 fn main() {
     #[cfg(any(unix, windows))]
