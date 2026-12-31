@@ -410,6 +410,35 @@ fn clear_search_empties_a_kept_field() {
 }
 
 #[trial]
+fn a_kept_search_and_style_leave_the_kept_family_alone() {
+    let (source, families, styles) = (Letters::default(), ["One".to_owned(), "Two".to_owned()], ["Regular".to_owned(), "Bold".to_owned()]);
+    let mut settings = GlyphsPanelSettings::default();
+    let mut fx = Fixture::new(move |ui| {
+        let (family, style) = (Bind::kept().reset("One".to_owned()), Bind::kept().reset("Regular".to_owned()));
+        GlyphsPanel::new("Glyphs", &source, family, style, Bind::bound(&mut settings))
+            .families(&families)
+            .styles(&styles)
+            .search(Bind::kept())
+            .show(ui);
+    });
+    fx.host(host(Arc::new(craft_host::InlineJobs)));
+    fx.in_room(Room::Window).settle();
+    let shows = |fx: &Fixture, text: &str| fx.texts().iter().any(|run| run.text == text);
+
+    let words = GlyphsWords::default();
+    let style = fx.by_label(words.style.as_str()).expect("the style list");
+    fx.click(&style).settle();
+    let bold = fx.by_label("Bold").expect("the style in the open list");
+    fx.click(&bold).settle();
+    assert!(shows(&fx, "One") && shows(&fx, "Bold"), "a style was picked");
+
+    let field = fx.by_label(words.search.as_str()).expect("the search field");
+    fx.click(&field).type_text("alpha").settle();
+    assert_eq!(fx.tree().value_of(field.node), Some("alpha"));
+    assert!(shows(&fx, "One") && shows(&fx, "Bold"), "a text was searched");
+}
+
+#[trial]
 fn a_name_match_takes_selection_from_the_recent_row_when_names_arrive() {
     let jobs = Arc::new(ManualJobs::new());
     let mut rig = rig(Letters::default(), jobs.clone());

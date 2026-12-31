@@ -542,7 +542,19 @@ struct CategoryPreview(Option<String>);
 #[derive(Clone, Copy, Default)]
 struct RecentToStart(bool);
 
-/// The ids of the search field and the grid under the panel's own.
+/// Runs `f` with a context that keeps values under `name`. A kept binding is stored by its type, and the family, the
+/// style and the search are all texts.
+fn kept_as<'c, R>(cx: &mut BodyCx<'c>, name: &str, f: impl FnOnce(&mut BodyCx<'c>) -> R) -> R {
+    let id = cx.id.with(name);
+    let body = std::mem::replace(&mut cx.id, id);
+    let result = f(cx);
+    cx.id = body;
+    result
+}
+
+/// The name the style is kept under.
+const STYLE_ID: &str = "style";
+/// The ids of the search field and the grid under the panel's own. The search is kept under the first.
 const SEARCH_ID: &str = "search";
 const GRID_ID: &str = "glyph-grid";
 
@@ -559,7 +571,7 @@ struct LastSearch {
 /// Shows the search field and returns its text after the edits of this pass. Up, Down, Page Up, Page Down and Enter go
 /// from the field to the grid.
 fn search_field(search: &mut Bind<'_, String>, words: &GlyphsWords, ids: egui::Id, ui: &mut Ui, cx: &mut BodyCx<'_>) -> String {
-    let held = read_bind(search, cx).unwrap_or_default();
+    let held = kept_as(cx, SEARCH_ID, |cx| read_bind(search, cx)).unwrap_or_default();
     let mut text = held.clone();
     TextField::search(words.search.clone(), Bind::bound(&mut text))
         .placeholder(words.search.clone())
@@ -571,8 +583,10 @@ fn search_field(search: &mut Bind<'_, String>, words: &GlyphsWords, ids: egui::I
     if text == held {
         return held;
     }
-    write_bind(search, cx, text, "Search glyphs");
-    read_bind(search, cx).unwrap_or_default()
+    kept_as(cx, SEARCH_ID, |cx| {
+        write_bind(search, cx, text, "Search glyphs");
+        read_bind(search, cx).unwrap_or_default()
+    })
 }
 
 /// Shown in place of the grid when the search finds nothing: that the names are still read, or a button that empties the
@@ -590,7 +604,7 @@ fn nothing_found(search: Option<&mut Bind<'_, String>>, names: &Names, words: &G
     if clear.clicks > 0
         && let Some(search) = search
     {
-        write_bind(search, cx, String::new(), "Search glyphs");
+        kept_as(cx, SEARCH_ID, |cx| write_bind(search, cx, String::new(), "Search glyphs"));
         // The button goes with the text: the field takes the focus it had.
         focus::request(ui.ctx(), FocusTarget::Id(ids.with(SEARCH_ID)));
         craft_ui::runtime::frame::request_repaint(ui.ctx());
@@ -1287,7 +1301,8 @@ impl<'a> GlyphsPanel<'a> {
             }
             let size = factor(state.zoom, ZOOM);
             let scale = factor(state.glyph_scale, GLYPH_SCALE);
-            let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
+            let held_family = read_bind(&mut family, cx).unwrap_or_default();
+            let held_style = kept_as(cx, STYLE_ID, |cx| read_bind(&mut style, cx)).unwrap_or_default();
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
 
             // Recently used: one row of cells of the grid's default size, whatever the grid's zoom. The row is as high while it
@@ -1399,7 +1414,7 @@ impl<'a> GlyphsPanel<'a> {
                 write_bind(&mut family, cx, face_family.clone(), "Glyphs font");
             }
             if face_style != held_style {
-                write_bind(&mut style, cx, face_style.clone(), "Glyphs style");
+                kept_as(cx, STYLE_ID, |cx| write_bind(&mut style, cx, face_style.clone(), "Glyphs style"));
             }
             font_changed = face_family != held_family || face_style != held_style;
             if font_changed {
