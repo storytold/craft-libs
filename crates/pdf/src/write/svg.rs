@@ -1,6 +1,6 @@
 //! Bounded SVG parsing and vector drawing on a PDF surface.
 //!
-//! This adapter owns the usvg version required by krilla-svg. Callers pass their font and
+//! The parser is craft-svg's usvg, which krilla-svg draws from. Callers pass their font and
 //! fallback options, while this module checks input, embedded SVGs, and output/filter budgets
 //! before converting SVG to PDF drawing operations.
 
@@ -11,8 +11,11 @@ use craft_svg::svgz;
 use craft_svg::tree::EmbeddedAllowance;
 use krilla_svg::SurfaceExt;
 
+/// The usvg of [`craft_svg::tree`]. The options of [`Document::parse`] and their font database are its types.
+pub use craft_svg::tree::usvg;
+/// Controls how a drawing is drawn, including whether text is embedded or outlined and the scale of
+/// rasterized filters. [`Document::draw`] returns [`Error::DrawLimit`] unless `filter_scale` is positive and finite.
 pub use krilla_svg::SvgSettings;
-pub use usvg;
 
 /// Resource limits for parsing SVG and drawing it to PDF.
 #[derive(Clone, Copy, Debug)]
@@ -63,8 +66,11 @@ pub enum Error {
     /// The requested PDF area or filter raster exceeds its budget.
     #[error("SVG drawing exceeds the PDF area or filter budget")]
     DrawLimit,
-    /// krilla-svg refused to draw the parsed tree.
-    #[error("krilla-svg could not draw the parsed tree")]
+    /// A font the database names by file (`Source::File`) could not be read within the drawing's
+    /// shared 512 MiB limit ([`MAX_FONT_BYTES`](super::MAX_FONT_BYTES)) or contains invalid font
+    /// data. The rest of the drawing is still drawn. Already mapped fonts (`Source::SharedFile`)
+    /// and in-memory fonts (`Source::Binary`) are used as is.
+    #[error("some SVG text could not be drawn because a font file is unreadable, exceeds the remaining font budget, or contains invalid font data")]
     Draw,
 }
 
@@ -81,10 +87,12 @@ impl Document {
     /// replaced with a data-only resolver governed by `limits`.
     pub fn parse<'a>(bytes: &[u8], limits: Limits, mut options: usvg::Options<'a>) -> Result<Self, Error> {
         let text = svgz::text(bytes, limits.input_bytes).map_err(|e| Error::Preflight(e.to_string()))?;
-        craft_svg::tree::check_text(&text, &shared_limits(limits), options.style_sheet.as_deref()).map_err(|e| Error::Preflight(e.to_string()))?;
         let usage = Arc::new(Usage::new(limits));
         options.image_href_resolver = image_resolver(limits, Arc::clone(&usage));
-        let tree = usvg::Tree::from_str(&text, &options).map_err(|e| Error::Parse(e.to_string()))?;
+        let tree = craft_svg::tree::parse_text(&text, &shared_limits(limits), &options).map_err(|e| match e {
+            craft_svg::tree::Error::Parse(message) => Error::Parse(message),
+            refused => Error::Preflight(refused.to_string()),
+        })?;
         Ok(Self { tree, limits, omitted_svgs: usage.svg_omitted.load(Ordering::Relaxed) })
     }
 
@@ -162,7 +170,7 @@ fn embedded_svg(usage: &Usage, limits: Limits, bytes: &[u8], options: &usvg::Opt
         return None;
     }
     // Unlocked again before the conversion, as an image inside this document takes from the same allowance.
-    usage.svg_left.lock().unwrap_or_else(PoisonError::into_inner).check_text(&text, options.style_sheet.as_deref()).ok()?;
+    usage.svg_left.lock().unwrap_or_else(PoisonError::into_inner).check_text_for(&text, options).ok()?;
     let depth = usage.svg_depth.fetch_add(1, Ordering::Relaxed);
     if depth >= limits.embedded_svg_depth {
         usage.svg_depth.fetch_sub(1, Ordering::Relaxed);
@@ -205,7 +213,23 @@ fn image_resolver(limits: Limits, usage: Arc<Usage>) -> usvg::ImageHrefResolver<
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use super::{Document, Error, Limits, Usage, embedded_svg, shared_limits};
+    use super::{Document, Error, Limits, Usage, embedded_svg, shared_limits, usvg};
+
+    #[test]
+    fn a_viewbox_and_width_determine_the_height() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 200' width='50'/>";
+        let drawing = Document::parse(svg, Limits::default(), usvg::Options::default()).unwrap();
+        let size = drawing.tree.size();
+        assert_eq!((size.width(), size.height()), (50.0, 100.0));
+    }
+
+    #[test]
+    fn a_viewbox_and_height_determine_the_width() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 200' height='50'/>";
+        let drawing = Document::parse(svg, Limits::default(), usvg::Options::default()).unwrap();
+        let size = drawing.tree.size();
+        assert_eq!((size.width(), size.height()), (25.0, 50.0));
+    }
 
     #[test]
     fn an_embedded_svg_that_is_refused_counts_its_text() {
@@ -278,6 +302,20 @@ mod tests {
         assert!(parse(1999, None).is_ok());
         assert!(matches!(parse(2000, None), Err(Error::Preflight(_))));
         assert!(matches!(parse(1999, Some("a{b:c}")), Err(Error::Preflight(_))));
+    }
+
+    #[test]
+    fn the_embedded_svgs_share_the_styles_the_options_allow() {
+        // Two rules with a declaration each are four parts.
+        let inner = "%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Cstyle%3Ea{b:c}a{b:c}%3C/style%3E%3C/svg%3E";
+        let image = format!("<image width='1' height='1' href=\"data:image/svg+xml,{inner}\"/>");
+        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'>{}</svg>", image.repeat(2));
+        let omitted = |max_style_parts: usize| {
+            let options = usvg::Options { max_style_parts, ..Default::default() };
+            Document::parse(svg.as_bytes(), Limits::default(), options).unwrap().omitted_svgs()
+        };
+        assert_eq!(omitted(8), 0);
+        assert_eq!(omitted(7), 1);
     }
 
     #[test]

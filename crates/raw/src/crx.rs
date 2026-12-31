@@ -11,6 +11,9 @@
 //! Current support: version 0x100 lossless Bayer RAW and horizontal-tile C-RAW,
 //! plus version 0x200 single-tile 14-bit C-RAW with adaptive QP quantization
 //! (including odd-height QP maps, as on the EOS R7, and odd-height Bayer planes, as on the EOS R5 Mark II).
+//! Version 0x200 also supports single frames extracted from an EOS R6 Mark II raw burst (encoding 3).
+//! The encoding 3 component transform and quantization were measured on an extracted frame
+//! and controlled input mutations with LibRaw's standalone unprocessed_raw tool.
 //! Both ff01/ff02/ff03 and ff11/ff12/ff13 marker families are supported.
 //! Six full M50/R100/R8 sensor fixtures match an external decoder sample for sample.
 //! The QP map's first-symbol literal and its escape (the T.87 limited-length layout) were found
@@ -53,7 +56,7 @@ struct Band {
 #[derive(Debug)]
 enum Quantization {
     Uniform(u8),
-    Adaptive { base: u32, gain: u32 },
+    Adaptive { base: i64, gain: u32 },
 }
 
 struct QpMap {
@@ -64,7 +67,7 @@ struct QpMap {
 
 #[derive(Debug)]
 struct Plane {
-    partial: bool,
+    predicts_ll: bool,
     rounded_bits: u8,
     bands: Vec<Band>,
 }
@@ -95,6 +98,10 @@ pub(crate) fn decode(sample: &[u8], config: &Cr3Compression) -> Result<Vec<u16>>
     let count = image_size(config)?;
     let tiles = layout(sample, config)?;
     validate_planes(&tiles, config)?;
+    if config.encoding == 3 {
+        let [tile] = tiles.as_slice() else { return Err(corrupt("expected one encoding 3 tile")) };
+        return decode_burst_frame(sample, config, tile, count);
+    }
     // A tile's QP map error is reported by its first plane, so errors keep tile, then plane order.
     let qp: Vec<Result<Option<QpMap>>> = tiles.iter().map(|tile| tile_qp(sample, tile)).collect();
     let midpoint = 1i32 << (config.bit_depth - 1);
@@ -120,6 +127,51 @@ pub(crate) fn decode(sample: &[u8], config: &Cr3Compression) -> Result<Vec<u16>>
     output.resize(count, 0);
     interleave(&mut output, width, &tiles, &planes)?;
     Ok(output)
+}
+
+fn decode_burst_frame(sample: &[u8], config: &Cr3Compression, tile: &Tile, count: usize) -> Result<Vec<u16>> {
+    let qp = tile_qp(sample, tile)?;
+    let planes: Vec<Result<Vec<i32>>> = tile
+        .planes
+        .par_iter()
+        .enumerate()
+        .map(|(p, plane)| {
+            decode_plane(sample, config, tile.width, tile, plane, qp.as_ref())
+                .map_err(|error| RawError::Corrupt(format!("Canon CRX tile (0, 0), plane {p}: {error}")))
+        })
+        .collect();
+    let planes = planes.into_iter().collect::<Result<Vec<_>>>()?;
+    let [luma, cb, green_delta, cr] = planes.as_slice() else { return Err(corrupt("expected four encoding 3 planes")) };
+    let width = tile.width;
+    let plane_width = width / 2;
+    let plane_count = count / 4;
+    if planes.iter().any(|plane| plane.len() != plane_count) {
+        return Err(corrupt("encoding 3 plane size does not match tile"));
+    }
+    let mut output = Vec::new();
+    output.try_reserve_exact(count).map_err(|_| RawError::Limit("CRX sample allocation"))?;
+    output.resize(count, 0);
+    output.par_chunks_exact_mut(2 * width).enumerate().for_each(|(pair, rows)| {
+        let (top, bottom) = rows.split_at_mut(width);
+        for (x, (top, bottom)) in top.as_chunks_mut::<2>().0.iter_mut().zip(bottom.as_chunks_mut::<2>().0).enumerate() {
+            let i = pair * plane_width + x;
+            let [red, first_green, second_green, blue] = burst_cell(luma[i], cb[i], green_delta[i], cr[i]);
+            *top = [red, first_green];
+            *bottom = [second_green, blue];
+        }
+    });
+    Ok(output)
+}
+
+/// Convert one centered luma, blue difference, green difference and red difference to RGGB.
+/// The inverse transform uses 10 fractional bits, with the green average and the two
+/// signed halves of the green difference rounded separately. Only the final sites clip.
+fn burst_cell(luma: i32, cb: i32, green_delta: i32, cr: i32) -> [u16; 4] {
+    let y = i64::from(luma) + 8192;
+    let (cb, delta, cr) = (i64::from(cb), i64::from(green_delta), i64::from(cr));
+    let green = y + ((512 - 168 * cb - 585 * cr) >> 10);
+    [y + ((1510 * cr + 512) >> 10), green + ((delta + 1) >> 1), green + ((1 - delta) >> 1), y + ((1927 * cb + 512) >> 10)]
+        .map(|site| site.clamp(0, 16383) as u16)
 }
 
 fn decode_plane(sample: &[u8], config: &Cr3Compression, width: usize, tile: &Tile, plane: &Plane, qp: Option<&QpMap>) -> Result<Vec<i32>> {
@@ -205,7 +257,7 @@ fn image_size(config: &Cr3Compression) -> Result<usize> {
 
 fn supports(config: &Cr3Compression) -> Result<()> {
     if ![0x100, 0x200].contains(&config.version)
-        || config.encoding != 0
+        || !matches!(config.encoding, 0 | 3)
         || config.planes != 4
         || config.cfa_pattern > 3
         || ![0, 3].contains(&config.levels)
@@ -227,13 +279,17 @@ fn supports(config: &Cr3Compression) -> Result<()> {
     if config.median_bit_depth.is_some() {
         return Err(RawError::Unsupported("Canon CRX extended median-bit-depth header".into()));
     }
+    if config.encoding == 3 && (config.version != 0x200 || config.cfa_pattern != 0 || config.tile_flags != 0) {
+        return Err(RawError::Unsupported("Canon CRX encoding 3 requires version 0x200 and a single RGGB tile".into()));
+    }
     Ok(())
 }
 
 fn validate_planes(tiles: &[Tile], config: &Cr3Compression) -> Result<()> {
     for tile in tiles {
-        for plane in &tile.planes {
-            if !plane.partial || plane.rounded_bits != 0 || plane.bands.len() != 1 + usize::from(config.levels) * 3 {
+        for (p, plane) in tile.planes.iter().enumerate() {
+            let predicted = config.encoding != 3 || p != 2;
+            if plane.predicts_ll != predicted || plane.rounded_bits != 0 || plane.bands.len() != 1 + usize::from(config.levels) * 3 {
                 return Err(RawError::Unsupported("Canon CRX plane coding flags".into()));
             }
             for (index, band) in plane.bands.iter().enumerate() {
@@ -246,7 +302,7 @@ fn validate_planes(tiles: &[Tile], config: &Cr3Compression) -> Result<()> {
                             quant_step(value, MAX_UNIFORM_QUANT)?;
                         }
                         Quantization::Adaptive { gain, .. } => {
-                            if index < 4 && gain != 0 {
+                            if config.encoding == 0 && index < 4 && gain != 0 {
                                 return Err(RawError::Unsupported("Canon CRX adaptive quantization subband parameters".into()));
                             }
                         }
@@ -313,6 +369,9 @@ fn layout(sample: &[u8], config: &Cr3Compression) -> Result<Vec<Tile>> {
             if flags >> 28 != u32::from(p) {
                 return Err(corrupt("plane index out of sequence"));
             }
+            if config.encoding == 3 && flags & 0x01ff_ffff != 0 {
+                return Err(RawError::Unsupported("Canon CRX plane coding flags".into()));
+            }
             let plane_end = data_at.checked_add(size).filter(|&end| end <= tile_end).ok_or_else(|| corrupt("plane size exceeds tile"))?;
             let mut bands = Vec::with_capacity(usize::from(config.levels) * 3 + 1);
             for b in 0..u32::from(config.levels) * 3 + 1 {
@@ -334,7 +393,9 @@ fn layout(sample: &[u8], config: &Cr3Compression) -> Result<Vec<Tile>> {
                         if be16(body, 14)? != 0 {
                             return Err(RawError::Unsupported("Canon CRX adaptive subband reserved field".into()));
                         }
-                        Quantization::Adaptive { base: be32(body, 8)?, gain: band_flags & 0x07ff_ffff }
+                        let base = be32(body, 8)?;
+                        let base = if config.encoding == 3 { i64::from(base as i32) } else { i64::from(base) };
+                        Quantization::Adaptive { base, gain: band_flags & 0x07ff_ffff }
                     } else {
                         Quantization::Uniform(((band_flags >> 19) & 0xff) as u8)
                     },
@@ -345,7 +406,7 @@ fn layout(sample: &[u8], config: &Cr3Compression) -> Result<Vec<Tile>> {
             if data_at != plane_end {
                 return Err(corrupt("band sizes do not sum to plane size"));
             }
-            planes.push(Plane { partial: flags & 0x0800_0000 != 0, rounded_bits: ((flags >> 25) & 3) as u8, bands });
+            planes.push(Plane { predicts_ll: flags & 0x0800_0000 != 0, rounded_bits: ((flags >> 25) & 3) as u8, bands });
         }
         if data_at != tile_end {
             return Err(corrupt("plane sizes do not sum to tile size"));
@@ -451,7 +512,11 @@ fn wavelet_plane(sample: &[u8], plane: &Plane, width: usize, height: usize, edge
         .enumerate()
         .map(|(i, (&(w, h), band))| {
             let bytes = band_bytes(sample, band)?;
-            let mut data = if i == 0 { lossless_plane(bytes, w, h)? } else { coded_high_frequency_band(bytes, w, coded_band_width(i, w, edges), h)? };
+            let mut data = if i == 0 && plane.predicts_ll {
+                lossless_plane(bytes, w, h)?
+            } else {
+                coded_high_frequency_band(bytes, w, coded_band_width(i, w, edges), h)?
+            };
             dequantize(&mut data, i, w, &band.quant, qp)?;
             Ok(WaveletBand { width: w, height: h, data })
         })
@@ -463,7 +528,7 @@ fn wavelet_plane(sample: &[u8], plane: &Plane, width: usize, height: usize, edge
 /// Multiplies the coefficients of subband `band` (`width` columns) by their quantization step.
 ///
 /// The step is constant per subband, except for adaptive quantization with a gain, where it is
-/// constant per QP cell: 2 coefficients wide in bands 4-6 and 4 wide in bands 7-9 (see
+/// constant per QP cell: 1 coefficient wide in bands 0-3, 2 wide in bands 4-6 and 4 wide in bands 7-9 (see
 /// [`adaptive_step`]), so it is looked up once per cell rather than per coefficient.
 fn dequantize(data: &mut [i32], band: usize, width: usize, quant: &Quantization, qp: Option<&QpMap>) -> Result<()> {
     let (map, base, gain) = match *quant {
@@ -476,7 +541,13 @@ fn dequantize(data: &mut [i32], band: usize, width: usize, quant: &Quantization,
     if width == 0 {
         return Err(corrupt("empty subband row"));
     }
-    let cell = if (4..=6).contains(&band) { 2 } else { 4 };
+    let cell = if band < 4 {
+        1
+    } else if band < 7 {
+        2
+    } else {
+        4
+    };
     for (y, row) in data.chunks_exact_mut(width).enumerate() {
         for (column, values) in row.chunks_mut(cell).enumerate() {
             scale(values, adaptive_step(map, band, column * cell, y, base, gain)?)?;
@@ -495,35 +566,30 @@ fn scale(values: &mut [i32], step: i32) -> Result<()> {
     if overflow { Err(corrupt("dequantized coefficient overflow")) } else { Ok(()) }
 }
 
-fn adaptive_step(map: &QpMap, band: usize, x: usize, y: usize, base: u32, gain: u32) -> Result<i32> {
+fn adaptive_step(map: &QpMap, band: usize, x: usize, y: usize, base: i64, gain: u32) -> Result<i32> {
     let step = if gain == 0 {
-        u64::from(base)
+        base
     } else {
-        let (row, column) = if (4..=6).contains(&band) {
-            (y * 2, x / 2)
-        } else if (7..=9).contains(&band) {
-            (y, x / 4)
-        } else {
-            return Err(RawError::Unsupported("Canon CRX adaptive low-frequency quantization".into()));
+        let (row_count, column) = match band {
+            0..=3 => (4, x),
+            4..=6 => (2, x / 2),
+            _ => (1, x / 4),
         };
+        let row = y * row_count;
         if row >= map.height || column >= map.width {
             return Err(corrupt("QP coordinate outside map"));
         }
-        let index = row.checked_mul(map.width).and_then(|n| n.checked_add(column)).ok_or(RawError::Limit("CRX QP map index"))?;
-        let first = *map.data.get(index).ok_or_else(|| corrupt("QP coordinate outside map"))?;
-        let value = if band < 7 {
-            // An odd-height map (R7: 4732 rows give 1183 QP rows) leaves the
-            // last row of the coarser bands without a partner; it is used alone.
-            let second_row = (row + 1).min(map.height - 1);
-            let second = *map.data.get(second_row * map.width + column).ok_or_else(|| corrupt("QP average outside map"))?;
-            (first + second) / 2
-        } else {
-            first
-        };
-        // QP rows are averaged before looking up the integer step. R8 field
-        // mutations distinguish this order from averaging dequantization steps.
+        // Extend the last QP row before averaging to a coarser wavelet level. On the EOS R6
+        // Mark II burst frame the final two rows of the map contribute A,B,B,B to level 3.
+        let mut sum = 0;
+        for y in row..row + row_count {
+            let index = y.min(map.height - 1) * map.width + column;
+            sum += *map.data.get(index).ok_or_else(|| corrupt("QP coordinate outside map"))?;
+        }
+        // Average QP values before the nonlinear step lookup.
+        let value = sum / row_count as i32;
         let quant = u8::try_from(value - 124).map_err(|_| corrupt("QP value outside quantization table"))?;
-        u64::from(base) + u64::from(gain) * quant_step(quant, MAX_ADAPTIVE_QUANT)? as u64 / 8
+        base + i64::from(gain) * i64::from(quant_step(quant, MAX_ADAPTIVE_QUANT)?) / 8
     };
     i32::try_from(step.max(1)).map_err(|_| corrupt("adaptive quantization step outside precision"))
 }
@@ -1264,6 +1330,15 @@ mod tests {
         // Row 2 alone is QP 151; averaging with a missing row would leave the table.
         assert_eq!(adaptive_step(&map, 4, 0, 1, 0, 4).unwrap(), adaptive_step(&map, 7, 0, 2, 0, 4).unwrap());
         assert!(adaptive_step(&map, 4, 0, 2, 0, 4).is_err());
+    }
+
+    #[test]
+    fn burst_coarsest_qp_repeats_the_last_row_at_the_bottom() {
+        let map = QpMap { width: 1, height: 6, data: vec![146, 147, 147, 146, 147, 142] };
+        // Rows 4 and 5 extend to 147,142,142,142, giving QP 143 and a gain-adjusted step of 7.
+        let mut coefficients = [3, 3];
+        dequantize(&mut coefficients, 0, 1, &Quantization::Adaptive { base: 0, gain: 12 }, Some(&map)).unwrap();
+        assert_eq!(coefficients, [36, 21]);
     }
 
     #[test]

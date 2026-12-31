@@ -63,6 +63,9 @@ pub enum TokenError {
     Random(String),
     #[error("token file must be a regular file readable only by its owner (chmod 600)")]
     InsecurePermissions,
+    /// The access control list of an existing token file can't be removed (macOS).
+    #[error("the token file's access control list can't be removed ({0}); remove it with chmod -N")]
+    AccessList(#[source] io::Error),
     #[error("token file must hold one line of 32 to 512 printable ASCII characters")]
     InvalidFormat,
     #[error("private token file permissions are not supported on this platform")]
@@ -340,11 +343,15 @@ fn load_existing_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
         return Err(TokenError::InsecurePermissions);
     }
     let mut text = Zeroizing::new(String::new());
-    file.take((MAX_TOKEN_FILE_BYTES + 1) as u64).read_to_string(&mut text)?;
+    (&file).take((MAX_TOKEN_FILE_BYTES + 1) as u64).read_to_string(&mut text)?;
     if text.len() > MAX_TOKEN_FILE_BYTES {
         return Err(TokenError::InvalidFormat);
     }
-    validate_token_text(&text)
+    let token = validate_token_text(&text)?;
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_opened_at(path, &file).map_err(TokenError::AccessList)?;
+    Ok(token)
 }
 
 #[cfg(windows)]
@@ -365,31 +372,34 @@ fn load_existing_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
     validate_token_text(&text)
 }
 
-#[cfg(unix)]
-fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    if let Err(error) = file.write_all(generated.as_bytes()).and_then(|()| file.write_all(b"\n")) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
+/// Create the token file `path`, which must not exist yet. On Unix, without hard links, an empty file
+/// can be at the path before the token is complete. If the volume also refuses the rename, the file
+/// can hold part of the token while it is copied.
+#[cfg(any(unix, windows))]
 fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
     let mut payload = Zeroizing::new(String::with_capacity(generated.len() + 1));
     payload.push_str(generated);
     payload.push('\n');
-    craft_platform::owner_only::create_private_file_for_current_user(path, payload.as_bytes())
+    #[cfg(windows)]
+    {
+        craft_platform::owner_only::create_private_file_for_current_user(path, payload.as_bytes())
+    }
+    #[cfg(unix)]
+    {
+        craft_atomic::WriteOptions::default()
+            .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
+            .write_new_no_follow(path, payload.as_bytes())
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+    }
 }
 
-/// Create a private (`0600` on Unix, owner-only ACL on Windows) token file with 32 random
-/// hex-encoded bytes, or load and validate an existing private token file containing 32 to 512
-/// printable ASCII characters.
+/// Create a private (`0600` on Unix, without an inherited access control list on macOS, owner-only
+/// ACL on Windows) token file with 32 random hex-encoded bytes, or load an existing token file.
+/// On Unix, the reader requires a regular file with no group or other permission bits.
+/// On macOS, it removes the access control list of a file that holds a valid token, and returns
+/// [`TokenError::AccessList`] instead of the token when that fails. The token stays the same, so an account that the
+/// list let read the file can still have it. Delete the file to get a new token.
+/// After trimming surrounding whitespace, the token must contain 32 to 512 ASCII graphic characters without spaces.
 pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
     #[cfg(not(any(unix, windows)))]
     {
@@ -406,7 +416,8 @@ pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError
             let generated = Zeroizing::new(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
             match create_private_token(path, &generated) {
                 Ok(()) => Ok(generated),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => load_existing_token(path),
+                // Another process created the file first.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists && path.exists() => load_existing_token(path),
                 Err(error) => Err(TokenError::Io(error)),
             }
         }
@@ -459,6 +470,9 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    /// Ends a test of a broken server. No request here comes near it, also on a busy runner.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     #[test]
     fn round_trips_http_request_and_response_over_loopback() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -466,7 +480,7 @@ mod tests {
 
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + HANG_GUARD;
             let mut buf = Vec::new();
             let (head, head_end) = read_head(&mut stream, &mut buf, DEFAULT_MAX_HEAD_BYTES, 32, deadline).unwrap();
             assert_eq!(head.method, "POST");
@@ -477,7 +491,7 @@ mod tests {
             let body = read_body(&mut stream, &mut buf, head_end, len, deadline).unwrap();
             assert_eq!(body, br#"{"ok":true}"#);
             let reply = Response::json(200, br#"{"reply":1}"#).with_header("X-Test", "yes");
-            write_response(&mut stream, &reply, Duration::from_secs(2), true).unwrap();
+            write_response(&mut stream, &reply, HANG_GUARD, true).unwrap();
         });
 
         let mut client = TcpStream::connect(addr).unwrap();
@@ -506,7 +520,7 @@ mod tests {
             let _ = s.read(&mut [0u8; 64]);
         });
         let (mut stream, _) = listener.accept().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + HANG_GUARD;
         let mut buf = Vec::new();
         let (head, _) = read_head(&mut stream, &mut buf, DEFAULT_MAX_HEAD_BYTES, 32, deadline).unwrap();
         assert!(matches!(head.header("host"), Err(RequestError::RepeatedHeader)));
@@ -529,7 +543,7 @@ mod tests {
         });
         let (mut stream, _) = listener.accept().unwrap();
         let mut buf = Vec::new();
-        assert!(matches!(read_head(&mut stream, &mut buf, 48, 32, Instant::now() + Duration::from_secs(2)), Err(RequestError::HeadersTooLarge)));
+        assert!(matches!(read_head(&mut stream, &mut buf, 48, 32, Instant::now() + HANG_GUARD), Err(RequestError::HeadersTooLarge)));
         client.join().unwrap();
     }
 
@@ -578,5 +592,63 @@ mod tests {
         let padded = format!("{}{}trailing", "a".repeat(32), " ".repeat(992));
         write_private(&huge_path, padded.as_bytes());
         assert!(matches!(load_or_create_token(&huge_path), Err(TokenError::InvalidFormat)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_token_file_is_private_and_not_made_through_a_broken_link() {
+        use super::{ErrorKind, create_private_token, fs};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, link, target) = (dir.path().join("token"), dir.path().join("link"), dir.path().join("target"));
+        load_or_create_token(&path).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // As when another process created it first.
+        assert_eq!(create_private_token(&path, "other").unwrap_err().kind(), ErrorKind::AlreadyExists);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(load_or_create_token(&link).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary file is left");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_new_token_file_gets_no_access_control_list() {
+        let dir = tempfile::tempdir().unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        let path = dir.path().join("token");
+        let created = load_or_create_token(&path).unwrap();
+        assert!(!craft_owner_only::has_access_list(&path).unwrap());
+        assert_eq!(*load_or_create_token(&path).unwrap(), *created);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_token_file_loses_its_access_control_list_or_is_refused() {
+        use super::fs;
+        use craft_owner_only::has_access_list;
+        use std::os::unix::fs::PermissionsExt;
+        let token = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        let [read, locked] = ["read", "locked"].map(|name| dir.path().join(name));
+        for path in [&read, &locked] {
+            fs::write(path, token).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(has_access_list(path).unwrap());
+        }
+        assert_eq!(*load_or_create_token(&read).unwrap(), token);
+        assert!(!has_access_list(&read).unwrap());
+
+        let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&locked).status().unwrap().success();
+        assert!(flag("uchg"));
+        let refused = load_or_create_token(&locked);
+        assert!(flag("nouchg"));
+        assert!(matches!(refused, Err(TokenError::AccessList(_))));
+
+        // A file that holds no token is left as it is.
+        fs::write(&locked, "short").unwrap();
+        assert!(matches!(load_or_create_token(&locked), Err(TokenError::InvalidFormat)));
+        assert!(has_access_list(&locked).unwrap());
     }
 }

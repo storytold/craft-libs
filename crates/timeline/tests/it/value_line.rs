@@ -1,6 +1,6 @@
 //! The value line a clip lane hosts: level drags, keys, and how its presses rank against the clip under it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::{CancelReason, EditEvent, Mixed, SelectionChange};
@@ -9,7 +9,9 @@ use craft_timeline::{
     ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueBend, ValueKey,
     ValueLineInfo,
 };
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 
@@ -232,6 +234,157 @@ fn secondary_click(fixture: &mut Fixture, at: Pos2) {
 /// The line's updates since the last clear.
 fn updates(seen: &Seen) -> usize {
     line_events(seen).iter().filter(|(_, event)| matches!(event, EditEvent::Update { .. })).count()
+}
+
+/// Assistive technology sets the level of a flat line and the height of a bend, each as one `Set`. A line at several
+/// levels has no one value to set.
+#[trial]
+fn a_set_value_request_sets_a_flat_lines_level_and_a_bends_height() {
+    let (mut fixture, model, seen) = panel();
+    seen.borrow_mut().twice = true;
+    model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), LEVEL)];
+    fixture.settle();
+    let mut ask = |name: &str, value: f64| {
+        seen.borrow_mut().edits.clear();
+        let target = fixture.by_label(name).expect("the line's part is shown");
+        fixture.access(AccessActionKind::SetValue(value), &target).settle();
+        assert_eq!(line_events(&seen.borrow()).len(), sets(&seen.borrow()).len(), "{name} {value}: a request is one Set");
+        sets(&seen.borrow())
+    };
+    assert!(matches!(ask("Volume", 0.75)[..], [ValueLineEdit::Level { between: None, position: 0.75, .. }]));
+    assert!(ask("Volume", f64::from(LEVEL)).is_empty(), "the level it has is no edit");
+    let raised = ask("Volume bend 2", 0.75);
+    assert!(matches!(raised[..], [ValueLineEdit::Bend { segment: 1, position: 0.75, travel, .. }] if travel < 0.0), "{raised:?}");
+
+    model.borrow_mut().keys[0].position = 0.25;
+    model.borrow_mut().bends[0].position = 1.1;
+    model.borrow_mut().redraw();
+    fixture.settle();
+    let bend = fixture.by_label("Volume bend 2").expect("the bend is shown");
+    let shown = fixture.tree().numeric_of(bend.node).and_then(|number| number.value).expect("the bend has a position");
+    seen.borrow_mut().edits.clear();
+    fixture.access(AccessActionKind::SetValue(shown), &bend).settle();
+    assert!(line_events(&seen.borrow()).is_empty());
+
+    let line = fixture.by_label("Volume").expect("the line is shown");
+    assert!(!fixture.tree().declares_key(line.node, Declared::SetValue), "a line at two levels offers no value to set");
+}
+
+#[trial]
+fn a_lane_without_an_editing_tool_offers_no_value_to_set() {
+    let tool = Rc::new(Cell::new(Some(TimelineTool::Selection)));
+    let shown = tool.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let points = [(seconds(2.0), LEVEL), (seconds(6.0), LEVEL)];
+        let keys = points.map(|(at, position)| ValueKey::new(at, position));
+        let bends = [ValueBend::new(0, seconds(4.0), LEVEL)];
+        let line = ValueLineInfo::new(&points, &keys, "curve").name("Curve").bends(&bends);
+        let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_30), seconds(10.0)).plain().show(ui, |ui, _| {
+            ClipLane::new(&[]).track(A1).tool(shown.get()).lines(&|_| None, Some(line.clone())).sizing(Sizing::Fill).show(ui);
+        });
+    });
+    fixture.room(vec2(600.0, 180.0)).settle();
+    let parts = ["Curve", "Curve bend 1"].map(|name| fixture.by_label(name).expect("the line's part"));
+    for part in &parts {
+        assert!(fixture.tree().declares_key(part.node, Declared::SetValue));
+    }
+    tool.set(None);
+    fixture.settle();
+    for part in &parts {
+        assert!(fixture.tree().numeric_of(part.node).is_some(), "the lane still shows the line");
+        assert!(!fixture.tree().declares_key(part.node, Declared::SetValue));
+    }
+}
+
+#[trial]
+fn a_read_only_line_drops_set_value_in_an_editable_host() {
+    use craft_behavior::Metrics;
+    use craft_timeline::ui::{ValueLine, ValueLineLook, time_axis};
+    use craft_ui::contract::{Access, Common, Component, Cx, PartsCx, Role};
+    use craft_ui::style::{ComponentStyle, StyleCx};
+
+    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+    struct LineHostStyle {
+        #[style(metrics)]
+        metrics: Metrics,
+        line: ValueLineLook,
+    }
+
+    #[derive(Component)]
+    #[component(unregistered)]
+    struct LineHost<'a> {
+        #[common]
+        common: Common,
+        line: ValueLine<'a>,
+        edits: &'a Cell<usize>,
+    }
+
+    impl Component for LineHost<'_> {
+        const ROLE: Role = Role::GROUP;
+        type Style = LineHostStyle;
+        type Output = egui::Response;
+
+        fn style(cx: &StyleCx<'_>, _: LineHostStyleKey) -> LineHostStyle {
+            LineHostStyle { metrics: Metrics::new(), line: ValueLineLook::of(cx) }
+        }
+
+        fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+            let axis = time_axis(&cx.env).expect("the view's time axis");
+            let look = cx.style.line.clone();
+            self.line.parts(&axis, &look, false, cx);
+        }
+
+        fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+            let axis = time_axis(&cx.env).expect("the view's time axis");
+            self.line.access(access, &axis, &cx.style.line);
+        }
+
+        fn update(&mut self, cx: &mut Cx<'_, Self>) {
+            let axis = time_axis(&cx.env).expect("the view's time axis");
+            let look = cx.style.line.clone();
+            if self.line.update(&axis, &look, false, cx).edit.is_some() {
+                self.edits.set(self.edits.get() + 1);
+            }
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Self::Output {
+            cx.response.clone()
+        }
+    }
+
+    let frozen = Rc::new(Cell::new(false));
+    let edits = Rc::new(Cell::new(0));
+    let (read_only, seen) = (frozen.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let points = [(seconds(2.0), LEVEL), (seconds(6.0), LEVEL)];
+        let info = ValueLineInfo::new(&points, &[], "curve").name("Curve");
+        let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_30), seconds(10.0)).plain().show(ui, |ui, _| {
+            let rect = ui.available_rect_before_wrap();
+            let line = ValueLine::new(LineOwner::Strip, info.clone(), rect).read_only(read_only.get());
+            LineHost { common: Common::new(), line, edits: &seen }.show_at(ui, rect);
+        });
+    });
+    fixture.room(vec2(600.0, 180.0)).settle();
+    let line = fixture.by_label("Curve").expect("the line");
+    fixture.access(AccessActionKind::SetValue(0.75), &line).settle();
+    assert_eq!(edits.get(), 1);
+
+    frozen.set(true);
+    fixture.access(AccessActionKind::SetValue(0.75), &line).settle();
+    assert_eq!(edits.get(), 1);
+    assert!(!fixture.tree().declares_key(line.node, Declared::SetValue));
+}
+
+#[trial]
+fn a_set_value_request_during_a_level_drag_is_dropped() {
+    let (mut fixture, _, seen) = panel();
+    let line = fixture.by_label("Volume").expect("the line is shown");
+    let from = Place::of(&fixture).at(4.0);
+    fixture.drag_hold_at(from, vec2(12.0, -2.0));
+    fixture.access(AccessActionKind::SetValue(1.0), &line).settle();
+    assert!(sets(&seen.borrow()).is_empty(), "{:?}", line_events(&seen.borrow()));
 }
 
 /// Regression: a held level or key drag reported an update in every frame it rested, so a host that redraws on each
@@ -957,4 +1110,57 @@ fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() 
     let edits = sets(&seen.borrow());
     assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
     assert_eq!(model.borrow().keys.len(), 4);
+}
+
+/// A slow drag smaller than slop moves a bend and a key by the drag, also from beside their middles, where a click does
+/// nothing, a slow one included; a slow click on the line beside them is the clip's and moves no level.
+#[trial]
+fn a_slow_press_drags_a_bend_and_a_key_and_clicks_the_line() {
+    let (mut fixture, model, seen) = panel();
+    model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+    fixture.settle();
+    let place = Place::of(&fixture);
+    let bend = fixture.by_label(BEND_NAME).expect("the bend's handle").center();
+    let by = vec2(2.0, 2.0);
+    let mut still = Vec::new();
+    for (at, what) in [(bend, "bend"), (place.at(3.0), "key")] {
+        seen.borrow_mut().edits.clear();
+        fixture.advance(1.0).drag_at(at, by).settle();
+        assert!(line_events(&seen.borrow()).is_empty(), "{what}: a click changes nothing");
+        fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        let moved = match committed(&seen.borrow()) {
+            Some(ValueLineEdit::Bend { travel, .. }) => what == "bend" && travel != 0.0,
+            Some(ValueLineEdit::MoveKey { position, .. }) => what == "key" && position < LEVEL,
+            _ => false,
+        };
+        if !moved {
+            still.push((what, line_events(&seen.borrow())));
+        }
+    }
+    assert!(still.is_empty(), "a slow small drag moves both: {still:?}");
+    let slowly = |what: &str, off: egui::Vec2, by: egui::Vec2| {
+        let (mut fixture, model, seen) = panel();
+        model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+        fixture.settle();
+        let at = if what == "bend" { fixture.by_label(BEND_NAME).expect("the bend's handle").center() } else { Place::of(&fixture).at(3.0) };
+        seen.borrow_mut().edits.clear();
+        fixture.drag_slowly_at(at + off, by).settle();
+        assert_eq!(by == egui::Vec2::ZERO, line_events(&seen.borrow()).is_empty(), "{what}: only a drag edits: {:?}", line_events(&seen.borrow()));
+        match committed(&seen.borrow()) {
+            Some(ValueLineEdit::Bend { position, .. } | ValueLineEdit::MoveKey { position, .. }) => Some(position),
+            _ => None,
+        }
+    };
+    let (off, drift) = (vec2(0.0, 2.5), vec2(0.0, 1.0));
+    for what in ["bend", "key"] {
+        assert_eq!(slowly(what, off, egui::Vec2::ZERO), None, "{what}: a slow click changes nothing");
+        let (centred, beside) = (slowly(what, egui::Vec2::ZERO, drift).expect("a move"), slowly(what, off, drift).expect("a move"));
+        assert!((centred - beside).abs() < 1e-3, "{what}: it moves by the drift alone: {beside}, {centred} from its middle");
+    }
+    model.borrow_mut().bends.clear();
+    fixture.settle();
+    seen.borrow_mut().edits.clear();
+    fixture.drag_slowly_at(place.at(4.5), by).settle();
+    assert!(line_events(&seen.borrow()).is_empty(), "a slow click moves no level");
+    assert_eq!(model.borrow().selection, [ALPHA], "it selects the clip");
 }

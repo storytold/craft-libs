@@ -176,6 +176,8 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         let pressed: Cell<Option<usize>> = Cell::new(None);
         let shown = List::<usize>::new(words.saved_list.clone())
             .select(SelectMode::Single)
+            .primary_picks(true)
+            .menu_moves_lead(false)
             .deletable(true)
             .empty(words.no_saved.clone())
             .rows_stamp(stamp)
@@ -203,6 +205,8 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         Text::new(heading).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
         let look = Env::of(ui).get::<PresetCardLook>();
         let mut grid = TileGrid::<usize>::new(words.cards.clone())
+            .primary_picks(true)
+            .menu_moves_lead(false)
             .card_columns(CARD_COLUMNS)
             .card()
             .card_text(match look {

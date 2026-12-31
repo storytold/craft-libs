@@ -889,6 +889,23 @@ pub(crate) fn waits_for(ctx: &Context, owner: Id) -> bool {
     })
 }
 
+/// Whether the editor that owns the input method in this viewport is composing. A text part drops a select-all asked
+/// for meanwhile, so a dialog that wants its field selected waits until this is `false`.
+///
+/// Call it after the owning editor has run in this pass (after showing its field). Before that the pass's input is not
+/// folded in yet, since the owner has not declared its composition, and this reports the state as the pass began.
+pub fn is_composing(ctx: &Context) -> bool {
+    current(ctx, |engine| {
+        if engine.owner.is_none() {
+            return false;
+        }
+        if engine.ran {
+            engine.deliver();
+        }
+        engine.composing
+    })
+}
+
 /// Whether `owner` is composing.
 pub(crate) fn composing(ctx: &Context, owner: Id) -> bool {
     current(ctx, |engine| {

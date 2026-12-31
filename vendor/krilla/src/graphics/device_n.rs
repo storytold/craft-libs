@@ -4,7 +4,7 @@ use pdf_writer::types::PostScriptOp;
 use pdf_writer::{Finish, Name, Ref};
 
 use crate::chunk_container::ChunkContainer;
-use crate::color::device_n::DeviceNSpace;
+use crate::color::device_n::{Colorant, DeviceNSpace};
 use crate::color::separation::{SeparationColorant, SeparationSpace};
 use crate::color::{cmyk, ColorSpace, RegularColor, SpecialColorSpace};
 use crate::color::{DEVICE_CMYK, DEVICE_GRAY, DEVICE_RGB};
@@ -20,7 +20,8 @@ use crate::stream::FilterStreamBuilder;
 /// attributes dictionary lists each spot's Separation color space under `/Colorants`
 /// (PDF 1.3). From PDF 1.6, when spots and process colorants mix, it is an `NChannel` space
 /// whose `/Process` names the CMYK space and components; `/Subtype` and `/Process` don't
-/// exist before 1.6, and PDF/X-1a preflights reject them.
+/// exist before 1.6, and PDF/X-1a preflights reject them. A space with
+/// [`DeviceNSpace::with_registration`] has neither, so readers use its tint transform.
 #[derive(Debug, Eq, PartialEq, Hash, Clone)]
 pub(crate) struct DeviceNColorSpace {
     space: DeviceNSpace,
@@ -68,6 +69,7 @@ impl Cacheable for DeviceNColorSpace {
         }
         let nchannel = sc.serialize_settings().pdf_version() >= PdfVersion::Pdf16
             && space.has_process()
+            && !space.registration
             && !separations.is_empty();
 
         let chunk = &mut chunk_container.non_stream.color_spaces;
@@ -138,7 +140,16 @@ fn tint_transform(
     sc.register_validation_error(ValidationError::ContainsPostScript(sc.location));
 
     let n = space.colorants().len();
-    let mut code = Vec::new();
+    let mut code: Vec<PostScriptOp<'static>> = Vec::new();
+    // With registration, the least tint is kept above the n tints.
+    let shared = usize::from(space.registration);
+    if space.registration {
+        code.extend([Integer(n as i32 - 1), Index]);
+        for i in 1..n {
+            code.extend([Integer((n - i) as i32), Index]);
+            code.extend([Integer(2), Copy, Gt, If(&[Exch]), Pop]);
+        }
+    }
     // The stack holds the n tints; each pass pushes one CMYK component on top.
     for component in 0..4 {
         let terms: Vec<(usize, f32)> = space
@@ -148,8 +159,14 @@ fn tint_transform(
             .map(|(i, c)| (i, c.alternate()[component]))
             .filter(|(_, a)| *a > 0.0)
             .collect();
-        // Depth of tint `i` below the top, with `extra` values pushed above the tints.
-        let depth = |i: usize, extra: usize| (n - 1 - i + extra) as i32;
+        // Push tint `i`, with `extra` values pushed above the tints and the least tint. With
+        // registration, a spot colorant's tint is what it has above the least one.
+        let tint = |code: &mut Vec<PostScriptOp<'static>>, i: usize, extra: usize| {
+            code.extend([Integer((n - 1 - i + shared + extra) as i32), Index]);
+            if space.registration && matches!(space.colorants()[i], Colorant::Spot { .. }) {
+                code.extend([Integer(extra as i32 + 1), Index, Sub]);
+            }
+        };
         let scale = |code: &mut Vec<PostScriptOp<'static>>, a: f32| {
             if a < 1.0 {
                 code.extend([Real(a), Mul]);
@@ -158,14 +175,14 @@ fn tint_transform(
         match terms.as_slice() {
             [] => code.push(Real(0.0)),
             [(i, a)] => {
-                code.extend([Integer(depth(*i, component)), Index]);
+                tint(&mut code, *i, component);
                 scale(&mut code, *a);
             }
             _ => {
                 // Product of (1 - tint × alternate), then 1 minus the product.
                 code.push(Real(1.0));
                 for (i, a) in &terms {
-                    code.extend([Integer(depth(*i, component + 1)), Index]);
+                    tint(&mut code, *i, component + 1);
                     scale(&mut code, *a);
                     code.extend([Real(1.0), Exch, Sub, Mul]);
                 }
@@ -174,8 +191,9 @@ fn tint_transform(
         }
     }
     // Move the four components below the tints, then drop the tints.
-    code.extend([Integer(n as i32 + 4), Integer(4), Roll]);
-    code.extend((0..n).map(|_| Pop));
+    let held = n + shared;
+    code.extend([Integer(held as i32 + 4), Integer(4), Roll]);
+    code.extend((0..held).map(|_| Pop));
 
     let encoded = PostScriptOp::encode(&code);
     sc.register_limits(encoded.limits());

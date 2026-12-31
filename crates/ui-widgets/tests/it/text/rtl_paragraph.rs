@@ -1,7 +1,8 @@
 //! Right-to-left paragraphs: a line that starts with a Latin word keeps the paragraph's direction, and wrapped lines
 //! share the right edge, where right-to-left reading starts, with their first letters whole.
 
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::buttons::Link;
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::display::{Elide, Text};
 use craft_ui::fonts::{FontRef, I18nScripts, SystemFonts, UiFonts, deflated_default_definitions};
 use craft_ui::form::{Field, FieldGroup};
@@ -10,7 +11,8 @@ use craft_ui::runtime::env::Direction;
 use craft_ui::style::{DataColor, TypeRole};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
-use egui::{Color32, Rangef, Rect, Ui, Vec2, pos2};
+use egui::emath::TSTransform;
+use egui::{Color32, Pos2, Rangef, Rect, Ui, UiBuilder, Vec2, pos2};
 
 /// An Arabic label that starts with an alef, a letter as narrow as the pixels a row can be drawn past its width.
 const LABEL: &str = "التقسيمات الفرعية";
@@ -121,6 +123,51 @@ fn a_right_to_left_paragraph_starting_with_latin_keeps_its_base() {
     let arabic: Vec<f32> = glyphs.iter().filter(|(chr, ..)| is_arabic(*chr)).map(|(_, x, _)| *x).collect();
     assert!(!arabic.is_empty(), "the line has Arabic letters: {text:?}");
     assert!(arabic.iter().all(|x| p > *x), "the line stays right to left, the P right of the Arabic letters: {glyphs:?}");
+}
+
+/// On a zoomed layer a link in a wrapped right-to-left sentence takes the press where its words are painted, up to both
+/// ends of each of its rows. Regression: the rows kept the places of the layout without the zoom for the press.
+#[trial]
+fn a_link_in_a_zoomed_right_to_left_sentence_takes_the_press_where_it_is_painted() {
+    const WORDS: &str = "الفرعية التقسيمات الفرعية التقسيمات";
+    for (zoom, width) in [1.3, 1.5, 2.5].into_iter().flat_map(|zoom| [90.0, 120.0, 150.0].map(|width| (zoom, width))) {
+        let case = format!("zoom {zoom}, {width} points wide");
+        let mut fixture = right_to_left(move |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(zoom));
+            let room = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0));
+            let mut zoomed = ui.new_child(UiBuilder::new().id_salt("zoomed").max_rect(room));
+            zoomed.set_clip_rect(room);
+            let _ = Link::new(WORDS).in_sentence(format!("{LABEL} "), format!(" {LABEL}")).url("https://example.com").show(&mut zoomed);
+        });
+        fixture.window(Vec2::new(600.0, 600.0)).settle();
+        let from = LABEL.chars().count() + 1;
+        let link = from..from + WORDS.chars().count();
+        let mut at = 0;
+        let mut painted = Vec::new();
+        for (_, _, glyphs) in painted_rows(&mut fixture, WORDS) {
+            let of_link = glyphs.iter().zip(at..).filter(|(_, at)| link.contains(at));
+            let ends = of_link.fold(Rangef::NOTHING, |ends, ((_, x, advance), _)| Rangef::new(ends.min.min(*x), ends.max.max(x + advance)));
+            if ends.span() > 0.0 {
+                painted.push(ends);
+            }
+            at += glyphs.len();
+        }
+        assert!(painted.len() > 1, "{case}: the link wraps");
+        // The nodes have their bounds in the points of the zoomed layer.
+        let tree = fixture.tree();
+        let mut taken: Vec<Rect> = tree.with_role(Role::LINK).into_iter().map(|row| tree.bounds_of(row).expect("the row's bounds") * zoom).collect();
+        taken.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(taken.len(), painted.len(), "{case}: one part a row");
+        for (row, ends) in taken.iter().zip(&painted) {
+            let off = (row.min.x - ends.min).abs().max((row.max.x - ends.max).abs());
+            assert!(off < 0.02, "{case}: the part {row:?} covers the painted words {ends:?}");
+            for x in [ends.min + 0.1, ends.max - 0.1] {
+                let opened = fixture.opened().len();
+                fixture.click_at(pos2(x, row.center().y));
+                assert_eq!(fixture.opened().len(), opened + 1, "{case}: a press at {x} of {ends:?} opens the link");
+            }
+        }
+    }
 }
 
 /// A right-to-left paragraph wraps against the right edge of its column: its lines end on one right edge inside the

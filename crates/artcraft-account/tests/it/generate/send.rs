@@ -1,5 +1,6 @@
 //! The one request that costs credits, and everything that has to stop it.
 use super::*;
+use crate::craft_id::{Id, TOKEN};
 use crate::fake::{START, busy, cut_off, status};
 use craft_artcraft_account::generate::Failure;
 use craft_artcraft_account::{Clock, ErrorKind};
@@ -262,6 +263,58 @@ fn nothing_is_sent_without_a_price_a_balance_a_session_and_a_connection() {
     }
     let broken = refused_after(only(CHECK, || status(500)));
     assert!(matches!(broken, NotSent::Unreachable(_)), "{broken:?}");
+}
+
+#[test]
+fn a_picture_uses_the_renewed_craft_id_token_or_is_not_sent() {
+    for renewal_fails in [false, true] {
+        let id = Id::new();
+        let (_, session) = id.signed_in();
+        let studio = Studio::with(|config| config.craft_id = Some(id.client()));
+        studio.clock.pause(Duration::from_secs(360), None);
+        let approval = studio.approval();
+        let generator = studio.account.generator(&session, &studio.records);
+        studio.answer(|request| {
+            (request.path == CHECK && request.header("authorization") == Some("Bearer needle-access-1")).then(|| signed_in("mira"))
+        });
+        if renewal_fails {
+            id.next_answer(json("{}"));
+        }
+        let result = generator.submit(approval, &CancelToken::new());
+        assert_eq!(id.asked(TOKEN), 2);
+        if renewal_fails {
+            assert!(matches!(result, Err(NotSent::Unreachable(error)) if error.kind == ErrorKind::Provider));
+            assert_eq!(studio.paid(), 0);
+        } else {
+            assert!(matches!(result, Ok(Submitted::Started(_))));
+            let requests = studio.requests_to(GENERATE);
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].header("authorization"), Some("Bearer needle-access-1"));
+        }
+    }
+}
+
+/// The access token ends after the last question, and Craft ID no longer renews it.
+#[test]
+fn a_craft_id_session_that_ends_right_before_the_request_is_signed_out() {
+    let id = Id::new();
+    let (_, session) = id.signed_in();
+    let studio = Studio::with(|config| config.craft_id = Some(id.client()));
+    studio.clock.pause(Duration::from_secs(230), None);
+    let approval = studio.approval();
+    let clock = studio.clock.clone();
+    studio.answer(move |request| match request.path.as_str() {
+        CHECK => Some(signed_in("mira")),
+        CREDITS => {
+            clock.pause(Duration::from_secs(50), None);
+            None
+        }
+        _ => None,
+    });
+    id.next_answer(Reply::Json(400, r#"{"error":"invalid_grant"}"#.to_owned()));
+    let result = studio.account.generator(&session, &studio.records).submit(approval, &CancelToken::new());
+    assert_eq!(result.unwrap_err(), NotSent::SignedOut);
+    assert_eq!((id.asked(TOKEN), studio.paid()), (2, 0));
 }
 
 #[test]

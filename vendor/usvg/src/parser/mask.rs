@@ -35,10 +35,15 @@ pub(crate) fn convert(
     // and will become node-specific.
     let cacheable = units == Units::UserSpaceOnUse && content_units == Units::UserSpaceOnUse;
     if cacheable {
-        if let Some(mask) = cache.masks.get(node.element_id()) {
+        // Craft patch (shared definitions in several viewports).
+        if let Some(mask) = cache
+            .shared_id(node, state)
+            .and_then(|id| cache.masks.get(id))
+        {
             return Some(mask.clone());
         }
     }
+    let reads = state.view_box_reads.get();
 
     let rect = NonZeroRect::from_xywh(
         node.convert_length(AId::X, units, state, Length::new(-10.0, Unit::Percent)),
@@ -63,7 +68,8 @@ pub(crate) fn convert(
 
     let mut id = NonEmptyString::new(node.element_id().to_string())?;
     // Generate ID only when we're parsing `objectBoundingBox` mask for the second time.
-    if !cacheable && cache.masks.contains_key(id.get()) {
+    // Craft patch (shared definitions in several viewports): or one that another viewport changes.
+    if cache.masks.contains_key(id.get()) {
         id = cache.gen_mask_id();
     }
     let id_copy = id.get().to_string();
@@ -145,6 +151,9 @@ pub(crate) fn convert(
     mask.root.calculate_bounding_boxes();
 
     let mask = Arc::new(mask);
-    cache.masks.insert(id_copy, mask.clone());
+    cache.masks.insert(id_copy.clone(), mask.clone());
+    if cacheable {
+        cache.share(node, state, reads, id_copy);
+    }
     Some(mask)
 }

@@ -33,8 +33,9 @@ const MAX_EDGE: u32 = 30_000;
 /// Budget for zero-padded channel planes summed over every pattern of one parse (a block, a `.pat`
 /// file, an `.abr`). Photoshop writes every channel at the pattern rectangle, so a smaller channel
 /// rectangle is only padding; without this cap a few hundred bytes (1x1 channels, a huge pattern
-/// rectangle) would allocate up to `MAX_DECODED_BYTES` of zeros.
-const MAX_PADDED_PATTERN_BYTES: u64 = 512 << 20;
+/// rectangle) would allocate up to `MAX_DECODED_BYTES` of zeros. This is the default;
+/// [`PatternBudget::with_limits`] takes another value.
+pub const MAX_PADDED_PATTERN_BYTES: u64 = 512 << 20;
 // A PackBits run packet emits at most 128 bytes from a 2-byte packet.
 const MAX_RLE_EXPANSION: u64 = 64;
 
@@ -53,6 +54,13 @@ impl Default for PatternBudget {
 }
 
 impl PatternBudget {
+    /// A budget of `decoded` decoded bytes, of which at most `padded` may be in planes that are
+    /// padded with zeros. Either may be above its default ([`MAX_DECODED_BYTES`] and
+    /// [`MAX_PADDED_PATTERN_BYTES`]), so a caller can scale both with the size of the file.
+    pub fn with_limits(decoded: u64, padded: u64) -> Self {
+        PatternBudget { decoded_left: decoded, padded_left: padded }
+    }
+
     /// A budget of at most `decoded` decoded bytes (zero padding included), and never more than
     /// the default limits.
     pub fn with_decoded_limit(decoded: u64) -> Self {
@@ -276,14 +284,12 @@ fn read_pattern_with(r: &mut Rd, budget: &mut PatternBudget, decode: bool, visit
         let layout = PlaneLayout { planes: 1, width: w as usize, height: h as usize, depth: d, version: Version::Psd };
         let plane_bytes = layout.total_bytes()?;
         budget.decoded_left =
-            budget.decoded_left.checked_sub(plane_bytes).ok_or(PsdError::LimitExceeded("pattern data exceeds MAX_DECODED_BYTES"))?;
+            budget.decoded_left.checked_sub(plane_bytes).ok_or(PsdError::LimitExceeded("pattern data exceeds the decoded-byte limit"))?;
         if cw != w as usize || ch != h as usize {
-            budget.padded_left = budget
-                .padded_left
-                .checked_sub(plane_bytes)
-                .ok_or(PsdError::LimitExceeded("padded pattern channels exceed MAX_PADDED_PATTERN_BYTES"))?;
+            budget.padded_left =
+                budget.padded_left.checked_sub(plane_bytes).ok_or(PsdError::LimitExceeded("padded pattern channels exceed the padding limit"))?;
         }
-        let _ = layout.decoded_len()?;
+        let _ = layout.decoded_len_within(isize::MAX as u64)?;
         let compression = if comp == 1 {
             Compression::Rle
         } else if comp == 0 {
@@ -611,6 +617,12 @@ pub const MAX_PAT_PATTERNS: usize = 100_000;
 
 /// Parses a `.pat` pattern file.
 pub fn parse_pat_file(data: &[u8]) -> Result<Vec<PsdPattern>> {
+    parse_pat_file_with(data, &mut PatternBudget::default())
+}
+
+/// [`parse_pat_file`] charging `budget`. A pattern failure leaves all charges in place,
+/// including charges for the failed pattern.
+pub fn parse_pat_file_with(data: &[u8], budget: &mut PatternBudget) -> Result<Vec<PsdPattern>> {
     let mut r = Rd { b: data, p: 0 };
     let sig = r.take(4)?;
     if sig != b"8BPT" {
@@ -622,9 +634,8 @@ pub fn parse_pat_file(data: &[u8]) -> Result<Vec<PsdPattern>> {
         return Err(PsdError::LimitExceeded("pattern count"));
     }
     let mut out = Vec::new();
-    let mut budget = PatternBudget::default();
     for _ in 0..count {
-        out.push(read_pattern(&mut r, &mut budget)?);
+        out.push(read_pattern(&mut r, budget)?);
     }
     Ok(out)
 }

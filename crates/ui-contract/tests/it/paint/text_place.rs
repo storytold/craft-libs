@@ -1,19 +1,20 @@
 //! `Draw::text` places a run in its rect by the run's alignment, mirrored under right-to-left, and `Draw::mark_within`
 //! keeps a mark inside its room.
 
-use craft_theme::{Contrast, Mode};
+use craft_theme::{Contrast, Mode, variant::Tone};
 use craft_ui::contract::{Common, Component, Cx, PaintUi, Role, Show as _};
 use craft_ui::fonts::{FontRef, I18nScripts, SystemFonts, UiFonts, deflated_default_definitions};
-use craft_ui::primitives::{Draw, DrawEnv, FlagMark, HAlign, PaintRecord, TextRun};
+use craft_ui::primitives::{DocRun, DocText, Draw, DrawEnv, FlagMark, HAlign, PaintRecord, Span, TextRun, Wrap};
 use craft_ui::runtime::env::Direction;
-use craft_ui::style::{Ink, StyleCx};
-use craft_ui::testing::{Fixture, Frames, style, trial};
+use craft_ui::style::{DataColor, Ink, StyleCx, TypeRole};
+use craft_ui::testing::{Fixture, Frames, last_pass_text_layouts, style, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::emath::TSTransform;
 use egui::epaint::Primitive;
 use egui::{Pos2, Rangef, Rect, Response, Shape, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+use std::sync::Arc;
 
 /// The framework's Arabic test face, for the label below.
 const ARABIC: &[u8] = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
@@ -172,12 +173,10 @@ fn start_shown(scale: f32, view: TSTransform, (text, size): (&str, f32), left: f
 fn right_to_left_text_that_fits_the_pixels_of_its_rect_shows_whole() {
     let views = [TSTransform::IDENTITY, TSTransform::new(vec2(3.3, -2.6), 1.0), TSTransform::new(vec2(3.3, -2.6), 1.5)];
     for (scale, view) in [1.0, 1.25, 2.0].into_iter().flat_map(|scale| views.map(|view| (scale, view))) {
-        // The rows of a zoomed layout do not start on whole pixels.
-        let needed = if view.scaling == 1.0 { 0.0 } else { 1.0 };
         let mut held = 0;
         for (size, left) in SIZES.into_iter().flat_map(|size| [20.0, 20.25, 20.5, 20.75].map(|left| (size, left))) {
             let (shown, room) = start_shown(scale, view, (LABEL, size), left, 0.0);
-            if shown.span() + needed <= room.span() + 0.02 {
+            if shown.span() <= room.span() + 0.02 {
                 held += 1;
                 let whole = shown.min >= room.min - 0.02 && shown.max <= room.max + 0.02;
                 assert!(whole, "{scale} pixels per point, {view:?}, {size} of its size from {left}: {shown:?} is inside {room:?}");
@@ -185,6 +184,147 @@ fn right_to_left_text_that_fits_the_pixels_of_its_rect_shows_whole() {
         }
         assert!(held > 0, "{scale} pixels per point, {view:?}: some rects hold the text");
     }
+}
+
+/// A right-to-left paragraph that wraps, in a rect as wide as its longest row that starts on a whole pixel, shows the
+/// first letter of every row on a zoomed layer: each row moves off the right edge by what its own zoomed glyphs draw past
+/// it. Regression: the rows kept the places of the layout without the zoom, whose glyphs reach less far.
+#[trial]
+fn every_row_of_a_wrapped_right_to_left_paragraph_shows_whole_on_a_zoomed_layer() {
+    let paragraph = [LABEL, "الفرعية التقسيمات", LABEL, "التقسيمات", LABEL].join(" ");
+    let tokens = style::tokens(Mode::Dark, Contrast::Standard);
+    let zooms = [0.75, 1.5, 2.5];
+    for (scale, zoom) in [1.0, 1.25, 2.0].into_iter().flat_map(|scale| zooms.map(|zoom| (scale, zoom))) {
+        let mut frames = arabic_frames();
+        frames.pixels_per_point(scale);
+        frames.record_paint();
+        for (size, wrap) in SIZES.into_iter().flat_map(|size| [70.0, 120.0].map(|wrap| (size, wrap))) {
+            let room = Cell::new(Rect::NOTHING);
+            let view = TSTransform::from_scaling(zoom);
+            frames.frame(Vec::new(), |ui| {
+                ui.ctx().set_transform_layer(ui.layer_id(), view);
+                let record = RefCell::new(PaintRecord::default());
+                let env = DrawEnv { tokens: &tokens, direction: Direction::Rtl, ink: Ink::default(), mark: FlagMark::default() };
+                let draw = Draw::new(ui.painter(), &record, env);
+                let run = TextRun::new(&paragraph).size_scale(size).wrap(Wrap::Wrap);
+                let layout = draw.layout(&run, wrap);
+                let rect = Rect::from_min_size(view.inverse() * pos2(20.0, 20.0), layout.size());
+                room.set(view * rect);
+                draw.galley(pos2(draw.text_x(rect, &run, &layout), rect.top()), &layout);
+            });
+            let case = format!("{scale} pixels per point, zoom {zoom}, {size} of its size, wrapped at {wrap}");
+            let rows = rows_shown(&mut frames, &paragraph);
+            assert!(rows.len() > 1, "{case}: the paragraph wraps");
+            let edge = (room.get().right() * scale).round();
+            for (row, shown) in rows.iter().enumerate() {
+                assert!(shown.max * scale <= edge + 0.02, "{case}: row {row} ends at {} of {edge}", shown.max * scale);
+            }
+        }
+    }
+}
+
+/// The mark under a flagged right-to-left paragraph on a zoomed layer spans the letters of each row as painted. Regression:
+/// the marks lay where the layout without the zoom has its letters.
+#[trial]
+fn a_flag_on_a_zoomed_layer_lies_under_the_letters_as_painted() {
+    let paragraph = [LABEL, "الفرعية التقسيمات", LABEL].join(" ");
+    let tokens = style::tokens(Mode::Dark, Contrast::Standard);
+    let mut run = TextRun::new("").wrap(Wrap::Wrap);
+    run.spans = vec![Span::new(&paragraph).flag(Tone::Bad)];
+    for zoom in [1.3, 1.5, 2.5] {
+        let size = Cell::new(0.0);
+        let mut frames = arabic_frames();
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(zoom));
+            let record = RefCell::new(PaintRecord::default());
+            let env = DrawEnv { tokens: &tokens, direction: Direction::Rtl, ink: Ink::default(), mark: FlagMark::Straight };
+            let layout = Draw::new(ui.painter(), &record, env).text(Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 200.0)), &run);
+            size.set(layout.galley.job.sections[0].format.font_id.size);
+        });
+        let mut paint = frames.take_paint().expect("the frame's paint is kept");
+        paint.textures_delta.clear();
+        let (mut letters, mut marks) = (Vec::new(), Vec::new());
+        for clipped in &paint.shapes {
+            match &clipped.shape {
+                // The frame's shapes are in points of the screen, which are those of the zoomed layout.
+                Shape::Text(shown) if shown.galley.text() == paragraph => {
+                    let drawn = shown.galley.job.sections[0].format.font_id.size / size.get();
+                    assert!((drawn - zoom).abs() < 1e-3, "zoom {zoom}: the text is laid out at the zoom, not at {drawn}");
+                    letters.extend(shown.galley.rows.iter().map(|row| {
+                        let (left, right) = (row.glyphs.iter().map(|glyph| glyph.pos.x), row.glyphs.iter().map(|glyph| glyph.max_x()));
+                        let start = shown.pos.x + row.pos.x;
+                        Rangef::new(start + left.fold(f32::INFINITY, f32::min), start + right.fold(f32::NEG_INFINITY, f32::max))
+                    }));
+                }
+                Shape::LineSegment { points, .. } => marks.push(Rangef::new(points[0].x, points[1].x)),
+                _ => {}
+            }
+        }
+        assert!(letters.len() > 1, "zoom {zoom}: the paragraph wraps");
+        assert_eq!(marks.len(), letters.len(), "zoom {zoom}: one mark a row");
+        for (mark, row) in marks.iter().zip(&letters) {
+            let off = (mark.min - row.min).abs().max((mark.max - row.max).abs());
+            assert!(off < 1e-2, "zoom {zoom}: the mark {mark:?} spans the letters {row:?}");
+        }
+    }
+}
+
+/// Where each row of `text`, painted in the last frame, shows across the screen.
+fn rows_shown(frames: &mut Frames, text: &str) -> Vec<Rangef> {
+    let mut paint = frames.take_paint().expect("the frame's paint is kept");
+    paint.textures_delta.clear();
+    let clipped = paint.shapes.iter().find(|clipped| matches!(&clipped.shape, Shape::Text(shown) if shown.galley.text() == text));
+    let clipped = clipped.expect("the text is painted");
+    let Shape::Text(whole) = &clipped.shape else { return Vec::new() };
+    let row_shown = |row: usize| {
+        let mut one = whole.clone();
+        let galley = Arc::make_mut(&mut one.galley);
+        galley.rows = vec![galley.rows[row].clone()];
+        let row = egui::epaint::ClippedShape { clip_rect: Rect::EVERYTHING, shape: Shape::Text(one), ..clipped.clone() };
+        let meshes = frames.ctx.tessellate(vec![row], paint.pixels_per_point);
+        let bounds = meshes.into_iter().filter_map(|primitive| match primitive.primitive {
+            Primitive::Mesh(mesh) => Some(mesh.calc_bounds()),
+            Primitive::Callback(_) => None,
+        });
+        bounds.fold(Rect::NOTHING, Rect::union).x_range()
+    };
+    (0..whole.galley.rows.len()).map(row_shown).collect()
+}
+
+/// Text that starts at the right edge of a zoomed layer is laid out at the zoom once a paint, as centered text is, whose
+/// place does not depend on its glyphs. A mark that fits its room is laid out once as well.
+#[trial]
+fn text_on_a_zoomed_layer_is_laid_out_at_the_zoom_once() {
+    let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, 30.0));
+    let laid_out = |paint: &dyn Fn(&Draw<'_>)| {
+        let tokens = style::tokens(Mode::Dark, Contrast::Standard);
+        let mut frames = arabic_frames();
+        frames.frame(Vec::new(), |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(1.5));
+            let record = RefCell::new(PaintRecord::default());
+            let env = DrawEnv { tokens: &tokens, direction: Direction::Rtl, ink: Ink::default(), mark: FlagMark::default() };
+            paint(&Draw::new(ui.painter(), &record, env));
+        });
+        last_pass_text_layouts(&frames.ctx)
+    };
+    let run = |align: HAlign| TextRun::new(LABEL).align(align);
+    let doc_runs = [DocRun::new(LABEL, FontRef::proportional(), 14.0, DataColor::new(egui::Color32::BLACK))];
+    let doc = |align: HAlign| DocText { align, ..DocText::new(&doc_runs) };
+    type Paint<'a> = &'a dyn Fn(&Draw<'_>, HAlign);
+    let paints: [(&str, Paint<'_>); 4] = [
+        ("text", &|draw, align| drop(draw.text(rect, &run(align)))),
+        ("text on a centre line", &|draw, align| drop(draw.text_on_centre_line(rect, &run(align)))),
+        ("text on a line", &|draw, align| drop(draw.text_on_line(rect, &run(align), TypeRole::Body))),
+        ("document text", &|draw, align| drop(draw.doc(rect, &doc(align)))),
+    ];
+    for (what, paint) in paints {
+        let centered = laid_out(&|draw| paint(draw, HAlign::Center));
+        assert!(centered >= 2, "{what}: laid out once for the layout and once at the zoom: {centered}");
+        assert_eq!(laid_out(&|draw| paint(draw, HAlign::Start)), centered, "{what}: the start-aligned text is laid out as often");
+    }
+    let mark = laid_out(&|draw| draw.mark_within(&run(HAlign::Start), Rect::from_min_size(rect.min, Vec2::splat(300.0))));
+    assert_eq!(mark, 2, "a mark: once for the layout and once at the zoom");
 }
 
 /// Latin text in a right-to-left paragraph reads from the left: where its glyphs reach past both ends of its width, the

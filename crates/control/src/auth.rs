@@ -7,7 +7,7 @@
 //! stale.
 
 use std::ffi::OsString;
-use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::io::{Error, ErrorKind, Read, Result};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -75,15 +75,10 @@ pub fn bind_with_fallback(first: u16, tries: u16) -> Result<std::net::TcpListene
 impl App {
     /// The folder of the token files: `<data folder>/control` (the app's `CONTROL_DIR` replaces it).
     fn control_dir(&self) -> Option<PathBuf> {
-        match self.custom_control_dir() {
+        match (self.env)("CONTROL_DIR").filter(|d| !d.is_empty()) {
             Some(d) => Some(PathBuf::from(d)),
             None => Some((self.data_dir)()?.join("control")),
         }
-    }
-
-    /// The folder the app's `CONTROL_DIR` names in place of the default one.
-    fn custom_control_dir(&self) -> Option<OsString> {
-        (self.env)("CONTROL_DIR").filter(|d| !d.is_empty())
     }
 
     /// The token file of the app listening on `port`: `<data folder>/control/<port>.token`
@@ -98,10 +93,12 @@ impl App {
         Some(self.control_dir()?.join("current.port"))
     }
 
-    /// Record `port` as the running app's, readable only by the user like the token files.
+    /// Record `port` as the running app's, readable only by the user like the token files. It fails
+    /// as [`App::write_token_file`] does when Windows takes too long to create the file.
+    /// On Windows, the previous discovery file stays in place until the new one replaces it.
     pub fn write_current_port(&self, port: u16) -> Result<PathBuf> {
         let path = self.current_port_path().ok_or_else(|| Error::new(ErrorKind::NotFound, "no data folder"))?;
-        self.write_private(&path, &port.to_string(), true)?;
+        write_private(&path, &port.to_string(), true)?;
         Ok(path)
     }
 
@@ -128,41 +125,53 @@ impl App {
     }
 
     /// The token a client sends to the app on `port`: `explicit` (`--token`), else the app's
-    /// `CONTROL_TOKEN`, else the app's token file.
+    /// `CONTROL_TOKEN`, else the app's token file. `None` when there is none, or when
+    /// [`App::try_client_token`] refuses the token file.
     pub fn client_token(&self, port: u16, explicit: Option<&str>) -> Option<ClientToken> {
+        self.try_client_token(port, explicit).ok().flatten()
+    }
+
+    /// [`App::client_token`], with the reason when the app's token file is refused. On macOS the
+    /// access control list of a file that holds a token is removed, since it can let other accounts
+    /// read a file that its mode keeps from them. A file whose mode lets others use it keeps its
+    /// list.
+    ///
+    /// # Errors
+    /// On macOS, when that list can't be removed. The message names the file and never holds the
+    /// token.
+    pub fn try_client_token(&self, port: u16, explicit: Option<&str>) -> Result<Option<ClientToken>> {
         if let Some(t) = explicit.map(str::trim).filter(|t| !t.is_empty()) {
-            return Some(ClientToken { token: t.to_string(), file: None, app: *self });
+            return Ok(Some(ClientToken { token: t.to_string(), file: None, app: *self }));
         }
         if let Some(t) = self.env_token() {
-            return Some(ClientToken { token: t, file: None, app: *self });
+            return Ok(Some(ClientToken { token: t, file: None, app: *self }));
         }
         // Read directly, not through any agent's file scope: the app's own file.
-        read_token_file(&self.token_path(port)?, *self)
+        self.token_path(port).map_or(Ok(None), |path| read_token_file(&path, *self))
     }
 
     /// Write `token` to `path`, readable and writable only by the user: the folder is made `0700`
-    /// and the file `0600` on Unix; on Windows the file is created with an access list of the user
+    /// and the file `0600` on Unix; on macOS the folder also loses an access control list that allows
+    /// an account something, and the call fails when that list can't be removed; on Windows the file is created with an access list of the user
     /// and SYSTEM only and the token is written through the handle that created it
-    /// (`create_for_user`), so the file never has its folder's access list. A file left by an
-    /// earlier launch is replaced. The process file beside it ([`pid_path`]) records this process,
-    /// best effort.
+    /// (`create_for_user`), so the file never has its folder's access list. The caller waits up to
+    /// 10 seconds for Windows to create the private file. If that wait expires, the call fails with
+    /// [`ErrorKind::TimedOut`] and writes no token file. Before creation, the call tries to remove
+    /// any token file left by an earlier launch and ignores removal errors. The process file beside
+    /// it ([`pid_path`]) records this process, best effort.
     pub fn write_token_file(&self, path: &Path, token: &str) -> Result<()> {
-        self.write_private(path, token, false)
+        write_private(path, token, false)
     }
+}
 
-    /// [`App::write_token_file`]. `replace`: on Windows, a file another launch put at `path` while
-    /// this one was being created is replaced (the discovery file, which names the latest launch);
-    /// otherwise this write fails and that launch's token stays.
-    fn write_private(&self, path: &Path, token: &str, replace: bool) -> Result<()> {
-        #[cfg(windows)]
-        let create = |p: &Path, contents: &[u8]| create_for_user(p, contents, self.custom_control_dir().is_some(), replace);
-        #[cfg(not(windows))]
-        let create = {
-            let _ = replace;
-            create_new_file
-        };
-        write_token_file_with(path, token, create)
-    }
+/// [`App::write_token_file`]. On Windows, `replace` keeps the discovery file in place until the
+/// new file replaces it.
+fn write_private(path: &Path, token: &str, replace: bool) -> Result<()> {
+    #[cfg(windows)]
+    let create = |p: &Path, contents: &[u8]| create_for_user(p, contents, replace);
+    #[cfg(not(windows))]
+    let create = create_new_file;
+    write_token_file_with(path, token, cfg!(windows) && replace, create)
 }
 
 fn parse_port(text: &str) -> Option<u16> {
@@ -224,21 +233,30 @@ impl ClientToken {
 /// Files bigger than this are not token files.
 const MAX_TOKEN_FILE: u64 = 4096;
 
-fn read_token_file(path: &Path, app: App) -> Option<ClientToken> {
-    let f = std::fs::File::open(path).ok()?;
-    let modified = f.metadata().ok().and_then(|m| m.modified().ok());
-    let mut text = String::new();
-    f.take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).ok()?;
-    if text.len() as u64 > MAX_TOKEN_FILE {
-        return None;
-    }
-    let token = text.trim();
-    if token.is_empty() {
-        return None;
-    }
+/// The token in the token file at `path`; `None` when no readable token file is there. On macOS the
+/// file loses its access control list, and an error says why that failed.
+fn read_token_file(path: &Path, app: App) -> Result<Option<ClientToken>> {
+    let Some((file, token)) = open_token(path) else { return Ok(None) };
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_if_private(path, &file).map_err(|e| {
+        let text = format!("{}: its access control list can't be removed ({e}); remove it with chmod -N", path.display());
+        Error::new(e.kind(), text)
+    })?;
+    let modified = file.metadata().ok().and_then(|m| m.modified().ok());
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let writer = read_pid_file(&pid_path(&path));
-    Some(ClientToken { token: token.to_string(), file: Some(TokenSource { path, modified, writer }), app })
+    Ok(Some(ClientToken { token, file: Some(TokenSource { path, modified, writer }), app }))
+}
+
+/// The open token file at `path` and the token it holds, trimmed; `None` when there is no readable
+/// token file.
+fn open_token(path: &Path) -> Option<(std::fs::File, String)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    (&file).take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).ok()?;
+    let token = text.trim();
+    (text.len() as u64 <= MAX_TOKEN_FILE && !token.is_empty()).then(|| (file, token.to_string()))
 }
 
 /// The process file beside the token file `path`: `7878.token` → `7878.pid`.
@@ -308,9 +326,10 @@ fn process_running(pid: u32) -> Option<bool> {
 fn process_start(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        let mut stat = String::new();
-        std::fs::File::open(format!("/proc/{pid}/stat")).ok()?.take(4096).read_to_string(&mut stat).ok()?;
-        stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+        // The name of the program is in parentheses, and its bytes need not be UTF-8.
+        let mut stat = Vec::new();
+        std::fs::File::open(format!("/proc/{pid}/stat")).ok()?.take(4096).read_to_end(&mut stat).ok()?;
+        String::from_utf8_lossy(&stat).rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -324,21 +343,68 @@ fn process_start(pid: u32) -> Option<u64> {
 pub use craft_control_protocol::tokens_match;
 
 /// [`App::write_token_file`], with `create` making the new file with its contents, readable only
-/// by the user.
-fn write_token_file_with(path: &Path, token: &str, create: impl FnOnce(&Path, &[u8]) -> Result<()>) -> Result<()> {
+/// by the user. `replace` means `create` replaces the existing file once the new file is ready.
+fn write_token_file_with(path: &Path, token: &str, replace: bool, create: impl FnOnce(&Path, &[u8]) -> Result<()>) -> Result<()> {
     let dir = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no folder"))?;
-    std::fs::create_dir_all(dir)?;
-    let _ = std::fs::remove_file(path);
+    create_token_dir(dir)?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    make_dir_private(dir)?;
+    // Only once the folder is private, so an error there leaves the existing file.
+    if !replace {
+        let _ = std::fs::remove_file(path);
     }
     create(path, format!("{token}\n").as_bytes())?;
     let pid = std::process::id();
     let line = process_start(pid).map_or_else(|| format!("{pid}\n"), |start| format!("{pid} {start}\n"));
     let _ = std::fs::write(pid_path(path), line);
     Ok(())
+}
+
+/// Give the token file's folder `dir`, or the folder that a link there leads to, mode `0700`. On macOS
+/// it also loses an access control list that allows an account something.
+#[cfg(unix)]
+fn make_dir_private(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // The link is followed once, so both changes are made to the same folder.
+    let dir = std::fs::canonicalize(dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    #[cfg(target_os = "macos")]
+    remove_dir_access_list(&dir)?;
+    Ok(())
+}
+
+/// Remove the access control list of the folder `dir`, which is not a link, when it allows an account
+/// something. A list that only refuses stays.
+#[cfg(target_os = "macos")]
+fn remove_dir_access_list(dir: &Path) -> Result<()> {
+    let removed = std::fs::symlink_metadata(dir).and_then(|meta| craft_owner_only::remove_access_list_that_allows(dir, &meta));
+    removed.map_err(|e| {
+        let text = format!("{}: its access control list can't be removed ({e}); remove it with chmod -N", dir.display());
+        Error::new(e.kind(), text)
+    })
+}
+
+/// Create the token file's folder `dir`, and the folders above it, where they don't exist yet. On
+/// macOS a new `dir` does not get the access control list that the folder above gives new folders.
+fn create_token_dir(dir: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        if dir.is_dir() {
+            return Ok(());
+        }
+        if let Some(above) = dir.parent() {
+            std::fs::create_dir_all(above)?;
+        }
+        match craft_owner_only::create_private_dir_where_kept(dir) {
+            // Another launch was faster.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+            made => made,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::create_dir_all(dir)
+    }
 }
 
 /// Remove a token file this launch wrote, and its process file, while it still holds `token`.
@@ -352,12 +418,10 @@ pub fn remove_token_file(path: &Path, token: &str) {
     }
 }
 
-/// The token a token file holds, trimmed; `None` when there is no readable token file.
+/// The token a token file holds, trimmed; `None` when there is no readable token file. Only compared
+/// with this launch's own token, so the file's access control list stays as it is.
 fn read_token(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    std::fs::File::open(path).ok()?.take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).ok()?;
-    let token = text.trim();
-    (text.len() as u64 <= MAX_TOKEN_FILE && !token.is_empty()).then(|| token.to_string())
+    open_token(path).map(|(_, token)| token)
 }
 
 /// Whether the token file at `path` holds a token other than `token`: another launch's.
@@ -365,18 +429,26 @@ fn held_by_another(path: &Path, token: &str) -> bool {
     read_token(path).is_some_and(|held| !tokens_match(&held, token.trim()))
 }
 
-/// Create `path`, which must not exist yet, holding `contents`: mode `0600` on Unix. On Windows a
-/// file created this way has its folder's access list; the token file there is made by
+/// Create `path`, which must not exist yet, holding `contents`: mode `0600` on Unix, and on macOS
+/// without the access control list that its folder gives new files. On Windows a file created this
+/// way has its folder's access list, so only tests use it there; the token file is made by
 /// `create_for_user`.
+#[cfg(any(not(windows), test))]
 fn create_new_file(path: &Path, contents: &[u8]) -> Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(path)?;
+    use std::io::Write as _;
+    #[cfg(target_os = "macos")]
+    let mut f = craft_owner_only::open_new_file_without_list(path)?;
+    #[cfg(not(target_os = "macos"))]
+    let mut f = {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(path)?
+    };
     f.write_all(contents)?;
     f.sync_all()
 }
@@ -390,47 +462,39 @@ const CREATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// SYSTEM only, given to Windows in the call that creates the file, with `contents` written
 /// through that handle, then named `path`.
 /// Another account never gets a moment in which the file has its folder's access list and could be
-/// opened. `custom_folder`: the file is in the folder the app's `CONTROL_DIR` names;
-/// [`create_within`] says what it changes when the create takes longer than [`CREATE_LIMIT`], and
-/// what `replace` changes.
+/// opened. [`create_within`] says what happens when the create takes longer than [`CREATE_LIMIT`],
+/// and what `replace` changes.
 #[cfg(windows)]
-fn create_for_user(path: &Path, contents: &[u8], custom_folder: bool, replace: bool) -> Result<()> {
+fn create_for_user(path: &Path, contents: &[u8], replace: bool) -> Result<()> {
     use craft_platform::owner_only;
     /// How many creates that were not waited for are still running.
     static STUCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    create_within(path, contents, custom_folder, replace, CREATE_LIMIT, &STUCK, owner_only::create_private_file_for_current_user).0
+    create_within(path, contents, replace, CREATE_LIMIT, &STUCK, owner_only::create_private_file_for_current_user).0
 }
 
-/// What a create that wasn't waited for gives: in a folder the app's `CONTROL_DIR` names
-/// (`custom_folder`) an error of kind [`ErrorKind::TimedOut`], since nothing is known about that
-/// folder's permissions; in the default folder, the user's own local app data, which other users
-/// can't read by default, `path` created with that folder's access list ([`create_new_file`]).
+/// The error of a create that wasn't waited for, of kind [`ErrorKind::TimedOut`]. No file is made in
+/// its place: one created another way would have its folder's access list.
 #[cfg(any(windows, test))]
-fn not_waited_for(path: &Path, contents: &[u8], custom_folder: bool) -> Result<()> {
-    if custom_folder {
-        Err(Error::new(ErrorKind::TimedOut, format!("creating {} for its user only did not finish in time", path.display())))
-    } else {
-        create_new_file(path, contents)
-    }
+fn not_waited_for(path: &Path) -> Error {
+    Error::new(ErrorKind::TimedOut, format!("creating {} for its user only did not finish in time", path.display()))
 }
 
 /// Run `private`, which creates a file holding `contents` for the user alone, on a thread of its
 /// own, and wait for it at most `limit`. The thread creates a file of its own beside `path`
 /// (`.<name>.<process id>.<count>.tmp`), and the file takes the name `path` only once `private`
-/// has finished, so `path` never holds a file that is still being written: with `replace` by a
-/// rename that replaces a file another launch put there meanwhile, otherwise by [`place_new`],
-/// which leaves that file and fails. When `private` fails with [`ErrorKind::TimedOut`] (a network
-/// drive that gave up), [`not_waited_for`] gives the result.
-/// When the thread hasn't finished in time, [`not_waited_for`] gives the result, the thread removes its
-/// file whenever it does finish, and `stuck` counts it until then. While `stuck` counts any
-/// thread, no other thread is started and [`not_waited_for`] answers at once, so a drive that
-/// doesn't answer holds at most the threads that were started together. The
-/// thread's handle is returned for tests.
+/// has finished, so `path` never holds a file that is still being written. With `replace`, a rename
+/// replaces any existing file. Without `replace`, see [`place_new`] for how existing files are
+/// handled, including on volumes without hard links. If `private` fails or times out, any existing
+/// file at `path` stays in place.
+/// When the thread hasn't finished in time, the result is the error [`not_waited_for`] makes, the
+/// thread removes its file whenever it does finish, and `stuck` counts it until then. While `stuck`
+/// counts any thread, no other thread is started and the call fails with that error at once, so a
+/// drive that doesn't answer holds at most the threads that were started together. The thread's
+/// handle is returned for tests.
 #[cfg(any(windows, test))]
 fn create_within(
     path: &Path,
     contents: &[u8],
-    custom_folder: bool,
     replace: bool,
     limit: std::time::Duration,
     stuck: &'static std::sync::atomic::AtomicUsize,
@@ -442,7 +506,7 @@ fn create_within(
     /// Numbers the thread's files within this process.
     static COUNT: AtomicU64 = AtomicU64::new(0);
     if stuck.load(Ordering::Acquire) > 0 {
-        return (not_waited_for(path, contents, custom_folder), None);
+        return (Err(not_waited_for(path)), None);
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let staged = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
@@ -476,16 +540,12 @@ fn create_within(
                     *abandoned = true;
                     stuck.fetch_add(1, Ordering::AcqRel);
                     drop(abandoned);
-                    return (not_waited_for(path, contents, custom_folder), Some(handle));
+                    return (Err(not_waited_for(path)), Some(handle));
                 }
             }
         }
     };
-    let placed = match made {
-        // The create ran out of time by itself: the same as not waiting.
-        Err(e) if e.kind() == ErrorKind::TimedOut => not_waited_for(path, contents, custom_folder),
-        made => made.and_then(|()| if replace { std::fs::rename(&staged, path) } else { place_new(&staged, path) }),
-    };
+    let placed = made.and_then(|()| if replace { std::fs::rename(&staged, path) } else { place_new(&staged, path) });
     let _ = std::fs::remove_file(&staged);
     (placed, Some(handle))
 }
@@ -524,13 +584,12 @@ mod tests {
     /// An app with no data folder and no environment, whose times read `t<seconds>`.
     const TEST: App = App { name: "TestCraft", data_dir: || None, env: |_| None, utc: |secs| format!("t{secs}"), default_port: 27878 };
 
-    /// #6145: a private create that doesn't finish in time doesn't hold the caller up. In a folder
-    /// the app's `CONTROL_DIR` names, the call fails; in the default folder, the file is created
-    /// anyway and holds the token. Either way the file the late create makes is removed when it
+    /// #6145: a private create that doesn't finish in time doesn't hold the caller up: the call
+    /// fails and no file is made in another way. The file the late create makes is removed when it
     /// finishes and never takes the token file's name, even when a later write has put a file
     /// there. While it runs, the next create starts no thread of its own. A create that finishes in
-    /// time puts its file in place unless a file already has the name, and one that fails leaves
-    /// nothing. A create that fails as timed out by itself is taken as one not waited for.
+    /// time puts its file in place unless a file already has the name, and one that fails, also as
+    /// timed out by itself, leaves nothing.
     #[test]
     fn a_private_create_that_does_not_finish_in_time_is_not_waited_for() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -545,70 +604,57 @@ mod tests {
             names.sort();
             names
         };
-        for custom in [true, false] {
-            let path = dir.join("7878.port");
-            let (go, wait) = channel::<()>();
-            let (made, handle) = create_within(&path, b"7878\n", custom, false, Duration::ZERO, &STUCK, move |p, c| {
-                wait.recv().map_err(Error::other)?;
-                create_new_file(p, c)
-            });
-            assert_eq!(STUCK.load(Ordering::Acquire), 1);
-            if custom {
-                assert_eq!(made.unwrap_err().kind(), ErrorKind::TimedOut);
-                assert!(!path.exists());
-                let unused = |_: &Path, _: &[u8]| -> Result<()> { panic!("a second thread was started") };
-                let (again, none) = create_within(&path, b"7878\n", custom, false, Duration::from_secs(600), &STUCK, unused);
-                assert_eq!(again.unwrap_err().kind(), ErrorKind::TimedOut);
-                assert!(none.is_none());
-                // A later write of the same contents, as a retry of the same port would make.
-                create_new_file(&path, b"7878\n").unwrap();
-            } else {
-                made.unwrap();
-            }
-            go.send(()).unwrap();
-            handle.unwrap().join().unwrap();
-            assert_eq!(STUCK.load(Ordering::Acquire), 0);
-            assert_eq!(names(), ["7878.port"]);
-            assert_eq!(read_token(&path).as_deref(), Some("7878"));
-            std::fs::remove_file(&path).unwrap();
-        }
+        let path = dir.join("7878.port");
+        let (go, wait) = channel::<()>();
+        let (made, handle) = create_within(&path, b"7878\n", false, Duration::ZERO, &STUCK, move |p, c| {
+            wait.recv().map_err(Error::other)?;
+            create_new_file(p, c)
+        });
+        assert_eq!(STUCK.load(Ordering::Acquire), 1);
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(names().is_empty(), "{:?}", names());
+        let unused = |_: &Path, _: &[u8]| -> Result<()> { panic!("a second thread was started") };
+        let (again, none) = create_within(&path, b"7878\n", false, Duration::from_secs(600), &STUCK, unused);
+        assert_eq!(again.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(none.is_none());
+        assert!(names().is_empty(), "{:?}", names());
+        // A later write of the same contents, as a retry of the same port would make.
+        create_new_file(&path, b"7878\n").unwrap();
+        go.send(()).unwrap();
+        handle.unwrap().join().unwrap();
+        assert_eq!(STUCK.load(Ordering::Acquire), 0);
+        assert_eq!(names(), ["7878.port"]);
+        assert_eq!(read_token(&path).as_deref(), Some("7878"));
+        std::fs::remove_file(&path).unwrap();
         let path = dir.join("quick.token");
-        let (made, handle) = create_within(&path, b"quick\n", true, false, Duration::from_secs(600), &STUCK, create_new_file);
+        let (made, handle) = create_within(&path, b"quick\n", false, Duration::from_secs(600), &STUCK, create_new_file);
         made.unwrap();
         handle.unwrap().join().unwrap();
         assert_eq!(names(), ["quick.token"]);
         assert_eq!(read_token(&path).as_deref(), Some("quick"));
         // Another launch's file at the name is kept, as `create_new` keeps it.
-        let (made, handle) = create_within(&path, b"later\n", true, false, Duration::from_secs(600), &STUCK, create_new_file);
+        let (made, handle) = create_within(&path, b"later\n", false, Duration::from_secs(600), &STUCK, create_new_file);
         assert_eq!(made.unwrap_err().kind(), ErrorKind::AlreadyExists);
         handle.unwrap().join().unwrap();
         assert_eq!(names(), ["quick.token"]);
         assert_eq!(read_token(&path).as_deref(), Some("quick"));
         // With `replace` (the discovery file) the later launch's file takes the name.
-        let (made, handle) = create_within(&path, b"later\n", true, true, Duration::from_secs(600), &STUCK, create_new_file);
+        let (made, handle) = create_within(&path, b"later\n", true, Duration::from_secs(600), &STUCK, create_new_file);
         made.unwrap();
         handle.unwrap().join().unwrap();
         assert_eq!(names(), ["quick.token"]);
         assert_eq!(read_token(&path).as_deref(), Some("later"));
         let refused = |_: &Path, _: &[u8]| -> Result<()> { Err(Error::other("refused")) };
-        let (made, handle) = create_within(&dir.join("refused.token"), b"other\n", true, false, Duration::from_secs(600), &STUCK, refused);
+        let (made, handle) = create_within(&dir.join("refused.token"), b"other\n", false, Duration::from_secs(600), &STUCK, refused);
         assert!(made.is_err());
         handle.unwrap().join().unwrap();
         assert_eq!(names(), ["quick.token"]);
-        // A create whose tool was ended after its own limit, within this one, is taken as one
-        // that was not waited for.
-        let ended =
-            |_: &Path, _: &[u8]| -> Result<()> { Err(Error::new(ErrorKind::TimedOut, "powershell.exe did not finish within 10 s and was ended")) };
-        let path = dir.join("ended.token");
-        let (made, handle) = create_within(&path, b"ended\n", true, false, Duration::from_secs(600), &STUCK, ended);
+        // A create that ran out of time by itself, as on a network drive that gave up.
+        let ended = |_: &Path, _: &[u8]| -> Result<()> { Err(Error::new(ErrorKind::TimedOut, "the drive did not answer")) };
+        let (made, handle) = create_within(&dir.join("ended.token"), b"ended\n", false, Duration::from_secs(600), &STUCK, ended);
         assert_eq!(made.unwrap_err().kind(), ErrorKind::TimedOut);
         handle.unwrap().join().unwrap();
         assert_eq!(names(), ["quick.token"]);
-        let (made, handle) = create_within(&path, b"ended\n", false, false, Duration::from_secs(600), &STUCK, ended);
-        made.unwrap();
-        handle.unwrap().join().unwrap();
-        assert_eq!(names(), ["ended.token", "quick.token"]);
-        assert_eq!(read_token(&path).as_deref(), Some("ended"));
         assert_eq!(STUCK.load(Ordering::Acquire), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -619,13 +665,129 @@ mod tests {
     fn a_token_file_that_could_not_be_created_leaves_nothing() {
         let dir = std::env::temp_dir().join(format!("craft-control-create-{}", std::process::id()));
         let path = dir.join("7879.token");
-        let e = write_token_file_with(&path, "secret-token", |_, _| Err(Error::new(ErrorKind::TimedOut, "refused"))).unwrap_err();
+        let e = write_token_file_with(&path, "secret-token", false, |_, _| Err(Error::new(ErrorKind::TimedOut, "refused"))).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::TimedOut);
         assert!(!path.exists() && !pid_path(&path).exists());
-        write_token_file_with(&path, "secret-token", create_new_file).unwrap();
+        write_token_file_with(&path, "secret-token", false, create_new_file).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"secret-token\n");
         assert!(pid_path(&path).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// In both control folders, a private create leaves no new file if it writes and then fails
+    /// or panics, or if it writes after the caller stops waiting. A failed replacement keeps the
+    /// old discovery file.
+    #[test]
+    fn a_failed_private_create_leaves_no_file_in_any_folder() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        const LONG: Duration = Duration::from_secs(600);
+        // The functions of an `App` hold nothing.
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        fn folder(name: &str) -> PathBuf {
+            ROOT.get().unwrap().join(name)
+        }
+        let root = tempfile::tempdir().unwrap();
+        ROOT.set(root.path().to_owned()).unwrap();
+        let default = App { data_dir: || Some(folder("data")), ..TEST };
+        let named = App { env: |name| (name == "CONTROL_DIR").then(|| folder("named").into_os_string()), ..default };
+        for (app, expected) in [(default, folder("data").join("control")), (named, folder("named"))] {
+            let path = app.token_path(7881).unwrap();
+            let discovery = app.current_port_path().unwrap();
+            let dir = path.parent().unwrap();
+            assert_eq!(dir, expected);
+            assert_eq!(discovery.parent().unwrap(), expected);
+            let files = || std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
+            let assert_empty = |case: &str| {
+                let files = files();
+                assert!(files.is_empty(), "{case} in {}: {files:?}", dir.display());
+            };
+            let kinds = [
+                ErrorKind::PermissionDenied,
+                ErrorKind::NotFound,
+                ErrorKind::AlreadyExists,
+                ErrorKind::StorageFull,
+                ErrorKind::Unsupported,
+                ErrorKind::Interrupted,
+                ErrorKind::WouldBlock,
+                ErrorKind::TimedOut,
+                ErrorKind::Other,
+            ];
+            static STUCK: AtomicUsize = AtomicUsize::new(0);
+            for kind in kinds {
+                let fails = move |p: &Path, contents: &[u8]| -> Result<()> {
+                    create_new_file(p, contents)?;
+                    Err(kind.into())
+                };
+                let made = write_token_file_with(&path, "secret-token", false, |p, c| create_within(p, c, false, LONG, &STUCK, fails).0);
+                assert_eq!(made.unwrap_err().kind(), kind);
+                assert_empty(&kind.to_string());
+            }
+
+            std::fs::write(&discovery, b"7878\n").unwrap();
+            let fails = |p: &Path, contents: &[u8]| -> Result<()> {
+                create_new_file(p, contents)?;
+                Err(ErrorKind::PermissionDenied.into())
+            };
+            let made = write_token_file_with(&discovery, "7881", true, |p, c| create_within(p, c, true, LONG, &STUCK, fails).0);
+            assert_eq!(made.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert_eq!(files(), ["current.port"]);
+            assert_eq!(std::fs::read(&discovery).unwrap(), b"7878\n");
+            std::fs::remove_file(&discovery).unwrap();
+
+            static STOPPED: AtomicUsize = AtomicUsize::new(0);
+            let (wrote, written) = channel();
+            let stops = {
+                let wrote = wrote.clone();
+                move |p: &Path, contents: &[u8]| -> Result<()> {
+                    create_new_file(p, contents)?;
+                    wrote.send(()).unwrap();
+                    panic!("the create stops")
+                }
+            };
+            write_token_file_with(&path, "secret-token", false, |p, c| create_within(p, c, false, LONG, &STOPPED, stops).0).unwrap_err();
+            written.try_recv().expect("the thread made its file before it stopped");
+            assert_empty("a stopped thread");
+
+            static LATE: AtomicUsize = AtomicUsize::new(0);
+            let (go, wait) = channel::<()>();
+            let mut thread = None;
+            let late = move |p: &Path, contents: &[u8]| -> Result<()> {
+                wait.recv().map_err(Error::other)?;
+                create_new_file(p, contents)?;
+                wrote.send(()).map_err(Error::other)
+            };
+            let made = write_token_file_with(&path, "secret-token", false, |p, c| {
+                let (made, handle) = create_within(p, c, false, Duration::ZERO, &LATE, late);
+                thread = handle;
+                made
+            });
+            assert_eq!(made.unwrap_err().kind(), ErrorKind::TimedOut);
+            assert_empty("a create that is still running");
+            go.send(()).unwrap();
+            thread.unwrap().join().unwrap();
+            written.try_recv().expect("the late create made its file");
+            assert_empty("a create that finished late");
+        }
+    }
+
+    #[test]
+    fn a_create_timeout_keeps_the_discovery_file_when_replacing_and_removes_the_old_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let discovery = dir.path().join("current.port");
+        let token = dir.path().join("7879.token");
+        std::fs::write(&discovery, b"7878\n").unwrap();
+        std::fs::write(&token, b"old-token\n").unwrap();
+        let timed_out = |_: &Path, _: &[u8]| Err(ErrorKind::TimedOut.into());
+
+        let err = write_token_file_with(&discovery, "7879", true, timed_out).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert_eq!(std::fs::read(&discovery).unwrap(), b"7878\n");
+
+        let err = write_token_file_with(&token, "new-token", false, timed_out).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(!token.exists());
     }
 
     /// On Windows the token file is its user's alone from the moment it exists: in a folder that
@@ -691,15 +853,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("7879.token");
         std::fs::write(&path, "legacy-token\n").unwrap();
-        let client = read_token_file(&path, TEST).unwrap();
+        let client = read_token_file(&path, TEST).unwrap().unwrap();
         assert_eq!(client.token, "legacy-token");
         let src = client.file.as_ref().unwrap();
         assert_eq!(src.path, std::fs::canonicalize(&path).unwrap());
         assert!(src.modified.is_some() && src.writer.is_none());
         std::fs::write(pid_path(&path), "not a pid\n").unwrap();
-        assert!(read_token_file(&path, TEST).unwrap().file.unwrap().writer.is_none());
+        assert!(read_token_file(&path, TEST).unwrap().unwrap().file.unwrap().writer.is_none());
         std::fs::write(&path, "x".repeat(4097)).unwrap();
-        assert!(read_token_file(&path, TEST).is_none());
+        assert!(read_token_file(&path, TEST).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -750,6 +912,136 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_whose_name_is_no_text_has_a_start_time() {
+        let pid = std::process::id();
+        let start = process_start(pid);
+        std::fs::write("/proc/self/comm", b"\xff) 1").unwrap();
+        let stat = std::fs::read("/proc/self/stat").unwrap();
+        assert!(stat.windows(6).any(|part| part == b"(\xff) 1)"), "the test needs a name that is not UTF-8");
+        assert!(start.is_some() && process_start(pid) == start);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_client_removes_the_access_control_list_of_the_token_file_or_refuses_it() {
+        use craft_owner_only::has_access_list;
+        static CONTROL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        const FILE_APP: App = App { env: |name| (name == "CONTROL_DIR").then(|| CONTROL_DIR.get().unwrap().clone().into_os_string()), ..TEST };
+        const ENV_TOKEN: &str = "an-environment-token-long-enough-to-use";
+        let dir = craft_testkit::temp::TempDir::new("control-client-token-list").unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        CONTROL_DIR.set(dir.path().to_owned()).unwrap();
+        let port = TEST.default_port;
+        let locked = FILE_APP.token_path(port).unwrap();
+        let [read, empty] = ["read", "empty"].map(|name| dir.path().join(name));
+        for (path, text) in [(&read, "secret-token\n"), (&locked, "secret-token\n"), (&empty, "\n")] {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+            assert!(has_access_list(path).unwrap());
+        }
+        assert_eq!(read_token_file(&read, TEST).unwrap().unwrap().token, "secret-token");
+        assert!(!has_access_list(&read).unwrap());
+
+        let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&locked).status().unwrap().success();
+        let app = App { env: |name| if name == "CONTROL_TOKEN" { Some(ENV_TOKEN.into()) } else { (FILE_APP.env)(name) }, ..FILE_APP };
+        assert!(flag("uchg"));
+        let refused = FILE_APP.try_client_token(port, None).map(|token| token.is_some());
+        let explicit = app.try_client_token(port, Some("explicit-token"));
+        let env = app.try_client_token(port, None);
+        assert!(flag("nouchg"));
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("access control list can't be removed") && !refused.contains("secret-token"), "{refused}");
+        assert_eq!(explicit.unwrap().unwrap().token, "explicit-token");
+        assert_eq!(env.unwrap().unwrap().token, ENV_TOKEN);
+        assert!(has_access_list(&locked).unwrap());
+
+        // A file that holds no token is left as it is.
+        assert!(read_token_file(&empty, TEST).unwrap().is_none());
+        assert!(has_access_list(&empty).unwrap());
+        assert!(read_token_file(&dir.path().join("missing"), TEST).unwrap().is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn writing_the_current_port_removes_the_access_control_list_of_its_folder() {
+        use craft_owner_only::has_access_list;
+        static CONTROL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        const FILE_APP: App = App { env: |name| (name == "CONTROL_DIR").then(|| CONTROL_DIR.get().unwrap().clone().into_os_string()), ..TEST };
+        let dir = craft_testkit::temp::TempDir::new("control-current-port-list").unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        assert!(has_access_list(dir.path()).unwrap());
+        CONTROL_DIR.set(dir.path().to_owned()).unwrap();
+
+        let port = TEST.default_port;
+        assert_eq!(FILE_APP.write_current_port(port).unwrap(), dir.path().join("current.port"));
+        assert_eq!(FILE_APP.read_current_port(), Some(port));
+        assert!(!has_access_list(dir.path()).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_token_file_and_its_new_folder_get_no_access_control_list() {
+        use craft_owner_only::has_access_list;
+        let root = craft_testkit::temp::TempDir::new("control-token-list").unwrap();
+        craft_testkit::temp::share_new_entries(root.path()).unwrap();
+        let new = root.path().join("app/control");
+        let path = new.join("7878.token");
+        TEST.write_token_file(&path, "0123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(read_token(&path).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert!(!has_access_list(&path).unwrap() && !has_access_list(&new).unwrap());
+        // Only the folder for the tokens is private.
+        assert!(has_access_list(&root.path().join("app")).unwrap());
+
+        let file = root.path().join("file");
+        std::fs::write(&file, b"theirs").unwrap();
+        assert_eq!(create_token_dir(&file).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_token_folder_loses_an_access_control_list_that_allows_something() {
+        use craft_owner_only::has_access_list;
+        let root = craft_testkit::temp::TempDir::new("control-folder-list").unwrap();
+        let run = |program: &str, args: &[&str], path: &Path| {
+            assert!(std::process::Command::new(program).args(args).arg(path).status().unwrap().success(), "{program} {args:?}");
+        };
+        let [plain, linked, refusing, locked] = ["plain", "linked", "refusing", "locked"].map(|name| root.path().join(name));
+        for dir in [&plain, &linked, &refusing, &locked] {
+            std::fs::create_dir(dir).unwrap();
+            let entry = if dir == &refusing { "everyone deny delete" } else { "everyone allow search,add_file,delete_child,file_inherit" };
+            run("/bin/chmod", &["+a", entry], dir);
+        }
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&linked, &link).unwrap();
+        for dir in [&plain, &link, &refusing] {
+            let path = dir.join("7878.token");
+            TEST.write_token_file(&path, "0123456789abcdef0123456789abcdef").unwrap();
+            assert_eq!(read_token(&path).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+            assert!(!has_access_list(&path).unwrap() && !has_access_list(&pid_path(&path)).unwrap(), "{}", dir.display());
+        }
+        assert!(!has_access_list(&plain).unwrap() && !has_access_list(&linked).unwrap());
+        assert!(has_access_list(&refusing).unwrap(), "a list that only refuses stays");
+        // `everyone deny delete` would keep the folder from being removed after the test.
+        run("/bin/chmod", &["-N"], &refusing);
+
+        run("/usr/bin/chflags", &["uchg"], &locked);
+        let refused = remove_dir_access_list(&locked);
+        let mut create_called = false;
+        let written = write_token_file_with(&locked.join("7878.token"), "secret-token", false, |_, _| {
+            create_called = true;
+            Ok(())
+        });
+        run("/usr/bin/chflags", &["nouchg"], &locked);
+        assert!(written.is_err());
+        assert!(!create_called);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("access control list can't be removed") && refused.contains("locked"), "{refused}");
+        assert!(has_access_list(&locked).unwrap());
+    }
+
     /// The token file is the user's alone, and a client reads it back.
     #[cfg(unix)]
     #[test]
@@ -766,7 +1058,7 @@ mod tests {
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "0123456789abcdef0123456789abcdef");
-        let writer = read_token_file(&path, TEST).unwrap().file.unwrap().writer;
+        let writer = read_token_file(&path, TEST).unwrap().unwrap().file.unwrap().writer;
         assert_eq!(writer.map(|(pid, _)| pid), Some(std::process::id()));
         drop(TokenFile(path.clone(), "0123456789abcdef0123456789abcdef".into()));
         assert!(!path.exists() && !pid_path(&path).exists());

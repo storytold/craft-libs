@@ -62,6 +62,64 @@ fn a_split_thumb_moves_as_a_pair_and_with_alt_as_one_half() {
     assert_eq!(rules.apply(&RowOp::new(0, ThumbOp::Set(250.0)), &at), Mixed::each([245.0, 255.0]));
 }
 
+/// A key moves a thumb from between two stops to the next one in its direction, which is not always the one nearest to a
+/// whole step away. A neighbour stops it before that. In a wrapping row the stop after the last is the start of the range,
+/// also where the range is no multiple of the step.
+#[trial]
+fn a_thumb_steps_from_between_two_stops_to_the_next_one() {
+    let (plain, fine) = (MoveMods::PLAIN, MoveMods::PLAIN.fine(true));
+    let (forward, back) = (NavMove::Forward, NavMove::Back);
+    for (wrap, step, from, mv, mods, expected) in [
+        (false, 10.0, 36.0, forward, plain, 40.0),
+        (false, 10.0, 34.0, back, plain, 30.0),
+        (false, 10.0, 34.0, forward, fine, 40.0),
+        (false, 10.0, 40.0, forward, plain, 50.0),
+        (false, 10.0, 34.0, NavMove::Start, plain, 0.0),
+        (false, 10.0, 34.0, NavMove::End, plain, 360.0),
+        (true, 10.0, 336.0, forward, plain, 340.0),
+        (true, 10.0, 336.0, back, plain, 330.0),
+        (true, 10.0, 336.0, back, fine, 330.0),
+        (true, 10.0, 355.0, forward, plain, 0.0),
+        (true, 10.0, 350.0, forward, plain, 0.0),
+        (true, 10.0, 0.0, back, plain, 350.0),
+        (true, 50.0, 340.0, forward, plain, 350.0),
+        (true, 50.0, 350.0, forward, plain, 0.0),
+        (true, 50.0, 355.0, forward, plain, 0.0),
+        (true, 50.0, 0.0, back, plain, 350.0),
+    ] {
+        let at = Mixed::each([from]);
+        let row = ThumbRow::new(Bind::given(at), 0.0..=360.0).step(step).thumbs([Thumb::new("a")]);
+        let row = if wrap { row.wrap() } else { row };
+        let moved = row.rules().apply(&RowOp::new(0, ThumbOp::Move(mv, mods)), &at);
+        assert_eq!(moved, Mixed::each([expected]), "{mv:?} from {from} by {step}, wrapping {wrap}, fine {}", mods.fine);
+    }
+
+    // A stop just before the end of the period counts, and the float rounding of a period of whole steps adds none.
+    for (range, step, from, mv, expected) in [
+        (0.0..=1.000_000_000_5, 1.0, 0.0, forward, 1.0),
+        (0.0..=1.000_000_000_5, 1.0, 0.0, back, 1.0),
+        (0.0..=1.000_000_000_5, 1.0, 1.0, forward, 0.0),
+        (1.0e15..=1.0e15 + 1.5, 1.0, 1.0e15, forward, 1.0e15 + 1.0),
+        (0.0..=0.3, 0.1, 0.2, forward, 0.0),
+        (1000.1..=1001.2, 0.1, 1001.1, forward, 1000.1),
+    ] {
+        let at = Mixed::each([from]);
+        let row = ThumbRow::new(Bind::given(at), range.clone()).step(step).thumbs([Thumb::new("a")]).wrap();
+        let [moved] = row.rules().apply(&RowOp::new(0, ThumbOp::Move(mv, plain)), &at);
+        let moved = moved.same().copied().expect("one value");
+        assert!((moved - expected).abs() < 1e-9, "{mv:?} from {from} by {step} in {range:?}: {moved}");
+    }
+
+    let at = Mixed::each([36.0, 38.0]);
+    let order = [Thumb::new("low").order(Order::between(None, Some(1), 0.0)), Thumb::new("high").order(Order::between(Some(0), None, 0.0))];
+    let ordered = ThumbRow::new(Bind::given(at), 0.0..=360.0).step(10.0).thumbs(order);
+    assert_eq!(ordered.rules().apply(&self::forward(0), &at), Mixed::each([38.0, 38.0]), "it stops at its neighbour");
+    let at = Mixed::each([340.0, 14.0, 17.0]);
+    let anchored = ThumbRow::new(Bind::given(at), 0.0..=360.0).step(10.0).anchor(Anchor::new(0, 100.0)).thumbs(["a", "b", "c"].map(Thumb::new));
+    assert_eq!(anchored.rules().apply(&self::forward(1), &at), Mixed::each([340.0, 17.0, 17.0]), "round the period too");
+    assert_eq!(anchored.rules().apply(&self::forward(2), &at), Mixed::each([340.0, 14.0, 20.0]));
+}
+
 /// A locked thumb is a stationary boundary: a split half moves alone up to its locked partner, and in a row that
 /// pushes a thumb stops at a locked neighbour instead of pushing it.
 #[trial]

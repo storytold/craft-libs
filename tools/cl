@@ -68,7 +68,7 @@ FRAMEWORK = ["craft-ui-contract", "craft-ui-widgets", "craft-ui-panels", "craft-
 ROOT = "feature-root"
 # Domain crates the story renderer can link, by the crate's short name.
 RENDER_FEATURES = {
-    "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text",
+    "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "plugin-ui", "print", "review", "table", "text",
     "theme-store", "timeline", "artcraft-ui", "audio", "dialogs", "font-manager", "update",
 }
 # The egui crates every framework crate builds on: a feature only a dev-dependency line asks of one rebuilds the framework.
@@ -808,11 +808,13 @@ def main():
         if command == "build" and name == "gallery":
             run(top, ["build"] + selected("craft-ui-gallery") + ["--bin", "craft-ui-gallery"] + args)
         pkg, features = canonical(packages, name)
+        # The tests of craft-ui-contract are in the package craft-ui-contract-tests.
+        tests = ["-p", pkg + "-tests"] if pkg + "-tests" in packages else []
         if command == "check":
-            run(top, with_features(["check"] + selected(pkg) + ["--tests"] + own_targets(packages[pkg]), features) + args)
+            run(top, with_features(["check"] + selected(pkg) + tests + ["--tests"] + own_targets(packages[pkg]), features) + args)
         if command == "test":
             mine, theirs = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
-            test(top, packages, with_features(["test"] + selected(pkg) + ["--tests"], features) + mine, theirs)
+            test(top, packages, with_features(["test"] + selected(pkg) + tests + ["--tests"], features) + mine, theirs)
         run(top, with_features(["build"] + selected(pkg) + own_targets(packages[pkg]), features) + args)
     if command == "render":
         if len(rest) < 2:

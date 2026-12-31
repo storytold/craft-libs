@@ -25,12 +25,26 @@ pub struct RailTool<T> {
     /// have none.
     #[plain_data(assume = "an icon is a value: an SVG name, a colour or a 'static glyph compared by address, never written through")]
     pub icon: Option<IconSpec<'static>>,
+    /// The name of the row that a right click on the tool's button adds under the slot's tools.
+    pub settings: Option<Label>,
 }
 
 impl<T> RailTool<T> {
     /// A tool reported as `id` that runs `command`, showing its command's icon.
     pub fn new(id: T, command: impl Into<CommandRef>) -> Self {
-        RailTool { id, command: command.into(), key: None, icon: None }
+        RailTool { id, command: command.into(), key: None, icon: None, settings: None }
+    }
+
+    /// A right click or the Menu key on the button that shows the tool opens a menu that ends with a row named `label`,
+    /// for the tool's settings. Running the row reports the tool in [`ToolRailOutput::settings`]. The row comes after the
+    /// slot's tools and a rule; a slot with this tool alone shows only the row. A flyout opened any other way has no such
+    /// row, and the button of a tool alone in its slot keeps no corner triangle.
+    ///
+    /// [`ToolRailOutput::settings`]: super::ToolRailOutput::settings
+    #[must_use]
+    pub fn settings(mut self, label: impl Into<Label>) -> Self {
+        self.settings = Some(label.into());
+        self
     }
 
     /// The tool's script name: the slot button that shows it is `<rail key>.<key>` and its flyout row

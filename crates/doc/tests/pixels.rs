@@ -5,7 +5,7 @@
 use super::common;
 
 use common::{store, zip};
-use craft_doc::{Error, LayerPixels, Limits, Masks, PcraftLayers, Samples, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel};
+use craft_doc::{Error, LayerPixels, Limits, Masks, PcraftBundle, PcraftLayers, Samples, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel};
 
 const TILE: usize = 256;
 
@@ -252,6 +252,31 @@ fn a_mask_that_is_off_can_be_left_out() {
     // The mask's 4 × 2 samples are counted only when it is read.
     let count = |masks| counted(|limits| read(0, masks, limits).map(|_| ()));
     assert_eq!(count(Masks::All), count(Masks::Enabled) + 8);
+}
+
+#[test]
+fn a_bundle_read_by_ranges_gives_the_same_layers_and_profile() {
+    let (red, blue) = (solid(&[255, 0, 0, 255]), solid(&[0, 0, 255, 9]));
+    let tiled = |tile: &[u8]| layer(&raster(&surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(tile))])), None);
+    let file = bundle(300, 4, "Rgb", &[tiled(&red), tiled(&blue), tiled(b"missing")], &[&red, &blue]);
+    let limits = Limits::default();
+    let bundle = PcraftBundle::open(&file, &limits, &|| false).unwrap();
+    // Two readers of one bundle at once.
+    let (mut first, mut second) = (bundle.layers().unwrap(), bundle.layers().unwrap());
+    for i in 0..4 {
+        let whole = pcraft_layer_rgba(&file, &[i], &limits);
+        assert_eq!(whole.is_err(), i == 2);
+        assert_eq!(first.layer_rgba(&[i], Masks::All), whole, "layer {i}");
+        assert_eq!(second.layer_rgba(&[i], Masks::All), whole, "layer {i}");
+    }
+    assert_eq!(bundle.icc_profile(), Ok(None));
+
+    let profile = b"opaque profile".to_vec();
+    let name = craft_pcraft_format::blob_path(&hash(&profile)).unwrap();
+    let manifest = format!(r#"{{"format_version":1,"generator":"synthetic","document":{{"icc_profile":"{}"}}}}"#, hash(&profile));
+    let file = zip(&[store("manifest.json", manifest.as_bytes()), store(&name, &zstd(&profile))]);
+    let bundle = PcraftBundle::open(&file, &limits, &|| false).unwrap();
+    assert_eq!(bundle.icc_profile(), Ok(Some(profile)));
 }
 
 #[test]

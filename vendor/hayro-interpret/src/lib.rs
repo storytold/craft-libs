@@ -40,6 +40,8 @@ mod device;
 mod function;
 mod interpret;
 #[cfg(test)]
+mod jpx_opacity_tests;
+#[cfg(test)]
 mod marked_content_tests;
 mod ocg;
 #[cfg(test)]

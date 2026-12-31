@@ -3,7 +3,7 @@
 //! This consumes the output of the sweep-line algorithm and does things
 //! like winding number computations and boolean operations.
 
-use kurbo::{Affine, BezPath, ParamCurve, PathEl, Rect, Shape};
+use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArea as _, PathEl, Rect, Shape};
 use smallvec::SmallVec;
 
 use crate::{
@@ -1799,22 +1799,64 @@ impl<W: WindingNumber> Topology<W> {
     /// [`Topology::contours`] does, or [`Error::InconsistentWindingNumbers`]
     /// when the winding numbers disagree around a point.
     pub fn try_contours(&self, inside: impl Fn(&W) -> bool) -> Result<Contours, Error> {
+        self.try_contours_by_side(|half| inside(self.winding_clockwise(half)))
+    }
+
+    /// Craft patch (sides classified once): the value `f` gives for the winding numbers on each
+    /// side of every segment.
+    ///
+    /// The value at a half-segment is the one for its clockwise side, as
+    /// [`Topology::winding_clockwise`] gives it, and the value at its
+    /// [`HalfOutputSegIdx::other_half`] is the one for its counter-clockwise side. `f` runs twice
+    /// for each segment of [`Topology::segment_indices`], so that several passes over one topology
+    /// can share the result of a costly test through [`Topology::contours_by_side`]. The segments
+    /// that merging coincident ones removed, which no contour visits, hold `T::default()`.
+    pub fn map_sides<T: Default>(&self, mut f: impl FnMut(&W) -> T) -> HalfOutputSegVec<T> {
+        let mut sides = HalfOutputSegVec::with_size(self.winding.inner.len());
+        for idx in self.segment_indices() {
+            for half in [idx.first_half(), idx.second_half()] {
+                sides[half] = f(self.winding_clockwise(half));
+            }
+        }
+        sides
+    }
+
+    /// Craft patch (sides classified once): [`Topology::contours`] with the set given by sides of
+    /// segments instead of winding numbers.
+    ///
+    /// `inside` takes a half-segment and returns whether the face on its clockwise side is in the
+    /// set. It must give one answer for sides with equal winding numbers.
+    ///
+    /// When the answers disagree around a point, this returns no contours.
+    /// [`Topology::try_contours_by_side`] reports that case as an error.
+    pub fn contours_by_side(&self, inside: impl Fn(HalfOutputSegIdx) -> bool) -> Contours {
+        self.try_contours_by_side(inside).unwrap_or_default()
+    }
+
+    /// Craft patch (sides classified once): the contours that [`Topology::contours_by_side`]
+    /// returns, or [`Error::InconsistentWindingNumbers`] when the answers of `inside` disagree
+    /// around a point.
+    pub fn try_contours_by_side(
+        &self,
+        inside: impl Fn(HalfOutputSegIdx) -> bool,
+    ) -> Result<Contours, Error> {
         let positions = self.contour_positions(&inside);
         self.contours_for_positions(inside, positions)
     }
 
-    /// Computes paths for the output segments that [`Topology::contours`] reads.
+    /// Computes paths for the output segments that [`Topology::contours_by_side`] reads.
     ///
     /// With [`Correctness::GoodEnough`], only the segments on the boundary of
     /// the set that `inside` defines get a path; the others keep an empty one.
     /// With [`Correctness::ReallyCorrect`], every segment gets a path, because
     /// the perturbation of one segment depends on its neighbors.
-    fn contour_positions(&self, inside: &impl Fn(&W) -> bool) -> OutputSegVec<PositionedOutputSeg> {
+    fn contour_positions(
+        &self,
+        inside: &impl Fn(HalfOutputSegIdx) -> bool,
+    ) -> OutputSegVec<PositionedOutputSeg> {
         match self.correctness {
             Correctness::GoodEnough => self.compute_positions_good_enough_where(|idx| {
-                !self.deleted[idx]
-                    && inside(&self.winding[idx].clockwise)
-                        != inside(&self.winding[idx].counter_clockwise)
+                !self.deleted[idx] && inside(idx.first_half()) != inside(idx.second_half())
             }),
             Correctness::ReallyCorrect => self.compute_positions_correct(),
         }
@@ -1822,7 +1864,7 @@ impl<W: WindingNumber> Topology<W> {
 
     fn contours_for_positions(
         &self,
-        inside: impl Fn(&W) -> bool,
+        inside: impl Fn(HalfOutputSegIdx) -> bool,
         positions: OutputSegVec<PositionedOutputSeg>,
     ) -> Result<Contours, Error> {
         // We walk contours in sweep-line order of their smallest point. This mostly ensures
@@ -1853,9 +1895,8 @@ impl<W: WindingNumber> Topology<W> {
         let mut ret = Contours::default();
         let mut seg_contour: Vec<Option<ContourIdx>> = vec![None; self.winding.inner.len()];
 
-        let bdy = |idx: OutputSegIdx| -> bool {
-            inside(&self.winding[idx].clockwise) != inside(&self.winding[idx].counter_clockwise)
-        };
+        let bdy =
+            |idx: OutputSegIdx| -> bool { inside(idx.first_half()) != inside(idx.second_half()) };
         // Whether a segment is a live boundary segment, tested the first time it is asked
         // for, and a memo of the nearest one on each segment's scan-west chain, so that each
         // link of a chain is followed at most once per call instead of once per contour that
@@ -1889,7 +1930,7 @@ impl<W: WindingNumber> Topology<W> {
             if let Some(west) = west_seg {
                 if let Some(west_contour) = seg_contour[west.0] {
                     // Is the thing just to our west inside or outside the output set?
-                    let outside = !inside(self.winding_counter_clockwise(west.first_half()));
+                    let outside = !inside(west.second_half());
                     if outside == ret.contours[west_contour.0].outer {
                         // They're an outer contour, and there's exterior between us and them,
                         // or they're an inner contour and there's interior between us.
@@ -1916,7 +1957,7 @@ impl<W: WindingNumber> Topology<W> {
 
             // First, arrange the orientation so that the interior is on our
             // right as we walk.
-            let (start, mut next) = if inside(self.winding_clockwise(idx.first_half())) {
+            let (start, mut next) = if inside(idx.first_half()) {
                 (idx.first_half(), idx.second_half())
             } else {
                 (idx.second_half(), idx.first_half())
@@ -1929,24 +1970,23 @@ impl<W: WindingNumber> Topology<W> {
             let mut loops: Vec<Vec<HalfOutputSegIdx>> = Vec::new();
             last_visit[self.point_idx[start]] = Some(0);
 
-            debug_assert!(inside(self.winding_clockwise(start)));
+            // The counter-clockwise side of a half-segment is the clockwise side of its other half.
+            debug_assert!(inside(start));
             loop {
                 visited[next.idx.0] = true;
 
-                if !inside(self.winding_counter_clockwise(next))
-                    || inside(self.winding_clockwise(next))
-                {
+                if !inside(next.other_half()) || inside(next) {
                     return Err(Error::InconsistentWindingNumbers);
                 }
 
                 // Walk counter-clockwise around the point until we find the next segment
                 // that's on the boundary.
                 let mut nbr = self.point_neighbors[next].counter_clockwise;
-                if !inside(self.winding_clockwise(nbr)) {
+                if !inside(nbr) {
                     return Err(Error::InconsistentWindingNumbers);
                 }
                 let first_nbr = nbr;
-                while inside(self.winding_counter_clockwise(nbr)) {
+                while inside(nbr.other_half()) {
                     nbr = self.point_neighbors[nbr].counter_clockwise;
                     if nbr == first_nbr {
                         // No boundary segment leaves this point.
@@ -2019,7 +2059,7 @@ impl<W: WindingNumber> Topology<W> {
             let clockwise = |path: &BezPath, bbox: &Rect| {
                 let mut local = path.clone();
                 local.apply_affine(Affine::translate(-bbox.origin().to_vec2()));
-                local.area() > 0.0
+                local.segments().map(|seg| seg.signed_area()).sum::<f64>() > 0.0
             };
             let same_kind: Vec<bool> = paths
                 .iter()
@@ -2974,7 +3014,7 @@ mod tests {
 
     use crate::{
         FillRule, SegIdx,
-        geom::Point,
+        geom::{Point, signed_area},
         order::ComparisonCache,
         perturbation::{
             F64Perturbation, Perturbation, f64_perturbation, perturbation, realize_perturbation,
@@ -2982,8 +3022,8 @@ mod tests {
     };
 
     use super::{
-        Affine, Contour, ContourIdx, Contours, Correctness, HalfOutputSegVec, OneOfTwo,
-        OutputSegIdx, OutputSegVec, Topology,
+        Contour, ContourIdx, Contours, Correctness, HalfOutputSegVec, OneOfTwo, OutputSegIdx,
+        OutputSegVec, Topology,
     };
 
     fn p(x: f64, y: f64) -> Point {
@@ -3042,7 +3082,7 @@ mod tests {
     /// The elements of the only contour of `path` under the non-zero rule.
     fn only_contour_elements(path: &BezPath) -> Vec<kurbo::PathEl> {
         let top = Topology::<i32>::from_path(path, 0.01).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         let mut contours = contours.contours();
         let contour = contours.next().unwrap();
         assert!(contours.next().is_none());
@@ -3183,7 +3223,7 @@ mod tests {
         let inner = [[p(-1.0, -1.0), p(1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0)]];
         let eps = 0.01;
         let top = Topology::from_polylines_binary(outer, inner, eps);
-        let contours = top.contours(|w| (w.shape_a + w.shape_b) % 2 != 0);
+        let contours = top.try_contours(|w| (w.shape_a + w.shape_b) % 2 != 0).unwrap();
 
         insta::assert_ron_snapshot!((&top, contours, top.build_scan_line_orders()));
 
@@ -3277,7 +3317,7 @@ mod tests {
         ];
         let eps = 0.01;
         let top = Topology::from_polylines_binary(mid, left_right, eps);
-        let contours = top.contours(|w| (w.shape_a + w.shape_b) % 2 != 0);
+        let contours = top.try_contours(|w| (w.shape_a + w.shape_b) % 2 != 0).unwrap();
 
         insta::assert_ron_snapshot!((&top, contours, top.build_scan_line_orders()));
     }
@@ -3346,7 +3386,7 @@ mod tests {
         ];
         let eps = 0.01;
         let top = Topology::from_polylines_binary(outer, inners, eps);
-        let contours = top.contours(|w| (w.shape_a + w.shape_b) % 2 != 0);
+        let contours = top.try_contours(|w| (w.shape_a + w.shape_b) % 2 != 0).unwrap();
 
         insta::assert_ron_snapshot!((top, contours));
     }
@@ -3363,7 +3403,7 @@ mod tests {
         bez.close_path();
 
         let top = Topology::from_path(&bez, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
 
         insta::assert_ron_snapshot!((top, contours));
     }
@@ -3378,37 +3418,28 @@ mod tests {
         bez.close_path();
 
         let top = Topology::from_path(&bez, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
 
         dbg!(&top.segments.split_from_predecessor);
         insta::assert_ron_snapshot!((top, contours));
     }
 
-    // Checks that the contour walk finishes on a path whose winding numbers
-    // come out inconsistent around a point, instead of walking forever:
-    // `try_contours` returns an error and `contours` returns no contours.
-    // With `slow-asserts`, `from_path` checks the winding numbers itself and
-    // panics on these paths, so the tests run only without that feature.
-    #[cfg(not(feature = "slow-asserts"))]
+    // The winding numbers of these paths used to come out inconsistent around a point, and the
+    // contour walk never finished. The walk succeeds, and the nonzero fill of the contours is the
+    // nonzero fill of the path.
     fn contours_finish(svg: &str) {
         let bez = BezPath::from_svg(svg).unwrap();
         let top = Topology::<i32>::from_path(&bez, 1e-6).unwrap();
-        let result = top.try_contours(|w| *w != 0);
-        assert!(matches!(
-            result,
-            Ok(_) | Err(crate::Error::InconsistentWindingNumbers)
-        ));
-        assert_eq!(top.contours(|w| *w != 0), result.unwrap_or_default());
+        let contours = top.try_contours(|w| *w != 0).unwrap();
+        crate::geom::assert_same_fill(&contours, &bez, |w| w != 0);
     }
 
     #[test]
-    #[cfg(not(feature = "slow-asserts"))]
     fn contours_finish_with_no_boundary_segment_leaving_a_point() {
         contours_finish("M4,-1 C8,1 -7,-2 5,8 L-4,-8 L2,1 L1,1 Z");
     }
 
     #[test]
-    #[cfg(not(feature = "slow-asserts"))]
     fn contours_finish_when_the_walk_misses_its_start() {
         contours_finish(
             "M6,5 L3,7 L0,7 L3,6 C3,0 7,6 0,4 L4,2 C4,5 7,4 4,6 L3,3 L3,5 C6,7 2,5 3,1 L2,0 Z \
@@ -3442,7 +3473,7 @@ mod tests {
         }
         let top = Topology::from_path(&bez, 1e-6).unwrap();
         assert_eq!(top.segment_indices().count(), 0);
-        assert_eq!(top.contours(|w| *w != 0).contours().count(), 0);
+        assert_eq!(top.try_contours(|w| *w != 0).unwrap().contours().count(), 0);
 
         // Three copies, two in one direction and one in the other: the square remains.
         let mut bez = BezPath::default();
@@ -3450,25 +3481,21 @@ mod tests {
             bez.extend(rect_bez_path(0.0, 0.0, 10.0, 10.0, reversed));
         }
         let top = Topology::from_path(&bez, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         assert_eq!(contours.contours().count(), 1);
         let square = contours.contours().next().unwrap();
-        assert_eq!(kurbo::Shape::area(&square.path).abs(), 100.0);
+        assert_eq!(signed_area(&square.path).abs(), 100.0);
     }
 
     fn contour_area_sum(path: &str, eps: f64) -> f64 {
-        use kurbo::Shape as _;
-
         let bez = BezPath::from_svg(path).unwrap();
         let top = Topology::from_path(&bez, eps).unwrap();
-        let contours = top.contours(|w| *w != 0);
-        contours.contours().map(|c| c.path.area().abs()).sum()
+        let contours = top.try_contours(|w| *w != 0).unwrap();
+        contours.contours().map(|c| signed_area(&c.path).abs()).sum()
     }
 
     #[test]
     fn merge_only_pieces_of_one_input_curve() {
-        use kurbo::Shape as _;
-
         // Two arches whose right legs agree to within about 1e-6. The legs are deleted as
         // coincident, and the left end of one arch meets a piece of the other at a simple point.
         // The shape's area is about 0.000962; merging across the two curves gave a contour
@@ -3478,7 +3505,7 @@ mod tests {
         let bez = BezPath::from_svg(path).unwrap();
         let top = Topology::from_path(&bez, 1e-6).unwrap();
         let contours = top.try_contours(|w| *w != 0).unwrap();
-        let area: f64 = contours.contours().map(|c| c.path.area().abs()).sum();
+        let area: f64 = contours.contours().map(|c| signed_area(&c.path).abs()).sum();
         assert!((0.0005..0.002).contains(&area), "area {area}");
     }
 
@@ -3500,10 +3527,10 @@ mod tests {
             bez.extend(&BezPath::from_svg(&rect_path(0.0, 0.0, 10.0, 10.0, false)).unwrap());
         }
         let top = Topology::from_path(&bez, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         assert_eq!(contours.contours().count(), 1);
         let square = contours.contours().next().unwrap();
-        assert_eq!(kurbo::Shape::area(&square.path).abs(), 100.0);
+        assert_eq!(signed_area(&square.path).abs(), 100.0);
 
         // 32 copies in each direction cancel.
         let mut bez = BezPath::default();
@@ -3641,13 +3668,13 @@ mod tests {
         let area = |contours: &super::Contours| -> f64 {
             contours
                 .contours()
-                .map(|c| kurbo::Shape::area(&c.path).abs())
+                .map(|c| signed_area(&c.path).abs())
                 .sum()
         };
-        let nonzero = top.contours(|w| *w != 0);
+        let nonzero = top.try_contours(|w| *w != 0).unwrap();
         assert_eq!(nonzero.contours().count(), 1);
         assert_eq!(area(&nonzero), 10.0 * (2 * n - 1) as f64);
-        let even_odd = top.contours(|w| w % 2 != 0);
+        let even_odd = top.try_contours(|w| w % 2 != 0).unwrap();
         assert_eq!(even_odd.contours().count(), n);
         assert_eq!(area(&even_odd), 10.0 * n as f64);
 
@@ -3717,7 +3744,7 @@ mod tests {
         let shapes = contour_position_shapes();
         let top = Topology::<i32>::from_paths(shapes.iter().map(|s| (s, ())), 1e-6).unwrap();
         let inside = |w: &i32| *w != 0;
-        let positions = top.contour_positions(&inside);
+        let positions = top.contour_positions(&|half| inside(top.winding_clockwise(half)));
         let mut interior = 0;
         for idx in top.segment_indices() {
             let on_boundary =
@@ -3742,11 +3769,70 @@ mod tests {
             [|w| *w != 0, |w| *w >= 2, |w| *w >= 3, |w| *w % 2 != 0];
         for inside in predicates {
             let expected = top
-                .contours_for_positions(inside, top.compute_positions())
+                .contours_for_positions(
+                    |half| inside(top.winding_clockwise(half)),
+                    top.compute_positions(),
+                )
                 .unwrap();
             assert!(!expected.contours.is_empty());
-            assert_eq!(top.contours(inside), expected);
+            assert_eq!(top.try_contours(inside), Ok(expected));
         }
+    }
+
+    // Craft patch (sides classified once) test.
+    #[test]
+    fn contours_by_side_match_contours_and_classify_each_side_once() {
+        // Every shape twice, so that coincident segments merge and leave removed ones behind.
+        let shapes = contour_position_shapes();
+        let twice = shapes.iter().chain(&shapes);
+        let top = Topology::<i32>::from_paths(twice.map(|s| (s, ())), 1e-6).unwrap();
+        let live = top.segment_indices().count();
+        assert!(live < top.winding.inner.len());
+        let mut calls = 0;
+        let sides = top.map_sides(|w| {
+            calls += 1;
+            *w
+        });
+        assert_eq!(calls, 2 * live);
+        for idx in top.segment_indices() {
+            for half in [idx.first_half(), idx.second_half()] {
+                assert_eq!(sides[half], *top.winding_clockwise(half), "{half:?}");
+                assert_eq!(
+                    sides[half.other_half()],
+                    *top.winding_counter_clockwise(half),
+                    "{half:?}"
+                );
+            }
+        }
+        for least in 1..=3 {
+            let expected = top.try_contours(|w| *w >= least).unwrap();
+            assert!(!expected.contours.is_empty());
+            #[expect(clippy::disallowed_methods, reason = "this checks that both methods return the contours of the walk")]
+            let contours = [top.contours(|w| *w >= least), top.contours_by_side(|half| sides[half] >= least)];
+            assert_eq!(contours, [expected.clone(), expected.clone()]);
+            assert_eq!(
+                top.try_contours_by_side(|half| sides[half] >= least),
+                Ok(expected)
+            );
+        }
+    }
+
+    // Craft patch (sides classified once) test.
+    #[test]
+    fn sides_that_disagree_around_a_point_are_an_error() {
+        let top = Topology::<i32>::from_path(&contour_position_shapes()[0], 1e-6).unwrap();
+        // Only one side of one segment is in the set, so the walk cannot go on from its end.
+        let first = top.segment_indices().next().unwrap().first_half();
+        assert_eq!(
+            top.try_contours_by_side(|half| half == first),
+            Err(crate::Error::InconsistentWindingNumbers)
+        );
+        // The same set by winding numbers: `inside` tells the side by where its number is stored.
+        let on_first = |w: &i32| std::ptr::eq(w, top.winding_clockwise(first));
+        assert_eq!(top.try_contours(on_first), Err(crate::Error::InconsistentWindingNumbers));
+        #[expect(clippy::disallowed_methods, reason = "this checks what both methods return for a failed walk")]
+        let contours = [top.contours(on_first), top.contours_by_side(|half| half == first)];
+        assert_eq!(contours, [Contours::default(), Contours::default()]);
     }
 
     // Craft patch (positions of some segments) test.
@@ -3823,7 +3909,7 @@ mod tests {
         inner_triangle.close_path();
 
         let top = Topology::from_path(&inner_triangle, 1e-6).unwrap();
-        let contours = top.contours(|&w| w % 2 != 0);
+        let contours = top.try_contours(|&w| w % 2 != 0).unwrap();
         let contours = contours.contours().collect::<Vec<_>>();
         assert_eq!(contours.len(), 3);
         assert_eq!(contours[1].parent.unwrap().0, 0);
@@ -3853,7 +3939,7 @@ mod tests {
         flipped_inner_triangle.line_to((-1.0, -11.0));
         flipped_inner_triangle.close_path();
         let top = Topology::from_path(&flipped_inner_triangle, 1e-6).unwrap();
-        let contours = top.contours(|&w| w % 2 != 0);
+        let contours = top.try_contours(|&w| w % 2 != 0).unwrap();
         let contours = contours.contours().collect::<Vec<_>>();
         assert_eq!(contours.len(), 3);
         assert_eq!(contours[1].parent.unwrap().0, 0);
@@ -3876,13 +3962,11 @@ mod tests {
     fn consistent_contours(svg: &str, eps: f64) -> Contours {
         let bez = BezPath::from_svg(svg).unwrap();
         let top = Topology::<i32>::from_path(&bez, eps).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         for (i, c) in contours.contours().enumerate() {
             let parent_outer = c.parent.map(|p| contours[p].outer);
             assert_eq!(c.outer, parent_outer != Some(true), "contour {i} of {svg}");
-            let mut local = c.path.clone();
-            local.apply_affine(Affine::translate(-c.path.bounding_box().origin().to_vec2()));
-            assert_eq!(c.outer, local.area() > 0.0, "contour {i} of {svg}");
+            assert_eq!(c.outer, signed_area(&c.path) > 0.0, "contour {i} of {svg}");
         }
         contours
     }
@@ -4116,10 +4200,12 @@ mod tests {
 
         let expected = Topology::<i32>::from_paths(tagged(), 1e-6)
             .unwrap()
-            .contours(|w| *w != 0);
+            .try_contours(|w| *w != 0)
+            .unwrap();
         let actual = Topology::<i32>::from_paths_with_work_limit(tagged(), 1e-6, u64::MAX)
             .unwrap()
-            .contours(|w| *w != 0);
+            .try_contours(|w| *w != 0)
+            .unwrap();
         let paths = |c: &super::Contours| c.contours().map(|c| c.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&actual), paths(&expected));
         assert!(!paths(&actual).is_empty());
@@ -4163,7 +4249,7 @@ mod tests {
         let (squares, bars) = bars_and_squares(200, 200);
         let top = Topology::from_polylines_binary(squares, bars, 1e-6);
         super::WEST_STEPS.with(|n| n.set(0));
-        let contours = top.contours(|w| w.shape_a != 0 && w.shape_b == 0);
+        let contours = top.try_contours(|w| w.shape_a != 0 && w.shape_b == 0).unwrap();
         // No bar edge is on the boundary of the squares minus the bars, so the west chain of
         // every square passes all 400 bar edges. Each link is followed at most once; walking
         // the chain again for each square follows about 400 * 200 links.
@@ -4188,10 +4274,12 @@ mod tests {
         let top = Topology::from_polylines_binary([poly], std::iter::empty::<Vec<Point>>(), 1e-6);
         let segs = top.segment_indices().count();
         let calls = std::cell::Cell::new(0usize);
-        let contours = top.contours(|w| {
-            calls.set(calls.get() + 1);
-            w.shape_a != 0
-        });
+        let contours = top
+            .try_contours(|w| {
+                calls.set(calls.get() + 1);
+                w.shape_a != 0
+            })
+            .unwrap();
         assert_eq!(contours.contours().count(), 1);
         // The walk calls `inside` four times per edge: once to find the next boundary edge
         // and three times to check the winding numbers, which it does in release builds too.
@@ -4217,7 +4305,7 @@ mod tests {
             p(-5.0, 200.0),
         ]);
         let top = Topology::from_polylines_binary(set_a, bars, 1e-6);
-        let contours = top.contours(|w| w.shape_a % 2 != 0);
+        let contours = top.try_contours(|w| w.shape_a % 2 != 0).unwrap();
         let count = contours.contours().count();
         assert_eq!(count, 21);
         let roots: Vec<ContourIdx> = (0..count)

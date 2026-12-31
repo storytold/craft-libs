@@ -10,11 +10,11 @@ Opening never fails. `Library::state` says why the data is empty or incomplete:
 
 | State | The file | The data |
 |---|---|---|
-| `Loaded` | was read | all of it |
+| `Loaded` | was read, or is blank or damaged and its backup was read | all of it |
 | `Partial` | has values that can't be read | the rest; a list with a damaged entry is empty |
 | `NoFolder` | has no folder on this platform or in this profile | empty |
 | `Missing` | isn't there | empty |
-| `Damaged` | isn't valid TOML | empty |
+| `Damaged` | isn't valid TOML and has no good backup | empty |
 | `TooLarge` | is over 16 MiB | empty |
 | `Newer` | was written by a newer version | empty |
 | `Unreadable` | can't be opened | empty |
@@ -23,7 +23,7 @@ Keys this build doesn't know are ignored. A smart-filter rule it doesn't know ke
 
 The reader does not write, lock, move aside or repair the file, and it creates no folder.
 
-`LibraryReader::refresh()` looks for a change. It compares the file's metadata and opens the file when that differs. A file that couldn't be opened (`Unreadable`) is tried again on every refresh, even when its metadata is unchanged.
+`LibraryReader::refresh()` looks for a change. It rereads the library when the file's metadata changes or when the backup's metadata changes while the file is blank or damaged. A file that couldn't be opened (`Unreadable`) is tried again on every refresh, even when its metadata is unchanged.
 
 ## Matching
 

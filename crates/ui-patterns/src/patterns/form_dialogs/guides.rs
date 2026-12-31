@@ -30,7 +30,7 @@ use crate::canvas_data::{Guide, GuideColor};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, EditResponse, Entry, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing};
 
-use crate::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use crate::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, whole_number};
 
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
@@ -515,7 +515,7 @@ fn group_json(group: &GuideGroup) -> Value {
 /// The group `value` gives as [`group_json`] writes it; `number` 1 to [`MAX_COUNT`].
 fn read_group(value: &Value) -> Option<GuideGroup> {
     let enabled = value.get("enabled")?.as_bool()?;
-    let number = value.get("number")?.as_u64().and_then(|number| u32::try_from(number).ok()).filter(|number| (1..=MAX_COUNT).contains(number))?;
+    let number = whole_number::<u32>(value.get("number")?).filter(|number| (1..=MAX_COUNT).contains(number))?;
     let size = match value.get("size")? {
         Value::Null => None,
         size => Some(read_length(size)?),

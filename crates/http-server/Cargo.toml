@@ -17,8 +17,17 @@ subtle = "2"
 thiserror = { workspace = true }
 zeroize = "1"
 
+[target.'cfg(unix)'.dependencies]
+# The token file, private and complete from the moment it has its name.
+craft-atomic = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The access control list of a token file that exists.
+craft-owner-only = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 craft-platform = { workspace = true }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 tempfile = "3"
