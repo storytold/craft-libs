@@ -125,12 +125,13 @@ fn natural_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, und
     crate::contract::run::measure_under(&mut leaf, ui, Some(id), craft_behavior::Proposal::Ideal, Some(under)).x
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
     use super::{CaptionWidth, ColumnLead, Env, LabelKind, SideLabel};
     use crate::layout::ColumnGroup;
+    use crate::testing::trial;
 
-    #[test]
+    #[trial]
     fn hidden_caption_skips_only_the_lead_when_the_column_does_not_fit() {
         let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             let env = Env::of(ui);

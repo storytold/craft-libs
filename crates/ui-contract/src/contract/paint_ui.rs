@@ -583,11 +583,23 @@ impl From<f32> for ColumnLead {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ColumnLead;
+/// The label column `PaintUi::label_step` gives a label.
+#[derive(Clone, Copy)]
+enum Column {
+    /// Its own width (`labelled`).
+    Own,
+    /// The group's shared column (`labelled_in_column`).
+    Shared,
+    /// The group's shared column with its first points kept free (`labelled_in_column_after`).
+    After(ColumnLead),
+}
 
-    #[test]
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use super::ColumnLead;
+    use crate::testing::trial;
+
+    #[trial]
     fn outside_cell_handles_zero_count_and_invalid_past() {
         let lead = ColumnLead::new(0.0);
         assert_eq!(lead.cells(0, 12.0).outside_cell(100.0), 12.0);
@@ -598,15 +610,4 @@ mod tests {
             assert_eq!(lead.cells(2, past).outside_cell(100.0), 100.0);
         }
     }
-}
-
-/// The label column `PaintUi::label_step` gives a label.
-#[derive(Clone, Copy)]
-enum Column {
-    /// Its own width (`labelled`).
-    Own,
-    /// The group's shared column (`labelled_in_column`).
-    Shared,
-    /// The group's shared column with its first points kept free (`labelled_in_column_after`).
-    After(ColumnLead),
 }
