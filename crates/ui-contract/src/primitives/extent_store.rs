@@ -1,0 +1,159 @@
+//! `ExtentStore`: row heights that outlive the app, loaded and saved by its jobs.
+
+use crate::runtime::egui::{pass, repaint};
+use crate::runtime::env::Env;
+use crate::runtime::frame;
+use crate::runtime::motion::{self, Instant};
+use craft_behavior::{MemoryExtentCache, SharedExtentCache};
+use egui::{Context, Ui};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// How long rows wait for the saved heights before they are measured after all.
+const MOST_WAIT: Duration = Duration::from_millis(250);
+/// The least time from one save to the next.
+const SAVE_EVERY: Duration = Duration::from_secs(30);
+
+/// Where the app keeps the bytes of an [`ExtentStore`]: a file in its cache folder, a table of its database. Both are called
+/// from a job of the app ([`Jobs`](craft_host::Jobs)), which may block.
+pub trait ExtentBytes: Send + Sync {
+    /// What was saved last, `None` where there is nothing. Do not read more than the app would ever save.
+    fn load(&self) -> Option<Vec<u8>>;
+    /// Keeps `bytes` in place of what was saved before. It may fail: nothing is lost but the time to measure the rows again.
+    fn save(&self, bytes: Vec<u8>);
+}
+
+/// The row heights of all lists of an app, by what a row shows and what it is laid out by, so lists open with every height
+/// known. Make one when the app starts and give a clone to each list.
+///
+/// The first pass that needs it has it loaded, off the window's thread; rows wait up to a quarter of a second for that.
+/// Bytes that are damaged, or of another version, count as nothing saved: the rows are measured, and the next save replaces
+/// them. When the rows of a list are measured, new heights are saved, at most every half a minute. Call
+/// [`save_now`](Self::save_now) when the app quits.
+///
+/// Heights that rest on a face which was loaded while the app runs are not saved
+/// ([`MemoryExtentCache::to_bytes`]).
+#[derive(Clone)]
+pub struct ExtentStore(Arc<Inner>);
+
+struct Inner {
+    cache: SharedExtentCache,
+    bytes: Arc<dyn ExtentBytes>,
+    rows: usize,
+    keys: usize,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Since when the saved heights are loaded.
+    loading: Option<Instant>,
+    is_loaded: bool,
+    is_saving: bool,
+    /// How many heights were kept when they were saved last, and when that was.
+    saved: u64,
+    saved_at: Option<Instant>,
+}
+
+impl ExtentStore {
+    /// Heights of up to `rows` rows for each of the `keys` widths, scales and fonts used last, kept in `bytes`. A row takes
+    /// 28 bytes there, and about 130 in memory.
+    pub fn new(rows: usize, keys: usize, bytes: Arc<dyn ExtentBytes>) -> Self {
+        let cache = SharedExtentCache::new(MemoryExtentCache::new(rows, keys));
+        ExtentStore(Arc::new(Inner { cache, bytes, rows, keys, state: Mutex::default() }))
+    }
+
+    /// The heights, for [`RowWindow::shared_memory`](craft_behavior::RowWindow::shared_memory).
+    pub fn cache(&self) -> &SharedExtentCache {
+        &self.0.cache
+    }
+
+    /// Loads the saved heights with the jobs of `ctx`, unless that was done. A list does this by itself; call it as soon as
+    /// the app starts, and the first list finds them.
+    pub fn load(&self, ctx: &Context) {
+        {
+            let mut state = self.0.lock();
+            if state.loading.is_some() {
+                return;
+            }
+            state.loading = Some(motion::now());
+        }
+        let (store, window, viewport) = (Arc::clone(&self.0), ctx.clone(), pass::current_viewport(ctx));
+        let job = move || {
+            let saved = store.bytes.load().and_then(|bytes| match MemoryExtentCache::from_bytes(&bytes, store.rows, store.keys) {
+                Ok(saved) => Some(saved),
+                Err(why) => {
+                    log::info!("saved row heights are not used: {why}");
+                    None
+                }
+            });
+            if let Some(saved) = saved {
+                store.cache.take_in(saved);
+            }
+            store.lock().is_loaded = true;
+            repaint::request_of(&window, viewport);
+        };
+        Env::jobs_of(ctx).spawn("craft-extents", Box::new(job));
+    }
+
+    /// Saves the heights on this thread, if there are new ones: when the app quits.
+    pub fn save_now(&self) {
+        let kept = self.0.cache.kept();
+        if self.0.lock().saved != kept {
+            self.0.save(kept);
+        }
+    }
+
+    /// Loads and saves in a pass of a list, all of whose rows are measured if `is_idle`. Whether rows still wait for what is
+    /// loaded.
+    pub fn tend(&self, ui: &Ui, is_idle: bool) -> bool {
+        let ctx = ui.ctx();
+        self.load(ctx);
+        let kept = self.0.cache.kept();
+        let mut state = self.0.lock();
+        if !state.is_loaded && state.loading.is_some_and(|since| since.elapsed() < MOST_WAIT) {
+            motion::wake_at(ctx, frame::clock(ctx) + MOST_WAIT.as_secs_f64());
+            return true;
+        }
+        if !is_idle || state.saved == kept || state.is_saving {
+            return false;
+        }
+        if let Some(wait) = state.saved_at.and_then(|at| SAVE_EVERY.checked_sub(at.elapsed())) {
+            motion::wake_at(ctx, frame::clock(ctx) + wait.as_secs_f64());
+            return false;
+        }
+        state.is_saving = true;
+        state.saved_at = Some(motion::now());
+        drop(state);
+        let saving = Saving(Arc::clone(&self.0));
+        Env::jobs_of(ctx).spawn("craft-extents", Box::new(move || saving.0.save(kept)));
+        false
+    }
+}
+
+impl fmt::Debug for ExtentStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtentStore").field("rows", &self.0.rows).field("keys", &self.0.keys).finish_non_exhaustive()
+    }
+}
+
+/// A save under way, which ends also when its job is dropped or panics.
+struct Saving(Arc<Inner>);
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        self.0.lock().is_saving = false;
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn save(&self, kept: u64) {
+        self.bytes.save(self.cache.to_bytes());
+        self.lock().saved = kept;
+    }
+}

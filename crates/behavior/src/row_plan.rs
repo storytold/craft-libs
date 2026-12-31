@@ -81,6 +81,9 @@ pub enum PlanBlock {
         inset: Insets,
         /// The greatest width of the frame, where it is to be narrower than the room.
         max_width: Option<f32>,
+        /// Which look it has: a number of the app's that the painter gets, as [`TextSpan::paint`]. It changes no extent and
+        /// is no part of the [`content_hash`](RowPlan::content_hash).
+        paint: u32,
         /// The blocks, each under the one before.
         blocks: NestedBlocks,
     },
@@ -152,7 +155,7 @@ impl PlanBlock {
     /// This block with `blocks` in it, for a card or a clamp.
     fn with_nested(&self, blocks: NestedBlocks) -> Self {
         match self {
-            PlanBlock::Card { inset, max_width, .. } => PlanBlock::Card { inset: *inset, max_width: *max_width, blocks },
+            PlanBlock::Card { inset, max_width, paint, .. } => PlanBlock::Card { inset: *inset, max_width: *max_width, paint: *paint, blocks },
             PlanBlock::Clamp { max_extent, more, .. } => PlanBlock::Clamp { max_extent: *max_extent, more: *more, blocks },
             _ => self.clone(),
         }
@@ -528,7 +531,7 @@ impl Pass<'_> {
                 BlockExtent { extent: length(shown.y), width: holding(shown.x).min(room), ..whole }
             }
             PlanBlock::Card { .. } | PlanBlock::Clamp { .. } if depth >= MAX_PLAN_DEPTH => whole,
-            PlanBlock::Card { inset, max_width, blocks } => {
+            PlanBlock::Card { inset, max_width, blocks, .. } => {
                 let room = max_width.map_or(room, |most| room.min(length(most)));
                 let [start, end, top, bottom] = [inset.start, inset.end, inset.top, inset.bottom].map(length);
                 let (mut children, sum) = self.column(blocks, (room - start - end).max(0.0), depth + 1, f64::INFINITY);
@@ -667,7 +670,7 @@ fn hash_blocks(blocks: &[PlanBlock], depth: usize, hash: &mut StableHash) {
                 [size.x, size.y, max.x, max.y].into_iter().for_each(|side| hash.number(side));
             }
             PlanBlock::Card { .. } | PlanBlock::Clamp { .. } if depth >= MAX_PLAN_DEPTH => hash.bytes(b"D"),
-            PlanBlock::Card { inset, max_width, blocks } => {
+            PlanBlock::Card { inset, max_width, blocks, .. } => {
                 hash.bytes(b"C");
                 [inset.start, inset.end, inset.top, inset.bottom].into_iter().for_each(|side| hash.number(length(side)));
                 hash_option(*max_width, hash);

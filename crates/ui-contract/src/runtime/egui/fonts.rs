@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egui::epaint::ClippedShape;
-use egui::epaint::text::{FontCacheRevision, Fonts, FontsView, TextOptions};
+use egui::epaint::text::{FontCacheRevision, Fonts, FontsView, GlyphRasterizer, LineBreaker, TextOptions};
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, FontInsert, FontPriority, FontProvider, FullOutput, InsertFontFamily};
 use egui::{Plugin, Ui, ViewportId};
 
@@ -366,6 +366,65 @@ pub(crate) fn served_provider(ctx: &Context) -> Arc<dyn FontProvider> {
 /// How the context places letters: whether their outlines are fitted to the pixels, and whether one can start between two.
 pub(crate) fn glyph_placing(ctx: &Context) -> (bool, bool) {
     ctx.fonts(|fonts| (fonts.options().font_hinting, fonts.options().subpixel_binning))
+}
+
+/// All that egui lays text out with in a context, to lay it out alike in another one.
+pub(crate) struct FontsCopy {
+    definitions: FontDefinitions,
+    providers: Vec<Arc<dyn FontProvider>>,
+    rasterizers: Vec<GlyphRasterizer>,
+    line_breaker: Arc<dyn LineBreaker>,
+    options: TextOptions,
+    pixels_per_point: f32,
+    served: Arc<Served>,
+}
+
+impl FontsCopy {
+    /// Call it in a pass, on the thread of `ctx`: the scale is that of the window the pass is for.
+    pub(crate) fn of(ctx: &Context) -> Self {
+        let served = served(ctx);
+        let pixels_per_point = ctx.pixels_per_point();
+        with_view(ctx, |fonts| FontsCopy {
+            definitions: fonts.definitions().clone(),
+            providers: fonts.font_providers().to_vec(),
+            rasterizers: fonts.glyph_rasterizers().to_vec(),
+            line_breaker: Arc::clone(fonts.line_breaker()),
+            options: *fonts.options(),
+            pixels_per_point,
+            served,
+        })
+    }
+
+    /// The scale and the greatest side of the atlas, for [`next_pass`].
+    pub(crate) fn input(&self) -> (f32, usize) {
+        (self.pixels_per_point, self.options.max_texture_side)
+    }
+
+    /// A new context with these fonts, in which text can be laid out on any thread, between two of its passes.
+    pub(crate) fn context(&self) -> Context {
+        let ctx = Context::default();
+        memory::with::<Providers, _>(&ctx, |providers| providers.served = Arc::clone(&self.served));
+        ctx.set_zoom_factor(1.0);
+        ctx.all_styles_mut(|style| style.visuals.text_options = self.options);
+        ctx.set_fonts(self.definitions.clone());
+        ctx.set_font_providers(self.providers.clone());
+        ctx.set_glyph_rasterizers(self.rasterizers.clone());
+        ctx.set_line_breaker(Arc::clone(&self.line_breaker));
+        next_pass(&ctx, self.pixels_per_point, self.options.max_texture_side);
+        ctx
+    }
+}
+
+/// Runs an empty pass of a context that only measures, in which egui drops the texts it laid out before the last one.
+pub(crate) fn next_pass(ctx: &Context, pixels_per_point: f32, max_texture_side: usize) {
+    let window = egui::ViewportInfo { native_pixels_per_point: Some(pixels_per_point), ..egui::ViewportInfo::default() };
+    let input = egui::RawInput {
+        max_texture_side: Some(max_texture_side),
+        viewports: std::iter::once((ViewportId::ROOT, window)).collect(),
+        ..egui::RawInput::default()
+    };
+    // Nothing is painted, so nothing of the output is.
+    ctx.run_ui(input, |_| {}).textures_delta.clear();
 }
 
 /// The first of `chars` that the proportional family has no glyph for.

@@ -1,13 +1,12 @@
 //! `RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it.
 
-use crate::extent_cache::{ExtentKey, MeasuredExtent, MemoryExtentCache};
+use crate::extent_cache::{ExtentKey, MeasuredExtent, MemoryExtentCache, SharedExtentCache};
 use crate::extent_index::{ExtentIndex, stored};
 use crate::item_source::{ItemSource, RowExtent};
 use crate::list_window::{BuiltRows, ListWindow, MeasureResult, Measurement, RowEntry, SavedPosition, WindowRows};
 use crate::row_plan::{ContentHash, Reliance};
 use std::hash::Hash;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The heights kept for each of the last widths: about 1 MB a width.
 const KEPT_ROWS: usize = 10_000;
@@ -116,7 +115,7 @@ pub struct RowWork<K> {
 pub struct RowWindow<K> {
     list: ListWindow<K>,
     key: Option<ExtentKey>,
-    memory: Arc<Mutex<MemoryExtentCache>>,
+    memory: SharedExtentCache,
     budget: usize,
     /// When rows were measured in a frame last, and how many.
     measured: Option<(f64, usize)>,
@@ -135,7 +134,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         Self {
             list,
             key: None,
-            memory: Arc::new(Mutex::new(MemoryExtentCache::new(KEPT_ROWS, KEPT_KEYS))),
+            memory: SharedExtentCache::new(MemoryExtentCache::new(KEPT_ROWS, KEPT_KEYS)),
             budget: BUDGET,
             measured: None,
             frame: None,
@@ -149,7 +148,14 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// the last four widths.
     #[must_use]
     pub fn memory(mut self, memory: MemoryExtentCache) -> Self {
-        self.memory = Arc::new(Mutex::new(memory));
+        self.memory = SharedExtentCache::new(memory);
+        self
+    }
+
+    /// Keeps the heights of rows in `memory`, with all other lists that do.
+    #[must_use]
+    pub fn shared_memory(mut self, memory: SharedExtentCache) -> Self {
+        self.memory = memory;
         self
     }
 
@@ -181,10 +187,6 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         self.waits_since.is_some()
     }
 
-    fn remembered(&self) -> MutexGuard<'_, MemoryExtentCache> {
-        self.memory.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The height of entry `at`, if nothing has to be measured for it, and what it is for.
     fn known(&self, source: &(impl ItemSource<K> + ?Sized), at: usize, key: &ExtentKey) -> Result<Measurement, f32> {
         let guess = match source.extent(at, key) {
@@ -192,7 +194,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             RowExtent::Pending { guess } => guess,
         };
         let content = source.content(at).ok_or(guess)?;
-        self.remembered().find(content, key).map(|extent| measurement(extent, Some(content))).ok_or(guess)
+        self.memory.find(content, key).map(|extent| measurement(extent, Some(content))).ok_or(guess)
     }
 
     /// Makes the list one of the entries of the source, through a pass over both.
@@ -258,7 +260,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                     left -= 1;
                     let content = source.content(at);
                     if let Some(content) = content {
-                        self.remembered().remember(content, key, extent);
+                        self.memory.remember(content, key, extent);
                     }
                     Some(measurement(extent, content))
                 });
@@ -435,7 +437,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     pub fn answer(&mut self, work: &RowWork<K>, key: &K, content: Option<ContentHash>, extent: impl Into<MeasuredExtent>) -> MeasureResult {
         let extent = extent.into();
         if let Some(content) = content {
-            self.remembered().remember(content, &work.extent_key, extent);
+            self.memory.remember(content, &work.extent_key, extent);
         }
         let Some(now) = self.key.filter(|now| same_but_faces(&work.extent_key, now)) else { return MeasureResult::Stale };
         if !work.extent_key.faces.keep(extent.reliance, &now.faces) {

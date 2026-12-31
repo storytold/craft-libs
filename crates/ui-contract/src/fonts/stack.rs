@@ -55,7 +55,7 @@ use egui::{FontData, FontDefinitions, FontFamily, FontProvider, FontTweak};
 pub(super) use chain::{EM_SQUARE_SCRIPTS, covers, is_cjk};
 pub(crate) use fit::descent;
 pub(in crate::fonts) use fit::{cjk_ink_extent, fit_cjk, fitted_name, into_row, row_face};
-pub(crate) use install::{StackFacts, installed_covers, refresh_system_rows, stack_facts};
+pub(crate) use install::{StackCopy, StackFacts, installed_covers, refresh_system_rows, stack_facts};
 pub(in crate::fonts) use install::{installed, installs, record_facts};
 
 use super::FontRef;

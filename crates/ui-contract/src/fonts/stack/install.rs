@@ -50,6 +50,38 @@ pub(in crate::fonts) fn installed(ctx: &Context) -> (Option<Stack>, Vec<Arc<dyn 
     })
 }
 
+/// What a context remembers of its stack, to tell the same of another context that has its fonts.
+pub(crate) struct StackCopy {
+    facts: StackFacts,
+    installed: Option<Arc<Installed>>,
+    leading: Arc<Installed>,
+    stack: Option<Stack>,
+    installs: u64,
+}
+
+impl StackCopy {
+    pub(crate) fn of(ctx: &Context) -> Self {
+        memory::with::<State, _>(ctx, |state| StackCopy {
+            facts: state.facts,
+            installed: state.installed.clone(),
+            leading: Arc::clone(&state.leading),
+            stack: state.stack.clone(),
+            installs: state.installs,
+        })
+    }
+
+    /// `ctx` has the fonts already.
+    pub(crate) fn give(&self, ctx: &Context) {
+        memory::with::<State, _>(ctx, |state| {
+            state.facts = self.facts;
+            state.installed.clone_from(&self.installed);
+            state.leading = Arc::clone(&self.leading);
+            state.stack.clone_from(&self.stack);
+            state.installs = self.installs;
+        });
+    }
+}
+
 /// The size, in points, at which the leading face's line height is measured. Large, so the pixel rounding of a row
 /// height is negligible in the ratio.
 const LINE_PROBE_SIZE: f32 = 100.0;

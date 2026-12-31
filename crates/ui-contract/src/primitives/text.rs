@@ -534,7 +534,7 @@ pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, order: Option<&Rea
 
 /// The share of the free room that sits before text aligned by `align`: 0 at the left edge, 1 at the right. The one
 /// rule for rows within a run and for a laid-out block within its rect.
-pub(super) fn free_room_before(align: HAlign, rtl: bool) -> f32 {
+pub(crate) fn free_room_before(align: HAlign, rtl: bool) -> f32 {
     match (align, rtl) {
         (HAlign::Center, _) => 0.5,
         (HAlign::Start, true) | (HAlign::End, false) => 1.0,
@@ -929,6 +929,12 @@ impl TextRun<'_> {
             }
         });
         layout
+    }
+
+    /// [`layout`](Self::layout) for a text that is laid out once: the framework memo keeps nothing of it.
+    pub(crate) fn layout_once(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
+        let usable = self.with_usable_type(ctx);
+        usable.as_ref().unwrap_or(self).layout_uncached(ctx, env, max_width.round_ui())
     }
 
     /// Builds a layout without consulting or writing the framework memo.
@@ -1601,6 +1607,39 @@ impl TextLayout {
                 (text, egui::Rect::from_min_size(placed.pos, placed.row.size), runs)
             })
             .collect()
+    }
+
+    /// Where the stretches of a [`PlanText`](super::PlanText) lie, from the layout's origin: for each stretch by its number
+    /// among the spans, a rect for every part of a row that it covers, from the first row on. What a cut hides has none.
+    pub(crate) fn span_rects(&self) -> Vec<(usize, egui::Rect)> {
+        let job = &self.galley.job;
+        let (mut rects, mut at, mut span) = (Vec::<(usize, egui::Rect)>::new(), 0, 0);
+        for placed in &self.galley.rows {
+            let row_first = rects.len();
+            // Letters side by side; a word in the other direction can lie apart.
+            let touches = |rect: &egui::Rect, glyph: &egui::Rect| rect.left() <= glyph.right() + 0.5 && glyph.left() <= rect.right() + 0.5;
+            for glyph in &placed.row.glyphs {
+                let Some(shown) = job.text.get(at..).and_then(|rest| rest.chars().next()) else { break };
+                if shown != glyph.chr && self.elided {
+                    // The ellipsis.
+                    break;
+                }
+                while job.sections.get(span).is_some_and(|section| section.byte_range.end.0 <= at) {
+                    span += 1;
+                }
+                at += shown.len_utf8();
+                let left = placed.pos.x + glyph.pos.x;
+                let of_glyph = egui::Rect::from_x_y_ranges(left..=left + glyph.advance_width, placed.pos.y..=placed.pos.y + placed.row.size.y);
+                match rects.get_mut(row_first..).and_then(|row| row.last_mut()) {
+                    Some((last, rect)) if *last == span && touches(rect, &of_glyph) => *rect = rect.union(of_glyph),
+                    _ => rects.push((span, of_glyph)),
+                }
+            }
+            if placed.ends_with_newline {
+                at += 1;
+            }
+        }
+        rects
     }
 
     /// [`row_lines`](Self::row_lines) as `layer` paints them, in the layer's points: at a zoom, letters and rows can lie

@@ -455,11 +455,18 @@ impl<'a> Draw<'a> {
     /// lines of the block. The room is not taken from `rect`: the difference of two edges can be a little less, and break
     /// a line.
     pub fn plan_text(&self, rect: Rect, room: f32, text: &PlanText<'_>) -> TextLayout {
+        let (layout, at, painted) = self.place_plan_text(rect, room, text, true);
+        self.painted_galley(at, &layout, painted);
+        layout
+    }
+
+    /// `text` laid out in `room`, where [`plan_text`](Self::plan_text) paints it; `sharp` is that of
+    /// [`place_text`](Self::place_text).
+    pub(crate) fn place_plan_text(&self, rect: Rect, room: f32, text: &PlanText<'_>, sharp: bool) -> (TextLayout, Pos2, Option<Painted>) {
         let run = &text.run;
         let layout = run.layout(self.painter.ctx(), &self.text_env(), room);
-        let (x, painted) = self.placed_x(rect, &layout, run.align, self.text_direction == Direction::Rtl && !run.ltr, true);
-        self.painted_galley(Pos2::new(x, rect.top()), &layout, painted);
-        layout
+        let (x, painted) = self.placed_x(rect, &layout, run.align, self.text_direction == Direction::Rtl && !run.ltr, sharp);
+        (layout, Pos2::new(x, rect.top()), painted)
     }
 
     /// `run` laid out in `rect`'s width, where `text` paints it, and its galley at the layer's zoom where finding the place

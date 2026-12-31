@@ -90,7 +90,7 @@ impl SpanPaint {
 /// beside one of the same style, and only colours can be set here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanText<'a> {
-    pub(super) run: TextRun<'a>,
+    pub(crate) run: TextRun<'a>,
 }
 
 impl<'a> PlanText<'a> {
@@ -116,6 +116,12 @@ impl<'a> PlanText<'a> {
             Align::Max => HAlign::End,
         };
         PlanText { run }
+    }
+
+    /// Whether the text can be selected ([`PartsCx::selectable_plan_text`](crate::contract::PartsCx::selectable_plan_text)):
+    /// it is shown whole, and in the letters it is written in, since those are what is copied.
+    pub fn is_selectable(&self) -> bool {
+        self.run.wrap == Wrap::Wrap && matches!(self.run.as_written(), Cow::Borrowed(_))
     }
 
     /// Sets the colour of the text ([`TextRun::color`]).

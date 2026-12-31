@@ -535,14 +535,29 @@ impl OnDemandFonts {
 #[derive(Default)]
 struct Loader(Option<OnDemandFonts>);
 
+/// The characters asked for on another thread while the loader is out of the store; `None` while it is not.
+#[derive(Default)]
+struct Late(Option<Vec<char>>);
+
+/// The faces of the window's shelf in a context that has the window's fonts and no loader.
+#[derive(Default)]
+struct Given((u64, Option<Arc<ShelfUse>>));
+
 fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
-    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.0.take()) else { return };
+    // Before the loader is out, so no character that another thread asks for falls between.
+    memory::with::<Late, _>(ctx, |late| late.0 = Some(Vec::new()));
+    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.0.take()) else {
+        memory::with::<Late, _>(ctx, |late| late.0 = None);
+        return;
+    };
     run(&mut loader);
     memory::with::<Loader, _>(ctx, |slot| {
         if slot.0.is_none() {
             slot.0 = Some(loader);
         }
     });
+    let late = memory::with::<Late, _>(ctx, |late| late.0.take()).unwrap_or_default();
+    ask(ctx, &late);
 }
 
 /// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.
@@ -588,12 +603,29 @@ pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
 
 /// The faces the context has from its shelf, with a number that changes with them. `None` and 0 without a loader.
 pub(crate) fn shelf_use(ctx: &Context) -> (u64, Option<Arc<ShelfUse>>) {
-    memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().map_or((0, None), |loader| (loader.generation, Some(Arc::clone(&loader.used)))))
+    let own = memory::with::<Loader, _>(ctx, |loader| {
+        let loader = loader.0.as_ref()?;
+        Some((loader.generation, Some(Arc::clone(&loader.used))))
+    });
+    own.unwrap_or_else(|| memory::with::<Given, _>(ctx, |given| given.0.clone()))
 }
 
-/// Has the loader read faces for `chars`, which a measured text has and no face draws.
+/// Tells `ctx`, which has the fonts of another context and no loader, what [`shelf_use`] says of that one.
+pub(crate) fn give_shelf_use(ctx: &Context, shelf: (u64, Option<Arc<ShelfUse>>)) {
+    memory::with::<Given, _>(ctx, |given| given.0 = shelf);
+}
+
+/// Has the loader read faces for `chars`, which a measured text has and no face draws. Callable from any thread.
 pub(crate) fn ask(ctx: &Context, chars: &[char]) {
     if chars.is_empty() {
+        return;
+    }
+    let waits = memory::with::<Late, _>(ctx, |late| {
+        let Some(late) = &mut late.0 else { return false };
+        late.extend(chars.iter().take(256_usize.saturating_sub(late.len())));
+        true
+    });
+    if waits {
         return;
     }
     let is_new = memory::with::<Loader, _>(ctx, |loader| {

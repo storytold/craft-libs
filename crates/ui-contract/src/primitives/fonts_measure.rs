@@ -1,5 +1,6 @@
 //! `FontsMeasure`: measures the texts of a row plan with a context's fonts, by the layout that paints them.
 
+use super::measure_seed::MeasureSeed;
 use super::plan_text::{PlanText, SpanPaint};
 use super::text::{TextEnv, TextLayout};
 use crate::fonts::{self, FontSet, StackFacts, on_demand};
@@ -22,10 +23,11 @@ const LAYOUT: u32 = 2;
 /// A [`TextMeasure`] with the fonts of a context. It lays a text out just as [`Draw::plan_text`](super::Draw::plan_text)
 /// does in the same room, so a text of a [`RowPlan`](craft_behavior::RowPlan) is painted at the size it was measured at.
 ///
-/// Make one in a pass. A worker that measures rows ahead has a context of its own, on its own thread, set up as the
-/// window's is: the same [`UiFonts`](crate::fonts::UiFonts) installed, the same root values and host given to
-/// [`set_input`](crate::runtime::frame::set_input), and the same scale. Two contexts measure alike where the
-/// [`identity`](TextMeasure::identity) of their measures is the same.
+/// Make one in a pass. A worker that measures rows ahead has one with a context of its own, on its own thread, from the
+/// [`seed`](Self::seed) of the window's; [`WorkerMeasure`](super::WorkerMeasure) does all of that for a list. Two contexts
+/// measure alike where the [`identity`](TextMeasure::identity) of their measures is the same: also those that an app sets
+/// up by itself, with the same [`UiFonts`](crate::fonts::UiFonts) installed, the same root values and host given to
+/// [`set_input`](crate::runtime::frame::set_input), and the same scale.
 ///
 /// The size of a text depends on the text, the context's setup and the faces at hand, and not on what was laid out before.
 /// The identity names the setup: it is the same in every context set up alike, from the first pass and in every run of the
@@ -46,7 +48,22 @@ pub struct FontsMeasure {
     direction: Direction,
     line_breaker: Option<String>,
     identity: RefCell<Option<(Measured, Option<MeasureId>)>>,
+    apart: Option<Apart>,
 }
+
+/// What a measure with a context of its own has besides.
+#[derive(Debug)]
+struct Apart {
+    /// The context whose fonts it has, which loads the faces.
+    window: Context,
+    /// The scale and the greatest side of the atlas.
+    input: (f32, usize),
+    /// The texts laid out in this pass of its context.
+    texts: u32,
+}
+
+/// The texts a measure with a context of its own lays out before egui drops them.
+const TEXTS_A_PASS: u32 = 64;
 
 /// What can change under a measure and changes its identity.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,7 +85,25 @@ impl FontsMeasure {
 
     /// A measure with the fonts of `ctx`, in the type sizes of `tokens` and the interface direction `direction`.
     pub fn new(ctx: &Context, tokens: Arc<UiTokens>, direction: Direction) -> Self {
-        FontsMeasure { ctx: ctx.clone(), tokens, direction, line_breaker: None, identity: RefCell::default() }
+        FontsMeasure { ctx: ctx.clone(), tokens, direction, line_breaker: None, identity: RefCell::default(), apart: None }
+    }
+
+    /// A measure with `ctx` for itself, which has the fonts of `window`.
+    pub(super) fn apart(
+        ctx: Context,
+        (window, input): (Context, (f32, usize)),
+        tokens: Arc<UiTokens>,
+        direction: Direction,
+        line_breaker: Option<String>,
+    ) -> Self {
+        let apart = Some(Apart { window, input, texts: 0 });
+        FontsMeasure { ctx, tokens, direction, line_breaker, identity: RefCell::default(), apart }
+    }
+
+    /// What a measure on another thread is made from. `None` in the rest of a pass in which the context was given other
+    /// fonts.
+    pub fn seed(&self) -> Option<MeasureSeed> {
+        MeasureSeed::of(&self.ctx, Arc::clone(&self.tokens), self.direction, self.line_breaker.clone())
     }
 
     /// Names the line breaker the app gave the context (`Context::set_line_breaker`), with its version and that of its
@@ -80,10 +115,19 @@ impl FontsMeasure {
         self
     }
 
-    fn layout(&self, text: &TextSpec, width: f32) -> TextLayout {
+    fn layout(&mut self, text: &TextSpec, width: f32) -> TextLayout {
+        let is_apart = self.apart.is_some();
+        if let Some(apart) = &mut self.apart {
+            if apart.texts == TEXTS_A_PASS {
+                egui_fonts::next_pass(&self.ctx, apart.input.0, apart.input.1);
+                apart.texts = 0;
+            }
+            apart.texts += 1;
+        }
         // No colour changes a size.
         let env = TextEnv { tokens: &self.tokens, direction: self.direction, ink: Color32::PLACEHOLDER, fonts: fonts::stack_facts(&self.ctx) };
-        PlanText::new(text, |_| SpanPaint::default()).run.layout(&self.ctx, &env, width)
+        let text = PlanText::new(text, |_| SpanPaint::default());
+        if is_apart { text.run.layout_once(&self.ctx, &env, width) } else { text.run.layout(&self.ctx, &env, width) }
     }
 
     fn identity_of(&self, measured: &Measured, fonts: &FontSet) -> Option<MeasureId> {
@@ -114,7 +158,7 @@ impl TextMeasure for FontsMeasure {
         ends.push(size.y);
         let reliance = FontSet::of(&self.ctx).map_or(Reliance::Open, |fonts| {
             let (reliance, without) = fonts.reliance(&self.ctx, &layout.galley.job);
-            on_demand::ask(&self.ctx, &without);
+            on_demand::ask(self.apart.as_ref().map_or(&self.ctx, |apart| &apart.window), &without);
             reliance
         });
         TextExtent::new(size.x, ends).relying(reliance)

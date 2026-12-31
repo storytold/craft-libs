@@ -7,7 +7,7 @@ use super::{BodyCx, ContentPainter, Cx, Inner, Show, ShowContainer, TipFn};
 use super::{InsideLabel, SideLabel};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::text_adapter;
-use crate::primitives::{ContentPainterCx, DataMode, Draw, DrawEnv, PaintRecord, PaintSlot, TextRun};
+use crate::primitives::{ContentPainterCx, DataMode, Draw, DrawEnv, PaintRecord, PaintSlot, PlanText, TextLayout, TextRun};
 use crate::runtime::access;
 use crate::runtime::egui::{alloc, child};
 use crate::runtime::env::{Env, Label};
@@ -16,7 +16,7 @@ use crate::runtime::memory::sub;
 use crate::style::{Flags, Ink, Stateful, StyleColor, StyleCx};
 use craft_behavior::PartRef;
 use craft_theme::{ControlSize, Variant};
-use egui::{Id, Rect, Response, Ui};
+use egui::{Id, Pos2, Rect, Response, Ui};
 use std::cell::RefCell;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -93,7 +93,26 @@ impl PaintUi<'_> {
             self.draw().text(rect, run);
             return;
         }
-        let (mut layout, at, _) = self.draw().place_text(rect, run, false);
+        let (layout, at, _) = self.draw().place_text(rect, run, false);
+        self.show_selection(part, rect, run, layout, at);
+    }
+
+    /// Shows the selection part `part` ([`PartsCx::selectable_plan_text`](super::PartsCx::selectable_plan_text)): `text` as
+    /// [`Draw::plan_text`] paints it, at the size it was measured at, with the selection behind its characters. One that was
+    /// not declared paints as plain text.
+    pub fn selectable_plan_text(&mut self, part: impl Into<PartRef>, rect: Rect, room: f32, text: &PlanText<'_>) {
+        let part = part.into();
+        if !self.selections.contains(&part) {
+            self.draw().plan_text(rect, room, text);
+            return;
+        }
+        let (layout, at, _) = self.draw().place_plan_text(rect, room, text, false);
+        // The block is as wide as its widest line, and the text takes presses in all of its room.
+        let rect = Rect::from_min_max(rect.min.min(at), rect.max.max(at + layout.size()));
+        self.show_selection(part, rect, &text.run, layout, at);
+    }
+
+    fn show_selection(&mut self, part: PartRef, rect: Rect, run: &TextRun<'_>, mut layout: TextLayout, at: Pos2) {
         {
             let mut record = self.record.borrow_mut();
             record.baseline.get_or_insert(at.y + layout.first_baseline);

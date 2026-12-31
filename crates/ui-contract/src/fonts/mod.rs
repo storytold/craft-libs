@@ -27,11 +27,12 @@ mod stack;
 pub use coverage::{Missing, Sample, assert_covers, assert_covers_with_system, missing_glyphs};
 pub use craft_fonts_build::{EmbeddedFace, PackedFace, PackedFont, ServedFace};
 pub use language::{I18nScripts, LanguageScripts};
+pub(crate) use on_demand::ShelfUse;
 pub(crate) use reliance::FontSet;
 pub use served::loader::{FetchDone, FetchWake, FontFetcher};
 pub use served::loading;
 pub use stack::{CjkRows, Emoji, Family, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, UiFonts};
-pub(crate) use stack::{StackFacts, refresh_system_rows, stack_facts};
+pub(crate) use stack::{StackCopy, StackFacts, refresh_system_rows, stack_facts};
 
 use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::frame;

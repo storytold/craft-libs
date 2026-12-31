@@ -53,6 +53,7 @@ impl Draws {
             5 => PlanBlock::Card {
                 inset: Insets::new(self.length(9), self.length(9), self.length(9), self.length(9)),
                 max_width: (self.upto(1) == 0).then(|| self.length(300)),
+                paint: depth as u32,
                 blocks: self.blocks(depth - 1).into(),
             },
             _ => PlanBlock::Clamp { max_extent: self.length(90), more: more(self.length(20)), blocks: self.blocks(depth - 1).into() },
@@ -141,7 +142,7 @@ fn blocks_fill_the_row_without_a_gap_or_an_overlap() {
 fn a_text_is_measured_in_what_its_indent_card_and_greatest_width_leave() {
     let mut text = TextSpec::new("x".repeat(40));
     text.indent = 30.0;
-    let card = |blocks: Vec<_>| PlanBlock::Card { inset: Insets::new(10.0, 14.0, 3.0, 5.0), max_width: Some(194.0), blocks: blocks.into() };
+    let card = |blocks: Vec<_>| PlanBlock::Card { inset: Insets::new(10.0, 14.0, 3.0, 5.0), max_width: Some(194.0), paint: 0, blocks: blocks.into() };
     let plan = RowPlan::new(vec![card(vec![PlanBlock::Text(text.clone())])]);
     let whole = laid(&plan, 400.0);
     let [frame] = whole.blocks.as_slice() else { panic!("one block") };
@@ -206,7 +207,7 @@ fn a_clamp_shows_more_only_where_something_is_cut_and_cuts_between_lines() {
     let cut = shown(159.0, vec![text()]);
     assert!(cut % line == 0.0 && cut + 20.0 <= 159.0 && cut + line + 20.0 > 159.0, "{cut}");
     // Also within a card, and before a picture that does not fit.
-    let card = PlanBlock::Card { inset: Insets::vertical(6.0), max_width: None, blocks: vec![text()].into() };
+    let card = PlanBlock::Card { inset: Insets::vertical(6.0), max_width: None, paint: 0, blocks: vec![text()].into() };
     let cut = shown(100.0, vec![fixed(10.0), card]);
     assert!((cut - 16.0) % line == 0.0 && cut > 16.0 + line, "{cut}");
     let picture = PlanBlock::Media { size: vec2(100.0, 200.0), max: Vec2::INFINITY, part: PART.into() };
@@ -325,7 +326,7 @@ fn only_the_blocks_that_changed_are_measured_again() {
     let (mut fake, mut memo) = (measure(), PlanMemo::default());
     let text = |at: usize| PlanBlock::Text(TextSpec::new("word ".repeat(at + 1)));
     let mut plan = RowPlan::new((0..20).map(text).collect());
-    plan.blocks.push(PlanBlock::Card { inset: Insets::uniform(8.0), max_width: None, blocks: (30..40).map(text).collect() });
+    plan.blocks.push(PlanBlock::Card { inset: Insets::uniform(8.0), max_width: None, paint: 0, blocks: (30..40).map(text).collect() });
     let mut calls = |plan: &RowPlan, width, id| {
         fake.id = MeasureId(id);
         let before = fake.calls;
@@ -415,7 +416,7 @@ fn any_input_has_an_extent() {
                 PlanBlock::Flow { items: vec![item, item], gap: a, line_gap: b },
                 PlanBlock::Media { size: vec2(a, b), max: vec2(b, a), part: PART.into() },
                 PlanBlock::Media { size: vec2(40.0, 30.0), max: vec2(a, b), part: PART.into() },
-                PlanBlock::Card { inset: Insets::new(a, b, a, b), max_width: Some(a), blocks: inside.clone() },
+                PlanBlock::Card { inset: Insets::new(a, b, a, b), max_width: Some(a), paint: 0, blocks: inside.clone() },
                 PlanBlock::Clamp { max_extent: a, more: more(b), blocks: inside },
             ]);
             for width in odd {
@@ -452,7 +453,7 @@ fn blocks_nested_without_end_are_cut_off() {
         let put_in = |inside, at: usize| {
             let blocks = vec![inside].into();
             if at.is_multiple_of(2) {
-                PlanBlock::Card { inset: Insets::vertical(1.0), max_width: None, blocks }
+                PlanBlock::Card { inset: Insets::vertical(1.0), max_width: None, paint: 0, blocks }
             } else {
                 PlanBlock::Clamp { max_extent: 1e6, more: more(9.0), blocks }
             }
@@ -485,7 +486,7 @@ fn plans_share_a_hash_only_where_they_have_one_extent() {
         PlanBlock::Gap(1.0),
         PlanBlock::Fixed(more(1.0)),
         PlanBlock::Flow { items: vec![item], gap: 3.0, line_gap: 4.0 },
-        PlanBlock::Card { inset: Insets::new(1.0, 2.0, 3.0, 4.0), max_width: None, blocks: gap() },
+        PlanBlock::Card { inset: Insets::new(1.0, 2.0, 3.0, 4.0), max_width: None, paint: 0, blocks: gap() },
         PlanBlock::Media { size: vec2(1.0, 2.0), max: vec2(3.0, 4.0), part: PART.into() },
         PlanBlock::Clamp { max_extent: 8.0, more: more(1.0), blocks: gap() },
     ] {
@@ -493,7 +494,7 @@ fn plans_share_a_hash_only_where_they_have_one_extent() {
         plans.push(vec![base]);
     }
     // The same blocks in a card and after it.
-    let card = |blocks| PlanBlock::Card { inset: Insets::uniform(1.0), max_width: None, blocks };
+    let card = |blocks| PlanBlock::Card { inset: Insets::uniform(1.0), max_width: None, paint: 0, blocks };
     plans.push(vec![card(gap()), PlanBlock::Gap(5.0)]);
     plans.push(vec![card(vec![PlanBlock::Gap(4.0), PlanBlock::Gap(5.0)].into())]);
     // Two spans that are the same bytes in a row, with the styles between them.
@@ -573,7 +574,7 @@ fn changed(base: &PlanBlock) -> Vec<PlanBlock> {
                 all.extend(sides(size).map(|size| PlanBlock::Flow { items: vec![FlowItem { size, part }], gap, line_gap }));
             }
         }
-        PlanBlock::Card { inset, max_width, blocks } => {
+        PlanBlock::Card { inset, max_width, paint, blocks } => {
             let Insets { start, end, top, bottom } = inset;
             let insets = [
                 Insets::new(start + 9.0, end, top, bottom),
@@ -581,9 +582,9 @@ fn changed(base: &PlanBlock) -> Vec<PlanBlock> {
                 Insets::new(start, end, top + 9.0, bottom),
                 Insets::new(start, end, top, bottom + 9.0),
             ];
-            all.extend(insets.map(|inset| PlanBlock::Card { inset, max_width, blocks: blocks.clone() }));
-            all.extend([0.0, 4.0].map(|most| PlanBlock::Card { inset, max_width: Some(most), blocks: blocks.clone() }));
-            all.push(PlanBlock::Card { inset, max_width, blocks: blocks.iter().flat_map(changed).collect() });
+            all.extend(insets.map(|inset| PlanBlock::Card { inset, max_width, paint, blocks: blocks.clone() }));
+            all.extend([0.0, 4.0].map(|most| PlanBlock::Card { inset, max_width: Some(most), paint, blocks: blocks.clone() }));
+            all.push(PlanBlock::Card { inset, max_width, paint, blocks: blocks.iter().flat_map(changed).collect() });
         }
         PlanBlock::Media { size, max, part } => {
             all.extend(sides(size).map(|size| PlanBlock::Media { size, max, part }));

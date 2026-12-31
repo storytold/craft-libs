@@ -94,7 +94,7 @@ pub use doc_key::DocKey;
 pub use dock::DockSide;
 pub use edit_history::EditHistory;
 pub use editor::{EditorInput, SurroundingUnit};
-pub use extent_cache::{ExtentCache, ExtentCacheError, ExtentKey, MeasuredExtent, MemoryExtentCache, stable_id};
+pub use extent_cache::{ExtentCache, ExtentCacheError, ExtentKey, MeasuredExtent, MemoryExtentCache, SharedExtentCache, stable_id};
 pub use extent_index::ExtentIndex;
 pub use extent_layout::ExtentLayout;
 pub use flow::{Axis, Flow, Insets};

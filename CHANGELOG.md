@@ -71,6 +71,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   again that wait for a face, and no others (`MeasuredExtent`, `ListWindow::mark_provisional_pending`).
 - A collection without a window is as before. Its scroll extent is held in `f64`, so the end of a very long one is exact.
 
+### craft-ui-contract: the rows of a long list are measured by the app's jobs
+
+- `primitives::WorkerMeasure` measures the rows of a `RowWindow` away from the window's thread, those near the view first.
+  One crew of at most four jobs serves all lists of a window (`set_measure_lanes`), each with a context of its own that has
+  the window's fonts, scale, language and direction (`MeasureSeed`). It uses a height only where that context comes to the
+  window's `MeasureId`, and wakes the window only for rows near the view. Where no job runs beside the window, as on the
+  web, the passes measure for up to two milliseconds each.
+- `primitives::ExtentStore` keeps the heights of all lists of an app between its runs, in bytes that the app keeps
+  (`ExtentBytes`). It loads and saves them with the app's jobs. Bytes that are damaged count as nothing saved.
+- `PaintUi::selectable_plan_text` lets a person select and copy a text of a `RowPlan`, and `MeasureCx::plan_text_spans` says
+  where its links lie. `PlanBlock::Card` has a `paint` number that says how its frame looks, which changes no height.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of

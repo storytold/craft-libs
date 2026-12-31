@@ -26,6 +26,7 @@ use crate::row_plan::{ContentHash, FacesNow, KeyedExtent, MeasureId, Reliance};
 use crate::stable_hash::StableHash;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const MAGIC: [u8; 8] = *b"CRFTEXTC";
 const VERSION: u16 = 1;
@@ -253,6 +254,29 @@ impl MemoryExtentCache {
         self.tables.push(table);
     }
 
+    /// Adds the extents of `other` that this cache has not, within the bounds: its own count as used later.
+    fn take_in(&mut self, mut other: MemoryExtentCache) {
+        for own in std::mem::take(&mut self.tables) {
+            let at = other.tables.iter().position(|table| table.key == own.key);
+            let mut into = at.map_or_else(|| Table::new(own.key), |at| other.tables.remove(at));
+            for content in own.turns.values() {
+                if let Some(row) = own.extents.get(content) {
+                    into.put(*content, *row, self.rows);
+                }
+            }
+            other.tables.push(into);
+        }
+        other.tables.drain(..other.tables.len().saturating_sub(self.keys));
+        for table in &mut other.tables {
+            while table.extents.len() > self.rows
+                && let Some((_, oldest)) = table.turns.pop_first()
+            {
+                table.extents.remove(&oldest);
+            }
+        }
+        self.tables = other.tables;
+    }
+
     /// What `get` finds, with how far it rests on the faces of `key`.
     pub(crate) fn find(&mut self, content: ContentHash, key: &ExtentKey) -> Option<MeasuredExtent> {
         self.table(key)?.get(content, &key.faces)
@@ -367,6 +391,57 @@ impl ExtentCache for MemoryExtentCache {
 
     fn put(&mut self, extent: &KeyedExtent) {
         self.remember(extent.content(), extent.key(), extent);
+    }
+}
+
+/// A [`MemoryExtentCache`] that several lists use together, and that a thread can save. A clone is the same cache.
+#[derive(Clone, Debug)]
+pub struct SharedExtentCache(Arc<Mutex<Counted>>);
+
+#[derive(Debug)]
+struct Counted {
+    cache: MemoryExtentCache,
+    /// How many extents were kept that a saved cache can hold.
+    kept: u64,
+}
+
+impl SharedExtentCache {
+    /// Shares `cache`.
+    pub fn new(cache: MemoryExtentCache) -> Self {
+        SharedExtentCache(Arc::new(Mutex::new(Counted { cache, kept: 0 })))
+    }
+
+    /// As [`MemoryExtentCache::remember`].
+    pub fn remember(&self, content: ContentHash, key: &ExtentKey, extent: impl Into<MeasuredExtent>) {
+        let extent = extent.into();
+        let mut own = self.lock();
+        own.kept += u64::from(Row { extent: extent.extent, reliance: extent.reliance, faces: key.faces, turn: 0 }.saved_faces().is_some());
+        own.cache.remember(content, key, extent);
+    }
+
+    /// Adds what `saved` has and this cache has not: a cache that was loaded after the list opened.
+    pub fn take_in(&self, saved: MemoryExtentCache) {
+        self.lock().cache.take_in(saved);
+    }
+
+    /// How many extents were kept that [`to_bytes`](Self::to_bytes) can save: with another number than when it was saved
+    /// last there may be something to save.
+    pub fn kept(&self) -> u64 {
+        self.lock().kept
+    }
+
+    /// The saved form ([`MemoryExtentCache::to_bytes`]), made while others go on using the cache.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let copy = self.lock().cache.clone();
+        copy.to_bytes()
+    }
+
+    pub(crate) fn find(&self, content: ContentHash, key: &ExtentKey) -> Option<MeasuredExtent> {
+        self.lock().cache.find(content, key)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Counted> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

@@ -1,13 +1,13 @@
 //! `MeasureCx`: step 5's read view of a component.
 
 use crate::contract::{Component, Resolved, Show, ValueOf};
-use crate::primitives::{LeastLayout, TextEnv, TextLayout, TextRun};
+use crate::primitives::{LeastLayout, PlanText, TextEnv, TextLayout, TextRun};
 use crate::runtime::commands::{self, CommandRef, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::layout_memory;
 use crate::style::{ComponentStyle as _, Ink, UiTokens};
 use craft_behavior::Proposal;
-use egui::{Id, Ui, Vec2};
+use egui::{Id, Rect, Ui, Vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -186,6 +186,17 @@ impl<C: Component> MeasureCx<'_, C> {
             crate::layout::report_line_break(self.ui.ctx());
         }
         layout
+    }
+
+    /// Where the stretches of the text of a row plan lie which [`Draw::plan_text`](crate::primitives::Draw::plan_text) paints
+    /// at `rect` in the `room` of its block: each by its number, with a rect for every part of a row it covers, from the
+    /// first row on. A link in the text takes its presses there. What a cut hides has none.
+    pub fn plan_text_spans(&self, text: &PlanText<'_>, rect: Rect, room: f32) -> Vec<(usize, Rect)> {
+        let layout = text.run.layout(self.ui.ctx(), &self.text_env(), room);
+        let right_to_left = self.text_env().direction == craft_i18n::Direction::Rtl && !text.run.ltr;
+        let before = crate::primitives::text::free_room_before(text.run.align, right_to_left);
+        let at = Vec2::new(rect.left() + (rect.width() - layout.size().x).max(0.0) * before, rect.top());
+        layout.span_rects().into_iter().map(|(span, place)| (span, place.translate(at))).collect()
     }
 
     /// `run`, a run that elides, laid out whole and its width at its readable least

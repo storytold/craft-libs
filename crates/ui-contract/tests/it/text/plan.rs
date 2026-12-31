@@ -6,7 +6,7 @@ use craft_behavior::{
     TextWrap,
 };
 use craft_fonts_build::{EmbeddedFace, PackedFace, PackedFont};
-use craft_host::{AppInfo, Host, InlineJobs};
+use craft_host::{AppInfo, Host, InlineJobs, Jobs};
 use craft_i18n::{Direction, I18n};
 use craft_theme::variant::Tone;
 use craft_theme::{LetterCase, TextSize, TypeRole};
@@ -122,11 +122,15 @@ impl App {
     }
 
     pub(super) fn with_fonts(setup: Setup, fonts: &UiFonts<'_>) -> Self {
+        Self::with_jobs(setup, fonts, Arc::new(InlineJobs))
+    }
+
+    pub(super) fn with_jobs(setup: Setup, fonts: &UiFonts<'_>, jobs: Arc<dyn Jobs>) -> Self {
         let catalogs = ["tr", "de", "ar"].map(|code| (code.to_owned(), String::new(), "\tCut\tCut it\n".to_owned()));
         let (i18n, _) = I18n::from_owned(catalogs, &["tr", "de", "ar"]);
         let i18n = Arc::new(i18n);
         let language = i18n.from_code(setup.language).expect("a language of the app");
-        let host = Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(i18n).jobs(Arc::new(InlineJobs)).build();
+        let host = Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(i18n).jobs(jobs).build();
         let mut frames = Frames::new();
         frames.host(Arc::new(host.with_lang(language)));
         let mut root = RootEnv::new().direction(setup.direction);
@@ -399,7 +403,7 @@ fn a_row_painted_from_its_plan_is_as_high_as_the_plan_says() {
             }
             // At least one text stays out of the card, and ends the row.
             let inside = texts.split_off(texts.len().div_ceil(2));
-            let card = PlanBlock::Card { inset: Insets::new(9.0, 7.5, 6.0, 5.25), max_width: Some(400.0), blocks: inside.into() };
+            let card = PlanBlock::Card { inset: Insets::new(9.0, 7.5, 6.0, 5.25), max_width: Some(400.0), paint: 0, blocks: inside.into() };
             let plan = RowPlan::new([vec![part(11.4), card, PlanBlock::Gap(3.3)], texts].concat());
             let width = WIDTHS[at % WIDTHS.len()];
             let ((placed, painted), shown) = app.pass(|measure, draw| {

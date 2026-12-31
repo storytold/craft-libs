@@ -8,6 +8,7 @@ mod color_ranges;
 pub(crate) mod content;
 mod disabled_outline;
 mod draw;
+mod extent_store;
 mod face;
 mod faces;
 pub(crate) mod flag_mark;
@@ -21,6 +22,7 @@ mod icon;
 mod ime_surface;
 mod kit;
 mod marker;
+mod measure_seed;
 mod paint_slot;
 mod plan_text;
 pub(crate) mod pointer_art;
@@ -40,12 +42,14 @@ pub(crate) mod text_adapter;
 mod text_input;
 pub mod textures;
 mod tool;
+mod worker_measure;
 mod wrap;
 
 pub use auto_scroll_mark::AutoScrollMark;
 pub use color_ranges::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 pub use content::{ContentPainterCx, DocRun, DocText, FaceRun};
 pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, MeshShapes, MixedMark, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
+pub use extent_store::{ExtentBytes, ExtentStore};
 pub use face::FacePaint;
 pub use faces::FacesCx;
 pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
@@ -64,6 +68,7 @@ pub use kit::{
     steps, swath, ticks,
 };
 pub use marker::{Marker, MarkerSize};
+pub use measure_seed::MeasureSeed;
 pub use paint_slot::PaintSlot;
 pub use plan_text::{PlanText, SpanPaint};
 pub use pointer_art::{DrawingCursorLook, painted_image};
@@ -89,6 +94,7 @@ pub use text_input::{
 };
 pub use textures::TextureCache;
 pub use tool::ToolIcon;
+pub use worker_measure::{PlacedRow, PlanRecipe, WorkerMeasure, set_measure_lanes};
 
 #[cfg(feature = "testing")]
 pub use textures::FakeThumbSource;

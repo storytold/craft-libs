@@ -8,7 +8,7 @@
 use super::cx::{Cx, CxCore, PartsCx, RecordedText, gesture_key};
 use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf};
 use crate::primitives::text_adapter::{self as adapter, End, TextState};
-use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
+use crate::primitives::{PlanText, TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text::{self as text_access, AccessSource, Splice};
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
@@ -467,6 +467,17 @@ impl<C: Component> PartsCx<'_, C> {
         let part = part.into();
         debug_assert!(self.text.selections.iter().all(|decl| decl.part != part), "selection part {part:?} declared twice");
         self.text.selections.push(SelectDecl { part, text: run.as_written().text_shown(self.env.folder()), multiline: run.wrap == Wrap::Wrap });
+    }
+
+    /// Declares the text of a row plan as a selection part, as [`selectable_text`](Self::selectable_text) does a run; `paint`
+    /// shows it with [`PaintUi::selectable_plan_text`](super::PaintUi::selectable_plan_text). False, and no part, where the
+    /// text cannot be selected ([`PlanText::is_selectable`]): it then paints as plain text.
+    pub fn selectable_plan_text(&mut self, part: impl Into<PartRef>, text: &PlanText<'_>) -> bool {
+        let is_selectable = text.is_selectable();
+        if is_selectable {
+            self.selectable_text(part, &text.run);
+        }
+        is_selectable
     }
 
     /// Sets whether an Escape in the already registered text part leaves its key focus.
