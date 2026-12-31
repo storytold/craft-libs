@@ -65,10 +65,7 @@ impl Probe {
 /// handle that holds `access`. The reparse buffer is the documented `REPARSE_DATA_BUFFER` layout.
 #[allow(unsafe_code)]
 fn set_junction(folder: &Path, target: &Path, access: u32) -> io::Result<()> {
-    let handle = OpenOptions::new()
-        .access_mode(access)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(folder)?;
+    let handle = OpenOptions::new().access_mode(access).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(folder)?;
     let print: Vec<u16> = target.as_os_str().encode_wide().collect();
     let mut substitute: Vec<u16> = r"\??\".encode_utf16().collect();
     substitute.extend(&print);
@@ -136,10 +133,9 @@ fn probe(label: &str, access: Option<u32>) -> Probe {
     };
     let created = open_child(&held, OsStr::new("leaf.txt"), ChildAccess::Create);
     let (create, final_path_text) = match &created {
-        Ok(file) => (
-            "create: ok".to_owned(),
-            final_path(file).map_or_else(|error| format!("final path error: {error}"), |path| path.display().to_string()),
-        ),
+        Ok(file) => {
+            ("create: ok".to_owned(), final_path(file).map_or_else(|error| format!("final path error: {error}"), |path| path.display().to_string()))
+        }
         Err(error) => (format!("create: refused: {error}"), "none".to_owned()),
     };
     let outcome = Probe {

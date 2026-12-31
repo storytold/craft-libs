@@ -20,8 +20,8 @@ use std::mem::transmute;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
-pub mod disk;
 pub mod confine;
+pub mod disk;
 pub mod display;
 pub mod job;
 pub mod keyboard;
