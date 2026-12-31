@@ -10,6 +10,9 @@ mod kind_button;
 pub(crate) mod stories;
 mod switch;
 
+pub use kind_button::KindButtonStyle;
+pub use switch::FilterSwitchStyle;
+
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed, SelectionChange};
 use craft_theme::{ControlSize, LabelColor, Mode};
 use craft_ui::buttons::{Button, IconButton};

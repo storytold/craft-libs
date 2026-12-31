@@ -137,8 +137,8 @@ pub(crate) fn resolve_spec(env: &crate::runtime::env::EnvView<'_>, spec: &Toolti
 }
 
 /// The text the component's own tooltip shows, or `None` when it has none: its validity message when no container
-/// shows it (`message`); else a base text with the bound command's chord, and the bound command's hint on a line
-/// after it; else, with no base text, the hint alone with the chord. The base is the tooltip's text, or its disabled
+/// shows it (`message`); else a base text with the bound command's chords, and the bound command's hint on a line
+/// after it; else, with no base text, the hint alone with the chords. The base is the tooltip's text, or its disabled
 /// text while disabled; else the full label when the paint cut it, or its own label when the component declares it
 /// paints no label (`shows_label`), its face dropped the label (`PaintRecord::label_dropped`) or its command has a
 /// hint that is not shown alone (`CommandState::hint_alone`).
@@ -179,10 +179,7 @@ fn text_of(
     };
     let command = core.command.as_deref();
     let platform = crate::runtime::windows::os_of(&core.ctx);
-    let chorded = |text: &str| match command.and_then(|command| command.chord.as_ref()) {
-        Some(chord) => with_chord(text, chord, platform),
-        None => text.to_owned(),
-    };
+    let chorded = |text: &str| with_chords(text, command.map_or(&[][..], |command| &*command.chords), platform);
     match (base, hint) {
         (Some(base), Some(hint)) => Some(format!("{}\n{hint}", chorded(&base))),
         (Some(base), None) => Some(chorded(&base)),
@@ -193,7 +190,13 @@ fn text_of(
 
 /// A tooltip's text followed by the chord that does the same, as every tooltip shows a key: "Hide Layers (⌘,)".
 pub fn with_chord(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform) -> String {
-    format!("{base} ({})", chord.display(os))
+    with_chords(base, std::slice::from_ref(chord), os)
+}
+
+/// A tooltip's text followed by every chord that does the same (`ResolvedCommand::chords`): "Search (⇧⌘/, F1)". The
+/// text alone for no chord.
+pub fn with_chords(base: &str, chords: &[craft_keymap::Chord], os: craft_keymap::Platform) -> String {
+    if chords.is_empty() { base.to_owned() } else { format!("{base} ({})", craft_keymap::Chord::display_list(chords, os)) }
 }
 
 /// The tooltip of a member of a collection's run (`Collection::MEMBERS`) the pointer rests on: shown by the
@@ -664,15 +667,15 @@ fn menu_at(ctx: &egui::Context, at: egui::Pos2) -> Option<Rect> {
 #[non_exhaustive]
 pub struct TipStyle {
     /// The card's surface.
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// The card's padding, least size and wrap width.
-    card: Metrics,
+    pub card: Metrics,
     /// What the framework adds around `TipText`: nothing, as the card is its whole paint.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The least a card drawn at the pointer stands below or above it; it also clears the pointer's picture
     /// ([`PointerExtent`]).
-    below: f32,
+    pub below: f32,
 }
 
 impl TipStyle {

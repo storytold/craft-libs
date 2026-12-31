@@ -13,7 +13,6 @@ use super::words::{PreferencesCaptionWords, PreferencesWords};
 use crate::buttons::Button;
 use crate::contract::{Bind, EnterConfirms, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll, scroll_extent};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
-use crate::display::Text;
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::part_key;
@@ -24,7 +23,6 @@ use crate::runtime::memory::{Remember as _, StageAccess};
 use crate::runtime::overlay::{Backdrop, CloseReason};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
-use crate::style::TypeRole;
 use craft_behavior::{EditEvent, Mixed, Proposal};
 use craft_theme::variant::Tone;
 use egui::{Ui, Vec2, vec2};
@@ -564,7 +562,7 @@ impl<'a> PreferencesWindow<'a> {
                     escaped = shown.escaped;
                     description = shown.description;
                     if let Some(text) = last.text.as_ref().filter(|_| descriptions) {
-                        let three_lines = Text::new("M\nM\nM").role(TypeRole::Caption).measure_in(ui, Proposal::Ideal).y;
+                        let three_lines = CaptionText::new("M\nM\nM".into(), false).with_changes(ui).measure_in(ui, Proposal::Ideal).y;
                         let height = three_lines.min(body.rect.height().max(0.0) / 3.0);
                         let caption = Stack::new().id(caption_id).label(env.words::<PreferencesCaptionWords>().label.clone());
                         let caption = caption.fill_width().scroll(Scroll::vertical()).room_height(height);

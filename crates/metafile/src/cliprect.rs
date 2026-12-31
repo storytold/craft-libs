@@ -1,21 +1,23 @@
 //! Clipping drawn output to a convex device polygon (EMF+ clip rectangles, and clip paths and
 //! regions that are convex; `plusclip.rs` keeps the others as clip paths). Shapes wholly inside
 //! pass unchanged; shapes crossing the edge are flattened and cut: fills with Sutherland–Hodgman
-//! per subpath, outlines with Cyrus–Beck per segment. Bitmaps are cropped (and masked outside a
-//! non-rectangular polygon) and text gets the polygon's bounding rectangle.
+//! per subpath, outlines with Cyrus–Beck per segment. Upright bitmaps are cropped (and masked outside
+//! a non-rectangular polygon), turned and skewed ones get the polygon as a clip path, and text gets
+//! the polygon's bounding rectangle.
 
 use crate::LineStyle;
 use crate::budget;
-use crate::canvas::Raw;
+use crate::canvas::{Raw, RawClip, RawClipPath};
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
+use crate::plusclip::polygon_path;
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 /// Line segments per Bézier when a crossing shape is flattened.
 const CURVE_STEPS: usize = 16;
 
-/// Point-against-edge tests one clipped item may cost (all its subpaths together); an item over
-/// it is dropped, as a single polygon over it already was.
+/// Point-against-edge tests one clipped item may cost (all its subpaths together).
 const MAX_CLIP_WORK: usize = 1_000_000;
 
 /// The same allowance for intersecting two clip regions, a budget of its own: two convex
@@ -211,32 +213,42 @@ pub(crate) fn is_rect(clip: &[P]) -> bool {
 /// can gain a vertex at every edge, so its cost isn't known from its input size alone. `None`
 /// once the budget is spent.
 pub(crate) fn clip_polygon_within(poly: &[P], clip: &[P], budget: &mut usize) -> Option<Vec<P>> {
+    cut_polygon(poly, clip, budget, |a, b, p| cross(a, b, p) >= 0.0, |a, b, p, q| Ok(crossing(p, q, cross(a, b, p), cross(a, b, q)))).ok()
+}
+
+enum CutError {
+    WorkLimit,
+    UncertainCrossing,
+}
+
+fn crossing(p: P, q: P, cp: f64, cq: f64) -> P {
+    // Interpolate from the closer endpoint. Starting farther away can round the crossing past a near-edge vertex.
+    let (near, far, fnear, ffar) = if cp.abs() <= cq.abs() { (p, q, cp, cq) } else { (q, p, cq, cp) };
+    let t = if fnear == 0.0 { 0.0 } else { fnear.abs() / (fnear.abs() + ffar.abs()) };
+    (near.0 + (far.0 - near.0) * t, near.1 + (far.1 - near.1) * t)
+}
+
+fn cut_polygon(
+    poly: &[P],
+    clip: &[P],
+    budget: &mut usize,
+    keeps: impl Fn(P, P, P) -> bool,
+    cut: impl Fn(P, P, P, P) -> Result<P, CutError>,
+) -> Result<Vec<P>, CutError> {
     let mut poly = poly.to_vec();
     for i in 0..clip.len() {
-        // The work actually done: this edge visits the polygon as it now stands.
-        if poly.len() > *budget {
-            *budget = 0;
-            return None;
-        }
-        *budget -= poly.len();
+        // This edge visits the polygon as it now stands.
+        take_steps(budget, poly.len()).ok_or(CutError::WorkLimit)?;
         let (a, b) = (clip[i], clip[(i + 1) % clip.len()]);
-        let keep = |p: P| cross(a, b, p) >= 0.0;
-        let cut = |p: P, q: P| {
-            let (cp, cq) = (cross(a, b, p), cross(a, b, q));
-            // Interpolate from the closer endpoint. If it is on the edge, keep that point exactly.
-            // Starting from the farther endpoint can round a crossing past a near-edge vertex.
-            let (near, far, fnear, ffar) = if cp.abs() <= cq.abs() { (p, q, cp, cq) } else { (q, p, cq, cp) };
-            let t = fnear / (fnear - ffar);
-            (near.0 + (far.0 - near.0) * t, near.1 + (far.1 - near.1) * t)
-        };
+        let keep = |p: P| keeps(a, b, p);
         let mut next = Vec::with_capacity(poly.len() + 4);
         for j in 0..poly.len() {
             let (p, q) = (poly[(j + poly.len() - 1) % poly.len()], poly[j]);
             match (keep(p), keep(q)) {
                 (true, true) => next.push(q),
-                (true, false) => next.push(cut(p, q)),
+                (true, false) => next.push(cut(a, b, p, q)?),
                 (false, true) => {
-                    next.push(cut(p, q));
+                    next.push(cut(a, b, p, q)?);
                     next.push(q);
                 }
                 (false, false) => {}
@@ -247,7 +259,7 @@ pub(crate) fn clip_polygon_within(poly: &[P], clip: &[P], budget: &mut usize) ->
             break;
         }
     }
-    Some(poly)
+    Ok(poly)
 }
 
 fn disjoint(b: [f64; 4], c: [f64; 4]) -> bool {
@@ -263,10 +275,148 @@ fn bbox_inside(b: [f64; 4], clip: &[P]) -> bool {
     rect_poly(b).into_iter().all(|p| inside_poly(clip, p))
 }
 
+/// Whether every one of `pts` is on or outside one edge of the convex polygon `clip`.
+fn past_an_edge(pts: &[P], clip: &[P]) -> bool {
+    clip.iter().zip(clip.iter().cycle().skip(1)).any(|(from, to)| pts.iter().all(|p| exact_side(*from, *to, *p).is_some_and(Ordering::is_le)))
+}
+
+/// The corners of the unit square placed by `xf`, in the direction a clip polygon has. None when they
+/// enclose no area, or when they are so far from the origin that rounding took much of it: they don't
+/// show then where the square is.
+fn footprint(xf: [f64; 6]) -> Option<[P; 4]> {
+    let at = |u: f64, v: f64| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]);
+    let turn = xf[0] * xf[3] - xf[1] * xf[2];
+    let (first, second, last) = if turn > 0.0 { (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0)) } else { (at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0)) };
+    let enclosed = (second.0 - first.0) * (last.1 - first.1) - (second.1 - first.1) * (last.0 - first.0);
+    (turn != 0.0 && enclosed > turn.abs() / 2.0).then(|| [first, second, at(1.0, 1.0), last])
+}
+
+fn take_steps(left: &mut usize, steps: usize) -> Option<()> {
+    let rest = left.checked_sub(steps);
+    *left = rest.unwrap_or_default();
+    rest.map(|_| ())
+}
+
+/// Returns a cross product that clears its roundoff bound, or zero for a point exactly on the edge.
+fn bitmap_cross(a: P, b: P, p: P) -> Option<f64> {
+    if let Some((turn, roundoff)) = rounded_turn(a, b, p)
+        && turn.abs() > roundoff + f64::from_bits(4)
+    {
+        return Some(turn);
+    }
+    (exact_side(a, b, p) == Some(Ordering::Equal)).then_some(0.0)
+}
+
+fn bitmap_crossing(a: P, b: P, p: P, q: P) -> Result<P, CutError> {
+    match (bitmap_cross(a, b, p), bitmap_cross(a, b, q)) {
+        (Some(0.0), _) => Ok(p),
+        (_, Some(0.0)) => Ok(q),
+        (Some(cp), Some(cq)) if (cp.abs() + cq.abs()).is_finite() => {
+            let point = crossing(p, q, cp, cq);
+            (point.0.is_finite() && point.1.is_finite()).then_some(point).ok_or(CutError::UncertainCrossing)
+        }
+        _ => Err(CutError::UncertainCrossing),
+    }
+}
+
+fn cut_bitmap(poly: &[P], clip: &[P], left: &mut usize) -> Result<Vec<P>, CutError> {
+    cut_polygon(poly, clip, left, |a, b, p| exact_side(a, b, p).is_some_and(Ordering::is_ge), bitmap_crossing)
+}
+
+/// The box around what the convex polygon `clip`, whose own box is `cb`, shows of a turned bitmap with
+/// the box `b`. None when the boxes or polygons are disjoint or the separation checks exceed the
+/// budget. If the cut fails, the intersecting boxes bound the visible bitmap.
+fn shown_bounds(xf: [f64; 6], b: [f64; 4], clip: &[P], cb: [f64; 4], left: &mut usize) -> Option<[f64; 4]> {
+    if disjoint(b, cb) {
+        return None;
+    }
+    take_steps(left, 4 * clip.len())?;
+    if past_an_edge(&rect_poly(b), clip) {
+        return None;
+    }
+    let Some(place) = footprint(xf) else { return Some(intersect(b, cb)) };
+    // Two convex polygons are apart when an edge of either one has the other one outside.
+    take_steps(left, 8 * clip.len())?;
+    if past_an_edge(&place, clip) || past_an_edge(clip, &place) {
+        return None;
+    }
+    // Cut the bitmap itself so its inside corners keep their original coordinates.
+    // If the cut fails, the overlapping boxes still contain the visible bitmap.
+    let shown = match cut_bitmap(&place, clip, left) {
+        Ok(poly) => pts_bbox(&poly),
+        Err(_) => None,
+    };
+    Some(shown.unwrap_or_else(|| intersect(b, cb)))
+}
+
+/// A short clip path with one straight-edged convex outline.
+fn small_polygon(ops: &[Op]) -> Option<Vec<P>> {
+    let [Op::M(start), edges @ .., Op::Z] = ops else { return None };
+    let mut pts = vec![*start];
+    for edge in edges {
+        let Op::L(p) = edge else { return None };
+        pts.push(*p);
+    }
+    convex(&pts)
+}
+
+/// Bounds a nested bitmap by its clip paths. Curves and compound or large paths use their enclosing boxes.
+pub(crate) fn bound_nested_bitmap(mut raw: Raw) -> Option<Raw> {
+    if let Raw::Bitmap { rect: [x, y, w, h], xf, mapped_bounds, region, .. } = &mut raw {
+        let mut bounds = mapped_bounds.unwrap_or([*x, *y, *x + *w, *y + *h]);
+        match budget::within(MAX_CLIP_WORK, |left| nested_bitmap_bounds(&mut bounds, *xf, &region.paths, left)) {
+            Some(false) => return None,
+            None if budget::empty() => return None,
+            _ => *mapped_bounds = Some(bounds),
+        }
+    }
+    Some(raw)
+}
+
+/// Tightens the bounds as each path is checked. Returns false if nothing shows and None if the scan runs out of steps.
+fn nested_bitmap_bounds(bounds: &mut [f64; 4], xf: [f64; 6], paths: &[Arc<RawClipPath>], left: &mut usize) -> Option<bool> {
+    let mut poly = footprint(xf).map(Vec::from);
+    for path in paths {
+        take_steps(left, 1 + path.ops.len())?;
+        if path.inverse {
+            continue;
+        }
+        let Some(cb) = ops_bbox(&path.ops) else { return Some(false) };
+        if disjoint(*bounds, cb) {
+            return Some(false);
+        }
+        *bounds = intersect(*bounds, cb);
+        let Some(place) = poly.as_deref().filter(|_| path.ops.len() <= 17) else { continue };
+        take_steps(left, 4 * path.ops.len())?;
+        let Some(clip) = small_polygon(&path.ops) else { continue };
+        poly = match cut_bitmap(place, &clip, left) {
+            Ok(cut) => {
+                let Some(pb) = pts_bbox(&cut) else { return Some(false) };
+                if disjoint(*bounds, pb) {
+                    return Some(false);
+                }
+                *bounds = intersect(*bounds, pb);
+                Some(cut)
+            }
+            Err(CutError::UncertainCrossing) => None,
+            Err(CutError::WorkLimit) => return None,
+        };
+    }
+    Some(true)
+}
+
 /// Clips one drawn item to a convex device polygon; a shape that is both filled and stroked comes
-/// back as two items. An empty polygon clips everything away. An item whose cutting the file's work
-/// budget does not cover goes, and leaves the budget empty.
-pub(crate) fn clip_raw(mut raw: Raw, clip: &[P]) -> Vec<Raw> {
+/// back as two items, and a turned or skewed bitmap that crosses the polygon with the polygon added
+/// to its clip paths. An empty polygon clips everything away. If the budget runs out during required
+/// clipping work, the item is dropped. A turned or skewed bitmap that runs out of steps only while
+/// cutting its footprint for tighter bounds keeps the clip path and uses the intersecting boxes.
+pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
+    let mut raw = match raw {
+        Raw::Bitmap { rect, xf, mapped_bounds, img, region } if xf[1] != 0.0 || xf[2] != 0.0 => {
+            return clip_turned_bitmap(rect, xf, mapped_bounds, img, region, clip).into_iter().collect();
+        }
+        raw => raw,
+    };
     let Some(cb) = pts_bbox(clip).filter(|_| clip.len() >= 3) else { return Vec::new() };
     raw.lead_cubic();
     match raw {
@@ -309,25 +459,9 @@ pub(crate) fn clip_raw(mut raw: Raw, clip: &[P]) -> Vec<Raw> {
             let f = budget::within(MAX_CLIP_WORK, |left| clip_fill(&subs, clip, left)).unwrap_or_default();
             if f.is_empty() { Vec::new() } else { vec![Raw::Pattern { ops: f, even_odd, tile, region }] }
         }
-        Raw::Bitmap { rect, xf, mapped_bounds, img, region } => {
-            // A turned or skewed bitmap is not cut: it stays whole inside the clip and goes otherwise.
-            if xf[1] != 0.0 || xf[2] != 0.0 {
-                // Adding a rounded affine delta back to its origin can lose the original edge.
-                let bounds = mapped_bounds.or_else(|| {
-                    let corners =
-                        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]));
-                    pts_bbox(&corners)
-                });
-                return if bounds.is_some_and(|b| bbox_inside(b, clip)) {
-                    vec![Raw::Bitmap { rect, xf, mapped_bounds, img, region }]
-                } else {
-                    Vec::new()
-                };
-            }
-            crop(rect, img, clip)
-                .map(|(r, img)| vec![Raw::Bitmap { rect: r, xf: [r[2], 0.0, 0.0, r[3], r[0], r[1]], mapped_bounds: None, img, region }])
-                .unwrap_or_default()
-        }
+        Raw::Bitmap { rect, img, region, .. } => crop(rect, img, clip)
+            .map(|(r, img)| vec![Raw::Bitmap { rect: r, xf: [r[2], 0.0, 0.0, r[3], r[0], r[1]], mapped_bounds: None, img, region }])
+            .unwrap_or_default(),
         Raw::Text { text: mut t, region } => {
             // Text clips to a rectangle: the one around the polygon.
             let cur = t.clip.map_or(cb, |[a, b, d, e]| intersect(cb, [f64::from(a), f64::from(b), f64::from(d), f64::from(e)]));
@@ -335,6 +469,27 @@ pub(crate) fn clip_raw(mut raw: Raw, clip: &[P]) -> Vec<Raw> {
             vec![Raw::Text { text: t, region }]
         }
     }
+}
+
+/// A turned or skewed bitmap keeps its pixels and takes the polygon as a clip path when it crosses the edge.
+fn clip_turned_bitmap(rect: [f64; 4], xf: [f64; 6], mut mapped_bounds: Option<[f64; 4]>, img: Rgba, mut region: RawClip, clip: &[P]) -> Option<Raw> {
+    if clip.len() < 3 {
+        return None;
+    }
+    budget::within(MAX_CLIP_WORK, |left| {
+        // Adding a rounded affine delta back to its origin can lose the original edge.
+        let b = mapped_bounds.or_else(|| {
+            let corners =
+                [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]));
+            pts_bbox(&corners)
+        })?;
+        take_steps(left, 6 * clip.len())?;
+        if !bbox_inside(b, clip) {
+            mapped_bounds = Some(shown_bounds(xf, b, clip, pts_bbox(clip)?, left)?);
+            region.paths.push(Arc::new(polygon_path(clip)));
+        }
+        Some(Raw::Bitmap { rect, xf, mapped_bounds, img, region })
+    })
 }
 
 /// The points a Bézier from `p0` is flattened into, without `p0` itself.

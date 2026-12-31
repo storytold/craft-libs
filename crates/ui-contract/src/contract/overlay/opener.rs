@@ -187,8 +187,8 @@ impl Opener {
 
     /// The opener the layer's open slot says opened it, else the first.
     /// A layer decides its opening in the pass it opens and keeps it (`stored`, from its `LayerMemory`) while it stays open.
-    pub(crate) fn active(&self, ctx: &Context, stored: Option<Opening>) -> (&Opener, Opening) {
-        let by = with_popups(ctx, |popups| popups.opened_by.get(&self.id).copied());
+    pub(crate) fn active(&self, ctx: &Context, layer: Id, stored: Option<Opening>) -> (&Opener, Opening) {
+        let by = with_popups(ctx, |popups| popups.opened_by.get(&layer).filter(|(first, _)| *first == self.id).map(|&(_, by)| by));
         let found = by.and_then(|(id, trigger, opening)| {
             self.all().find(|opener| opener.id == id && opener.trigger == trigger).map(|opener| (opener, opening))
         });
@@ -258,7 +258,7 @@ pub(crate) fn anchor_floor(ctx: &Context, id: Id, overlay: &Overlay, exiting: bo
     }
     let width = match &overlay.opener {
         Some(first) => {
-            let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));
+            let (opener, opening) = first.active(ctx, id, stored_opening(ctx, id, overlay, exiting));
             let width = match (&opener.anchor, &opening) {
                 (Some(Anchor::Rect(rect)), _) | (None, Opening::At(rect)) => rect.width(),
                 (Some(Anchor::Response), _) | (None, Opening::Plain) => opener.rect.width(),

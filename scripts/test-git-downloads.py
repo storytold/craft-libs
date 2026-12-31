@@ -93,9 +93,10 @@ def findings(text, scripts, of_git=OF_GIT):
     values = {match["name"]: match["value"] for line in under(lines, "env:") if (match := SETS.match(line))}
     own, found = [], []
     for number, job in SEEDS.jobs_of(lines):
-        if SEEDS.SHARED.search("\n".join(job)):
+        whole = SEEDS.with_aliases(job, anchors)
+        if SEEDS.SHARED.search("\n".join(whole)):
             found += [(number, f"the setup command runs cargo without {name}={value} in the gate's `env` input")
-                      for name, value in missing_in_setup(SEEDS.with_aliases(job, anchors), scripts, of_git).items()]
+                      for name, value in missing_in_setup(whole, scripts, of_git).items()]
         else:
             own.append((number, job))
     first = next((number for number, job in own if job_runs_cargo(SEEDS.with_aliases(job, anchors), scripts)), None)
@@ -216,6 +217,10 @@ class GitDownloads(unittest.TestCase):
         second = f"  other:\n{gate}      setup-command: *setup\n"
         self.assertEqual(self.lines(f"{first}{second}      env: *env\n"), [])
         self.assertEqual(self.lines(first + second), [first.count("\n") + 1] * 2)
+        # It can take the gate itself from the first one too.
+        anchor, alias = first.replace("uses: ", "uses: &gate "), second.replace(gate, "    uses: *gate\n    with:\n")
+        self.assertEqual(self.lines(f"{anchor}{alias}      env: *env\n"), [])
+        self.assertEqual(self.lines(anchor + alias), [first.count("\n") + 1] * 2)
 
     def test_an_alias_runs_the_command_of_its_anchor(self):
         # The gate's job passes the settings of git, and the ordinary job after it takes the command.
