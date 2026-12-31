@@ -10,7 +10,7 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 
-use super::{CATEGORIES, CellInfo, FontType, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings, RecentGlyph};
+use super::{CATEGORIES, CellInfo, FontType, GlyphCell, GlyphNames, GlyphSource, GlyphsPanel, GlyphsPanelSettings, ReadGlyphNames, RecentGlyph};
 
 const UBUNTU: &[u8] = epaint_default_fonts::UBUNTU_LIGHT;
 const HACK: &[u8] = epaint_default_fonts::HACK_REGULAR;
@@ -21,6 +21,8 @@ struct Demo {
     family: String,
     style: String,
     settings: GlyphsPanelSettings,
+    /// The text of the search field, where the panel has one.
+    search: Option<String>,
 }
 
 /// The panel over the shipped faces.
@@ -30,13 +32,26 @@ fn show_panel(ui: &mut Ui, data: &mut StoryData, editing: bool, marked: Option<G
 
 /// The panel over `source`, which draws the shipped faces. A `marked` cell is also revealed, in the first pass only.
 fn show_source(ui: &mut Ui, data: &mut StoryData, source: &dyn GlyphSource, editing: bool, marked: Option<GlyphCell>) -> StoryOutput {
+    show_search(ui, data, source, editing, marked, None)
+}
+
+/// As [`show_source`], with a search field that starts with the text `search`.
+fn show_search(
+    ui: &mut Ui,
+    data: &mut StoryData,
+    source: &dyn GlyphSource,
+    editing: bool,
+    marked: Option<GlyphCell>,
+    search: Option<&str>,
+) -> StoryOutput {
     let shown_before = std::mem::replace(data.value("shown", false), true);
     let init = Demo {
         family: "Ubuntu".to_owned(),
         style: "Light".to_owned(),
         settings: GlyphsPanelSettings { recent: ["€", "→", "ß"].map(RecentGlyph::from).to_vec(), ..GlyphsPanelSettings::default() },
+        search: search.map(str::to_owned),
     };
-    let Demo { family, style, settings } = data.value("glyphs", init);
+    let Demo { family, style, settings, search } = data.value("glyphs", init);
     let families = ["Ubuntu".to_owned(), "Hack".to_owned()];
     let styles = [if family == "Hack" { "Regular" } else { "Light" }.to_owned()];
     style.clone_from(&styles[0]);
@@ -50,6 +65,9 @@ fn show_source(ui: &mut Ui, data: &mut StoryData, source: &dyn GlyphSource, edit
         if !shown_before {
             panel = panel.reveal(cell);
         }
+    }
+    if let Some(search) = search {
+        panel = panel.search(Bind::bound(search));
     }
     panel.show(ui).into()
 }
@@ -78,11 +96,27 @@ fn glyphs_panel_own_colors(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_source(ui, data, &ColorLetters, true, None)
 }
 
+/// A search by a part of a name: the grid lists the glyphs that match.
+#[story(GlyphsPanel<'static>, covers = [], drive = Drive::Never)]
+fn glyphs_panel_search(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_search(ui, data, &FaceGlyphs, true, None, Some("acute"))
+}
+
+/// A search that finds nothing: a line says so in place of the grid, over the button that empties the field.
+#[story(GlyphsPanel<'static>, covers = [], drive = Drive::Never)]
+fn glyphs_panel_not_found(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_search(ui, data, &FaceGlyphs, true, None, Some("no such glyph"))
+}
+
+/// The state of a panel without a font.
+fn no_font() -> Demo {
+    Demo { family: String::new(), style: String::new(), settings: GlyphsPanelSettings::default(), search: None }
+}
+
 /// A category with no cells: the empty text replaces the grid.
 #[story(GlyphsPanel<'static>, covers = [], drive = Drive::Never)]
 fn glyphs_panel_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let Demo { family, style, settings } =
-        data.value("empty", Demo { family: String::new(), style: String::new(), settings: GlyphsPanelSettings::default() });
+    let Demo { family, style, settings, .. } = data.value("empty", no_font());
     GlyphsPanel::new("Glyphs", &Empty { ready: true }, Bind::bound(family), Bind::bound(style), Bind::bound(settings))
         .can_insert(true)
         .empty("No fonts are available.")
@@ -99,8 +133,7 @@ fn glyphs_panel_not_editing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// The panel while the app is still reading its fonts: a spinner and the loading line, no grid.
 #[story(GlyphsPanel<'static>, covers = [], drive = Drive::Never)]
 fn glyphs_panel_loading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let Demo { family, style, settings } =
-        data.value("loading", Demo { family: String::new(), style: String::new(), settings: GlyphsPanelSettings::default() });
+    let Demo { family, style, settings, .. } = data.value("loading", no_font());
     GlyphsPanel::new("Glyphs", &Empty { ready: false }, Bind::bound(family), Bind::bound(style), Bind::bound(settings))
         .can_insert(true)
         .show(ui)
@@ -185,14 +218,15 @@ impl GlyphSource for FaceGlyphs {
         let Some(font) = Self::font(family) else { return info };
         match cell {
             GlyphCell::Char(c) => {
-                info.gid = font.charmap().map(c).map(GlyphId::to_u32);
-                info.name = Some(format!("uni{:04X}", c as u32));
+                let id = font.charmap().map(c);
+                info.gid = id.map(GlyphId::to_u32);
+                info.name = id.and_then(|id| font.glyph_names().get(id)).map(|name| name.to_string());
                 info.dimmed = c == 'Z';
                 info.has_alternates = c == 'a';
             }
             GlyphCell::Glyph(id) => {
                 info.gid = Some(id);
-                info.name = Some(format!("glyph{id}"));
+                info.name = Some(font.glyph_names().get(GlyphId::new(id)).map_or_else(|| format!("glyph{id}"), |name| name.to_string()));
             }
         }
         info
@@ -200,6 +234,22 @@ impl GlyphSource for FaceGlyphs {
 
     fn alternates(&self, _family: &str, _style: &str, cell: GlyphCell) -> Vec<GlyphCell> {
         if cell == GlyphCell::Char('a') { ['a', 'à', 'á', 'â'].map(GlyphCell::Char).to_vec() } else { Vec::new() }
+    }
+
+    fn names(&self, family: &str, _style: &str) -> Option<ReadGlyphNames> {
+        let font = Self::font(family)?;
+        Some(Box::new(move || {
+            let mut names = GlyphNames::new();
+            for (code, id) in font.charmap().mappings() {
+                if let Some(c) = char::from_u32(code) {
+                    names.add_char(c, id.to_u32());
+                }
+            }
+            for (id, name) in font.glyph_names().iter() {
+                names.add_name(id.to_u32(), name.as_str());
+            }
+            Some(names)
+        }))
     }
 
     fn glyph(&self, family: &str, _style: &str, cell: GlyphCell, px: u32) -> Option<ColorImage> {

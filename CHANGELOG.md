@@ -4,6 +4,96 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a custom paper chosen in a driver's dialog is reported as custom
+
+- `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
+  a side or both under no paper number, the custom number, or a number that the driver lists without a size. An app can
+  then keep a custom 210.1 x 297 mm sheet apart from A4, whose sides a driver can round to the same numbers.
+
+### craft-theme, craft-ui-panels: strong field edges in High contrast, and a name for the title bar of a floating window
+
+- In High contrast, `line.control_edge` has a 3:1 minimum on the panel, raised and sunken surfaces, on the chrome and on each bar
+  that a theme sets. This strengthens the edges of fields and selects, as well as slider grooves. The new minimum does not apply in
+  Standard contrast.
+- A user's accent now preserves a theme's pinned `line.border` and `line.divider` when one of its bars uses the accent.
+- The title bar of a floating window that paints no title now has the window's name for assistive technology, and its menu
+  button starts with that name. `TitleRow::spoken` sets the accessible name of a row that paints no title.
+
+### craft-behavior, craft-ui-contract, craft-ui-panels, craft-ui-patterns: hidden tab strips, and a lock that holds the sizes
+
+- A tab group can hide its tab strip and give the room to the shown panel (`Action::SetTabsHidden`, saved with the
+  layout). A mark in the group's corner shows the strip again, by a click or from the keyboard. The new command
+  `DockCommands::HideTabs` is a toggle, so a shortcut or the command palette does both.
+  `DockConfig::hide_tabs_item` puts Hide Tabs in the panel menu and the tab menu and is off by default. Minimized
+  groups show their strips until restored, and headless groups have no Show Tabs mark.
+- `DockConfig::lock_holds_sizes`, off by default, makes a locked workspace hold its sizes: the dividers and the edges of
+  columns, flyouts and floating windows inside the main window no longer move by the pointer, the keyboard or assistive
+  technology. The panels keep working. Locking with this option commits an active resize of a floating window inside
+  the main window at the size reached.
+  Without it a locked workspace still resizes, as before.
+- The Size command is disabled in menus and the command palette for a layer without a free resize edge. A layer that
+  loses its last free edge during Size mode keeps the size it has, and the mode ends. A drag of a layer's edge also ends
+  at the size it has reached when the layer stops resizing by that edge; before, it went on until the release.
+- `PlacementChange::resizes` tells a resize of a layer from a move, also for a change by keys.
+- For a host that shows the parts of a dock itself: `DockGroup::tabs_hidden`, `Divider::held`, `Flyout::hold_size`, and
+  `hold_sizes` of `SplitArea`, `DockColumn`, `IconicColumn` and `StackSections`.
+
+### craft-font-manager: a search field in the Glyphs panel
+
+- `GlyphsPanel::search` takes the text of a search field over the grid. As the text is typed the grid lists the glyphs
+  of the shown category that match: a character, its code point (`U+0041` or `0041`), a glyph ID (`36` or `gid 36`) or a
+  part of a glyph name. A space alone leaves the grid unfiltered. `U+0020` finds the space. The best match is selected.
+  Up, Down, Page Up, Page Down and Enter go from the field to the grid. Enter inserts the selected match, and Escape
+  empties the field. Without a search binding the panel has no search field.
+- `GlyphSource::names` gives the panel a function that fills a `GlyphNames` with the glyph IDs and names of a face. The
+  panel runs it as a host job and keeps the names of the four most recently searched faces. A source without it is
+  searched by character and code point, and by the ID of a glyph that no character maps to.
+
+### craft-platform, craft-win32, craft-appkit: more facts about the system for a problem report
+
+- `diagnostics::FactReader::system` reads the macOS build number, whether the build runs translated, the package kind,
+  Flatpak permissions, missing printing programs, the computer model, the virtual machine or container, the displays with
+  their usable areas, the Linux desktop with its version, and the versions of the desktop portals.
+- `diagnostics::FactReader::folder` tells the kind of place that a file is in, its file system and free space, and whether
+  it is read-only or not downloaded. The answer holds no path.
+- Each fact has a time limit of 2 seconds. One without an answer says so, and a question that never ends keeps one thread:
+  the next question of its kind is not asked until it does.
+- The `diagnostics` feature now also uses `zbus` and `x11rb` on Linux, and AppKit and Core Graphics on macOS.
+- New in craft-win32: `display::screens`, `system::is_arm64`, `volume::of_path` and `volume::NoPrompts`. New in
+  craft-appkit: `sysctl`.
+
+### craft-guard, craft-model-store: work with a memory limit, and the AI models that a program has installed
+
+- `craft-guard` is a new crate. It works out how much memory a job may use before anything is loaded, and runs work in a
+  process of its own, which it ends when the process uses too much memory, gives nothing for too long or takes too much
+  time. It runs on Linux, macOS and Windows.
+- `craft-model-store` is a new crate. It keeps a private folder for each AI model of a program, and downloads models in a
+  worker process, with the size and SHA-256 of each file checked before the model takes its place. A download that was cut
+  off goes on from where it stopped.
+- `craft` has them as the features `guard` and `model-store`.
+- `craft-memory` gives the installed memory with `installed` and the memory of another process with `held_by`. On Linux it
+  also reads the memory of a program whose name is not UTF-8.
+- `craft-owner-only` has `create_private_dir_where_kept`, `create_private_dir_all_where_kept` and
+  `restrict_to_owner_where_kept` on Linux and other Unix systems too.
+- `craft-win32` has `job::MemoryJob`, which limits the memory of a child process, and `disk::free_space`. `craft-appkit` has
+  `process::memory_footprint`. `craft-naming` makes `is_device_name` public.
+
+### craft-settings: an empty or cut-off settings file is restored from its backup
+
+- A store that finds `config.toml` blank or not valid TOML takes the values from `config.toml.bak` and writes them back.
+  Before, it used the defaults, and later saves replaced the good backup.
+- `LoadReport::restored_from` names the backup that was used, and `has_problems()` is then true, so an app can show it.
+  Code that builds a `LoadReport` by hand has to set the new field.
+- When the backup cannot be read, is from a newer build or cannot be migrated, the store is read-only and leaves both
+  files as they are.
+- A `config.toml` that is not UTF-8, as one cut off inside a character, is handled as a damaged file. Before, the store
+  was read-only.
+- A store does not move aside a good file that another process has just written in place of a damaged one.
+- `SettingsFiles::replace_damaged` keeps the damaged file in place until the new one is written, so a save that fails or is
+  interrupted leaves a file that the next start restores. The default moves the file aside and then writes, as before.
+- craft-theme-editor keeps the theme drafts of a window when the settings file is found blank while the app runs.
+- craft-font-marks reads the backup of a font library file that is blank or damaged.
+
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
 
 - `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
@@ -17,6 +107,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `model-list-check` (feature `check`) asks the hosts about each address, size, SHA-256 and license text, and can
   download every file to its end without storing it. A workflow runs it every day.
 - The list has two entries. Both are candidates, so `Entry::is_offered` is `false` for them.
+- The crate does not turn on `serde_json`'s feature `raw_value`, with which other crates of the same build read some
+  objects of a file as another value.
 
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
@@ -150,6 +242,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - When a file with a damaged package link holds one picture with data for each frame of the track, extra elements
   without data are skipped. Before, each one moved the later pictures by a frame.
+
+### craft-platform: crash and log files are bounded and hold no paths from panics
+
+- The crash log of a day is at most two files of 512 KiB, `crash-<day>.log` and `crash-<day>.1.log` with the entries
+  before it. Cleanup runs in `logs::crash::install` and with the first entry in a day's file. It removes files more
+  than a week away and cuts longer files down to their latest entries. The files of the nearest other day with an
+  entry stay at any age.
+- Panics that take turns are reported once a minute each, for up to 32 different panics. A panic is reported again on a
+  new day.
+- The paths in a panic's message are replaced by `<path>` in the crash log, the log, `take_last` and `Panicked::message`.
+  `logs::crash::record` replaces them too. Relative paths stay.
+- `logs::format_line` writes line breaks and other control characters as escapes (`\n`, `\u{1b}`), so each record is one
+  line. A test that expects a line break in a record has to change. A crash log entry has its head and message on one
+  line each.
+- On native targets, `logs::AppLogger::log_paths` and `logs::crash::log_paths` give the log files of this run and of
+  earlier ones. A log that was handed over is in neither list while its run goes on.
+- `logs::AppLogger::take_back` returns `false` also when the instance that took the lock has ended, since `<app>.log` is
+  then its log. Before, it returned `true` while the records went to `<app>.1.log`.
 
 ### craft-platform: long file lists, x32 libraries and opened files
 

@@ -381,6 +381,10 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     first_alone: bool,
     /// The area shows no divider ([`Self::without_dividers`]).
     bare: bool,
+    /// Whether the area's dividers hold the sizes ([`divider::Divider::held`]), as a locked layout asks
+    /// ([`DockConfig::lock_holds_sizes`]). A pair's fold button still works. Off by default.
+    #[prop]
+    hold_sizes: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -404,6 +408,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             asked: None,
             first_alone: false,
             bare: false,
+            hold_sizes: false,
         }
         .label(label)
     }
@@ -820,7 +825,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let (sizes, rtl, side) = (self.sizes_of(cx.style), cx.flow.is_rtl(), cx.style.fold);
         let frames = self.frames_of(cx.ui.ctx(), cx.id, layout, rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
-            let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
+            let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl).held(self.hold_sizes);
             let hint = self.source_hint.and_then(|source_hint| source_hint(&SourceKind::Divider(DividerKind::Split(handle.path.clone()))));
             let part = divider::declare(cx, rect, HANDLE, at as u64, &divider);
             if let Some(hint) = hint {
@@ -859,7 +864,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let mut edited = false;
         let mut dividers = Vec::with_capacity(frames.handles.len());
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
-            if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
+            // The press can arrive in the pass that starts to hold the sizes, over the divider the last pass declared.
+            if !self.hold_sizes && cx.part(HANDLE.at(at as u64)).press.double_pressed() {
                 self.reset = Some(handle.path.clone());
             }
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
@@ -867,7 +873,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             if folded && handle.path.is_empty() {
                 continue;
             }
-            let divider = divider_of(handle, *range, rect, &sizes, rtl);
+            let divider = divider_of(handle, *range, rect, &sizes, rtl).held(self.hold_sizes);
             dividers.push((at as u64, divider));
             let dragged = divider::pointer(cx, HANDLE, at as u64, &divider);
             if let Some(Drag::Start(_)) = dragged {
@@ -886,6 +892,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                     // only Release, at the button-up position even if the pointer has since moved away.
                     let press = cx.part(HANDLE.at(at as u64)).press;
                     if cx.gesture().is_some()
+                        && !self.hold_sizes
                         && let craft_behavior::PressPhase::Release { pos, .. } = press.phase
                         && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, divider.along(rect, rtl, pos) - divider.at)
                     {
@@ -952,7 +959,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let name = given.as_ref().map_or_else(|| words.resize.as_str(), Label::as_str);
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, layout, rect, &sizes, rtl);
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
-            let divider = divider_of(handle, *range, rect, &sizes, rtl);
+            let divider = divider_of(handle, *range, rect, &sizes, rtl).held(self.hold_sizes);
             let node = divider::describe(access, HANDLE, at as u64, &divider, name, sizes.step);
             // The node the area's divider source names (`SplitAreaOutput::dividers`) carries the host's whole key.
             if let Some(key) = self.source_key.and_then(|source_key| source_key(&SourceKind::Divider(DividerKind::Split(handle.path.clone())))) {
