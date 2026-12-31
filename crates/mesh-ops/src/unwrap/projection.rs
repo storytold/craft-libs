@@ -1,58 +1,14 @@
 use glam::DVec2;
 
-use super::Chart;
-use crate::Mesh;
+use super::{Chart, FACES};
+use crate::exact::{orientation, products_sign};
+use crate::mesh::{try_copy, try_push, try_with_capacity};
+use crate::{Mesh, Result};
 
 #[cfg(test)]
 thread_local! {
     static QUERY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static OVERLAP_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Returns the exact sign of `(b - a).perp_dot(p - a)`, or NaN for non-finite input.
-/// Products must neither overflow nor underflow `f64`.
-fn orientation(a: DVec2, b: DVec2, p: DVec2) -> f64 {
-    let fast = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-    let magnitude = ((b.x - a.x) * (p.y - a.y)).abs() + ((b.y - a.y) * (p.x - a.x)).abs();
-    if fast.is_nan() || !magnitude.is_finite() {
-        return f64::NAN;
-    }
-    if fast.abs() > 1e-15 * magnitude {
-        return fast.signum();
-    }
-    exact_sign(&[(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)], 0.0)
-}
-
-/// Returns the exact sign of `constant` plus up to six products.
-/// Products must neither overflow nor underflow `f64`.
-fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
-    let mut expansion = [0.0f64; 13];
-    let mut len = 0;
-    let terms = products.iter().take(6).flat_map(|&(x, y)| {
-        let product = x * y;
-        [x.mul_add(y, -product), product]
-    });
-    for term in terms.chain([constant]) {
-        let mut q = term;
-        let mut kept = 0;
-        for k in 0..len {
-            let e = expansion[k];
-            let sum = q + e;
-            let virtual_e = sum - q;
-            let h = (q - (sum - virtual_e)) + (e - virtual_e);
-            if h != 0.0 {
-                expansion[kept] = h;
-                kept += 1;
-            }
-            q = sum;
-        }
-        if q != 0.0 && kept < expansion.len() {
-            expansion[kept] = q;
-            kept += 1;
-        }
-        len = kept;
-    }
-    expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
 struct Cone {
@@ -175,14 +131,14 @@ fn projection_center(triangles: &[[DVec2; 3]]) -> DVec2 {
         .map_or(DVec2::ZERO, |(_, center)| center)
 }
 
-fn build(order: &mut [usize], offset: usize, triangles: &[[DVec2; 3]], nodes: &mut Vec<Node>, center: DVec2) -> usize {
+fn build(order: &mut [usize], offset: usize, triangles: &[[DVec2; 3]], nodes: &mut Vec<Node>, center: DVec2) -> Result<usize> {
     let (lo, hi) = order
         .iter()
         .map(|i| bounds(&triangles[*i]))
         .fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
     let index = nodes.len();
     let (axis, local_lo, local_hi) = oriented_bounds(order, triangles);
-    nodes.push(Node {
+    let node = Node {
         lo,
         hi,
         range: offset..offset + order.len(),
@@ -191,18 +147,19 @@ fn build(order: &mut [usize], offset: usize, triangles: &[[DVec2; 3]], nodes: &m
         axis,
         local_lo,
         local_hi,
-    });
+    };
+    try_push(nodes, node, "the overlap search tree")?;
     if order.len() > 8 {
         let axis = usize::from(hi.y - lo.y > hi.x - lo.x);
         let centroid = |i: usize| triangles[i].iter().map(|p| p[axis]).sum::<f64>();
         let middle = order.len() / 2;
         order.select_nth_unstable_by(middle, |a, b| centroid(*a).total_cmp(&centroid(*b)));
         let (left, right) = order.split_at_mut(middle);
-        let a = build(left, offset, triangles, nodes, center);
-        let b = build(right, offset + middle, triangles, nodes, center);
+        let a = build(left, offset, triangles, nodes, center)?;
+        let b = build(right, offset + middle, triangles, nodes, center)?;
         nodes[index].children = Some((a, b));
     }
-    index
+    Ok(index)
 }
 
 /// Node visits and triangle pair tests allowed for one chart of `faces` triangles:
@@ -241,7 +198,7 @@ fn line_side(p: DVec2, center: DVec2, ray: DVec2, bound: f64) -> f64 {
     } else if value.abs() > line_margin(p, center, ray, bound) {
         value.signum()
     } else {
-        exact_sign(&[(ray.x, p.y), (-ray.x, center.y), (-ray.y, p.x), (ray.y, center.x)], -bound)
+        products_sign([(ray.x, p.y), (-ray.x, center.y), (-ray.y, p.x), (ray.y, center.x)], -bound)
     }
 }
 
@@ -319,13 +276,13 @@ fn query(node: usize, face: usize, triangles: &[[DVec2; 3]], order: &[usize], no
     }
 }
 
-pub(super) fn overlapping_faces(mesh: &Mesh, chart: &Chart, faces: &[usize]) -> Vec<usize> {
+pub(super) fn overlapping_faces(mesh: &Mesh, chart: &Chart, faces: &[usize]) -> Result<Vec<usize>> {
     overlapping_faces_impl(mesh, chart, faces, None)
 }
 
-pub(super) fn overlapping_faces_with_budget(mesh: &Mesh, chart: &Chart, faces: &[usize], budget: &mut usize) -> Vec<usize> {
+pub(super) fn overlapping_faces_with_budget(mesh: &Mesh, chart: &Chart, faces: &[usize], budget: &mut usize) -> Result<Vec<usize>> {
     if *budget == 0 {
-        return faces.to_vec();
+        return try_copy(faces, FACES);
     }
     if faces.len() < 2 {
         return overlapping_faces(mesh, chart, faces);
@@ -333,27 +290,35 @@ pub(super) fn overlapping_faces_with_budget(mesh: &Mesh, chart: &Chart, faces: &
     overlapping_faces_impl(mesh, chart, faces, Some(budget))
 }
 
-fn overlapping_faces_impl(mesh: &Mesh, chart: &Chart, faces: &[usize], budget: Option<&mut usize>) -> Vec<usize> {
+fn overlapping_faces_impl(mesh: &Mesh, chart: &Chart, faces: &[usize], budget: Option<&mut usize>) -> Result<Vec<usize>> {
     if faces.len() < 2 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let (source_faces, triangles): (Vec<usize>, Vec<[DVec2; 3]>) = faces
-        .iter()
-        .filter_map(|f| {
-            let t = mesh.tri(*f).unwrap_or([0; 3]).map(|i| chart.local(mesh.positions[i]));
-            (orientation(t[0], t[1], t[2]) != 0.0).then_some((*f, t))
-        })
-        .unzip();
+    let (mut source_faces, mut triangles) = (Vec::new(), Vec::new());
+    for &f in faces {
+        let t = mesh.tri(f).unwrap_or([0; 3]).map(|i| chart.local(mesh.positions[i]));
+        if orientation(t[0], t[1], t[2]) != 0.0 {
+            try_push(&mut source_faces, f, FACES)?;
+            try_push(&mut triangles, t, "projected triangles")?;
+        }
+    }
     if triangles.len() < 2 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let mut order: Vec<usize> = (0..triangles.len()).collect();
+    let mut order: Vec<usize> = try_with_capacity(triangles.len(), FACES)?;
+    order.extend(0..triangles.len());
     let mut nodes = Vec::new();
     let center = projection_center(&triangles);
-    let root = build(&mut order, 0, &triangles, &mut nodes, center);
+    let root = build(&mut order, 0, &triangles, &mut nodes, center)?;
     let mut local_budget = work_budget(triangles.len());
     let budget = budget.unwrap_or(&mut local_budget);
-    (0..triangles.len()).filter(|face| query(root, *face, &triangles, &order, &nodes, budget)).map(|face| source_faces[face]).collect()
+    let mut overlapping = Vec::new();
+    for (face, &source) in source_faces.iter().enumerate() {
+        if query(root, face, &triangles, &order, &nodes, budget) {
+            try_push(&mut overlapping, source, FACES)?;
+        }
+    }
+    Ok(overlapping)
 }
 
 #[cfg(test)]
@@ -376,7 +341,7 @@ mod tests {
         let count = 10_000;
         let triangles = nearly_welded_fan(count);
         let positions: Vec<_> = triangles.iter().flatten().map(|p| p.as_vec2().extend(0.0)).collect();
-        let ids = crate::unwrap::weld_ids(&positions);
+        let ids = crate::unwrap::try_weld_ids(&positions).unwrap();
         assert!(ids.as_chunks::<3>().0.iter().all(|face| face[0] == ids[0]));
         assert_bounded_query_work(&triangles);
     }
@@ -456,7 +421,7 @@ mod tests {
         let mut order: Vec<_> = (0..triangles.len()).collect();
         let mut nodes = Vec::new();
         let center = projection_center(triangles);
-        let root = build(&mut order, 0, triangles, &mut nodes, center);
+        let root = build(&mut order, 0, triangles, &mut nodes, center).unwrap();
         let flagged = (0..triangles.len()).filter(|face| query(root, *face, triangles, &order, &nodes, &mut budget)).collect();
         (flagged, budget)
     }
@@ -470,7 +435,7 @@ mod tests {
         let mut order: Vec<_> = (0..count).collect();
         let mut nodes = Vec::new();
         let center = projection_center(triangles);
-        let root = build(&mut order, 0, triangles, &mut nodes, center);
+        let root = build(&mut order, 0, triangles, &mut nodes, center).unwrap();
         QUERY_WORK.with(|work| work.set(0));
         for face in 0..count {
             assert!(!query(root, face, triangles, &order, &nodes, &mut unlimited()), "overlapping face {face}");
@@ -484,7 +449,7 @@ mod tests {
         let mut order: Vec<_> = (0..triangles.len()).collect();
         let mut nodes = Vec::new();
         let center = projection_center(triangles);
-        let root = build(&mut order, 0, triangles, &mut nodes, center);
+        let root = build(&mut order, 0, triangles, &mut nodes, center).unwrap();
         for face in 0..triangles.len() {
             let expected = (face + 1..triangles.len()).any(|other| intersects(&triangles[face], &triangles[other]));
             assert_eq!(query(root, face, triangles, &order, &nodes, &mut unlimited()), expected, "face {face}: {:?}", triangles[face]);

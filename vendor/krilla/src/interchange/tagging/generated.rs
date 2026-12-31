@@ -132,6 +132,10 @@ pub enum TagKind {
     Strong(Tag<kind::Strong>),
     /// Encloses content that is emphasized, most commonly *italic* text.
     Em(Tag<kind::Em>),
+    /// An application-defined structure type with its own name, written as a
+    /// role-mapped type that stands for a standard one. Build it with
+    /// [`TagKind::custom`].
+    Custom(CustomTag),
 }
 
 impl TagKind {
@@ -177,6 +181,7 @@ impl TagKind {
             Self::Title(tag) => tag.as_any(),
             Self::Strong(tag) => tag.as_any(),
             Self::Em(tag) => tag.as_any(),
+            Self::Custom(tag) => tag.as_any(),
         }
     }
 
@@ -223,6 +228,7 @@ impl TagKind {
             Self::Title(tag) => tag.as_any_mut(),
             Self::Strong(tag) => tag.as_any_mut(),
             Self::Em(tag) => tag.as_any_mut(),
+            Self::Custom(tag) => tag.as_any_mut(),
         }
     }
 

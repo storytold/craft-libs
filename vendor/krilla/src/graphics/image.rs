@@ -26,6 +26,7 @@ use crate::chunk_container::ChunkContainer;
 use crate::configure::ValidationError;
 use crate::error::KrillaError;
 use crate::graphics::color::device_n::DeviceNSpace;
+use crate::graphics::color::separation::SeparationSpace;
 use crate::graphics::color::DEVICE_GRAY;
 use crate::graphics::color::{cmyk, luma, rgb, ColorSpace as PdfColorSpace, SpecialColorSpace};
 use crate::graphics::icc::{GenericICCProfile, ICCBasedColorSpace, ICCProfile};
@@ -63,7 +64,8 @@ pub enum ImageColorspace {
     Cmyk,
     /// The DeviceN color space that [`CustomImage::device_n_space`] returns: one sample per
     /// colorant, in the space's colorant order, 0 = no ink. Only for [`CustomImage`]; an ICC
-    /// profile is ignored.
+    /// profile is ignored. An image that returns a [`CustomImage::separation_space`] has one
+    /// sample per pixel in that Separation color space instead.
     DeviceN,
 }
 
@@ -248,8 +250,17 @@ pub trait CustomImage: Hash + Clone + Send + Sync + 'static {
     /// Return the color space of the image.
     fn color_space(&self) -> ImageColorspace;
     /// Return the DeviceN color space of the image. Required when [`Self::color_space`]
-    /// returns [`ImageColorspace::DeviceN`], ignored otherwise.
+    /// returns [`ImageColorspace::DeviceN`] and [`Self::separation_space`] returns `None`,
+    /// ignored otherwise.
     fn device_n_space(&self) -> Option<DeviceNSpace> {
+        None
+    }
+    /// Return the Separation color space of an image in the tints of one colorant: one sample
+    /// per pixel, 0 = no ink. Read only when [`Self::color_space`] returns
+    /// [`ImageColorspace::DeviceN`], and used in place of [`Self::device_n_space`]. Its tint
+    /// transform is an exponential function, which PDF/A allows, and its fallback color can be
+    /// RGB, gray or CMYK.
+    fn separation_space(&self) -> Option<SeparationSpace> {
         None
     }
 }
@@ -260,8 +271,8 @@ struct ImageMetadata {
     has_alpha: bool,
     bits_per_component: BitsPerComponent,
     icc: Option<GenericICCProfile>,
-    /// The space of an [`ImageColorspace::DeviceN`] image.
-    device_n: Option<DeviceNSpace>,
+    /// The DeviceN or Separation space of an [`ImageColorspace::DeviceN`] image.
+    inks: Option<SpecialColorSpace>,
 }
 
 impl ImageMetadata {
@@ -270,7 +281,11 @@ impl ImageMetadata {
             ImageColorspace::Luma => 1,
             ImageColorspace::Rgb => 3,
             ImageColorspace::Cmyk => 4,
-            ImageColorspace::DeviceN => self.device_n.as_ref().map_or(0, |s| s.colorants().len()),
+            ImageColorspace::DeviceN => match &self.inks {
+                Some(SpecialColorSpace::DeviceN(s)) => s.colorants().len(),
+                Some(SpecialColorSpace::Separation(_)) => 1,
+                None => 0,
+            },
         }
     }
 }
@@ -412,14 +427,17 @@ impl Image {
             icc: image
                 .icc_profile()
                 .and_then(|d| get_icc_profile_type(d, image.color_space())),
-            device_n: None,
+            inks: None,
         };
         if metadata.color_space == ImageColorspace::DeviceN {
-            metadata.device_n = Some(
-                image
-                    .device_n_space()
-                    .ok_or("DeviceN image without a DeviceN space")?,
-            );
+            metadata.inks = Some(match image.separation_space() {
+                Some(space) => SpecialColorSpace::Separation(space),
+                None => SpecialColorSpace::DeviceN(
+                    image
+                        .device_n_space()
+                        .ok_or("DeviceN image without a DeviceN space")?,
+                ),
+            });
         }
 
         // Checked: 32 DeviceN components at 16 bits overflow `u32` at about 67 megapixels.
@@ -476,7 +494,7 @@ impl Image {
             bits_per_component: BitsPerComponent::Eight,
             color_space: ImageColorspace::Rgb,
             icc: None,
-            device_n: None,
+            inks: None,
         };
 
         Self(Arc::new(ImageRepr {
@@ -569,10 +587,8 @@ impl Image {
                     }
                     Some(cs) => cs.into(),
                 },
-                ImageColorspace::DeviceN => match &self.0.metadata.device_n {
-                    Some(space) => {
-                        PdfColorSpace::Special(SpecialColorSpace::DeviceN(space.clone()))
-                    }
+                ImageColorspace::DeviceN => match &self.0.metadata.inks {
+                    Some(space) => PdfColorSpace::Special(space.clone()),
                     // `from_custom` refuses a DeviceN image without a space.
                     None => luma::color_space(sc.serialize_settings().no_device_cs).into(),
                 },
@@ -688,6 +704,12 @@ fn png_metadata(data: &[u8]) -> Result<ImageMetadata, String> {
         return Err("image is too large".to_string());
     }
     let info = reader.info();
+    // Craft patch: `png` panics when it expands a palette that ends inside a color.
+    if info.color_type == ColorType::Indexed
+        && info.palette.as_ref().is_some_and(|p| p.len() % 3 != 0)
+    {
+        return Err("image palette ends inside a color".to_string());
+    }
 
     let size = (info.width, info.height);
     let (color_type, bit_depth) = reader.output_color_type();
@@ -717,7 +739,7 @@ fn png_metadata(data: &[u8]) -> Result<ImageMetadata, String> {
         bits_per_component,
         color_space: image_color_space,
         icc,
-        device_n: None,
+        inks: None,
     })
 }
 
@@ -797,7 +819,7 @@ fn jpeg_metadata(data: &[u8]) -> Result<ImageMetadata, String> {
         bits_per_component: BitsPerComponent::Eight,
         color_space: image_color_space,
         icc,
-        device_n: None,
+        inks: None,
     })
 }
 
@@ -863,7 +885,7 @@ fn gif_metadata(data: &[u8]) -> Result<ImageMetadata, String> {
         size: (size.width as u32, size.height as u32),
         color_space: ImageColorspace::Rgb,
         icc: None,
-        device_n: None,
+        inks: None,
     })
 }
 
@@ -883,7 +905,7 @@ fn webp_metadata(data: &[u8]) -> Result<ImageMetadata, String> {
         size,
         color_space,
         icc,
-        device_n: None,
+        inks: None,
     })
 }
 

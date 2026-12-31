@@ -33,6 +33,7 @@ pub use crate::desktop::{Backend, Desktop, DesktopKind};
 pub use crate::layout::LayoutWatch;
 use crate::{Layout, Prefix, layout};
 pub use craft_host::target::{Os, Runtime, WindowKind};
+use std::sync::{Mutex, PoisonError};
 
 /// Whether KDE, COSMIC, Xfce, Cinnamon, MATE and X11 window managers, which draw their own frame,
 /// get the app's bar by default. Set to `false` for [`Frame::Native`] on those desktops instead;
@@ -105,6 +106,16 @@ pub struct MacInset {
 }
 
 impl MacInset {
+    /// The inset in the points of an interface at `zoom`: AppKit does not scale the lights with the interface, so at a
+    /// zoom of 2 they take half as many of its points. A zoom that is not a positive number leaves it as it is.
+    pub fn at_zoom(mut self, zoom: f32) -> Self {
+        if zoom.is_finite() && zoom > 0.0 {
+            self.leading /= zoom;
+            self.centre_from_top /= zoom;
+        }
+        self
+    }
+
     /// The inset with the lights at the right end when `right`.
     pub fn with_lights_right(mut self, right: bool) -> Self {
         self.lights_right = right;
@@ -203,6 +214,7 @@ fn decide_with(inputs: &Inputs<'_>, layout: &dyn Fn(DesktopKind) -> Layout) -> D
             captions.family = family;
         }
         if let Some(parsed) = caption_layout.map(Layout::parse).filter(Layout::is_usable) {
+            remember_caption_layout(&parsed);
             captions.layout = parsed;
         }
     }
@@ -277,6 +289,22 @@ pub fn decide_for_family(prefix: Prefix, backend: Backend, pref: TitleBarPref, f
 /// [`decide_for`] for a window of `kind`.
 pub fn decide_for_kind(prefix: Prefix, backend: Backend, kind: WindowKind, pref: TitleBarPref) -> Decision {
     decide_for_inputs(prefix, backend, kind, pref, None)
+}
+
+/// The caption layouts a `<PREFIX>_CAPTION_LAYOUT` override set in a decision, each once.
+static APPLIED_CAPTION_LAYOUTS: Mutex<Vec<Layout>> = Mutex::new(Vec::new());
+
+/// The caption layouts `<PREFIX>_CAPTION_LAYOUT` overrides have set in this process. [`LayoutWatch::new`] keeps a
+/// decision's layout that is one of them.
+pub(crate) fn applied_caption_layouts() -> Vec<Layout> {
+    APPLIED_CAPTION_LAYOUTS.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn remember_caption_layout(layout: &Layout) {
+    let mut applied = APPLIED_CAPTION_LAYOUTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if !applied.contains(layout) {
+        applied.push(layout.clone());
+    }
 }
 
 fn decide_for_inputs(prefix: Prefix, backend: Backend, kind: WindowKind, pref: TitleBarPref, app_family: Option<CaptionFamily>) -> Decision {
@@ -355,6 +383,21 @@ impl From<&crate::Frame> for Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_applied_caption_layout_overrides_are_recorded_once() {
+        let applied = "maximize:close,minimize";
+        let unused = "minimize,close:maximize";
+        for _ in 0..2 {
+            assert_eq!(captions(decided(TitleBarPref::Integrated, None, Some(applied))).layout, Layout::parse(applied));
+        }
+        assert_eq!(decided(TitleBarPref::System, None, Some(unused)), Frame::Native);
+
+        let applied = Layout::parse(applied);
+        let recorded = applied_caption_layouts();
+        assert_eq!(recorded.iter().filter(|layout| **layout == applied).count(), 1);
+        assert!(!recorded.contains(&Layout::parse(unused)));
+    }
 
     fn decided(pref: TitleBarPref, style: Option<&str>, layout: Option<&str>) -> Frame {
         let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };

@@ -6,11 +6,12 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::layer_room;
 use craft_ui::contract::{Bind, CommandSet, LeastWidth, Overlay, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState};
+use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState, PaletteView, SeeAll};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{self, CommandRef, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::env::{Label, WordTemplate};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::focus::egui_focused;
 use craft_ui::testing::{Fixture, Registry, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -594,6 +595,53 @@ fn painted(fixture: &Fixture, text: &str) -> usize {
     fixture.texts().iter().filter(|painted| painted.text == text).count()
 }
 
+/// A result shows every shortcut of its command, the first at the end of the row.
+#[trial]
+fn a_result_shows_every_shortcut_of_its_command() {
+    let keys = ["Cmd+Shift+F1", "F2"];
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(CommandRef::from(TrialCommand::Rotate).key(), keys.iter().map(|key| (*key).to_owned()).collect()));
+    let (mut fixture, ..) = palette(vec![HelpEntry::new(TrialCommand::Rotate, "Rotate")], false);
+    fixture.overrides(Arc::new(overrides)).settle();
+    fixture.type_text("rot").settle();
+    let platform = craft_keymap::egui::platform(fixture.ctx());
+    let chords = keys.map(|key| craft_keymap::Chord::parse(key).expect("a chord"));
+    let drawn = chords.map(|chord| chord.display(platform));
+    let left = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.left());
+    let first = left(&fixture, &drawn[0]).expect("the first shortcut");
+    let second = left(&fixture, &drawn[1]).expect("the second shortcut");
+    assert!(second < first, "the first shortcut ends the row");
+    let row = fixture.by_role(Role::LIST_BOX_OPTION)[0].node;
+    let spoken = chords.map(|chord| chord.spoken(platform));
+    assert_eq!(fixture.tree().shortcut_of(row), Some(spoken.join(", ").as_str()), "a screen reader hears every shortcut");
+}
+
+/// A long name shows whole beside the first shortcut: the further shortcuts drop out before the name is cut.
+#[trial]
+fn a_long_result_name_shows_whole_before_its_further_shortcuts() {
+    let long = "Rotate the selected objects around their centers";
+    let keys = ["Cmd+Shift+F1", "Cmd+Shift+F2", "Cmd+Shift+F3", "Cmd+Shift+F4", "Cmd+Shift+F5", "Cmd+Shift+F6"];
+    let platform = |fixture: &Fixture| craft_keymap::egui::platform(fixture.ctx());
+    // The shortcuts a result with `keys` shows, and the width of its name.
+    let shown_with = |keys: &[&str]| {
+        let mut overrides = craft_keymap::Overrides::new();
+        assert!(overrides.insert(CommandRef::from(TrialCommand::Rotate).key(), keys.iter().map(|key| (*key).to_owned()).collect()));
+        let (mut fixture, ..) = palette(vec![HelpEntry::new(TrialCommand::Rotate, long)], false);
+        fixture.overrides(Arc::new(overrides)).settle();
+        fixture.type_text("rot").settle();
+        let shown = keys.iter().filter(|key| painted(&fixture, &craft_keymap::Chord::parse(key).expect("a chord").display(platform(&fixture))) == 1);
+        let shown = shown.count();
+        let name = fixture.texts().iter().find(|run| run.text == long).expect("the whole name");
+        assert!(!name.elided && name.clip.expand(0.5).contains_rect(name.rect), "the name is cut: {name:?}");
+        (shown, name.rect.width())
+    };
+    let (one, whole) = shown_with(&keys[..1]);
+    assert_eq!(one, 1);
+    let (shown, name) = shown_with(&keys);
+    assert!((name - whole).abs() < 0.5, "the name is {name} wide of {whole}");
+    assert!((1..keys.len()).contains(&shown), "{shown} shortcuts show");
+}
+
 #[trial]
 fn a_result_list_is_capped_at_the_limit_and_keeps_the_active_result_in_the_last_row() {
     let entries: Vec<HelpEntry> = (0..60).map(|n| entry(&format!("cap{n}"), &format!("Alpha {n:02}"))).collect();
@@ -896,4 +944,335 @@ fn the_palette_width_follows_its_own_size_not_the_paragraph_line() {
     let wider = width(&[("size.palette.width", 640.0)]);
     assert!((short_paragraphs - standard).abs() <= 0.5, "a shorter paragraph line leaves the palette's width: {standard} then {short_paragraphs}");
     assert!(wider > standard + 100.0, "a wider palette size widens the box: {standard} then {wider}");
+}
+
+/// The docked face leaves the focus with the window and lists nothing until the user types; a pick closes it, takes the
+/// focus off the field and runs the command, and the query is there again at the next opening.
+#[trial]
+fn the_docked_face_takes_no_focus_lists_only_matches_and_keeps_its_query() {
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, trial_entries(), None, None, true);
+    fixture.settle();
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "no layer opens");
+    assert_eq!(egui_focused(fixture.ctx()), None, "opening leaves the focus where it was");
+    assert!(rows(&fixture).is_empty(), "an empty query lists nothing");
+
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("Flip").settle();
+    assert!(rows(&fixture)[0].0.starts_with("Flip"));
+    let _ = take_output(fixture.ctx());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*picked.borrow(), Some(CommandRef::from(TrialCommand::Flip)));
+    assert!(!open.get(), "the pick closed the panel");
+    assert_eq!(egui_focused(fixture.ctx()), None, "the field gave the focus up");
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(TrialCommand::Flip)).count(), 1, "it ran once: {fired:?}");
+
+    open.set(true);
+    fixture.settle();
+    assert!(rows(&fixture)[0].0.starts_with("Flip"), "the query came back with its match");
+}
+
+/// With the caret in the docked search field, an edit command the user picks reaches the window, not the field: it comes
+/// out as the app's command, and the rows follow the app's states rather than the field's selection. Guards against the
+/// docked face firing while the field still holds the focus, which gave the command to the search text.
+#[trial]
+fn the_docked_face_sends_a_picked_edit_command_to_the_window_not_its_search_field() {
+    let entries = vec![
+        HelpEntry::new(EditCommands::Undo, "Undo").with_path(["Edit"]),
+        HelpEntry::new(EditCommands::SelectAll, "Select All").with_path(["Edit"]),
+        HelpEntry::new(EditCommands::Copy, "Copy").with_path(["Edit"]),
+    ];
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, entries, None, None, true);
+    for command in [EditCommands::SelectAll, EditCommands::Copy] {
+        fixture.command_state(command, CommandState::new());
+    }
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+
+    // The field holds the caret and no selection: Copy is the app's to enable. Once the user has typed, the field has an
+    // undo step of its own, so an Undo the app disabled lists disabled only when the rows follow the app, not the field.
+    fixture.click_at(field).settle();
+    fixture.type_text("copy").settle();
+    assert!(!disabled(&fixture, "Copy"), "an app-enabled Copy lists enabled while the field has no selection");
+    fixture.key(Key::A, Modifiers::COMMAND).settle();
+    fixture.type_text("undo").settle();
+    assert!(disabled(&fixture, "Undo"), "an app-disabled Undo lists disabled after typing");
+    fixture.command_state(EditCommands::Undo, CommandState::new());
+    fixture.settle();
+
+    for (query, label, command) in [("undo", "Undo", EditCommands::Undo), ("select all", "Select All", EditCommands::SelectAll)] {
+        open.set(true);
+        fixture.settle();
+        fixture.click_at(field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        fixture.type_text(query).settle();
+        assert!(rows(&fixture)[0].0.starts_with(label), "the query lists {label} first: {:?}", rows(&fixture));
+        let _ = take_output(fixture.ctx());
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(CommandRef::from(command)));
+        assert!(!open.get(), "the pick closed the panel");
+        let fired = take_output(fixture.ctx()).fired;
+        assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(command)).count(), 1, "{label} reached the window once: {fired:?}");
+    }
+}
+
+/// A click on a docked result keeps the focus where it was. With another editor holding it, the pick leaves it there:
+/// the palette gives up only its own search field's focus. Guards against the pick surrendering whichever widget has it.
+#[trial]
+fn a_docked_pick_leaves_the_focus_with_another_editor() {
+    let open = Rc::new(Cell::new(true));
+    let note = Rc::new(RefCell::new(String::new()));
+    let (shown_open, shown_note) = (open.clone(), note.clone());
+    let entries = trial_entries();
+    let mut fixture = Fixture::new(move |ui| {
+        craft_ui::text::TextField::new("Note", Bind::bound(&mut *shown_note.borrow_mut())).show(ui);
+        let mut is_open = shown_open.get();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let _ = CommandPalette::new("Commands", &entries, &index, Bind::bound(&mut is_open)).face(PaletteFace::Docked).show(ui);
+        shown_open.set(is_open);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::TEXT_INPUT);
+    let (editor, search) = (fields[0].rect.center(), fields[1].rect.center());
+    fixture.click_at(search).settle();
+    fixture.type_text("Flip").settle();
+    fixture.click_at(editor).settle();
+    let editing = egui_focused(fixture.ctx());
+    assert!(editing.is_some(), "the click put the focus in the editor");
+    let _ = take_output(fixture.ctx());
+
+    let row = fixture.by_role(Role::LIST_BOX_OPTION)[0].rect.center();
+    fixture.click_at(row).settle();
+    assert!(!open.get(), "the click picked the result");
+    assert_eq!(egui_focused(fixture.ctx()), editing, "the editor kept the focus");
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(TrialCommand::Flip)).count(), 1, "it ran once: {fired:?}");
+}
+
+/// A docked palette whose suggestions name no entry lists nothing for an empty query, and an empty query forgets the
+/// row the user was on, so the same query typed again starts at its first result. Guards against the usual first-entries
+/// list under an empty query, and against Enter picking the previous query's row.
+#[trial]
+fn the_docked_face_lists_no_unrelated_commands_and_starts_a_repeated_query_at_its_first_result() {
+    let unknown = (Label::from("Suggested"), vec![CommandRef::from(EditCommands::Paste)]);
+    let (mut fixture, ..) = faced(PaletteFace::Docked, trial_entries(), Some(unknown), None, true);
+    fixture.settle();
+    assert!(rows(&fixture).is_empty(), "suggestions that name no entry list nothing: {:?}", rows(&fixture));
+
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, trial_entries(), None, None, true);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("r").settle();
+    let first = rows(&fixture)[0].0.clone();
+    assert!(rows(&fixture).len() >= 2, "the query lists more than one result: {:?}", rows(&fixture));
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    // The first Escape hides the results, the second clears the query.
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(rows(&fixture).is_empty(), "the cleared query lists nothing: {:?}", rows(&fixture));
+    fixture.type_text("r").settle();
+    assert_eq!(rows(&fixture)[0].0, first);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!open.get(), "the pick closed the panel");
+    let picked = picked.borrow().clone().expect("Enter picked a command");
+    assert!(
+        first.starts_with(if picked == CommandRef::from(TrialCommand::Rotate) { "Rotate" } else { "Crop" }),
+        "the first result {first} was picked, not {picked:?}"
+    );
+}
+
+/// Escape in the docked face's field hides the results, then clears the query, then does nothing; the field keeps the
+/// focus and each step is announced. Hidden results cannot be run, and Down shows them again (storytold/photocraft#26539).
+#[trial]
+fn escape_in_the_docked_face_hides_the_results_then_clears_the_query() {
+    let BoundRig { mut fixture, open, state, picked, .. } = bound_rig(PaletteFace::Docked, false);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    let focused = egui_focused(fixture.ctx());
+    assert!(focused.is_some());
+    let start = rows(&fixture).len();
+    fixture.type_text("Bravo").settle();
+    let _ = take_output(fixture.ctx());
+    // Presses `key` and returns how many rows are listed after it, the query and what was announced.
+    let mut press = |key: Key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(egui_focused(fixture.ctx()), focused, "{key:?} leaves the focus in the field");
+        (rows(&fixture).len(), state.borrow().query.clone(), take_output(fixture.ctx()).announcements)
+    };
+    let said = |announced: &[String], text: &str| announced.iter().any(|said| said.contains(text));
+
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str()), (0, "Bravo"));
+    assert!(said(&announced, "Results hidden"), "{announced:?}");
+    press(Key::Enter);
+    assert!(picked.borrow().is_none(), "Enter runs no hidden row");
+    let (listed, query, announced) = press(Key::ArrowDown);
+    assert_eq!((listed, query.as_str()), (1, "Bravo"));
+    assert!(said(&announced, "1 result"), "{announced:?}");
+
+    press(Key::Escape);
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str()), (start, ""), "the start view is back");
+    assert!(said(&announced, "Search cleared"), "{announced:?}");
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str(), announced.len()), (start, "", 0), "a further Escape does nothing");
+    assert!(open.get(), "Escape never closes the panel");
+}
+
+/// Compact rows: at most as many matches as asked for, each with its innermost menu after the label and no chord; the
+/// active row alone ends in its action word, and the pointer over another row does not make that one active.
+#[trial]
+fn compact_rows_name_the_innermost_menu_and_only_the_active_one_its_action() {
+    let entries: Vec<HelpEntry> = (0..6)
+        .map(|n| entry(&format!("levels{n}"), &format!("Levels {n}")).with_path(["Image", "Adjustments"]).with_action("Open"))
+        .chain([entry("levelsTool", "Levels Tool").with_path(["Tool"]).with_home("").with_action("Select").with_tie_order(1)])
+        .collect();
+    let index = |ui: &Ui, entries: &[HelpEntry]| {
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        SearchIndex::new(&view, entries, &Synonyms::of(&view.words::<SearchWords>()))
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let index = index(ui, &entries);
+        CommandPalette::new("Commands", &entries, &index, Bind::given(true)).compact_rows(4).show(ui);
+    });
+    fixture.settle();
+    fixture.type_text("levels").settle();
+    let listed = names(&fixture);
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert_eq!(listed[0], "Levels 0 Adjustments");
+    let opens = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        fixture.by_role(Role::LIST_BOX_OPTION).iter().map(|row| tree.description_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let open = Some("Open".to_owned());
+    assert_eq!(opens(&fixture), [open.clone(), None, None, None]);
+    assert_eq!(painted(&fixture, "Open"), 1);
+
+    let third = fixture.by_role(Role::LIST_BOX_OPTION)[2].rect.center();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(third)]).settle();
+    assert_eq!(opens(&fixture), [open.clone(), None, None, None], "the pointer leaves the active row");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(opens(&fixture), [None, open, None, None]);
+
+    fixture.type_text(" tool").settle();
+    assert_eq!(names(&fixture), ["Levels Tool"], "an empty home shows no place");
+    assert_eq!(painted(&fixture, "Select"), 1);
+}
+
+type Shared<T> = Rc<RefCell<T>>;
+
+/// The docked face over five entries, with the "see all results" row at `place`.
+fn see_all_rig(place: SeeAll) -> (Fixture, Shared<PaletteState>, Shared<Option<CommandRef>>) {
+    let state = Rc::new(RefCell::new(PaletteState::default()));
+    let picked = Rc::new(RefCell::new(None));
+    let (shown_state, shown_picked) = (state.clone(), picked.clone());
+    let entries: Vec<HelpEntry> = std::iter::once(HelpEntry::new(TrialCommand::Rotate, "Level 1"))
+        .chain((2..=5).map(|n| entry(&format!("level{n}"), &format!("Level {n}"))))
+        .map(|entry| entry.with_path(["Image", "Adjustments"]))
+        .collect();
+    let fixture = Fixture::new(move |ui| {
+        let mut state = shown_state.borrow().clone();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let palette = CommandPalette::new("Commands", &entries, &index, Bind::given(true)).face(PaletteFace::Docked).compact_rows(4);
+        let out = palette.see_all(place).state(Bind::bound(&mut state)).show(ui);
+        *shown_state.borrow_mut() = state;
+        if out.picked.is_some() {
+            *shown_picked.borrow_mut() = out.picked;
+        }
+    });
+    (fixture, state, picked)
+}
+
+/// Enter runs the first row: the results view with the row first, the best match with it last. The view shows three
+/// matches, then all of them, and Back goes one step at a time to the kept query without a list.
+#[trial]
+fn see_all_results_opens_a_view_that_back_leaves_step_by_step() {
+    let (mut fixture, state, picked) = see_all_rig(SeeAll::First);
+    let keys = ["Cmd+Shift+F1", "F2"];
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(CommandRef::from(TrialCommand::Rotate).key(), keys.iter().map(|key| (*key).to_owned()).collect()));
+    fixture.overrides(Arc::new(overrides)).settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("level").settle();
+    let focused = egui_focused(fixture.ctx());
+    let listed = names(&fixture);
+    assert_eq!((listed.len(), listed[0].as_str()), (5, "level - see all results"), "{listed:?}");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(picked.borrow().is_none(), "the row runs nothing");
+    assert_eq!(state.borrow().view, PaletteView::Results);
+    let cards = |fixture: &Fixture| fixture.by_role(Role::LIST_ITEM).len();
+    assert_eq!(cards(&fixture), 3);
+    let tree = fixture.tree();
+    let row = fixture
+        .by_role(Role::LIST_ITEM)
+        .into_iter()
+        .find(|row| tree.name_of(row.node).is_some_and(|name| name.starts_with("Level 1")))
+        .expect("the Level 1 card")
+        .node;
+    let platform = craft_keymap::egui::platform(fixture.ctx());
+    let spoken = keys.map(|key| craft_keymap::Chord::parse(key).expect("a chord").spoken(platform));
+    assert_eq!(tree.shortcut_of(row), Some(spoken.join(", ").as_str()), "the card lists every shortcut");
+
+    let press = |fixture: &mut Fixture, role: Role, name: &str| {
+        let tree = fixture.tree();
+        let at = fixture.by_role(role).iter().find(|node| tree.name_of(node.node) == Some(name)).unwrap_or_else(|| panic!("no {name}")).rect.center();
+        fixture.click_at(at).settle();
+    };
+    press(&mut fixture, Role::LINK, "View all (5)");
+    assert_eq!((state.borrow().view, cards(&fixture)), (PaletteView::AllResults, 5));
+    assert!(egui_focused(fixture.ctx()).is_some(), "the focus did not go with the link");
+    press(&mut fixture, Role::BUTTON, "Back");
+    assert_eq!((state.borrow().view, cards(&fixture)), (PaletteView::Results, 3));
+    press(&mut fixture, Role::BUTTON, "Back");
+    assert_eq!((state.borrow().query.as_str(), rows(&fixture).len(), cards(&fixture)), ("level", 0, 0));
+    assert_eq!(egui_focused(fixture.ctx()), focused, "the field has the focus again");
+
+    let (mut fixture, state, picked) = see_all_rig(SeeAll::Last);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("level").settle();
+    assert_eq!(names(&fixture).last().map(String::as_str), Some("level - see all results"));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().view, PaletteView::Suggestions);
+    assert!(picked.borrow().is_some(), "the best match ran");
+}
+
+/// The palette names the command under the pointer, a disabled one too, for a host that shows where it lives
+/// (storytold/photocraft#26896).
+#[trial]
+fn the_output_names_the_command_under_the_pointer() {
+    let hovered = Rc::new(RefCell::new(None));
+    let seen = hovered.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [HelpEntry::new(TrialCommand::Flip, "Turn over"), HelpEntry::new(EditCommands::Undo, "Turn back")];
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let palette = CommandPalette::new("Commands", &entries, &index, Bind::given(true)).face(PaletteFace::Docked);
+        *seen.borrow_mut() = palette.show(ui).hovered;
+    });
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("turn").settle();
+    assert_eq!(*hovered.borrow(), None);
+    for (label, command) in [("Turn over", CommandRef::from(TrialCommand::Flip)), ("Turn back", EditCommands::Undo.into())] {
+        let tree = fixture.tree();
+        let row = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().find(|row| tree.name_of(row.node).is_some_and(|name| name.starts_with(label)));
+        let at = row.unwrap_or_else(|| panic!("no row {label}")).rect.center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).settle();
+        assert_eq!(*hovered.borrow(), Some(command));
+    }
 }

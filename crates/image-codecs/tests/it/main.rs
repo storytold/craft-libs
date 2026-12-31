@@ -1,5 +1,10 @@
 //! The crate's integration tests, linked into one test binary.
 
+/// Counts what the memory tests measure.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
 mod bmp_resolution;
 #[cfg(feature = "tiff")]
 mod camera_raw;
@@ -10,6 +15,8 @@ mod dds;
 mod dds_oracle;
 #[cfg(feature = "dds")]
 mod dds_write;
+#[cfg(target_os = "linux")]
+mod decode_peak_memory;
 mod decode_warnings;
 #[cfg(feature = "exr")]
 mod deep_exr;
@@ -28,7 +35,10 @@ mod fidelity;
 mod gif_frames;
 mod heif;
 mod jp2_feature;
+#[cfg(feature = "jp2")]
+mod jp2_memory;
 mod jpeg_inks;
+mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]
 mod jpegls_oracle;
 mod limits;
@@ -67,6 +77,8 @@ mod tiff_regressions;
 mod tiff_ycbcr;
 #[cfg(feature = "webp")]
 mod webp_frames;
+#[cfg(feature = "webp")]
+mod webp_lossless;
 #[cfg(feature = "webp")]
 mod webp_lossy;
 #[cfg(feature = "xpm")]

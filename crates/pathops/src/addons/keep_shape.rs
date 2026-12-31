@@ -36,18 +36,32 @@ fn merged(prev: &Anchor, cur: &Anchor, next: &Anchor) -> CubicBez {
 /// How far `fitted` strays from the run of segments `original` it replaces, measured both ways
 /// (pt): the farthest a sampled point of either lies from the other.
 fn deviation(original: &[&CubicBez], fitted: &CubicBez) -> f64 {
+    deviation_until(original.iter().copied(), fitted, &mut || false).unwrap_or(f64::INFINITY)
+}
+
+fn deviation_until<'a>(original: impl Iterator<Item = &'a CubicBez> + Clone, fitted: &CubicBez, stop: &mut impl FnMut() -> bool) -> Option<f64> {
     let t = |k: usize| k as f64 / SAMPLES as f64;
     let mut worst: f64 = 0.0;
-    for c in original {
+    for c in original.clone() {
+        if stop() {
+            return None;
+        }
         for k in 0..=SAMPLES {
             worst = worst.max(fitted.nearest(c.eval(t(k)), ACCURACY).distance_sq);
         }
     }
     for k in 1..SAMPLES {
         let p = fitted.eval(t(k));
-        worst = worst.max(original.iter().map(|c| c.nearest(p, ACCURACY).distance_sq).fold(f64::INFINITY, f64::min));
+        let mut nearest = f64::INFINITY;
+        for c in original.clone() {
+            if stop() {
+                return None;
+            }
+            nearest = nearest.min(c.nearest(p, ACCURACY).distance_sq);
+        }
+        worst = worst.max(nearest);
     }
-    worst.sqrt()
+    Some(worst.sqrt())
 }
 
 /// The fewest anchors a subpath keeps: two when open, three when closed.
@@ -128,12 +142,26 @@ pub fn simplify_anchors_keep_shape(sp: &SubPath, tolerance: f64, may_go: &[bool]
 
 /// Reduce `sp` and return the original index of each surviving anchor.
 pub fn simplify_anchors_keep_shape_with_origin(sp: &SubPath, tolerance: f64, may_go: &[bool]) -> (SubPath, Vec<usize>) {
+    simplify_anchors_keep_shape_with_origin_until(sp, tolerance, may_go, || false).unwrap_or_else(|| (sp.clone(), (0..sp.anchors.len()).collect()))
+}
+
+/// Reduce `sp` and return the original index of each surviving anchor.
+/// If `should_stop` returns true during the refit, return no partial result.
+pub fn simplify_anchors_keep_shape_with_origin_until(
+    sp: &SubPath,
+    tolerance: f64,
+    may_go: &[bool],
+    mut should_stop: impl FnMut() -> bool,
+) -> Option<(SubPath, Vec<usize>)> {
+    if should_stop() {
+        return None;
+    }
     if tolerance.is_nan() || tolerance <= 0.0 {
-        return (sp.clone(), (0..sp.anchors.len()).collect());
+        return Some((sp.clone(), (0..sp.anchors.len()).collect()));
     }
     let mut r = Reducer::new(sp, false);
     r.kept = (0..sp.anchors.len()).map(|i| !may_go.get(i).copied().unwrap_or(false)).collect();
-    r.run(tolerance)
+    r.run_until(tolerance, &mut should_stop)
 }
 
 /// Reduce `sp` and return the original index of each surviving anchor, protecting sharp corners
@@ -170,48 +198,71 @@ impl<'a> Reducer<'a> {
 
     /// Each pass removes the anchors whose removal strays least, no two side by side (so each
     /// segment measured is the one that results), until none can go.
-    fn run(mut self, tolerance: f64) -> (SubPath, Vec<usize>) {
+    fn run(self, tolerance: f64) -> (SubPath, Vec<usize>) {
+        let original = self.original;
+        self.run_until(tolerance, &mut || false).unwrap_or_else(|| (original.clone(), (0..original.anchors.len()).collect()))
+    }
+
+    fn run_until(mut self, tolerance: f64, stop: &mut impl FnMut() -> bool) -> Option<(SubPath, Vec<usize>)> {
         if self.cur.anchors.len() <= min_anchors(self.original) || !finite(self.original) {
-            return (self.cur, self.origin);
+            return Some((self.cur, self.origin));
         }
-        while self.pass(tolerance) {}
-        (self.cur, self.origin)
+        while self.pass(tolerance, stop)? {}
+        Some((self.cur, self.origin))
     }
 
     /// The original segments between original anchors `from` and `to`, round the end of a closed
     /// path.
-    fn span(&self, from: usize, to: usize) -> Option<Vec<&CubicBez>> {
-        Some(match from < to {
-            true => self.segments.get(from..to)?.iter().collect(),
-            false => self.segments.get(from..)?.iter().chain(self.segments.get(..to)?).collect(),
-        })
+    fn span(&self, from: usize, to: usize) -> Option<impl Iterator<Item = &CubicBez> + Clone> {
+        let (first, second): (&[CubicBez], &[CubicBez]) =
+            if from < to { (self.segments.get(from..to)?, &[]) } else { (self.segments.get(from..)?, self.segments.get(..to)?) };
+        Some(first.iter().chain(second))
     }
 
     /// Anchor `i` of what is left, if it may go: (how far its removal strays, the segment that
     /// replaces its two).
-    fn candidate(&self, i: usize, tolerance: f64) -> Option<(f64, CubicBez)> {
+    fn candidate(&self, i: usize, tolerance: f64, stop: &mut impl FnMut() -> bool) -> Option<(f64, CubicBez)> {
         if self.origin.get(i).and_then(|&o| self.kept.get(o)) != Some(&false) {
             return None;
         }
         let (prev, next) = neighbours(self.cur.anchors.len(), self.cur.closed, i)?;
         let a = &self.cur.anchors;
         let c = merged(a.get(prev)?, a.get(i)?, a.get(next)?);
-        let e = deviation(&self.span(*self.origin.get(prev)?, *self.origin.get(next)?)?, &c);
+        let e = deviation_until(self.span(*self.origin.get(prev)?, *self.origin.get(next)?)?, &c, stop)?;
         (e <= tolerance).then_some((e, c))
     }
 
     /// One pass: whether any anchor went.
-    fn pass(&mut self, tolerance: f64) -> bool {
+    fn pass(&mut self, tolerance: f64, stop: &mut impl FnMut() -> bool) -> Option<bool> {
         let m = self.cur.anchors.len();
         let min = min_anchors(self.original);
         if m <= min {
-            return false;
+            return Some(false);
         }
-        let mut found: Vec<(f64, usize, CubicBez)> = (0..m).filter_map(|i| self.candidate(i, tolerance).map(|(e, c)| (e, i, c))).collect();
+        let mut found = Vec::new();
+        for i in 0..m {
+            if stop() {
+                return None;
+            }
+            let mut canceled = false;
+            let candidate = self.candidate(i, tolerance, &mut || {
+                canceled = stop();
+                canceled
+            });
+            if canceled {
+                return None;
+            }
+            if let Some((error, curve)) = candidate {
+                found.push((error, i, curve));
+            }
+        }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut gone = vec![false; m];
         let mut left = m - min;
         for (_, i, c) in found {
+            if stop() {
+                return None;
+            }
             let Some((prev, next)) = neighbours(m, self.cur.closed, i) else { continue };
             if left == 0 || gone.get(prev) != Some(&false) || gone.get(next) != Some(&false) {
                 continue;
@@ -226,7 +277,7 @@ impl<'a> Reducer<'a> {
         self.cur.anchors.retain(|_| keep.next().unwrap_or(true));
         let mut keep = gone.iter().map(|g| !g);
         self.origin.retain(|_| keep.next().unwrap_or(true));
-        left < m - min
+        Some(left < m - min)
     }
 }
 
@@ -236,6 +287,27 @@ mod tests {
     use kurbo::{ParamCurveNearest, Point, Vec2};
 
     use super::{remove_anchor_keep_shape, simplify_keep_shape};
+
+    #[test]
+    fn original_span_keeps_order_across_the_closed_path_seam() {
+        let path = circle(100.0, 4);
+        let reducer = super::Reducer::new(&path, false);
+        assert_eq!(reducer.span(1, 3).unwrap().copied().collect::<Vec<_>>(), [path.segment(1), path.segment(2)]);
+        assert_eq!(reducer.span(3, 1).unwrap().copied().collect::<Vec<_>>(), [path.segment(3), path.segment(0)]);
+        assert_eq!(reducer.span(2, 2).unwrap().copied().collect::<Vec<_>>(), [path.segment(2), path.segment(3), path.segment(0), path.segment(1)]);
+    }
+
+    #[test]
+    fn cancellation_discards_an_in_progress_refit() {
+        let path = circle(100.0, 32);
+        let may_go = [true; 32];
+        let mut polls = 0;
+        let result = super::simplify_anchors_keep_shape_with_origin_until(&path, 1.0, &may_go, || {
+            polls += 1;
+            polls == 8
+        });
+        assert!(result.is_none());
+    }
 
     /// A circle of radius `r` about the origin drawn with `n` smooth anchors.
     fn circle(r: f64, n: usize) -> SubPath {

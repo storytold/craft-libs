@@ -3,6 +3,7 @@
 use crate::common;
 use common::*;
 use craft_image_codecs::*;
+use craft_png::test_support::{cut_palette_png, ico, indexed_png};
 use proptest::prelude::*;
 
 fn tight() -> DecodeOptions {
@@ -28,11 +29,13 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
         let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}: run `cargo xtask corpus --all`", p.display()));
         v.push((Format::Heif, bytes));
     }
-    // Extra variants: interlaced PNG, ASCII PNM, CMYK JPEG.
+    // Extra variants include interlaced PNG, ASCII PNM, CMYK JPEG, and ICO with an indexed PNG.
     let img = synth(19, 13, ChannelLayout::Rgb, SampleType::U8, 1, 0.3);
     v.push((Format::Png, encode(&img, Format::Png, &EncodeOptions { png_interlaced: true, ..Default::default() }).unwrap()));
     v.push((Format::Pnm, b"P3\n2 2\n255\n0 1 2 3 4 5 6 7 8 9 10 11\n".to_vec()));
     v.push((Format::Jpeg, encode(&synth(19, 13, ChannelLayout::Cmyk, SampleType::U8, 1, 0.3), Format::Jpeg, &EncodeOptions::default()).unwrap()));
+    v.push((Format::Ico, ico(1, &indexed_png(1, 1, &[10, 20, 30]).unwrap())));
+    v.push((Format::Ico, ico(1, &cut_palette_png(1, 1).unwrap())));
     v
 }
 
@@ -212,9 +215,9 @@ proptest! {
     }
 
     #[test]
-    fn feature_config_mutated_valid_files_never_panic(which in 0usize..40, pos in any::<usize>(), val in any::<u8>(), cut in any::<usize>()) {
+    fn feature_config_mutated_samples_never_panic(which in 0usize..samples_cached().len(), pos in any::<usize>(), val in any::<u8>(), cut in any::<usize>()) {
         let s = samples_cached();
-        let (f, bytes) = &s[which % s.len()];
+        let (f, bytes) = &s[which];
         let mut b = bytes.clone();
         let p = pos % b.len();
         b[p] = val;

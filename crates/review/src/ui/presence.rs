@@ -178,13 +178,16 @@ impl Outcome for PeopleBarOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CursorStyle {
+    /// The room between the follow frame's edge and the canvas in it (padding), and the frame's least size. A cursor is
+    /// painted at its place on the canvas, whatever these are.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The pointer arrow's edge.
-    halo: StyleColor,
-    /// The pointer arrow's size.
-    pointer: f32,
-    bubble: BubbleLook,
+    pub metrics: Metrics,
+    /// The edge of a cursor's pointer arrow.
+    pub halo: StyleColor,
+    /// The size of a cursor's pointer arrow.
+    pub pointer: f32,
+    /// The sizes of the person's name tag and of their chat bubble beside the pointer, and of the follow frame's tag.
+    pub bubble: BubbleLook,
 }
 
 fn cursor_style(cx: &StyleCx<'_>) -> CursorStyle {
