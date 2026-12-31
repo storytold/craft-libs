@@ -229,9 +229,13 @@ impl Component for ListRow<'_> {
             Some(_) if self.lines.is_some() || self.label_field.is_some() => {
                 // A collection that proposes a width has placed the columns; any other measure has only their widths, so
                 // the label takes what the columns outside its span leave.
-                // Measure-ahead cells are in logical order even when the list paints right to left.
-                let cells_rtl = self.cells.first().zip(self.cells.last()).is_some_and(|((_, first), (_, last))| first.center().x > last.center().x);
-                let origin = self.cells.iter().map(|(_, cell)| if cells_rtl { -cell.right() } else { cell.left() }).reduce(f32::min);
+                let column_row = cx.env.facts_of(cx.resolved.id).and_then(|facts| facts.column_row).filter(|_| !self.cells.is_empty());
+                let cells_rtl = column_row.map_or_else(
+                    || self.cells.first().zip(self.cells.last()).is_some_and(|((_, first), (_, last))| first.center().x > last.center().x),
+                    |(_, rtl)| rtl,
+                );
+                let start = |rect: Rect| if cells_rtl { -rect.right() } else { rect.left() };
+                let origin = column_row.map(|(row, _)| start(row)).or_else(|| self.cells.iter().map(|(_, cell)| start(*cell)).reduce(f32::min));
                 match origin.filter(|_| matches!(cx.proposal, Proposal::Width(_))) {
                     Some(origin) => {
                         let left = if cells_rtl { -origin - room } else { origin };

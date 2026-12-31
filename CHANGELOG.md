@@ -17,9 +17,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `MeasureCx::label_column_with_control_min` takes a `ColumnLead` or a number of points as its lead.
 - A `ListRow` with columns measures its wrapped lines and its label field beside the trailing items that fit its label
   column. Before, a row could come out too high where an optional trailing item fit the whole row only.
-- New `ListRow::level_indent()` keeps the indent of a row with a required trailing item equal to the indent of the rows
-  without one in a narrow list. The Actions panel sets it, so the name of the action that records starts where the other
-  names do.
+- New `ListRow::level_indent()` keeps the same indent for rows whose names are cut, as long as the trailing items fit
+  beside it. The Actions panel sets it so the name of the action that records starts where the other names do.
 
 ### craft-problem-report: the text of a problem report
 

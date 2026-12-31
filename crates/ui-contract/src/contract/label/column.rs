@@ -28,7 +28,7 @@ impl CaptionWidth {
     }
 
     pub(crate) fn measured_after_lead(self, ui: &Ui, env: &Env, side: &SideLabel, lead: ColumnLead, control_min: f32) -> f32 {
-        if side.kind == LabelKind::Hidden || side.layout != FieldLayout::Beside {
+        if side.layout != FieldLayout::Beside {
             return self.width.max(lead.lead + self.own);
         }
         let ctx = ui.ctx();
@@ -36,6 +36,9 @@ impl CaptionWidth {
             let cell = room - lead.outside_cell(room);
             self.width + label_gap(env) + control_min <= with_tolerance(ctx, cell)
         });
+        if side.kind == LabelKind::Hidden {
+            return if self.shared && fits { self.width } else { lead.lead };
+        }
         self.after_lead(lead.lead, fits)
     }
 }
@@ -120,4 +123,26 @@ fn natural_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, und
         }
     }
     crate::contract::run::measure_under(&mut leaf, ui, Some(id), craft_behavior::Proposal::Ideal, Some(under)).x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CaptionWidth, ColumnLead, Env, LabelKind, SideLabel};
+    use crate::layout::ColumnGroup;
+
+    #[test]
+    fn hidden_caption_skips_only_the_lead_when_the_column_does_not_fit() {
+        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let env = Env::of(ui);
+            let side = SideLabel::new().kind(LabelKind::Hidden);
+            let caption = CaptionWidth { width: 60.0, own: 0.0, shared: true };
+            let lead = ColumnLead::new(12.0);
+            ColumnGroup::scope_measured(ui, "hidden caption", None, |ui, group| {
+                group.offer(200.0);
+                assert_eq!(caption.measured_after_lead(ui, &env, &side, lead, 60.0), caption.width);
+                let narrow = lead.cells(2, 0.0);
+                assert_eq!(caption.measured_after_lead(ui, &env, &side, narrow, 60.0), lead.lead);
+            });
+        });
+    }
 }

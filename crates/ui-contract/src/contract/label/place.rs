@@ -174,7 +174,8 @@ pub(super) fn shared_column(ctx: &egui::Context, gap: f32, own: f32, row: Column
     let past = gap + row.control_min + row.cells.outside_cell(own_room);
     let holds = row.caption.is_none_or(|caption| caption + past <= room);
     let known = row.reports && row.control_min > 0.0 && holds;
-    let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, if known { past } else { 0.0 })?.max(past);
+    let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, if known { past } else { 0.0 })?;
+    let least = if holds { least.max(past) } else { least };
     // A field that cannot fit its control beside the natural column stacks under its label. The column then keeps its
     // natural width rather than shrink for that field, and every other row decides from its own control's least.
     let stacks = !row.leaf && width + past > room;

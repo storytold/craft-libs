@@ -2468,6 +2468,33 @@ fn wrapped_sub_rows_measure_the_same_height_in_both_directions() {
     assert!((ltr - rtl).abs() < 0.5, "the sub-row measures {ltr} left to right and {rtl} right to left");
 }
 
+#[trial]
+fn wrapped_lines_fit_a_live_right_to_left_row_with_columns() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_i18n::Direction;
+    use craft_ui::contract::{ColumnSpec, Show as _};
+    use craft_ui::display::Text;
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(KIND, "Kind", ColumnWidth::Fixed(88.0)), ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        List::new("Layers").columns(columns).natural_height(true).show_items(ui, &source, &mut |_, icx| {
+            icx.detail(|ui| {
+                Text::new("Details below").show(ui);
+            });
+            ListRow::new("Effect").cells(icx.cells()).cell(KIND, "Blur").lines("Soft edges ".repeat(12) + "soft edges")
+        });
+    });
+    fixture.direction(Direction::Rtl).room(Vec2::new(240.0, 500.0)).settle();
+    let row = fixture.by_label("Effect").expect("the effect row").rect;
+    let painted = |prefix: &str| fixture.texts().iter().find(|run| run.text.starts_with(prefix)).expect("the text is painted").rect;
+    let wrapped = painted("Soft edges");
+    assert!(painted("Blur").left() > wrapped.right() - 0.5, "the columns are mirrored");
+    assert!(painted("Details below").top() >= row.bottom() - 0.5, "the detail body is below the leaf");
+    assert!(row.expand(0.5).contains_rect(wrapped), "the wrapped lines {wrapped:?} fit in the row {row:?}");
+}
+
 /// With `level_indent` the names of one level start at the same place in every list width, whether or not a row has a
 /// required trailing item; without it the item takes room from its row's indent in a narrow list.
 #[trial]
@@ -2494,6 +2521,34 @@ fn level_indent_starts_the_names_of_one_level_at_the_same_place() {
     assert!(widest_step(false) > 1.0, "some list is narrow enough for the item to take room from the indent");
     let step = widest_step(true);
     assert!(step < 0.5, "names of one level start {step} apart");
+}
+
+#[trial]
+fn level_indent_gives_way_to_a_wrapping_label_field() {
+    use craft_behavior::IconId;
+    use craft_ui::contract::Bind;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::text::TextField;
+    const CAPTION: &str = "The quick brown fox jumps over the lazy dog";
+    let field_rect = |level: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0_usize], |key: &usize| *key);
+            List::new("Tree").tree(true).show_items(ui, &source, &mut |_, _| {
+                let field = TextField::new("Caption text", Bind::given(CAPTION.to_owned())).lines(1).max_lines(8);
+                let row = ListRow::new("File").depth(8).label_field(field, |_| {}).trailing_icon(IconSpec::svg(IconId::new("circle")), "Recording");
+                if level { row.level_indent() } else { row }
+            });
+        });
+        fixture.room(Vec2::new(150.0, 400.0)).settle();
+        let row = fixture.by_label("File").expect("the row").rect;
+        let field = fixture.by_label("Caption text").expect("the editor").rect;
+        let text = fixture.texts().iter().find(|run| run.text == CAPTION).expect("the caption is painted");
+        assert!(text.rect.height() > 2.0 * (text.baseline - text.rect.top()), "the caption wraps");
+        assert!(row.expand(0.5).contains_rect(text.rect), "the wrapped caption fits the row");
+        field
+    };
+    let (ordinary, level) = (field_rect(false), field_rect(true));
+    assert!((ordinary.left() - level.left()).abs() < 0.5 && (ordinary.width() - level.width()).abs() < 0.5, "the editor keeps its room");
 }
 
 /// A row outside a collection that keeps a column empty starts its label where the row with a toggle in that column does.

@@ -252,6 +252,39 @@ fn a_linked_cell_too_narrow_for_its_caption_does_not_narrow_the_column() {
     assert!(narrow > wider, "the control starts at {narrow} in the narrow room, at {wider} in the wider one");
 }
 
+#[trial]
+fn a_form_with_a_linked_cell_narrower_than_its_control_settles() {
+    static WIDE_NUMBERS: Change<NumberField<'static>> =
+        NumberField::change("test.wide-numbers-in-mixed-cells", |field, _| field.least_width(LeastWidth::Points(180)));
+
+    assert_settles(
+        |ui| {
+            with_env(
+                ui,
+                |scope| {
+                    scope.change(&WIDE_NUMBERS);
+                    scope.values.set(FormLabelColumn::at_least(140.0));
+                },
+                |ui| {
+                    FieldGroup::new("Settings").labels(LabelScheme::Form).show(ui, |ui, _| {
+                        for (name, captions, layout) in
+                            [("Size", ["Height", "Width"], LinkedLayout::Column), ("Margins", ["Top", "Left"], LinkedLayout::Columns)]
+                        {
+                            LinkedFields::new(name, Bind::given(Mixed::each([Some(12.0); 2])), Bind::given(false))
+                                .captions(captions)
+                                .layout(layout)
+                                .linkable(false)
+                                .sizing(Sizing::FillWidth)
+                                .show(ui);
+                        }
+                    });
+                },
+            );
+        },
+        300.0,
+    );
+}
+
 /// A field without a visible label that comes first is measured before any caption gave the column a width. The caption
 /// after it can leave its control no room beside the column.
 #[trial]

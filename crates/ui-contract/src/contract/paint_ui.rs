@@ -543,7 +543,7 @@ impl ColumnLead {
     /// held against the cell, not against the composite's whole width. A cell too narrow for its own label beside the
     /// child's least width reports no least width. Without this the cell is the whole width. The measure needs the same
     /// values as the paint. The composite is taken to be as wide as the group's room. A count of 0 counts as 1.
-    /// A negative or NaN `past` counts as 0.
+    /// A negative or NaN `past` counts as 0. A `past` wider than the composite leaves the cells with no width.
     #[must_use]
     pub const fn cells(mut self, count: usize, past: f32) -> Self {
         self.cells = count;
@@ -593,6 +593,9 @@ mod tests {
         assert_eq!(lead.cells(0, 12.0).outside_cell(100.0), 12.0);
         for past in [-12.0, f32::NAN] {
             assert_eq!(lead.cells(0, past).outside_cell(100.0), 0.0);
+        }
+        for past in [120.0, f32::INFINITY] {
+            assert_eq!(lead.cells(2, past).outside_cell(100.0), 100.0);
         }
     }
 }
