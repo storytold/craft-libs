@@ -146,7 +146,7 @@ fn crates_that_read_files_deny_panics() {
     let mut open = Vec::new();
     for (name, dir) in crates() {
         let roots = target_roots(&common::read_toml(&dir.join("Cargo.toml")), &default_sources(&dir));
-        assert!(!roots.is_empty(), "{name} has no library and no program");
+        assert!(!roots.is_empty() || name == "ci-root", "{name} has no library and no program");
         let missing = roots.iter().filter(|root| !denies_panics(&std::fs::read_to_string(dir.join(root)).unwrap()));
         let before = open.len();
         open.extend(missing.map(|root| format!("{name}/{root}")));

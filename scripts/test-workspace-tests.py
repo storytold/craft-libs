@@ -29,6 +29,7 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-wasm-test-targets.py
   python3 scripts/test-workspace-tests.py
+  python3 scripts/test-ci-root.py
   python3 scripts/test-ci-deny-warnings.py
   python3 scripts/test-workflow-profiles.py
   python3 scripts/test-property-seeds.py

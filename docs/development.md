@@ -34,6 +34,14 @@ Five manifest facts keep this true, and `cl doctor` checks them: the gallery lin
 
 The `testing` feature (or `screen-testing` on domain crates) supplies fixtures and helpers for app tests. The `suite` feature implies that kit and adds framework stories, registrations, trials, snapshots, and the suite runner. Framework and gallery tests enable `suite`; apps should use the kit without it.
 
+### The features of the whole workspace
+
+`crates/ci-root` does the same for CI, whose jobs build with `--all-features`. It has an optional dependency on every member with a library and on every dev-dependency from outside the workspace. A command that selects some crates and `-p ci-root --example ci-root --all-features` builds the shared crates with the features they have in a `--workspace --all-features` build. `scripts/library-stage.py` has three commands: `libraries` builds the libraries through ci-root alone, `build` builds a group of tests on them, and `test` runs that group.
+
+`scripts/gen-ci-root.py` writes the manifest of ci-root. Run the script after you add or remove a crate, a feature, a dev-dependency or a feature of a dev-dependency, and commit the manifest and `Cargo.lock`. The lint job fails when the manifest is out of date. A `--workspace --all-features` command that builds no tests needs `--exclude ci-root`, because ci-root also turns on the features that only tests use.
+
+`library-stage.yml` checks this on Linux, macOS and Windows. It is started by hand (`gh workflow run library-stage.yml -f group=1`), builds the libraries in one job, builds and runs one test group in another, and fails when the second job compiles a library again. The log then has Cargo's reason in a line that starts with `Dirty`. A library without such a line was not in the first job's build in that form: its features, its profile or the environment differ. When its features differ, `HAND` in `scripts/gen-ci-root.py` needs a row for them.
+
 ## App workspaces
 
 `tools/cl` finds its workspace with `git rev-parse --show-toplevel` from the current directory, so `/path/to/craft-libs/tools/cl` run inside an app's tree builds and tests that tree. An app workspace is one whose root `Cargo.toml` has a `[workspace.metadata.cl]` table. There every command selects the same packages (`selection`), in test mode, without `--features` (the test features come from the dev-dependencies). Each package brings features the others lack, so a command that drops one builds a second copy of the shared crates below it (in PhotoCraft egui, photocraft-io and craft-affinity) and of everything above them. The craft-libs workspace has no such table and keeps the commands above.

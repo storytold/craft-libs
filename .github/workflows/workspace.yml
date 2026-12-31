@@ -196,6 +196,8 @@ jobs:
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-wasm-test-targets.py
           python3 scripts/test-workspace-tests.py
+          # Also fails when crates/ci-root/Cargo.toml is not what scripts/gen-ci-root.py writes.
+          python3 scripts/test-ci-root.py
           python3 scripts/test-ci-deny-warnings.py
           python3 scripts/test-workflow-profiles.py
           python3 scripts/test-property-seeds.py
@@ -374,7 +376,8 @@ jobs:
       require-craft-fonts: false
       timeout-minutes: 15
       dev-debug: ""
-      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --lib --all-features --locked
+      # ci-root turns on the features that only the tests need, and a library that lacks one of them would pass with it.
+      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --exclude ci-root --lib --all-features --locked
 
   wasm:
     name: UI and settings WASM

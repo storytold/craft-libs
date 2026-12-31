@@ -36,6 +36,9 @@ EVERY = ("Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/*", ".co
 OUTSIDE = ("Cargo.lock", "craft-i18n.rev", "vendor/*", "crates/*")
 # Clippy's settings reach every crate's lints and no test.
 EVERY_LINT = EVERY + ("clippy.toml",)
+# The generated manifest of a package without code. It changes with the features and the dev-dependencies of every crate,
+# and a build of the package is a build of the whole workspace. scripts/test-ci-root.py checks it in the lint job.
+GENERATED = "crates/ci-root/Cargo.toml"
 # GitHub's limit for the description of a commit status.
 DESCRIPTION = 140
 NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -116,8 +119,9 @@ def checkout(root, head, branch, base="", wait=time.sleep):
 
 
 def changed_files(root, compare):
-    """The files that differ from `compare`. A moved file is listed at both places."""
-    return [path for path in git(root, "diff", "--name-only", "--no-renames", "-z", compare, "HEAD").split("\0") if path]
+    """The files that differ from `compare`, without GENERATED. A moved file is listed at both places."""
+    paths = git(root, "diff", "--name-only", "--no-renames", "-z", compare, "HEAD").split("\0")
+    return [path for path in paths if path and path != GENERATED]
 
 
 def workspace(root):
