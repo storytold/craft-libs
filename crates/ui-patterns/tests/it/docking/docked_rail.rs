@@ -3,8 +3,10 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_theme::{AppSizes, SizeValue};
-use craft_ui::contract::{Bind, BodyCx, Props as _, Role, Show as _, Tracked};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, BodyCx, MemoView, Props as _, Role, Show as _, ShowContainer as _, Tracked};
 use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, GroupAt, GroupDrag, GroupGrip, PanelKey, PanelSpec, PanelSpecs};
+use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
@@ -33,12 +35,17 @@ type Shared = Rc<RefCell<Arc<Workspace<usize>>>>;
 #[derive(craft_ui::contract::PlainData)]
 struct Specs {
     tools: u8,
+    /// The rail is the app's own egui code (`PanelSpec::host_body`).
+    host_body: bool,
 }
 
 impl PanelSpecs<usize> for Specs {
     fn spec(&self, panel: &usize) -> PanelSpec {
         match *panel {
-            RAIL => PanelSpec::new("Toolbar").grid(DockGrid::rail(usize::from(self.tools))),
+            RAIL => {
+                let spec = PanelSpec::new("Toolbar").grid(DockGrid::rail(usize::from(self.tools)));
+                if self.host_body { spec.host_body() } else { spec }
+            }
             CANVAS => PanelSpec::new("Canvas").canvas(),
             _ => PanelSpec::new("Other panel"),
         }
@@ -56,16 +63,71 @@ enum Hosted {
     ByDock,
 }
 
+/// The buttons under a rail's tools.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Footer {
+    /// This many buttons, one under the other.
+    Shows(usize),
+    /// This many buttons, a count the shown footer keeps in memory under its own id and every run reads from there, as
+    /// a section that keeps whether it is open does.
+    Keeps(usize),
+}
+
+impl Footer {
+    fn show(self, ui: &mut Ui) {
+        let count = match self {
+            Footer::Shows(count) => count,
+            Footer::Keeps(count) => {
+                let key = ui.scope_id().with("buttons");
+                if ui.is_visible() {
+                    ui.ctx().data_mut(|data| data.insert_temp(key, count));
+                }
+                ui.ctx().data(|data| data.get_temp::<usize>(key)).unwrap_or(1)
+            }
+        };
+        if count == 0 {
+            return;
+        }
+        Stack::new().show(ui, |ui, _| {
+            for _ in 0..count {
+                Button::new("More").show(ui);
+            }
+        });
+    }
+}
+
 struct Panels {
     hosted: Hosted,
     slots: Tracked<Vec<ToolSlot<u8>>>,
     last: Tracked<LastUsed<u8>>,
+    footer: Footer,
+    /// The version of every panel's content (`DockPanels::content`).
+    version: Option<u64>,
     /// The rect of the canvas's group, noted as it shows.
     canvas: Rc<Cell<Rect>>,
 }
 
+impl Panels {
+    /// Returns the panels of a rail of `tools` tools with no footer and no version, shown as `hosted`.
+    fn new(tools: u8, hosted: Hosted) -> Panels {
+        let slots = (0..tools).map(|id| ToolSlot::new(u32::from(id), vec![RailTool::new(id, EditCommands::Undo)])).collect();
+        Panels {
+            hosted,
+            slots: Tracked::new(slots),
+            last: Tracked::new(LastUsed::default()),
+            footer: Footer::Shows(0),
+            version: None,
+            canvas: Rc::new(Cell::new(Rect::NOTHING)),
+        }
+    }
+}
+
 impl DockPanels<usize> for Panels {
     fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn content(&self, _: &usize) -> Option<u64> {
+        self.version
+    }
 
     fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
         if !panels.contains(&RAIL) {
@@ -79,11 +141,12 @@ impl DockPanels<usize> for Panels {
         if self.hosted == Hosted::ByDock {
             return None;
         }
+        let footer = self.footer;
         let rail = ToolRail::new("Toolbar", &self.slots, &0u8, &self.last).bar_at_rest();
         match at {
-            GroupAt::Measure(width) => Some(rail.measure_rail(ui, width, |_, _| {}).y),
+            GroupAt::Measure(width) => Some(rail.measure_rail(ui, width, |ui, _| footer.show(ui)).y),
             GroupAt::Show(rect) => {
-                rail.show_rail(ui, |_, _| {});
+                rail.show_rail(ui, |ui, _| footer.show(ui));
                 Some(rect.height())
             }
         }
@@ -106,10 +169,9 @@ fn docked(direction: Direction, hit_target: Option<f32>) -> (Fixture, Shared) {
 /// shows in.
 fn area(root: Node<usize>, (tools, hosted): (u8, Hosted), direction: Direction, hit_target: Option<f32>) -> (Fixture, Shared, Rc<Cell<Rect>>) {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs { tools }));
-    let slots = (0..tools).map(|id| ToolSlot::new(u32::from(id), vec![RailTool::new(id, EditCommands::Undo)])).collect();
-    let canvas = Rc::new(Cell::new(Rect::NOTHING));
-    let mut panels = Panels { hosted, slots: Tracked::new(slots), last: Tracked::new(LastUsed::default()), canvas: Rc::clone(&canvas) };
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs { tools, host_body: false }));
+    let mut panels = Panels::new(tools, hosted);
+    let canvas = Rc::clone(&panels.canvas);
     let mut fixture = Fixture::new(move |ui| {
         with_env(
             ui,
@@ -175,6 +237,66 @@ fn a_docked_row_of_more_tools_than_it_is_wide_takes_a_second_row() {
         let shown = tools_in(&fixture, row);
         assert_eq!(shown.len(), usize::from(TOOLS), "{hosted:?}: every tool shows in {row:?}");
         assert!(shown[usize::from(TOOLS) - 1].top() > shown[0].bottom(), "{hosted:?}: the last tools stand in a second row: {shown:?}");
+    }
+}
+
+/// What a host's memoized view of the dock shows. Nothing it reads changes in a trial.
+#[derive(craft_ui::contract::MemoProps)]
+struct DockView<'a> {
+    revision: u64,
+    #[memo_props(covered_by = "revision", reason = "the workspace changes in no trial that shows this view")]
+    workspace: &'a mut Arc<Workspace<usize>>,
+    #[memo_props(covered_by = "revision", reason = "the specs are fixed in a trial")]
+    specs: &'a Tracked<Specs>,
+    #[memo_props(covered_by = "revision", reason = "the panels are fixed in a trial")]
+    panels: &'a mut Panels,
+}
+
+fn dock_view(props: &mut DockView<'_>, ui: &mut Ui) {
+    let _ = DockArea::new("Dock", Bind::bound(props.workspace), props.specs, props.panels, DockConfig::default()).show(ui);
+}
+
+/// Returns the height of the row of a rail of five tools docked above the canvas, shown by `panels`, in a memoized view
+/// where `memoized` is set.
+fn row_height(mut panels: Panels, host_body: bool, memoized: bool) -> f32 {
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![RAIL], 0), Node::tabs(vec![CANVAS], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Specs { tools: 5, host_body });
+    let canvas = Rc::clone(&panels.canvas);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut props = DockView { revision: 0, workspace: &mut workspace, specs: &specs, panels: &mut panels };
+        if memoized {
+            let _ = MemoView::new("dock", props, dock_view).show(ui);
+        } else {
+            dock_view(&mut props, ui);
+        }
+    });
+    fixture.room(ROOM).settle();
+    canvas.get().top() - DockSizes::of(fixture.ctx()).gap
+}
+
+/// A footer that keeps its state in memory under its own id is measured with that state: the row is as tall as the
+/// footer shows, in the dock's tree and apart from it, and also where the rail is the app's own egui code.
+#[trial]
+fn a_docked_row_counts_the_state_its_footer_keeps_by_id() {
+    for hosted in [Hosted::InTree, Hosted::Apart] {
+        for host_body in [false, true] {
+            let row = |footer| row_height(Panels { footer, ..Panels::new(5, hosted) }, host_body, false);
+            let (one, three, kept) = (row(Footer::Shows(1)), row(Footer::Shows(3)), row(Footer::Keeps(3)));
+            assert!(three > one + 1.0, "{hosted:?}, host body {host_body}: three buttons make a taller row: {one} to {three}");
+            assert!((kept - three).abs() <= 1.0, "{hosted:?}, host body {host_body}: the row is {kept} tall, its content {three}");
+        }
+    }
+}
+
+/// A dock in a host's memoized view takes the height its rail measured: the view runs again in the next pass.
+#[trial]
+fn a_rail_docked_in_a_memoized_view_makes_a_row_as_tall_as_its_tools() {
+    for hosted in [Hosted::InTree, Hosted::Apart] {
+        let row = |memoized| row_height(Panels { version: Some(0), ..Panels::new(5, hosted) }, false, memoized);
+        let (plain, memoized) = (row(false), row(true));
+        assert!(plain < ROOM.y / 4.0, "{hosted:?}: the row is {plain} tall, less than its split's half");
+        assert!((memoized - plain).abs() <= 1.0, "{hosted:?}: the row is {memoized} tall in a memoized view and {plain} outside one");
     }
 }
 

@@ -991,7 +991,8 @@ impl LeastWidths {
             !same
         });
         if keeps {
-            ctx.request_repaint();
+            // Through the framework, so a memoized host view around the area runs again too.
+            crate::runtime::frame::request_repaint(ctx);
         }
     }
 }
@@ -1016,9 +1017,10 @@ impl StackedRail {
         });
     }
 
-    /// Measures the host view of the group `members` at the width of `view`, where the rail shows, and keeps the heights
-    /// the rail takes there (`LeastWidths::note_rail`). It runs after the view, whose ids stay what they are, and paints
-    /// nothing. The measure has no bound on its height: the row the rail shows in follows what it measures.
+    /// Measures the host view of the group `members` at the width of `view`, where the rail shows, and returns the heights
+    /// the rail takes there, for `LeastWidths::note_rail`; `None` where the host leaves the group to the dock. It paints
+    /// nothing. It runs on the `Ui` the view shows on, before the view and in its scopes, so state the view keeps under
+    /// its ids is what the measure reads. The measure has no bound on its height: the row follows what it measures.
     fn measure<P: Clone + Eq + Hash>(
         self,
         ui: &mut Ui,
@@ -1027,22 +1029,23 @@ impl StackedRail {
         panels: &RefCell<&mut dyn DockPanels<P>>,
         (members, active): (&[P], usize),
         view: Rect,
-    ) {
-        let Some(shown) = members.get(active) else { return };
+    ) -> Option<RailRow> {
+        let shown = members.get(active)?;
         let ctx = ui.ctx().clone();
         let open = Rect::from_min_size(view.min, Vec2::new(view.width(), SizeLimits::BOUND));
-        let mut probe = ui.new_child(UiBuilder::new().sizing_pass().invisible());
+        // The probe has the scope of `ui`, so the room in it has the scope of the view's room.
+        let mut probe = ui.new_child(UiBuilder::new().scope_id(ui.scope_id()).sizing_pass().invisible());
         let height = crate::runtime::measure::run(&ctx, || {
             in_room(&mut probe, open, |ui| {
                 scene.hosted_measure(shown, ui, |ui| panels.borrow_mut().group_view(members, active, ui, GroupAt::Measure(view.width()), body))
             })
         });
-        let Some(height) = height.filter(|height| height.is_finite() && *height >= 0.0) else { return };
+        let height = height.filter(|height| height.is_finite() && *height >= 0.0)?;
         // A flat rail is as tall as its rows. Another one scrolls in less, down to one row.
         let grip = scene.sizes.grip;
         let one = self.grid.width(1) + grip;
         let heights = if self.flat { [height; 2] } else { [one, one.max(height + grip)] };
-        LeastWidths::note_rail(&ctx, scene.dock, PanelKey::of(shown), RailRow::Heights(heights));
+        Some(RailRow::Heights(heights))
     }
 }
 
@@ -1377,16 +1380,23 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
         if !self.host_body(panel) {
             return run(ui);
         }
-        self.host_style.show(ui, self.dock.with(("host", part, PanelKey::of(panel))), run)
+        self.host_style.show(ui, self.host_id(panel, part), run)
     }
 
     /// Runs `run`, which measures `panel`'s host view at a width (`GroupAt::Measure`), on `ui`: with the style of the
-    /// `Ui` the area was shown in where the panel's body is the app's own egui code.
+    /// `Ui` the area was shown in where the panel's body is the app's own egui code, and in the scope [`Scene::hosted`]
+    /// shows the view in, so both runs use the same ids.
     fn hosted_measure<R>(&self, panel: &P, ui: &mut Ui, run: impl FnOnce(&mut Ui) -> R) -> R {
         if !self.host_body(panel) {
             return run(ui);
         }
-        self.host_style.run(ui, run)
+        let mut child = ui.new_child(UiBuilder::new().scope_id(self.host_id(panel, HostPart::View)));
+        self.host_style.run(&mut child, run)
+    }
+
+    /// The scope the app's own egui code of `panel` runs in as its `part`.
+    fn host_id(&self, panel: &P, part: HostPart) -> Id {
+        self.dock.with(("host", part, PanelKey::of(panel)))
     }
 
     fn host_body(&self, panel: &P) -> bool {
@@ -1974,7 +1984,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                     EditEvent::Update { id, value, .. } if moving == Some(*id) => {
                         // The window shows at a new size in the next pass.
                         if !written && *value != current {
-                            ctx.request_repaint();
+                            crate::runtime::frame::request_repaint(&ctx);
                         }
                         untaken = (!written).then(|| Arc::clone(value));
                     }
@@ -2014,7 +2024,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                         .iter()
                         .any(|fit| installed.layout().floating.iter().any(|window| window.id == fit.window && window.rect == fit.rect))
                 }) {
-                    ctx.request_repaint();
+                    crate::runtime::frame::request_repaint(&ctx);
                 }
                 actions = applied.actions;
                 result.edit.extend(applied.edit);
@@ -3691,6 +3701,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 if let Some(rail) = stacked {
                     rail.ground(ui, rect);
                 }
+                // A view shown apart is measured where it shows (`Pass::group_apart`).
+                let measured = stacked.filter(|_| reports && !apart).and_then(|rail| rail.measure(ui, body, scene, panels, (members, active), view));
                 // The view is a layout room of its own: a view that fills takes the whole group.
                 let taken = if apart {
                     // The view's focus stops go here, where the view would have registered them (`group_apart`), and
@@ -3709,9 +3721,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 match taken {
                     Some(_) => {
-                        // A view shown apart is measured where it shows (`Pass::group_apart`).
-                        if let Some(rail) = stacked.filter(|_| reports && !apart) {
-                            rail.measure(ui, body, scene, panels, (members, active), view);
+                        if let Some(row) = measured {
+                            LeastWidths::note_rail(ui.ctx(), scene.dock, PanelKey::of(shown), row);
                         }
                         None
                     }
@@ -3733,7 +3744,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                                 })
                             });
                             if LeastWidths::note(ui.ctx(), scene.dock, PanelKey::of(shown), least.x) {
-                                ui.ctx().request_repaint();
+                                crate::runtime::frame::request_repaint(ui.ctx());
                             }
                         }
                         // The host's focus request puts key focus in the panel's body, on its first stop that is not a
@@ -3942,12 +3953,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 if let Some(clip) = clip {
                     ui.set_clip_rect(ui.clip_rect().intersect(clip));
                 }
+                if let Some(rail) = rail.filter(|_| crate::runtime::measure::effect(ui.ctx(), "dock::rail_height"))
+                    && let Some(row) = rail.measure(ui, body, scene, self.panels, (panels, active), rect)
+                {
+                    LeastWidths::note_rail(ui.ctx(), scene.dock, PanelKey::of(shown), row);
+                }
                 in_room(ui, rect, |ui| {
                     scene.hosted(shown, HostPart::View, ui, |ui| self.panels.borrow_mut().group_view(panels, active, ui, GroupAt::Show(rect), body))
                 });
-                if let Some(rail) = rail.filter(|_| crate::runtime::measure::effect(ui.ctx(), "dock::rail_height")) {
-                    rail.measure(ui, body, scene, self.panels, (panels, active), rect);
-                }
             });
         });
     }
@@ -6254,7 +6267,7 @@ fn resize_edit<P: Clone + Eq + Hash>(
     let changed = next != base;
     // A window that took the size of its content shows at it in the next pass.
     if changed && taken.iter().any(|action| matches!(action, Action::MoveFloating { .. })) {
-        ctx.request_repaint();
+        crate::runtime::frame::request_repaint(ctx);
     }
     let pass = ctx.cumulative_pass_nr();
     let held = resizing.get_or_insert_with(|| {
