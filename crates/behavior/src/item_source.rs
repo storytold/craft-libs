@@ -27,14 +27,30 @@ pub enum SizeHint {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum RowExtent {
-    /// The height of the entry as it is painted, in points.
-    Exact(f32),
+    /// The height of the entry as it is painted, with how far that rests on the faces of the key. A source that says of a row
+    /// later that its height is pending has it measured again.
+    Exact(MeasuredExtent),
     /// The entry is not measured yet for the key it was asked for. It is about `guess` points high: the scroll bar counts
     /// it so, and nothing is painted by it.
     Pending {
         /// The guess, which counts as one point where it is not above 0.
         guess: f32,
     },
+}
+
+impl RowExtent {
+    /// The height `extent`: a plain number is one that no face changes, as that of a picture or of a row of one size.
+    pub fn exact(extent: impl Into<MeasuredExtent>) -> Self {
+        Self::Exact(extent.into())
+    }
+
+    /// About how high the entry is.
+    pub(crate) fn about(self) -> f32 {
+        match self {
+            Self::Exact(measured) => measured.extent,
+            Self::Pending { guess } => guess,
+        }
+    }
 }
 
 /// The guess for an entry whose source says nothing of its height: a few lines of text.
@@ -147,8 +163,8 @@ pub trait ItemSource<K>: DisplayOrder<K> {
     /// default it is the height the [`size_hint`](Self::size_hint) gives, and pending without one.
     fn extent(&self, at: usize, _key: &ExtentKey) -> RowExtent {
         match self.size_hint(at) {
-            SizeHint::Height(height) => RowExtent::Exact(height),
-            SizeHint::Rect(size) => RowExtent::Exact(size.y),
+            SizeHint::Height(height) => RowExtent::exact(height),
+            SizeHint::Rect(size) => RowExtent::exact(size.y),
             SizeHint::Auto | SizeHint::Aspect(_) => RowExtent::Pending { guess: GUESS },
         }
     }
@@ -160,11 +176,20 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         None
     }
 
-    /// Measures entry `at` as laid out by `key` now, in the frame, for the few rows a frame has time for
-    /// ([`RowWindow::budget`](crate::RowWindow::budget)): a row that grows while it is written. `None`, the default, leaves
-    /// it to whoever takes the window's work ([`RowWindow::take_work`](crate::RowWindow::take_work)).
+    /// Measures entry `at` as laid out by `key` now, in the frame. A frame asks this of every row in view whose height is not
+    /// known, so that a new width and a row that grows while it is written show at once, and of a few rows near the view
+    /// ([`RowWindow::budget`](crate::RowWindow::budget)). The rows further on are left to whoever takes the window's work
+    /// ([`RowWindow::take_work`](crate::RowWindow::take_work)). `None`, the default, has the collection measure the row it
+    /// would show, which is right for every row, and slower than a source that knows its texts.
     fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<MeasuredExtent> {
         None
+    }
+
+    /// Whether entry `at` takes too long to measure in a frame, as a text of a megabyte does. A placeholder stands for it
+    /// until somebody takes the window's work. One that is on screen is measured in the frame all the same when it changes or
+    /// the width does, so that it never gives way to a placeholder.
+    fn is_slow(&self, _at: usize) -> bool {
+        false
     }
 
     /// Every row is auto-height, every key is unique, and `index_of` looks up a key without

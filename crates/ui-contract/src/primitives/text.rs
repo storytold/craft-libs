@@ -984,6 +984,21 @@ impl TextRun<'_> {
         layout
     }
 
+    /// The whole text of a run that is cut to one row, as a layout lays it out first to see whether it fits. `None` for a
+    /// run that is not cut like this: its galley has the whole text.
+    pub(crate) fn whole_job(&self, ctx: &Context, env: &TextEnv<'_>) -> Option<LayoutJob> {
+        if !self.wrap.cuts() {
+            return None;
+        }
+        if let Some(run) = self.with_usable_type(ctx) {
+            return run.whole_job(ctx, env);
+        }
+        if self.in_capitals() {
+            return self.capitalized(Env::folder_of(ctx)).whole_job(ctx, env);
+        }
+        Some(self.job(ctx, env, self.spans.iter().map(|span| (span, span.text.as_ref(), true)), f32::INFINITY).0)
+    }
+
     /// The run's width on one line in the scope of `cx`: a host keeps the room for a text another component draws.
     pub fn width_in(&self, cx: &crate::style::StyleCx<'_>) -> f32 {
         let fonts = crate::fonts::stack_facts(cx.frame_ctx());

@@ -13,7 +13,9 @@ use crate::runtime::egui::memory;
 use crate::runtime::egui::{pass, repaint};
 use crate::runtime::env::Env;
 use crate::runtime::motion::{self, Instant};
-use craft_behavior::{ContentHash, ExtentKey, FacesNow, ItemSource, MeasuredExtent, PlanExtent, PlanMemo, RowPlan, RowWindow, RowWork, TextMeasure};
+use craft_behavior::{
+    ContentHash, ExtentKey, FacesNow, ItemSource, MeasuredExtent, PlanExtent, PlanMemo, RowPlan, RowWindow, RowWork, TextMeasure, WorkRow,
+};
 use craft_host::queue::{Cancel, JobQueue, Priority, QueueOptions};
 use craft_host::{Jobs, Wake};
 use egui::{Context, Ui, ViewportId};
@@ -73,18 +75,16 @@ pub struct PlacedRow<K> {
 
 /// A row to measure.
 struct Task<K> {
-    key: K,
+    row: WorkRow<K>,
     work: Arc<RowWork<K>>,
-    content: Option<ContentHash>,
     recipe: PlanRecipe,
     /// The position when the rows were put in order last.
     at: usize,
 }
 
 struct Answer<K> {
-    key: K,
+    row: WorkRow<K>,
     work: Arc<RowWork<K>>,
-    content: Option<ContentHash>,
     /// `None` where the measure of the worker is not that of the window.
     measured: Option<(FacesNow, MeasuredExtent)>,
     placed: Option<Arc<PlanExtent>>,
@@ -161,10 +161,10 @@ impl<K: Clone + Send + Sync> Served for Feed<K> {
         let mut taken = Taken { feed: self, tasks, answering: None, answers: Vec::new() };
         let mut wakes = false;
         while !cancel.is_cancelled()
-            && let Some(Task { key, work, content, recipe, at }) = taken.tasks.pop()
+            && let Some(Task { row, work, recipe, at }) = taken.tasks.pop()
         {
             let extent_key = work.extent_key;
-            taken.answering = Some(Answer { key, work, content, measured: None, placed: None });
+            taken.answering = Some(Answer { row, work, measured: None, placed: None });
             let laid_out = lay_out(&recipe.plan(), &extent_key, &faces, &mut measure);
             let is_near = near.contains(&at);
             wakes |= is_near || laid_out.is_none();
@@ -377,21 +377,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
         let Some(feed) = &self.feed else { return Vec::new() };
         let answers = std::mem::take(&mut feed.lock().answers);
         let mut placed = Vec::new();
-        for Answer { key, work, content, measured, placed: blocks } in answers {
+        for Answer { row, work, measured, placed: blocks } in answers {
             let Some((faces, extent)) = measured else {
                 self.refused = Some(work.extent_key.faces(FacesNow::default()));
-                window.list_mut().mark_pending([&key]);
+                window.list_mut().mark_pending([&row.key]);
                 continue;
             };
             let extent_key = work.extent_key.faces(faces);
             if extent_key == work.extent_key {
-                window.answer(&work, &key, content, extent);
+                window.answer(&work, &row, extent);
             } else {
-                let mut measured_by = (*work).clone();
-                measured_by.extent_key = extent_key;
-                window.answer(&measured_by, &key, content, extent);
+                window.answer(&measured_by(&work, extent_key), &row, extent);
             }
-            placed.extend(blocks.map(|extent| PlacedRow { key, content, extent_key, extent }));
+            placed.extend(blocks.map(|extent| PlacedRow { key: row.key, content: row.content, extent_key, extent }));
         }
         placed
     }
@@ -429,8 +427,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
         let refused = self.refused == Some(key.faces(FacesNow::default()));
         match office(ctx).filter(|_| !refused) {
             Some((crew, queue, lanes)) => {
-                if !feed.lock().tasks.is_empty() {
+                let (is_empty, more) = {
+                    let waiting = feed.lock();
+                    (waiting.tasks.is_empty(), waiting.more)
+                };
+                if !is_empty {
                     call(&crew, &queue, lanes, &feed);
+                } else if more {
+                    // The heights of this pass's share were all known, and no job wakes the window for the rest.
+                    motion::wake_at(ctx, crate::runtime::frame::clock(ctx));
                 }
             }
             None => measure_here(ctx, &feed, window, measure),
@@ -444,11 +449,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
         let mut new = Vec::new();
         let more = work.as_ref().map(|work| work.more);
         if let Some(mut work) = work {
-            let keys = std::mem::take(&mut work.keys);
+            let rows = std::mem::take(&mut work.rows);
             let work = Arc::new(work);
-            new.extend(keys.into_iter().filter_map(|key| {
-                let at = window.list().index_of(&key).filter(|at| *at < source.len())?;
-                Some(Task { key, work: Arc::clone(&work), content: source.content(at), recipe: recipe(at), at })
+            new.extend(rows.into_iter().map(|row| {
+                let at = row.at;
+                Task { row, work: Arc::clone(&work), recipe: recipe(at), at }
             }));
         }
         let (extents, offset, view) = (window.list().extents(), window.list().offset(), window.list().view());
@@ -463,13 +468,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
             self.top = top;
             waiting.tasks.extend(new);
             for task in &mut waiting.tasks {
-                task.at = window.list().index_of(&task.key).unwrap_or(usize::MAX);
+                task.at = window.list().index_of(&task.row.key).unwrap_or(usize::MAX);
             }
             waiting.tasks.retain(|task| task.at != usize::MAX);
             let away = |at: usize| top.saturating_sub(at).max(at.saturating_sub(bottom));
             waiting.tasks.sort_unstable_by_key(|task| std::cmp::Reverse((away(task.at), task.at)));
         }
     }
+}
+
+/// `work`, whose rows are at rest elsewhere, measured by `extent_key`.
+fn measured_by<K: Clone>(work: &RowWork<K>, extent_key: ExtentKey) -> RowWork<K> {
+    let mut work = work.clone();
+    work.extent_key = extent_key;
+    work
 }
 
 /// Wakes the lanes that are at rest.
@@ -501,12 +513,11 @@ fn call<K: Clone + Send + Sync + 'static>(crew: &Arc<Crew>, queue: &JobQueue<usi
 fn measure_here<K: Clone + Eq + Hash>(ctx: &Context, feed: &Feed<K>, window: &mut RowWindow<K>, measure: &mut FontsMeasure) {
     let start = Instant::now();
     loop {
-        let Some(Task { key, work, content, recipe, .. }) = feed.lock().tasks.pop() else { break };
+        let Some(Task { row, work, recipe, .. }) = feed.lock().tasks.pop() else { break };
         // The row is painted with this measure, so its height is right whatever the measure is called.
         let placed = recipe.plan().extent(work.extent_key.width(), measure, &mut PlanMemo::default());
-        let mut measured_by = (*work).clone();
-        measured_by.extent_key = work.extent_key.faces(measure.faces());
-        window.answer(&measured_by, &key, content, MeasuredExtent::new(placed.extent, placed.reliance));
+        let work = measured_by(&work, work.extent_key.faces(measure.faces()));
+        window.answer(&work, &row, MeasuredExtent::new(placed.extent, placed.reliance));
         if start.elapsed() >= SLICE {
             break;
         }

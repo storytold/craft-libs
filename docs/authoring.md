@@ -65,7 +65,7 @@ The shape is a fact of the type, set by what the caller supplies:
 | Container | `#[component(container)]` and a `#[container] ContainerProps` field, then `impl Container` | a body closure | `ShowContainer::show` |
 | Collection | `#[component(collection)]` and a `CollectionProps` field, then `impl Collection` | an item source and an item closure | `ShowCollection::show` |
 
-A collection of very many rows of any height, such as a log or a conversation, returns a `RowWindow` from `Collection::window` and places its rows with `ExtentLayout`. The app keeps the window and tells it of every change of the rows (`list_mut().splice`); a worker measures them (`take_work`, `answer`). A frame then looks at the rows near the view only.
+A collection of very many rows of any height, such as a log or a conversation, returns a `RowWindow` from `Collection::window` and places its rows with `ExtentLayout`. The app keeps the window; it notices added, removed and rewritten rows by itself where `ItemSource::content` says what a row shows. Rows in view are measured in the frame, and a worker measures ahead of the scroll (`take_work`, `answer`). A frame then looks at the rows near the view only.
 
 A type that only assembles components has no pipeline. It is a pattern and implements the `Pattern` marker trait.
 

@@ -2,13 +2,15 @@
 //! measure gives them.
 
 use super::plan::{App, Fallback, PLAIN, Setup, stack, texts};
+use super::plan_faces::{BARE, Files};
 use craft_behavior::{
     ContentHash, DisplayOrder, ExtentKey, ItemSource, ListWindow, Overscan, PlanBlock, PlanMemo, RevealAlign, RowExtent, RowPlan, RowWindow,
-    TextMeasure as _,
+    TextMeasure as _, TextSpec,
 };
 use craft_host::{InlineJobs, Jobs, ManualJobs};
+use craft_ui::fonts::{FontCandidates, OnDemandFaces};
 use craft_ui::primitives::{ExtentBytes, ExtentStore, FontsMeasure, PlanRecipe, WorkerMeasure, set_measure_lanes};
-use craft_ui::testing::trial;
+use craft_ui::testing::{Frames, trial};
 use egui::Ui;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -105,7 +107,7 @@ fn app(jobs: &Arc<ManualJobs>) -> App {
 }
 
 fn with(setup: Setup, jobs: Arc<dyn Jobs>) -> App {
-    App::with_jobs(setup, &stack(setup), jobs)
+    App::with_jobs(Frames::new(), setup, &stack(setup), jobs)
 }
 
 /// The jobs measure as the window does, at any scale and with any fallback faces, those near the view before the others.
@@ -252,6 +254,61 @@ impl ExtentBytes for Kept {
     }
 }
 
+/// Shows `chat` in `app` until every row has its height and `store` has saved them. Returns how many rows were laid out.
+fn run_with_store(app: &mut App, jobs: &ManualJobs, store: &ExtentStore, mut chat: Chat) -> usize {
+    chat.window = chat.window.shared_memory(store.cache().clone());
+    let mut waits = false;
+    app.frames.idle(1, |ui| waits = store.tend(ui, false));
+    assert!(waits, "the rows wait for what is loaded");
+    jobs.run_all();
+    app.frames.idle(1, |ui| waits = store.tend(ui, false));
+    assert!(!waits);
+    for frame in 0.. {
+        assert!(frame < 100, "it does not come to an end");
+        app.frames.idle(1, |ui| {
+            chat.pass(ui);
+            store.tend(ui, !chat.worker.is_measuring());
+        });
+        // A frame more for the fonts that the frame asked for.
+        let soon = app.frames.repaint_delay().is_some_and(|delay| delay.as_millis() < 10);
+        if jobs.waiting() == 0 && !soon {
+            assert!(!chat.worker.is_measuring(), "nothing goes on with the rows");
+            break;
+        }
+        jobs.run_all();
+    }
+    chat.assert_exact(app);
+    chat.made().len()
+}
+
+/// Heights that rest on fonts the app reads when a text needs them are there in the next run too, as the fonts are read in
+/// the same order.
+#[trial]
+fn saved_heights_of_texts_in_fonts_read_on_demand_are_there_in_the_next_run() {
+    let files = Files::new();
+    let run = |bytes: &Arc<Kept>, keeps_order: bool| {
+        let jobs = Arc::new(ManualJobs::new());
+        let faces = OnDemandFaces::new(Arc::clone(&files) as Arc<dyn FontCandidates>);
+        let fonts = stack(BARE).on_demand_from(&faces);
+        let mut app = App::with_jobs(Frames::new(), BARE, &fonts, Arc::clone(&jobs) as Arc<dyn Jobs>);
+        let store = ExtentStore::new(100, 4, Arc::clone(bytes) as Arc<dyn ExtentBytes>);
+        let store = if keeps_order { store.on_demand(&faces) } else { store };
+        let mut chat = Chat::new(0);
+        let texts = ["ภาษาไทย", "A name", "العربي", "漢文名称", "Both ภาษาไทย and العربي"];
+        chat.plans = texts.iter().map(|text| Arc::new(RowPlan::new(vec![PlanBlock::Text(TextSpec::new(*text))]))).collect();
+        let made = run_with_store(&mut app, &jobs, &store, chat);
+        // The app quits before it is time to save again.
+        store.save_now();
+        made
+    };
+    let kept = Arc::new(Kept::default());
+    assert!(run(&kept, true) >= 5);
+    assert_eq!(run(&kept, true), 0);
+    let without = Arc::new(Kept::default());
+    run(&without, false);
+    assert!(run(&without, false) >= 4, "only the text without such a font is known");
+}
+
 /// The heights of one run of the app are there in the next, loaded by a job; damaged bytes are as good as none.
 #[trial]
 fn saved_heights_are_there_in_the_next_run() {
@@ -259,29 +316,13 @@ fn saved_heights_are_there_in_the_next_run() {
     let run = |rows: usize| {
         let jobs = Arc::new(ManualJobs::new());
         let mut app = app(&jobs);
-        let store = ExtentStore::new(1000, 4, Arc::clone(&bytes) as Arc<dyn ExtentBytes>);
-        let mut chat = Chat::new(rows);
-        chat.window = chat.window.shared_memory(store.cache().clone());
-        let mut waits = false;
-        app.frames.idle(1, |ui| waits = store.tend(ui, false));
-        assert!(waits, "the rows wait for what is loaded");
-        jobs.run_all();
-        app.frames.idle(1, |ui| waits = store.tend(ui, false));
-        assert!(!waits);
-        app.frames.idle(1, |ui| chat.pass(ui));
-        jobs.run_all();
-        app.frames.idle(1, |ui| {
-            chat.pass(ui);
-            store.tend(ui, !chat.worker.is_measuring());
-        });
-        jobs.run_all();
-        chat.assert_exact(&mut app);
-        chat.made().len()
+        run_with_store(&mut app, &jobs, &ExtentStore::new(3000, 4, Arc::clone(&bytes) as Arc<dyn ExtentBytes>), Chat::new(rows))
     };
-    assert_eq!(run(150), 150);
+    // More rows than a pass looks up, of which some show the same.
+    assert!(run(1500) >= 150);
     // Without a call to save.
     let good = bytes.load().expect("the heights were saved when all rows were measured");
-    assert_eq!(run(150), 0, "every height was saved");
+    assert_eq!(run(1500), 0, "every height was saved");
     for bad in [Vec::new(), good[..good.len() / 2].to_vec(), b"another file of the app".to_vec(), good.iter().map(|byte| byte ^ 0x55).collect()] {
         bytes.save(bad);
         assert_eq!(run(80), 80);

@@ -93,9 +93,10 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::ExtentKey`: re-export of `craft_behavior::extent_cache::ExtentKey`.
 - `craft_behavior::ExtentLayout`: re-export of `craft_behavior::extent_layout::ExtentLayout`.
 - `craft_behavior::FRAME_STEP_MAX`: re-export of `craft_behavior::frame_step::FRAME_STEP_MAX`.
-- `craft_behavior::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
+- `craft_behavior::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub coming: u32, pub shelf_lasts: bool, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
   - `pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self`. The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
   - `pub const fn lasting(open: u64) -> Self`. No faces but those that `open` stands for in every run of the app.
+  - `pub const fn from_lasting_shelf(mut self, coming: u32) -> Self`. These faces from a shelf that has `coming` of them, and that is the same one in every run of the app: what rests on its faces can be saved.
   - `pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool`. Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces `now`.
 - `craft_behavior::FixedPart`: re-export of `craft_behavior::row_plan::FixedPart`.
 - `craft_behavior::Flow`: re-export of `craft_behavior::flow::Flow`.
@@ -340,6 +341,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::WheelUnit`: re-export of `craft_behavior::wheel::WheelUnit`.
 - `craft_behavior::WindowRows`: re-export of `craft_behavior::list_window::WindowRows`.
 - `craft_behavior::Winner`: re-export of `craft_behavior::hit::Winner`.
+- `craft_behavior::WorkRow`: re-export of `craft_behavior::row_window::WorkRow`.
 - `craft_behavior::ZoomFloor`: re-export of `craft_behavior::canvas::zoom::ZoomFloor`.
 - `craft_behavior::ZoomScheme`: re-export of `craft_behavior::canvas::zoom::ZoomScheme`.
 - `craft_behavior::count_clicks`: re-export of `craft_behavior::press::count_clicks`.
@@ -1607,7 +1609,8 @@ Where a collection's items come from: the data traits and the one way to show a 
   - `fn size_hint(&self, _at: usize) -> SizeHint`. The size entry `at` wants.
   - `fn extent(&self, at: usize, _key: &ExtentKey) -> RowExtent`. The height of entry `at` laid out by `key`, or that it is not known.
   - `fn content(&self, _at: usize) -> Option<ContentHash>`. What entry `at` shows, as a hash.
-  - `fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<MeasuredExtent>`. Measures entry `at` as laid out by `key` now, in the frame, for the few rows a frame has time for ([`RowWindow::budget`](crate::RowWindow::budget)): a row that grows while it is written. `None`, the default, leaves it to whoever takes the window's work ([`RowWindow::take_work`](crate::RowWindow::take_work)).
+  - `fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<MeasuredExtent>`. Measures entry `at` as laid out by `key` now, in the frame.
+  - `fn is_slow(&self, _at: usize) -> bool`. Whether entry `at` takes too long to measure in a frame, as a text of a megabyte does.
   - `fn indexed_auto_rows(&self) -> bool`. Every row is auto-height, every key is unique, and `index_of` looks up a key without scanning the source.
   - `fn toggled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` is on.
   - `fn toggle_enabled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` can be flipped: a locked field's cell shows its value and takes neither a press, a sweep nor the Space key.
@@ -1620,7 +1623,8 @@ Where a collection's items come from: the data traits and the one way to show a 
 - `craft_behavior::item_source::Outline`: `pub struct Outline<'a, K>`. `DisplayOrder` as the key-free outline the navigation core steps over.
   - `pub fn new(order: &'a dyn DisplayOrder<K>) -> Self`. The outline of `order`.
   - `pub fn columns(mut self, columns: usize) -> Self`. The cells of every position, for a sheet's cell navigation.
-- `craft_behavior::item_source::RowExtent`: `pub enum RowExtent { Exact(f32), Pending { guess: f32 } }`. What a source knows of the height of an entry, for a collection whose rows a [`RowWindow`](crate::RowWindow) places.
+- `craft_behavior::item_source::RowExtent`: `pub enum RowExtent { Exact(MeasuredExtent), Pending { guess: f32 } }`. What a source knows of the height of an entry, for a collection whose rows a [`RowWindow`](crate::RowWindow) places.
+  - `pub fn exact(extent: impl Into<MeasuredExtent>) -> Self`. The height `extent`: a plain number is one that no face changes, as that of a picture or of a row of one size.
 - `craft_behavior::item_source::SizeHint`: `pub enum SizeHint { Auto, Height(f32), Aspect(f32), Rect(Vec2) }`. How tall (or what shape) an item wants to be.
 - `craft_behavior::item_source::keyed`: `pub fn keyed<'a, T, K>(items: &'a [T], key: impl Fn(&T) -> K + 'a) -> Keyed<'a, T, K>`. Shows `items` keyed by `key`: the one way to show a slice (7.1 rule 4).
 
@@ -1711,6 +1715,7 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn painted(&mut self, rows: &BuiltRows<K>) -> bool`. These rows, which `window` gave as `rows` or as `known`, are on screen now: what stays in place from here on is counted from them.
   - `pub fn reset(&mut self)`. Goes back to how the list was made, before anything was painted or moved: at its end if it is `end_anchored`, else at its start, with the thumb let go.
   - `pub fn take_measure_work(&mut self, most: usize) -> MeasureWork<K>`. Up to `most` rows to measure ahead of need: those `window` needs first, then outward from it, two in the direction of the last move for one in the other.
+  - `pub fn has_unread(&self) -> bool`. Whether there are rows whose keys are not known, as in the list of a [`RowWindow`](crate::RowWindow) over a long source. [`index_of`] does not find them.
   - `pub fn forget_work(&mut self)`. Offers the rows that were given out and not answered again, for a caller whose measuring was given up or takes too long.
   - `pub fn scroll_by(&mut self, delta: f64)`. Scrolls by `delta` points, toward the end where it is above 0, up to the ends of the content.
   - `pub fn reveal(&mut self, key: &K, align: RevealAlign) -> bool`. Scrolls until the row `key` shows as `align` says, as far as the content allows; a row longer than the view shows its start.
@@ -2062,6 +2067,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 
 - `craft_behavior::row_plan::BlockExtent`: `pub struct BlockExtent { pub top: f32, pub start: f32, pub extent: f32, pub width: f32, pub room: f32, pub lines: u32, pub cut: Option<f32>, pub children: Vec<BlockExtent> }`. The place of one block, counted from the top and the start edge of what it lies in: the row, or the block around it.
 - `craft_behavior::row_plan::ContentHash`: `pub struct ContentHash(pub u128)`. The hash of what decides the extent of a [`RowPlan`].
+  - `pub const fn stamp(self) -> u64`. What a [`ListWindow`](crate::ListWindow) keeps of a row that was measured for this content, for the `stamp` of [`RowEntry::exact`](crate::RowEntry::exact) and [`Measurement::new`](crate::Measurement::new).
 - `craft_behavior::row_plan::FixedPart`: `pub struct FixedPart { pub extent: f32, pub part: PartRef }`. Something of a height known without measuring.
 - `craft_behavior::row_plan::FlowItem`: `pub struct FlowItem { pub size: Vec2, pub part: PartRef }`. One item of a [`PlanBlock::Flow`].
 - `craft_behavior::row_plan::KeyMismatch`: `pub struct KeyMismatch { pub key: MeasureId, pub measure: Option<MeasureId>, pub faces: FacesNow }`. A [`TextMeasure`] is not the one an [`ExtentKey`] was made for: its fonts or the interface have changed.
@@ -2086,9 +2092,10 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn extent(&self, width: f32, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> PlanExtent`. The extent of the row in a room of `width`, and the place of every block, for a painter that has the extent already.
   - `pub fn content_hash(&self) -> ContentHash`. The hash of all that decides the extent.
   - `pub fn is_cut_off(&self) -> bool`. Whether a card or a clamp lies deeper than [`MAX_PLAN_DEPTH`], so it does not show.
-- `craft_behavior::row_plan::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
+- `craft_behavior::row_plan::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub coming: u32, pub shelf_lasts: bool, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
   - `pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self`. The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
   - `pub const fn lasting(open: u64) -> Self`. No faces but those that `open` stands for in every run of the app.
+  - `pub const fn from_lasting_shelf(mut self, coming: u32) -> Self`. These faces from a shelf that has `coming` of them, and that is the same one in every run of the app: what rests on its faces can be saved.
   - `pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool`. Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces `now`.
 - `craft_behavior::row_plan::MeasureId`: `pub struct MeasureId(pub u64)`. Stands for all that a [`TextMeasure`] measures with.
   - `pub fn from_parts(parts: &MeasureParts<'_>) -> Option<Self>`. The identity of a measure that measures with `parts`, the same in every run and on every platform. `None` where a part is missing: an empty name, no face or an empty one, or a scale that is not a number above zero.
@@ -2120,27 +2127,32 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 
 `RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it.
 
-- `craft_behavior::row_window::Arranged`: `pub struct Arranged<K> { pub showing: Showing, pub extents: ExtentIndex, pub offset: f64, pub width: f32, pub rows: Vec<usize>, pub placeholders: Vec<Placeholder>, pub wake: Option<f64> }`. What to paint in a frame, from [`RowWindow::arrange`].
+- `craft_behavior::row_window::Arranged`: `pub struct Arranged<K> { pub showing: Showing, pub extents: ExtentIndex, pub offset: f64, pub width: f32, pub rows: Vec<usize>, pub placeholders: Vec<Placeholder>, pub unmeasured: Vec<usize>, pub wake: Option<f64> }`. What to paint in a frame, from [`RowWindow::arrange`].
 - `craft_behavior::row_window::Placeholder`: `pub struct Placeholder { pub at: usize, pub top: f64, pub extent: f32 }`. Room for a row whose height is not known yet.
 - `craft_behavior::row_window::RowWindow`: `pub struct RowWindow<K>`. The scroll position of a collection of very many rows of any height, with what the rows are measured for: the state that the app keeps for a list, a log or a conversation whose rows are measured late.
   - `pub fn new(list: ListWindow<K>) -> Self`. The rows of `list`, which may be empty: it is filled from the source.
   - `pub fn memory(mut self, memory: MemoryExtentCache) -> Self`. Keeps the heights of rows in `memory`, for example one that was saved.
-  - `pub fn budget(mut self, rows: usize) -> Self`. Lets a frame measure up to `rows` rows by itself ([`ItemSource::measure_extent`]), 4 if this is not called.
+  - `pub fn budget(mut self, rows: usize) -> Self`. Lets a frame measure up to `rows` rows by itself that are near the view but not in it ([`ItemSource::measure_extent`]), 4 if this is not called.
   - `pub fn list(&self) -> &ListWindow<K>`. The list: where it is scrolled to, and which rows it has.
   - `pub fn list_mut(&mut self) -> &mut ListWindow<K>`. The list, to scroll it and to tell it of changes.
   - `pub fn extent_key(&self) -> Option<ExtentKey>`. What the rows are laid out by; `None` before the first [`arrange`].
   - `pub fn is_busy(&self) -> bool`. Whether what is on screen waits for rows to be measured.
+  - `pub fn restore(&mut self, position: &SavedPosition<K>)`. Goes back to a position as soon as the rows are arranged, also before that was ever done: for a list that opens where it was left.
+  - `pub fn find(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &K) -> Option<usize>`. The position of `key`, from the list or, where it did not read the row yet, from the source.
+  - `pub fn reveal_row(&mut self, source: &(impl ItemSource<K> + ?Sized), at: usize, align: RevealAlign)`. As [`ListWindow::reveal`] for entry `at` of the source, whose key the list may not have read yet.
+  - `pub fn set_measured(&mut self, source: &(impl ItemSource<K> + ?Sized), at: usize, extent: impl Into<MeasuredExtent>)`. Entry `at`, one of [`Arranged::unmeasured`], is `extent` high now, laid out by the key of the last [`arrange`].
   - `pub fn arrange(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K>`. What to paint in a view `view` points high, of rows laid out by `key`, at `now` seconds on any clock that only goes forward.
   - `pub fn painted(&mut self, arranged: &Arranged<K>) -> bool`. `arranged` is on screen now.
   - `pub fn seen_offset(&self, arranged: &Arranged<K>, y: f64) -> Option<f64>`. The offset at which `arranged` shows the row that is painted now at `y` points below the view's top edge where the person sees it.
   - `pub fn take_work(&mut self, source: &(impl ItemSource<K> + ?Sized), most: usize) -> Option<RowWork<K>>`. Up to `most` rows to measure, those in view first and then those nearest to it.
-  - `pub fn answer(&mut self, work: &RowWork<K>, key: &K, content: Option<ContentHash>, extent: impl Into<MeasuredExtent>) -> MeasureResult`. The row `key` of `work` is `extent` points high, with what it shows if the source says that ([`ItemSource::content`]), as it was when it was measured.
+  - `pub fn answer(&mut self, work: &RowWork<K>, row: &WorkRow<K>, extent: impl Into<MeasuredExtent>) -> MeasureResult`. The row `row` of `work` is `extent` points high, as it was when the work was taken.
   - `pub fn press_thumb(&mut self)`. The person takes hold of the scroll bar's thumb.
   - `pub fn drag_thumb(&mut self, by: f64)`. The held thumb is `by` of its way from where it was pressed.
   - `pub fn release_thumb(&mut self, cancelled: bool)`. The person lets go of the thumb; or gives the drag up, if `cancelled`, and the list goes back to where it was.
   - `pub fn is_thumb_held(&self) -> bool`. Whether the person holds the thumb.
-- `craft_behavior::row_window::RowWork`: `pub struct RowWork<K> { pub extent_key: ExtentKey, pub keys: Vec<K>, pub more: bool }`. Rows to measure, from [`RowWindow::take_work`].
+- `craft_behavior::row_window::RowWork`: `pub struct RowWork<K> { pub extent_key: ExtentKey, pub rows: Vec<WorkRow<K>>, pub more: bool }`. Rows to measure, from [`RowWindow::take_work`].
 - `craft_behavior::row_window::Showing`: `pub enum Showing { Rows, Held, Placeholders }`. What a [`RowWindow`] shows.
+- `craft_behavior::row_window::WorkRow`: `pub struct WorkRow<K> { pub key: K, pub at: usize, pub content: Option<ContentHash> }`. A row to measure.
 
 ## `craft_behavior::scroll`
 
@@ -2210,6 +2222,8 @@ Selection models: what a collection's selection holds and how a change applies t
   - `fn contains_cell(&self, row: RowAt<'_, K>, _column: u32) -> bool`. Whether the cell of row `row` in column position `column` is selected.
   - `fn cells(&self) -> Option<&CellSelection<K>>`. The cell rules of a model of cells, which the item step runs on a copy over the collection's `CellSpace`; the result goes back through [`apply`]. `None` for a model of rows.
   - `fn placed(&self, order: &dyn DisplayOrder<K>) -> PlacedSelection`. The selection by position in `order`, placed once so that the reads of a pass scan no keys.
+  - `fn placed_among(&self, order: &dyn DisplayOrder<K>, rows: &[usize]) -> PlacedSelection`. As [`placed`], of the entries at `rows` only: whether another is selected is not said.
+  - `fn selects_any(&self, order: &dyn DisplayOrder<K>) -> bool`. Whether an entry of `order` is selected.
 - `craft_behavior::selection::CellAdvance`: `pub enum CellAdvance { Enter, Tab }`. Which key moves the active cell after an entry: Enter goes down the rows, Tab along a row.
 - `craft_behavior::selection::CellDirection`: `pub enum CellDirection { Up, Down, Left, Right }`. A move of one cell.
 - `craft_behavior::selection::PlacedSelection`: `pub struct PlacedSelection`. The selected cells by position in one display order: the rows and columns of each range, and the cells taken out of them.

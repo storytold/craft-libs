@@ -55,6 +55,19 @@ impl ExtentIndex {
         Self { root: Subtree::over(leaves(extents.into_iter().map(stored).collect())) }
     }
 
+    /// `rows` rows of the extent `extent`, in O(log²) steps: the halves of a tree of equal rows are one tree.
+    pub(crate) fn repeated(extent: f32, rows: usize) -> Self {
+        let one = Self::new([extent]).root;
+        let mut root = Subtree::default();
+        for bit in (0..usize::BITS - rows.leading_zeros()).rev() {
+            root = root.clone().join(root);
+            if rows >> bit & 1 == 1 {
+                root = root.join(one.clone());
+            }
+        }
+        Self { root }
+    }
+
     /// The number of rows.
     pub fn len(&self) -> usize {
         self.root.rows
@@ -157,12 +170,16 @@ impl ExtentIndex {
     /// Replaces the rows of `range` with one row per extent. The range is taken as in `remove`: an empty or reversed one
     /// inserts before its start, or after the last row where that is past it.
     pub fn splice(&mut self, range: Range<usize>, extents: impl IntoIterator<Item = f32>) {
-        let given = Self::new(extents).root;
+        self.splice_index(range, Self::new(extents));
+    }
+
+    /// As `splice`, with the rows of `given`.
+    pub(crate) fn splice_index(&mut self, range: Range<usize>, given: Self) {
         let start = range.start.min(self.len());
         let end = range.end.clamp(start, self.len());
         let (kept, after) = std::mem::take(&mut self.root).cut(end);
         let (before, _) = kept.cut(start);
-        self.root = before.join(given).join(after);
+        self.root = before.join(given.root).join(after);
     }
 }
 

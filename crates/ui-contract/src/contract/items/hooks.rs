@@ -100,7 +100,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let mut inactive = own.inactive;
         if props.copy_rows {
             edits = edits.with(craft_behavior::EditCommand::Copy);
-            if self.placed().rows().is_empty() {
+            if !self.selection.selects_any(&*self.source) {
                 inactive = inactive.with(craft_behavior::EditCommand::Copy);
             }
         }
@@ -329,6 +329,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let bar = bar_look(&self.scroll_look(), comp.items().docked_bar).lane();
         if self.window.is_some() {
             self.place_window(comp, mcx.ui, view, bar);
+            self.measure_window(comp, mcx.ui, (mcx.id, mcx.scope, mcx.resolved), true);
         } else {
             self.settle_layout(comp, (mcx.ui.ctx(), mcx.id), view, bar);
             self.place_from_end(view.height());
@@ -506,7 +507,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && !header_held
             && self.renaming.key.is_none()
             && cx.core.intents.untaken(&Intent::Cancel)
-            && !self.placed().rows().is_empty()
+            && self.selection.selects_any(&*self.source)
             && cx.core.intents.take(Intent::Cancel)
         {
             self.change(craft_behavior::SelectionChange::Clear);
@@ -581,6 +582,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let declared = self.offset;
         // What a drag at an edge scrolled since the rows were placed.
         self.follow_offset(ui.ctx(), None);
+        self.measure_window(comp, ui, (cx.core.id, env, cx.core.resolved), false);
         let Some(mut layout) = self.layout.take() else { return };
         let (id, ctx) = (cx.core.id, cx.core.ctx.clone());
         let rect = self.rows_rect(cx);
@@ -607,13 +609,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(&ctx, parent), rows));
             }
         });
-        let known = self.known(comp, false);
-        let known_at_read = self.known(comp, true);
+        let mut known = self.known(comp, false);
+        let mut known_at_read = self.known(comp, true);
         let tail_span = match self.revealing {
             Some(super::Revealing::Tail(span)) => Some(span),
             _ => None,
         };
         let revealed = self.place_reveal(comp, ui, (id, view, &base_env), (&mut layout, &known), rect);
+        if self.window.is_some() {
+            // Of a window's rows the state of those it shows is known only, and a reveal shows others.
+            (known, known_at_read) = (self.known(comp, false), self.known(comp, true));
+        }
         // The part of the body's span the rows' view now shows goes on to the scroll owner around the collection, as
         // a descendant's reveal does.
         if let Some(super::TailSpan { top, bottom, asked }) = tail_span {

@@ -39,6 +39,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A `TextExtent` says how far its size rests on the faces at hand (`Reliance`), and `TextMeasure::faces` names those
   (`FacesNow`). A face that comes later measures only the rows again that it can change. The heights of rows that rest on
   faces of this run alone are not saved.
+- `MemoryExtentCache` forgets the widths that a resize passes through before the width the list stood at.
 - `craft_behavior::testing` has `MonospaceMeasure`, a `TextMeasure` without fonts.
 
 ### craft-ui-contract: rows are measured with the fonts and the layout that paint them
@@ -50,7 +51,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PlanText` is the one way from a `TextSpec` to a painted text. A painter gives each stretch its look as a `SpanPaint`,
   which has no field that changes a size.
 - `fonts::OnDemandFaces` holds the faces read on demand for several contexts, given with `UiFonts::on_demand_from`. A
-  worker that only measures loads the faces its texts need, and the window shows the same ones.
+  worker that only measures loads the faces its texts need, and the window shows the same ones. An app that keeps their
+  order between its runs (`to_bytes`, `restore`) can use the saved heights of the rows that rest on them.
 - Which face draws a character depends on the character and the fonts, and not on the texts drawn before it. So a symbol
   that several fallback faces have can come from another face than before.
 - Repinned egui at `8906b7e406af0cf62f00be22641ec3f4cf47906e`, the branch `feature/order-independent-fallback` of
@@ -64,9 +66,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   room for a placeholder (`Collection::paint_placeholder`, by default a bubble with a slow wave of light, still where motion
   is reduced), and the collection is busy to assistive technology meanwhile. What is in view moves only by the person's
   scrolling. The scroll bar, the wheel, the keys, reveals, drags, the marquee and the selection work as in other collections.
-- `RowWindow` joins a `ListWindow` to its source. A worker takes rows to measure with `take_work`, those nearest to the view
-  first, and gives heights back with `answer`. `ItemSource::extent`, `content` and `measure_extent` say what the source
-  knows of a row. Heights are remembered for the widths used last, so a width that comes back measures nothing.
+- `RowWindow` joins a `ListWindow` to its source. Rows in view are measured in the frame, by the source
+  (`ItemSource::measure_extent`) or by their items, so a new width and a row that is being written show at once. A worker
+  measures the others ahead of the scroll: it takes rows with `take_work`, those nearest to the view first, and gives
+  heights back with `answer`. A source can leave a row that is too slow for a frame to it (`is_slow`). Heights are
+  remembered for the widths used last, so a width that comes back measures nothing.
+- The key of a row is read when the row comes near the view, so a list of any length opens at once. Rows that are added at
+  either end, removed in one place or rewritten need no word from the app.
+- `SelectionModel::placed_among` and `selects_any` answer for the rows a view builds without placing a whole selection.
 - `Collection::extent_key` names what rows are laid out by. When only the faces at hand change, `RowWindow` measures the rows
   again that wait for a face, and no others (`MeasuredExtent`, `ListWindow::mark_provisional_pending`).
 - A collection without a window is as before. Its scroll extent is held in `f64`, so the end of a very long one is exact.

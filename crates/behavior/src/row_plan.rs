@@ -314,6 +314,14 @@ impl RowPlan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(pub u128);
 
+impl ContentHash {
+    /// What a [`ListWindow`](crate::ListWindow) keeps of a row that was measured for this content, for the `stamp` of
+    /// [`RowEntry::exact`](crate::RowEntry::exact) and [`Measurement::new`](crate::Measurement::new).
+    pub const fn stamp(self) -> u64 {
+        (self.0 >> 64) as u64 ^ self.0 as u64
+    }
+}
+
 /// The extent of a [`RowPlan`] with the content and the [`ExtentKey`] it belongs to, from [`RowPlan::extent_for`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyedExtent {

@@ -192,6 +192,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if let Revealing::Row(at) = target {
                 let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
                 self.reveal_in_window(&ctx, at, center);
+                self.measure_in_view(comp, ui, (id, view_env, installed), false);
                 if let Some(placed) = self.layout.take() {
                     *layout = placed;
                 }

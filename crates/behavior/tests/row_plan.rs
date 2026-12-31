@@ -796,6 +796,13 @@ fn rows_that_rest_on_faces_of_this_run_are_not_saved() {
     assert_eq!(after_a_restart(lasting, lasting)[2], Some(30.0));
     assert_eq!(after_a_restart(lasting, FacesNow::lasting(6)), [Some(10.0), None, None]);
     assert_eq!(after_a_restart(lasting, first)[2], None);
+
+    // A shelf that has the same faces in the next run: its rows are found before the faces are in use, and not where the
+    // shelf has fewer of them, or is another one.
+    let shelf = |shelf, loaded, coming| FacesNow::new(shelf, loaded, 1).from_lasting_shelf(coming);
+    assert_eq!(after_a_restart(shelf(7, 2, 2), shelf(7, 0, 3)), [Some(10.0), Some(20.0), None]);
+    assert_eq!(after_a_restart(shelf(7, 2, 2), shelf(7, 1, 1)), [Some(10.0), None, None]);
+    assert_eq!(after_a_restart(shelf(7, 2, 2), shelf(8, 2, 2)), [Some(10.0), None, None]);
 }
 
 #[test]
@@ -914,6 +921,27 @@ fn a_cache_forgets_the_key_used_longest_ago() {
     assert!((0..3).all(|at| smaller.get(row(at).content_hash(), &keys[at]).is_some() == (at == 0)));
 }
 
+#[test]
+fn the_widths_a_resize_passes_through_leave_the_one_before_it() {
+    let key = |width: usize| ExtentKey::new(width as f32, 1.0, MeasureId(1));
+    let mut cache = MemoryExtentCache::new(100, 4);
+    // Two widths the list stood at, then a drag that measures the rows in view at each width.
+    for width in [700, 800] {
+        (0..100).for_each(|at| cache.put(&kept(at, &key(width))));
+    }
+    for width in 801..900 {
+        (90..100).for_each(|at| cache.put(&kept(at, &key(width))));
+    }
+    let count = |width: usize| (0..100).filter(|at| cache.clone().get(row(*at).content_hash(), &key(width)).is_some()).count();
+    assert_eq!([700, 800, 897, 898, 899].map(count), [100, 100, 0, 10, 10]);
+    // Widths the list stands at afterwards take the place of the oldest, so none stays for ever.
+    for width in [900, 1000, 1100, 1200] {
+        (0..100).for_each(|at| cache.put(&kept(at, &key(width))));
+    }
+    let count = |width: usize| (0..100).filter(|at| cache.clone().get(row(*at).content_hash(), &key(width)).is_some()).count();
+    assert_eq!([700, 800, 900, 1000, 1100, 1200].map(count), [0, 0, 100, 100, 100, 100]);
+}
+
 /// `body` with the checksum of the saved form, by its description: 128-bit FNV-1a.
 fn signed(body: &[u8]) -> Vec<u8> {
     let start = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
@@ -957,8 +985,11 @@ fn bytes_that_are_no_saved_cache_are_refused() {
         assert_eq!(set(first_row + 16, &extent.to_le_bytes()), Err(ExtentCacheError::Damaged));
     }
     // The first row twice, and the first key twice.
-    assert_eq!(set(first_row + 28, &body[first_row..first_row + 16]), Err(ExtentCacheError::Damaged));
-    let second_key = first_row + 5 * 28;
+    assert_eq!(set(first_row + 33, &body[first_row..first_row + 16]), Err(ExtentCacheError::Damaged));
+    // What a row rests on: nothing that is known, and nothing with a number of faces.
+    assert_eq!(set(first_row + 20, &[3]), Err(ExtentCacheError::Damaged));
+    assert_eq!(set(first_row + 21, &[1]), Err(ExtentCacheError::Damaged));
+    let second_key = first_row + 5 * 33;
     assert_eq!(set(second_key, &body[14..14 + 36]), Err(ExtentCacheError::Damaged));
 
     let draws = &mut Draws(77);
@@ -970,6 +1001,6 @@ fn bytes_that_are_no_saved_cache_are_refused() {
         }
         changed.truncate(10 + draws.upto(body.len()));
         // Any answer but a panic; what is kept is never more than the bytes hold.
-        assert!(read(&signed(&changed)).unwrap_or(0) <= body.len() / 28);
+        assert!(read(&signed(&changed)).unwrap_or(0) <= body.len() / 33);
     }
 }

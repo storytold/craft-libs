@@ -9,6 +9,7 @@ use crate::runtime::env::Env;
 use crate::style::UiTokens;
 use craft_behavior::{FacesNow, MeasureId, MeasureParts, Reliance, TextExtent, TextMeasure, TextSpec};
 use craft_i18n::Direction;
+use egui::text::LayoutJob;
 use egui::{Color32, Context, Ui};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -115,7 +116,8 @@ impl FontsMeasure {
         self
     }
 
-    fn layout(&mut self, text: &TextSpec, width: f32) -> TextLayout {
+    /// The laid-out text, and its whole text where the layout has only what a cut leaves of it.
+    fn layout(&mut self, text: &TextSpec, width: f32) -> (TextLayout, Option<LayoutJob>) {
         let is_apart = self.apart.is_some();
         if let Some(apart) = &mut self.apart {
             if apart.texts == TEXTS_A_PASS {
@@ -126,8 +128,9 @@ impl FontsMeasure {
         }
         // No colour changes a size.
         let env = TextEnv { tokens: &self.tokens, direction: self.direction, ink: Color32::PLACEHOLDER, fonts: fonts::stack_facts(&self.ctx) };
-        let text = PlanText::new(text, |_| SpanPaint::default());
-        if is_apart { text.run.layout_once(&self.ctx, &env, width) } else { text.run.layout(&self.ctx, &env, width) }
+        let run = PlanText::new(text, |_| SpanPaint::default()).run;
+        let layout = if is_apart { run.layout_once(&self.ctx, &env, width) } else { run.layout(&self.ctx, &env, width) };
+        (layout, run.whole_job(&self.ctx, &env))
     }
 
     fn identity_of(&self, measured: &Measured, fonts: &FontSet) -> Option<MeasureId> {
@@ -151,15 +154,21 @@ impl FontsMeasure {
 
 impl TextMeasure for FontsMeasure {
     fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent {
-        let layout = self.layout(text, width);
+        let (layout, whole) = self.layout(text, width);
         let size = layout.size();
         let mut ends: Vec<f32> = layout.galley.rows.iter().skip(1).map(|row| row.pos.y).collect();
         // The last line ends with the text: rows are placed and rounded apart, so its own height can say another place.
         ends.push(size.y);
         let reliance = FontSet::of(&self.ctx).map_or(Reliance::Open, |fonts| {
-            let (reliance, without) = fonts.reliance(&self.ctx, &layout.galley.job);
-            on_demand::ask(self.apart.as_ref().map_or(&self.ctx, |apart| &apart.window), &without);
-            reliance
+            // The window reads the faces, for its texts and for those measured apart.
+            let window = self.apart.as_ref().map_or(&self.ctx, |apart| &apart.window);
+            // A text is cut where the whole of it is too wide, so what is left out decides the size too.
+            let jobs = [Some(&*layout.galley.job), whole.as_ref()];
+            jobs.into_iter().flatten().fold(Reliance::Fixed, |reliance, job| {
+                let (of, without) = fonts.reliance(&self.ctx, job);
+                on_demand::ask(window, &without);
+                reliance.max(of)
+            })
         });
         TextExtent::new(size.x, ends).relying(reliance)
     }

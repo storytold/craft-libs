@@ -1,22 +1,25 @@
 //! A collection whose rows a `RowWindow` places: what is painted while rows are measured late, by any mix of scrolling and
 //! changes, and how much of a long list a frame looks at.
 
-use super::kit::{Dismissed, Row};
+use super::kit::{Dismissed, RowOut};
 use craft_behavior::testing::{measure_rows, moved_rows, painted_rows};
 use craft_behavior::{
-    ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, ItemSource, ListWindow, MeasureId, Overscan, RowEntry, RowExtent, RowWindow,
-    Selection, SelectionModel as _,
+    ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, FacesNow, ItemSource, ListWindow, MeasureId, MeasuredExtent, Overscan, Proposal,
+    RowEntry, RowExtent, RowWindow, Selection, SelectionModel as _,
 };
 use craft_ui::contract::{
-    Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, PaintUi, PlaceholderRow, Props as _,
-    Role, SelectMode, ShowCollection as _, Sizing,
+    Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, PaintUi, PlaceholderRow,
+    Props as _, Role, SelectMode, ShowCollection as _, Sizing,
 };
-use craft_ui::style::StyleCx;
+use craft_ui::primitives::PaintShape;
+use craft_ui::style::{DataColor, StyleCx};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, input, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Color32, CornerRadius, Event, Key, Modifiers, Pos2, Rect, Shape, Ui, Vec2};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
 const VIEW: Vec2 = Vec2::new(300.0, 400.0);
@@ -24,22 +27,50 @@ const GUESS: f32 = 48.0;
 /// The bar's lane: a point in it is on the track.
 const LANE: f32 = 4.0;
 
+/// Who measures a row that comes into view.
+#[derive(Clone, Copy, PartialEq)]
+enum Measures {
+    /// The worker, as each row is slow. One that is on screen is measured in the frame all the same.
+    Worker,
+    /// The source, in the frame.
+    Source,
+    /// The collection, by the item it builds.
+    Item,
+}
+
+/// The height of a row by its key, how often it was written, and the width. Whole points, so that the places in a list of any
+/// length are exact.
+fn height(key: u64, written: u32, width: f32) -> f32 {
+    let letters = 40 + key.wrapping_mul(2_654_435_761) % 300 + 90 * u64::from(written);
+    20.0 + 18.0 * (letters as f32 * 8.0 / width).ceil()
+}
+
 /// Entries whose heights hang on their key and the width, and are asked for one by one.
 struct Log {
     keys: Vec<u64>,
-    /// How often the pass asked for the key of an entry.
+    written: HashMap<u64, u32>,
+    /// The faces that came. Each makes every row a point higher, without a word of the source.
+    faces: u16,
+    measures: Measures,
+    /// How often the pass asked anything of an entry.
     reads: Cell<usize>,
 }
 
 impl Log {
     fn new(rows: u64) -> Self {
-        Log { keys: (0..rows).collect(), reads: Cell::new(0) }
+        Log { keys: (0..rows).collect(), written: HashMap::new(), faces: 0, measures: Measures::Worker, reads: Cell::new(0) }
     }
 
-    /// Whole points, so that the places in a list of any length are exact.
+    fn written(&self, key: u64) -> u32 {
+        self.written.get(&key).copied().unwrap_or(0)
+    }
+
     fn height(&self, at: usize, width: f32) -> f32 {
-        let letters = 40 + self.keys[at].wrapping_mul(2_654_435_761) % 300;
-        20.0 + 18.0 * (letters as f32 * 8.0 / width).ceil()
+        height(self.keys[at], self.written(self.keys[at]), width) + f32::from(self.faces)
+    }
+
+    fn count(&self) {
+        self.reads.set(self.reads.get() + 1);
     }
 }
 
@@ -49,18 +80,100 @@ impl DisplayOrder<u64> for Log {
     }
 
     fn key(&self, at: usize) -> u64 {
-        self.reads.set(self.reads.get() + 1);
+        self.count();
         self.keys[at]
+    }
+
+    /// As one with an index.
+    fn index_of(&self, key: &u64) -> Option<usize> {
+        self.count();
+        self.keys.iter().position(|row| row == key)
+    }
+
+    fn enabled(&self, _: usize) -> bool {
+        self.count();
+        true
+    }
+
+    fn text(&self, _: usize) -> Option<Cow<'_, str>> {
+        self.count();
+        None
     }
 }
 
 impl ItemSource<u64> for Log {
     fn extent(&self, _: usize, _: &ExtentKey) -> RowExtent {
+        self.count();
         RowExtent::Pending { guess: GUESS }
     }
 
     fn content(&self, at: usize) -> Option<ContentHash> {
-        Some(ContentHash(u128::from(self.keys[at]) + 1))
+        self.count();
+        let key = self.keys[at];
+        Some(ContentHash(u128::from(key) + 1 + (u128::from(self.written(key)) << 64)))
+    }
+
+    fn is_slow(&self, _: usize) -> bool {
+        self.measures == Measures::Worker
+    }
+
+    fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<MeasuredExtent> {
+        (self.measures != Measures::Item).then(|| self.height(at, key.width()).into())
+    }
+}
+
+/// A row that fills its place with a colour that names it, so that what is on screen can be read from the shapes.
+#[derive(craft_ui::contract::Component)]
+struct Slab {
+    #[common]
+    common: Common,
+    key: u64,
+    written: u32,
+    faces: u16,
+}
+
+impl Slab {
+    fn height(&self, width: f32) -> f32 {
+        height(self.key, self.written, width) + f32::from(self.faces)
+    }
+}
+
+impl Component for Slab {
+    const ROLE: Role = Role::LIST_ITEM;
+    type Style = PlainStyle;
+    type Output = RowOut;
+
+    fn style(_: &StyleCx<'_>, _: SlabStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let width = if let Proposal::Width(width) = cx.proposal { width } else { VIEW.x };
+        Vec2::new(width, self.height(width))
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        // It paints as high as it is by itself, which is not the height a held row has.
+        let own = Rect::from_min_size(cx.rect.min, Vec2::new(cx.rect.width(), self.height(cx.rect.width()).max(cx.rect.height())));
+        ui.draw().data_fill(&PaintShape::Rect(own, CornerRadius::ZERO), DataColor::new(color(self.key)));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RowOut {
+        RowOut { response: cx.response.clone(), event: None }
+    }
+}
+
+fn color(key: u64) -> Color32 {
+    let [red, green, blue, ..] = key.to_le_bytes();
+    Color32::from_rgb(red, green, blue)
+}
+
+/// The rectangles in `shape`, with their colours.
+fn rects(shape: &Shape, found: &mut Vec<(Rect, Color32)>) {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| rects(shape, found)),
+        Shape::Rect(rect) => found.push((rect.rect, rect.fill)),
+        _ => {}
     }
 }
 
@@ -75,6 +188,7 @@ struct LogList<'a> {
     window: &'a mut RowWindow<u64>,
     skeletons: &'a RefCell<Vec<Rect>>,
     measure: Option<MeasureId>,
+    faces: u16,
 }
 
 impl Component for LogList<'_> {
@@ -95,7 +209,7 @@ impl Collection for LogList<'_> {
     type Key = u64;
     type ItemLayout = ExtentLayout;
     type Selection = Selection<u64>;
-    type Item<'r> = Row;
+    type Item<'r> = Slab;
     type ItemEvent = Dismissed;
 
     fn items(&self) -> &CollectionProps {
@@ -111,7 +225,7 @@ impl Collection for LogList<'_> {
     }
 
     fn extent_key(&self, _: &Ui, width: f32) -> Option<ExtentKey> {
-        self.measure.map(|measure| ExtentKey::new(width, 1.0, measure))
+        self.measure.map(|measure| ExtentKey::new(width, 1.0, measure).faces(FacesNow::new(0, 0, u64::from(self.faces))))
     }
 
     fn paint_placeholder(&mut self, _: &mut PaintUi<'_>, _: &Cx<'_, Self>, row: PlaceholderRow) {
@@ -128,6 +242,8 @@ struct Rig {
     view: Vec2,
     /// The rows the last frame built, by position, with their tops and heights in the view.
     rows: Vec<(u64, f64, f32)>,
+    /// Those of them that it painted.
+    shown: Vec<u64>,
     skeletons: Vec<Rect>,
     /// The fonts, if they have a name.
     measure: Option<MeasureId>,
@@ -138,13 +254,16 @@ struct Rig {
 
 impl Rig {
     fn new(rows: u64, list: ListWindow<u64>) -> Self {
+        let mut frames = Frames::new();
+        frames.record_paint();
         Rig {
-            frames: Frames::new(),
+            frames,
             source: Log::new(rows),
             window: RowWindow::new(list),
             items: CollectionProps::new().select(SelectMode::Multi),
             view: VIEW,
             rows: Vec::new(),
+            shown: Vec::new(),
             skeletons: Vec::new(),
             measure: Some(MeasureId(1)),
             selection: Selection::default(),
@@ -167,10 +286,11 @@ impl Rig {
                     window: &mut *window,
                     skeletons: &skeletons,
                     measure: *measure,
+                    faces: source.faces,
                 };
                 let out = list.id_salt("log").show_items(ui, &*source, &mut |key, cx| {
-                    rows.borrow_mut().push((*key, f64::from(cx.rect.top() - ORIGIN.y), cx.rect.height()));
-                    Row::new()
+                    rows.borrow_mut().push((*key, cx.rect));
+                    Slab { common: Common::new(), key: *key, written: source.written(*key), faces: source.faces }
                 });
                 hovered.set(out.hovered);
                 changes.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
@@ -181,9 +301,69 @@ impl Rig {
         });
         changes.into_inner().into_iter().for_each(|change| self.selection.apply(change));
         self.hovered = hovered.get();
-        self.rows = rows.into_inner();
-        self.rows.sort_by(|a, b| a.1.total_cmp(&b.1));
         self.skeletons = skeletons.into_inner();
+        self.look(&rows.into_inner());
+    }
+
+    /// Takes the rows on screen from what the frame painted, and holds them against `built`, the rows it built: each row that
+    /// lies in the view shows there from its top edge to its lower edge, and nothing of a row shows elsewhere, over another
+    /// row or over a placeholder.
+    fn look(&mut self, built: &[(u64, Rect)]) {
+        let mut shapes = Vec::new();
+        let mut paint = self.frames.take_paint().unwrap_or_default();
+        paint.textures_delta.clear();
+        for clipped in &paint.shapes {
+            let mut found = Vec::new();
+            rects(&clipped.shape, &mut found);
+            shapes.extend(found.into_iter().map(|(rect, color)| (rect, color, rect.intersect(clipped.clip_rect))));
+        }
+        let view = Rect::from_min_size(ORIGIN, self.view);
+        // The items a frame measures are built too, before the row that is shown, at the corner of the window.
+        let latest: HashMap<u64, Rect> = built.iter().copied().filter(|(_, place)| place.left() > 0.0).collect();
+        let mut shown: Vec<(u64, Rect)> = Vec::new();
+        self.rows.clear();
+        for (key, place) in latest {
+            let painted =
+                shapes.iter().rev().find(|(rect, fill, _)| *fill == color(key) && rect.width() > 100.0 && rect.min.distance(place.min) < 1.0);
+            let seen = painted.map(|(.., seen)| *seen).filter(Rect::is_positive);
+            if let Some(seen) = seen {
+                assert!(view.expand(0.5).contains_rect(seen), "row {key} shows at {seen:?}, outside {view:?}");
+                let whole = place.intersect(view);
+                assert!(
+                    (seen.top() - whole.top()).abs() < 1.0 && (seen.bottom() - whole.bottom()).abs() < 1.0,
+                    "row {key} at {place:?} shows at {seen:?}"
+                );
+                shown.push((key, seen));
+            } else if place.intersect(view).height() > 1.0 {
+                // Kept alive only: something else stands in its place.
+                let is_covered = self.skeletons.iter().any(|skeleton| skeleton.intersects(place));
+                assert!(is_covered || self.window.is_busy(), "row {key} at {place:?} is not painted");
+            }
+            self.rows.push((key, f64::from(place.top() - ORIGIN.y), place.height()));
+        }
+        self.rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+        shown.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        for pair in shown.windows(2) {
+            assert!(pair[0].1.bottom() <= pair[1].1.top() + 1.0, "{:?} lies over {:?}", pair[0], pair[1]);
+        }
+        for skeleton in &self.skeletons {
+            for (key, seen) in &shown {
+                assert!(!skeleton.shrink(1.0).intersects(*seen), "row {key} at {seen:?} lies over the placeholder at {skeleton:?}");
+            }
+        }
+        self.shown = shown.into_iter().map(|(key, _)| key).collect();
+    }
+
+    /// Events and frames, each a while after the one before, until all in view is there.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            if !self.window.is_busy() {
+                return;
+            }
+            self.work(20);
+            self.frame(Vec::new());
+        }
+        panic!("the rows never came");
     }
 
     fn work(&mut self, most: usize) -> usize {
@@ -201,10 +381,9 @@ impl Rig {
         assert!(!self.window.is_busy() && self.skeletons.is_empty(), "the rows never came");
     }
 
-    /// The rows that show in the view.
+    /// The rows that are painted in the view.
     fn seen(&self) -> Vec<(u64, f64, f32)> {
-        let bottom = f64::from(self.view.y);
-        self.rows.iter().filter(|(_, top, height)| *top < bottom && top + f64::from(*height) > 0.0).copied().collect()
+        self.rows.iter().filter(|row| self.shown.contains(&row.0)).copied().collect()
     }
 
     fn key(&mut self, key: Key) {
@@ -267,13 +446,14 @@ fn rows_show_only_once_they_are_measured() {
 fn a_frame_looks_at_the_rows_near_the_view_only() {
     let count = |rows: u64| {
         let mut rig = Rig::new(rows, list());
-        rig.ready();
         let mut counts = Vec::new();
         let mut step = |rig: &mut Rig, events: Vec<Event>| {
             rig.source.reads.set(0);
             rig.frame(events);
             counts.push((rig.source.reads.get(), rig.rows.len() + rig.skeletons.len()));
         };
+        step(&mut rig, Vec::new());
+        rig.ready();
         step(&mut rig, Vec::new());
         step(&mut rig, vec![pointer::moved(ORIGIN + VIEW / 2.0), pointer::wheel(-90.0)]);
         let end = rig.source.keys.len();
@@ -292,6 +472,20 @@ fn a_frame_looks_at_the_rows_near_the_view_only() {
         rig.view.x -= 40.0;
         step(&mut rig, Vec::new());
         step(&mut rig, vec![input::key_press(Key::End, Modifiers::NONE)]);
+        rig.ready();
+        // With all rows selected.
+        rig.frame(vec![input::key_press(Key::Home, Modifiers::SHIFT)]);
+        assert_eq!(rig.selection.items.len(), rig.source.keys.len());
+        rig.ready();
+        step(&mut rig, Vec::new());
+        step(&mut rig, vec![pointer::moved(ORIGIN + VIEW / 2.0), pointer::wheel(90.0)]);
+        // A row is written, and rows come at both ends, without a word.
+        rig.source.written.insert(9_999_999, 3);
+        step(&mut rig, Vec::new());
+        rig.source.keys.extend(10_000_000..10_000_003);
+        step(&mut rig, Vec::new());
+        rig.source.keys.splice(0..0, 11_000_000..11_000_100);
+        step(&mut rig, Vec::new());
         counts
     };
     let (short, long) = (count(1_000), count(1_000_000));
@@ -459,10 +653,9 @@ fn a_width_that_comes_back_needs_no_measuring() {
     rig.ready();
     let before = rig.seen();
     rig.view.x -= 60.0;
-    rig.frame(Vec::new());
-    assert_eq!(rig.seen(), before, "the last frame stays while the rows are measured");
     rig.ready();
     assert_ne!(rig.seen(), before);
+    // What is slow comes from the worker only, unless it is known.
     rig.view.x += 60.0;
     rig.frame(Vec::new());
     assert!(!rig.window.is_busy());
@@ -550,28 +743,45 @@ fn nothing_in_view_moves_but_by_the_person() {
             state % below
         };
         let mut rig = Rig::new(400, list());
+        rig.source.measures = [Measures::Worker, Measures::Source, Measures::Item][seed as usize % 3];
         rig.ready();
         let mut next = 10_000;
-        // Whether the last move of the person is on screen: it may wait until the rows it comes to are measured.
-        let (mut arrived, mut was_at_an_end, mut checks) = (true, true, 0);
+        let at_an_end = |rig: &Rig| rig.window.list().at_end() || rig.window.list().offset() <= 0.0;
+        // How many frames came by no move of the person, and how many of them were compared with the one before.
+        let (mut frames, mut checks) = (0, 0);
+        // What was on screen before the first of some new widths, which hold the same row until one in view changes.
+        let mut first_width: Option<Vec<(u64, f64, f32)>> = None;
         for step in 0..250 {
-            let before = rig.seen();
-            let at_an_end = |rig: &Rig| rig.window.list().at_end() || rig.window.list().offset() <= 0.0;
-            arrived |= !rig.window.is_busy();
+            // The frames until the last move of the person is on screen are not compared: the rows it comes to may not be
+            // measured yet.
+            let (moves, from) = (random(10), rig.seen());
+            if moves < 2 || at_an_end(&rig) {
+                match moves {
+                    0 => rig.wheel(random(1_200) as f32 - 600.0),
+                    1 => {
+                        let grip = Pos2::new(ORIGIN.x + VIEW.x - LANE, ORIGIN.y + random(VIEW.y as u64 - 10) as f32 + 5.0);
+                        rig.frame(vec![pointer::moved(grip), pointer::press(grip)]);
+                        rig.frame(vec![pointer::moved(grip + Vec2::new(0.0, random(200) as f32 - 100.0))]);
+                        rig.frame(vec![pointer::release(grip)]);
+                    }
+                    _ => {
+                        let key = rig.source.keys[random(rig.source.keys.len() as u64) as usize];
+                        rig.window.list_mut().reveal(&key, craft_behavior::RevealAlign::Nearest);
+                        rig.frame(Vec::new());
+                    }
+                }
+                rig.settle();
+                // A thumb that comes back to where it was pressed moved nothing.
+                if rig.seen() != from {
+                    first_width = None;
+                }
+            }
+            let was_at_an_end = at_an_end(&rig);
             let mut held = true;
-            match random(10) {
+            let change = random(6);
+            let before = rig.seen();
+            match change {
                 0 | 1 => {
-                    rig.wheel(random(1_200) as f32 - 600.0);
-                    arrived = false;
-                }
-                2 => {
-                    let grip = Pos2::new(ORIGIN.x + VIEW.x - LANE, ORIGIN.y + random(VIEW.y as u64 - 10) as f32 + 5.0);
-                    rig.frame(vec![pointer::moved(grip), pointer::press(grip)]);
-                    rig.frame(vec![pointer::moved(grip + Vec2::new(0.0, random(200) as f32 - 100.0))]);
-                    rig.frame(vec![pointer::release(grip)]);
-                    arrived = false;
-                }
-                3 => {
                     let (at, gone) = (random(rig.source.keys.len() as u64) as usize, random(4) as usize);
                     let to = (at + gone).min(rig.source.keys.len());
                     let new: Vec<u64> = (0..random(5)).map(|nth| next + nth).collect();
@@ -580,19 +790,24 @@ fn nothing_in_view_moves_but_by_the_person() {
                     held &= rig.source.keys[at..to].iter().all(|key| !before.iter().any(|row| row.0 == *key));
                     held &= at == 0 || !before.iter().any(|row| row.0 == rig.source.keys[at - 1]);
                     rig.source.keys.splice(at..to, new.iter().copied());
-                    rig.window.list_mut().splice(at..to, new.into_iter().map(|key| RowEntry::pending(key, GUESS)));
+                    // Now and then nobody tells.
+                    if random(3) > 0 {
+                        rig.window.list_mut().splice(at..to, new.into_iter().map(|key| RowEntry::pending(key, GUESS)));
+                    }
                     rig.frame(Vec::new());
                 }
-                4 => {
+                2 => {
+                    // As many as fit a narrower and a wider view.
                     rig.view.x = 200.0 + random(10) as f32 * 20.0;
                     rig.frame(Vec::new());
-                    arrived = false;
+                    first_width.get_or_insert_with(|| before.clone());
                 }
-                5 => {
-                    let key = rig.source.keys[random(rig.source.keys.len() as u64) as usize];
-                    rig.window.list_mut().reveal(&key, craft_behavior::RevealAlign::Nearest);
+                3 => {
+                    // A row in view, or one before it, is written.
+                    let near = rig.source.keys.iter().position(|key| before.first().is_some_and(|row| row.0 == *key)).unwrap_or(0);
+                    let key = rig.source.keys[(near + random(6) as usize).saturating_sub(1).min(rig.source.keys.len() - 1)];
+                    *rig.source.written.entry(key).or_default() += 1;
                     rig.frame(Vec::new());
-                    arrived = false;
                 }
                 _ => {
                     rig.work(1 + random(6) as usize);
@@ -600,16 +815,162 @@ fn nothing_in_view_moves_but_by_the_person() {
                 }
             }
             let after = rig.seen();
-            let ended = std::mem::replace(&mut was_at_an_end, at_an_end(&rig));
-            if held && arrived && !ended && !was_at_an_end {
+            frames += 1;
+            if held && !was_at_an_end && !at_an_end(&rig) {
                 checks += 1;
                 let first =
                     |rows: &[(u64, f64, f32)]| rows.first().map_or(0, |row| rig.source.keys.iter().position(|key| *key == row.0).unwrap_or(0));
-                let (was, is) = (painted_rows(first(&before), before.clone()), painted_rows(first(&after), after.clone()));
-                let moved = moved_rows(&was, &is, 0.0..f64::from(VIEW.y));
-                assert!(moved.is_empty(), "seed {seed}, step {step}: {moved:?} moved, {before:?} to {after:?}");
+                let moved = |before: &[(u64, f64, f32)]| {
+                    let (was, is) = (painted_rows(first(before), before.to_vec()), painted_rows(first(&after), after.clone()));
+                    moved_rows(&was, &is, 0.0..f64::from(VIEW.y))
+                };
+                let since_width = first_width.as_ref().filter(|_| change == 2);
+                assert!(
+                    moved(&before).is_empty() || since_width.is_some_and(|before| moved(before).is_empty()),
+                    "seed {seed}, step {step}: {:?} moved, {before:?} to {after:?}",
+                    moved(&before)
+                );
+            }
+            if change != 2 && before != after {
+                first_width = None;
             }
         }
-        assert!(checks > 20, "seed {seed} compared {checks} frames");
+        assert!(checks * 4 > frames * 3, "seed {seed} compared {checks} of {frames} frames");
     }
+}
+
+/// While the width changes with every frame, and a row is written with every frame, each frame shows all rows as they are,
+/// whoever measures them.
+#[trial]
+fn a_new_width_and_a_new_text_show_in_the_same_frame() {
+    for measures in [Measures::Source, Measures::Item] {
+        let mut rig = Rig::new(300, list().end_anchored());
+        rig.source.measures = measures;
+        rig.frame(Vec::new());
+        for step in 0..150_u16 {
+            rig.view.x = 420.0 - f32::from(step % 80) * 2.0;
+            *rig.source.written.entry(299).or_default() = u32::from(step) / 3;
+            rig.frame(Vec::new());
+            assert!(!rig.window.is_busy() && rig.skeletons.is_empty(), "step {step}");
+            assert_eq!(rig.last_bottom(), f64::from(VIEW.y));
+            let seen = rig.seen();
+            assert!(!seen.is_empty());
+            for (key, _, painted) in seen {
+                assert_eq!(painted, height(key, rig.source.written(key), rig.view.x), "row {key}, step {step}");
+            }
+        }
+    }
+}
+
+/// Rows that the collection measures by their items show in the first frame, and those of a jump in the frame of the jump.
+#[trial]
+fn rows_that_nobody_else_measures_are_measured_by_their_items() {
+    let mut rig = Rig::new(100_000, list());
+    rig.source.measures = Measures::Item;
+    rig.frame(Vec::new());
+    assert!(!rig.window.is_busy() && !rig.seen().is_empty());
+    rig.window.list_mut().reveal(&70_000, craft_behavior::RevealAlign::Center);
+    rig.frame(Vec::new());
+    assert!(!rig.window.is_busy() && rig.seen().iter().any(|row| row.0 == 70_000));
+    rig.wheel(-3_000.0);
+    assert!(!rig.window.is_busy() && rig.skeletons.is_empty());
+    assert!(rig.rows.iter().all(|row| row.2 == height(row.0, 0, VIEW.x)));
+    // An item may show any text, so a face that comes measures it again.
+    rig.source.faces = 1;
+    rig.frame(Vec::new());
+    assert!(rig.seen().iter().all(|row| row.2 == height(row.0, 0, VIEW.x) + 1.0));
+}
+
+/// Where a row that waits comes between two in view, the last frame stays, cut to the heights it had, and asks for the frame
+/// that shows a placeholder.
+#[trial]
+fn a_held_frame_asks_for_the_one_that_ends_it() {
+    let mut rig = Rig::new(300, list());
+    rig.ready();
+    rig.window.list_mut().scroll_by(4_000.0);
+    rig.ready();
+    let before = rig.seen();
+    let second = rig.source.keys.iter().position(|key| *key == before[1].0).unwrap();
+    rig.source.keys.insert(second + 1, 5_000);
+    // The row before it grows, and is painted higher than its place is.
+    rig.source.written.insert(before[1].0, 5);
+    rig.source.measures = Measures::Worker;
+    rig.frame(Vec::new());
+    assert!(rig.window.is_busy() && rig.skeletons.is_empty());
+    assert_eq!(rig.seen(), before);
+    let delay = rig.frames.repaint_delay().expect("it asks for a frame").as_secs_f64();
+    assert!(delay <= 0.2, "in {delay} seconds");
+    rig.frames.advance(delay.max(0.2));
+    rig.frame(Vec::new());
+    assert!(!rig.skeletons.is_empty());
+}
+
+/// Escape gives a drag of the thumb up, and the list goes back to where it was pressed.
+#[trial]
+fn a_thumb_drag_that_is_given_up_goes_back() {
+    let mut rig = Rig::new(5_000, list());
+    rig.ready();
+    rig.window.list_mut().scroll_by(300.0);
+    rig.ready();
+    let before = rig.seen();
+    let grip = Pos2::new(ORIGIN.x + VIEW.x - LANE, ORIGIN.y + 5.0);
+    rig.frame(vec![pointer::moved(grip)]);
+    rig.frame(vec![pointer::press(grip)]);
+    rig.frame(vec![pointer::moved(grip + Vec2::new(0.0, 150.0))]);
+    rig.ready();
+    assert_ne!(rig.seen(), before);
+    rig.key(Key::Escape);
+    rig.ready();
+    assert!(!rig.window.is_thumb_held());
+    assert_eq!(rig.seen(), before);
+}
+
+/// A view that gets lower brings a lead at its lower edge back into view, but not in the frame in which the person drags the
+/// thumb away.
+#[trial]
+fn the_thumb_wins_over_a_lead_that_a_lower_view_hides() {
+    let run = |drags: bool| {
+        let mut rig = Rig::new(3_000, list());
+        rig.source.measures = Measures::Source;
+        rig.ready();
+        let lead = rig.seen().iter().rev().find(|row| row.1 + f64::from(row.2) <= f64::from(VIEW.y)).unwrap().0;
+        rig.click(lead);
+        let grip = Pos2::new(ORIGIN.x + VIEW.x - LANE, ORIGIN.y + 5.0);
+        rig.frame(vec![pointer::moved(grip)]);
+        if drags {
+            rig.frame(vec![pointer::press(grip)]);
+            rig.frame(vec![pointer::moved(grip + Vec2::new(0.0, 60.0))]);
+        }
+        rig.view.y -= 150.0;
+        rig.frame(if drags { vec![pointer::moved(grip + Vec2::new(0.0, 100.0))] } else { Vec::new() });
+        rig.frame(Vec::new());
+        rig.seen().iter().any(|row| row.0 == lead)
+    };
+    assert!(run(false), "the lead comes back into the lower view");
+    assert!(!run(true), "the list stays under the thumb");
+}
+
+/// A sweep scrolls in a band at the edge of the view, whose height does not hang on how high the first row is.
+#[trial]
+fn a_sweep_scrolls_near_an_edge_only() {
+    let mut rig = Rig::new(400, list());
+    rig.source.measures = Measures::Source;
+    rig.items = CollectionProps::new().select(SelectMode::Multi).marquee(true);
+    rig.source.written.insert(0, 6);
+    rig.source.keys.truncate(1);
+    rig.view.y = 580.0;
+    rig.ready();
+    let below = ORIGIN + Vec2::new(60.0, rig.last_bottom() as f32 + 20.0);
+    rig.frame(vec![pointer::moved(below)]);
+    rig.frame(vec![pointer::press(below)]);
+    assert!(rig.last_bottom() > 300.0, "the first row is higher than any band");
+    rig.source.keys.extend(1..400);
+    let sweep = |rig: &mut Rig, from_edge: f32| {
+        let before = rig.window.list().offset();
+        rig.frame(vec![pointer::moved(ORIGIN + Vec2::new(60.0, rig.view.y - from_edge))]);
+        (0..5).for_each(|_| rig.frame(Vec::new()));
+        rig.window.list().offset() - before
+    };
+    assert_eq!(sweep(&mut rig, 200.0), 0.0);
+    assert!(sweep(&mut rig, 10.0) > 0.0);
 }

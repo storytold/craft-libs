@@ -190,6 +190,18 @@ pub trait SelectionModel<K>: Value + Default {
         }
         PlacedSelection::of_rows(spans)
     }
+
+    /// As [`placed`](Self::placed), of the entries at `rows` only: whether another is selected is not said. It is for a view
+    /// that builds few of very many rows, and looks at no others. The default asks [`contains`](Self::contains) of each.
+    fn placed_among(&self, order: &dyn DisplayOrder<K>, rows: &[usize]) -> PlacedSelection {
+        let is_selected = |at: &usize| self.contains(RowAt::new(&order.key(*at), *at, order));
+        PlacedSelection::of_rows(rows.iter().copied().filter(|at| *at < order.len()).filter(is_selected).map(|at| at..at + 1))
+    }
+
+    /// Whether an entry of `order` is selected. A model that holds keys answers without placing all of them.
+    fn selects_any(&self, order: &dyn DisplayOrder<K>) -> bool {
+        !self.placed(order).rows().is_empty()
+    }
 }
 
 /// A set of keys with a lead and an anchor.
@@ -255,6 +267,26 @@ impl<K: Value> SelectionModel<K> for Selection<K> {
             }
             spans
         }))
+    }
+
+    /// Rows that follow each other are mostly held one after the other too: looking there first makes one search of a row of
+    /// a long range serve all of its neighbours.
+    fn placed_among(&self, order: &dyn DisplayOrder<K>, rows: &[usize]) -> PlacedSelection {
+        let mut next = None;
+        let mut held = Vec::new();
+        for at in rows.iter().copied().filter(|at| *at < order.len()) {
+            let key = order.key(at);
+            let found = next.filter(|next| self.items.get(*next) == Some(&key)).or_else(|| self.items.iter().position(|item| *item == key));
+            if let Some(found) = found {
+                next = Some(found + 1);
+                held.push(at..at + 1);
+            }
+        }
+        PlacedSelection::of_rows(held)
+    }
+
+    fn selects_any(&self, order: &dyn DisplayOrder<K>) -> bool {
+        self.items.iter().any(|key| order.index_of(key).is_some())
     }
 
     /// Cells select their rows. A range selects the rows at its two ends: a model of rows has no order to name the
@@ -480,6 +512,15 @@ impl<K: Value> SelectionModel<K> for CellSelection<K> {
             .collect();
         let removed = self.toggled.iter().filter_map(|cell| Some((order.index_of(&cell.row)?, cell.column))).collect();
         PlacedSelection::of_cells(ranges, removed)
+    }
+
+    /// Placing reads the ends of the ranges only.
+    fn placed_among(&self, order: &dyn DisplayOrder<K>, _: &[usize]) -> PlacedSelection {
+        self.placed(order)
+    }
+
+    fn selects_any(&self, order: &dyn DisplayOrder<K>) -> bool {
+        self.ranges.iter().any(|range| order.index_of(&range.first).is_some()) && !self.placed(order).rows().is_empty()
     }
 }
 

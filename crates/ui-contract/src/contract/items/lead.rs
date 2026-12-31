@@ -126,7 +126,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     fn current_when_unpicked(&self, comp: &C) -> Option<usize> {
         let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>())?;
         let at = current.iter().find_map(|key| self.index_of(key))?;
-        self.placed().rows().is_empty().then_some(at)
+        (!self.selection.selects_any(&*self.source)).then_some(at)
     }
 
     /// [`pick_by`](Self::pick_by) for a pointer pick with no modifiers.

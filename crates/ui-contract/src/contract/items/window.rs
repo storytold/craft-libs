@@ -6,20 +6,23 @@
 //! middle button and a drag at an edge know nothing of the list. Only the scroll bar's thumb and a reveal speak to it
 //! themselves, as each has a rule of its own there.
 
+use super::measure::RowMeasure;
 use super::{ItemsHooks, SCROLL, Source};
 use crate::contract::cx::{CxCore, Pointer as _, THUMB};
-use crate::contract::{Collection, Cx, Internal, PaintUi, Sizing};
+use crate::contract::steps;
+use crate::contract::{Collection, Cx, Internal, PaintUi, Resolved, Sizing};
 use crate::primitives::{PaintShape, StrokeWidth};
-use crate::runtime::egui::{alloc, child};
-use crate::runtime::env::Env;
-use crate::runtime::{frame, motion};
+use crate::runtime::egui::{alloc, child, repaint};
+use crate::runtime::env::{Env, EnvView};
+use crate::runtime::memory::MemoryStage;
+use crate::runtime::{frame, layout_memory, motion};
 use crate::style::UiTokens;
 use craft_behavior::{
     Arranged, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, MeasuredExtent, NavMove,
-    PressPhase, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, Showing, SizeHint,
+    NavShape, PressPhase, Proposal, Reliance, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, SelectionModel as _, Showing, SizeHint,
 };
 use craft_theme::Contrast;
-use egui::{Context, Pos2, Rect, Ui, UiBuilder, Vec2};
+use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::borrow::Cow;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -87,11 +90,6 @@ impl<K: Clone + Eq + Hash> Placed<K> {
         self.arranged.as_ref().is_some_and(|arranged| arranged.rows.binary_search(&at).is_ok())
     }
 
-    /// Whether the rows are those of the last frame, at the heights they had then.
-    pub(super) fn is_held(&self) -> bool {
-        self.showing() == Some(Showing::Held)
-    }
-
     fn showing(&self) -> Option<Showing> {
         self.arranged.as_ref().map(|arranged| arranged.showing)
     }
@@ -112,8 +110,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// it is known how much of them shows.
     pub(super) fn guessed_layout(&self, comp: &C, ui: &Ui, width: f32, room: f32) -> Option<C::ItemLayout> {
         let mut rows = self.window.as_ref()?.rows.clone();
-        let is_as_high_as_rows = matches!(comp.props(Internal::new()).sizing, Sizing::Content | Sizing::FillWidth);
-        if is_as_high_as_rows || self.from_content.1 || self.capped || !room.is_finite() {
+        if self.is_as_high_as_rows(comp) || !room.is_finite() {
             let view = room.min(super::hooks::unbounded_height(ui.ctx()));
             // A collection as high as its rows takes the heights of this pass. The copy goes: the pass places the rows once it
             // has a view.
@@ -151,12 +148,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn arrange_window(&mut self, ctx: &Context) {
         let Some(window) = &mut self.window else { return };
         let Some(key) = window.key else { return };
-        let arranged = window.rows.arrange(&*self.source, key, window.view, frame::clock(ctx));
-        let Some(mut layout) = C::ItemLayout::of_extents(&arranged.extents, arranged.width, &arranged.rows) else { return };
-        if self.header.has_columns() {
-            layout.set_column_lead(self.header.lead());
-            layout.set_columns(&self.header.columns(arranged.width));
+        if window.rows.list().has_unread() {
+            // The list then knows where they are, and the source is not asked for them with every pass.
+            for kept in [self.lead.key.as_ref(), self.selection.anchor(), self.renaming.key.as_ref()].into_iter().flatten() {
+                window.rows.find(&*self.source, kept);
+            }
         }
+        let arranged = window.rows.arrange(&*self.source, key, window.view, frame::clock(ctx));
+        let Some(layout) = self.layout_of(&arranged.extents, arranged.width, &arranged.rows) else { return };
+        let Some(window) = &mut self.window else { return };
         self.columns = layout.column_count() as u32;
         self.offset = arranged.offset;
         self.content = layout.content_size();
@@ -165,6 +165,86 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             listed.list = window.rows.list().clone();
         }
         window.arranged = Some(arranged);
+    }
+
+    /// The layout of rows of these heights, with the columns of the header.
+    fn layout_of(&self, extents: &ExtentIndex, width: f32, rows: &[usize]) -> Option<C::ItemLayout> {
+        let mut layout = C::ItemLayout::of_extents(extents, width, rows)?;
+        if self.header.has_columns() {
+            layout.set_column_lead(self.header.lead());
+            layout.set_columns(&self.header.columns(width));
+        }
+        Some(layout)
+    }
+
+    /// Measures the rows in view that the source has no heights for, by the item of each, for the collection `id` placed in
+    /// `env`: then no row in view waits.
+    pub(super) fn measure_window(&mut self, comp: &C, ui: &Ui, (id, env, resolved): (Id, &Env, &Resolved<'_>), at_read: bool) {
+        if self.unmeasured().is_empty() {
+            return;
+        }
+        let kept = Self::kept_env(env, resolved);
+        let env = Self::rows_env(comp, kept.as_ref().unwrap_or(env), id, resolved.size, comp.props(Internal::new()).surface);
+        self.measure_in_view(comp, ui, (id, env.view(), &env), at_read);
+    }
+
+    /// As `measure_window`, under the env `installed` of the rows.
+    pub(super) fn measure_in_view(&mut self, comp: &C, ui: &Ui, (id, view, installed): (Id, EnvView<'_>, &Env), at_read: bool) {
+        let ctx = ui.ctx().clone();
+        let mut tried: Vec<usize> = Vec::new();
+        loop {
+            let mut todo = self.unmeasured().to_vec();
+            todo.retain(|at| !tried.contains(at));
+            let Some((width, extents)) = self.window.as_ref().and_then(|window| Some((window.key?.width(), window.rows.list().extents().clone())))
+            else {
+                return;
+            };
+            let Some(layout) = self.layout_of(&extents, width, &todo).filter(|_| !todo.is_empty()) else { return };
+            let known = self.known_among(comp, at_read, Some(&todo));
+            let (striped, tree) = (comp.items().striped, matches!(layout.nav(), NavShape::Tree));
+            let mut memory = MemoryStage::open_peek(&ctx, id);
+            for at in todo {
+                tried.push(at);
+                let odd = striped && self.stripe_run(None, at).is_multiple_of(2) && !self.source.is_section(at);
+                let (state, flags) = self.known_row(at, &known, odd);
+                let mut cells = Vec::new();
+                layout.cells(at, ScrollPos::default(), &mut cells);
+                let row = RowMeasure { at, rect: layout.rect(at, ScrollPos::default()), cells, state, flags, tree };
+                let height = layout_memory::boundary(&ctx, true, || {
+                    steps::measuring(&ctx, || {
+                        self.measure_row(comp, ui, (id, view, installed), &mut memory, row, |measure, detail, _| {
+                            // Nothing here knows how high a detail body is: such a row waits for a height from the app.
+                            (!detail).then(|| measure(Proposal::Width(width)).0.y)
+                        })
+                    })
+                });
+                if let (Some(height), Some(window)) = (height, &mut self.window) {
+                    // The item may show any text, also one a face is missing for.
+                    window.rows.set_measured(&*self.source, at, MeasuredExtent::new(height, Reliance::Open));
+                }
+            }
+            self.arrange_window(&ctx);
+            if self.is_as_high_as_rows(comp) {
+                // Its size was taken before the heights were known.
+                repaint::request(&ctx);
+            }
+        }
+    }
+
+    /// The rows in view that wait for a height that only their items give.
+    fn unmeasured(&self) -> &[usize] {
+        self.window.as_ref().and_then(|window| window.arranged.as_ref()).map_or(&[], |arranged| &arranged.unmeasured)
+    }
+
+    /// The rows the pass builds.
+    pub(super) fn built_rows(&self) -> Vec<usize> {
+        let arranged = self.window.as_ref().and_then(|window| window.arranged.as_ref());
+        arranged.map_or(&[][..], |arranged| &arranged.rows).iter().copied().chain(self.kept_alive()).collect()
+    }
+
+    /// Whether the collection is sized by its rows.
+    fn is_as_high_as_rows(&self, comp: &C) -> bool {
+        matches!(comp.props(Internal::new()).sizing, Sizing::Content | Sizing::FillWidth) || self.from_content.1 || self.capped
     }
 
     /// Moves the list by what the steps before added to the offset, or on to the end that the move `ended` names, and places
@@ -220,7 +300,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 return;
             }
         }
-        crate::runtime::focus::note_body_scroll(&core.ctx, core.id);
+        // The offset moves with it, which `scroll_rows` marks as the person's own scrolling.
         self.arrange_window(&core.ctx);
     }
 
@@ -258,13 +338,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Shows row `at` in the view, by the least move or in its middle.
     pub(super) fn reveal_in_window(&mut self, ctx: &Context, at: usize, center: bool) {
-        let key = self.source.key(at);
         let Some(window) = &mut self.window else { return };
         match window.to_end.take() {
             Some(by) => window.rows.list_mut().scroll_by(by),
-            None => {
-                window.rows.list_mut().reveal(&key, if center { RevealAlign::Center } else { RevealAlign::Nearest });
-            }
+            None => window.rows.reveal_row(&*self.source, at, if center { RevealAlign::Center } else { RevealAlign::Nearest }),
         }
         self.arrange_window(ctx);
     }
@@ -329,9 +406,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// What of the row `at`, which lies at `row`, shows inside `clip`.
     pub(super) fn row_clip(&self, at: usize, row: Rect, clip: Rect) -> Rect {
         match &self.window {
-            // The row may be higher now than it is held at.
-            Some(window) if window.is_held() => clip.intersect(row),
-            // A placeholder stands for a row that is only kept alive.
+            // A row that is only kept alive: a placeholder stands for it, or nothing.
             Some(window) if !window.shows(at) => Rect::from_min_size(row.min, Vec2::ZERO),
             _ => clip,
         }
@@ -382,7 +457,8 @@ impl<K: Clone + Eq + Hash> DisplayOrder<K> for Listed<'_, K> {
     /// line, the source is asked.
     fn index_of(&self, key: &K) -> Option<usize> {
         let at = self.list.index_of(key);
-        let is_there = at.map_or(self.list.len() == self.given.len(), |at| at < self.given.len() && self.given.key(at) == *key);
+        let knows_all = || self.list.len() == self.given.len() && !self.list.has_unread();
+        let is_there = at.map_or_else(knows_all, |at| at < self.given.len() && self.given.key(at) == *key);
         if is_there { at } else { self.given.index_of(key) }
     }
 
@@ -458,6 +534,10 @@ impl<K: Clone + Eq + Hash> ItemSource<K> for Listed<'_, K> {
 
     fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<MeasuredExtent> {
         self.given.measure_extent(at, key)
+    }
+
+    fn is_slow(&self, at: usize) -> bool {
+        self.given.is_slow(at)
     }
 
     fn indexed_auto_rows(&self) -> bool {

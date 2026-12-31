@@ -1,5 +1,6 @@
 //! `ExtentStore`: row heights that outlive the app, loaded and saved by its jobs.
 
+use crate::fonts::OnDemandFaces;
 use crate::runtime::egui::{pass, repaint};
 use crate::runtime::env::Env;
 use crate::runtime::frame;
@@ -32,13 +33,14 @@ pub trait ExtentBytes: Send + Sync {
 /// them. When the rows of a list are measured, new heights are saved, at most every half a minute. Call
 /// [`save_now`](Self::save_now) when the app quits.
 ///
-/// Heights that rest on a face which was loaded while the app runs are not saved
-/// ([`MemoryExtentCache::to_bytes`]).
+/// Where the app reads fonts when a text needs them, also give the store its [`OnDemandFaces`]
+/// ([`on_demand`](Self::on_demand)). Without them the heights of texts in those fonts are measured again in each run.
 #[derive(Clone)]
 pub struct ExtentStore(Arc<Inner>);
 
 struct Inner {
     cache: SharedExtentCache,
+    faces: Mutex<Option<OnDemandFaces>>,
     bytes: Arc<dyn ExtentBytes>,
     rows: usize,
     keys: usize,
@@ -58,10 +60,19 @@ struct State {
 
 impl ExtentStore {
     /// Heights of up to `rows` rows for each of the `keys` widths, scales and fonts used last, kept in `bytes`. A row takes
-    /// 28 bytes there, and about 130 in memory.
+    /// 33 bytes there, and about 130 in memory.
     pub fn new(rows: usize, keys: usize, bytes: Arc<dyn ExtentBytes>) -> Self {
         let cache = SharedExtentCache::new(MemoryExtentCache::new(rows, keys));
-        ExtentStore(Arc::new(Inner { cache, bytes, rows, keys, state: Mutex::default() }))
+        ExtentStore(Arc::new(Inner { cache, faces: Mutex::default(), bytes, rows, keys, state: Mutex::default() }))
+    }
+
+    /// Keeps with the heights which faces were read and in which order, and reads those of the last run when the heights are
+    /// loaded: `faces` are the ones the app installed its fonts with
+    /// ([`UiFonts::on_demand_from`](crate::fonts::UiFonts::on_demand_from)). Call it before anything is loaded.
+    #[must_use]
+    pub fn on_demand(self, faces: &OnDemandFaces) -> Self {
+        *self.0.faces.lock().unwrap_or_else(PoisonError::into_inner) = Some(faces.clone());
+        self
     }
 
     /// The heights, for [`RowWindow::shared_memory`](craft_behavior::RowWindow::shared_memory).
@@ -81,15 +92,8 @@ impl ExtentStore {
         }
         let (store, window, viewport) = (Arc::clone(&self.0), ctx.clone(), pass::current_viewport(ctx));
         let job = move || {
-            let saved = store.bytes.load().and_then(|bytes| match MemoryExtentCache::from_bytes(&bytes, store.rows, store.keys) {
-                Ok(saved) => Some(saved),
-                Err(why) => {
-                    log::info!("saved row heights are not used: {why}");
-                    None
-                }
-            });
-            if let Some(saved) = saved {
-                store.cache.take_in(saved);
+            if let Some(bytes) = store.bytes.load() {
+                store.take_in(&bytes);
             }
             store.lock().is_loaded = true;
             repaint::request_of(&window, viewport);
@@ -152,8 +156,37 @@ impl Inner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn faces(&self) -> Option<OnDemandFaces> {
+        self.faces.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The saved form is the length of the order of the faces, the order and the heights.
     fn save(&self, kept: u64) {
-        self.bytes.save(self.cache.to_bytes());
+        let heights = self.cache.to_bytes();
+        let order = self.faces().map_or_else(Vec::new, |faces| faces.to_bytes());
+        let mut bytes = Vec::with_capacity(8 + order.len() + heights.len());
+        bytes.extend((order.len() as u64).to_le_bytes());
+        bytes.extend(order);
+        bytes.extend(heights);
+        self.bytes.save(bytes);
         self.lock().saved = kept;
+    }
+
+    fn take_in(&self, bytes: &[u8]) {
+        let parts = bytes.split_first_chunk::<8>().and_then(|(len, rest)| rest.split_at_checked(usize::try_from(u64::from_le_bytes(*len)).ok()?));
+        let Some((order, heights)) = parts else {
+            log::info!("saved row heights are not used: the file is cut off or another one");
+            return;
+        };
+        match MemoryExtentCache::from_bytes(heights, self.rows, self.keys) {
+            Ok(saved) => {
+                // The faces first: the heights that rest on them are found from then on.
+                if let Some(faces) = self.faces().filter(|_| !order.is_empty()) {
+                    faces.restore(order);
+                }
+                self.cache.take_in(saved);
+            }
+            Err(why) => log::info!("saved row heights are not used: {why}"),
+        }
     }
 }
