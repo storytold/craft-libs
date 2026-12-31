@@ -14,10 +14,11 @@ use std::sync::Arc;
 /// The column the label step puts side labels in.
 pub(crate) const LABELS: ColumnKey = ColumnKey::new("labels");
 
-/// The widest least control width beside a shared label column.
+/// The most a row needs past a shared label column: its gap and its control's least width.
 pub(crate) const LABEL_CONTROL: ColumnKey = ColumnKey::new("label_control");
 
-/// The widest least field width that requires the group's labels to stack.
+/// The most a field needs past the label column, its gap and its control's least width, of the fields that the room
+/// cannot fit beside the column. Zero while every field fits.
 pub(crate) const LABEL_STACK: ColumnKey = ColumnKey::new("label_stack");
 
 /// The lead slot before the beside labels of a group (`ContainerProps::lead`): the slot and its gap where one row of
@@ -500,12 +501,6 @@ pub(crate) fn ambient_label_room(ctx: &Context) -> Option<f32> {
         }
         None
     })
-}
-
-/// The width a group has already recorded for a column, without contributing another value.
-pub(crate) fn ambient_existing_width(ctx: &Context, column: &ColumnKey) -> Option<f32> {
-    let (group, _) = pass_state::with::<Open, _>(ctx, |open| open.innermost(std::slice::from_ref(column)))?;
-    Some(current_width(ctx, group, column))
 }
 
 /// Reports that a row of the innermost open frame, in a content-sized column, sits after `columns` (in order from the

@@ -726,10 +726,11 @@ impl ListRow<'_> {
         (steps - past_disclosure + clip_step) as f32 * sizes.indent + past_disclosure as f32 * sizes.icon
     }
 
-    /// The column no text or toggle cell claims, which holds the label.
+    /// The column no text or toggle cell claims and the row does not keep empty, which holds the label.
     pub(super) fn label_column<'c>(&self, cells_of: &'c [(ColumnKey, Rect)]) -> Option<&'c ColumnKey> {
         let claimed = |key: &ColumnKey| {
             self.toggle_columns.contains(key)
+                || self.kept_columns.contains(key)
                 || self.toggles.iter().any(|toggle| toggle.column == *key)
                 || self.texts.iter().any(|text| text.column == *key)
                 || self.statuses.iter().any(|status| status.column == *key)
@@ -738,15 +739,15 @@ impl ListRow<'_> {
     }
 
     /// The positions in `cells_of` of the label column and of the first and last column the label band spans: its
-    /// own and every toggle column between it and the nearest cell the row fills on each side. A row lays out only
-    /// the toggle columns it fills, as a heading row without toggles starts at the row's start; a row `in_label_column`
-    /// spans none before its label column.
+    /// own and every toggle column between it and the nearest cell the row fills or keeps (`keep_column`) on each side.
+    /// A row lays out only those toggle columns, as a heading row without toggles starts at the row's start; a row
+    /// `in_label_column` spans none before its label column.
     pub(super) fn label_span(&self, cells_of: &[(ColumnKey, Rect)]) -> Option<(usize, usize, usize)> {
         let label = self.label_column(cells_of)?;
         let at = cells_of.iter().position(|(key, _)| key == label)?;
         let open = |position: &usize| {
             let key = &cells_of[*position].0;
-            self.toggle_columns.contains(key) && !self.toggles.iter().any(|toggle| toggle.column == *key)
+            self.toggle_columns.contains(key) && !self.kept_columns.contains(key) && !self.toggles.iter().any(|toggle| toggle.column == *key)
         };
         let first = if self.in_label_column { at } else { (0..at).rev().take_while(open).last().unwrap_or(at) };
         let last = (at + 1..cells_of.len()).take_while(open).last().unwrap_or(at);

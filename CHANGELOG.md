@@ -12,6 +12,55 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A number field that draws the unit apart from its text and reads a bare number in another unit keeps its value when the
   number it shows is typed again, also as `4.0` for `4`. Before, a space after the number changed the value.
 
+### craft-ui-patterns: the preferences search offers settings found by their keywords
+
+- In the classic `PreferencesWindow`, the suggestion list under the search field and the results panel also list the
+  labeled settings that match only in their keywords, key, help line, description or hover text, which the page filter
+  already matched. The list said "No results found" for such a search. Matching labels come first, then keywords, then
+  the other texts.
+- `patterns::preferences::suggestions` and `results` return these settings too.
+
+### craft-automation, craft-ui-widgets: the names in the Actions panel line up at each level
+
+- In the Actions panel, a row without an include or dialog cell now keeps the cell's room, so all sets, all actions of a
+  set and all steps of an action start their names at the same place. With `StepCells::IncludeAndGroupDialog`, actions
+  without a dialog started further out than the others. With the default cells, the same happened to steps without a
+  dialog, steps still being recorded, and actions and sets without steps.
+- New `ListRow::keep_column(column)` keeps a toggle column empty in a row that has no toggle in it.
+- A row with `in_label_column` and empty toggle columns before its label now measures its wrapped lines at the width they
+  paint in. It could be too short for them.
+
+### craft-ui-contract, craft-ui-widgets: a narrow form with a shared label column comes to rest
+
+- A field whose label takes the shared column of its `FieldGroup` reports the least width of its control in every run.
+  Before, a field above a wider control that did not fit beside its label reported it only in some runs. The group then
+  measured again and again, and the window drew without a pause while the form was open.
+- The captions of `LinkedFields` report the least widths of their fields to the group in the measure as in the paint. A
+  composite of your own does the same with `MeasureCx::label_column_with_control_min` and
+  `ColumnLead::report_control_min`.
+- The column of a group whose rows have different gaps (`LabelGap`) is no longer narrowed by the gap of one row and the
+  control of another.
+
+### craft-ui-patterns: form dialogs can show a Reset button
+
+- `FormDialog::reset_button`, `ParamDialog::reset_button` and `ResetFooter::reset_button`, off by default, put a Reset
+  button in the footer, after the extra buttons of its role (`Other`). It does what holding Alt and pressing Cancel does: it sets the values of
+  `reset_to` or `reset_with`, or the values from when the dialog opened, and keeps the dialog open.
+- `FormOutput::value` and `ParamDialogOutput::values` report the restored values in the pass that picks Reset, so a
+  dialog whose bind does not write through can apply them. They are the values the bind's check accepts; a reset the
+  check refuses reports none.
+- With `close_unchanged`, the Reset button stays beside Close while nothing changed.
+
+### craft-color-ui, craft-layers: a press in a corner of the color wheel's square, and stacking keys in a filtered list
+
+- `ColorWheel` with `WheelInner::Square`: the square takes a press on its knob in a corner, where the hue ring took it
+  before and turned the hue. `ColorWheelOutput::part` names the part that a press, a key or an assistive action edits.
+- Layers panel: while a filter lists rows without their groups, a stacking key moves a row past the next listed row of
+  its own group. The key did nothing, or moved the row into the next group, when a row of another group came after that
+  place. A row that stays in its group goes past listed rows of the groups in between, and Cmd/Ctrl+Shift takes it to
+  the top or the bottom of the listed rows of its own group. A row that may lie at the top level still goes into the
+  next group from the last listed row of its own group.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
@@ -48,6 +97,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   technology. The panels keep working. Locking with this option commits an active resize of a floating window inside
   the main window at the size reached.
   Without it a locked workspace still resizes, as before.
+- A floating window of a locked workspace that is resized in an OS window of its own keeps that size when it shows inside
+  the main window. Before, it went back to its earlier size there. The size of a maximized or full screen one is no
+  longer taken.
 - The Size command is disabled in menus and the command palette for a layer without a free resize edge. A layer that
   loses its last free edge during Size mode keeps the size it has, and the mode ends. A drag of a layer's edge also ends
   at the size it has reached when the layer stops resizing by that edge; before, it went on until the release.
@@ -72,7 +124,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Flatpak permissions, missing printing programs, the computer model, the virtual machine or container, the displays with
   their usable areas, the Linux desktop with its version, and the versions of the desktop portals.
 - `diagnostics::FactReader::folder` tells the kind of place that a file is in, its file system and free space, and whether
-  it is read-only or not downloaded. The answer holds no path.
+  it is read-only or not downloaded. The answer holds no path. A link whose target is missing gives no answer.
 - Each fact has a time limit of 2 seconds. One without an answer says so, and a question that never ends keeps one thread:
   the next question of its kind is not asked until it does.
 - The `diagnostics` feature now also uses `zbus` and `x11rb` on Linux, and AppKit and Core Graphics on macOS.
@@ -104,7 +156,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LoadReport::restored_from` names the backup that was used, and `has_problems()` is then true, so an app can show it.
   Code that builds a `LoadReport` by hand has to set the new field.
 - When the backup cannot be read, is from a newer build or cannot be migrated, the store is read-only and leaves both
-  files as they are.
+  files as they are. `LoadReport::read_only` also gives the reason when another program puts a file in place during the
+  restore that this build must not overwrite.
 - A `config.toml` that is not UTF-8, as one cut off inside a character, is handled as a damaged file. Before, the store
   was read-only.
 - A store does not move aside a good file that another process has just written in place of a damaged one.
@@ -273,9 +326,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   line. A test that expects a line break in a record has to change. A crash log entry has its head and message on one
   line each.
 - On native targets, `logs::AppLogger::log_paths` and `logs::crash::log_paths` give the log files of this run and of
-  earlier ones. A log that was handed over is in neither list while its run goes on.
+  earlier ones. A handed-over `<app>.log` is in neither list while its run goes on.
 - `logs::AppLogger::take_back` returns `false` also when the instance that took the lock has ended, since `<app>.log` is
-  then its log. Before, it returned `true` while the records went to `<app>.1.log`.
+  then its log. Before, it returned `true` while the records went to `<app>.1.log`. It and `hand_over` wait while another
+  instance starts or lists the logs.
 
 ### craft-platform: long file lists, x32 libraries and opened files
 

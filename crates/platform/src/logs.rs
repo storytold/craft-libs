@@ -55,7 +55,8 @@ pub const KEEP: usize = 2;
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Records kept in memory until the log file is attached.
 pub const MAX_PENDING: usize = 512;
-/// Held while one start rotates and prunes the logs, so two starts at once can't interleave.
+/// Held while one start rotates and prunes the logs, so two starts at once can't interleave, and while
+/// [`AppLogger::log_paths`], [`AppLogger::hand_over`] and [`AppLogger::take_back`] look at the other locks or change them.
 pub const ROTATE_LOCK: &str = "rotate.lock";
 
 /// The app's log file names, from its lower-case name: `photocraft` gives `photocraft.log`,
@@ -493,7 +494,7 @@ fn instance_runs(dir: &Path, names: LogNames, pid: u32) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn earlier_logs(dir: &Path, names: LogNames, current: Option<&Path>) -> Vec<PathBuf> {
     // A start meanwhile must not take the look at a lock for an instance that holds it.
-    let _guard = craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
+    let _guard = rotation_lock(dir);
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut ended: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
@@ -707,11 +708,17 @@ pub struct LogFile {
 pub fn rotate(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     // pc: apps/photocraft/src/logging.rs:177 (rotate_locked :186, prune_instance_logs :214)
     std::fs::create_dir_all(dir)?;
-    // Waits only for another start's few file operations; without locking support, go on.
-    let guard = craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
+    let guard = rotation_lock(dir);
     let log = rotate_locked(dir, names);
     drop(guard);
     log
+}
+
+/// Takes [`ROTATE_LOCK`] in `dir`. It waits only for the few file operations of another holder; `None` without locking
+/// support, and the caller goes on.
+#[cfg(not(target_arch = "wasm32"))]
+fn rotation_lock(dir: &Path) -> Option<HeldFile> {
+    craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|lock| lock.lock().is_ok()).map(HeldFile)
 }
 
 /// Where formatted lines go besides standard error: kept in memory until a file is attached,
@@ -822,7 +829,8 @@ pub struct AppLogger {
     /// The lock marking the attached file as in use (see [`rotate`]); held until exit.
     #[cfg(not(target_arch = "wasm32"))]
     owner: Mutex<Option<HeldLock>>,
-    /// Serializes [`Self::attach_dir`] and [`Self::log_paths`].
+    /// Serializes [`Self::attach_dir`], [`Self::log_paths`], [`Self::hand_over`] and [`Self::take_back`]. Taken before
+    /// [`ROTATE_LOCK`], and that one before `owner`.
     #[cfg(not(target_arch = "wasm32"))]
     attaching: Mutex<()>,
     /// The directory of the last [`Self::attach_dir`] and the file it opened there.
@@ -957,6 +965,15 @@ impl AppLogger {
         }
     }
 
+    /// [`rotation_lock`] of the directory with this run's log. [`Self::hand_over`] and [`Self::take_back`] hold it while
+    /// they change the locks: a look at a lock in [`Self::log_paths`] of any instance takes it for a moment, which must
+    /// not pass for an instance that holds it, and must not fall between two changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_rotation_lock(&self) -> Option<HeldFile> {
+        let log = self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|held| held.log.clone())?;
+        rotation_lock(log.parent()?)
+    }
+
     /// Hand the log over to a new instance of the app that this one is about to start in its
     /// place (a restart): unlock this instance's owner lock, keeping the log file open and the
     /// sink unchanged. Records keep going to the file if starting the replacement fails; call
@@ -971,6 +988,8 @@ impl AppLogger {
     /// [`Self::attach_dir`] has returned.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn hand_over(&self) {
+        let _attaching = self.attaching.lock().unwrap_or_else(PoisonError::into_inner);
+        let _rotation = self.own_rotation_lock();
         let mut owner = self.owner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(held) = owner.as_mut() else { return };
         if held.handed_over {
@@ -1002,6 +1021,8 @@ impl AppLogger {
     /// then its log, and this instance's records keep going to the renamed one.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn take_back(&self) -> bool {
+        let _attaching = self.attaching.lock().unwrap_or_else(PoisonError::into_inner);
+        let _rotation = self.own_rotation_lock();
         match self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
             Some(held) if held.handed_over && !held.shared => {
                 // No replacement came: a later start under this pid must not append.

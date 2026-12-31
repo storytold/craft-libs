@@ -4,7 +4,7 @@ use craft_i18n::matcher::Matcher;
 use craft_i18n::{Folder, Word};
 use craft_theme::Rgba;
 use craft_ui::patterns::preferences::{
-    CustomSettings, PageInfo, PageSetting, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingSpec,
+    CustomSettings, PageInfo, PageSetting, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, RowKind, RowSpec, SettingRule, SettingSpec,
     SettingsDocument, SettingsDraft, StandardPage, list_pages, results, row_shown,
 };
 use craft_ui::testing::{Fixture, trial};
@@ -394,6 +394,35 @@ fn search_words_find_a_custom_page_without_creating_rows() {
     assert_eq!(find("stiftdruck")[0].id, "export");
     assert_eq!(find("export")[0].id, "export");
     assert!(find("unrelated").is_empty());
+}
+
+/// The results list every labeled setting the page filter matches: matching labels first, then keywords, then the other texts. A
+/// hidden row and a row without a label stay out.
+#[trial]
+fn results_offer_settings_found_by_keywords_and_other_texts_after_the_labels() {
+    let row = |key, label| RowSpec::new(key, label, RowKind::Bool(true));
+    let pages = [
+        PageSpec::custom("files", "Files").settings(vec![SettingSpec::new("recovery", "Recovery", Some("Keeps an autosave copy."))]),
+        PageSpec::new(
+            "saving",
+            "Saving",
+            vec![
+                row("interval", "Interval").help("Minutes between autosave runs."),
+                row("autosave.folder", "Folder"),
+                row("copies", "Copies").description("How many autosave files stay."),
+                row("location", "Location").tooltip("Where autosave files go."),
+                row("background", "Save in Background").keywords("Periodic saving\nAutosave"),
+                row("ask", "Ask Before Autosave"),
+                row("autosave", "Autosave"),
+                row("secret", "Secret").keywords("autosave").visible(false),
+                row("unnamed", "").keywords("autosave"),
+            ],
+        ),
+    ];
+    let matcher = Matcher::new(&Folder::new("en"), "autosave");
+    let keys: Vec<_> = results(&pages, &matcher, str::cmp).into_iter().map(|found| found.key).collect();
+    assert_eq!(keys, ["autosave", "ask", "background", "recovery", "interval", "autosave.folder", "copies", "location"]);
+    assert!(results(&pages, &Matcher::new(&Folder::new("en"), "unrelated"), str::cmp).is_empty());
 }
 
 /// A page that draws only its rows would not show such a setting, so the search does not offer it.
