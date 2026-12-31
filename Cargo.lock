@@ -2361,6 +2361,7 @@ dependencies = [
  "craft-model-list",
  "craft-naming",
  "craft-native-crash",
+ "craft-ndof",
  "craft-nest",
  "craft-nightly",
  "craft-objects",
@@ -2601,6 +2602,7 @@ version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
  "libc",
+ "libloading",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -4565,6 +4567,18 @@ dependencies = [
  "libc",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "craft-ndof"
+version = "0.1.0"
+dependencies = [
+ "craft-appkit",
+ "egui",
+ "hidapi",
+ "log",
+ "rustix 1.1.6",
+ "winsafe",
 ]
 
 [[package]]

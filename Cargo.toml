@@ -214,6 +214,7 @@ craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
 craft-memory = { path = "crates/memory" }
 craft-native-crash = { path = "crates/native-crash" }
+craft-ndof = { path = "crates/ndof" }
 craft-materialx = { path = "crates/materialx" }
 craft-material-document = { path = "crates/material-document" }
 craft-material-graph = { path = "crates/material-graph" }

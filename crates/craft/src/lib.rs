@@ -333,6 +333,8 @@ pub use craft_model_list as model_list;
 pub use craft_naming as naming;
 #[cfg(feature = "native-crash")]
 pub use craft_native_crash as native_crash;
+#[cfg(feature = "ndof")]
+pub use craft_ndof as ndof;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]

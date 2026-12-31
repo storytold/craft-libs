@@ -21,6 +21,8 @@ pub mod accessibility;
 pub mod display;
 pub mod drag_out;
 pub mod fonts;
+#[cfg(feature = "ndof")]
+pub mod ndof;
 pub mod save_panel;
 pub mod tablet;
 
