@@ -502,7 +502,9 @@ impl Type0Font {
                     composite_id(u32::from(ch), name, |n| c.glyph_index_by_name(n))
                 })
                 .or_else(|| c.glyph_index_by_name(&format!("uni{:04X}", u32::from(ch)))),
-            _ => None,
+            // A CID-keyed CFF substitute (or a Type1) is reached by its own CID lookup
+            // below; declining here leaves that path intact instead of forcing .notdef.
+            _ => return None,
         };
         Some(glyph.unwrap_or(GlyphId::NOTDEF))
     }
