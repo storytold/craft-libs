@@ -340,7 +340,7 @@ impl DocumentPreset {
         DocumentPreset { width: self.height, height: self.width, paper: self.paper.map(|[width, height]| [height, width]), ..self.clone() }
     }
 
-    /// The preset as settings: the unit (inches for print, pixels for screen and pixel-sized presets) and the
+    /// The preset as settings: the unit (millimetres for ISO paper, inches for other print, pixels otherwise) and the
     /// resolution moved to the app's print or screen resolution, keeping a print preset's physical size and any other
     /// preset's pixels. A preset with a [`listed_resolution`](Self::listed_resolution) keeps its resolution and size.
     pub fn options(&self, print_ppi: f64, screen_ppi: f64) -> DocumentOptions {
@@ -367,7 +367,13 @@ impl DocumentPreset {
         DocumentOptions {
             size: PixelSize::new(width, height),
             pixels_per_inch,
-            unit: if inches { UnitKind::Inches } else { UnitKind::Pixels },
+            unit: if paper.is_some() {
+                UnitKind::Millimetres
+            } else if inches {
+                UnitKind::Inches
+            } else {
+                UnitKind::Pixels
+            },
             paper,
             ..DocumentOptions::default()
         }
