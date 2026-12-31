@@ -349,10 +349,11 @@ impl<'a> FormatText<'a> {
             // A short number, its point unit and the preset arrow. Keep the swatch beside it as the panel grows.
             // Four or more integer digits take another token step per extra digit, so the largest values in the
             // size range (1295.5 in a compact panel) are not clipped under the unit (#8367). The range's own
-            // largest value bounds the steps, so an out-of-range or non-finite size cannot push the swatch out.
+            // largest value bounds the steps, and the panel's room after the swatch bounds them again, so a
+            // custom range ending at a huge number cannot push the swatch out of a compact panel.
             let widths = &env.tokens.size.length.number;
             let max_digits = (self.size_range.end().abs().trunc() as u64).to_string().len().max(3);
-            let size_width = match character.size {
+            let wanted_width = match character.size {
                 Some(size) if (0.0..100.0).contains(&size) && size.fract() == 0.0 => widths.sm,
                 Some(size) if size.is_finite() && size.abs() >= 1_000.0 => {
                     let digits = (size.abs().trunc() as u64).to_string().len().min(max_digits);
@@ -360,6 +361,8 @@ impl<'a> FormatText<'a> {
                 }
                 _ => widths.md,
             };
+            let room = (ui.available_width() - env.tokens.size.control.md - env.tokens.space.gap.row).max(widths.sm);
+            let size_width = wanted_width.min(room);
             let columns = vec![craft_behavior::ColumnWidth::Fixed(size_width), craft_behavior::ColumnWidth::Content];
             Grid::of_columns(columns).show(ui, |ui, _| {
                 let size = LengthRow {

@@ -188,6 +188,27 @@ fn oversized_sizes_keep_the_color_well_inside_the_compact_panel() {
     }
 }
 
+/// A custom range whose largest size needs more digits than the compact panel can spare keeps
+/// both the size field and the colour well inside the panel.
+#[trial]
+fn custom_size_range_keeps_both_controls_inside_the_compact_panel() {
+    for size in [1e12, f32::INFINITY] {
+        let character = CharacterValues { size: Some(size), ..CharacterValues::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).size_range(0.1..=1e12).show(ui);
+        });
+        fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Compact).idle(10);
+        let field = fixture.by_label("Font size").expect("font size is shown").rect;
+        let well = fixture.by_label("Text color").expect("the colour well is shown").rect;
+        assert!(field.right() <= 187.5, "size {size}: the field stays in the panel: {field:?}");
+        assert!(well.right() <= 187.5, "size {size}: the colour well stays in the panel: {well:?}");
+        assert!(
+            well.left() >= field.right() || well.top() >= field.bottom(),
+            "size {size}: the colour well does not overlap the field: {field:?}, {well:?}"
+        );
+    }
+}
+
 /// Both numeric fields must fit the sidebar, including the trailing button that opens the scale presets.
 #[trial]
 fn horizontal_scale_presets_fit_the_edit_sidebar() {
