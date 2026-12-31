@@ -193,6 +193,82 @@ fn cancel_keeps_the_save_when_the_switch_target_disappears() {
     assert_eq!(stored_save(&rig, "Mine"), Some(vec!["F2".to_owned()]));
 }
 
+/// Saving leaves the active set in place when a built-in displaces the user's queued switch target.
+#[trial]
+fn a_built_in_displaces_the_queued_switch_target() {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.choose("Set:", "Mine");
+    assert!(rig.has("Save changes to “Other”?"));
+
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Mine", Overrides::new()));
+    rig.answer("Save");
+    assert!(rig.has("The set was not found"));
+    assert_eq!(rig.active_set().as_deref(), Some("Other"));
+    assert_eq!(stored_save(&rig, "Other"), Some(vec!["F2".to_owned()]));
+}
+
+/// Saving refuses a queued copy when a built-in displaces the user's selected base.
+#[trial]
+fn a_built_in_displaces_the_queued_copy_base() {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("New Set…");
+    rig.choose("Based on:", "Mine");
+    rig.click("Create");
+    assert!(rig.has("Save changes to “Other”?"));
+
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Mine", Overrides::new()));
+    rig.answer("Save");
+    assert!(rig.has("The set was not found"));
+    assert_eq!(rig.active_set().as_deref(), Some("Other"));
+    assert_eq!(set_names(&rig).len(), 2);
+    assert_eq!(stored_save(&rig, "Other"), Some(vec!["F2".to_owned()]));
+}
+
+fn new_set_with_missing_base() -> Rig {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+    rig.action("New Set…");
+    rig.choose("Based on:", "Mine");
+    {
+        let mut shared = rig.shared.borrow_mut();
+        let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+        profiles.delete("Mine", builtins).expect("Mine exists");
+    }
+    rig
+}
+
+/// Create refuses a missing base and leaves the form open so the user can select another base.
+#[trial]
+fn create_refuses_a_missing_base() {
+    let mut rig = new_set_with_missing_base();
+    rig.click("Create");
+    assert!(rig.has("The set was not found"));
+    assert!(rig.has_role(Role::TEXT_INPUT, "Name:"));
+    assert_eq!(set_names(&rig), ["Other"]);
+
+    rig.choose("Based on:", "Fixture Defaults");
+    rig.click("Create");
+    assert!(!rig.has_role(Role::TEXT_INPUT, "Name:"));
+    assert_eq!(set_names(&rig), ["Other", "Other Copy"]);
+}
+
+/// Create still refuses a missing base after an import gives its name to another set.
+#[trial]
+fn create_refuses_the_set_imported_under_a_missing_bases_name() {
+    let mut rig = new_set_with_missing_base();
+    let file = r#"{"format":"craft-keymap","version":1,"name":"Mine","overrides":{}}"#;
+    assert_eq!(rig.import_json(file), Ok("Mine".to_owned()));
+
+    rig.click("Create");
+    assert!(rig.has("The set was not found"));
+    assert!(rig.has_role(Role::TEXT_INPUT, "Name:"));
+    assert_eq!(set_names(&rig), ["Mine", "Other"]);
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+}
+
 /// Save on a built-in set whose form then takes another set to base the new one on: Cancel keeps the named set, with
 /// either answer to the question about the edits.
 #[trial]

@@ -15,7 +15,7 @@ use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::text::TextField;
 use egui::Ui;
 
-use super::state::{DialogState, Env, SetForm, SetFormKind};
+use super::state::{DialogState, Env, SetForm, SetFormKind, SetTarget};
 
 /// The set row's actions. They belong to the dialog that shows them: a chord or the palette reaches the dialog
 /// that holds key focus. The dialog is a modal layer, so they fire while a dialog is open (`in_dialogs`).
@@ -122,7 +122,7 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
             None => state.export_set(env),
         }
     }
-    let new_form = |saves| SetForm { kind: SetFormKind::New { based_on: None, saves }, name: copy_name.clone(), focus: true };
+    let new_form = |saves| SetForm { kind: SetFormKind::New { based_on: None, gone: false, saves }, name: copy_name.clone(), focus: true };
     while let Some((command, _)) = cx.take_command::<SetCommand>() {
         match command {
             SetCommand::New => state.set_form = Some(new_form(false)),
@@ -220,11 +220,17 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
         }
         submit |= field.submitted;
         cancel |= field.escaped;
-        if let SetFormKind::New { based_on, .. } = &mut form.kind {
+        if let SetFormKind::New { based_on, gone, .. } = &mut form.kind {
             Text::new(based_label.clone()).show(ui);
             let mut entries = vec![Entry::new(None, current.clone())];
-            entries.extend(picker_labels(env, names, Some(&current)).into_iter().map(|(name, label)| Entry::new(Some(name), label)));
+            entries.extend(
+                picker_labels(env, names, Some(&current)).into_iter().map(|(name, label)| Entry::new(Some(SetTarget::new(env, name)), label)),
+            );
+            let previous = based_on.clone();
             Select::new(based_label.clone(), Bind::bound(based_on), &entries).show(ui);
+            if *based_on != previous {
+                *gone = false;
+            }
         }
         let valid = set_name(&form.name).is_some();
         submit |= clicked(&Button::new(ok.clone()).enabled(valid).show(ui));
@@ -240,7 +246,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     }
     state.message = None;
     match &form.kind {
-        SetFormKind::New { based_on, saves } => state.new_set(env, &form.name, based_on.as_deref(), *saves),
+        SetFormKind::New { based_on, gone, saves } => state.new_set(env, &form.name, based_on.as_ref(), *gone, *saves),
         SetFormKind::Rename { .. } => state.rename_set(env, &form.name),
     }
     // A refused name keeps the form open for another try, as the action left it.

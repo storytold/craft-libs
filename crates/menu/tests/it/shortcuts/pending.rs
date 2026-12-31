@@ -1,6 +1,6 @@
 //! `CellEdit::Pending`: a chord pressed into a row's shortcut cell waits there until it is accepted.
 
-use craft_keymap::{CommandRef, Platform};
+use craft_keymap::{CommandRef, ForeignSet, ImportOptions, Platform};
 use craft_menu::shortcuts::{CellEdit, ConflictMode};
 use craft_ui::contract::Role;
 use craft_ui::testing::pointer::{moved, press, release};
@@ -60,6 +60,24 @@ fn escape_puts_the_cell_back_and_keeps_the_dialog_open() {
     assert_eq!(rig.bindings("file.save"), original);
     assert!(rig.is_open());
     assert!(!rig.shared.borrow().state.is_recording());
+}
+
+/// Escape closes an import review while the chord underneath it keeps waiting for Accept.
+#[trial]
+fn escape_closes_the_review_before_the_waiting_chord() {
+    let mut rig = rig();
+    press_into_save(&mut rig, Modifiers::SHIFT, Key::F8);
+    assert!(says(&rig, NOTE));
+    rig.review(ForeignSet::default(), ImportOptions::default());
+    assert!(rig.has("Cancel Import"));
+    assert!(!says(&rig, NOTE));
+
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(!rig.has("Cancel Import"));
+    assert!(says(&rig, NOTE));
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+    rig.click("Accept");
+    assert_eq!(rig.bindings("file.save"), ["Shift+F8"]);
 }
 
 #[trial]

@@ -247,23 +247,34 @@ fn escape_after_save_keeps_the_saved_set_when_the_parent_finishes() {
     for (field, value) in [("command", json!("file.save")), ("pressed", json!(chord)), ("assign", json!(true))] {
         assert_eq!(host.set_json_field(&windows.ctx, id, field, value), Ok(()), "{field}");
     }
-    let mut out = frame(&mut host);
-    for _ in 0..3 {
-        out = frame(&mut host);
-    }
-    let at = out
-        .trees
-        .iter()
-        .rev()
-        .filter(|(id, _)| *id == window)
-        .find_map(|(_, tree)| {
-            let save = tree.with_role(Role::BUTTON).into_iter().find(|&node| tree.name_of(node) == Some("Save") && !tree.is_disabled_key(node))?;
-            tree.bounds_of(save).map(|rect| rect.center())
-        })
-        .expect("the enabled set Save button is in Settings");
-    for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
-        windows.send(window, vec![event]);
-        frame(&mut host);
+    // The set row shows Save, or holds it under More.
+    for label in ["More", "Save"] {
+        let mut out = frame(&mut host);
+        for _ in 0..3 {
+            out = frame(&mut host);
+        }
+        let place = |label: &str| {
+            out.trees.iter().rev().find_map(|(id, tree)| {
+                let named = [Role::BUTTON, Role::MENU_ITEM].into_iter().flat_map(|role| tree.with_role(role));
+                let node = named.into_iter().find(|&node| tree.name_of(node) == Some(label) && !tree.is_disabled_key(node))?;
+                tree.bounds_of(node).map(|rect| (*id, rect.center()))
+            })
+        };
+        if label == "More" && place("Save").is_some() {
+            continue;
+        }
+        let (shown_in, at) = place(label).unwrap_or_else(|| {
+            let names: Vec<_> = out
+                .trees
+                .iter()
+                .map(|(id, tree)| (*id, tree.with_role(Role::BUTTON).into_iter().filter_map(|node| tree.name_of(node)).collect::<Vec<_>>()))
+                .collect();
+            panic!("no enabled {label}: {names:?}")
+        });
+        for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+            windows.send(shown_in, vec![event]);
+            frame(&mut host);
+        }
     }
 
     let save = CommandRef::parse_key("file.save").expect("a command key");

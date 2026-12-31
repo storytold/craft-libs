@@ -322,19 +322,46 @@ pub(crate) struct Message {
     pub chord: Option<String>,
 }
 
+/// A set selected by name and origin.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SetTarget {
+    name: String,
+    user_set: bool,
+}
+
+impl SetTarget {
+    pub(crate) fn new(env: &Env, name: String) -> Self {
+        let user_set = env.sets.as_ref().is_some_and(|(p, _)| p.sets().contains_key(&name));
+        Self { name, user_set }
+    }
+
+    fn exists(&self, env: &Env) -> bool {
+        env.sets.as_ref().is_some_and(|(p, b)| if self.user_set { p.sets().contains_key(&self.name) } else { Profiles::is_builtin(&self.name, b) })
+    }
+}
+
 /// What to do after the Save changes prompt.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Then {
-    Switch(String),
+    Switch(SetTarget),
     /// `saves`: the form came from Save on a built-in set, so Cancel keeps the new set.
     NewSet {
         name: String,
-        based_on: Option<String>,
+        based_on: Option<SetTarget>,
         saves: bool,
     },
     Import,
     /// The set this step named is gone.
     Gone,
+}
+
+impl Then {
+    fn check_target(&mut self, env: &Env) {
+        match self {
+            Self::Switch(target) | Self::NewSet { based_on: Some(target), .. } if !target.exists(env) => *self = Self::Gone,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -408,7 +435,9 @@ pub(crate) enum SetFormKind {
     /// Creates a new shortcut set.
     New {
         /// `None`: based on the current shortcuts.
-        based_on: Option<String>,
+        based_on: Option<SetTarget>,
+        /// The set picked in Based on was gone at some point since: Create refuses until another one is picked.
+        gone: bool,
         /// Opened by Save on a built-in set: the new set holds its edits, and Cancel keeps it.
         saves: bool,
     },
@@ -1841,15 +1870,15 @@ impl DialogState {
         let on_app_tab = env.has_app_tab(self.tab);
         if self.recording.is_some() {
             self.stop_recording();
-        } else if self.pending.is_some() {
-            self.pending = None;
-        } else if !on_app_tab && self.visible_conflict(env).is_some() {
-            self.conflict = None;
         } else if self.prompt.is_some() {
             self.prompt = None;
         } else if self.review.is_some() {
             // A set form under the review waits for it.
             self.review = None;
+        } else if self.pending.is_some() {
+            self.pending = None;
+        } else if !on_app_tab && self.visible_conflict(env).is_some() {
+            self.conflict = None;
         } else if self.set_form.is_some() && !on_app_tab {
             self.set_form = None;
         } else if self.field.is_some() && !on_app_tab {
@@ -1889,16 +1918,14 @@ impl DialogState {
         {
             *gone |= !p.sets().contains_key(from);
         }
+        if let Some(SetForm { kind: SetFormKind::New { based_on: Some(target), gone, .. }, .. }) = &mut self.set_form {
+            *gone |= !target.exists(env);
+        }
         if let Some(Prompt::DeleteSet { set, gone }) = &mut self.prompt {
             *gone |= env.sets.as_ref().is_none_or(|(p, _)| !p.sets().contains_key(set));
         }
-        if let (Some(Prompt::SaveChanges { then, .. }), Some((p, b))) = (&mut self.prompt, env.sets.as_ref()) {
-            match then {
-                Then::Switch(name) | Then::NewSet { based_on: Some(name), .. } if p.get(name, b).is_none() => {
-                    *then = Then::Gone;
-                }
-                _ => {}
-            }
+        if let Some(Prompt::SaveChanges { then, .. }) = &mut self.prompt {
+            then.check_target(env);
         }
     }
 
@@ -1961,13 +1988,14 @@ impl DialogState {
     /// The set picker. With unsaved edits it asks to save them first.
     pub(crate) fn switch_set(&mut self, env: &mut Env, name: &str) {
         self.prompt = None;
-        self.after_save_prompt(env, Then::Switch(name.to_string()));
+        let target = SetTarget::new(env, name.to_owned());
+        self.after_save_prompt(env, Then::Switch(target));
     }
 
     /// New Set…: copies the current shortcuts or a named set. A missing base or a taken name is refused
     /// before any prompt to save. With `saves`, Cancel keeps the new set.
-    pub(crate) fn new_set(&mut self, env: &mut Env, name: &str, based_on: Option<&str>, saves: bool) {
-        if based_on.is_some_and(|name| env.sets.as_ref().is_none_or(|(p, b)| p.get(name, b).is_none())) {
+    pub(crate) fn new_set(&mut self, env: &mut Env, name: &str, based_on: Option<&SetTarget>, gone: bool, saves: bool) {
+        if gone || based_on.is_some_and(|target| !target.exists(env)) {
             self.refuse(profile_error(env, &ProfileError::NotFound));
             return;
         }
@@ -1975,7 +2003,7 @@ impl DialogState {
             self.refuse(profile_error(env, &ProfileError::NameTaken));
             return;
         }
-        let then = Then::NewSet { name: name.to_string(), based_on: based_on.map(str::to_string), saves };
+        let then = Then::NewSet { name: name.to_string(), based_on: based_on.cloned(), saves };
         if based_on.is_none() {
             self.run(env, then);
         } else {
@@ -1998,18 +2026,21 @@ impl DialogState {
         self.run(env, then);
     }
 
-    fn run(&mut self, env: &mut Env, then: Then) {
+    fn run(&mut self, env: &mut Env, mut then: Then) {
+        if matches!(then, Then::Switch(_) | Then::NewSet { .. }) {
+            self.reconcile_sets(env);
+            then.check_target(env);
+        }
         let result = match then {
-            Then::Switch(name) => self.load_set(env, &name),
+            Then::Switch(target) => self.load_set(env, &target.name),
             Then::NewSet { name, based_on, saves } => {
-                self.reconcile_sets(env);
                 // Saving edits to a built-in first can have made a set of this name.
                 let taken = Self::name_taken(env, &name);
                 let made = match (env.sets.as_mut(), based_on) {
                     _ if taken => Err(ProfileError::NameTaken),
                     (None, _) => Err(ProfileError::NotFound),
                     (Some((p, b)), None) => p.save_as(&name, env.keymap.overrides().clone(), b),
-                    (Some((p, b)), Some(from)) => p.duplicate(&from, &name, b),
+                    (Some((p, b)), Some(from)) => p.duplicate(&from.name, &name, b),
                 };
                 let loaded = made.and_then(|n| self.load_set(env, &n));
                 if saves && loaded.is_ok() {
