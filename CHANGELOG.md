@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf, craft-flow: single strikethrough over a double one stays single in ODT files
+
+- Text struck once, by its style or by formatting of its own, over a style that strikes twice no longer turns into
+  double strikethrough when an ODT is opened or saved.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give

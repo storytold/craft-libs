@@ -84,12 +84,12 @@ impl FmtDelta {
                 let size = f.size.unwrap_or(12.0);
                 x.position = Some((r / 100.0 * size).clamp(-1584.0, 1584.0)).filter(|p| *p != 0.0);
             }
-            // An explicit "off" only cancels what a parent style set (capitals are kept: a
-            // paragraph's or span's style may set them too).
+            // An explicit "off" only cancels what a parent style set (capitals and a single strike
+            // over a double one are kept: a paragraph's or span's style may set them too).
             if self.strike == Some(false) {
                 x.double_strike = None;
             }
-            for b in [&mut x.double_strike, &mut x.hidden, &mut x.outline, &mut x.shadow, &mut x.emboss, &mut x.engrave] {
+            for b in [&mut x.hidden, &mut x.outline, &mut x.shadow, &mut x.emboss, &mut x.engrave] {
                 if *b == Some(false) {
                     *b = None;
                 }
@@ -1511,6 +1511,9 @@ impl Styles {
                 }
                 if (d.strike.is_some() || e.double_strike.is_some()) && x.strike == Some(false) {
                     (x.strike, x.double_strike) = (None, None);
+                }
+                if e.double_strike.is_some() && x.double_strike == Some(false) {
+                    x.double_strike = None;
                 }
                 if e.caps.is_some() && x.caps == Some(false) {
                     x.caps = None;

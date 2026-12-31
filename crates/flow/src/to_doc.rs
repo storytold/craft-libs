@@ -67,6 +67,9 @@ impl WithExtra for CharProps {
         }
         if x.double_strike == Some(true) {
             (self.strike, self.double_strike) = (None, Some(true));
+        } else if f.strike && x.double_strike == Some(false) {
+            // Struck once, over what the style strikes twice.
+            self.double_strike = Some(false);
         }
         let finite = |v: Option<f32>, lo: f32, hi: f32| v.filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi));
         self.style = x.style.as_deref().map(clean_text).filter(|s| !s.is_empty());
