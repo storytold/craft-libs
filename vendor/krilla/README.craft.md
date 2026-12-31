@@ -32,6 +32,11 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
 | `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
 | `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
+| `patches/26-free-written-chunks.patch` | Each chunk is freed once it is written to the file | `chunk_container.rs`, `pdf.rs` |
+| `patches/27-device-n-registration.patch` | DeviceN colors that hold registration | `graphics/{color,device_n,shading_function}.rs` |
+| `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
+| `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
+| `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -563,3 +568,94 @@ Tests: `crates/pdf/tests/print_color.rs`
 
 Dropping the patch: remove it once Krilla writes a matching grayscale `/CS` for
 `Mask::new_from_shading`'s soft-mask group.
+
+## 26: chunks freed as they are written
+
+`ChunkContainer::finish` numbers all objects first and then copies every chunk into the output
+buffer. Upstream keeps all chunks until the function returns, so the chunks and the finished file
+are in memory together. With the patch, `take_sources` moves the chunks into one list in the order
+they are written, and `write_chunks` drops each one before it writes the next, so only one chunk at
+a time is in memory next to its written copy. A file that is mostly one large chunk still needs
+room for that chunk twice. With `rayon`, a worker thread that has just finished a chunk can hold it
+until its closure returns. The output buffer is reserved in one step at its estimated size, so the
+saving is in the memory the process touches, and a sum of the allocated sizes does not show it.
+
+A placed PDF (`draw_pdf_page`, feature `pdf`) is renumbered twice. Its first chunk is dropped after
+the first renumbering; upstream keeps both copies until `finish` returns.
+
+The written bytes do not change.
+
+Tests: the unit tests of `src/chunk_container.rs`, which `scripts/test-pdf-backends.sh` runs, and
+`an_attached_file_is_listed_in_the_catalog` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once Krilla frees the chunks while it writes the file.
+
+## 27: DeviceN colors that hold registration
+
+A DeviceN space can't name the colorant `All` (ISO 32000-1, 8.6.6.5), so a gradient between
+registration and a spot names every ink, and registration is one tint of all of them. The tint
+transform of patch 06 then combines the CMYK alternate of every spot with the process inks:
+where the plates aren't shown, 50% registration is darker than 50% of each process ink.
+
+- `DeviceNSpace::with_registration()` returns the same colorants with another tint transform,
+  and `None` for a space without all four process inks. The transform takes the least tint of a
+  color from the tint of each spot. Registration shows as its tint of the process inks, and a
+  mix of registration and a spot shows both without counting the spot twice. The tints in the
+  file, and so the plates, are the same.
+- Such a space keeps `/Colorants` and has no `/Subtype /NChannel` or `/Process` entry. A reader
+  of an NChannel space may mix the colorants itself instead of using the tint transform.
+- A gradient keeps registration only when all of its stops share one space. When patch 07
+  rewrites stops in different spaces into one DeviceN space, that space has no registration.
+- `DeviceNSpace::new` gives a space without it, whose bytes don't change.
+
+Tests: `crates/pdf/tests/print_color.rs` (`a_registration_space_has_no_nchannel_entries`,
+`a_gradient_keeps_registration_when_its_stops_share_the_space`,
+`registration_shows_as_its_tint_of_the_process_inks`).
+
+Dropping the patch: remove it once Krilla has DeviceN colors with registration.
+
+## 28: PNG palettes that end inside a color
+
+`png` 0.18 panics when it expands a palette that ends inside a color. `Image::from_png` returns an error for an indexed PNG with such a palette, so the
+deferred decoder and the bitmap glyphs of a font don't get to it.
+
+Test: `a_png_with_a_cut_palette_is_refused` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once the `png` release Krilla uses returns an error.
+
+## 29: images in the tints of one spot color
+
+The tint transform of a DeviceN space (patch 06) is a PostScript calculator function, which PDF/A
+export refuses, so a PDF/A file can't have the images of patch 07. A Separation space has an
+exponential function, and its fallback color can be RGB or gray as well as CMYK.
+
+- `CustomImage::separation_space` (default `None`) gives an `ImageColorspace::DeviceN` image a
+  Separation space: one sample per pixel, 0 = no ink. `CustomImage::device_n_space` is then not
+  read. `ImageColorspace` has no new variant, so exhaustive matches still compile.
+- Images without it are written as before.
+
+Tests: `crates/pdf/tests/print_color.rs` (`a_separation_image_*`).
+
+Dropping the patch: remove it once Krilla has images in Separation spaces.
+
+## 30: replacement text over several draws
+
+`Surface::draw_glyphs` writes `/ActualText` for a cluster of several glyphs only when one call draws
+them all. The parts of a cluster that are turned by different angles, as on a curved path, need a
+call each. Each call wrote the text of the whole cluster, so readers repeated it for every part.
+
+- `Surface::start_replacement_text(text)` and `Surface::end_replacement_text()`, both returning
+  `KrillaResult<()>`, write `/Span << /ActualText (…) >> BDC` … `EMC` around the calls.
+- The calls inside, also those in a group, opacity or mask pushed there, write no `/ActualText` and
+  no `/ReversedChars`. They still set the character mappings of their glyphs
+  (`map_replaced_glyphs`), but a glyph with an empty text range gets none, so that a use of it
+  outside the replacement text can set one. The validators that require a mapping for every glyph
+  report a glyph without one.
+- The marks share the stack of the optional content marks (patch 12) and its rules, and return
+  `KrillaError::UnbalancedOptionalContent`. A replacement text inside another is refused too.
+- Text drawn without them is written as before.
+
+Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_has_one_replacement_text`,
+`a_replacement_text_left_open_is_an_error`).
+
+Dropping the patch: remove it once Krilla can write one replacement text around several draws.

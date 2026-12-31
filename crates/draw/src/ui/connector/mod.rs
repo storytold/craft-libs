@@ -23,7 +23,8 @@ use kurbo::{Point, Rect};
 use crate::geometry::connector::{ConnectionSide, ConnectorPath, Routing};
 
 pub use bar::{ConnectorBar, ConnectorBarOutput, ConnectorLine};
-pub use handles::{ConnectorHandles, ConnectorHandlesOutput};
+pub use handles::{ConnectorHandles, ConnectorHandlesOutput, ConnectorHandlesStyle};
+pub use overlay::ConnectorLook;
 pub use tool::ConnectorTool;
 pub use words::{ConnectorBarWords, ConnectorWords};
 

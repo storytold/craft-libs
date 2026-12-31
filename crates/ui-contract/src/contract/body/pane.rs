@@ -29,7 +29,8 @@ impl BodyHooks<'_> {
     pub(super) fn pane_grip(props: &ContainerProps, rect: Rect, pcx: &mut dyn BodyParts<'_>) -> Option<(ResizeEdge, f32)> {
         let Mount::Pane(pane) = &props.mount else { return None };
         let at = pcx.at();
-        let rtl = at.flow.is_rtl();
+        // The side the pane is docked at follows the interface (`PaneHost`), also when its content keeps its axis order.
+        let rtl = at.env.direction().is_rtl();
         let edge = match pane.edge {
             _ if pane.at.is_some() => return None,
             PaneEdge::Start if rtl => ResizeEdge::Left,
@@ -94,8 +95,14 @@ impl BodyHooks<'_> {
             ResizeEdge::Bottom => Rect::from_min_size(rect.min, Vec2::new(rect.width(), extent)),
             _ => Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - extent), rect.max),
         };
-        let change =
-            |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: pos, kind: PlacementKind::Size(edge), continued: false };
+        let change = |rect: Rect, phase: GesturePhase| PlacementChange {
+            rect,
+            phase,
+            pointer: pos,
+            kind: PlacementKind::Size(edge),
+            resizes: true,
+            continued: false,
+        };
         if gesture == GesturePhase::Begin {
             self.reports.push(change(resized(began), GesturePhase::Begin));
         }

@@ -65,7 +65,7 @@ use craft_settings::{Location, SaveStatus, SettingsStore};
 // Once at startup. Never fails; look at the report for anything to show the user.
 let (mut store, report) = SettingsStore::<Prefs>::open(Location::Auto);
 if report.has_problems() {
-    // report.broken_moved_to, report.section_errors, report.read_only
+    // report.broken_moved_to, report.restored_from, report.section_errors, report.read_only
 }
 
 // Every frame: read is in-memory.
@@ -134,7 +134,8 @@ things that do not belong in `config.toml`.
 
 - `config.toml`: the settings, starting with `schema_version = N`. Written on the first
   `flush()` even when nothing changed, so users can find it. Created `0600` on Unix; a mode the
-  user changes by hand is kept on later saves.
+  user changes by hand is kept on later saves. On Windows each save gives the file an access list of
+  the user and SYSTEM only, on a volume that keeps access lists (FAT32 and exFAT keep none).
 - `config.toml.bak`: the previous version, refreshed before each save. On Unix it always has
   the same mode as `config.toml`; an older, broader backup is tightened on the next save.
 - `config.broken-<unix-ts>.toml`: a file that was not valid TOML, moved aside. Never deleted.
@@ -144,7 +145,9 @@ things that do not belong in `config.toml`.
 | File state | Result |
 |---|---|
 | Missing | Defaults, or the first legacy import that parses, read from its files. The old files are left in place so a rollback still works. |
-| Not valid TOML | Moved aside; defaults; `report.broken_moved_to`. If it cannot be moved, read-only. |
+| Blank | The values of `config.toml.bak`, written back to `config.toml` at once; `report.restored_from`. Without a good backup, defaults. |
+| Not valid TOML, or not UTF-8 | With a good `config.toml.bak`, its values are used and written back as for a blank file. The built-in file backends keep a copy of the damaged file when the write succeeds and leave the damaged file in place when it fails. The store retries a failed write. Without a good backup: moved aside, defaults, and read-only if it cannot be moved. `report.broken_moved_to` is the new name. |
+| Blank or not valid TOML, and the backup cannot be read or used (an I/O error, larger than the limit, a newer `schema_version`, a failed migration) | Store read-only, both files untouched. The values of a newer backup are shown; otherwise defaults. |
 | Valid TOML, a section does not fit | That section's defaults; the rest kept; `report.section_errors`. |
 | Older `schema_version` | `Settings::migrate` once per step, then saved; `report.migrated_from`. |
 | Newer `schema_version` | Values shown, store read-only, so an older build never overwrites a newer file. |
@@ -188,7 +191,7 @@ which can stay the same on FAT, HFS+ or network shares) with what it last read o
 |---|---|
 | Unchanged | Backs it up to `config.toml.bak`, then writes. |
 | Changed, parses | Adopts it so its comments and unknown keys survive, backs it up, then writes this store's values over its known keys. |
-| Changed, does not parse | Moves it to `config.broken-<ts>.toml` (the edit is kept; `take_moved_aside()` returns the path to show), leaves the previous backup alone, then writes. |
+| Changed, not UTF-8 or does not parse | Leaves the previous backup alone. The built-in file backends keep a copy of the damaged contents when the replacement is written. `take_moved_aside()` returns the copy's path. If the write fails, the damaged file stays in place and no path is reported. |
 | Blank | Leaves the previous backup alone, then writes. |
 | From a newer build, its migration fails, or larger than `store::MAX_CONFIG_BYTES` | Writes nothing; the store becomes read-only and the save returns `SettingsError::ReadOnly`, the same as at startup. |
 

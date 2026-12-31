@@ -6,12 +6,12 @@ use super::review::PolicyList;
 use super::table::Table;
 use craft_behavior::{ItemSource, Selection, SelectionModel};
 use craft_ui::contract::{
-    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, PendingDrop, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
+    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, Lazy, PendingDrop, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, scroll_position,
 };
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::testing::layout::{Block, in_region};
-use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui::testing::{Frames, input, is_measuring, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -313,6 +313,45 @@ fn a_drag_held_at_a_scroll_bodys_edge_scrolls_it_once_per_frame() {
     assert!((lines[1].get() - rest.0).abs() < 0.5, "the panel around the table does not step too: {} -> {}", rest.0, lines[1].get());
 }
 
+/// An edge drag moves a lazy child's place in the view. Holding the old place would undo every step
+/// and ask for another layout on every frame.
+#[trial]
+fn a_drag_at_a_lazy_bodys_edge_keeps_scrolling_its_children() {
+    let source = Scene::default();
+    let side = ORIGIN + Vec2::new(320.0, 0.0);
+    let child = Cell::new(None);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, PANEL), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("target").show(ui, |ui, _| {
+                for i in 0..40 {
+                    Lazy::new(i, ROW_H).show(ui, |ui| {
+                        // Match the target to the panel. The drag enters at the centre of its bottom edge.
+                        let row = Block::new(Vec2::new(PANEL.x, ROW_H)).show(ui);
+                        if i == 2 && !is_measuring(ui.ctx()) {
+                            child.set(Some(row.rect));
+                        }
+                    });
+                }
+            });
+        });
+        in_region(ui, Rect::from_min_size(side, Vec2::new(150.0, PANEL.y)), |ui| table_in(ui, "source", reorderable(), &Count(40), &source));
+    };
+    frames.idle(3, &mut show);
+    let idle = frames.frame(vec![], &mut show);
+    let edge = Pos2::new(ORIGIN.x + PANEL.x / 2.0, ORIGIN.y + PANEL.y - 5.0);
+    pull(&mut frames, source.row(2).center(), edge, &mut show);
+    let row = child.take().expect("a lazy row in the view");
+    assert!(row.x_range().contains(edge.x), "the drag is over the scrolling rows");
+    let before = row.top();
+    let passes: usize = (0..HELD).map(|_| frames.frame(vec![], &mut show)).sum();
+    let after = child.take().expect("the row remains in view during the drag").top();
+    assert!(after < before, "the drag keeps moving the row up: {before} to {after}");
+    assert!(passes < HELD * (idle + 1), "edge scrolling asked for another pass every frame");
+    let_go(&mut frames, edge, &mut show);
+    assert!(child.get().expect("the row stays in view on release").top() <= after, "releasing the drag keeps the scroll");
+}
+
 /// A drag held at the side edge of a body that scrolls sideways brings in the content hidden past that edge: past the
 /// right one when the body flows left to right, by the interface or by an axis that keeps that order (`ltr_axis`), and
 /// past the left one when it flows right to left.
@@ -466,5 +505,51 @@ fn sibling_only_drops_clamp_to_complete_subtrees_and_preview_the_committed_gap()
         assert_eq!(committed, &preview, "the mark and pending target resolve the release's move");
         assert_eq!(committed.keys, vec![grabbed]);
         assert!(committed.to != grabbed, "the drop changes the grabbed row's position");
+    }
+}
+
+/// A drag scoped to siblings carries the selected rows that share the grabbed row's parent: never the grabbed row's
+/// own children, a row of another group between them, or the selection when the grabbed row is outside it.
+#[trial]
+fn a_sibling_drag_carries_the_selected_rows_of_the_grabbed_rows_group() {
+    let mut words = Words::flat(&["front", "G", "g1", "g2", "nested", "n1", "g3", "H", "h1", "h2"]);
+    words.tree = vec![(0, false), (0, true), (1, false), (1, false), (1, true), (2, false), (1, false), (0, true), (1, false), (1, false)];
+    *words.open.borrow_mut() = vec![true; words.words.len()];
+    let cases: [(&[usize], usize, &[usize]); 7] = [
+        (&[2], 3, &[3]),
+        (&[1, 2, 7], 1, &[1, 7]),
+        (&[1, 2, 7], 2, &[2]),
+        (&[2, 5, 6], 6, &[2, 6]),
+        (&[2, 5, 6], 5, &[5]),
+        (&[3, 8, 9], 3, &[3]),
+        (&[3, 8, 9], 9, &[8, 9]),
+    ];
+    for (selected, grabbed, carried) in cases {
+        let scene = Scene::default();
+        let pending = RefCell::new(None);
+        let selection = RefCell::new(Selection::new(selected.to_vec(), selected.last().copied(), selected.last().copied()));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let props =
+                    CollectionProps::new().select(SelectMode::Multi).reorder(ReorderRule::new().into_groups()).drag_scope(DragScope::Siblings);
+                let mut selected = selection.borrow_mut();
+                let out = PolicyList::new(props, Bind::bound(&mut selected)).id_salt("sibling-scope").show_items(ui, &words, &mut |key, cx| {
+                    let mut rows = scene.rows.borrow_mut();
+                    rows.retain(|(held, _)| held != key);
+                    rows.push((*key, cx.rect));
+                    Row::new()
+                });
+                *pending.borrow_mut() = out.pending_drop;
+                scene.events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        let to = Pos2::new(scene.row(0).center().x, scene.row(0).top() + 1.0);
+        pull(&mut frames, scene.row(grabbed).center(), to, &mut show);
+        match pending.borrow().as_ref() {
+            Some(PendingDrop::Reorder(moved)) => assert_eq!(moved.keys, carried, "{selected:?} grabbed at {grabbed}"),
+            _ => panic!("the held drag previews its move"),
+        }
     }
 }

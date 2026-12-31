@@ -22,8 +22,10 @@ pub enum GroupAt {
 
 /// The style of a flyout: its surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the column sizes the flyout to the group that fills it, and the container draws its surface")]
 #[non_exhaustive]
 pub struct FlyoutStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }
@@ -95,9 +97,14 @@ pub struct Flyout {
     /// the first control of the panel's body, not a text field, so the app's shortcuts keep working. On: a press or
     /// click on the icon that opens it leaves the focus where it was (on the icon), so the flyout stands beside what
     /// the user works on and a bare Tab is not a move inside it; the keyboard, an accessibility action and the app
-    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]).
+    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]). Where the body
+    /// holds only text fields, an opening that would move the focus leaves it on the icon, and the next Tab that moves
+    /// the focus goes to the first field. A flyout in an OS window of its own does not hand Tab over from the icon.
     #[prop(must_use)]
     pointer_keeps_focus: bool,
+    /// The flyout's edges hold its size: it has no resize grips. Off by default.
+    #[prop]
+    hold_size: bool,
     placed: Option<PlacementChange>,
 }
 
@@ -121,6 +128,7 @@ impl Flyout {
             sized: false,
             docked: false,
             pointer_keeps_focus: false,
+            hold_size: false,
             placed: None,
         }
     }
@@ -138,9 +146,10 @@ impl Flyout {
     }
 
     /// The layer the flyout shows in, its top left at `top_left`: placed by the caller, resizable on every edge but
-    /// the one facing the column. The side away from the column mirrors in a right-to-left layout (`rtl`).
+    /// the one facing the column, or on none with `hold_size`. The side away from the column mirrors in a right-to-left layout (`rtl`).
     fn overlay(&self, top_left: Pos2, rtl: bool) -> Overlay {
         let free = if (self.opens == Side::End) != rtl { ResizeEdges::RIGHT } else { ResizeEdges::LEFT };
+        let edges = if self.hold_size { ResizeEdges::NONE } else { free.union(ResizeEdges::TOP).union(ResizeEdges::BOTTOM) };
         let bounded = self.within.is_finite();
         let least = if bounded { self.least.min(self.within.size().max(Vec2::ZERO)) } else { self.least };
         // A float place as well as the caller's position: the placement pins no edge, so the edge set alone decides
@@ -153,7 +162,7 @@ impl Flyout {
             .place(Place::Float(FloatPlace::at(top_left)))
             .placed_at(top_left)
             .size_limits(SizeLimits::at_least(least))
-            .resize_edges(free.union(ResizeEdges::TOP).union(ResizeEdges::BOTTOM))
+            .resize_edges(edges)
             .dismiss(
                 Dismiss::new()
                     .outside(if self.auto_collapse { Outside::Absorb } else { Outside::Keep })

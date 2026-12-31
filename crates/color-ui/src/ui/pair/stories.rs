@@ -78,7 +78,7 @@ fn swatch_pair_host_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(SwatchPair<'static, u8>, covers = [Mixed], drive = Drive::Never)]
 fn swatch_pair_mixed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let wells = [PairWell::new("Fill", Mixed::<Srgba>::Mixed), PairWell::new("Stroke", Srgba::rgb(0.1, 0.3, 0.8)).ring(true)];
+    let wells = [PairWell::new("Fill", Mixed::<Srgba>::Mixed), PairWell::new("Stroke", Mixed::<Srgba>::Mixed).ring(true)];
     SwatchPair::<()>::new("Fill and stroke", wells, data.bind("active", Well::Primary)).show(ui).into()
 }
 
@@ -118,6 +118,34 @@ fn swatch_pair_tool_rail(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         );
     });
     shown.map(StoryOutput::from).unwrap_or_default()
+}
+
+/// A pair whose document defaults are not white and black, with a preset button for white and black beside the default
+/// one.
+#[story(SwatchPair<'static, u8>, covers = [], drive = Drive::Never)]
+fn swatch_pair_preset(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let defaults = [None, Some(Srgba::rgb(0.9, 0.1, 0.1))];
+    let plain = [Some(Srgba::WHITE), Some(Srgba::BLACK)];
+    let (paints, _) = data.value_at("paints", defaults);
+    let paint = |color: Option<Srgba>| color.map_or(Paint::None, Paint::Solid);
+    let wells = [PairWell::paint("Fill", paint(paints[0])), PairWell::paint("Stroke", paint(paints[1])).ring(true)];
+    let shown = SwatchPair::<()>::new("Fill and stroke", wells, Bind::given(Well::Primary))
+        .popover(false)
+        .swap_button("Swap fill and stroke")
+        .default_button("Default fill and stroke")
+        .default_button_colors(defaults)
+        .preset_button("White fill and black stroke", plain)
+        .show(ui);
+    if shown.swap {
+        paints.swap(0, 1);
+    }
+    if shown.defaults {
+        *paints = defaults;
+    }
+    if shown.preset {
+        *paints = plain;
+    }
+    shown.into()
 }
 
 /// Wells that show a gradient and No Color, as squares and as rings.

@@ -2,7 +2,7 @@
 //! Each is a named type over a boxed closure; the setter's `func` attribute spells the closure's signature, so the
 //! caller's closure parameters are inferred.
 
-use crate::contract::{ListDrag, ReorderMove};
+use crate::contract::{ListDrag, RenameTab, ReorderMove};
 
 /// Whether the row of a key passes: `List::can_rename` and `List::can_drag`.
 pub struct RowTest<'a, K>(Box<dyn Fn(&K) -> bool + 'a>);
@@ -36,6 +36,22 @@ impl<'a, K> RowText<'a, K> {
 impl<K> RowText<'_, K> {
     #[doc(hidden)]
     pub fn text(&self, key: &K) -> Option<String> {
+        (self.0)(key)
+    }
+}
+
+/// What Tab in an open rename does at the row of a key: `List::rename_tab`.
+pub struct RowTab<'a, K>(Box<dyn Fn(&K) -> RenameTab + 'a>);
+
+impl<'a, K> RowTab<'a, K> {
+    /// The answer `tab` gives.
+    pub fn new(tab: impl Fn(&K) -> RenameTab + 'a) -> Self {
+        RowTab(Box::new(tab))
+    }
+}
+
+impl<K> RowTab<'_, K> {
+    pub(crate) fn at(&self, key: &K) -> RenameTab {
         (self.0)(key)
     }
 }
@@ -79,7 +95,7 @@ impl<K> MoveTest<'_, K> {
     }
 }
 
-/// Whether the items of a collection's own drag pass: `List::top_level_takes`.
+/// Whether the items of a collection's own drag pass: `List::top_level_takes` and `List::top_level_only`.
 pub struct DragTest<'a, K>(Box<DragFn<'a, K>>);
 
 type DragFn<'a, K> = dyn Fn(&ListDrag<K>) -> bool + 'a;
@@ -95,6 +111,24 @@ impl<K> DragTest<'_, K> {
     #[doc(hidden)]
     pub fn passes(&self, drag: &ListDrag<K>) -> bool {
         (self.0)(drag)
+    }
+}
+
+/// Whether two rows pass together: `List::siblings`, `List::drags_with`.
+pub struct PairTest<'a, K>(Box<PairFn<'a, K>>);
+
+type PairFn<'a, K> = dyn Fn(&K, &K) -> bool + 'a;
+
+impl<'a, K> PairTest<'a, K> {
+    /// The test that runs `test`.
+    pub fn new(test: impl Fn(&K, &K) -> bool + 'a) -> Self {
+        PairTest(Box::new(test))
+    }
+}
+
+impl<K> PairTest<'_, K> {
+    pub(crate) fn passes(&self, a: &K, b: &K) -> bool {
+        (self.0)(a, b)
     }
 }
 

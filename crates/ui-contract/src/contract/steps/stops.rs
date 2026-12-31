@@ -30,6 +30,8 @@ pub(crate) struct StopsIn<'a> {
     /// The roving group of the body this component is shown in, when it joined it in this pass (`Cx::join_roving`): its
     /// own stop and its focusable parts join it.
     pub group: Option<Id>,
+    /// The enclosing column for vertical arrows in a spatial group.
+    pub column: Option<Id>,
     /// The roving group of the innermost body this component is shown in, whether or not it joined it.
     pub body: Option<Id>,
     /// The arena root this component is shown in, whether or not it joined the arena.
@@ -94,7 +96,8 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
         focus::register_group(ctx, if let Some(arrival) = arrival { group.selected(arrival) } else { group });
     }
     let own = || {
-        let stop = Stop::new(input.id, input.keys).root(input.holder).role(input.role).in_body(input.body).in_arena(input.arena);
+        let mut stop = Stop::new(input.id, input.keys).root(input.holder).role(input.role).in_body(input.body).in_arena(input.arena);
+        stop.column = input.column;
         let stop = if input.default_stop { stop.default_stop() } else { stop };
         let stop = if input.press_only { stop.press_only() } else { stop };
         if input.text { stop.text() } else { stop }

@@ -4,8 +4,8 @@ use craft_i18n::matcher::Matcher;
 use craft_i18n::{Folder, Word};
 use craft_theme::Rgba;
 use craft_ui::patterns::preferences::{
-    CustomSettings, PageInfo, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage,
-    list_pages, row_shown,
+    CustomSettings, PageInfo, PageSetting, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingSpec,
+    SettingsDocument, SettingsDraft, StandardPage, list_pages, results, row_shown,
 };
 use craft_ui::testing::{Fixture, trial};
 use serde::{Deserialize, Serialize};
@@ -342,6 +342,34 @@ fn the_search_finds_a_host_labelled_row_by_its_rules_label() {
     assert_eq!(found, [("export.tablet", true)], "the search shows the host-labelled row alone");
 }
 
+/// A rule's search words find its own row, in English and translated, and leave the page's other rows filtered.
+#[trial]
+fn a_rules_search_words_find_its_row_alone() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.pressure\tStiftdruck\n".into())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("de").expect("German is available");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build();
+    let mut doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes").rules(vec![
+        SettingRule::new("export.format").choices(&[("png", "PNG"), ("webp", "WebP")]),
+        SettingRule::new("export.tablet").label("Stylus").custom_rows().search_words([Word::keyed("trial.pressure", "Tablet pressure")]),
+        SettingRule::new("export.secret").label("Secret").custom_rows().hidden().search_words([Word::plain("Old secret")]),
+    ]);
+    doc.relabel(&host);
+    let pages = PreferencesModel::pages(&doc);
+    let find = |query| {
+        let matcher = Matcher::new(&Folder::new("de"), query);
+        list_pages(&pages, &matcher)
+            .iter()
+            .flat_map(|listed| pages[listed.index].groups.iter().flat_map(|group| &group.rows).filter(|row| row_shown(&matcher, listed, row)))
+            .map(|row| row.key)
+            .collect::<Vec<_>>()
+    };
+    for query in ["tablet pressure", "tablet", "stiftdruck", "stylus"] {
+        assert_eq!(find(query), ["export.tablet"], "searching {query:?}");
+    }
+    assert!(list_pages(&pages, &Matcher::new(&Folder::new("de"), "old secret")).is_empty(), "a hidden row's words list no page");
+}
+
 #[trial]
 fn search_words_find_a_custom_page_without_creating_rows() {
     let (i18n, problems) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.pressure\tStiftdruck\n".into())], &["de"]);
@@ -366,4 +394,37 @@ fn search_words_find_a_custom_page_without_creating_rows() {
     assert_eq!(find("stiftdruck")[0].id, "export");
     assert_eq!(find("export")[0].id, "export");
     assert!(find("unrelated").is_empty());
+}
+
+/// A page that draws only its rows would not show such a setting, so the search does not offer it.
+#[trial]
+fn settings_named_on_a_page_that_is_not_custom_are_ignored() {
+    let matcher = Matcher::new(&Folder::new("en"), "outline");
+    let found = |page: PageSpec<'static>| {
+        let pages = [page.settings(vec![SettingSpec::new("outline", "Brush Outline", None)])];
+        (list_pages(&pages, &matcher).len(), results(&pages, &matcher, str::cmp).len())
+    };
+    assert_eq!(found(PageSpec::custom("cursors", "Cursors")), (1, 1));
+    assert_eq!(found(PageSpec::new("cursors", "Cursors", Vec::new())), (0, 0));
+}
+
+/// A custom page's settings reach the search translated, with the app's name filled in; another page's are ignored.
+#[trial]
+fn a_custom_pages_settings_are_results_in_the_hosts_language() {
+    let (i18n, _) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.closed\tWenn {app} zu ist\n".into())], &["de"]);
+    let lang = i18n.from_code("de").expect("German is available");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build();
+    let setting = || PageSetting::new("export.closed", Word::keyed("trial.closed", "When {app} is closed")).app("Trial");
+    let found = |custom: bool| {
+        let doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes");
+        let doc = doc.pages(vec![PageInfo::new("export", "Export").settings([setting()])]);
+        let mut doc = if custom { doc.custom_page("export") } else { doc };
+        doc.relabel(&host);
+        let matcher = Matcher::new(&Folder::new("de"), "wenn trial");
+        let pages = PreferencesModel::pages(&doc);
+        assert_eq!(list_pages(&pages, &matcher).len(), usize::from(custom), "the page is listed with its setting");
+        results(&pages, &matcher, str::cmp).into_iter().map(|found| (found.key, found.label)).collect::<Vec<_>>()
+    };
+    assert_eq!(found(true), [("export.closed".to_owned(), "Wenn Trial zu ist".to_owned())]);
+    assert!(found(false).is_empty());
 }
