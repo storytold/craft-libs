@@ -785,6 +785,23 @@ fn a_concave_polygon_fills_its_area_once_in_either_winding() {
 }
 
 #[trial]
+fn a_small_polygon_far_from_the_origin_fills_clockwise_in_either_winding() {
+    let at = |x: f32, y: f32| pos2(100_000.0 + x, 100_000.0 + y);
+    let square = [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0), at(1.0, 0.0)];
+    let mut reversed = square;
+    reversed.reverse();
+    for ring in [square, reversed] {
+        let mesh = craft_ui::primitives::fill_polygon(&ring, egui::Color32::WHITE, 0.0);
+        assert_eq!(mesh.indices.len(), 6, "{ring:?}");
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|index| mesh.vertices[index as usize].pos);
+            let (ab, ac) = (b - a, c - a);
+            assert!(ab.x * ac.y - ab.y * ac.x > 0.0, "{ring:?}");
+        }
+    }
+}
+
+#[trial]
 fn a_rounded_ramp_keeps_inside_its_corners_and_a_square_one_fills_its_rect() {
     use craft_behavior::Axis;
     use craft_ui::style::DataColor;

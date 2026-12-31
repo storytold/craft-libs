@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `test-lint` checks sockets, PNG palettes, areas of polygons and vendored copies
+
+- New rule `socket/unbounded-connect`: a connection to a Unix socket that waits with no limit while the server's queue is
+  full.
+- New rule `image/unchecked-palette`: a PNG or ICO file decoded in a function that has not called
+  `craft_png::check_palette`. The decoders panic on a palette that ends inside a color.
+- New rule `geometry/area-from-origin`: a polygon's area summed from points that are measured from the origin.
+- New rule `vendor/unlisted-patch`: a patched file of a copy in `vendor` that its `README.craft.md` does not name.
+- The first three rules read code outside tests. A marker such as `// image/unchecked-palette: allow(<reason>)` exempts a
+  line.
+
+### craft-behavior, craft-pages, craft-ui-contract: a heading without a name is reported
+
+- `role_violations` asks for a name on `Role::Heading`, as it does for a button.
+- New `SubNode::read_by_text` is for a node whose words are the text runs below it, such as a heading of a document. That
+  node needs no name. The page view uses it.
+
+### craft-behavior, craft-draw, craft-mesh-ops, craft-raster3d, craft-review, craft-trace, craft-ui-contract: small shapes far from the origin keep their winding
+
+- `geometry::quad::outset`, `fill_polygon`, the transform box, the shape presets, focus rings, cloud borders, 3D
+  triangles, traced outlines and torus checks measure a polygon's area from one of its corners. Before, rounding could
+  give the area of a small shape far from the origin the wrong sign, and `outset` then moved its sides inward.
+- A PNG app icon with a palette that ends inside a color is refused before it is decoded.
+
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
 - `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each

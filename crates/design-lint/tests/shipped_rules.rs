@@ -1,0 +1,221 @@
+//! Integration tests of the rules of `test-lint` for sockets, PNG palettes, areas of polygons and vendored copies. Each
+//! has code that the rule reports and the nearest code that it lets pass.
+
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use std::path::{Path, PathBuf};
+
+use craft_design_lint::{AREA_FROM_ORIGIN, TEST_MARKER, UNBOUNDED_CONNECT, UNCHECKED_PALETTE, UNLISTED_PATCH, analyze_tests, check_tests};
+
+/// The rule and line of every finding in a file that ships.
+fn hits(src: &str) -> Vec<(&'static str, usize)> {
+    analyze_tests(src, Path::new("crates/x/src/net.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+}
+
+/// Asserts that a function with each of `bodies` has the finding of `rule` alone, and that it has none in test code, in a
+/// test kit or with a marker.
+fn reports(rule: &'static str, imports: &str, bodies: &[&str]) {
+    for body in bodies {
+        let f = format!("{imports}\nfn f() {{\n{body}\n}}\n");
+        assert_eq!(hits(&f), [(rule, 3)], "{body}");
+        assert_eq!(hits(&format!("#[cfg(test)]\nmod tests {{\n{f}}}\n")), [], "{body}");
+        let kit = analyze_tests(&f, Path::new("crates/x-testkit/src/lib.rs"), false, &|_| true);
+        assert_eq!(kit, [], "{body}");
+        let marked = |reason: &str| hits(&format!("{imports}\nfn f() {{\n// {rule}: allow({reason})\n{body}\n}}\n"));
+        assert_eq!(marked("a reason"), [], "{body}");
+        assert_eq!(marked(""), [(TEST_MARKER, 3), (rule, 4)], "{body}");
+    }
+}
+
+/// Asserts that a function with any of `bodies` has no finding.
+fn passes(imports: &str, bodies: &[&str]) {
+    for body in bodies {
+        assert_eq!(hits(&format!("{imports}\nfn f() {{\n{body}\n}}\n")), [], "{body}");
+    }
+}
+
+#[test]
+fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
+    let std = "use std::os::unix::net::UnixStream;";
+    reports(
+        UNBOUNDED_CONNECT,
+        std,
+        &["let s = UnixStream::connect(path)?;", "path.and_then(UnixStream::connect)", "check!(UnixStream::connect(path));"],
+    );
+    reports(
+        UNBOUNDED_CONNECT,
+        "use std::os::unix::net::{self, UnixStream as Stream};",
+        &["Stream::connect_addr(&at)", "net::UnixStream::connect(path)"],
+    );
+    reports(UNBOUNDED_CONNECT, "", &["std::os::unix::net::UnixStream::connect(path)", "let s = options.connect_sync()?;"]);
+
+    passes(std, &["UnixStream::pair()", "UnixListener::connect(path)", "let s = UnixStream::from(socket);"]);
+    passes("use tokio::net::UnixStream;", &["UnixStream::connect(path).await"]);
+    passes("use uds_windows::UnixStream;", &["UnixStream::connect(path)"]);
+    reports(
+        UNBOUNDED_CONNECT,
+        "",
+        &[
+            "options.wait_mode(ConnectWaitMode::Unbounded).connect_sync()",
+            "let near = options().wait_mode(mode); let far = options(); far.connect_sync()",
+            // The limit is set on one way to the connection, or on another local of the same name.
+            "let mut o = options(); if slow { o = o.wait_mode(mode); } o.connect_sync()",
+            "let mut o = options(); match kind { Kind::Near => o = o.wait_mode(mode), Kind::Far => {} } o.connect_sync()",
+            "let mut o = options(); for name in names { o = o.wait_mode(mode); } o.connect_sync()",
+            "let o = options(); { let o = options().wait_mode(mode); } o.connect_sync()",
+        ],
+    );
+    passes(
+        "",
+        &[
+            "options.wait_mode(ConnectWaitMode::Timeout(limit)).connect_sync()",
+            "let near = options().wait_mode(mode); near.name(name).connect_sync()",
+            "let mut o = options(); o = o.wait_mode(mode); o.connect_sync()",
+            "let mut o = options(); if slow { o = o.wait_mode(long); } else { o = o.wait_mode(short); } o.connect_sync()",
+            "let o = options().wait_mode(mode); { let o = options(); } o.connect_sync()",
+        ],
+    );
+}
+
+/// Each module and each block has its own imports, and those of test code do not count.
+#[test]
+fn a_name_is_the_one_that_the_code_around_it_imports() {
+    let std = "use std::os::unix::net::UnixStream;";
+    let tokio = "use tokio::net::UnixStream;";
+    let connect = "fn f() { UnixStream::connect(path); }";
+    assert_eq!(hits(&format!("{std}\n{connect}\nmod far {{\n{tokio}\n{connect}\n}}\n")), [(UNBOUNDED_CONNECT, 2)]);
+    assert_eq!(hits(&format!("{tokio}\n{connect}\nmod near {{\n{std}\n{connect}\n}}\n{connect}\n")), [(UNBOUNDED_CONNECT, 5)]);
+    assert_eq!(hits(&format!("{std}\n{connect}\n#[cfg(test)]\nmod tests {{\n{tokio}\n{connect}\n}}\n")), [(UNBOUNDED_CONNECT, 2)]);
+    assert_eq!(hits(&format!("fn f() {{\n{std}\nUnixStream::connect(path);\n}}\n")), [(UNBOUNDED_CONNECT, 3)]);
+    let call = "UnixStream::connect(path);";
+    assert_eq!(hits(&format!("fn f() {{\n{std}\n{{\n{tokio}\n{call}\n}}\n{call}\n}}\n")), [(UNBOUNDED_CONNECT, 7)]);
+    let inner = "{\nuse near::load_from_memory;\nload_from_memory(bytes);\n}";
+    assert_eq!(hits(&format!("use image::load_from_memory;\nfn f() {{\n{inner}\nload_from_memory(bytes);\n}}\n")), [(UNCHECKED_PALETTE, 7)]);
+}
+
+#[test]
+fn a_png_decoded_before_its_palette_is_checked_is_found() {
+    let image = "use image::{ImageFormat, ImageReader};";
+    reports(
+        UNCHECKED_PALETTE,
+        image,
+        &[
+            "image::load_from_memory(bytes)",
+            "image::load_from_memory_with_format(bytes, ImageFormat::Png)",
+            "image::load_from_memory_with_format(bytes, format)",
+            "image::open(path)",
+            "ImageReader::new(Cursor::new(bytes)).with_guessed_format()?.decode()",
+            "let mut r = ImageReader::with_format(bytes, format); r.limits(limits); let d = r.into_decoder()?;",
+            "let open = || { let mut r = ImageReader::new(bytes); r.no_limits(); r }; open().decode()",
+            "let shown = image::load_from_memory(bytes); craft_png::check_palette(bytes)?;",
+            "let mut r = ImageReader::with_format(bytes, ImageFormat::Bmp); r.set_format(ImageFormat::Ico); r.decode()",
+            "if small { check_palette(bytes)?; } else { image::load_from_memory(bytes)?; }",
+            "match kind { Kind::Png => check_palette(bytes)?, Kind::Any => image::load_from_memory(bytes)? }",
+            "let check = craft_png::check_palette; image::load_from_memory(bytes)",
+            "tiny_skia::Pixmap::decode_png(bytes)",
+            "image::codecs::ico::IcoDecoder::new(bytes)",
+            "let mut d = png::Decoder::new(bytes); d.set_transformations(png::Transformations::EXPAND); let mut r = d.read_info()?; r.next_frame(&mut out)?;",
+        ],
+    );
+    passes(
+        image,
+        &[
+            "craft_png::check_palette(bytes)?; image::load_from_memory(bytes)",
+            "if craft_png::check_palette(bytes).is_err() { return None; } image::load_from_memory(bytes)",
+            "if is_icon { check_icon_palettes(bytes)?; } ImageReader::with_format(bytes, format).decode()",
+            "check_icon_palettes(bytes)?; image::codecs::ico::IcoDecoder::new(bytes)",
+            "image::load_from_memory_with_format(bytes, ImageFormat::Bmp)",
+            "ImageReader::with_format(bytes, image::ImageFormat::Jpeg).decode()",
+            "let mut r = ImageReader::new(bytes); r.set_format(ImageFormat::Tiff); r.decode()",
+            "ImageReader::new(bytes).with_guessed_format()?.into_dimensions()",
+            "let mut d = png::Decoder::new(bytes); let mut r = d.read_info()?; r.next_frame(&mut out)?;",
+            "let d = png::Decoder::new(bytes); d.set_transformations(Transformations::IDENTITY); d.read_info()?.next_row()?;",
+            "base64::decode(text)",
+        ],
+    );
+}
+
+#[test]
+fn an_area_measured_from_the_origin_is_found() {
+    reports(
+        AREA_FROM_ORIGIN,
+        "",
+        &[
+            "(0..n).map(|i| p[i].x * p[(i + 1) % n].y - p[(i + 1) % n].x * p[i].y).sum::<f32>()",
+            "(0..n).map(|i| p[i].0 * p[(i + 1) % n].1 - p[i].1 * p[(i + 1) % n].0).sum::<f32>() / 2.0",
+            "(0..4).map(|k| q[k].to_vec2().x * q[(k + 1) % 4].y - q[(k + 1) % 4].x * q[k].y).sum::<f32>()",
+            "p.iter().zip(p.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f32>()",
+            "let next = p.iter().cycle().skip(1); p.iter().zip(next).map(|(a, b)| a.perp_dot(*b)).sum::<f32>()",
+            "p.windows(2).map(|w| w[0].cross(w[1])).sum::<f64>()",
+            "p.windows(2).map(|w| w[0].cross(w[1])).filter(|part| part.is_finite()).sum::<f64>()",
+            "p.windows(2).map(|w| { let [a, b] = w else { return 0.0 }; a.cross(*b) }).sum::<f64>()",
+            "(0..n).filter_map(|k| Some(q(k)?.perp_dot(q(k + 1)?))).sum::<f64>()",
+            "for i in 0..n { let (a, b) = (p[i], p[(i + 1) % n]); let cross = a.x * b.y - b.x * a.y; area += cross; }",
+            "for i in 0..n { let (a, b) = (p[i].at, p[(i + 1) % n].at); area -= 0.5 * (a[0] * b[1] - b[0] * a[1]); }",
+            "for (i, a) in p.iter().enumerate() { let b = p[(i + 1) % n]; area += a.x * b.y - b.x * a.y; }",
+        ],
+    );
+    passes(
+        "",
+        &[
+            "p.windows(2).map(|w| (w[0] - first).cross(w[1] - first)).sum::<f64>()",
+            "for i in 0..n { let (a, b) = (p[i] - p[0], p[(i + 1) % n] - p[0]); area += a.x * b.y - b.x * a.y; }",
+            "let corner = |i: usize| p[i % n] - p[0]; (0..n).map(|i| corner(i).x * corner(i + 1).y - corner(i + 1).x * corner(i).y).sum::<f32>()",
+            "let near: Vec<_> = p.iter().map(|p| p - middle).collect(); near.windows(2).map(|w| w[0].cross(w[1])).sum::<f64>()",
+            "let (a, b) = (q[2] - q[0], q[3] - q[1]); let area = a.x * b.y - b.x * a.y;",
+            // The new locals hide the ones that they are made from.
+            "for (a, b) in pairs { let (a, b) = (a.at, b.at); area += a.x * b.y - b.x * a.y; }",
+            // One product, a sum of products of other pairs, and a sum of angles.
+            "let turn = p[i].cross(p[i + 1]);",
+            "forces.iter().zip(&arms).map(|(f, r)| r.cross(*f)).sum::<f64>()",
+            "p.windows(2).map(|w| w[0].cross(w[1]).atan2(w[0].dot(w[1]))).sum::<f64>()",
+            "p.windows(2).map(|w| w[0].x * w[1].x + w[0].y * w[1].y).sum::<f64>()",
+        ],
+    );
+}
+
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let root = std::env::temp_dir().join(format!("craft-design-lint-shipped-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (rel, src) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, src).unwrap();
+        }
+        Self(root)
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_patched_file_that_the_readme_of_a_copy_does_not_name_is_found() {
+    let sources = r#"{ "files": [
+        { "path": "src/a.rs", "source_sha256": "1", "sha256": "2" },
+        { "path": "src/b.rs", "source_sha256": "1", "sha256": "1" }
+    ] }"#;
+    let tree = Tree::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+        ("crates/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\n"),
+        ("crates/x/src/lib.rs", ""),
+        ("vendor/listed/SOURCE.json", sources),
+        ("vendor/listed/README.craft.md", "# listed\n\nThe patched file is `src/a.rs`.\n"),
+        ("vendor/missing/SOURCE.json", sources),
+        ("vendor/missing/README.craft.md", "# missing\n\nThe patched file is `src/b.rs`.\n\n## Changes\n\n`src/a.rs`\n"),
+        ("vendor/no-list/SOURCE.json", "{}"),
+        ("vendor/no-list/README.craft.md", "# no-list\n"),
+        ("vendor/no-readme/SOURCE.json", sources),
+        ("vendor/no-sources/README.craft.md", "# no-sources\n"),
+    ]);
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.rule, f.path.to_string_lossy().replace('\\', "/"), f.line)).collect();
+    let expected = [("vendor/missing/README.craft.md", 3), ("vendor/no-list/README.craft.md", 1)];
+    assert_eq!(found, expected.map(|(path, line)| (UNLISTED_PATCH, path.to_owned(), line)));
+}
