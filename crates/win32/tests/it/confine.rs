@@ -51,8 +51,19 @@ struct Probe {
     leaf_inside: bool,
 }
 
+impl Probe {
+    /// One line that names every field, so the CI log shows where the file landed.
+    fn describe(&self) -> String {
+        format!(
+            "{}; {}; final path {}; leaf outside root: {}; leaf inside held folder: {}",
+            self.set, self.create, self.final_path, self.leaf_outside, self.leaf_inside
+        )
+    }
+}
+
 /// Sets a mount-point (junction) reparse point on `folder`, pointing at `target`, through a new
 /// handle that holds `access`. The reparse buffer is the documented `REPARSE_DATA_BUFFER` layout.
+#[allow(unsafe_code)]
 fn set_junction(folder: &Path, target: &Path, access: u32) -> io::Result<()> {
     let handle = OpenOptions::new()
         .access_mode(access)
@@ -155,12 +166,12 @@ fn a_junction_set_on_a_held_directory_cannot_send_a_new_file_outside_the_root() 
     let control = probe("control", None);
     let attributes = probe("attributes", Some(FILE_WRITE_ATTRIBUTES));
     let generic = probe("generic", Some(GENERIC_WRITE));
-    eprintln!("PROBE control {control:?}");
-    eprintln!("PROBE attributes {attributes:?}");
-    eprintln!("PROBE generic {generic:?}");
+    eprintln!("PROBE control: {}", control.describe());
+    eprintln!("PROBE attributes: {}", attributes.describe());
+    eprintln!("PROBE generic: {}", generic.describe());
 
-    assert!(control.leaf_inside && !control.leaf_outside, "the control must create inside the held folder: {control:?}");
+    assert!(control.leaf_inside && !control.leaf_outside, "the control must create inside the held folder: {}", control.describe());
     for case in [&attributes, &generic] {
-        assert!(!case.leaf_outside, "a new file escaped the root through a junction: {case:?}");
+        assert!(!case.leaf_outside, "a new file escaped the root through a junction: {}", case.describe());
     }
 }
