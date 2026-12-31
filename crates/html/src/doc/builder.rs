@@ -148,7 +148,20 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
             "border-left" => 3..4,
             _ => continue,
         };
-        let value = value.to_ascii_lowercase();
+        let mut value = value.to_ascii_lowercase();
+        // A comment (a `style` attribute's; a style sheet's are already gone) separates
+        // components and is none itself: its `(` opens no function, its `none` is no style.
+        if value.contains("/*") {
+            let mut kept = String::with_capacity(value.len());
+            let mut rest = value.as_str();
+            while let Some(i) = rest.find("/*") {
+                kept.push_str(rest.get(..i).unwrap_or(""));
+                kept.push(' ');
+                rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
+            }
+            kept.push_str(rest);
+            value = kept;
+        }
         // Split at white space outside parentheses: the numbers of a colour function
         // (`rgb(255 0 0)`) are not the border's width.
         let mut depth = 0usize;
@@ -160,7 +173,20 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
             }
             depth == 0 && c.is_whitespace()
         });
-        let on = !value.is_empty() && !components.any(|tok| matches!(tok, "none" | "hidden" | "0" | "0px" | "0pt"));
+        let zero = |tok: &str| matches!(tok, "0" | "0px" | "0pt");
+        // A `calc()` is a zero width only when it adds, subtracts or multiplies zeros and
+        // nothing else; any other is not evaluated and counts as a visible width.
+        let zero_calc = |tok: &str| {
+            tok.strip_prefix("calc(").and_then(|t| t.strip_suffix(')')).is_some_and(|sum| {
+                let mut parts = 0usize;
+                let zeros = sum.split_whitespace().all(|part| {
+                    parts += 1;
+                    if parts % 2 == 1 { zero(part) } else { matches!(part, "+" | "-" | "*") }
+                });
+                zeros && parts % 2 == 1
+            })
+        };
+        let on = !value.is_empty() && !components.any(|tok| matches!(tok, "none" | "hidden") || zero(tok) || zero_calc(tok));
         if let Some(s) = sides.get_mut(set) {
             s.fill(on);
         }

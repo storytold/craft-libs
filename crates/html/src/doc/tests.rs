@@ -124,6 +124,49 @@ fn a_zero_inside_a_border_colour_function_does_not_make_the_table_borderless() {
 }
 
 #[test]
+fn a_comment_in_a_border_value_is_not_part_of_the_value() {
+    // A `style` attribute's comments reach the border check: a `(` in one opens no function,
+    // and a `none` or `0` in one is not the border's style or width.
+    for borderless in [
+        "<table style='border: solid /* ( */ 0'><tr><td>a</table>",
+        "<table style='border: /* rgb( */ none'><tr><td>a</table>",
+        "<table><tr><td style='border-top: 1px /* (( */ hidden'>a</table>",
+        "<table style='border: 0 solid /* ( never closed'><tr><td>a</table>",
+    ] {
+        assert_eq!(table_style(borderless).as_deref(), Some(""), "{borderless}");
+    }
+    for bordered in [
+        "<table style='border: 1px solid /* none */ red'><tr><td>a</table>",
+        "<table style='border: 1px /* 0 */ solid'><tr><td>a</table>",
+        "<table><tr><td style='border-left: 2px/* hidden */dashed'>a</table>",
+        "<table style='border: 1px solid /* 0'><tr><td>a</table>",
+    ] {
+        assert_eq!(table_style(bordered).as_deref(), Some("TableGrid"), "{bordered}");
+    }
+}
+
+#[test]
+fn a_border_width_calc_of_only_zeros_is_a_zero_width() {
+    for borderless in [
+        "<table style='border: calc(0px + 0px + 0px) solid'><tr><td>a</table>",
+        "<table style='border: solid CALC( 0px - 0pt ) rgb(0 0 0)'><tr><td>a</table>",
+        "<table><tr><td style='border-top: calc(0px) solid'>a</table>",
+        "<style>table { border: 1px solid; border: calc(0 * 0px) solid }</style><table><tr><td>a</table>",
+    ] {
+        assert_eq!(table_style(borderless).as_deref(), Some(""), "{borderless}");
+    }
+    // One operand that is not zero and the width is not known to be zero: the border stays.
+    for bordered in [
+        "<table style='border: calc(1px + 0px + 1px) solid'><tr><td>a</table>",
+        "<table style='border: calc(0px + 1px) solid'><tr><td>a</table>",
+        "<table><tr><td style='border: calc(2px - 0px) solid'>a</table>",
+        "<table style='border: solid 1px color-mix(in srgb, red 0 , blue)'><tr><td>a</table>",
+    ] {
+        assert_eq!(table_style(bordered).as_deref(), Some("TableGrid"), "{bordered}");
+    }
+}
+
+#[test]
 fn borderless_tables_export_without_cell_borders() {
     // #438: a table without grid style and borders writes no cell borders and reopens borderless.
     for (src, grid) in [
