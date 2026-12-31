@@ -4375,14 +4375,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// Feeds the version of the first panel of the docked `column`, whose rows and holds its bar's menu reads
     /// (`DockPanels::tab_rows`, `DockPanels::dock_command_enabled`) with `DockConfig::tab_context_menu`, whichever
     /// panel its first group shows; the menu opens from the bar and from an icon group's grip. A window's column has no
-    /// such menu. An iconic column, in a window too, feeds the version of the panel whose icon has its menu open as well:
-    /// the menu's rows read that panel, shown or not. `id` is the column's ([`column_id`]). `None` where one of those
-    /// panels has no version.
+    /// such menu. A column that shows icons, an iconic one (in a window too) or an expanded one beside its rail
+    /// ([`Scene::rail_beside`]), feeds the version of the panel whose icon has its menu open as well: the menu's rows read
+    /// that panel, shown or not. `id` is the column's ([`column_id`]). `None` where one of those panels has no version.
     fn feed_menu(&self, ctx: &Context, key: &mut MemoKey, column: &Column<P>, id: Id, in_window: bool) -> Option<()> {
         if !self.scene.config.tab_context_menu {
             return Some(());
         }
-        let asked = if column.iconic { icon_menu_panel(ctx, iconic_id(id)) } else { None };
+        let icons = column.iconic || (!in_window && self.scene.rail_beside(column));
+        let asked = if icons { icon_menu_panel(ctx, iconic_id(id)) } else { None };
         self.feed_versions(key, asked.and_then(|asked| column.panels().find(|panel| PanelKey::of(*panel) == asked)).into_iter())?;
         self.feed_versions(key, column.panels().next().filter(|_| !in_window).into_iter())
     }
