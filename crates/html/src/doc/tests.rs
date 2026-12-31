@@ -426,6 +426,23 @@ fn a_word_note_mark_with_an_empty_last_id_keeps_the_id_before_it() {
 }
 
 #[test]
+fn a_word_note_mark_ends_where_an_element_around_it_does() {
+    // The end tag of an element that was open before the mark ends the mark as well: what
+    // follows it, up to an `</a>` further on, is the document's text, not the note's number.
+    for style in ["mso-footnote-id:ftn1", "mso-footnote-id:ftn1;mso-footnote-id:", "mso-endnote-id:edn1"] {
+        for inner in ["[1]", "<span class=MsoFootnoteReference>[1]</span>"] {
+            let f = parse(&format!("<p>Alpha<span><a style=\"{style}\" href=\"#_ftn1\">{inner}</span> KEEP</a> Bravo</p>"));
+            assert_eq!(texts(&f), ["NormalNone:Alpha[1] KEEP Bravo"], "{style} {inner}");
+            assert!(notes_of(paras(&f)[0]).is_empty(), "{style} {inner}");
+        }
+    }
+    // Elements that start and end inside the mark are part of it, as Word writes them.
+    let f = parse("<p>Alpha<span><a style='mso-footnote-id:ftn1' href=\"#_ftn1\"><span><b>[1]</b><br></span></a></span> Bravo</p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha Bravo"]);
+    assert_eq!(notes_of(paras(&f)[0]).len(), 1);
+}
+
+#[test]
 fn font_size_relative_and_absolute() {
     let f = parse("<font size=\"+1\">larger</font><font size=\"-1\">smaller</font><font size=\"5\">huge</font>");
     let inls = match &f.blocks[0] {

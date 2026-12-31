@@ -73,10 +73,13 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                     && let Some((id, endnote)) = note_mark(&attrs)
                 {
                     // The element holds the note's number as Word showed it; the note numbers
-                    // itself. A mark that never ends, or not before its paragraph does, is read
-                    // as the link it also is: skipping to an end further on would drop text.
+                    // itself. A mark that never ends, or not before its paragraph or an element
+                    // around it does, is read as the link it also is: skipping to an end further
+                    // on would drop text.
                     let from = lx.pos();
                     let mut ended = false;
+                    // The elements started inside the mark that have not ended.
+                    let mut open: Vec<String> = Vec::new();
                     for _ in 0..NOTE_MARK_TOKENS {
                         match lx.next() {
                             Some(Tok::End(n)) if n == "a" => {
@@ -84,7 +87,12 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                                 break;
                             }
                             Some(Tok::Start { name, .. }) if name == "a" || name == "hr" || block_kind(&name).is_some() => break,
-                            Some(Tok::End(n)) if block_kind(&n).is_some() => break,
+                            Some(Tok::Start { name, self_close: false, .. }) => open.push(name),
+                            // An end tag ends an element of the mark, or else one from before it.
+                            Some(Tok::End(n)) => match open.iter().rposition(|o| *o == n) {
+                                Some(k) => open.truncate(k),
+                                None => break,
+                            },
                             None => break,
                             _ => {}
                         }
