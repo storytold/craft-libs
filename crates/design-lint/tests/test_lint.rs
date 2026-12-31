@@ -40,7 +40,7 @@ const RULES: [(&str, &str, &[usize]); 18] = [
     (SYSTEM_HELPER, "system-helper.rs", &[3, 16, 19, 32, 43]),
     (REPLAY_COUNT, "replay-count.rs", &[27, 49, 66]),
     (SOCKET_WAIT, "socket-wait.rs", &[12, 27, 28, 41, 50]),
-    (HIDDEN_ERROR, "hidden-error.rs", &[5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 31, 33, 38, 39, 45]),
+    (HIDDEN_ERROR, "hidden-error.rs", &[5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 33, 35, 40, 41, 47]),
     (PROGRAM_PATH, "program-path.rs", &[3, 7, 13, 21, 27]),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
@@ -3162,7 +3162,7 @@ fn a_hidden_error_says_what_to_show() {
         analyze_tests(&src, Path::new("crates/x/tests/it/t.rs"), true, &|_| true).into_iter().map(|f| f.message).collect()
     };
     let [named]: [String; 1] = messages("assert!(done.results[0].is_ok());").try_into().unwrap();
-    assert!(named.contains("`done.results[0].unwrap()`"), "{named}");
+    assert!(named.contains("done.results[0].as_ref().err()"), "{named}");
     let [call]: [String; 1] = messages("assert!(parse(1).is_ok());").try_into().unwrap();
     assert!(call.contains("into a local"), "{call}");
 }
@@ -3188,6 +3188,7 @@ fn the_path_of_a_program_from_the_build_needs_a_lookup_at_run_time() {
     }
     for (program, lookup) in [
         ("tool", "BUILT.into()"),
+        ("tool", "var_os(BUILT).map_or(BUILT.into(), PathBuf::from)"),
         ("tool", "var_os(\"NEXTEST_BIN_EXE_other\").map_or(BUILT.into(), PathBuf::from)"),
         ("tool", "var_os(\"TOOL\").map_or(BUILT.into(), PathBuf::from)"),
         ("cli_tool", "var_os(\"NEXTEST_BIN_EXE_cli-tool\").map_or(BUILT.into(), PathBuf::from)"),
@@ -3198,6 +3199,20 @@ fn the_path_of_a_program_from_the_build_needs_a_lookup_at_run_time() {
     ] {
         assert_eq!(hits(&with(program, lookup), &[]), [(PROGRAM_PATH, 1)], "{program}: {lookup}");
     }
+    // The name of the variable can be in a constant that the lookup names.
+    let keyed = |key: &str, lookup: &str| {
+        hits(
+            &format!(
+                "const KEY: &str = \"{key}\";\n#[test]\nfn t() {{\n    let tool = {lookup}.unwrap_or_else(|| env!(\"CARGO_BIN_EXE_tool\").into());\n    \
+                 assert_eq!(run(tool), 0);\n}}\n"
+            ),
+            &[],
+        )
+    };
+    assert_eq!(keyed("CARGO_BIN_EXE_tool", "std::env::var_os(KEY)"), []);
+    assert_eq!(keyed("NEXTEST_BIN_EXE_tool", "std::env::var_os(KEY)"), []);
+    assert_eq!(keyed("CARGO_BIN_EXE_other", "std::env::var_os(KEY)"), [(PROGRAM_PATH, 4)]);
+    assert_eq!(keyed("CARGO_BIN_EXE_tool", "std::env::var_os(\"TOOL\")"), [(PROGRAM_PATH, 4)]);
     let marked = "// test/program-path: allow(only the name of the file is read)\nconst BUILT: &str = env!(\"CARGO_BIN_EXE_tool\");\n";
     assert_eq!(hits(marked, &[]), []);
 }

@@ -264,7 +264,8 @@
 //!   the machine that compiled the test. Tests that run from an archive on another machine do not find it there. It passes
 //!   as the fallback of a lookup of the same program at run time: in a function that names its `NEXTEST_BIN_EXE_` variable,
 //!   reads its `CARGO_BIN_EXE_` one with `var(..)` or `var_os(..)` or calls `resolve_binary(..)` of `craft_testkit::bin`, in
-//!   one that calls such a function of the file, and in a constant that such a function names.
+//!   one that calls such a function of the file, and in a constant that such a function names. `var(..)` can take the
+//!   name of the variable from a constant of the file.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.

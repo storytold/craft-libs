@@ -5,12 +5,12 @@
 //! versions of Cargo and nextest set `CARGO_BIN_EXE_my-tool`. `craft_testkit::bin_path!("my-tool")` reads these first.
 //!
 //! The rule goes by names within one file. The path from the build is right as the fallback of a lookup, so a function
-//! passes when it, or a function of the file that it calls, reads the variable of the same program. So does a constant
-//! that such a function names.
+//! passes when it, or a function of the file that it calls, reads the variable of the same program, also by a constant of
+//! the file with the name of the variable. So does a constant that such a function names.
 
 use std::collections::HashSet;
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::visit::{self, Visit};
 use syn::{ImplItem, Item, Lit, TraitItem};
@@ -38,9 +38,9 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     let mut findings = Vec::new();
     for unit in &units {
         let called = |other: &Unit| other.function.as_ref().is_some_and(|function| unit.names.contains(function));
-        let names_it = |other: &Unit| unit.constant.as_ref().is_some_and(|constant| other.names.contains(constant));
         for (span, program) in &unit.compiled {
-            let found = unit.looks_up(program) || units.iter().any(|other| (called(other) || names_it(other)) && other.looks_up(program));
+            let looks_up = |other: &Unit| other.looks_up(program) || units.iter().any(|key| other.asks_for(key, program));
+            let found = looks_up(unit) || units.iter().any(|other| (called(other) || other.names_constant(unit)) && looks_up(other));
             if !found {
                 let message = "this is the path of the program on the machine that compiled the test, and the test can run on another one; use \
                                `craft_testkit::bin_path!`, or read the variable of the run first";
@@ -83,6 +83,10 @@ struct Unit {
     nextest: HashSet<Program>,
     /// Where it takes the path of a program from the build.
     compiled: Vec<(Span, Program)>,
+    /// The programs whose Cargo variables a string of it names.
+    named: HashSet<Program>,
+    /// The names in the arguments of its `var(..)` and `var_os(..)`.
+    keys: HashSet<String>,
 }
 
 impl Unit {
@@ -100,6 +104,16 @@ impl Unit {
             || program.as_ref().is_some_and(|name| name.contains('-') && self.nextest.contains(&Some(name.replace('-', "_"))))
     }
 
+    fn names_constant(&self, other: &Self) -> bool {
+        other.constant.as_ref().is_some_and(|constant| self.names.contains(constant))
+    }
+
+    /// Whether it reads the variable of `program` whose name the constant `key` holds.
+    fn asks_for(&self, key: &Self, program: &Program) -> bool {
+        key.constant.as_ref().is_some_and(|constant| self.keys.contains(constant))
+            && (key.named.contains(program) || key.named.contains(&None) || key.looks_up(program))
+    }
+
     /// Reads tokens and not expressions, since the path can be in the arguments of any macro.
     fn add(&mut self, tokens: TokenStream) {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
@@ -107,21 +121,32 @@ impl Unit {
             Some(TokenTree::Group(group)) => Words::of(group.stream()).strings.iter().find_map(|text| program_of(text, CARGO)),
             _ => None,
         };
+        let is_env = |name: &Ident| name == "env" || name == "option_env";
+        // The arguments of `env!(..)` name a variable of the build.
+        let of_build = |at: usize| {
+            let before = at.checked_sub(2).and_then(|first| tokens.get(first..at));
+            matches!(before, Some([TokenTree::Ident(name), TokenTree::Punct(mark)]) if is_env(name) && mark.as_char() == '!')
+        };
         for (at, token) in tokens.iter().enumerate() {
             match token {
+                TokenTree::Group(_) if of_build(at) => {}
                 TokenTree::Group(group) => self.add(group.stream()),
                 TokenTree::Literal(literal) => {
                     if let Lit::Str(text) = Lit::new(literal.clone()) {
+                        self.named.extend(program_of(&text.value(), CARGO));
                         self.nextest.extend(text.value().strip_prefix(NEXTEST).filter(|name| !name.contains(char::is_whitespace)).map(program));
                     }
                 }
                 TokenTree::Ident(name) => {
-                    if name == "env" || name == "option_env" {
+                    if is_env(name) {
                         let is_macro = matches!(tokens.get(at + 1), Some(TokenTree::Punct(mark)) if mark.as_char() == '!');
                         let program = program_at(at + 2).filter(|_| is_macro);
                         self.compiled.extend(program.map(|program| (name.span(), program)));
                     } else if name == "var" || name == "var_os" {
                         self.read.extend(program_at(at + 1));
+                        if let Some(TokenTree::Group(args)) = tokens.get(at + 1) {
+                            self.keys.extend(Words::of(args.stream()).idents);
+                        }
                     } else if LOOKUPS.iter().any(|lookup| name == lookup) {
                         self.read.insert(resolved(tokens.get(at + 1)));
                     }

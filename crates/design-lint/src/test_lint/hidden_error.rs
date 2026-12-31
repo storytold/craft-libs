@@ -15,7 +15,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Arm, BinOp, Block, Expr, ExprClosure, ExprForLoop, ExprIf, ExprLit, ExprMethodCall, ExprWhile, Item, Lit, Local, Macro, PatIdent};
 
-use super::{HIDDEN_ERROR, evaluated_macro_args, finding, macro_args, peel};
+use super::{HIDDEN_ERROR, evaluated_macro_args, finding, peel};
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
 
@@ -88,7 +88,7 @@ impl Asserts {
         let Some(result) = hidden else { return };
         let (what, fix) = if is_place(result) {
             let name = result.to_token_stream().to_string().replace(' ', "");
-            (format!("`{name}`"), format!("show it in the message, as in `\"{{:?}}\", {name}.err()`, or call `{name}.unwrap()`"))
+            (format!("`{name}`"), format!("show it in the message, as in `\"{{:?}}\", {name}.as_ref().err()`, or call `unwrap()`"))
         } else {
             ("this call".to_owned(), "call `unwrap()`, or put the result into a local and name that in the message".to_owned())
         };
@@ -264,7 +264,10 @@ impl<'ast> Visit<'ast> for Shows {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        self.format(&macro_args(mac));
+        // `matches!(r, ..)` is only `true` or `false`.
+        if !mac.path.is_ident("matches") {
+            self.format(&evaluated_macro_args(mac));
+        }
     }
 }
 
