@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform, craft-win32, craft-appkit: more facts about the system for a problem report
+
+- `diagnostics::FactReader::system` reads the macOS build number, whether the build runs translated, the package kind,
+  Flatpak permissions, missing printing programs, the computer model, the virtual machine or container, the displays with
+  their usable areas, the Linux desktop with its version, and the versions of the desktop portals.
+- `diagnostics::FactReader::folder` tells the kind of place that a file is in, its file system and free space, and whether
+  it is read-only or not downloaded. The answer holds no path.
+- Each fact has a time limit of 2 seconds. One without an answer says so, and a question that never ends keeps one thread:
+  the next question of its kind is not asked until it does.
+- The `diagnostics` feature now also uses `zbus` and `x11rb` on Linux, and AppKit and Core Graphics on macOS.
+- New in craft-win32: `display::screens`, `system::is_arm64` and `volume::of_path`. New in craft-appkit: `sysctl`.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
