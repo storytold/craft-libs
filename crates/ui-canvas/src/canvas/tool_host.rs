@@ -2328,7 +2328,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
                 // The button came up in the pass that starts the drag: the release follows a pass later, and the moves of
                 // this pass already carry the button-up's modifiers.
-                self.release_mods = frame.release == Some(start.button);
+                // `release` names only the pass's last button-up, so a button no longer held counts too.
+                self.release_mods = frame.release == Some(start.button) || !frame.buttons.contains(craft_behavior::Buttons::of(start.button));
                 self.hand_off(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind).mods(self.mods));
                 self.drag_moves(start, pos, press);
                 self.release_mods = false;

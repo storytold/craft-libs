@@ -5738,6 +5738,18 @@ fn a_release_snaps_with_the_modifiers_of_the_button_up() {
 
 #[trial]
 fn a_move_delivered_with_the_button_up_snaps_with_its_modifiers() {
+    assert_eq!(move_snaps_with_button_up(false), [100.0], "Control is held but the button-up did not carry it");
+}
+
+#[trial]
+fn a_later_button_up_in_the_pass_keeps_the_move_on_the_gesture_modifiers() {
+    assert_eq!(move_snaps_with_button_up(true), [100.0], "the secondary button came up after the gesture's button");
+}
+
+/// Where the drag calls of a tool that takes every move snap x = 96, with a guide at x = 100, when a move and a
+/// button-up without Control arrive in one pass with Control held. With `secondary`, the secondary button is down during
+/// the gesture and comes up last in that pass.
+fn move_snaps_with_button_up(secondary: bool) -> Vec<f64> {
     let log = Log::default();
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
@@ -5749,6 +5761,12 @@ fn a_move_delivered_with_the_button_up_snaps_with_its_modifiers() {
     let to = at + Vec2::new(20.0, 0.0);
     rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
     let up = Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT };
-    rig.fixture.hold(Modifiers::CTRL).frame(vec![pointer::moved(to), up]);
-    assert_eq!(rig.main.borrow().drag_snaps, [100.0], "Control is held but the button-up did not carry it");
+    let mut events = vec![pointer::moved(to), up];
+    if secondary {
+        rig.fixture.frame(vec![pointer::secondary(at, true)]);
+        events.push(pointer::secondary(to, false));
+    }
+    rig.main.borrow_mut().drag_snaps.clear();
+    rig.fixture.hold(Modifiers::CTRL).frame(events);
+    rig.main.borrow().drag_snaps.clone()
 }
