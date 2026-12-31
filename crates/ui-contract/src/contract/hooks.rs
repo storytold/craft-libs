@@ -1,7 +1,8 @@
 //! An app's say in what a shared control does: input before the control reads it (`before_input`) and an edit before
 //! it is applied (`before_edit`). A control with no hook pays one `None` test per stage.
 //!
-//! A hook decides and has no side effects, since a pass can run twice. The app acts on what the control's response
+//! A hook decides and has no side effects, since a pass can run twice. It captures copies of what it needs, or an atomic
+//! or a mutex if it has to record something. The app acts on what the control's response
 //! reports, or on [`input_for_app`], and can then have the control's text selected ([`select_text`]).
 
 use super::cx::CxCore;
@@ -12,7 +13,7 @@ use craft_behavior::{EditEvent, Intent, Value, ValueText};
 use craft_keymap::Mods;
 use egui::{Context, Id};
 use std::any::Any;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// One key, action, click or typed text on its way to a control.
 #[non_exhaustive]
@@ -54,8 +55,8 @@ pub enum EditReply<V> {
     Refuse,
 }
 
-type InputHook = Rc<dyn Fn(&InputAsk<'_>) -> InputReply>;
-type EditHook<V> = Rc<dyn Fn(&EditAsk<'_, V>) -> EditReply<V>>;
+type InputHook = Arc<dyn Fn(&InputAsk<'_>) -> InputReply + Send + Sync>;
+type EditHook<V> = Arc<dyn Fn(&EditAsk<'_, V>) -> EditReply<V> + Send + Sync>;
 
 /// The hooks of one control.
 #[derive(Clone, Debug, Default)]
@@ -71,7 +72,7 @@ pub(crate) struct Hooks {
 pub(crate) struct HookSet {
     input: Vec<InputHook>,
     /// `EditHook<V>` of the control's value type.
-    edit: Vec<Rc<dyn Any>>,
+    edit: Vec<Arc<dyn Any + Send + Sync>>,
     /// How the control's number reads and is written.
     text: Option<&'static ValueText>,
 }
@@ -132,8 +133,8 @@ pub trait HookProps: Component {
     /// })
     /// ```
     #[must_use]
-    fn before_input(mut self, hook: impl Fn(&InputAsk<'_>) -> InputReply + 'static) -> Self {
-        hooks_of(&mut self).input.push(Rc::new(hook));
+    fn before_input(mut self, hook: impl Fn(&InputAsk<'_>) -> InputReply + Send + Sync + 'static) -> Self {
+        hooks_of(&mut self).input.push(Arc::new(hook));
         self
     }
 
@@ -152,9 +153,9 @@ pub trait HookProps: Component {
     /// NumberField::new(..).before_edit(|edit| EditReply::Use(edit.new.map(|new| (new / 5.0).round() * 5.0)))
     /// ```
     #[must_use]
-    fn before_edit(mut self, hook: impl Fn(&EditAsk<'_, ValueOf<Self>>) -> EditReply<ValueOf<Self>> + 'static) -> Self {
-        let hook: EditHook<ValueOf<Self>> = Rc::new(hook);
-        hooks_of(&mut self).edit.push(Rc::new(hook));
+    fn before_edit(mut self, hook: impl Fn(&EditAsk<'_, ValueOf<Self>>) -> EditReply<ValueOf<Self>> + Send + Sync + 'static) -> Self {
+        let hook: EditHook<ValueOf<Self>> = Arc::new(hook);
+        hooks_of(&mut self).edit.push(Arc::new(hook));
         self
     }
 }
@@ -168,20 +169,20 @@ pub fn set_value_text<C: Component>(comp: &mut C, text: &'static ValueText) {
 }
 
 fn hooks_of<C: Component>(comp: &mut C) -> &mut HookSet {
-    let hooks = super::Meta::common_mut(comp, Internal::new()).hooks.get_or_insert_with(Rc::default);
-    &mut Rc::make_mut(hooks).own
+    let hooks = super::Meta::common_mut(comp, Internal::new()).hooks.get_or_insert_with(Arc::default);
+    &mut Arc::make_mut(hooks).own
 }
 
 /// Takes the control's own hooks off it while a scope's changes run, whose setters are those of the control.
 pub(super) fn lift_own<C: Component>(comp: &mut C) -> Option<HookSet> {
     let hooks = super::Meta::common_mut(comp, Internal::new()).hooks.as_mut()?;
-    Some(std::mem::take(&mut Rc::make_mut(hooks).own))
+    Some(std::mem::take(&mut Arc::make_mut(hooks).own))
 }
 
 /// Notes the hooks the changes set as those of the scope, inside those an outer scope set, and puts `own` back.
 pub(super) fn set_down<C: Component>(comp: &mut C, own: Option<HookSet>) {
     let Some(hooks) = super::Meta::common_mut(comp, Internal::new()).hooks.as_mut() else { return };
-    let hooks = Rc::make_mut(hooks);
+    let hooks = Arc::make_mut(hooks);
     let set = std::mem::replace(&mut hooks.own, own.unwrap_or_default());
     hooks.scope.input.extend(set.input);
     hooks.scope.edit.extend(set.edit);

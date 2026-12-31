@@ -22,6 +22,31 @@ use craft_ui::value_drag::{RangeSlider, Slider};
 use egui::{Event, ImeEvent, Key, Modifiers, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// What a hook noted.
+pub(super) struct Log<T>(Arc<Mutex<Vec<T>>>);
+
+impl<T> Clone for Log<T> {
+    fn clone(&self) -> Self {
+        Log(self.0.clone())
+    }
+}
+
+impl<T> Log<T> {
+    pub(super) fn new() -> Self {
+        Log(Arc::default())
+    }
+
+    pub(super) fn push(&self, item: T) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(item);
+    }
+
+    /// What was noted since the last call.
+    pub(super) fn take(&self) -> Vec<T> {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
 
 pub(super) type Shared = Rc<Cell<Option<f64>>>;
 
@@ -549,21 +574,21 @@ fn an_areas_hook_reaches_a_slider_in_a_popup() {
 
 /// Shows a check box and then a range slider, runs `act`, and gives what the hook was told made each edit.
 fn causes(act: impl Fn(&mut Fixture)) -> Vec<EditCause> {
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Log::new();
     let heard = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
         let (box_heard, range_heard) = (heard.clone(), heard.clone());
         Checkbox::new(Bind::given(false))
             .label("Box")
             .before_edit(move |edit| {
-                box_heard.borrow_mut().push(edit.cause);
+                box_heard.push(edit.cause);
                 EditReply::Accept
             })
             .show(ui);
         RangeSlider::new(Bind::given((Mixed::Same(20.0), Mixed::Same(80.0))), 0.0..=100.0)
             .label("Range")
             .before_edit(move |edit| {
-                range_heard.borrow_mut().push(edit.cause);
+                range_heard.push(edit.cause);
                 EditReply::Accept
             })
             .show(ui);
@@ -612,22 +637,22 @@ fn an_edit_says_its_step() {
         (true, Modifiers::NONE, 1.0),
         (true, Modifiers::SHIFT, 10.0),
     ] {
-        let seen = Rc::new(RefCell::new(Vec::new()));
+        let seen = Log::new();
         let heard = seen.clone();
         let (mut fixture, _) = focused(10.0, move |field| {
             let heard = heard.clone();
             let field = field.range(0.0..=100.0).step(0.5);
             let field = if whole { field.whole_only(true).popup_slider(0.0..=100.0) } else { field };
             field.before_edit(move |edit| {
-                heard.borrow_mut().push(edit.step.map(|step| (step * 1e6).round() / 1e6));
+                heard.push(edit.step.map(|step| (step * 1e6).round() / 1e6));
                 EditReply::Accept
             })
         });
         fixture.key(Key::ArrowUp, held).settle();
-        assert_eq!(*seen.borrow(), [Some(expected)], "a key, whole: {whole}, {held:?}");
-        seen.borrow_mut().clear();
+        assert_eq!(seen.take(), [Some(expected)], "a key, whole: {whole}, {held:?}");
         fixture.hold(held).frame(vec![turned(1.0, held)]).settle();
-        assert!(seen.borrow().contains(&Some(expected)), "the wheel, whole: {whole}, {held:?}: {:?}", seen.borrow());
+        let steps = seen.take();
+        assert!(steps.contains(&Some(expected)), "the wheel, whole: {whole}, {held:?}: {steps:?}");
     }
 }
 

@@ -17,21 +17,23 @@ use craft_ui::text::{NumberField, NumberLook, NumberPick, NumberPrecision, Numbe
 use egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 42: a click on a font size's text opens its list and selects the number, so typing replaces it.
 fn font_size(ui: &mut egui::Ui, value: &mut Option<f64>, sizes: &[Entry<NumberPick>]) {
     // Made anew in each pass, so it says whether the hook saw a click in this one.
-    let clicked = Rc::new(Cell::new(false));
+    let clicked = Arc::new(AtomicBool::new(false));
     let note = clicked.clone();
     let out = NumberField::new("Size", Bind::bound(value)).presets(sizes).id_salt("size").before_input(move |input| match input.intent {
         Intent::Activate => {
-            note.set(true);
+            note.store(true, Ordering::Relaxed);
             InputReply::Instead(Intent::Open)
         }
         _ => InputReply::Control,
     });
     let out = out.show(ui);
-    if clicked.get() {
+    if clicked.load(Ordering::Relaxed) {
         select_text(&out.edit.response);
     }
 }
@@ -118,11 +120,11 @@ fn pages(value: Bind<'_, Option<f64>>) -> NumberField<'_> {
 
 /// 734: Up and Down step the typed draft to the next whole percentage and select it, so typing replaces it.
 fn opacity(ui: &mut egui::Ui, value: &mut Option<f64>) {
-    let over_blank = Rc::new(Cell::new(false));
+    let over_blank = Arc::new(AtomicBool::new(false));
     let note = over_blank.clone();
     let field = layer_opacity(Bind::bound(value)).before_input(move |input| match input.intent {
         Intent::Move(NavMove::Up | NavMove::Down, _) => {
-            note.set(input.draft.is_some_and(|draft| draft.trim().is_empty()));
+            note.store(input.draft.is_some_and(|draft| draft.trim().is_empty()), Ordering::Relaxed);
             InputReply::App
         }
         _ => InputReply::Control,
@@ -130,7 +132,7 @@ fn opacity(ui: &mut egui::Ui, value: &mut Option<f64>) {
     let out = field.show(ui);
     for taken in input_for_app(&out.edit.response) {
         // A typed number is the value already. Typed text that is no number left the last one.
-        let from = if over_blank.get() { 0.0 } else { value.unwrap_or(0.0) };
+        let from = if over_blank.load(Ordering::Relaxed) { 0.0 } else { value.unwrap_or(0.0) };
         let next = if matches!(taken, Intent::Move(NavMove::Up, _)) { (from + 1.0).floor() } else { (from - 1.0).ceil() };
         *value = Some(next.clamp(0.0, 100.0));
         select_text(&out.edit.response);

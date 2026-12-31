@@ -55,8 +55,14 @@ pub struct Common {
     /// The changes of the scopes around it that ran on the component (`Change`).
     pub(crate) taken: super::Taken,
     /// The app's hooks (`HookProps`); none costs nothing.
-    pub(crate) hooks: Option<std::rc::Rc<super::Hooks>>,
+    pub(crate) hooks: Option<std::sync::Arc<super::Hooks>>,
 }
+
+/// `Common` crosses threads, and so does a component whose own fields do.
+const _: () = {
+    const fn crosses_threads<T: Send + Sync>() {}
+    crosses_threads::<Common>();
+};
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
 /// A field-like control's frame draws `Recording` as the failure-colour edge, and its node says so.
@@ -365,7 +371,7 @@ pub struct Resolved<'p> {
     /// `Common.canvas_layer`.
     pub(crate) canvas_layer: super::CanvasLayer,
     /// `Common.hooks`.
-    pub(crate) hooks: Option<&'p std::rc::Rc<super::Hooks>>,
+    pub(crate) hooks: Option<&'p std::sync::Arc<super::Hooks>>,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
     /// `Common.adjust`.
