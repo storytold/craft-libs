@@ -532,7 +532,17 @@ fn integer(document: &roxmltree::Document<'_>, node: roxmltree::Node<'_, '_>, ta
 /// fail-closed: every refusal here is before anything reaches the spooler). A side the driver
 /// did report must agree with the sheet asked for, either way round (INV-3); both sides gone is
 /// refused whatever the request names (INV-5). The fallback is logged (INV-7).
-pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: bool) -> Result<(u32, u32), Error> {
+///
+/// Some drivers translate the names of the orientations, not only what they display
+/// (storytold/pdfcraft#9892: a Seagull label driver in Portuguese answers `psk:Vertical` for
+/// `psk:Portrait`). For a name the Print Schema doesn't have, `turned` says whether the driver's
+/// own settings turn the paper; `None` refuses the ticket. A standard name is always believed.
+pub(crate) fn verify_ticket_with(
+    xml: &str,
+    paper: Option<(u32, u32)>,
+    landscape: bool,
+    turned: impl FnOnce() -> Option<bool>,
+) -> Result<(u32, u32), Error> {
     let document = crate::xml::parse(xml).map_err(spool_error)?;
     let feature = |name: &str| document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, name));
     let media = feature("PageMediaSize").ok_or_else(|| spool_error("the printer's driver did not confirm the paper size; nothing was sent"))?;
@@ -560,7 +570,12 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
         }
     }
     let orientation = feature("PageOrientation").and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))));
-    if !orientation.is_some_and(|n| named(n, if landscape { "Landscape" } else { "Portrait" })) {
+    let kept = orientation.is_some_and(|n| {
+        let own_name = n.attribute("name").is_some_and(|name| expanded(n, name).0.as_deref() == Some(NS_PSK))
+            && !["Portrait", "Landscape", "ReversePortrait", "ReverseLandscape"].iter().any(|standard| named(n, standard));
+        if own_name { turned() == Some(landscape) } else { named(n, if landscape { "Landscape" } else { "Portrait" }) }
+    });
+    if !kept {
         return Err(spool_error("the printer's driver changed the orientation; nothing was sent"));
     }
     if let Some(scaling) = feature("PageScaling") {
@@ -570,6 +585,12 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
         }
     }
     Ok(size)
+}
+
+/// [`verify_ticket_with`] for a ticket alone: an orientation name of the driver's own is refused.
+#[cfg(test)]
+pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: bool) -> Result<(u32, u32), Error> {
+    verify_ticket_with(xml, paper, landscape, || None)
 }
 
 /// What a driver's PrintCapabilities offer for the options [`verify_job_options`] checks. A

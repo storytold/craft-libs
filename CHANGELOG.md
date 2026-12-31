@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a Windows driver that translates the names of the orientations can print
+
+- Some label printer drivers, such as Seagull's in Portuguese, answer `psk:Vertical` and `psk:Horizontal` for Portrait and
+  Landscape. Every job was refused with "the printer's driver changed the orientation". For a name the Print Schema
+  doesn't have, the check now reads the orientation from the driver's own settings (its DEVMODE), and still refuses the
+  job when they turn the paper the other way or don't say.
+
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
 - `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
