@@ -9,6 +9,7 @@ use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Mount
 use craft_ui::menu::bar::{MenuBar, MenuTitle};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::windows::WindowSpec;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
@@ -271,12 +272,18 @@ pub(crate) fn fills_corners(windows: &Windows, out: &Out, window: ViewportId) ->
     })
 }
 
+/// The root of a theme with rounded menus; the default theme is square.
+pub(crate) fn rounded_root() -> RootEnv {
+    RootEnv::default().theme(craft_theme::ThemeId::parse("craft.pro").expect("a built-in theme id"))
+}
+
 /// The window that shows a rounded menu above a palette is filled up to its corners on Windows, where an unpainted part
 /// of a window is black. Elsewhere the corners stay clear.
 #[trial]
 fn a_menu_above_a_palette_leaves_no_corner_of_its_window_unpainted_on_windows() {
     for (os, filled) in [(Os::Windows, true), (Os::Linux, false), (Os::Mac, false)] {
         let bar = Bar::on(os, Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(700.0, 500.0)));
+        bar.windows.root_env(rounded_root());
         let out = bar.open_file();
         let (menu, _) = Bar::lifted_at(&out, "Save");
         assert_eq!(fills_corners(&bar.windows, &out, menu), filled, "{os:?}");
