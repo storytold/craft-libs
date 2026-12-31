@@ -16,18 +16,25 @@ use crate::GuideTheme;
 const LIMITS: Limits = Limits::new(50_000, 8 << 20, 12 << 20);
 const NAMES: Canonical<'static> = Canonical::new(&[("a", NS_A), ("a", "http://purl.oclc.org/ooxml/drawingml/main")]);
 
+// A theme part is a complete document. Reject unbound prefixes before canonical
+// name rewriting can turn an extension attribute into a palette or font setting.
+fn read_part(package: &mut LazyPackage<'_>, part: &str, missing: &str) -> Result<El, String> {
+    let bytes = package.read(part).map_err(|error| error.to_string())?.ok_or(missing)?;
+    let options = Options { doctype: Doctype::Reject, ..Options::canonical(&NAMES) };
+    options.parse_with_bound_prefixes(&bytes).map_err(|error| format!("{part}: {error}"))
+}
+
 pub(crate) fn parse(bytes: &[u8]) -> Result<GuideTheme, String> {
     let mut package = LazyPackage::open(bytes, &LIMITS).map_err(|error| error.to_string())?;
     let relationships = package.rels("").map_err(|error| error.to_string())?;
     let theme_part = relationships.first("officeDocument").filter(|rel| !rel.external).ok_or("the package has no internal theme relationship")?;
-    let options = Options { doctype: Doctype::Reject, ..Options::canonical(&NAMES).strict() };
-    let mut root = package.read_xml(&theme_part.target, &options).map_err(|error| error.to_string())?.ok_or("the package's main part is missing")?;
+    let mut root = read_part(&mut package, &theme_part.target, "the package's main part is missing")?;
     // A theme package may point to a manager rather than directly to the theme.
     // Resolve exactly one internal relationship relative to that manager.
     if root.is("a:themeManager") {
         let links = package.rels(&theme_part.target).map_err(|error| error.to_string())?;
         let theme = links.first("theme").filter(|rel| !rel.external).ok_or("the theme manager has no internal theme relationship")?;
-        root = package.read_xml(&theme.target, &options).map_err(|error| error.to_string())?.ok_or("the managed theme is missing")?;
+        root = read_part(&mut package, &theme.target, "the managed theme is missing")?;
     }
     if !root.is("a:theme") {
         return Err("the package does not point to a DrawingML theme".into());

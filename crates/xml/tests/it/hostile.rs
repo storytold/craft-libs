@@ -641,6 +641,24 @@ fn a_strict_pull_reader_refuses_what_is_outside_the_root() {
 }
 
 #[test]
+fn complete_documents_require_prefixes_in_scope_but_fragments_may_omit_them() {
+    let options = Options::canonical(&CANON).strict();
+    let valid = br#"<r xmlns:q="urn:r"><q:item xml:space="preserve" z:val="1" xmlns:z="urn:w"/></r>"#;
+    let tree = options.parse_with_bound_prefixes(valid).unwrap();
+    assert_eq!(tree.child_attr("r:item", "w:val"), Some("1"));
+
+    for xml in [
+        "<r><p:item/></r>",
+        "<r xmlns='urn:r' p:val='1'/>",
+        "<r><a xmlns:p='urn:w'/><b p:val='1'/></r>",
+        "<r xmlns:p='urn:w'><a xmlns:p='' p:val='1'/></r>",
+    ] {
+        assert!(options.parse(xml.as_bytes()).is_ok(), "{xml}");
+        assert!(matches!(options.parse_with_bound_prefixes(xml.as_bytes()), Err(Error::Syntax { .. })), "{xml}");
+    }
+}
+
+#[test]
 fn strict_attributes_are_unique_before_name_rewriting() {
     use craft_xml::{Names, Options};
     for names in [Names::AsWritten, Names::Local] {

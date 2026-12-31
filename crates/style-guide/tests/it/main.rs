@@ -35,9 +35,9 @@ fn the_same_house_style_loads_for_pages_and_slides() {
 }
 
 #[test]
-fn a_theme_manager_can_link_only_to_an_internal_theme_part() {
+fn a_theme_manager_can_link_only_to_a_valid_internal_theme_part() {
     use craft_opc::{PackageOut, RelsOut};
-    let package = |target: Option<bool>| {
+    let package = |target: Option<bool>, xml: &str| {
         let mut package = PackageOut::default();
         let manager = "theme/theme/themeManager.xml";
         let mut root = RelsOut::default();
@@ -53,20 +53,18 @@ fn a_theme_manager_can_link_only_to_an_internal_theme_part() {
             rels.add("theme", "theme1.xml", external);
             package.rels(manager, &rels);
         }
-        package.xml_part(
-            "theme/theme/theme1.xml",
-            "application/vnd.openxmlformats-officedocument.theme+xml",
-            fixture::HOUSE_THEME_XML.as_bytes().to_vec(),
-        );
+        package.xml_part("theme/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", xml.as_bytes().to_vec());
         load(fixture::MANIFEST, |_| Ok(Cursor::new(package.finish().unwrap())))
     };
-    let managed = package(Some(false)).unwrap();
+    let managed = package(Some(false), fixture::HOUSE_THEME_XML).unwrap();
     let direct = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::house_theme().unwrap()))).unwrap();
     assert_eq!(managed.theme.colors.colors, direct.theme.colors.colors);
     assert_eq!(managed.theme.fonts.major.latin, direct.theme.fonts.major.latin);
     for invalid in [None, Some(true)] {
-        assert!(matches!(package(invalid), Err(Error::Theme { .. })));
+        assert!(matches!(package(invalid, fixture::HOUSE_THEME_XML), Err(Error::Theme { .. })));
     }
+    let unbound = fixture::HOUSE_THEME_XML.replacen("typeface=", "x:typeface=", 1);
+    assert!(matches!(package(Some(false), &unbound), Err(Error::Theme { .. })));
 }
 
 #[test]
@@ -229,6 +227,18 @@ fn foreign_attributes_cannot_supply_palette_values() {
         r#"<a:hslClr xmlns:x="urn:other" x:hue="0" sat="0" lum="0"/>"#,
     ] {
         assert!(matches!(get(xml), Err(Error::Theme { .. })), "{xml}");
+    }
+}
+
+#[test]
+fn undeclared_prefixes_cannot_supply_palette_values() {
+    for xml in [
+        r#"<a:sysClr val="window" x:lastClr="FF0000"/>"#,
+        r#"<a:srgbClr x:val="106090"/>"#,
+        r#"<a:srgbClr val="106090"><a:alpha x:val="0"/></a:srgbClr>"#,
+        r#"<a:scrgbClr x:r="100%" g="0" b="0"/>"#,
+    ] {
+        assert!(matches!(guide_with_accent(xml), Err(Error::Theme { file, .. }) if file == "house.thmx"), "{xml}");
     }
 }
 
