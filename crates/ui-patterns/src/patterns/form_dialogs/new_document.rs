@@ -455,6 +455,26 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
             && let Some(preset) = shared.categories.get(at).and_then(|group| group.presets.get(picked.index))
         {
             ExplicitPick::Preset(picked.index, preset.clone())
+        } else if matches!(picked.card.source, CardSource::Preset { .. }) {
+            // Recent also lists built-in presets. Compare their defaults with the same display
+            // settings on every pick, while applying the actual card rendered for the user.
+            let defaults = S::default();
+            let only_presets = shared.tabs == DocumentTabs::Presets;
+            let mut cards = S::recent_cards(&CardCx {
+                values: &defaults,
+                setup,
+                orientation: session.orientation,
+                recents: if only_presets { &[] } else { read.recents },
+                presets: read.categories,
+                units: read.units,
+                words: read.words,
+                preset_words: read.preset_words,
+            });
+            if only_presets {
+                cards.retain(|card| matches!(card.source, CardSource::Preset { .. }));
+            }
+            let stable = cards.get(picked.index).filter(|card| card.source == picked.card.source && card.title == picked.card.title);
+            ExplicitPick::Card(picked.index, stable.unwrap_or(&picked.card).clone())
         } else {
             ExplicitPick::Card(picked.index, picked.card.clone())
         };
