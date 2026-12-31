@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a scroll bar's thumb stays with the pointer past the end of its track
+
+- A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the
+  place where it held the thumb. Before, it moved back as soon as the pointer turned around. A view that the app moves
+  during the drag is kept, and the drag goes on from it.
+
 ### craft-image-codecs: JPEG XL export writes readable files for grain beside blank areas
 
 - A picture with film grain, a photo or a hatch beside a large blank area could be exported to a JPEG XL file that did
@@ -2519,6 +2525,14 @@ Each is off, or as before, unless the app sets it.
 - `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
   `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
   size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
+
+### vendor/usvg: the copies of a definition count toward the element limit
+
+- `usvg::Options::max_elements` is also the most elements that are converted. The content of a pattern, clip path, mask,
+  filter or marker counts each time it is converted or copied for a shape or a viewport. A drawing with more gives
+  `Error::ElementsLimitReached`. Before, only the elements of the drawing counted, and a small file could ask for any
+  amount of memory. A drawing with more than 1,000,000 elements in its copies was read before. To read one, set a higher
+  `max_elements`.
 
 ### vendor/usvg: an app sets how many elements a drawing may have
 
