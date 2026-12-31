@@ -134,7 +134,7 @@ fn supervise<T: Send + 'static>(
     // The child's input stays open until this function returns, and a worker ends when it closes. The
     // thread waits for `_open` to go away.
     let (_open, ended) = sync_channel::<()>(1);
-    let (to, from, time) = (child.stdin.take(), child.stdout.take(), limits.time);
+    let (to, from) = (child.stdin.take(), child.stdout.take());
     // A worker waits for the first byte, so it does nothing before the job object holds it. Other
     // programs can end without reading it. A child that is ended breaks the pipe, which ends the write.
     if let (Some(mut to), Some(input)) = (to, input) {
@@ -145,7 +145,8 @@ fn supervise<T: Send + 'static>(
             {
                 let _ = failed.send(e);
             }
-            let _ = ended.recv_timeout(time);
+            // closed at the end of the time, it would end the worker before the guard does
+            let _ = ended.recv();
         })?;
     }
     std::thread::Builder::new().spawn(move || {

@@ -79,8 +79,7 @@ fn end_with_parent() {
 
 /// Watches for as long as the process lives, and ends it when it is above its limit.
 fn end_above(limit: u64) {
-    let id = std::process::id();
-    while size(id).is_none_or(|bytes| bytes <= limit) {
+    while size(std::process::id()).is_none_or(|bytes| bytes <= limit) {
         std::thread::sleep(LOOK);
     }
     end_now(TOO_BIG)
