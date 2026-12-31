@@ -950,6 +950,11 @@ fn halves_that_are_not_one_stereo_source_stay_two_clips() {
     let label = |name: &str| format!("<labels><label2>{name}</label2></labels><sourcetrack>");
     let labelled = join(&left.replace("<sourcetrack>", &label("Iris")), &right.replace("<sourcetrack>", &label("Caribbean")));
     assert_eq!(channels(&labelled), [[0], [1]], "a label of its own");
+    // a start of -1 is where the transition before the clip puts it
+    let open = |half: &str| half.replace("<start>0</start>", "<start>-1</start>");
+    let faded = |half: &str| open(half).replacen("<clipitem ", &format!("{}<clipitem ", dissolve(0)), 1);
+    assert_eq!(channels(&join(&faded(left), &faded(right))), [Vec::<u16>::new()], "the same transition before both is one clip");
+    assert_eq!(channels(&join(&faded(left), &open(right))), [[0], [1]], "a transition that moves the left half alone");
 
     let nest =
         |id: &str| format!(r#"<sequence id="{id}"><name>{id}</name><duration>48</duration>{RATE}<media><audio><track/></audio></media></sequence>"#);

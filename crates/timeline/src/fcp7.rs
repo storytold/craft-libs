@@ -173,9 +173,15 @@ fn right_halves<'a>(left: Node<'a>, right: Node<'a>, files: &HashMap<String, Nod
         return None;
     }
     // What a clip item is besides its channel, filters and markers, as `clip_item` and `clip_media` read it.
-    let place = |c: Node| {
-        let texts = ["name", "start", "end", "in", "out", "pproTicksIn", "pproTicksOut", "enabled"].map(|n| child_text(c, n).map(str::to_string));
-        (texts, path_text(c, &["labels", "label2"]).map(str::to_string), read_rate(c), ["file", "sequence"].map(|n| child(c, n).map(node_key)))
+    let place = |items: &[Node], i: usize, c: Node| {
+        let texts = ["name", "in", "out", "pproTicksIn", "pproTicksOut", "enabled"].map(|n| child_text(c, n).map(str::to_string));
+        (
+            clip_edges(c, beside(items, i)),
+            texts,
+            path_text(c, &["labels", "label2"]).map(str::to_string),
+            read_rate(c),
+            ["file", "sequence"].map(|n| child(c, n).map(node_key)),
+        )
     };
     let is_two_channel = |c: Node<'a>| {
         let Some(file) = child(c, "file") else { return true };
@@ -184,13 +190,15 @@ fn right_halves<'a>(left: Node<'a>, right: Node<'a>, files: &HashMap<String, Nod
         audio.is_some_and(|a| child_i64(a, "channelcount").unwrap_or(2) == 2)
     };
     let is_channel = |c: Node, index: i64| c.attribute("premiereChannelType") == Some("stereo") && audio_track_index(c) == Some(index);
-    let mut lefts: HashMap<_, Node> = children(left, "clipitem").filter(|c| is_channel(*c, 1)).map(|c| (place(c), c)).collect();
+    let (left_items, right_items): (Vec<Node>, Vec<Node>) = (elements(left).collect(), elements(right).collect());
+    let clips = left_items.iter().enumerate().filter(|(_, c)| c.has_tag_name("clipitem") && is_channel(**c, 1));
+    let mut lefts: HashMap<_, Node> = clips.map(|(i, &c)| (place(&left_items, i, c), c)).collect();
     let transitions: HashSet<Vec<_>> = children(left, "transitionitem").map(|t| content(t).collect()).collect();
     let mut halves = HashMap::new();
-    for c in elements(right) {
+    for (i, &c) in right_items.iter().enumerate() {
         match c.name() {
             "clipitem" => {
-                let l = lefts.remove(&place(c)).filter(|l| is_channel(c, 2) && is_two_channel(*l))?;
+                let l = lefts.remove(&place(&right_items, i, c)).filter(|l| is_channel(c, 2) && is_two_channel(*l))?;
                 if !same_content(l, c, "filter") || !same_content(l, c, "marker") {
                     return None;
                 }
@@ -313,6 +321,37 @@ fn transition_cut(t: Node) -> Option<(i64, i64, i64)> {
         _ => s + (e - s) / 2,
     };
     Some((cut, s, e))
+}
+
+/// The `start` and `end` of the clip item `c`, -1 when open, and the handles before and after them; `beside` are the track's
+/// elements before and after it.
+///
+/// A clip edge under a transition is written as -1: the neighbouring `transitionitem` defines it (Premiere and Resolve both
+/// write it so, filmcraft#1687). The clip's visible edge is the transition's cut, and `in` / `out` are the source at the
+/// transition's start, so the source moves up by the handle before the cut. The first handle is that one and the second the
+/// one after a transition-defined end, in sequence frames.
+fn clip_edges(c: Node, beside: (Option<Node>, Option<Node>)) -> (i64, i64, i64, i64) {
+    let mut start = child_i64(c, "start").unwrap_or(-1);
+    let mut end = child_i64(c, "end").unwrap_or(-1);
+    let (mut head, mut tail) = (0, 0);
+    if start < 0
+        && let Some((cut, t_start, _)) = beside.0.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
+    {
+        start = cut;
+        head = cut - t_start;
+    }
+    if end < 0
+        && let Some((cut, _, t_end)) = beside.1.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
+    {
+        end = cut;
+        tail = t_end - cut;
+    }
+    (start, end, head, tail)
+}
+
+/// The elements at both sides of the one at `i`: a transition there defines a -1 edge ([`clip_edges`]).
+fn beside<'a>(items: &[Node<'a>], i: usize) -> (Option<Node<'a>>, Option<Node<'a>>) {
+    (i.checked_sub(1).and_then(|p| items.get(p)).copied(), items.get(i + 1).copied())
 }
 
 impl<'a> Imp<'a, '_, '_> {
@@ -551,9 +590,7 @@ impl<'a> Imp<'a, '_, '_> {
         for (i, &c) in items.iter().enumerate() {
             match c.name() {
                 "clipitem" | "generatoritem" => {
-                    // The track's elements on either side: a transition there defines a -1 edge.
-                    let beside = (i.checked_sub(1).and_then(|p| items.get(p)).copied(), items.get(i + 1).copied());
-                    if let Some((ti_item, refs)) = self.clip_item(c, beside, kind, rate, frame) {
+                    if let Some((ti_item, refs)) = self.clip_item(c, beside(&items, i), kind, rate, frame) {
                         let clip = ti_item.id;
                         let t = &mut seq.tracks_mut(kind)[ti];
                         if t.items.iter().any(|o| o.start < ti_item.end() && ti_item.start < o.end()) {
@@ -602,29 +639,7 @@ impl<'a> Imp<'a, '_, '_> {
         let rate = read_rate(c).unwrap_or(seq_rate);
         let item = self.clip_media(c, kind, seq_rate, frame, &name)?;
 
-        // A clip edge under a transition is written as -1: the neighbouring `transitionitem`
-        // defines it (Premiere and Resolve both write it so, filmcraft#1687). The clip's visible
-        // edge is the transition's cut, and `in` / `out` are the source at the transition's start,
-        // so the source moves up by the handle before the cut. `in_shift` is that handle and
-        // `out_shift` the one after a transition-defined end, in sequence frames.
-        let (start, end, in_shift, out_shift) = {
-            let mut start = child_i64(c, "start").unwrap_or(-1);
-            let mut end = child_i64(c, "end").unwrap_or(-1);
-            let (mut head, mut tail) = (0, 0);
-            if start < 0
-                && let Some((cut, t_start, _)) = beside.0.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
-            {
-                start = cut;
-                head = cut - t_start;
-            }
-            if end < 0
-                && let Some((cut, _, t_end)) = beside.1.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
-            {
-                end = cut;
-                tail = t_end - cut;
-            }
-            (start, end, head, tail)
-        };
+        let (start, end, in_shift, out_shift) = clip_edges(c, beside);
         let in_f = child_i64(c, "in").unwrap_or(0);
         let out_f = child_i64(c, "out").unwrap_or(in_f);
         let src_in = child_i64(c, "pproTicksIn").map(Tick).unwrap_or_else(|| rate.tick_of(in_f));
