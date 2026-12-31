@@ -1181,6 +1181,7 @@ fn read_layout(imp: &mut Imp, part: &Part, doc: &Doc) -> Layout {
         }
     }
     l.color_map = color_map_override(root);
+    l.theme_colors = theme_override(imp, part);
     if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
         l.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
     }
@@ -1192,6 +1193,14 @@ fn color_map_override(root: &El) -> Option<Vec<(String, String)>> {
     root.child(Local("clrMapOvr"))?.child(Local("overrideClrMapping")).map(color_map)
 }
 
+/// The colours a layout or slide has instead of its theme's.
+fn theme_override(imp: &Imp, part: &Part) -> Option<craft_drawingml::color::ColorScheme> {
+    let rel = part.rels.first("themeOverride").filter(|r| !r.external)?;
+    // A colour scheme is a few KB; any number of slides can point at one part.
+    imp.pkg.get(&rel.target).filter(|b| b.len() <= 256 * 1024)?;
+    craft_drawingml::theme::read_override_colors(&imp.pkg.xml(&rel.target)?.root)
+}
+
 fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: LayoutId) -> Slide {
     let root = &doc.root;
     let mut s = Slide {
@@ -1200,6 +1209,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         hidden: root.attr_local("show").and_then(value::to_bool) == Some(false),
         show_master_shapes: root.attr_local("showMasterSp").and_then(value::to_bool).unwrap_or(true),
         color_map: color_map_override(root),
+        theme_colors: theme_override(imp, part),
         ..Default::default()
     };
     let mut ctx = shapes::IdCtx { used: std::mem::take(&mut imp.slide_shape_ids), ..Default::default() };

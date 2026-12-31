@@ -29,27 +29,38 @@ fn font_set(e: Option<&El>) -> FontSet {
     FontSet { latin: tf("latin"), ea: tf("ea"), cs: tf("cs"), latin_attrs: attrs("latin"), ea_attrs: attrs("ea"), cs_attrs: attrs("cs"), scripts }
 }
 
+/// An `a:clrScheme`, over the colours `usual`. Those it writes as system colours go to `sys_colors` too.
+fn read_colors(cs: &El, usual: [Rgba; 12], sys_colors: &mut Vec<SysColor>) -> ColorScheme {
+    let mut scheme = ColorScheme::new(cs.attr_local("name").unwrap_or(""), usual);
+    for slot in SchemeSlot::THEME {
+        if let Some(c) = cs.child(Local(slot.xml_name())).and_then(dml::color) {
+            let rgb = match c.base {
+                ColorBase::Rgb { rgb } => rgb,
+                ColorBase::System { name, last } => {
+                    sys_colors.push(SysColor { slot, name, last });
+                    last
+                }
+                ColorBase::Preset { name } => crate::color::preset(&name).unwrap_or(Rgba::BLACK),
+                ColorBase::Scheme { .. } => continue,
+            };
+            scheme.set(slot, rgb);
+        }
+    }
+    extra_colors(cs, &mut scheme);
+    scheme
+}
+
+/// The colours a layout or slide has instead of its theme's (`a:themeOverride`).
+pub fn read_override_colors(root: &El) -> Option<ColorScheme> {
+    let usual = Theme::default().colors.colors;
+    root.child(Local("clrScheme")).filter(|_| root.is(Local("themeOverride"))).map(|cs| read_colors(cs, usual, &mut vec![]))
+}
+
 pub fn read_theme(src: &mut dyn Source, root: &El) -> Theme {
     let mut t = Theme { name: root.attr_local("name").unwrap_or("Theme").to_string(), ..Default::default() };
     let Some(te) = root.child(Local("themeElements")) else { return t };
     if let Some(cs) = te.child(Local("clrScheme")) {
-        let mut scheme = ColorScheme::new(cs.attr_local("name").unwrap_or(""), t.colors.colors);
-        for slot in SchemeSlot::THEME {
-            if let Some(c) = cs.child(Local(slot.xml_name())).and_then(dml::color) {
-                let rgb = match c.base {
-                    ColorBase::Rgb { rgb } => rgb,
-                    ColorBase::System { name, last } => {
-                        t.sys_colors.push(SysColor { slot, name, last });
-                        last
-                    }
-                    ColorBase::Preset { name } => crate::color::preset(&name).unwrap_or(Rgba::BLACK),
-                    ColorBase::Scheme { .. } => continue,
-                };
-                scheme.set(slot, rgb);
-            }
-        }
-        extra_colors(cs, &mut scheme);
-        t.colors = scheme;
+        t.colors = read_colors(cs, t.colors.colors, &mut t.sys_colors);
     }
     if let Some(fs) = te.child(Local("fontScheme")) {
         t.fonts = FontScheme {

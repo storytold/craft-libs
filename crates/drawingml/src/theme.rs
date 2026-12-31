@@ -236,5 +236,5 @@ pub const NS_EXTRA_COLORS: &str = "urn:deckcraft:theme:extra-colors:1";
 
 mod read;
 mod write;
-pub use read::read_theme;
-pub use write::theme_xml;
+pub use read::{read_override_colors, read_theme};
+pub use write::{override_xml, theme_xml};

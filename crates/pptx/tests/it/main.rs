@@ -6,6 +6,7 @@ mod common;
 mod aspect_locks;
 mod comments;
 mod notes;
+mod own_colours;
 mod read;
 mod timing;
 mod write;
