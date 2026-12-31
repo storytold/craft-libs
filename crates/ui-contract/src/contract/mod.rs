@@ -109,7 +109,7 @@ pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
 pub use crate::runtime::tip::{Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
-pub use items::{EmptyTextStyle, HeaderTextStyle};
+pub use items::{EmptyTextStyle, HeaderTextStyle, PlaceholderRow};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
 pub use items::{measure_built_item, measure_item, show_item, show_item_in_flow};
@@ -155,7 +155,7 @@ use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Flags, StyleCx, StyleKey};
 pub use craft_behavior::Input;
-use craft_behavior::{CellSpace, ItemLayout, ItemSource, PartRef, Proposal, ScrollPos, SelectionModel, Sense};
+use craft_behavior::{CellSpace, ExtentKey, ItemLayout, ItemSource, PartRef, Proposal, RowWindow, ScrollPos, SelectionModel, Sense};
 use egui::{Id, IdSalt, Pos2, Rect, Ui, Vec2};
 use run::ShowAt;
 use std::any::TypeId;
@@ -1097,6 +1097,40 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// as the nodes of `Props::ltr_axis` content do. False by default: body parts mirror with the collection.
     fn body_is_document(&self) -> bool {
         false
+    }
+
+    /// The window that places the rows, for a list of very many rows of any height: a log or a conversation. The app keeps it,
+    /// one for each list, tells it of changes and measures rows between frames ([`RowWindow`]). `None`, the default, measures
+    /// and places the rows as [`item_layout`](Self::item_layout) says.
+    ///
+    /// With one, the items step builds the rows in and near the view only and looks at no others, however many there are. It
+    /// takes the height of a row from the source ([`ItemSource::extent`], [`ItemSource::measure_extent`]) or from the
+    /// window's work, never from the row it built. While a row in view has no height, it shows the last frame for a moment
+    /// and then a [placeholder](Self::paint_placeholder) in place of the row, and the collection is busy to assistive
+    /// technology.
+    ///
+    /// The layout must place rows by given heights ([`ItemLayout::of_extents`], as
+    /// [`ExtentLayout`](craft_behavior::ExtentLayout) does) and the collection must scroll its own rows; otherwise the window
+    /// is not used. What it holds replaces the scroll binding, [`CollectionProps::scroll_anchor`],
+    /// [`CollectionProps::content_align`] and [`CollectionProps::lead_room`]. It has no use for
+    /// [`filtered`](Self::filtered) (give it the rows to show), a [tail body](Self::has_tail_body) (make it a row),
+    /// [`CollectionProps::bar_zooms`] or the measured widths of rows. Stripes go by position, not from the last section.
+    fn window(&mut self) -> Option<&mut RowWindow<Self::Key>> {
+        None
+    }
+
+    /// What the rows of a [`window`](Self::window) are laid out by where they are `width` wide in `ui`. The default is that
+    /// width, the scale and the fonts of [`FontsMeasure`](crate::primitives::FontsMeasure); a collection whose rows have an
+    /// inset gives the width of what it measures.
+    fn extent_key(&self, ui: &Ui, width: f32) -> ExtentKey {
+        ExtentKey::new(width, ui.ctx().pixels_per_point(), craft_behavior::TextMeasure::identity(&crate::primitives::FontsMeasure::of(ui)))
+    }
+
+    /// Paints a placeholder in the room of a row whose height is not known yet. The default is a bubble at the reading start
+    /// with a slow wave of light. It is a drawing only: it takes no press, and assistive technology reads that the collection
+    /// is busy instead.
+    fn paint_placeholder(&mut self, ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>, row: PlaceholderRow) {
+        items::paint_bubble(ui, &row);
     }
 
     /// Paints in the rows' space under the rows, where the `PartsCx::in_body` parts that are not `over` lie: on a

@@ -1,0 +1,498 @@
+//! A collection whose rows a [`RowWindow`] places (`Collection::window`): what the item step does in place of measuring rows,
+//! placing them from a scroll offset and following an anchor row.
+//!
+//! The steps around it scroll as they do for any collection, by `self.offset`. Here that is where the window put the rows this
+//! pass, and what a step added to it goes to the list as one move of the person (`follow_offset`): the wheel, the keys, the
+//! middle button and a drag at an edge know nothing of the list. Only the scroll bar's thumb and a reveal speak to it
+//! themselves, as each has a rule of its own there.
+
+use super::{ItemsHooks, SCROLL, Source};
+use crate::contract::cx::{CxCore, Pointer as _, THUMB};
+use crate::contract::{Collection, Cx, Internal, PaintUi, Sizing};
+use crate::primitives::{PaintShape, StrokeWidth};
+use crate::runtime::egui::{alloc, child};
+use crate::runtime::env::Env;
+use crate::runtime::{frame, motion};
+use crate::style::UiTokens;
+use craft_behavior::{
+    Arranged, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, NavMove, PressPhase,
+    RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, Showing, SizeHint,
+};
+use craft_theme::Contrast;
+use egui::{Context, Pos2, Rect, Ui, UiBuilder, Vec2};
+use std::borrow::Cow;
+use std::hash::Hash;
+use std::sync::Arc;
+
+/// Past both ends of every list. Where an end is, is a guess until the rows on the way are measured, so a move to it goes as
+/// far as it can.
+const TO_THE_END: f64 = 1e15;
+/// The band at an edge of the view where a drag scrolls, as a share of the view, and its least and greatest height.
+const EDGE_SHARE: f32 = 0.12;
+const EDGE_BAND: (f32, f32) = (20.0, 72.0);
+/// The seconds the light takes from one wave over the placeholders to the next, and between two of its steps.
+const WAVE: f64 = 1.6;
+const WAVE_TICK: f64 = 1.0 / 30.0;
+
+/// Where a collection paints a placeholder for a row that is not measured yet ([`Collection::paint_placeholder`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PlaceholderRow {
+    /// The room of the row, as high as it is guessed to be.
+    pub rect: Rect,
+    /// The row's position, for example to vary the drawing.
+    pub at: usize,
+    /// How far the wave over the placeholders is, from 0 to 1, or `None` where motion is reduced: draw them still.
+    pub phase: Option<f32>,
+}
+
+/// The window of a pass: the collection's own, as the pass moves it, until the real run gives it back.
+pub(super) struct Placed<K> {
+    pub(super) rows: RowWindow<K>,
+    pub(super) arranged: Option<Arranged<K>>,
+    key: Option<ExtentKey>,
+    view: f32,
+    /// How far the pass goes on to an end of the list, instead of showing the row it reveals.
+    to_end: Option<f64>,
+}
+
+impl<K: Clone + Eq + Hash> Placed<K> {
+    pub(super) fn new(rows: RowWindow<K>) -> Self {
+        Placed { rows, arranged: None, key: None, view: 0.0, to_end: None }
+    }
+
+    /// The offsets, in the coordinates the rows are placed in, that show the start and the end of the list.
+    pub(super) fn range(&self, view: f32) -> (f64, f64) {
+        let list = self.rows.list();
+        let (base, at) = (self.base(), list.offset());
+        (base - at.max(0.0), base + (list.total() - f64::from(view) - at).max(0.0))
+    }
+
+    /// Where the window put the rows.
+    fn base(&self) -> f64 {
+        self.arranged.as_ref().map_or(0.0, |arranged| arranged.offset)
+    }
+
+    /// What the scroll bar shows: its thumb stays under the pointer that holds it, however long the rows turn out to be.
+    pub(super) fn bar(&self, view: f32) -> ScrollSpan {
+        let (share, size) = self.rows.list().thumb();
+        let view = f64::from(view);
+        let length = if size > 0.0 { view / size } else { view };
+        let start = share * (length - view).max(0.0);
+        ScrollSpan::new(0.0..length, start..start + view)
+    }
+
+    /// Whether row `at` is on screen as a row. Where a placeholder stands for it, or nothing, it shows nowhere.
+    pub(super) fn shows(&self, at: usize) -> bool {
+        self.arranged.as_ref().is_some_and(|arranged| arranged.rows.binary_search(&at).is_ok())
+    }
+
+    /// Whether the rows are those of the last frame, at the heights they had then.
+    pub(super) fn is_held(&self) -> bool {
+        self.showing() == Some(Showing::Held)
+    }
+
+    fn showing(&self) -> Option<Showing> {
+        self.arranged.as_ref().map(|arranged| arranged.showing)
+    }
+}
+
+impl<C: Collection> ItemsHooks<'_, '_, C> {
+    /// Takes the collection's window for the pass, if it has one and its layout can place rows by it.
+    pub(super) fn take_window(&mut self, comp: &mut C) {
+        let places = self.scrolls && !self.in_view && C::ItemLayout::of_extents(&ExtentIndex::default(), 0.0, &[]).is_some();
+        let Source::Given(given) = self.source else { return };
+        if let Some(rows) = places.then(|| comp.window()).flatten() {
+            self.source = Source::Listed(Box::new(Listed { given, list: rows.list().clone() }));
+            self.window = Some(Placed::new(rows.clone()));
+        }
+    }
+
+    /// The layout of the rows at the heights the list knows or guesses, `width` wide: for the size of the collection, before
+    /// it is known how much of them shows.
+    pub(super) fn guessed_layout(&self, comp: &C, ui: &Ui, width: f32, room: f32) -> Option<C::ItemLayout> {
+        let mut rows = self.window.as_ref()?.rows.clone();
+        let is_as_high_as_rows = matches!(comp.props(Internal::new()).sizing, Sizing::Content | Sizing::FillWidth);
+        if is_as_high_as_rows || self.from_content.1 || self.capped || !room.is_finite() {
+            let view = room.min(super::hooks::unbounded_height(ui.ctx()));
+            // A collection as high as its rows takes the heights of this pass. The copy goes: the pass places the rows once it
+            // has a view.
+            rows.arrange(&*self.source, comp.extent_key(ui, width), view, frame::clock(ui.ctx()));
+        }
+        C::ItemLayout::of_extents(rows.list().extents(), width, &[])
+    }
+
+    /// Places the rows for the view `view`, whose bar is `bar` wide.
+    pub(super) fn place_window(&mut self, comp: &C, ui: &Ui, view: Rect, bar: f32) {
+        // The rows lie beside the bar whether or not it shows, where the collection lays them out so: a row that is measured
+        // may bring the bar, and must not change the width of all the others.
+        let beside = self.layout.as_deref().and_then(|layout| comp.layout_beside_bar(layout, bar));
+        let width = beside.as_ref().or(self.layout.as_deref()).map_or(view.width(), |layout| layout.content_size().x as f32);
+        if beside.is_some() {
+            self.across = self.layout.take();
+        }
+        let key = comp.extent_key(ui, width);
+        if let Some(window) = &mut self.window {
+            (window.key, window.view) = (Some(key), view.height());
+        }
+        self.arrange_window(ui.ctx());
+        if let Some(layout) = self.layout.as_deref().filter(|_| beside.is_some()) {
+            comp.layout_settled(layout);
+        }
+    }
+
+    /// Asks the window for the rows to show, and takes them as the pass's layout and offset.
+    fn arrange_window(&mut self, ctx: &Context) {
+        let Some(window) = &mut self.window else { return };
+        let Some(key) = window.key else { return };
+        let arranged = window.rows.arrange(&*self.source, key, window.view, frame::clock(ctx));
+        let Some(mut layout) = C::ItemLayout::of_extents(&arranged.extents, arranged.width, &arranged.rows) else { return };
+        if self.header.has_columns() {
+            layout.set_column_lead(self.header.lead());
+            layout.set_columns(&self.header.columns(arranged.width));
+        }
+        self.columns = layout.column_count() as u32;
+        self.offset = arranged.offset;
+        self.content = layout.content_size();
+        self.layout = Some(Arc::new(layout));
+        if let Source::Listed(listed) = &mut self.source {
+            listed.list = window.rows.list().clone();
+        }
+        window.arranged = Some(arranged);
+    }
+
+    /// Moves the list by what the steps before added to the offset, or on to the end that the move `ended` names, and places
+    /// the rows anew.
+    pub(super) fn follow_offset(&mut self, ctx: &Context, ended: Option<NavMove>) {
+        let offset = self.offset;
+        let Some(window) = &mut self.window else { return };
+        let by = ended.and_then(to_end).unwrap_or(offset - window.base());
+        if by != 0.0 {
+            window.rows.list_mut().scroll_by(by);
+            self.arrange_window(ctx);
+        }
+    }
+
+    /// The scroll bar's span over rows whose offset runs through `range`, in a view `view` high.
+    pub(super) fn bar_span(&self, (least, most): (f64, f64), view: f32) -> ScrollSpan {
+        let view_end = f64::from(view);
+        match &self.window {
+            Some(window) => window.bar(view),
+            None => ScrollSpan::new(least..most + view_end, self.offset..self.offset + view_end),
+        }
+    }
+
+    /// The moves of the scroll bar: a press on its track pages, and its thumb is held.
+    pub(super) fn bar_window(&mut self, core: &CxCore<'_>, track: f32, min_thumb: f32) {
+        let Some(window) = &mut self.window else { return };
+        if core.memory.is_peek() || crate::runtime::measure::active(&core.ctx) {
+            return;
+        }
+        let span = window.bar(window.view);
+        let phase = core.part_if_declared(SCROLL.at(THUMB)).map(|part| part.press.phase);
+        let held = window.rows.is_thumb_held();
+        let share = |from: Pos2, to: Pos2| {
+            let (_, thumb) = craft_behavior::scroll::thumb(&span, track, min_thumb);
+            f64::from(to.y - from.y) / f64::from((track - thumb).max(1.0))
+        };
+        match phase {
+            Some(PressPhase::Down { .. }) => window.rows.press_thumb(),
+            Some(PressPhase::Held { .. }) => return,
+            Some(PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. }) => {
+                window.rows.drag_thumb(share(start.origin, pos));
+            }
+            Some(PressPhase::Cancel { .. }) => window.rows.release_thumb(true),
+            Some(PressPhase::Release { start, pos, click: false, .. }) if held => {
+                window.rows.drag_thumb(share(start.origin, pos));
+                window.rows.release_thumb(false);
+            }
+            _ if held => window.rows.release_thumb(false),
+            _ => {
+                if let Some(range) = core.scroll_moved(SCROLL) {
+                    self.offset += range.start - span.visible.start;
+                }
+                return;
+            }
+        }
+        crate::runtime::focus::note_body_scroll(&core.ctx, core.id);
+        self.arrange_window(&core.ctx);
+    }
+
+    /// The offset at which the pointer finds the row the person saw under it. The offset the pass read stays for a collection
+    /// without a window.
+    pub(super) fn seen_offset(&self, core: &CxCore<'_>, rect: Rect) -> f64 {
+        let Some((window, arranged)) = self.window.as_ref().and_then(|window| Some((window, window.arranged.as_ref()?))) else {
+            return self.offset_at_read;
+        };
+        let at = core.press.phase.start().map(|start| start.origin).or_else(|| crate::runtime::pointer::frame(&core.ctx).pos);
+        let at = at.map(|at| self.xf.map_or(at, |map| map.to_layer(at)));
+        at.and_then(|at| window.rows.seen_offset(arranged, f64::from(at.y - rect.min.y))).unwrap_or(self.offset)
+    }
+
+    /// The window's row at the offset `y` and how far below its top that is. `None` without a window.
+    pub(super) fn row_at(&self, y: f64) -> Option<(C::Key, f64)> {
+        let extents = &self.window.as_ref()?.arranged.as_ref()?.extents;
+        let (at, _) = extents.at(y)?;
+        Some((self.source.key(at), y - extents.start(at)))
+    }
+
+    /// The top of the window's row `key`. `None` without a window or the row.
+    pub(super) fn row_top(&self, key: &C::Key) -> Option<f64> {
+        let extents = &self.window.as_ref()?.arranged.as_ref()?.extents;
+        Some(extents.start(self.source.index_of(key)?))
+    }
+
+    /// Goes on to the end that the key `mv` names, when it moved the lead there: the end of the list, also where its last rows
+    /// are not measured yet.
+    pub(super) fn window_to_end(&mut self, mv: NavMove) {
+        if let Some(window) = &mut self.window {
+            window.to_end = to_end(mv);
+        }
+    }
+
+    /// Shows row `at` in the view, by the least move or in its middle.
+    pub(super) fn reveal_in_window(&mut self, ctx: &Context, at: usize, center: bool) {
+        let key = self.source.key(at);
+        let Some(window) = &mut self.window else { return };
+        match window.to_end.take() {
+            Some(by) => window.rows.list_mut().scroll_by(by),
+            None => {
+                window.rows.list_mut().reveal(&key, if center { RevealAlign::Center } else { RevealAlign::Nearest });
+            }
+        }
+        self.arrange_window(ctx);
+    }
+
+    /// The rows a page key passes, from the row `from`: as many as make the view less the row itself, so that one row shows
+    /// before and after.
+    pub(super) fn window_page(&self, from: usize, forward: bool) -> Option<usize> {
+        let window = self.window.as_ref()?;
+        let extents = window.rows.list().extents();
+        let by = (f64::from(window.view) - f64::from(extents.extent(from))).max(0.0);
+        let to = extents.start(from) + if forward { by } else { -by };
+        let to = extents.at(to.max(0.0)).map_or(self.source.len().saturating_sub(1), |(at, _)| at);
+        Some(from.abs_diff(to).max(1))
+    }
+
+    /// The height a drag at an edge of the view goes by: the first row's, or a share of the view where rows have any height.
+    pub(super) fn edge_row(&self, layout: &C::ItemLayout, view: f32) -> f32 {
+        match &self.window {
+            Some(_) => (view * EDGE_SHARE).clamp(EDGE_BAND.0, EDGE_BAND.1),
+            None => layout.rect(0, ScrollPos::default()).height(),
+        }
+    }
+
+    /// The rows to build: those the window gave, of which those in the view `size` are shown.
+    pub(super) fn window_rows(&self, layout: &C::ItemLayout, offset: ScrollPos, size: Vec2) -> Option<(Vec<usize>, Vec<usize>)> {
+        let arranged = self.window.as_ref()?.arranged.as_ref()?;
+        let shown = |&at: &usize| {
+            let row = layout.rect(at, offset).y_range();
+            row.max > 0.0 && row.min < size.y
+        };
+        Some((arranged.rows.iter().copied().filter(shown).collect(), arranged.rows.clone()))
+    }
+
+    /// Draws the placeholders in the rows' space, cut to `clip`, and asks for the pass that goes on without another event.
+    pub(super) fn paint_placeholders(
+        &self,
+        comp: &mut C,
+        ui: &mut Ui,
+        env: &Env,
+        cx: &Cx<'_, C>,
+        (layout, rect, clip, rtl): (&C::ItemLayout, Rect, Rect, bool),
+    ) {
+        let Some(arranged) = self.window.as_ref().and_then(|window| window.arranged.as_ref()) else { return };
+        let ctx = ui.ctx().clone();
+        if let Some(wake) = arranged.wake {
+            motion::wake_at(&ctx, wake);
+        }
+        if arranged.placeholders.is_empty() {
+            return;
+        }
+        let phase = motion::loop_phase(&ctx, env.motion, WAVE, Some(WAVE_TICK));
+        let mut ui = alloc::child(ui, UiBuilder::new().max_rect(rect).layout(child::column_layout(rtl)));
+        ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+        let mut ui = crate::contract::run::paint_ui(&mut ui, env, cx.core, cx.style, C::ROLE);
+        for row in &arranged.placeholders {
+            let place = Rect::from_min_size(Pos2::new(-(self.offset_x as f32), row.top as f32), Vec2::new(arranged.width, row.extent));
+            comp.paint_placeholder(&mut ui, cx, PlaceholderRow { rect: self.to_screen(layout, rect, place, rtl), at: row.at, phase });
+        }
+    }
+
+    /// What of the row `at`, which lies at `row`, shows inside `clip`.
+    pub(super) fn row_clip(&self, at: usize, row: Rect, clip: Rect) -> Rect {
+        match &self.window {
+            // The row may be higher now than it is held at.
+            Some(window) if window.is_held() => clip.intersect(row),
+            // A placeholder stands for a row that is only kept alive.
+            Some(window) if !window.shows(at) => Rect::from_min_size(row.min, Vec2::ZERO),
+            _ => clip,
+        }
+    }
+
+    /// Whether what the collection shows waits for rows to be measured.
+    pub(super) fn window_waits(&self) -> bool {
+        self.window.as_ref().and_then(Placed::showing).is_some_and(|showing| showing != Showing::Rows)
+    }
+
+    /// Gives the window back to the collection, with what the pass painted.
+    pub(super) fn keep_window(&mut self, comp: &mut C) {
+        let Some(mut placed) = self.window.take() else { return };
+        if let Some(arranged) = &placed.arranged {
+            placed.rows.painted(arranged);
+        }
+        if let Some(window) = comp.window() {
+            *window = placed.rows;
+        }
+    }
+}
+
+/// The way to the end that the key `mv` names.
+fn to_end(mv: NavMove) -> Option<f64> {
+    match mv {
+        NavMove::Start => Some(-TO_THE_END),
+        NavMove::End => Some(TO_THE_END),
+        _ => None,
+    }
+}
+
+/// The source of a window's rows, which finds a key in the window's list.
+pub(super) struct Listed<'s, K> {
+    given: &'s dyn ItemSource<K>,
+    list: ListWindow<K>,
+}
+
+impl<K: Clone + Eq + Hash> DisplayOrder<K> for Listed<'_, K> {
+    fn len(&self) -> usize {
+        self.given.len()
+    }
+
+    fn key(&self, at: usize) -> K {
+        self.given.key(at)
+    }
+
+    /// The list knows the place of every key. Only where the source changed without a word, and until the list is brought in
+    /// line, the source is asked.
+    fn index_of(&self, key: &K) -> Option<usize> {
+        let at = self.list.index_of(key);
+        let is_there = at.map_or(self.list.len() == self.given.len(), |at| at < self.given.len() && self.given.key(at) == *key);
+        if is_there { at } else { self.given.index_of(key) }
+    }
+
+    fn depth(&self, at: usize) -> usize {
+        self.given.depth(at)
+    }
+
+    fn has_children(&self, at: usize) -> bool {
+        self.given.has_children(at)
+    }
+
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.given.allows_center_drop(at)
+    }
+
+    fn open(&self, at: usize) -> bool {
+        self.given.open(at)
+    }
+
+    fn is_part(&self, at: usize) -> bool {
+        self.given.is_part(at)
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        self.given.is_section(at)
+    }
+
+    fn section_stop(&self, at: usize) -> bool {
+        self.given.section_stop(at)
+    }
+
+    fn selectable_section(&self, at: usize) -> bool {
+        self.given.selectable_section(at)
+    }
+
+    fn section_stops_before(&self, at: usize) -> usize {
+        self.given.section_stops_before(at)
+    }
+
+    fn enabled(&self, at: usize) -> bool {
+        self.given.enabled(at)
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.given.text(at)
+    }
+
+    fn revision(&self) -> Option<u64> {
+        self.given.revision()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.given.is_empty()
+    }
+}
+
+impl<K: Clone + Eq + Hash> ItemSource<K> for Listed<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        self.given.given_at(at)
+    }
+
+    fn size_hint(&self, at: usize) -> SizeHint {
+        self.given.size_hint(at)
+    }
+
+    fn extent(&self, at: usize, key: &ExtentKey) -> RowExtent {
+        self.given.extent(at, key)
+    }
+
+    fn content(&self, at: usize) -> Option<ContentHash> {
+        self.given.content(at)
+    }
+
+    fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<f32> {
+        self.given.measure_extent(at, key)
+    }
+
+    fn indexed_auto_rows(&self) -> bool {
+        self.given.indexed_auto_rows()
+    }
+
+    fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
+        self.given.toggled(at, column)
+    }
+
+    fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
+        self.given.toggle_enabled(at, column)
+    }
+
+    fn sub_row(&self, at: usize) -> Option<usize> {
+        self.given.sub_row(at)
+    }
+
+    fn menu_on_click(&self, at: usize) -> bool {
+        self.given.menu_on_click(at)
+    }
+}
+
+/// The default placeholder: a bubble at the reading start, whose light goes in a wave down the rows.
+pub(in crate::contract) fn paint_bubble(ui: &PaintUi<'_>, row: &PlaceholderRow) {
+    let tokens = &ui.env.tokens;
+    let gap = tokens.space.gap.inline;
+    let share = 0.45 + (row.at.wrapping_mul(37) % 9) as f32 * 0.05;
+    let room = row.rect.shrink2(Vec2::new(gap, gap.min(row.rect.height() / 4.0)));
+    let bubble = Flow::new(room, ui.env.direction.is_rtl()).take_start(room.width() * share).0;
+    if !bubble.is_positive() {
+        return;
+    }
+    let shape = PaintShape::Rect(bubble, UiTokens::corner(tokens.shape.radius.surface));
+    let draw = ui.draw();
+    let light = row.phase.map_or(1.0, |phase| {
+        let turn = std::f32::consts::TAU * (phase - row.at as f32 * 0.12).rem_euclid(1.0);
+        0.725 + 0.275 * turn.cos()
+    });
+    draw.faded(light, |draw| draw.fill(&shape, draw.role(|colors| colors.surface.control)));
+    // Outside the fade: a faded edge would fall below the non-text contrast minimum.
+    if tokens.contrast() == Contrast::High {
+        draw.stroke(&shape, StrokeWidth::Thin, draw.role(|colors| colors.line.mark));
+    }
+}

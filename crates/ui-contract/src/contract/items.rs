@@ -117,6 +117,9 @@ mod press;
 mod rename;
 mod retained;
 mod reveal;
+mod window;
+pub use window::PlaceholderRow;
+pub(super) use window::paint_bubble;
 
 /// The rows the item step builds in a pass and where it puts them: what `PartsCx::rect_of`, `offset` and `rows_view`
 /// read.
@@ -308,7 +311,13 @@ impl<S: Default> Default for Held<S> {
 /// first positions on the first lookup.
 enum Source<'s, K> {
     Given(&'s dyn ItemSource<K>),
-    Filtered { given: &'s dyn ItemSource<K>, view: Box<dyn ItemSource<K> + 's>, positions: OnceCell<HashMap<K, usize>> },
+    /// The caller's source, with the places of its keys as the window's list knows them.
+    Listed(Box<window::Listed<'s, K>>),
+    Filtered {
+        given: &'s dyn ItemSource<K>,
+        view: Box<dyn ItemSource<K> + 's>,
+        positions: OnceCell<HashMap<K, usize>>,
+    },
 }
 
 impl<K: Clone + Eq + Hash> Source<'_, K> {
@@ -332,7 +341,7 @@ impl<K: Clone + Eq + Hash> Source<'_, K> {
     /// if the lookup needs it and `key` is absent. Falls back to the view index when the key is missing.
     fn caller_at(&self, at: usize, key: Option<&K>) -> usize {
         match self {
-            Source::Given(_) => at,
+            Source::Given(_) | Source::Listed(_) => at,
             Source::Filtered { given, view, positions } => view.given_at(at).unwrap_or_else(|| {
                 let index_of = |key: &K| {
                     if given.indexed_auto_rows() {
@@ -354,12 +363,13 @@ impl<K: Clone + Eq + Hash> Source<'_, K> {
     }
 }
 
-impl<'s, K> std::ops::Deref for Source<'s, K> {
+impl<'s, K: Clone + Eq + Hash> std::ops::Deref for Source<'s, K> {
     type Target = dyn ItemSource<K> + 's;
 
     fn deref(&self) -> &(dyn ItemSource<K> + 's) {
         match self {
             Source::Given(given) => *given,
+            Source::Listed(listed) => &**listed,
             Source::Filtered { view, .. } => &**view,
         }
     }
@@ -368,6 +378,8 @@ impl<'s, K> std::ops::Deref for Source<'s, K> {
 pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The rows of the pass: the read step applies the collection's filter once (`Collection::filtered`).
     source: Source<'s, C::Key>,
+    /// The window that places the rows (`Collection::window`), as this pass moves it.
+    window: Option<window::Placed<C::Key>>,
     item: &'s mut ItemFn<'r, C>,
     layout: Option<Arc<C::ItemLayout>>,
     /// The full-width rows, kept while `layout` holds the rows beside the scroll bar.
@@ -528,6 +540,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     pub(super) fn new(source: &'s dyn ItemSource<C::Key>, item: &'s mut ItemFn<'r, C>) -> Self {
         ItemsHooks {
             source: Source::Given(source),
+            window: None,
             item,
             layout: None,
             across: None,

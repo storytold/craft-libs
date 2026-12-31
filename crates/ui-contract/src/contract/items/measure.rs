@@ -97,6 +97,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             }
             return;
         }
+        // The rows of a window have heights only, and are too many to measure one in every pass.
+        if self.window.is_some() {
+            return;
+        }
         // A collection its body gives no width takes its width from its rows (`width_from_content`).
         let from_rows = (!at.place.gives_width() || self.content_sized(comp)) && comp.width_from_items();
         // A collection that is the first control under a label holds every row the label's placement must leave room

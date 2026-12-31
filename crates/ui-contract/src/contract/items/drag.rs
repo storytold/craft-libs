@@ -545,7 +545,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if !self.scrolls || self.source.is_empty() {
             return;
         }
-        let row = layout.rect(0, ScrollPos::default()).height();
+        let row = self.edge_row(layout, view);
         // The step is linear in the frame's time, so the rate for one second says whether the pointer is in a band.
         let rate = reorder::edge_step(view, row, y, 1.0);
         if rate == 0.0 {
@@ -566,7 +566,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if !self.scrolls || self.source.is_empty() {
             return;
         }
-        let row = layout.rect(0, ScrollPos::default()).height();
+        let row = self.edge_row(layout, view);
         if reorder::edge_step(view, row, y, 1.0) != 0.0 {
             reorder::mark_edge_step(&cx.core.ctx);
         }

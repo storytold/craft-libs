@@ -18,3 +18,4 @@ pub(crate) mod rows;
 pub(crate) mod sweep_apply;
 pub(crate) mod table;
 pub(crate) mod table_trials;
+pub(crate) mod window;

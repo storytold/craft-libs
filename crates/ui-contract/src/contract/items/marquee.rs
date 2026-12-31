@@ -15,6 +15,9 @@ pub(super) struct MarqueeDrag<K> {
     select: MarqueeSelect<K>,
     /// The offset the press found: near the corners, so that `f32` holds them exactly in rows of any number.
     base: ScrollPos,
+    /// The row there and how far below its top `base` is, for rows that a window places: they may be measured, and so move,
+    /// during the drag.
+    row: Option<(K, f64)>,
     /// The selection last reported, so a pass that sweeps the same items reports nothing.
     last: Vec<K>,
     live: bool,
@@ -49,13 +52,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             {
                 let origin = layer(start.origin);
                 // The press lands on the rows the user saw: the offset of the last pass.
-                let seen = ScrollPos { x: self.offset_x_at_read, y: self.offset_at_read };
+                let seen = ScrollPos { x: self.offset_x_at_read, y: self.seen_offset(cx.core, rect) };
                 let local = Self::logical(layout, rect, rtl, origin);
                 if rect.contains(origin) && layout.hit(local, seen).is_none() {
                     let selected: Vec<C::Key> = self.selected_keys(&self.selection_at_read);
                     let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
                     let select = MarqueeSelect::begin(local, mods, selected.clone());
-                    self.drags.marquee = Some(MarqueeDrag { select, base: seen, last: selected, live: false });
+                    self.drags.marquee = Some(MarqueeDrag { select, base: seen, row: self.row_at(seen.y), last: selected, live: false });
                 }
             }
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
@@ -64,7 +67,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     let at = Self::logical(layout, rect, rtl, layer(pos));
                     self.edge_scroll(cx, layout, rect.height(), at.y);
                     let now = ScrollPos { x: offset.x, y: self.offset };
-                    let base = marquee.base;
+                    let base = self.marquee_base(&marquee);
                     marquee.select.update(content_point(at, now, base));
                     self.sweep_marquee(layout, &mut marquee, base);
                     self.drags.marquee = Some(marquee);
@@ -80,6 +83,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             _ => {}
         }
+    }
+
+    /// Where the marquee's corners are counted from in the rows as they are now.
+    fn marquee_base(&self, marquee: &MarqueeDrag<C::Key>) -> ScrollPos {
+        let y = marquee.row.as_ref().and_then(|(key, below)| Some(self.row_top(key)? + below));
+        ScrollPos { y: y.unwrap_or(marquee.base.y), ..marquee.base }
     }
 
     fn report_selection(&mut self, keys: Vec<C::Key>) {
@@ -105,7 +114,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Paints the marquee rectangle over the rows with the overlay marquee look.
     pub(super) fn paint_marquee(&self, ui: &Ui, env: &Env, layout: &C::ItemLayout, (rect, offset, rtl): (Rect, ScrollPos, bool)) {
         let Some(marquee) = self.drags.marquee.as_ref().filter(|marquee| marquee.live) else { return };
-        let swept = marquee.select.rect().translate(between(offset, marquee.base));
+        let swept = marquee.select.rect().translate(between(offset, self.marquee_base(marquee)));
         let shown = self.to_screen(layout, rect, swept, rtl);
         let corners = [shown.left_top(), shown.right_top(), shown.right_bottom(), shown.left_bottom()].map(|corner| self.on_screen(corner));
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));

@@ -269,6 +269,8 @@ pub struct CxCore<'a> {
     pub(crate) grid: crate::runtime::access::GridPlace,
     /// The collection's body parts are document content (`Collection::body_is_document`), as the item step records.
     pub(crate) body_document: bool,
+    /// The collection waits for rows to be measured, as the item step records.
+    pub(crate) busy: bool,
     /// The text part's completion list is open: Escape belongs to its popup, not to the component's gesture.
     pub(crate) escape_to_list: bool,
     /// The text facts step 16 gives AccessKit, from the text adapter or the editor's `editor_state`.

@@ -85,6 +85,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if self.in_view {
             return 0.0;
         }
+        if let Some(window) = &self.window {
+            return window.range(view).0;
+        }
         let lead = -f64::from(self.lead_room);
         if self.end_align { lead.min(self.end_offset(view)) } else { lead }
     }
@@ -92,6 +95,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     pub(super) fn max_offset(&self, view: f32) -> f64 {
         if self.in_view {
             return 0.0;
+        }
+        if let Some(window) = &self.window {
+            return window.range(view).1;
         }
         let end = self.end_offset(view);
         if self.end_align { end } else { end.max(-f64::from(self.lead_room)) }
@@ -128,7 +134,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// is the first row's height when the props ask for it and the rows scroll.
     pub(super) fn take_extent(&mut self, comp: &C, ctx: &Context, id: Id, layout: &C::ItemLayout) {
         self.content = Self::content_extent(comp, ctx, id, layout);
-        let first = (comp.items().lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
+        let first = (comp.items().lead_room && self.window.is_none() && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
             .then(|| layout.rect(0, ScrollPos::default()).height());
         self.lead_room = first.unwrap_or(0.0).max(0.0);
     }
@@ -138,7 +144,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if self.in_view { 0.0 } else { (self.content.x - f64::from(view)).max(0.0) }
     }
 
-    pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {
+    /// The rows a page key moves the lead by from row `lead`, toward the end if `forward`.
+    pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32, lead: Option<usize>, forward: bool) -> usize {
+        if let Some(page) = lead.and_then(|lead| self.window_page(lead, forward)) {
+            return page;
+        }
         let row = if self.source.is_empty() { 0.0 } else { layout.rect(0, ScrollPos::default()).height() };
         if row > 0.0 { ((view / row) as usize).saturating_sub(1).max(1) } else { 1 }
     }
@@ -171,9 +181,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             None => (offset, view.size()),
         };
-        let mut shown = Vec::new();
-        layout.visible(offset, size, &mut shown);
-        let mut order = shown.clone();
+        let (shown, mut order) = self.window_rows(layout, offset, size).unwrap_or_else(|| {
+            let mut shown = Vec::new();
+            layout.visible(offset, size, &mut shown);
+            (shown.clone(), shown)
+        });
         let keep = [self.lead.key.as_ref(), self.selection.anchor(), self.renaming.key.as_ref(), self.drags.grabbed.as_ref()];
         // An item of a closed group has no rect: it is never built.
         for at in keep.into_iter().flatten().filter_map(|key| self.index_of(key)).filter(|&at| layout.shown(at)) {
@@ -187,6 +199,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The rows since the last section row up to and including `at` (0 for a section row), continuing from `last`, the
     /// result for an earlier row: stripes start again after a section.
     pub(super) fn stripe_run(&self, last: Option<(usize, usize)>, at: usize) -> usize {
+        // Where the last section is, is not looked for through all the rows of a window: its stripes go by position.
+        if self.window.is_some() {
+            return at;
+        }
         match last {
             Some((from, run)) if from <= at => (from + 1..=at).fold(run, |run, row| if self.source.is_section(row) { 0 } else { run + 1 }),
             _ => (0..=at).rev().take_while(|&row| !self.source.is_section(row)).count(),

@@ -146,6 +146,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         };
         self.selection_at_read = self.selection.clone();
         self.renaming = stage.recall_session::<Renaming<C::Key>>(sub(id, "rename"));
+        self.take_window(comp);
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
         // A Tab that stops at a row it only selects opens no field to keep in place: a row the filter excludes stays out
@@ -197,7 +198,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.follow_lead_source(comp);
         }
         (self.lead_at_read, self.renaming_at_read) = (self.lead.key.clone(), self.renaming.key.clone());
-        let bound = comp.scroll().map(|bind| match bind.get() {
+        // The rows of a window are where the window is, and stay at an end as it says. They have no zoom.
+        let own = self.window.is_none();
+        self.bar_zooms &= own;
+        let bound = comp.scroll().filter(|_| own).map(|bind| match bind.get() {
             Some(Mixed::Same(pos)) => Scrolled { y: pos.y, x: pos.x, anchor: None },
             _ => Scrolled::default(),
         });
@@ -207,7 +211,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let reset_scroll_on_open = scrolls && opening && comp.items().reset_scroll_on_open && bound.is_none();
         if reset_scroll_on_open {
             stage.keep_session(sub(id, "scroll"), Scrolled::default());
+            if let Some(window) = &mut self.window {
+                window.rows.list_mut().reset();
+            }
         }
+        let scrolls = scrolls && own;
         self.end_anchor = scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
         self.end_align = scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
         let end = stage.recall_session::<LeftEnd>(sub(id, "left_end"));
@@ -230,6 +238,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             *distance += wheeled;
         }
         self.follows_end &= wheeled == 0.0;
+        if let Some(window) = &mut self.window
+            && wheeled != 0.0
+        {
+            window.rows.list_mut().scroll_by(-wheeled);
+        }
         if let Some((factor, about)) = read.zoom {
             self.events.push(CollectionEvent::Zoom { factor, about });
         }
@@ -314,8 +327,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.horizontal_bar = self.scrollbar_lane(content.width()).min((content.height() - self.header.height).max(0.0));
         let view = self.below_header(content);
         let bar = bar_look(&self.scroll_look(), comp.items().docked_bar).lane();
-        self.settle_layout(comp, (mcx.ui.ctx(), mcx.id), view, bar);
-        self.place_from_end(view.height());
+        if self.window.is_some() {
+            self.place_window(comp, mcx.ui, view, bar);
+        } else {
+            self.settle_layout(comp, (mcx.ui.ctx(), mcx.id), view, bar);
+            self.place_from_end(view.height());
+        }
         let clear = self.clear_of_bar(view, bar, rtl);
         let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let mut layout = self.layout.take()?;
@@ -329,7 +346,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             // The row's hover part sits where the row shows: through the body transform, when there is one.
             let on_screen = xf.map_or(*rect, |map| Rect::from_two_pos(map.to_screen(rect.min), map.to_screen(rect.max)));
             let shown = on_screen.intersect(view);
-            if !self.source.section_stop(at) && shown.is_positive() {
+            let is_there = self.window.as_ref().is_none_or(|window| window.shows(at));
+            if !self.source.section_stop(at) && shown.is_positive() && is_there {
                 self.row_parts.push((super::members::item_hash(mcx.ui.ctx(), mcx.id, key), at, shown));
             }
         }
@@ -360,10 +378,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         let look = bar_look(&looks, comp.items().docked_bar);
         let track = bar_track(view, look.lane(), pcx.flow.is_rtl());
-        let span = ScrollSpan::new(
-            self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
-            self.offset..self.offset + f64::from(view.height()),
-        );
+        let span = self.bar_span((self.min_offset(view.height()), self.max_offset(view.height())), view.height());
         // The track takes presses only while the bar shows: rows that fit keep their end edge.
         if self.shows_bar(view) {
             pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
@@ -398,7 +413,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let rtl = cx.core.flow.is_rtl();
         self.xf = comp.props(Internal::new()).transform.map(|zoom| areas::body_map(rect.min, zoom.scale, zoom.offset));
         let before = self.offset;
-        let (offset, unpaged) = scroll_rows(cx.core, (rect, self.xf), self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
+        if self.window.is_some() {
+            let min_thumb = bar_look(&self.scroll_look(), comp.items().docked_bar).min_thumb;
+            self.bar_window(cx.core, view, min_thumb);
+        } else if let Some(range) = cx.core.scroll_moved(SCROLL) {
+            self.offset = range.start;
+        }
+        let moved = self.offset != before;
+        let (offset, unpaged, ended) =
+            scroll_rows(cx.core, (rect, self.xf), (self.scrolls, moved), self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = self.bar_zoom(cx.core, rect, offset).unwrap_or(offset);
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
         if self.offset != offset {
@@ -412,6 +435,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A move of the bar, a page key, a reveal or the middle button leaves the end.
         self.follows_end &= self.offset == before;
         self.offset = self.in_range(self.offset, view);
+        self.follow_offset(&cx.core.ctx, ended);
         // The span of the body below the rows a control in it asked to show in the last pass, taken once, in the real run.
         if self.scrolls && !self.in_view && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
             let slot = sub(cx.core.id, "tail_reveal");
@@ -453,7 +477,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
         let at = Placement { rect, offset, rtl };
         // A press lands on the rows the user saw: the offset of the last pass, before this pass's wheel share (8.3).
-        let seen = Placement { offset: ScrollPos { x: self.offset_x_at_read, y: self.offset_at_read }, ..at };
+        let seen = Placement { offset: ScrollPos { x: self.offset_x_at_read, y: self.seen_offset(cx.core, rect) }, ..at };
         if !swallowed {
             self.edge_step(cx);
             self.press_step(comp, cx, &props, &layout, seen);
@@ -554,6 +578,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
 
     #[inline(never)]
     fn content(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, values: &AppValues) {
+        let declared = self.offset;
+        // What a drag at an edge scrolled since the rows were placed.
+        self.follow_offset(ui.ctx(), None);
         let Some(mut layout) = self.layout.take() else { return };
         let (id, ctx) = (cx.core.id, cx.core.ctx.clone());
         let rect = self.rows_rect(cx);
@@ -582,7 +609,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
-        let declared = self.offset;
         let tail_span = match self.revealing {
             Some(super::Revealing::Tail(span)) => Some(span),
             _ => None,
@@ -702,10 +728,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A sizing pass keeps nothing, so it leaves the body's reveals queued.
         let peek = cx.core.memory.is_peek();
         let mut tail_asked: Option<super::TailSpan> = None;
+        cx.core.busy = self.window_waits();
         let place_rows = |ui: &mut Ui| {
             // The body parts and paint under the rows, in the rows' space: before the rows, so the rows stack over them.
             crate::primitives::sensing::place_body_parts(ui, id, false);
             comp.paint_body_under(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style, C::ROLE), &*cx);
+            self.paint_placeholders(comp, ui, env, &*cx, (&layout, rect, shown_rect, rtl));
             // The items of a collection whose items are members of its run share one `Ui` under the collection's env.
             let mut members_ui = members_mode.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
@@ -810,7 +838,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 item = Props::id(item, item_id);
                 // A scrolled row slides under the frozen rows: it never paints into their band.
                 let below_frozen = Rect::from_min_max(Pos2::new(shown_rect.min.x, shown_rect.min.y + layout.frozen_band(at)), shown_rect.max);
-                let clip = below_frozen.intersect(ui.clip_rect());
+                let clip = self.row_clip(at, row, below_frozen.intersect(ui.clip_rect()));
                 let retained = static_leaf.filter(|_| {
                     !members_mode
                         && !peek
@@ -990,7 +1018,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
             // After the rows, so its stops follow theirs.
             let tail_top = rows_rect.min.y + (layout.content_size().y.max(empty_height) - offset.y) as f32;
-            tail_asked = Self::place_tail_body(comp, ui, (&ctx, id, node, rtl), &base_env, (tail_area, tail_top, clip), (peek, tolerance));
+            tail_asked = self.place_tail_body(comp, ui, (&ctx, id, node, rtl), &base_env, (tail_area, tail_top, clip), (peek, tolerance));
             crate::primitives::sensing::place_body_parts(ui, id, true);
             comp.paint_body_over(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style, C::ROLE), &*cx);
         };
@@ -1030,7 +1058,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if self.source.is_empty() {
             self.content.y = self.content.y.max(empty_height + f64::from(Self::tail_height(comp, &ctx, id)));
         }
-        if self.scrolls && !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
+        if self.scrolls && self.window.is_none() && !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
         }
         // The renamed item left the source (removed, renamed or hidden by the app, or folded away): its editor is gone, so the
@@ -1101,6 +1129,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             width: self.content.x as f32,
             offset: ScrollPos { x: self.offset_x, y: self.offset },
             range: (self.min_offset(rect.height()), self.max_offset(rect.height())),
+            span: self.bar_span((self.min_offset(rect.height()), self.max_offset(rect.height())), rect.height()),
             bar: self.shows_bar(rect),
             horizontal_bar: self.horizontal_bar,
             docked: comp.items().docked_bar,
@@ -1130,12 +1159,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let distance = self.from_end.unwrap_or_else(|| self.max_offset(view) - self.offset);
                 (if (distance - read).abs() < SETTLED_SLACK { read } else { distance }, read)
             }
+            // The window is kept by the collection.
+            None if self.window.is_some() => (self.offset_at_read, self.offset_at_read),
             None => (self.offset, self.offset_at_read),
         };
         if self.scrolls && (y != y_at_read || self.offset_x != self.offset_x_at_read || self.anchor != self.anchor_at_read) {
             let before = ScrollPos { x: self.offset_x_at_read, y: y_at_read };
             let after = Scrolled { y, x: self.offset_x, anchor: self.anchor };
-            write_scroll(cx.core, comp.scroll(), before, after);
+            write_scroll(cx.core, comp.scroll().filter(|_| self.window.is_none()), before, after);
+        }
+        if !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
+            self.keep_window(comp);
         }
         // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.
         if self.end_anchor || self.end_align {
@@ -1201,6 +1235,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// span a control in the body asked the collection to show, top and bottom down from the body's top; a sizing pass
     /// (`peek`) keeps nothing, so it leaves the body's reveals queued and returns none.
     fn place_tail_body(
+        &self,
         comp: &mut C,
         ui: &mut Ui,
         (ctx, id, node, rtl): (&Context, Id, bool, bool),
@@ -1208,7 +1243,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         (area, top, clip): (Rect, f32, Rect),
         (peek, tolerance): (bool, f32),
     ) -> Option<super::TailSpan> {
-        if !comp.has_tail_body() {
+        if self.window.is_some() || !comp.has_tail_body() {
             return None;
         }
         let below = Rect::from_min_size(Pos2::new(area.min.x, top), Vec2::new(area.width(), f32::INFINITY));
@@ -1505,6 +1540,8 @@ struct RowsFrame {
     offset: ScrollPos,
     /// The least and the most the rows' offset along y can be (`min_offset`, `max_offset`).
     range: (f64, f64),
+    /// What the scroll bar shows of them (`ItemsHooks::bar_span`).
+    span: ScrollSpan,
     /// The scroll bar shows (`ItemsHooks::shows_bar`).
     bar: bool,
     horizontal_bar: f32,
@@ -1578,7 +1615,7 @@ fn bar_look(looks: &ScrollStyle, docked: bool) -> Cow<'_, ScrollBarLook> {
 /// The scroll fades of a collection whose rows scroll, its scroll bar while the rows run past their rect, and the
 /// middle-button latch's mark.
 fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, looks: &ScrollStyle, frame: &RowsFrame) {
-    let RowsFrame { rect, width, offset, range: (least, most), rtl, .. } = *frame;
+    let &RowsFrame { rect, width, offset, range: (least, most), rtl, .. } = frame;
     let look = bar_look(looks, frame.docked);
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
@@ -1595,9 +1632,8 @@ fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, looks: &ScrollSty
     }
     if frame.bar {
         let track = bar_track(rect, look.lane(), rtl);
-        let span = ScrollSpan::new(least..most + f64::from(rect.height()), offset.y..offset.y + f64::from(rect.height()));
         let state = core.scroll_bar_state(SCROLL);
-        ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &zoomable(span, frame.zooms), &state));
+        ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &zoomable(frame.span.clone(), frame.zooms), &state));
     }
     let id = core.id;
     middle_mark(ui, env, &core.memory.recall_session::<MiddleScroll>(sub(id, "middle")), rect);
@@ -1930,18 +1966,16 @@ fn write_scroll(core: &mut CxCore<'_>, bound: Option<crate::contract::BindMut<'_
 
 /// Apply the collection's wheel displacement, the page and end moves a descendant left untaken and any reveal left by
 /// a descendant, which shows below the frozen rows. `rect` is the rows' view and `xf` the transform the rows show
-/// through. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
+/// through, and `moved` says that the bar moved them before this. Returns the offset, the moves addressed to the collection that
+/// did not page its rows, in order, and the end the last move went to.
 fn scroll_rows(
     core: &mut CxCore<'_>,
     (rect, xf): (Rect, Option<areas::LayerMap>),
-    scrolls: bool,
+    (scrolls, moved): (bool, bool),
     mut offset: f64,
     (least, most): (f64, f64),
-) -> (f64, Vec<(NavMove, MoveMods)>) {
-    let before = offset;
-    if let Some(range) = core.scroll_moved(SCROLL) {
-        offset = range.start;
-    }
+) -> (f64, Vec<(NavMove, MoveMods)>, Option<NavMove>) {
+    let (before, mut ended) = (offset, None);
     let (ctx, id) = (core.ctx.clone(), core.id);
     let quiet = core.memory.is_peek() || crate::runtime::measure::active(&ctx);
     // The moves are taken once, in the real run (peeked while measuring). A control in a row left a page or end move
@@ -1953,12 +1987,15 @@ fn scroll_rows(
     for (mv, mods) in scrolled {
         let span = ScrollSpan::new(least..most + view, offset..offset + view);
         match craft_behavior::scroll::jump(&span, mv).filter(|_| scrolls) {
-            Some(range) => offset = range.start,
+            Some(range) => {
+                offset = range.start;
+                ended = Some(mv).filter(|mv| matches!(mv, NavMove::Start | NavMove::End));
+            }
             None => unpaged.push((mv, mods)),
         }
     }
     // The user's own scrolling, which a resize of the body around does not undo; a reveal below is none.
-    if !quiet && offset != before {
+    if !quiet && (moved || offset != before) {
         focus::note_body_scroll(&ctx, id);
     }
     if scrolls {
@@ -1976,7 +2013,7 @@ fn scroll_rows(
             }
         }
     }
-    (offset.clamp(least, most), unpaged)
+    (offset.clamp(least, most), unpaged, ended)
 }
 
 /// Installs on `members_ui` the facts of the member `item` while the item step measures it there.
@@ -2204,7 +2241,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             .or(self.layout.take())
             .or_else(|| self.previous.take())
             .map(|held| Arc::try_unwrap(held).unwrap_or_else(|held| (*held).clone()));
-        let mut layout = comp.item_layout_in_room(previous, &*self.source, Vec2::new(width, room.y), item, scx);
+        let guessed = self.guessed_layout(comp, ui, width, room.y);
+        let windowed = guessed.is_some();
+        let mut layout = guessed.unwrap_or_else(|| comp.item_layout_in_room(previous, &*self.source, Vec2::new(width, room.y), item, scx));
         // An auto-width layout sets its items side by side: where its width comes from its rows, it takes their run at
         // their ideal widths, not the widest one (a tab strip in a bar's unbounded row).
         let run = (layout.auto_widths() && (asked.is_some() || row_room.is_none()) && !self.source.is_empty())
@@ -2228,35 +2267,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             layout.set_columns(&self.header.columns(width));
         }
         let ctx = ui.ctx();
-        let height_key = layout.height_cache_key();
-        // The rows out of view are read without recording their keys: only the rows a pass builds take places.
-        // The held keys are taken out of memory once for all the rows, and only the rows the layout asks for are hashed.
-        let source = &*self.source;
-        let restored = source.indexed_auto_rows()
-            && source.revision().is_some_and(|revision| {
-                layout.measured_indexed(&mut || {
-                    rows::measured_heights(ctx, id, |height| {
-                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash, height_key)))
-                    })
-                })
-            });
-        super::members::with_item_hashes(ctx, id, |hash| {
-            let hash = |at: usize| hash(&source.key(at));
-            if !restored {
-                rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at), height_key))));
-            }
-            rows::restore_fits(ctx, id, &mut layout, source.len(), hash);
-            if layout.auto_widths() {
-                rows::measured_widths(ctx, id, |width| {
-                    for at in 0..source.len() {
-                        if let Some((ideal, min)) = width(rows::measured_width_id(id, hash(at))) {
-                            layout.set_width(at, ideal, min);
-                        }
-                    }
-                });
-            }
-        });
-        self.measure_ahead(comp, measuring, id, &mut layout, (width, room));
+        // The heights of a window's rows are in its layout already.
+        if !windowed {
+            self.restore_measures(ctx, id, &mut layout);
+            self.measure_ahead(comp, measuring, id, &mut layout, (width, room));
+        }
         let content = layout.content_size().y;
         let empty = if self.source.is_empty() { Self::measure_empty(rows_in, scx, |ui, scx| comp.empty_height(width, ui, scx)) } else { 0.0 };
         let tail = Self::tail_height(comp, ctx, id);
@@ -2284,7 +2299,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Rows known to scroll end the collection on a whole row (`max_rows`, `whole_rows`) as they lie beside the bar.
         let most = cap.unwrap_or(f32::INFINITY).min(room.y - fixed);
         let runs_past = self.content.y + f64::from(self.lead_room) - f64::from(most) > OVERFLOW_TOLERANCE;
-        if runs_past && self.scrolls && !self.in_view && len > 0 {
+        if runs_past && self.scrolls && !self.in_view && len > 0 && !windowed {
             let bar = bar_look(&self.scroll_look(), props.docked_bar).lane();
             if let Some(beside) = comp.layout_beside_bar(&layout, bar) {
                 (floor, cap) = floor_and_cap(&beside);
@@ -2328,6 +2343,38 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// Gives `layout` what earlier passes measured of the rows.
+    fn restore_measures(&self, ctx: &Context, id: Id, layout: &mut C::ItemLayout) {
+        let height_key = layout.height_cache_key();
+        // The rows out of view are read without recording their keys: only the rows a pass builds take places.
+        // The held keys are taken out of memory once for all the rows, and only the rows the layout asks for are hashed.
+        let source = &*self.source;
+        let restored = source.indexed_auto_rows()
+            && source.revision().is_some_and(|revision| {
+                layout.measured_indexed(&mut || {
+                    rows::measured_heights(ctx, id, |height| {
+                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash, height_key)))
+                    })
+                })
+            });
+        super::members::with_item_hashes(ctx, id, |hash| {
+            let hash = |at: usize| hash(&source.key(at));
+            if !restored {
+                rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at), height_key))));
+            }
+            rows::restore_fits(ctx, id, layout, source.len(), hash);
+            if layout.auto_widths() {
+                rows::measured_widths(ctx, id, |width| {
+                    for at in 0..source.len() {
+                        if let Some((ideal, min)) = width(rows::measured_width_id(id, hash(at))) {
+                            layout.set_width(at, ideal, min);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     /// Tells the `Stack` body the collection fills along y its least height (`least_height`), as a leaf that fills
     /// tells its `Proposal::Min` answer: the body's share never cuts the collection below it (`layout::fill_least`).
     fn tell_least(&self, ctx: &egui::Context, place: &Env, id: Id) {
@@ -2368,7 +2415,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 /// height of a taller window, so a list measured for a dock's flyout can fill the dock on an 8K screen (4,320 points).
 /// The window counts up to 4,369 points: seven such collections, as many as at an eighth, and the gaps between them then
 /// still fit in `MAX_EXTENT`.
-fn unbounded_height(ctx: &egui::Context) -> f32 {
+pub(super) fn unbounded_height(ctx: &egui::Context) -> f32 {
     let most = crate::contract::MAX_EXTENT;
     (most / 8.0).max(ctx.content_rect().height().min(most / 7.5))
 }

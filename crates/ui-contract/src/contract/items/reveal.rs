@@ -188,6 +188,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return measured;
         }
         let ctx = ui.ctx().clone();
+        if self.window.is_some() {
+            if let Revealing::Row(at) = target {
+                let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
+                self.reveal_in_window(&ctx, at, center);
+                if let Some(placed) = self.layout.take() {
+                    *layout = placed;
+                }
+            }
+            return measured;
+        }
         let (striped, tree) = (comp.items().striped, matches!(layout.nav(), craft_behavior::NavShape::Tree));
         let height_key = layout.height_cache_key();
         loop {

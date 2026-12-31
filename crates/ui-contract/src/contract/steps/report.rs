@@ -127,6 +127,7 @@ fn fill_from_pass(core: &CxCore<'_>, input: &ReportIn<'_>, access: &mut Access) 
     if access.live.is_none() {
         access.live = input.live;
     }
+    access.busy |= core.busy;
     if access.expanded.is_none() {
         access.expanded = input.expanded;
     }
