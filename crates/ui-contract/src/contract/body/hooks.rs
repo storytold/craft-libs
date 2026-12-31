@@ -238,12 +238,14 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     #[inline(never)]
     fn measured_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>) -> Vec2 {
         self.adjusted_pad = AdjustedPad::of(comp, at.scx, cx.style);
+        self.even_along = super::size::even_along::<C>(cx.style);
         self.measured_extent_in(&mut PassOf { comp, cx }, at)
     }
 
     #[inline(never)]
     fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, style: &C::Style, shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
         self.adjusted_pad = AdjustedPad::of(comp, at.scx, style);
+        self.even_along = super::size::even_along::<C>(style);
         self.pass_extent_in(&mut MeasureOf { comp, style, shown }, at)
     }
 
@@ -272,8 +274,9 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     #[inline(never)]
     fn first_line(&self, comp: &C, ctx: &Context, id: Id, height: f32) -> Option<f32> {
         let props = comp.props(Internal::new());
-        // A row given its height is not measured: its line is the middle of that height.
-        if self.centres_line(props) && props.header.is_none() && props.footer.is_none() && props.label.is_none() {
+        // A row given its height is not measured: its line is the middle of that height while its insets are even.
+        let even = self.even_along && self.footer_band <= 0.0;
+        if even && self.centres_line(props) && props.header.is_none() && props.footer.is_none() && props.label.is_none() {
             return Some(height / 2.0);
         }
         layout_memory::measured(ctx, sub(id, "first")).map(|found| found.took.y)

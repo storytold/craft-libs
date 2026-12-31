@@ -57,6 +57,12 @@ impl AdjustedPad {
     }
 }
 
+/// Whether `style`'s padding is the same above and below, so the middle of the container is the middle of its content.
+pub(super) fn even_along<C: Component>(style: &C::Style) -> bool {
+    let pad = style.metrics().padding;
+    pad.top == pad.bottom
+}
+
 /// A submenu measured at its natural size can need a shorter, vertical slot when the host places it.
 pub(super) fn submenu_in_vertical_slot(props: &ContainerProps, ctx: &Context, id: Id) -> bool {
     overlay_of(props).is_some_and(|overlay| {

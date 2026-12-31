@@ -66,6 +66,8 @@ pub(super) struct BodyHooks<'b> {
     /// The height of the band under the body that the container's own parts take this run
     /// (`Container::footer_parts`); zero without one.
     footer_band: f32,
+    /// The style's padding is the same above and below the body.
+    even_along: bool,
     /// The end region's size from this pass's measuring run; `None` without one or inside the measuring run.
     measured_end: Option<Vec2>,
     /// The trailing controls box as the measuring run found it; `None` in the measuring run and without a record this pass.
@@ -276,6 +278,7 @@ impl<'b> BodyHooks<'b> {
             measured_header: None,
             measured_footer: Vec2::ZERO,
             footer_band: 0.0,
+            even_along: true,
             measured_end: None,
             measured_controls: None,
             shown_closed: false,
