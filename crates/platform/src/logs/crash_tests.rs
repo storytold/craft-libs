@@ -747,7 +747,7 @@ fn installing_removes_old_crash_logs_and_lists_the_others() {
         let (recent, old) = (file(2), file(30));
         install("CrashTest", "1.2.3", Some(dir.clone()));
         assert!(!old.exists(), "a month old");
-        assert_eq!(log_paths(), [recent.clone()]);
+        assert_eq!(log_paths(), std::slice::from_ref(&recent));
         record("window could not be created");
         assert_eq!(log_paths(), [log_path().expect("crash log path"), recent]);
         let _ = std::fs::remove_dir_all(dir);
