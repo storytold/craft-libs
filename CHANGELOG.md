@@ -20,6 +20,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `ListRow::level_indent()` keeps the same indent for rows whose names are cut, as long as the trailing items fit
   beside it. The Actions panel sets it so the name of the action that records starts where the other names do.
 
+### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
+
+- `HostedShortcuts` answers `Ok` with the set that the user saved also when Cancel and the closing of the dialog's parent
+  come in the same pass. Before, the answer was `Cancel` and the app dropped the saved set.
+- Escape on an app tab closes the dialog when New Set, Rename, a chord in the New Shortcut field, or a conflict bar is
+  open on the hidden shortcuts page. Before, the first Escape cleared the hidden control and left the dialog open.
+- Reset All… on an app tab, and `ShortcutsDialog::review_import` while an app tab is shown, move the dialog to the
+  shortcuts page. Before, the question or the review stayed hidden, and the tabs and most buttons were disabled until
+  Escape. An import review now also announces its heading to assistive technology when it opens, and Escape closes it
+  before a New Set or Rename form under it.
+- In the command-list layout, the import review opens in place of the lists.
+- A Rename form or Delete question whose set is gone refuses the action even if another set takes the name. A Rename
+  form also keeps refusing on a second try or after an import gives another set that name.
+- A switch or copy that waits on Save Changes, and New Set with a set picked in Based on, are refused when that set is
+  gone, also when a new built-in or an imported set has its name.
+- The Import button is disabled in a read-only review.
+- The conflict bar stays hidden while a question or import review is open, and Escape closes the question or the review
+  before a chord that waits for Accept.
+- An import that is refused because there are too many sets reports `Outcome::Changed` when a set had to make way for a new
+  built-in one of the same name.
+
 ### craft-problem-report: the text of a problem report
 
 - The new crate `craft-problem-report` makes one text of a summary, sections, histories, crash entries and logs, for each

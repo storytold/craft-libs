@@ -317,7 +317,9 @@ impl<C: Component> MeasureCx<'_, C> {
     /// and one the composite keeps takes an app's `Change`s from [`with_changes`](Self::with_changes) first.
     pub fn labelled<D: Show>(&self, key: impl Hash + Debug, side: &crate::contract::SideLabel, child: &mut D, proposal: Proposal) -> Vec2 {
         let id = self.id.with(key);
-        let mut under = crate::contract::label::leaf_under(self.scope, side, child, self.enabled_size);
+        // The env the child itself is measured and shown in, which holds no command scope of the composite's own.
+        let env = crate::runtime::env::Env::of(self.ui);
+        let mut under = crate::contract::label::leaf_under((self.ui.ctx(), &env), side, child, self.enabled_size);
         // Paint's UI is already in the composite's axis order.
         under.ltr_axis = self.resolved.ltr_axis;
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&under))
