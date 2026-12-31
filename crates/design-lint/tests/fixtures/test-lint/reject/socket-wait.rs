@@ -10,7 +10,7 @@ fn a_canceled_read_ends() {
     client.shutdown(Shutdown::Both).unwrap();
     cancel_io(&client);
     assert_eq!(read.join().unwrap().unwrap(), 0);
-    assert!(other.peer_addr().is_ok());
+    other.peer_addr().unwrap();
 }
 
 #[test]

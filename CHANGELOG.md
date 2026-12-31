@@ -55,6 +55,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
   gives the mark that it has. Before, that mark stayed an empty box.
 
+### craft-design-lint: `test-lint` finds assertions that hide an error or accept every outcome
+
+- `test/lost-error` reports `assert!(result.is_ok())` when the message does not print the result, so a failure on CI does
+  not say what the error was. `design/test-lint.toml` lists the files that had such assertions, with a count for each.
+- `test/either-outcome` reports an assertion that holds for any success and also for an error, such as
+  `matches!(result, Ok(_) | Err(Error::Limit))` or `result.is_ok() || result.is_err()`.
+
 ### craft-design-lint: fewer wrong findings and fewer missed ones
 
 - `contract/dialog-id` follows a `Ui` that a branch gives to a local, a comparison of a constant with a value from

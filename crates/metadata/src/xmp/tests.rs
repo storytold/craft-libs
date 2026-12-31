@@ -440,7 +440,8 @@ fn xmp_dimensions_rejected_values_are_not_written() {
 
 #[test]
 fn malformed_inputs() {
-    assert!(parse_xmp("<a><b></a>").is_ok() || parse_xmp("<a><b></a>").is_err());
+    // An element without an end tag is closed at the end of the packet.
+    assert_eq!(parse_xmp("<a><b></a>").unwrap().metadata, Metadata::default());
     assert_eq!(parse_xmp("").unwrap().metadata, Metadata::default());
     assert_eq!(parse_xmp("not xml at all").unwrap().metadata, Metadata::default());
     let deep = "<a>".repeat(1000);

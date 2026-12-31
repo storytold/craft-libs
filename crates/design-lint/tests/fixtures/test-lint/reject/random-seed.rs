@@ -67,7 +67,7 @@ mod renamed {
     #[test]
     fn another_name_for_the_runner() {
         let config = ProptestConfig { rng_seed: RngSeed::Fixed(7), ..ProptestConfig::default() };
-        assert!(Runner::new(config).run(&(0..9), |v| check(v)).is_ok());
+        Runner::new(config).run(&(0..9), |v| check(v)).unwrap();
     }
 }
 

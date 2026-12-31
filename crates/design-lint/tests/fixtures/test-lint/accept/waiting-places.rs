@@ -490,7 +490,7 @@ mod tests {
     #[test]
     fn t() {
         for stream in listener().incoming() {
-            assert!(stream.is_ok());
+            assert!(stream.is_ok(), "{stream:?}");
         }
     }
 }

@@ -246,7 +246,18 @@
 //!   shuts another socket down before the wait, or gives a local to a thread that does not read this socket. The drop of
 //!   a lock's guard or of the test's own handle of the socket, and `Shutdown::Read` on another socket, do not count. A
 //!   cancel of a socket that no thread reads ends every read, unless both sockets come from calls that name no other local,
-//!   as in `let socket = connect();`. A shutdown in a test that names `windows` or `unix` passes.
+//!   as in `let socket = connect();`. A shutdown in a test that names `windows` or `unix` passes;
+//! - `test/lost-error`: `assert!(result.is_ok())` in test code, whose failure does not say what the error was. An
+//!   assertion passes when its message prints the result (`"{result:?}"`, `result.err()`). A message that prints only
+//!   something else, such as the name of a case, does not count. Each side of an `&&` is read, and neither side of an `||`.
+//!   The outcome of `thread.join()` or `catch_unwind(..)` passes, since the panic prints its own message. The rule does not
+//!   follow a truth value kept in a local or returned by a closure, as in `results.iter().all(|r| r.is_ok())`;
+//! - `test/either-outcome`: an assertion in test code that holds for any success and also for an error:
+//!   `matches!(result, Ok(_) | Err(Error::Limit))`, or `result.is_ok() || result.is_err()`. For an `Option`, one that
+//!   holds for `Some(_)` and for `None`, and for any value, `matches!(value, _)`. A pattern that says what the success
+//!   holds, as in `Ok(0) | Err(_)`, passes, and so do a pattern with a guard and an assertion of `!matches!(..)`. The two
+//!   sides of an `||` count together when they name the same value without a call of a method, which can give another
+//!   value each time. Neither of these two rules reads the tests inside `proptest!`.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -266,6 +277,7 @@ mod fixture_text;
 mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
+mod outcomes;
 mod private_mode;
 mod random_seed;
 mod random_source;
@@ -354,6 +366,10 @@ pub const FEATURE_OFF: &str = "test/feature-off";
 pub const REPLAY_COUNT: &str = "test/replay-count";
 /// Rule id of a test that ends a read of a socket on another thread the way only some systems do.
 pub const SOCKET_WAIT: &str = "test/socket-wait";
+/// Rule id of an assertion of a success that does not say what the error was.
+pub const LOST_ERROR: &str = "test/lost-error";
+/// Rule id of an assertion that holds for a success and for a failure.
+pub const EITHER_OUTCOME: &str = "test/either-outcome";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -380,7 +396,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 28] = [
+const FORMS: [MarkerForm; 30] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -409,9 +425,11 @@ const FORMS: [MarkerForm; 28] = [
     MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
     MarkerForm { prefix: "test/replay-count: allow", rule: TEST_MARKER, covers: "test/replay-count finding" },
     MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
+    MarkerForm { prefix: "test/lost-error: allow", rule: TEST_MARKER, covers: "test/lost-error finding" },
+    MarkerForm { prefix: "test/either-outcome: allow", rule: TEST_MARKER, covers: "test/either-outcome finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 28] = [
+const RULES: [&str; 30] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -440,6 +458,8 @@ const RULES: [&str; 28] = [
     FEATURE_OFF,
     REPLAY_COUNT,
     SOCKET_WAIT,
+    LOST_ERROR,
+    EITHER_OUTCOME,
 ];
 
 const USAGE: &str = "usage:
@@ -454,7 +474,8 @@ const USAGE: &str = "usage:
       root and do not say in a marker why they are safe, tests that never run because their target has no test
       harness, cargo test skips it or a feature they need off is always on, fixtures and scripts that a Windows
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
-      views fails, tests that end the read of a socket the way only some systems do, and crates whose FreeBSD code
+      views fails, tests that end the read of a socket the way only some systems do, assertions that fail without
+      saying what the error was or that hold for a success and for a failure, and crates whose FreeBSD code
       <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
@@ -1607,6 +1628,7 @@ impl Walk<'_> {
         if let Some(name_counters) = &self.facts.ui_rules {
             self.findings.extend(ui_rules::check(block, name_counters));
         }
+        self.findings.extend(outcomes::check(block));
         if let Some(wheel_focus) = &mut self.wheel_focus {
             wheel_focus.function(sig, block);
         }
