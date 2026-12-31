@@ -128,6 +128,11 @@ struct Rig {
     state: Rc<RefCell<State>>,
 }
 
+/// A host that runs its jobs with `jobs`.
+fn host(jobs: Arc<dyn Jobs>) -> Arc<Host> {
+    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs).build())
+}
+
 /// The panel over the font `One` of `source` with a search field, in a host that runs its jobs with `jobs`.
 fn rig(source: impl GlyphSource + 'static, jobs: Arc<dyn Jobs>) -> Rig {
     let state = Rc::new(RefCell::new(State {
@@ -143,7 +148,7 @@ fn rig(source: impl GlyphSource + 'static, jobs: Arc<dyn Jobs>) -> Rig {
         let panel = GlyphsPanel::new("Glyphs", &source, Bind::bound(family), Bind::bound(&mut style), Bind::bound(settings));
         inserted.extend(panel.can_insert(true).search(Bind::bound(search)).show(ui).activated);
     });
-    fx.host(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs).build());
+    fx.host(host(jobs));
     fx.in_room(Room::Window).settle();
     Rig { fx, state }
 }
@@ -287,7 +292,7 @@ fn enter_in_the_field_inserts_the_mark_changed_with_the_search() {
             .show(ui);
         reported.borrow_mut().extend(out.activated);
     });
-    fx.host(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(Arc::new(craft_host::InlineJobs)).build());
+    fx.host(host(Arc::new(craft_host::InlineJobs)));
     fx.in_room(Room::Window).settle();
     let field = fx.by_label(GlyphsWords::default().search.as_str()).expect("the search field");
     fx.click(&field).settle();
@@ -350,7 +355,7 @@ fn a_given_search_keeps_its_results_when_the_field_is_edited() {
             .search(Bind::given("A".to_owned()))
             .show(ui);
     });
-    fx.host(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(Arc::new(craft_host::InlineJobs)).build());
+    fx.host(host(Arc::new(craft_host::InlineJobs)));
     fx.in_room(Room::Window).settle();
     let field = fx.by_label(GlyphsWords::default().search.as_str()).expect("the search field");
     fx.click(&field).settle();
@@ -390,7 +395,7 @@ fn clear_search_empties_a_kept_field() {
             .search(Bind::kept())
             .show(ui);
     });
-    fx.host(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(Arc::new(craft_host::InlineJobs)).build());
+    fx.host(host(Arc::new(craft_host::InlineJobs)));
     fx.in_room(Room::Window).settle();
 
     let words = GlyphsWords::default();
@@ -576,7 +581,7 @@ fn typing_over_a_large_font_builds_only_the_tiles_in_view() {
     for typed in ["h", "ha", "han"] {
         rig.search(typed);
     }
-    assert!(rig.says("20,000 glyphs"), "every glyph with the name is found");
+    assert!(rig.says(&format!("{MORE} glyphs")), "every glyph with the name is found");
     assert_eq!(asked.load(Ordering::Relaxed), 1);
     assert!(described.load(Ordering::Relaxed) < MORE as usize / 2, "{} cells described", described.load(Ordering::Relaxed));
 }
