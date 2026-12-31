@@ -2,13 +2,15 @@
 //! wrapper for the system font provider, and the placement of fallback faces in the row.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use craft_behavior::stable_id;
 use egui::epaint::text::Tag;
 use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily};
 use skrifa::MetadataProvider as _;
 
 use super::FontRef;
+use super::digest::named;
 use super::stack::{cjk_ink_extent, fitted_name, into_row};
 
 /// Sets a variable face's weight axis to `weight`, within the axis's range.
@@ -65,6 +67,11 @@ impl FontProvider for RegularWeight {
         let insert = self.inner.font_for(request)?;
         Some(weighted(insert, self.weight(request.family)))
     }
+
+    fn fingerprint(&self) -> Option<u64> {
+        let inner = self.inner.fingerprint()?;
+        Some(stable_id([inner.to_le_bytes().as_slice(), format!("{:?}", self.weights).as_bytes()]))
+    }
 }
 
 fn weighted(mut insert: FontInsert, weight: u16) -> FontInsert {
@@ -92,6 +99,16 @@ pub(super) type RowFaces = Arc<RwLock<BTreeMap<FontFamily, Arc<FontData>>>>;
 struct OnBaseline {
     provider: Arc<dyn FontProvider>,
     rows: RowFaces,
+    placed: Mutex<Vec<Placed>>,
+}
+
+/// A face that was placed in the rows of a family. egui asks for each new cluster, and few faces have all of them.
+struct Placed {
+    family: FontFamily,
+    name: String,
+    found: FontData,
+    row: Option<Arc<FontData>>,
+    placed: FontInsert,
 }
 
 impl FontProvider for OnBaseline {
@@ -104,9 +121,33 @@ impl FontProvider for OnBaseline {
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
         let insert = self.provider.font_for(request)?;
         let row = self.row(request.family);
-        Some(on_baseline_insert(row.as_deref().map(|data| (request.family, data)), insert))
+        let mut placed = self.placed.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_it = |known: &Placed| {
+            let same_row = known.row.as_ref().map(Arc::as_ptr) == row.as_ref().map(Arc::as_ptr);
+            let (a, b) = (&known.found, &insert.data);
+            let same_face = known.name == insert.name && std::ptr::eq(a.bytes(), b.bytes()) && a.index == b.index && a.tweak == b.tweak;
+            same_row && same_face && known.family == *request.family
+        };
+        if let Some(known) = placed.iter().find(|known| is_it(known)) {
+            return Some(known.placed.clone());
+        }
+        let (name, found) = (insert.name.clone(), insert.data.clone());
+        let insert = on_baseline_insert(row.as_deref().map(|data| (request.family, data)), insert);
+        if placed.len() >= MAX_PLACED {
+            placed.clear();
+        }
+        placed.push(Placed { family: request.family.clone(), name, found, row, placed: insert.clone() });
+        Some(insert)
+    }
+
+    /// The rows that faces are fitted to are not told: they come from the definitions of the context.
+    fn fingerprint(&self) -> Option<u64> {
+        self.provider.fingerprint()
     }
 }
+
+/// The most faces kept as they were placed. Each is a font that text on screen uses in a family.
+const MAX_PLACED: usize = 256;
 
 impl OnBaseline {
     fn row(&self, family: &FontFamily) -> Option<Arc<FontData>> {
@@ -136,7 +177,7 @@ fn on_baseline_insert(row: Option<(&FontFamily, &FontData)>, mut insert: FontIns
 
 /// Wraps `provider` to put text faces on the baseline and fit CJK faces to the configured rows in `rows`.
 pub(super) fn on_baseline(provider: Arc<dyn FontProvider>, rows: RowFaces) -> Arc<dyn FontProvider> {
-    Arc::new(OnBaseline { provider, rows })
+    Arc::new(OnBaseline { provider, rows, placed: Mutex::default() })
 }
 
 /// Whether a face draws text rather than emoji or symbols: it has no colour glyphs, and neither
@@ -209,6 +250,14 @@ impl FaceList {
         self.faces.iter().map(|(name, data)| (name.as_str(), data))
     }
 
+    /// Whether both lists have the same files in the same places. A copy of a file counts as another file.
+    pub(super) fn is_same(&self, other: &Self) -> bool {
+        let same = |a: &FontData, b: &FontData| std::ptr::eq(a.bytes(), b.bytes()) && a.index == b.index && a.tweak == b.tweak;
+        self.chains == other.chains
+            && self.faces.len() == other.faces.len()
+            && self.faces.iter().all(|(name, data)| other.faces.get(name).is_some_and(|other| same(data, other)))
+    }
+
     /// Removes the face called `name` and drops it from every chain.
     pub fn remove(&mut self, name: &str) {
         self.faces.remove(name);
@@ -229,6 +278,11 @@ impl FontProvider for FaceList {
             self.chain_of(request.family).iter().filter_map(|name| Some((name, self.faces.get(name)?))).filter(|(_, data)| has_char(data, first));
         let (name, data) = faces.clone().find(|(_, data)| rest.iter().all(|&c| has_char(data, c))).or_else(|| faces.clone().next())?;
         Some(FontInsert::new(name, data.clone(), vec![InsertFontFamily { family: request.family.clone(), priority: FontPriority::Lowest }]))
+    }
+
+    fn fingerprint(&self) -> Option<u64> {
+        let faces = self.faces.iter().map(|(name, data)| named(name, data));
+        Some(stable_id([format!("{:?}", self.chains).into_bytes()].into_iter().chain(faces)))
     }
 }
 

@@ -4,8 +4,8 @@ use craft_behavior::row_plan::MAX_PLAN_DEPTH;
 use craft_behavior::testing::MonospaceMeasure;
 use craft_behavior::{
     BlockExtent, ContentHash, ExtentCache, ExtentCacheError, ExtentKey, FacesNow, FixedPart, FlowItem, Insets, KeyMismatch, KeyedExtent, MeasureId,
-    MeasureParts, MemoryExtentCache, NestedBlocks, PartKey, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec,
-    TextWrap,
+    MeasureParts, MemoryExtentCache, NestedBlocks, PartKey, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, TextExtent, TextMeasure, TextSpan,
+    TextSpec, TextWrap,
 };
 use craft_i18n::Direction;
 use craft_theme::{LetterCase, TypeRole, TypeTokens};
@@ -969,6 +969,6 @@ fn bytes_that_are_no_saved_cache_are_refused() {
         }
         changed.truncate(10 + draws.upto(body.len()));
         // Any answer but a panic; what is kept is never more than the bytes hold.
-        assert!(read(&signed(&changed)).unwrap_or(0) <= body.len() / 20);
+        assert!(read(&signed(&changed)).unwrap_or(0) <= body.len() / 28);
     }
 }
