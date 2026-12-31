@@ -246,7 +246,18 @@
 //!   shuts another socket down before the wait, or gives a local to a thread that does not read this socket. The drop of
 //!   a lock's guard or of the test's own handle of the socket, and `Shutdown::Read` on another socket, do not count. A
 //!   cancel of a socket that no thread reads ends every read, unless both sockets come from calls that name no other local,
-//!   as in `let socket = connect();`. A shutdown in a test that names `windows` or `unix` passes.
+//!   as in `let socket = connect();`. A shutdown in a test that names `windows` or `unix` passes;
+//! - `test/hidden-error`: `assert!(result.is_ok())`, a `debug_assert!` or a `prop_assert!` that fails without the error.
+//!   Each operand of an outer `&&` counts. The assertion passes when its message shows the result by its name
+//!   (`"{result:?}"`, or `"{:?}", result.err()`). The same call in the message runs again and can return another error, so
+//!   it does not count. The result of `catch_unwind(..)` or of the `join()` of a thread passes, also through a local,
+//!   since the message of the panic is in the log already. So does a test with `#[should_panic]`. The rule reads the
+//!   functions of a `proptest!`, and skips other macros whose arguments it cannot read as expressions;
+//! - `test/program-path`: `env!("CARGO_BIN_EXE_my-tool")` or `option_env!` of it, the path of a program of the package on
+//!   the machine that compiled the test. Tests that run from an archive on another machine do not find it there. It passes
+//!   as the fallback of a lookup of the same program at run time: in a function that names its `NEXTEST_BIN_EXE_` variable,
+//!   reads its `CARGO_BIN_EXE_` one with `var(..)` or `var_os(..)` or calls `resolve_binary(..)` of `craft_testkit::bin`, in
+//!   one that calls such a function of the file, and in a constant that such a function names.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -265,8 +276,10 @@ mod feature_off;
 mod fixture_text;
 mod freebsd_lint;
 mod held_folder;
+mod hidden_error;
 mod logged_credential;
 mod private_mode;
+mod program_path;
 mod random_seed;
 mod random_source;
 mod replay_count;
@@ -354,6 +367,10 @@ pub const FEATURE_OFF: &str = "test/feature-off";
 pub const REPLAY_COUNT: &str = "test/replay-count";
 /// Rule id of a test that ends a read of a socket on another thread the way only some systems do.
 pub const SOCKET_WAIT: &str = "test/socket-wait";
+/// Rule id of an assertion that a result is `Ok`, which fails without its error.
+pub const HIDDEN_ERROR: &str = "test/hidden-error";
+/// Rule id of a test that finds a program of its package only where Cargo compiled it.
+pub const PROGRAM_PATH: &str = "test/program-path";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -380,7 +397,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 28] = [
+const FORMS: [MarkerForm; 30] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -409,9 +426,11 @@ const FORMS: [MarkerForm; 28] = [
     MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
     MarkerForm { prefix: "test/replay-count: allow", rule: TEST_MARKER, covers: "test/replay-count finding" },
     MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
+    MarkerForm { prefix: "test/hidden-error: allow", rule: TEST_MARKER, covers: "test/hidden-error finding" },
+    MarkerForm { prefix: "test/program-path: allow", rule: TEST_MARKER, covers: "test/program-path finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 28] = [
+const RULES: [&str; 30] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -440,6 +459,8 @@ const RULES: [&str; 28] = [
     FEATURE_OFF,
     REPLAY_COUNT,
     SOCKET_WAIT,
+    HIDDEN_ERROR,
+    PROGRAM_PATH,
 ];
 
 const USAGE: &str = "usage:
@@ -454,8 +475,9 @@ const USAGE: &str = "usage:
       root and do not say in a marker why they are safe, tests that never run because their target has no test
       harness, cargo test skips it or a feature they need off is always on, fixtures and scripts that a Windows
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
-      views fails, tests that end the read of a socket the way only some systems do, and crates whose FreeBSD code
-      <root>/.github/workflows/freebsd.yml does not lint.
+      views fails, tests that end the read of a socket the way only some systems do, assertions that a result is Ok
+      which fail without its error, tests that find a program of their package only where it was compiled, and crates
+      whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -717,6 +739,7 @@ impl FileScan {
         facts.limits = src.contains("Duration").then(|| short_limit::Declared::of(tree));
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
+        facts.asks_is_ok = src.contains("is_ok");
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
         let (unrun, unrun_functions) = harness::check(tree, file.gap);
         outside_tests.extend(unrun);
@@ -733,6 +756,9 @@ impl FileScan {
         }
         if socket_wait::applies(src) {
             outside_tests.extend(socket_wait::check(tree, file.test_systems));
+        }
+        if program_path::applies(src) {
+            outside_tests.extend(program_path::check(tree));
         }
         if src.contains("MemoView") {
             outside_tests.extend(replay_count::check(tree));
@@ -862,6 +888,8 @@ struct FileFacts {
     atomic_writes: Option<AtomicWrites>,
     /// The durations and the parameters for limits that the file declares; `None` when it names no `Duration`.
     limits: Option<short_limit::Declared>,
+    /// Whether the file can break `test/hidden-error`.
+    asks_is_ok: bool,
 }
 
 impl FileFacts {
@@ -933,6 +961,7 @@ impl FileFacts {
             ui_rules: None,
             atomic_writes: None,
             limits: None,
+            asks_is_ok: false,
         }
     }
 }
@@ -1521,6 +1550,9 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+        if self.facts.asks_is_ok && m.mac.path.segments.last().is_some_and(|name| name.ident == "proptest") {
+            self.findings.extend(hidden_error::properties(m.mac.tokens.clone()));
+        }
         if let Some(name) = &m.ident {
             let mut body = Body::default();
             body.tokens(m.mac.tokens.clone());
@@ -1609,6 +1641,10 @@ impl Walk<'_> {
         }
         if let Some(wheel_focus) = &mut self.wheel_focus {
             wheel_focus.function(sig, block);
+        }
+        // A test with `#[should_panic]` can want the assertion to fail.
+        if self.facts.asks_is_ok && !attrs.iter().any(|a| a.path().is_ident("should_panic")) {
+            self.findings.extend(hidden_error::check(block));
         }
         let mut body = Body::default();
         body.visit_block(block);

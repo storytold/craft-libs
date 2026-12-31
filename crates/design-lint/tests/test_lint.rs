@@ -9,14 +9,14 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT,
-    NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER,
-    SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
-    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, HIDDEN_ERROR, LOGGED_CREDENTIAL,
+    NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROGRAM_PATH, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP,
+    SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER,
+    WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 16] = [
+const RULES: [(&str, &str, &[usize]); 18] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
@@ -40,6 +40,8 @@ const RULES: [(&str, &str, &[usize]); 16] = [
     (SYSTEM_HELPER, "system-helper.rs", &[3, 16, 19, 32, 43]),
     (REPLAY_COUNT, "replay-count.rs", &[27, 49, 66]),
     (SOCKET_WAIT, "socket-wait.rs", &[12, 27, 28, 41, 50]),
+    (HIDDEN_ERROR, "hidden-error.rs", &[5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 31, 33, 38, 39, 45]),
+    (PROGRAM_PATH, "program-path.rs", &[3, 7, 13, 21, 27]),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
 
@@ -3069,6 +3071,65 @@ fn the_freebsd_workflow_must_be_utf8() {
         matches!(error, Error::Io { path: ref found, ref source } if *found == path && source.kind() == std::io::ErrorKind::InvalidData),
         "{error:?}"
     );
+}
+
+/// The code that ships may assert that a result is `Ok`, and a marker with a reason exempts a test.
+#[test]
+fn a_hidden_error_counts_in_test_code_without_a_marker() {
+    let hidden = "    assert!(parse(1).is_ok());\n";
+    let shipped = format!("fn ships() {{\n{hidden}}}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{\n    {hidden}    }}\n}}\n");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &shipped), [(HIDDEN_ERROR, 8)]);
+    let test = |marker: &str| format!("#[test]\nfn t() {{\n{marker}{hidden}}}\n");
+    assert_eq!(hits(&test("    // test/hidden-error: allow(the error is `()`)\n"), &[]), []);
+    assert_eq!(hits(&test("    // test/hidden-error: allow()\n"), &[]), [(TEST_MARKER, 3), (HIDDEN_ERROR, 4)]);
+}
+
+/// The message of a finding names what the assertion can show.
+#[test]
+fn a_hidden_error_says_what_to_show() {
+    let messages = |body: &str| -> Vec<String> {
+        let src = format!("#[test]\nfn t() {{\n    {body}\n}}\n");
+        analyze_tests(&src, Path::new("crates/x/tests/it/t.rs"), true, &|_| true).into_iter().map(|f| f.message).collect()
+    };
+    let [named]: [String; 1] = messages("assert!(done.results[0].is_ok());").try_into().unwrap();
+    assert!(named.contains("`done.results[0].unwrap()`"), "{named}");
+    let [call]: [String; 1] = messages("assert!(parse(1).is_ok());").try_into().unwrap();
+    assert!(call.contains("into a local"), "{call}");
+}
+
+/// A program is found at run time by the function itself, by one that it calls, or beside the constant that it names.
+#[test]
+fn the_path_of_a_program_from_the_build_needs_a_lookup_at_run_time() {
+    let with = |program: &str, lookup: &str| {
+        format!(
+            "const BUILT: &str = env!(\"CARGO_BIN_EXE_{program}\");\nfn tool() -> PathBuf {{\n    {lookup}\n}}\n#[test]\nfn t() {{\n    \
+             assert_eq!(run(tool()), 0);\n}}\n"
+        )
+    };
+    for (program, lookup) in [
+        ("tool", "var_os(\"NEXTEST_BIN_EXE_tool\").map_or(BUILT.into(), PathBuf::from)"),
+        ("tool", "var(\"CARGO_BIN_EXE_tool\").map_or(BUILT.into(), PathBuf::from)"),
+        ("tool", "resolve_binary(\"tool\", Some(BUILT)).unwrap()"),
+        ("cli-tool", "var_os(\"NEXTEST_BIN_EXE_cli-tool\").map_or(BUILT.into(), PathBuf::from)"),
+        ("cli-tool", "var_os(\"NEXTEST_BIN_EXE_cli_tool\").map_or(BUILT.into(), PathBuf::from)"),
+        ("cli_tool", "var_os(\"NEXTEST_BIN_EXE_cli_tool\").map_or(BUILT.into(), PathBuf::from)"),
+    ] {
+        assert_eq!(hits(&with(program, lookup), &[]), [], "{program}: {lookup}");
+    }
+    for (program, lookup) in [
+        ("tool", "BUILT.into()"),
+        ("tool", "var_os(\"NEXTEST_BIN_EXE_other\").map_or(BUILT.into(), PathBuf::from)"),
+        ("tool", "var_os(\"TOOL\").map_or(BUILT.into(), PathBuf::from)"),
+        ("cli_tool", "var_os(\"NEXTEST_BIN_EXE_cli-tool\").map_or(BUILT.into(), PathBuf::from)"),
+        ("cli-tool", "var_os(\"CARGO_BIN_EXE_cli_tool\").map_or(BUILT.into(), PathBuf::from)"),
+        ("cli_tool", "resolve_binary(\"cli-tool\", Some(BUILT)).unwrap()"),
+        ("tool", "var_os(\"TOOL\").expect(\"NEXTEST_BIN_EXE_tool is not set\").into()"),
+        ("tool", "var_os(\"TOOL\").expect(\"NEXTEST_BIN_EXE_{tool} is not set\").into()"),
+    ] {
+        assert_eq!(hits(&with(program, lookup), &[]), [(PROGRAM_PATH, 1)], "{program}: {lookup}");
+    }
+    let marked = "// test/program-path: allow(only the name of the file is read)\nconst BUILT: &str = env!(\"CARGO_BIN_EXE_tool\");\n";
+    assert_eq!(hits(marked, &[]), []);
 }
 
 /// The repository's own test code stays within `design/test-lint.toml`. CI runs the same check on every pull request

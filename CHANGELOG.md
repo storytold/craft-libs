@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `test-lint` finds assertions that hide an error and tests that need the build machine
+
+- `test/hidden-error` reports `assert!(result.is_ok())` when a failure does not show the error. Call `unwrap()`, or show
+  the result in the message.
+- `test/program-path` reports a test that starts a program of its package through `env!("CARGO_BIN_EXE_my-tool")` alone.
+  Use `craft_testkit::bin_path!("my-tool")`, which also finds the program when the tests run on another machine.
+- A repository with a `design/test-lint.toml` records the sites it has with
+  `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
+
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
 - `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
