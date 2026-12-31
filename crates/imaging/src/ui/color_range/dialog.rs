@@ -130,7 +130,11 @@ impl Pass {
 
     /// A whole-number slider row over `range`, enabled or not.
     fn slider(&mut self, ui: &mut Ui, (label, tip): (&Label, &Label), value: f64, scale: Scale, enabled: bool, set: fn(&mut ColorRangeValue, f64)) {
-        let mut field = SliderField::new(label.clone(), Bind::given(value), scale.range).step(1.0).enabled(enabled).tooltip(tip.clone());
+        let mut field = SliderField::new(label.clone(), Bind::given(value), scale.range)
+            .step(1.0)
+            .enabled(enabled)
+            .tooltip(tip.clone())
+            .controls_tooltip(tip.clone());
         if scale.percent {
             field = field.unit_kind(UnitKind::Percent);
         }
@@ -174,6 +178,14 @@ fn texture(ctx: &egui::Context, source: &dyn RasterSource, kind: &'static str) -
         image
     });
     SizedTexture::new(id, Vec2::new(width as f32, height as f32))
+}
+
+/// Keep the whole choice readable on hover even when the face elides its label.
+fn choice_tip<T: PartialEq>(entries: &[Entry<T>], current: &T, help: &Label) -> Label {
+    let Some(entry) = entries.iter().find(|entry| entry.value() == Some(current)) else {
+        return help.clone();
+    };
+    format!("{}\n{}", entry.label().as_str(), help.as_str()).into()
 }
 
 /// The Select's entries, in Photoshop's order.
@@ -250,7 +262,10 @@ impl<'a> ColorRangeDialog<'a> {
 
             Field::new(words.select.clone()).show(ui, |ui, _| {
                 let entries = select_entries(&words);
-                let events = Select::new(words.select.clone(), Bind::given(now.select), &entries).tooltip(words.select_tip.clone()).show(ui).events;
+                let events = Select::new(words.select.clone(), Bind::given(now.select), &entries)
+                    .tooltip(choice_tip(&entries, &now.select, &words.select_tip))
+                    .show(ui)
+                    .events;
                 pass.lift(events, |value, select| value.select = select);
             });
             let events = Checkbox::new(Bind::given(now.localized)).label(words.localized.clone()).enabled(c.sampling).show(ui).events;
@@ -359,7 +374,7 @@ impl<'a> ColorRangeDialog<'a> {
                             Entry::new(PreviewMode::QuickMask, preview_words.quick_mask.clone()),
                         ];
                         picked_preview = Select::new(words.selection_preview.clone(), Bind::given(preview_mode), &modes)
-                            .tooltip(words.preview_tip.clone())
+                            .tooltip(choice_tip(&modes, &preview_mode, &words.preview_tip))
                             .show(ui)
                             .value()
                             .copied();
