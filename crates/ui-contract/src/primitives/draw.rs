@@ -11,6 +11,7 @@ use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
 use crate::runtime::egui::{LayerId, areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
+use craft_behavior::Axis;
 use craft_i18n::Direction;
 use craft_theme::Srgba;
 use egui::emath::{GuiRounding as _, Rot2, TSTransform};
@@ -889,12 +890,19 @@ impl<'a> Draw<'a> {
     /// Paints `count` upright ticks of `look` centred on `centre`, side by side on a level line, `gap` points apart and
     /// `across` points tall (`Rule::ticks`): a grip's row of marks, `count` of them at every display scale.
     pub fn grip_ticks(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32) {
+        self.grip_ticks_along(look, Axis::X, centre, count, gap, across);
+    }
+
+    /// [`grip_ticks`](Self::grip_ticks) on a line along `axis`, with upright ticks side by side on `Axis::X` and level
+    /// ticks one above the other on `Axis::Y`, as a grip at the start of a row shows them.
+    pub fn grip_ticks_along(&self, look: &crate::style::RuleLook, axis: Axis, centre: Pos2, count: u16, gap: f32, across: f32) {
         let ppp = self.painter.pixels_per_point().max(f32::EPSILON);
         let (side, gap_px) = (look.width.pixels(ppp), (gap * ppp).round().max(1.0));
         // The run `Rule::ticks` fits exactly `count` marks into: their sides, the gaps between them and the one free
         // pixel it keeps.
         let length = f32::from(count) * side + f32::from(count.saturating_sub(1)) * gap_px + 1.0;
-        let half = egui::vec2(length / ppp / 2.0, 0.0);
+        let direction = if axis == Axis::Y { Vec2::Y } else { Vec2::X };
+        let half = direction * (length / ppp / 2.0);
         self.ticked_rule_with(look, centre - half, centre + half, gap, across);
     }
 
