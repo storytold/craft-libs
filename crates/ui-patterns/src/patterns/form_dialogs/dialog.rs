@@ -1086,7 +1086,8 @@ impl<'a> ParamDialog<'a> {
             // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
             // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
             // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
-            rows.as_ref().is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none())
+            // An entry a row took as invalid holds them the same way.
+            rows.as_ref().is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none() && rows.invalid_entry.is_none())
                 && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
         });
 
@@ -1215,6 +1216,8 @@ enum RowAlert {
     OutOfRange(RangeAlert),
     /// OK was pressed over the row's emptied text ([`Param::alert_when_empty`]).
     Emptied(RangeAlert),
+    /// A row took a typed fraction or text that is no number as an invalid entry ([`Param::strict_whole`]).
+    Invalid(RangeAlert),
 }
 
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
@@ -2637,14 +2640,19 @@ impl HostedParamDialog {
         self.requests.take_listing()
     }
 
-    /// The range alert of a value typed past a row's range and clamped, or the invalid-entry alert of an OK over a
-    /// row's emptied text ([`Param::alert_when_empty`]), worded and titled ([`ParamDialog::alert_title`]), once: the
-    /// host opens it.
+    /// The range alert of a value typed past a row's range and clamped, the invalid-entry alert of an OK over a
+    /// row's emptied text ([`Param::alert_when_empty`]), or the invalid-entry alert of a fraction or of text that is
+    /// no number typed into a row that reports them ([`Param::strict_whole`]), worded and titled
+    /// ([`ParamDialog::alert_title`]), once: the host opens it.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
         let (title, alert, env) = self.row_alert.take()?;
         Some(match alert {
             RowAlert::OutOfRange(alert) => Alert::range(title, &alert, &env),
             RowAlert::Emptied(alert) => Alert::invalid_entry(title, &alert, &env),
+            // Text that is no number left the row its value (`typed` is `kept`, or neither is a number); a fraction
+            // was cut to the whole number beside it.
+            RowAlert::Invalid(alert) if alert.typed == alert.kept || alert.typed.is_nan() => Alert::invalid_entry(title, &alert, &env),
+            RowAlert::Invalid(alert) => Alert::invalid_closest(title, &alert, &env),
         })
     }
 
@@ -2916,8 +2924,9 @@ impl StackDialog for HostedParamDialog {
         }
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);
-            if let Some(alert) = rows.out_of_range {
-                self.row_alert = Some((alert_title.clone(), RowAlert::OutOfRange(alert), Env::of(ui)));
+            let raised = rows.out_of_range.map(RowAlert::OutOfRange).or(rows.invalid_entry.map(RowAlert::Invalid));
+            if let Some(alert) = raised {
+                self.row_alert = Some((alert_title.clone(), alert, Env::of(ui)));
             }
         }
         if let Some(alert) = shown.emptied {

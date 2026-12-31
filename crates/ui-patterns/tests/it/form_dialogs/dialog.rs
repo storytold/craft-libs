@@ -2403,6 +2403,113 @@ fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
     );
 }
 
+/// A whole-pixel width that reports invalid entries beside a whole-only one that rounds (photocraft#26903).
+fn stroke(fields: &mut DialogFields) -> ParamDialog<'_> {
+    use craft_ui::runtime::env::LengthUnits;
+    let pixels = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let params = vec![
+        Param::new("width", "Width", ParamKind::number(Some(1.0), Some(250.0), 5.0, 1.0, 0)).length(pixels).strict_whole(),
+        Param::new("rounded", "Rounded", ParamKind::number(Some(1.0), Some(250.0), 5.0, 1.0, 0)).length(pixels).whole_only(),
+        // A strict row whose bare numbers are millimetres and whose alerts leave the unit out.
+        Param::new("spread", "Spread", ParamKind::number(Some(1.0), Some(250.0), 5.0, 1.0, 0))
+            .length(pixels.bare_in(UnitKind::Millimetres))
+            .strict_whole()
+            .alert_without_unit(),
+    ];
+    ParamDialog::new("stroke", "Stroke", params).values(Bind::bound(fields))
+}
+
+// A strict whole row cuts a typed fraction and puts the old value back for letters, each with the invalid-entry alert
+// over the whole-number range, and the committing Enter leaves the dialog open. A typed unit converts to whole pixels
+// with no alert, and a number past the range still gets the range alert. A whole-only row beside it keeps rounding
+// with the range alert.
+#[trial]
+fn a_strict_whole_row_reports_fractions_and_letters_as_invalid_entries() {
+    use craft_ui::dialog::{HostedAlert, StackDialog as _};
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "stroke", DialogFields::new(), stroke));
+    fixture.idle(6);
+    let enter = |fixture: &mut Fixture, label: &str, text: &str, key: Key| {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(key, Modifiers::NONE).settle();
+    };
+    let number = |key: &str| on_dialog(&host, |dialog| dialog.fields().number(key)).flatten();
+    // The message of the alert the dialog holds; `None` when it holds none.
+    let alert = || {
+        let alert = on_dialog(&host, HostedParamDialog::take_range_alert).flatten()?;
+        let fields = HostedAlert::new(alert).json_fields()?;
+        fields["message"].as_str().map(str::to_owned)
+    };
+    let is_invalid = |message: &Option<String>| message.as_deref().is_some_and(|text| text.starts_with("Invalid numeric entry"));
+    let answered = || host.borrow_mut().take_keyed::<HostedParamDialog>().is_some();
+
+    enter(&mut fixture, "Width", "12.5", Key::Tab);
+    assert_eq!(number("width"), Some(12.0), "the fraction is cut, not rounded");
+    let cut = alert();
+    assert!(is_invalid(&cut), "the cut fraction is an invalid entry: {cut:?}");
+    let packed: String = cut.iter().flat_map(|text| text.split_whitespace()).collect();
+    assert!(packed.contains("integerbetween1") && packed.contains("and250"), "the alert names the whole-number range: {cut:?}");
+    assert_eq!(alert(), None, "the alert is taken once");
+
+    enter(&mut fixture, "Width", "abc", Key::Tab);
+    assert_eq!(number("width"), Some(12.0), "letters put the value back");
+    let letters = alert();
+    assert!(is_invalid(&letters), "letters are an invalid entry: {letters:?}");
+    let says = |message: &Option<String>, word: &str| message.as_deref().is_some_and(|text| text.contains(word));
+    assert!(says(&cut, "Closest") && says(&letters, "Previous"), "each alert says which value the field has: {cut:?}, {letters:?}");
+
+    for (typed, pixels) in [("1 cm", 28.0), ("4 cm", 113.0), ("3 in", 216.0), ("20 pt", 20.0)] {
+        enter(&mut fixture, "Width", typed, Key::Tab);
+        assert_eq!((number("width"), alert()), (Some(pixels), None), "{typed} converts to whole pixels with no alert");
+    }
+
+    enter(&mut fixture, "Width", "300", Key::Tab);
+    assert_eq!(number("width"), Some(250.0), "a number past the range is clamped");
+    let range = alert();
+    assert!(range.is_some() && !is_invalid(&range), "with the range alert: {range:?}");
+
+    enter(&mut fixture, "Rounded", "12.5", Key::Tab);
+    assert_eq!(number("rounded"), Some(13.0), "a whole-only row still rounds");
+    let rounded = alert();
+    assert!(rounded.is_some() && !is_invalid(&rounded), "with the range alert: {rounded:?}");
+    enter(&mut fixture, "Rounded", "abc", Key::Tab);
+    assert_eq!((number("rounded"), alert()), (Some(13.0), None), "and stays silent over letters");
+
+    for (typed, kept) in [("7.9", 7.0), ("abc", 7.0)] {
+        enter(&mut fixture, "Width", typed, Key::Enter);
+        assert!(!answered(), "Enter on {typed} answers nothing");
+        assert_eq!(number("width"), Some(kept), "the dialog stays open with {kept} for {typed}");
+        assert!(is_invalid(&alert()), "the open dialog holds the invalid-entry alert for {typed}");
+    }
+    // A number the row applied while it was typed does not outlive the letters typed after it.
+    for key in [Key::Enter, Key::Tab] {
+        let field = fixture.by_label("Width").expect("the Width field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("31").settle();
+        fixture.type_text("abc").key(key, Modifiers::NONE).settle();
+        assert_eq!(number("width"), Some(7.0), "the value from before the edit is back, not the 31 typed on the way ({key:?})");
+        assert!(is_invalid(&alert()), "with the invalid-entry alert ({key:?})");
+    }
+
+    // A bare number in a row whose bare numbers are another unit is converted like one typed with that unit, and the
+    // row's alert options word the invalid entry as they word its range.
+    enter(&mut fixture, "Spread", "10 mm", Key::Tab);
+    let named = (number("spread"), alert());
+    enter(&mut fixture, "Spread", "5 px", Key::Tab);
+    enter(&mut fixture, "Spread", "10", Key::Tab);
+    assert_eq!((number("spread"), alert()), named, "a bare 10 converts as 10 mm does");
+    assert_eq!(named.1, None, "with no alert");
+    enter(&mut fixture, "Spread", "12.5 px", Key::Tab);
+    let unitless = alert();
+    assert!(is_invalid(&unitless) && !says(&unitless, "px") && says(&cut, "px"), "the alert leaves the unit out: {unitless:?}, {cut:?}");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(answered(), "the next Enter answers OK");
+}
+
 /// Warp Text (photocraft#32429): a range row that alerts when empty beside one that does not.
 fn bend(fields: &mut DialogFields) -> ParamDialog<'_> {
     let range = || ParamKind::range(-100.0, 100.0, 50.0, craft_ui::value_drag::SliderScale::Linear);
