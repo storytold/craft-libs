@@ -8206,6 +8206,8 @@ Breaking (migrate as shown):
 
 - A click on the preset field while its list is open now closes it. The press gave the field the focus, the list closed
   for the focus leaving, and the release of the same click opened it again.
+- `Dismiss::focus_left` no longer closes a layer while a press on its opener holds the focus. If the click does not close
+  the layer, or the button comes up off the opener, it closes in the pass after the release.
 
 ### craft-ui-contract: inert components
 

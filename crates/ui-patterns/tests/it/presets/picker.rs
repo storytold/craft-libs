@@ -438,6 +438,20 @@ fn a_second_click_on_the_field_closes_its_popover() {
         assert_eq!(host.borrow().open, expected, "the click turns the popover over");
         assert_eq!(fixture.by_role(Role::DIALOG).is_empty(), !expected, "and the popover shows as the field says");
     }
+
+    // A press that leaves the field before the release is no click: the popover closes for the focus it took.
+    fixture.frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at)]);
+    fixture.idle(3);
+    assert!(host.borrow().open, "a click opens it again");
+    let away = pos2(790.0, 590.0);
+    fixture.frame(vec![press(at)]);
+    fixture.idle(3);
+    assert!(host.borrow().open, "the held press leaves it open");
+    fixture.frame(vec![moved(away)]).frame(vec![release(away)]);
+    assert!(fixture.repaint_requested(), "the release asks for the frame that closes it");
+    fixture.settle();
+    assert!(!host.borrow().open, "a press released off the field closes the popover");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "and it no longer shows");
 }
 
 /// The host of a card picker: its value and how often each end part reported.
