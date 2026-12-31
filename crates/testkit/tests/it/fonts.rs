@@ -430,7 +430,7 @@ fn rename_accepts_an_empty_table_inside_name_or_head() {
         let mut empty = font.clone();
         set32(&mut empty, record + 8, inside as u32);
         set32(&mut empty, record + 12, 0);
-        assert!(rename_family(&empty, FROM, TO).is_ok(), "an empty table at {inside} shares no bytes");
+        rename_family(&empty, FROM, TO).unwrap_or_else(|e| panic!("an empty table at {inside} shares no bytes: {e:?}"));
     }
 }
 

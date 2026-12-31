@@ -765,7 +765,7 @@ mod tests {
         let limits = Limits { max_manifest_bytes: text.len() - 1, ..Limits::default() };
         assert!(matches!(Manifest::parse_with_limits(&text, &limits), Err(ManifestError::TooLarge { .. })));
         let limits = Limits { max_manifest_bytes: text.len(), ..Limits::default() };
-        assert!(Manifest::parse_with_limits(&text, &limits).is_ok());
+        Manifest::parse_with_limits(&text, &limits).unwrap();
 
         let scratch = Scratch::new();
         let path = scratch.write("corpus.tsv", text.as_bytes());

@@ -1275,7 +1275,7 @@ mod tests {
         let d = Scratch::new("found-name");
         script(d.path(), "qpdf", "echo 'qpdf version 11.9.0'");
         let found = || find_on(d.path(), "qpdf", "--version", ProbeLimits::VERSION);
-        assert!(outcome(found(), "PDFCRAFT_ORACLES_REQUIRED").is_ok());
+        outcome(found(), "PDFCRAFT_ORACLES_REQUIRED").unwrap();
         let decided = outcome(found(), "CRAFT=REQUIRED");
         assert!(matches!(decided, Err(Outcome::Fail(ref m)) if m.contains("cannot name a variable")), "{decided:?}");
     }

@@ -1258,30 +1258,6 @@
 ["crates/svg/tests/roundtrip.rs"]
 "test/hidden-error" = 1
 
-["crates/testkit/src/corpus.rs"]
-"test/hidden-error" = 1
-
-["crates/testkit/src/fixtures.rs"]
-"test/hidden-error" = 2
-
-["crates/testkit/src/image/tests.rs"]
-"test/hidden-error" = 14
-
-["crates/testkit/src/oracle.rs"]
-"test/hidden-error" = 1
-
-["crates/testkit/src/process.rs"]
-"test/hidden-error" = 2
-
-["crates/testkit/src/rng.rs"]
-"test/hidden-error" = 4
-
-["crates/testkit/src/temp.rs"]
-"test/hidden-error" = 1
-
-["crates/testkit/tests/it/fonts.rs"]
-"test/hidden-error" = 1
-
 ["crates/texture/src/dds.rs"]
 "test/hidden-error" = 1
 

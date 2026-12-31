@@ -409,7 +409,7 @@ mod tests {
     fn wrong_owner_or_public_mode_is_rejected() {
         let path = Path::new("folder");
         let private = Entry { is_dir: true, is_symlink: false, mode: Some(0o40700), owner: Some(1000) };
-        assert!(check(path, private, || Ok(Some(1000))).is_ok());
+        check(path, private, || Ok(Some(1000))).unwrap();
         for mode in [0o40750, 0o40705, 0o40777] {
             let err = check(path, Entry { mode: Some(mode), ..private }, || Ok(Some(1000))).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");

@@ -714,7 +714,7 @@ mod tests {
         drop(first.0);
         assert!(LIVE.reserve(4, Duration::ZERO).is_err(), "one free slot is not enough for a run");
         drop(first.1);
-        assert!(LIVE.reserve(4, Duration::ZERO).is_ok(), "dropped slots must be reusable");
+        LIVE.reserve(4, Duration::ZERO).expect("dropped slots must be reusable");
     }
 
     #[test]
@@ -849,10 +849,8 @@ mod tests {
         let result = wait_for_exit_with_clock(&mut child, Some(deadline), || observed, exit, |_| panic!("the deadline already passed"));
         kill_and_reap(&mut child, &Observed::default()).unwrap();
         assert!(matches!(result, Err(None)), "{result:?}");
-        assert!(
-            wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || deadline, exit, |_| panic!("the child already exited"))
-                .is_ok()
-        );
+        wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || deadline, exit, |_| panic!("the child already exited"))
+            .unwrap();
     }
 
     #[test]

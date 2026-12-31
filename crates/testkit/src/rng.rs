@@ -237,10 +237,10 @@ mod tests {
     fn zero_seed_is_rejected() {
         assert_eq!(XorShift64::new(0), Err(SeedError::ZeroSeed));
         assert_eq!(XorShift64Star::new(0), Err(SeedError::ZeroSeed));
-        assert!(XorShift64::new(1).is_ok());
-        assert!(XorShift64Star::new(1).is_ok());
-        assert!(XorShift64::new(u64::MAX).is_ok());
-        assert!(XorShift64Star::new(u64::MAX).is_ok());
+        for seed in [1, u64::MAX] {
+            XorShift64::new(seed).unwrap();
+            XorShift64Star::new(seed).unwrap();
+        }
     }
 
     #[test]

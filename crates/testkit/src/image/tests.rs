@@ -157,7 +157,7 @@ fn a_palette_that_ends_inside_a_color_is_an_error() {
 fn invalid_view_length_is_error() {
     assert!(matches!(Rgba8::new(2, 2, &[0; 15]), Err(ImageError::InvalidBufferLength { expected: 16, actual: 15 })));
     assert!(matches!(Rgba8::new(2, 2, &[0; 17]), Err(ImageError::InvalidBufferLength { expected: 16, actual: 17 })));
-    assert!(Rgba8::new(2, 2, &[0; 16]).is_ok());
+    Rgba8::new(2, 2, &[0; 16]).unwrap();
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn rgba_length_overflow_is_error() {
 #[test]
 fn a_buffer_that_is_not_the_stated_size_is_rejected() {
     let buf = gray(4, 4, 0);
-    assert!(Gray8::new(4, 4, &buf).is_ok());
+    Gray8::new(4, 4, &buf).unwrap();
     assert!(Gray8::new(5, 4, &buf).is_err());
     assert!(Gray8::new(4, 5, &buf).is_err());
     assert!(Gray8::new(u32::MAX, u32::MAX, &buf).is_err(), "the area must not overflow into a match");
@@ -518,7 +518,7 @@ fn wrong_signature_and_truncated_png_are_errors() {
 #[test]
 fn png_without_a_valid_end_is_an_error() {
     let png = png_file(2, 1, 8, 0, 0, &[], &[0, 1, 2]);
-    assert!(decode_png(&png, PngLimits::DEFAULT).is_ok());
+    decode_png(&png, PngLimits::DEFAULT).unwrap();
     // No IEND chunk.
     let cut = &png[..png.len() - 12];
     assert!(matches!(decode_png(cut, PngLimits::DEFAULT), Err(ImageError::Decode(_))));
@@ -539,13 +539,13 @@ fn a_bad_ancillary_crc_is_an_error() {
     let mut after = body.to_vec();
     chunk(&mut after, b"tEXt", text);
     after.extend_from_slice(iend);
-    assert!(decode_png(&after, PngLimits::DEFAULT).is_ok(), "a valid tEXt chunk is accepted");
+    decode_png(&after, PngLimits::DEFAULT).expect("a valid tEXt chunk is accepted");
     let crc = after.len() - iend.len() - 1;
     after[crc] ^= 0xFF;
     assert!(matches!(decode_png(&after, PngLimits::DEFAULT), Err(ImageError::Decode(_))), "after the image");
     // A tEXt chunk between IHDR and the image data: signature, IHDR, then length, type and data.
     let mut before = png_file(2, 1, 8, 0, 0, &[(b"tEXt", text)], &[0, 1, 2]);
-    assert!(decode_png(&before, PngLimits::DEFAULT).is_ok());
+    decode_png(&before, PngLimits::DEFAULT).unwrap();
     let crc = 8 + 25 + 8 + text.len() + 3;
     before[crc] ^= 0xFF;
     assert!(matches!(decode_png(&before, PngLimits::DEFAULT), Err(ImageError::Decode(_))), "before the image");
@@ -571,7 +571,7 @@ fn png_input_byte_limit() {
     let px = ramp(4, 4, 255);
     let png = encode_png(rgba(4, 4, &px), PngLimits::DEFAULT).unwrap();
     let exact = PngLimits { max_input_bytes: png.len(), ..PngLimits::DEFAULT };
-    assert!(decode_png(&png, exact).is_ok());
+    decode_png(&png, exact).unwrap();
     let short = PngLimits { max_input_bytes: png.len() - 1, ..PngLimits::DEFAULT };
     assert!(matches!(decode_png(&png, short), Err(ImageError::LimitExceeded(_))));
     assert!(matches!(encode_png(rgba(4, 4, &px), short), Err(ImageError::LimitExceeded(_))));
@@ -583,7 +583,7 @@ fn png_decoded_byte_limit() {
     let scanlines: Vec<u8> = (0..4).flat_map(|_| std::iter::once(0).chain(std::iter::repeat_n(9, 12))).collect();
     let png = png_file(4, 4, 8, 2, 0, &[], &scanlines);
     let with = |max_decoded_bytes| decode_png(&png, PngLimits { max_decoded_bytes, ..PngLimits::DEFAULT });
-    assert!(with(64).is_ok());
+    with(64).unwrap();
     assert!(matches!(with(50), Err(ImageError::LimitExceeded(_))), "the converted size is checked");
     assert!(matches!(with(47), Err(ImageError::LimitExceeded(_))), "checked before allocation");
 }
@@ -605,11 +605,11 @@ fn encoding_refuses_an_image_that_would_not_read_back() {
     let px = ramp(4, 4, 255);
     let fits = PngLimits { max_decoded_bytes: 64, ..PngLimits::DEFAULT };
     let png = encode_png(rgba(4, 4, &px), fits).unwrap();
-    assert!(decode_png(&png, fits).is_ok());
+    decode_png(&png, fits).unwrap();
     let small = PngLimits { max_decoded_bytes: 63, ..PngLimits::DEFAULT };
     assert!(matches!(encode_png(rgba(4, 4, &px), small), Err(ImageError::LimitExceeded(_))));
     let shades = gray(4, 4, 9);
-    assert!(encode_gray_png(g(4, 4, &shades), PngLimits { max_decoded_bytes: 16, ..PngLimits::DEFAULT }).is_ok());
+    encode_gray_png(g(4, 4, &shades), PngLimits { max_decoded_bytes: 16, ..PngLimits::DEFAULT }).unwrap();
     assert!(matches!(
         encode_gray_png(g(4, 4, &shades), PngLimits { max_decoded_bytes: 15, ..PngLimits::DEFAULT }),
         Err(ImageError::LimitExceeded(_))
@@ -667,10 +667,10 @@ fn check_golden_accepts_within_tolerance_and_reports_failures() {
     let path = dir.path().join("ramp.png");
     let img = ramp(32, 16, 255);
     write_png(&path, rgba(32, 16, &img), PngLimits::DEFAULT).unwrap();
-    assert!(compare_golden(&path, rgba(32, 16, &img), Tolerance::EXACT, options(&failures, "ramp")).is_ok());
+    compare_golden(&path, rgba(32, 16, &img), Tolerance::EXACT, options(&failures, "ramp")).unwrap();
     let mut near = img.clone();
     near[5] += 1;
-    assert!(compare_golden(&path, rgba(32, 16, &near), render(), options(&failures, "ramp")).is_ok());
+    compare_golden(&path, rgba(32, 16, &near), render(), options(&failures, "ramp")).unwrap();
     let mut far = img.clone();
     far.iter_mut().step_by(4).for_each(|v| *v = 255 - *v);
     let e = compare_golden(&path, rgba(32, 16, &far), render(), options(&failures, "ramp")).unwrap_err();
@@ -687,10 +687,10 @@ fn the_check_passes_within_the_tolerance_and_fails_past_it() {
     let (w, h) = (20u32, 10u32);
     let base: Vec<u8> = (0..w * h).flat_map(|i| [i as u8, 100, 200, 255]).collect();
     write_png(&golden, rgba(w, h, &base), PngLimits::DEFAULT).unwrap();
-    assert!(compare_golden(&golden, rgba(w, h, &base), per_pixel(), options(&failures, "self-test-same")).is_ok());
+    compare_golden(&golden, rgba(w, h, &base), per_pixel(), options(&failures, "self-test-same")).unwrap();
     // Small differences everywhere are within the channel tolerance.
     let near: Vec<u8> = base.iter().map(|c| c.saturating_sub(2)).collect();
-    assert!(compare_golden(&golden, rgba(w, h, &near), per_pixel(), options(&failures, "self-test-near")).is_ok());
+    compare_golden(&golden, rgba(w, h, &near), per_pixel(), options(&failures, "self-test-near")).unwrap();
     // A whole row changed is not.
     let mut off = base.clone();
     for px in off.as_chunks_mut::<4>().0.iter_mut().take(w as usize) {
@@ -754,7 +754,7 @@ fn gray_reference_expansion_respects_the_decoded_limit() {
     let shades = gray(4, 4, 9);
     write_gray_png(&reference, g(4, 4, &shades), PngLimits::DEFAULT).unwrap();
     let px: Vec<u8> = shades.iter().flat_map(|&v| [v, v, v, 255]).collect();
-    assert!(compare_golden(&reference, rgba(4, 4, &px), Tolerance::EXACT, options(dir.path(), "g")).is_ok());
+    compare_golden(&reference, rgba(4, 4, &px), Tolerance::EXACT, options(dir.path(), "g")).unwrap();
     // The 16-byte gray reference fits, but its 64-byte RGBA form does not.
     let small = GoldenOptions { limits: PngLimits { max_decoded_bytes: 16, ..PngLimits::DEFAULT }, ..options(dir.path(), "g") };
     let err = compare_golden(&reference, rgba(4, 4, &px), Tolerance::EXACT, small).unwrap_err();

@@ -672,7 +672,7 @@ mod tests {
         std::fs::write(&out, b"winner").unwrap();
         std::fs::write(&tmp, b"candidate").unwrap();
         let reader = std::fs::OpenOptions::new().read(true).share_mode(1).open(&out).unwrap();
-        assert!(publish(&tmp, &out).is_ok());
+        publish(&tmp, &out).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"winner");
         assert!(!tmp.exists());
         drop(reader);
@@ -737,7 +737,7 @@ mod tests {
             let tmp = temp_path(&out).unwrap();
             std::fs::write(&out, b"complete winner").unwrap();
             make_temporary(&tmp, kind);
-            assert!(publish(&tmp, &out).is_ok(), "did not reuse winner for {kind} temporary");
+            publish(&tmp, &out).unwrap_or_else(|e| panic!("did not reuse winner for {kind} temporary: {e}"));
             assert_eq!(std::fs::read(&out).unwrap(), b"complete winner", "changed winner for {kind} temporary");
             check_temporary_left_alone_or_removed(&tmp, kind);
         }
