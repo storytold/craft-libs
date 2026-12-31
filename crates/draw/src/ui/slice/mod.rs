@@ -314,7 +314,8 @@ impl SliceToolSettings {
     }
 }
 
-/// A drag no wider and no taller than this, in document pixels, is a click.
+/// A drag whose unsnapped press and release are no wider and no taller than this, in document
+/// pixels, is a click.
 pub(crate) const CLICK_SLOP: f64 = 2.0;
 
 /// The running gesture of a drag. It names the undo step with `label`, reports `Begin` before the first value, then

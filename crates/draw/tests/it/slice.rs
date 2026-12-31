@@ -39,6 +39,134 @@ fn drawn(events: &[SliceEvent]) -> Option<Rect> {
     })
 }
 
+/// A Slice-mode fixture over two slices A [40,60) and B [60,120) (both 40..120 tall), on a canvas
+/// snapping to a guide on A's right edge (x = 60, reach 7 screen points). `ToolFixture` feeds its
+/// presses straight to the tool, so no overlay competes for them.
+fn snapped_slice_fixture() -> ToolFixture<SliceTool> {
+    let slices = vec![
+        SliceItem::new(1, Some(1), Rect::new(40.0, 40.0, 60.0, 120.0), SliceOrigin::User),
+        SliceItem::new(2, Some(2), Rect::new(60.0, 40.0, 120.0, 120.0), SliceOrigin::User),
+    ];
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice).items(&slices);
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 60.0, SnapKind::Guide));
+    let snap = Snap::new(Arc::new(targets), SnapOptions::default());
+    ToolFixture::with_snap("Slices", tool, view, snap, |_, _| {})
+}
+
+/// The slice numbers a slice event list selects, in order.
+fn selected(events: &[SliceEvent]) -> Vec<Option<usize>> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Select { number, .. } => Some(*number),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A click a few points inside a slice's right edge, snapped onto the edge itself, selects the slice
+/// it is on (the unsnapped point), and a double click there opens that slice's options.
+#[trial]
+fn a_click_beside_a_snap_target_selects_the_slice_it_is_on() {
+    let mut fixture = snapped_slice_fixture();
+    let point = at(&mut fixture, 57.0, 50.0);
+    fixture.press_at(point).release_at(point);
+    let events = fixture.tool_mut().take_events();
+    assert_eq!(selected(&events), vec![Some(1)], "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, SliceEvent::Draw(_))), "{events:?}");
+
+    let mut fixture = snapped_slice_fixture();
+    let point = at(&mut fixture, 57.0, 50.0);
+    fixture.double_press_at(point);
+    let events = fixture.tool_mut().take_events();
+    assert_eq!(selected(&events), vec![Some(1), Some(1)], "{events:?}");
+    assert!(events.iter().any(|event| matches!(event, SliceEvent::Command(SliceCommand::Options))), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, SliceEvent::Draw(_))), "{events:?}");
+}
+
+/// A press just outside snap reach drifting two points into it spans the reach once snapped, but the
+/// unsnapped move is a click: it selects the slice under the release instead of drawing a sliver -
+/// checked during the drag (no Begin, no readout) and at release, in both drift directions and
+/// across the boundary the release point selects by.
+#[trial]
+fn a_small_drift_out_of_a_snap_target_selects_instead_of_drawing_a_sliver() {
+    // Outward drift, with a move frame: nothing begins and no readout shows while it is a click.
+    let mut fixture = snapped_slice_fixture();
+    let from = at(&mut fixture, 67.5, 50.5);
+    let to = at(&mut fixture, 65.5, 52.5);
+    fixture.press_at(from).move_to(to);
+    assert!(fixture.tool_mut().take_events().is_empty(), "nothing begins inside the slop");
+    assert!(sizes(&mut fixture).is_empty(), "no readout inside the slop");
+    fixture.release_at(to);
+    let events = fixture.tool_mut().take_events();
+    assert_eq!(selected(&events), vec![Some(2)], "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, SliceEvent::Draw(_))), "{events:?}");
+
+    // The mirror: a press inside reach (snapped onto the guide) drifting back out by two points.
+    let mut fixture = snapped_slice_fixture();
+    let from = at(&mut fixture, 65.5, 50.5);
+    let to = at(&mut fixture, 67.5, 52.5);
+    fixture.press_at(from).release_at(to);
+    let events = fixture.tool_mut().take_events();
+    assert_eq!(selected(&events), vec![Some(2)], "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, SliceEvent::Draw(_))), "{events:?}");
+
+    // Across the boundary: press in B, release in A (both snap to the shared edge).
+    let mut fixture = snapped_slice_fixture();
+    let from = at(&mut fixture, 61.5, 50.5);
+    let to = at(&mut fixture, 59.5, 50.5);
+    fixture.press_at(from).release_at(to);
+    let events = fixture.tool_mut().take_events();
+    assert_eq!(selected(&events), vec![Some(1)], "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, SliceEvent::Draw(_))), "{events:?}");
+}
+
+/// A drag out past the slop and back within it by release is a click by its endpoints: the begun
+/// slice cancels and the release point selects. A drag along the guide past the slop with a
+/// zero-width snapped rectangle is no click - and selects nothing either.
+#[trial]
+fn an_out_and_back_drag_selects_and_an_along_guide_drag_does_nothing() {
+    let mut fixture = snapped_slice_fixture();
+    let from = at(&mut fixture, 67.5, 50.5);
+    let out = at(&mut fixture, 80.0, 80.0);
+    let back = at(&mut fixture, 65.5, 52.5);
+    fixture.press_at(from).move_to(out).move_to(back);
+    fixture.release_at(back);
+    let events = fixture.tool_mut().take_events();
+    assert!(drawn(&events).is_none(), "{events:?}");
+    assert!(events.iter().any(|event| matches!(event, SliceEvent::Draw(EditEvent::Cancel { .. }))), "the begun slice cancels: {events:?}");
+    assert_eq!(selected(&events), vec![Some(2)], "{events:?}");
+
+    let mut fixture = snapped_slice_fixture();
+    let from = at(&mut fixture, 65.5, 50.5);
+    let to = at(&mut fixture, 65.5, 55.5);
+    fixture.press_at(from).release_at(to);
+    let events = fixture.tool_mut().take_events();
+    assert!(selected(&events).is_empty(), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, SliceEvent::Draw(_))), "{events:?}");
+}
+
+/// A drag past the click slop still commits the snapped rectangle: ending within reach of the guide
+/// ends the slice on it, and pressing within reach starts it there.
+#[trial]
+fn a_drag_past_the_slop_commits_the_snapped_rectangle() {
+    let mut fixture = snapped_slice_fixture();
+    let from = at(&mut fixture, 50.5, 50.5);
+    fixture.drag_from(from, Vec2::new(12.5, 30.0));
+    let events = fixture.tool_mut().take_events();
+    let rect = drawn(&events).expect("a drag past the slop draws");
+    assert_eq!(rect.x1, 60.0, "{events:?}");
+
+    let mut fixture = snapped_slice_fixture();
+    let from = at(&mut fixture, 57.0, 50.5);
+    fixture.drag_from(from, Vec2::new(33.0, 30.0));
+    let events = fixture.tool_mut().take_events();
+    let rect = drawn(&events).expect("a drag past the slop draws");
+    assert_eq!(rect.x0, 60.0, "{events:?}");
+}
+
 /// A new slice is rounded by its style: Fixed Ratio keeps the ratio on whole pixels and a click makes none; Fixed Size
 /// is exactly its pixels on the press's pixel, drawn up and left too, and a click makes it; a Normal drag no wider
 /// and no taller than two pixels is a click that selects.
@@ -48,13 +176,14 @@ type StyleCase = (&'static str, Constraint, (f64, f64), (f32, f32), Option<Rect>
 #[trial]
 fn a_slice_is_drawn_by_its_style() {
     // Starts have a fractional part so that float noise in the pointer's position cannot move a pixel edge.
-    let cases: [StyleCase; 6] = [
+    let cases: [StyleCase; 7] = [
         ("Fixed Ratio 2:1 from a 20.8 px drag", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (20.8, 0.0), Some(Rect::new(50.0, 50.0, 71.0, 61.0))),
         ("Fixed Ratio click", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (0.0, 0.0), None),
         ("Fixed Size drawn up and left", Constraint::Size(20.0, 10.0), (60.4, 60.6), (-5.0, -5.0), Some(Rect::new(41.0, 51.0, 61.0, 61.0))),
         ("Fixed Size by a click", Constraint::Size(20.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 70.0, 60.0))),
         ("Normal drag of two pixels", Constraint::Free, (50.1, 50.1), (1.8, 1.8), None),
         ("Normal drag of three pixels", Constraint::Free, (50.1, 50.1), (3.0, 3.0), Some(Rect::new(50.0, 50.0, 54.0, 54.0))),
+        ("Normal drag up and left past the slop", Constraint::Free, (90.5, 90.5), (-20.0, -10.0), Some(Rect::new(70.0, 80.0, 91.0, 91.0))),
     ];
     for (name, style, (x, y), (dx, dy), expected) in cases {
         let mut tool = SliceTool::new();
