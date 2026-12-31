@@ -116,3 +116,28 @@ fn a_short_tone_keeps_its_level_in_mono_and_when_left_and_right_differ() {
     }
     assert!(off.is_empty(), "{} off their level, among them: {:#?}", off.len(), &off[..off.len().min(40)]);
 }
+
+/// A steady low note has quiet moments between its peaks, but it neither starts nor stops: its
+/// noise stays 25 dB below it.
+#[test]
+fn a_steady_low_note_keeps_its_quality() {
+    let rate = 48_000;
+    for hz in [46.2_f64, 55.0, 65.4] {
+        let at =
+            |i: usize| (1..200).map(|h| (std::f64::consts::TAU * hz * f64::from(h) * i as f64 / f64::from(rate)).sin() / f64::from(h)).sum::<f64>();
+        let source: Vec<f32> = (0..rate as usize).map(|i| (0.35 * at(i)) as f32).collect();
+        let mut encoder = Encoder::new(EncoderConfig::cbr(rate, 2, 128_000)).expect("encoder");
+        let mut units = encoder.encode(&[&source, &source]);
+        units.extend(encoder.flush());
+        let mut decoder = Decoder::new(&encoder.audio_specific_config()).expect("decoder");
+        let out: Vec<f32> = units.iter().flat_map(|unit| decoder.decode(unit).expect("decode").swap_remove(0)).collect();
+        // the decoder's output is 1024 samples late
+        let (mut sound, mut noise) = (0.0, 0.0);
+        for i in 10_000..40_000 {
+            sound += source[i] * source[i];
+            noise += (out[i + 1024] - source[i]).powi(2);
+        }
+        let db = 10.0 * (sound / noise).log10();
+        assert!(db > 25.0, "{hz} Hz: the noise is only {db:.1} dB below the note");
+    }
+}

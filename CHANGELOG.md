@@ -6317,7 +6317,8 @@ default, and without them everything is drawn as before.
 
 - A 20 ms tone of 2 to 5 kHz, such as a beep or a click track, no longer comes out up to 15 dB too loud. Temporal
   noise shaping is left out where a short tone starts or stops, and where it stays in such a block the allowed noise
-  is lower. A steady sound is coded as before. Up to 1.6 dB over the source can remain.
+  is lower. A steady sound, a low note included, is coded as before. Up to 1.6 dB over the source can
+  remain.
 
 ### craft-audio: a key, pad or clip slot releases what it struck
 

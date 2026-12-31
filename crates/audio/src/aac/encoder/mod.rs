@@ -501,8 +501,8 @@ impl Encoder {
         spec
     }
 
-    /// Whether the samples a long block of `ch` covers start or stop within it: some eighth of them
-    /// holds less than a tenth of the energy of the loudest one.
+    /// Whether the samples a long block of `ch` covers start or stop within it: four eighths of them
+    /// in a row each hold less than a tenth of the energy of the loudest one.
     fn starts_or_stops(&self, ch: usize) -> bool {
         Self::uneven(&self.hist[ch][HISTORY - FRAME_LEN..HISTORY + FRAME_LEN])
     }
@@ -513,14 +513,12 @@ impl Encoder {
         Self::uneven(&self.hist[ch][..(HISTORY + FRAME_LEN + 640).min(self.hist[ch].len())])
     }
 
+    /// Four quiet pieces in a row (half a long block): a steady low note has a quiet piece now and
+    /// then between its peaks.
     fn uneven(samples: &[f32]) -> bool {
-        let (quietest, loudest) = samples
-            .as_chunks::<{ FRAME_LEN / 4 }>()
-            .0
-            .iter()
-            .map(|c| c.iter().map(|v| v * v).sum::<f32>())
-            .fold((f32::MAX, 0f32), |(low, high), e| (low.min(e), high.max(e)));
-        quietest < 0.1 * loudest
+        let energy: Vec<f32> = samples.as_chunks::<{ FRAME_LEN / 4 }>().0.iter().map(|c| c.iter().map(|v| v * v).sum()).collect();
+        let loudest = energy.iter().copied().fold(0f32, f32::max);
+        energy.windows(4).any(|run| run.iter().all(|e| *e < 0.1 * loudest))
     }
 
     /// Filter `spec` for temporal noise shaping where that pays. Also the filtered scalefactor
