@@ -13,7 +13,7 @@ workspace = true
 # Both crates (MIT) make the system's calls, so this crate has no `unsafe`. `sysinfo` is pinned exactly because
 # `available` depends on what its `used_memory` counts on macOS: read `src/unix/apple/system.rs` before a bump.
 [target.'cfg(target_os = "macos")'.dependencies]
-sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", default-features = false, features = ["kernel", "psapi"] }
