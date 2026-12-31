@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
+
+- `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
+  field's own unit. With a rule that returns points for picas, `12` typed into a field in picas is 12 points and
+  `12 pica` is 12 picas. Without it a bare number is in the unit the field shows, as before.
+- A number field that draws the unit apart from its text and reads a bare number in another unit keeps its value when the
+  number it shows is typed again, also as `4.0` for `4`. Before, a space after the number changed the value.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
