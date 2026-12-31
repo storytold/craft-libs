@@ -1331,7 +1331,17 @@ impl<'r> Builder<'r> {
             self.flush();
         }
         let css = self.css_of(name, attrs);
-        let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
+        let ElementStyle { mut fmt, block_background, align, preserve, mut page_break, page_break_after } =
+            self.element_style(name, attrs, kind, &css);
+        // Flow exports an in-paragraph page break as a block-level span. Leaving its break
+        // on the stack would move it to the paragraph following the span.
+        if name == "span"
+            && page_break
+            && decls(&css).filter(|(key, _)| key == "display").last().is_some_and(|(_, value)| value.eq_ignore_ascii_case("block"))
+        {
+            self.start_para().push_text("\u{000C}", &fmt);
+            page_break = false;
+        }
         match kind {
             ElKind::Table => self.tables.push(TableB {
                 rows: Vec::new(),
