@@ -32,10 +32,13 @@ fn a_4_2_2_grid_decodes_to_the_picture_it_was_encoded_from() {
     // Measured with heic-rs 0.1.5: 48.6 dB with libheif's chroma upsampling, 59.4 dB with
     // Apple's. heic-rs 0.1.4 misread the 4:2:2 chroma prediction modes (H.265 Table 8-3): the
     // file decoded without an error, at 19.0 dB.
-    for chroma in [Chroma::Libheif, Chroma::Apple] {
+    //
+    // Apple's minimum lies between the two measurements, so a request for Apple's sampling that
+    // took libheif's path fails here: craft-image-codecs asks for Apple's.
+    for (chroma, at_least) in [(Chroma::Libheif, 45.0), (Chroma::Apple, 54.0)] {
         let img = decode(GRID_422, &Options { chroma, ..Options::default() }).unwrap();
         assert_eq!((img.width, img.height, img.has_alpha, img.bit_depth), (192, 128, false, 10));
         let psnr = psnr_to_waves(&img);
-        assert!(psnr >= 45.0, "{chroma:?}: {psnr:.2} dB from the picture it was encoded from");
+        assert!(psnr >= at_least, "{chroma:?}: {psnr:.2} dB from the picture it was encoded from, expected {at_least} dB or more");
     }
 }
