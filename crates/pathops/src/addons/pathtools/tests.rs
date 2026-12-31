@@ -161,6 +161,22 @@ fn extend_straight_lengthens_and_shortens_either_end() {
     assert!(extend_open(&sp, false, f64::NAN, ExtendMode::Arc).is_none());
 }
 
+#[test]
+fn shortening_a_level_line_keeps_its_height() {
+    let sp = line(&[(0.0, 0.3), (100.0, 0.3)], false);
+    let c = sp.segment(0);
+    let len = c.arclen(ACCURACY);
+    let mut rounded = false;
+    for i in 1..50 {
+        let cut = 2.0 * f64::from(i);
+        let plain = c.eval(inv_arclen(&c, len - cut, len));
+        rounded |= plain.y != 0.3;
+        let short = extend_open(&sp, false, -cut, ExtendMode::Straight).unwrap();
+        assert_eq!(short.anchors[1], Anchor::corner(pt(plain.x, 0.3)));
+    }
+    assert!(rounded, "the cubic formula alone kept every height");
+}
+
 /// A quarter of the circle of radius 100 about the origin, from (100, 0) to (0, 100).
 fn quarter() -> SubPath {
     let k = 4.0 / 3.0 * (std::f64::consts::FRAC_PI_8).tan() * 100.0;

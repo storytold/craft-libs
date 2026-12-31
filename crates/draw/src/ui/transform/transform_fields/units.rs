@@ -86,6 +86,8 @@ pub(super) struct Conversion {
     pub(super) position_decimals: Option<fn(UnitKind) -> usize>,
     /// The step of a length field for its unit; `None` takes the number field's own.
     pub(super) length_steps: Option<fn(UnitKind) -> f64>,
+    /// The unit of a number typed without one into a length field, for the field's unit; `None` takes the field's unit.
+    pub(super) bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>,
 }
 
 /// The length of the side of `rect` along `axis` (0: W, 1: H).
@@ -439,10 +441,23 @@ impl Conversion {
                 }
                 .max(NO_SIDE);
                 let resolution = self.pixels_per_inch.unwrap_or_else(|| pixels_per_inch(self.rulers.x, points));
-                units.document_reader(kind, side, resolution, points)
+                let reader = units.document_reader(kind, side, resolution, points);
+                match self.bare_factor(kind, resolution, points) {
+                    Some(factor) => reader.bare(factor),
+                    None => reader,
+                }
             }
         };
         NumberCodec::new(reader, decimals)
+    }
+
+    /// How many of the length unit `kind` a number typed without a unit counts, where the host's rule names another unit
+    /// for `kind`. `None` for a percentage and for a rule that names a unit that is no length.
+    fn bare_factor(&self, kind: UnitKind, resolution: f64, points: f64) -> Option<f64> {
+        let rule = self.bare_lengths.filter(|_| kind != UnitKind::Percent)?;
+        let bare = rule(kind).filter(|bare| *bare != UnitKind::Percent)?;
+        let pixels = |unit: UnitKind| unit.to_pixels(1.0, NO_SIDE, resolution, points);
+        Some(pixels(bare)? / pixels(kind)?).filter(|factor| factor.is_finite() && *factor > 0.0)
     }
 }
 

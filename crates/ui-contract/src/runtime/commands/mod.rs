@@ -23,6 +23,7 @@ pub use board::binds_scoped;
 pub use board::clear_focus_vantage;
 #[doc(hidden)]
 pub use board::declare_child;
+pub(crate) use board::discard as discard_for_instance;
 #[doc(hidden)]
 pub use board::focus_within;
 pub(crate) use board::instance_shows;
@@ -421,6 +422,8 @@ pub struct ResolvedCommand {
     pub chord: Option<Chord>,
     /// `chord` as the platform writes it, from the table the keymap builds with its bindings.
     pub chord_text: Option<Arc<str>>,
+    /// Every chord a tooltip lists: the single-press bindings that run the command, `chord` first ([`chords`]).
+    pub chords: Arc<[Chord]>,
     /// The state ANDed with the gate, the modal rule and the instance's liveness.
     pub enabled: bool,
     /// The checked state of a toggle or radio command.
@@ -880,6 +883,12 @@ pub fn bindings(ctx: &Context, command: &CommandRef) -> Vec<Binding> {
 /// [`ResolvedCommand::chord`] is the same. `None` before the first frame.
 pub fn chord(ctx: &Context, command: &CommandRef) -> Option<Chord> {
     board::chord(ctx, command)
+}
+
+/// Every chord a tooltip lists for `command`: its single-press bindings in the runtime's keymap that run it, by the
+/// rule of [`chord`], which is the first of them. [`ResolvedCommand::chords`] is the same. Empty before the first frame.
+pub fn chords(ctx: &Context, command: &CommandRef) -> Arc<[Chord]> {
+    board::chords(ctx, command)
 }
 
 /// The command a key `chord` belongs to for a surface that takes it whatever has focus, such as a system menu item:

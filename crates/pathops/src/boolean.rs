@@ -13,7 +13,8 @@ use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegIdx, Topology, Wi
 
 use crate::PathOpsError;
 use crate::fit::{end_tangent, fit_single, is_straight, sample, start_tangent};
-use crate::weld::Welds;
+use crate::straight::{Held, Straights, key_of};
+use crate::weld::{Welds, straight_pieces, stub_limits};
 
 #[cfg(test)]
 thread_local! {
@@ -295,6 +296,8 @@ pub(crate) struct Tidy {
     /// The spots where the arrangement the contours come from has points of one crossing apart.
     /// `None` finds them in the contours themselves, which must then be all there are.
     pub(crate) welds: Option<Welds>,
+    /// The inputs' straight edges, which the ends of their pieces go back onto.
+    straights: std::sync::Arc<Straights>,
 }
 
 /// The lookups in one list of [`Tidy`] with more than [`WIDE_WINDOW`] candidates along x: the
@@ -342,8 +345,22 @@ impl Tidy {
     pub(crate) fn free(precision: f64) -> Self {
         Self { precision, ..Default::default() }
     }
-    /// Keep every on-curve point of `paths`.
-    pub(crate) fn keeping<'a>(precision: f64, paths: impl IntoIterator<Item = &'a BezPath>) -> Self {
+    /// [`Self::free`] with the pieces of the straight edges of `paths` on those edges.
+    pub(crate) fn free_along<'a>(precision: f64, paths: impl IntoIterator<Item = &'a BezPath>) -> Self {
+        Self { straights: Straights::of(paths).into(), ..Self::free(precision) }
+    }
+    /// Merges any smooth joint too, and still puts the pieces of straight edges on those edges.
+    pub(crate) fn freed(&self) -> Self {
+        Self { straights: self.straights.clone(), ..Self::free(self.precision) }
+    }
+    /// Keep every on-curve point of `paths`, and the pieces of their straight edges on those edges.
+    pub(crate) fn keeping<'a>(precision: f64, paths: impl IntoIterator<Item = &'a BezPath, IntoIter: Clone>) -> Self {
+        let paths = paths.into_iter();
+        let straights = Straights::of(paths.clone());
+        Self::keeping_on(precision, paths, straights)
+    }
+    /// [`Self::keeping`] with the straight edges `straights` instead of those of `paths`.
+    fn keeping_on<'a>(precision: f64, paths: impl IntoIterator<Item = &'a BezPath>, straights: Straights) -> Self {
         let mut keep = Vec::new();
         let mut curves = Vec::new();
         for p in paths {
@@ -360,7 +377,7 @@ impl Tidy {
         let mut by_x: Vec<usize> = (0..curves.len()).collect();
         by_x.sort_by(|&i, &j| curves[i].0.x0.total_cmp(&curves[j].0.x0));
         let max_width = curves.iter().map(|(r, _)| r.width()).fold(0.0, f64::max);
-        Self { precision, keep, curves, by_x, max_width, ..Default::default() }
+        Self { precision, keep, curves, by_x, max_width, straights: straights.into(), ..Default::default() }
     }
     fn keep_by_y(&self) -> &[Point] {
         self.keep_by_y.get_or_init(|| {
@@ -412,16 +429,18 @@ impl Arrangement {
     /// The points of the pieces are then not gathered into [`Welds`], which takes time and memory in
     /// proportion to the pieces.
     pub(crate) fn new_within(mut paths: Vec<(BezPath, FillRule)>, max_edges: usize) -> Result<Option<Self>, PathOpsError> {
+        let straights = Straights::of(paths.iter().map(|p| &p.0));
         let (top, eps) = Self::sweep(&mut paths, crate::budget::MAX_SEGMENT_PAIRS)?;
         if top.segment_indices().nth(max_edges).is_some() {
             return Ok(None);
         }
-        Ok(Some(Self::of_sweep(top, eps, &paths)))
+        Ok(Some(Self::of_sweep(top, eps, &paths, straights)))
     }
 
     pub(crate) fn new_budgeted(mut paths: Vec<(BezPath, FillRule)>, cap: usize) -> Result<Self, PathOpsError> {
+        let straights = Straights::of(paths.iter().map(|p| &p.0));
         let (top, eps) = Self::sweep(&mut paths, cap)?;
-        Ok(Self::of_sweep(top, eps, &paths))
+        Ok(Self::of_sweep(top, eps, &paths, straights))
     }
 
     /// Snaps `paths` and sweeps them: what the sweep found, and the tolerance it ran with.
@@ -442,9 +461,10 @@ impl Arrangement {
     }
 
     /// The arrangement of `paths`, which [`Self::sweep`] snapped and swept into `top` and `eps`.
-    fn of_sweep(top: Topology<Multi>, eps: f64, paths: &[(BezPath, FillRule)]) -> Self {
-        let mut tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
-        tidy.welds = Some(Welds::of_topology(&top, eps, tidy.precision, &tidy.keep));
+    /// `straights` are their straight edges from before that.
+    fn of_sweep(top: Topology<Multi>, eps: f64, paths: &[(BezPath, FillRule)], straights: Straights) -> Self {
+        let mut tidy = Tidy::keeping_on(DEFAULT_PRECISION, paths.iter().map(|p| &p.0), straights);
+        tidy.welds = Some(Welds::of_topology(&top, eps, tidy.precision, &tidy.keep, &tidy.straights));
         Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps }
     }
 
@@ -453,7 +473,7 @@ impl Arrangement {
         self.tidy.precision = precision;
         // The spots are the same at any precision from the default up.
         if precision < DEFAULT_PRECISION {
-            self.tidy.welds = Some(Welds::of_topology(&self.top, self.eps, precision, &self.tidy.keep));
+            self.tidy.welds = Some(Welds::of_topology(&self.top, self.eps, precision, &self.tidy.keep, &self.tidy.straights));
         }
     }
 
@@ -526,8 +546,14 @@ impl Arrangement {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.contours_covering(pred))).map_err(|_| PathOpsError::Degenerate)?
     }
 
-    /// Vertices where three or more edges meet (true intersections / touch points).
-    pub(crate) fn junctions(&self) -> Vec<Point> {
+    /// The most that the sweep moves a point sideways off its paths.
+    pub(crate) fn slack(&self) -> f64 {
+        stub_limits(self.eps, self.tidy.precision).1
+    }
+
+    /// Vertices where three or more edges meet (true intersections / touch points), by x and then y:
+    /// each where the sweep has it, and then exactly on the straight input edges it is on.
+    pub(crate) fn junctions(&self) -> Vec<(Point, Point)> {
         let mut count: std::collections::HashMap<(u64, u64), (usize, Point)> = std::collections::HashMap::new();
         for s in self.top.segment_indices() {
             for h in [s.first_half(), s.second_half()] {
@@ -535,8 +561,11 @@ impl Arrangement {
                 count.entry((p.x.to_bits(), p.y.to_bits())).or_insert((0, p)).0 += 1;
             }
         }
-        let mut v: Vec<Point> = count.into_values().filter(|(c, _)| *c >= 3).map(|(_, p)| p).collect();
-        v.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let limits = stub_limits(self.eps, self.tidy.precision);
+        let placed = Held::ends(straight_pieces(&self.top), |p| p, &self.tidy.straights, limits).moved(limits);
+        let place = |p: Point| placed.get(&key_of(p)).copied().unwrap_or(p);
+        let mut v: Vec<(Point, Point)> = count.into_values().filter(|(c, _)| *c >= 3).map(|(_, p)| (p, place(p))).collect();
+        v.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
         v
     }
 }
@@ -545,14 +574,14 @@ impl Arrangement {
 pub(crate) fn contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourIdx>, tidy: &Tidy) -> PathData {
     match &tidy.welds {
         Some(welds) => welded_contours_to_path(c, idx, tidy, welds),
-        None => welded_contours_to_path(c, idx, tidy, &Welds::of_contours(c, tidy.precision, &tidy.keep, None)),
+        None => welded_contours_to_path(c, idx, tidy, &Welds::of_contours(c, tidy.precision, &tidy.keep, &tidy.straights, None)),
     }
 }
 
 /// [`all_contours_to_path`] for the contours of another sweep than the arrangement `tidy` is of:
 /// its points of one crossing are apart in places of their own.
 pub(crate) fn swept_again_to_path(c: &Contours, tidy: &Tidy) -> PathData {
-    let welds = Welds::of_contours(c, tidy.precision, &tidy.keep, tidy.welds.as_ref());
+    let welds = Welds::of_contours(c, tidy.precision, &tidy.keep, &tidy.straights, tidy.welds.as_ref());
     welded_contours_to_path(c, (0..c.contours().count()).map(ContourIdx), tidy, &welds)
 }
 
@@ -1213,7 +1242,7 @@ fn resolved_boolean(inputs: [(&BezPath, FillRule); 2], op: BoolOp, precision: f6
     // The refit keeps the operands' own anchors, not only those of their resolved contours.
     let mut tidy = Tidy::keeping(precision, [pa, pb]);
     // Of the whole arrangement, so that the results of two operations still meet.
-    tidy.welds = Some(Welds::of_topology(&arr.top, arr.eps, precision, &tidy.keep));
+    tidy.welds = Some(Welds::of_topology(&arr.top, arr.eps, precision, &tidy.keep, &tidy.straights));
     boolean_contours(&c, &tidy, strict).ok()
 }
 
@@ -1263,15 +1292,22 @@ pub(crate) fn try_unite_all_upright(paths: &[(&PathData, FillRule)], precision: 
 }
 
 fn try_unite_all_upright_budgeted(paths: &[(&PathData, FillRule)], precision: f64, cap: usize) -> Result<PathData, PathOpsError> {
-    let bps: Vec<BezPath> = paths.iter().map(|(p, _)| fill_bezpath(p)).collect();
+    let mut inputs = Vec::new();
     let mut parts = Vec::new();
-    for (bp, (_, r)) in bps.iter().zip(paths) {
+    for &(p, r) in paths {
+        let bp = fill_bezpath(p);
         if bp.elements().is_empty() {
             continue;
         }
-        parts.push((normalize_bez_budgeted(bp, *r, cap)?, bp.segments().count()));
+        let c = normalize_bez_budgeted(&bp, r, cap)?;
+        // The edges of a path that fills nothing are no edges of the union.
+        if c.contours().next().is_none() {
+            continue;
+        }
+        parts.push((c, bp.segments().count()));
+        inputs.push(bp);
     }
-    unite_parts(parts, bps, precision, cap)
+    unite_parts(parts, inputs, precision, cap)
 }
 
 /// Union of many filled paths. Each input is first normalised on its own, then all are swept
@@ -1295,20 +1331,26 @@ pub fn unite_all_with(paths: &[(&PathData, FillRule)], precision: f64) -> PathDa
 
 /// [`unite_all_with`] with the sweeps run on `paths` as they are.
 pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64) -> PathData {
-    let bps: Vec<BezPath> = paths.iter().map(|(p, _)| fill_bezpath(p)).collect();
+    let mut inputs = Vec::new();
     let mut parts = Vec::new();
-    for (bp, (_, r)) in bps.iter().zip(paths) {
+    for &(p, r) in paths {
+        let bp = fill_bezpath(p);
         if bp.elements().is_empty() {
             continue;
         }
-        let Ok(c) = normalize_bez(bp, *r) else { continue };
+        let Ok(c) = normalize_bez(&bp, r) else { continue };
+        // As in `try_unite_all_upright_budgeted`.
+        if c.contours().next().is_none() {
+            continue;
+        }
         parts.push((c, bp.segments().count()));
+        inputs.push(bp);
     }
-    unite_parts(parts, bps, precision, crate::budget::MAX_SEGMENT_PAIRS).unwrap_or_default()
+    unite_parts(parts, inputs, precision, crate::budget::MAX_SEGMENT_PAIRS).unwrap_or_default()
 }
 
 /// The union of `parts`, each the contours [`normalize_bez`] made of one input with that input's
-/// segment count, refit to `precision` keeping the anchors of `inputs`.
+/// segment count, refit to `precision` keeping the anchors and straight edges of those `inputs`.
 ///
 /// When there is one part, its sweep split none of the input's segments and none of them lies
 /// within twice the sweep tolerance of another, its contours are the union and are refit as they
@@ -2130,6 +2172,24 @@ mod tests {
         let refused = polygon(&[(f64::NAN, 0.0), (1.0, 1.0), (0.0, 1.0)]);
         let want = unite_swept_twice(&[(&square, FillRule::NonZero)], DEFAULT_PRECISION);
         assert_eq!(unite_all(&[(&square, FillRule::NonZero), (&refused, FillRule::NonZero)]), want);
+    }
+
+    #[test]
+    fn a_refused_operand_does_not_move_an_edge_of_the_union() {
+        // The sweep levels the first edge at y = 0, nearer to the refused edge than to its own.
+        let good = rectangle_for_area([(0.0, 0.0), (10.0, 9e-7), (10.0, 4.0), (0.0, 4.0)].map(Point::from), true);
+        let mut refused = kurbo::Rect::new(-1.0, -4.0, 11.0, -3e-7).to_path(0.1);
+        refused.move_to((20.0, 0.0));
+        refused.line_to((f64::NAN, 0.0));
+        refused.close_path();
+        let refused = PathData::from_bezpath(&refused);
+
+        let operand = (&good, FillRule::NonZero);
+        let alone = unite_all(&[operand]);
+        assert!(!alone.is_empty());
+        let operands = [operand, (&refused, FillRule::NonZero)];
+        assert_eq!(try_unite_all(&operands), Err(PathOpsError::NonFinite));
+        assert_eq!(unite_all(&operands), alone);
     }
 
     #[test]

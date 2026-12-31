@@ -215,6 +215,11 @@ impl CxCore<'_> {
     pub(super) fn refuses_edits(&self) -> bool {
         self.resolved.read_only || !self.resolved.enabled
     }
+
+    /// Whether a press of the component or one of its parts is down, or ended in this pass.
+    pub(super) fn press_busy(&self) -> bool {
+        self.press_held() || self.press_released() || self.press_cancelled().is_some()
+    }
 }
 
 impl<V: Value> ValueCx<'_, '_, V> {
@@ -293,12 +298,23 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped, and so is the rest of a child gesture whose adopted gesture already ended here: the child does
     /// not see the composite's value change when its own value stays the same. A proposal after the child's `Set` opens a
-    /// gesture of its own.
+    /// gesture of its own. A read-only composite refuses a child gesture that begins, with all of its later events, and the
+    /// gesture that runs here goes on.
     #[inline(never)]
     pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
+        let read_only = self.core.resolved.read_only;
         let slot = self.gesture_slot();
+        if read_only && matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Set { .. }) {
+            // No gesture of the composite's has the id `fresh`, so what the child gesture sends later is dropped below.
+            if let EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } = &event
+                && slot.adopted.is_none_or(|(child, _)| child != *id)
+            {
+                slot.adopted = Some((*id, fresh));
+            }
+            return None;
+        }
         if let EditEvent::Update { id, .. } | EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } = &event
             && let Some((_, own)) = slot.adopted.filter(|(child, _)| child == id)
         {

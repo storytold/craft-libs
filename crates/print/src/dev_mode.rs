@@ -271,7 +271,7 @@ fn landscape(dev_mode: &rgb::DevMode) -> Option<bool> {
 #[cfg(any(test, windows))]
 pub(crate) fn changed_sheet(before: &rgb::DevMode, after: &rgb::DevMode, papers: impl FnOnce() -> Vec<rgb::Paper>) -> crate::DriverSheet {
     let (old, new) = (paper_fields(before), paper_fields(after));
-    let size = if old == new {
+    let changed = if old == new {
         None
     } else {
         let papers = papers();
@@ -281,22 +281,32 @@ pub(crate) fn changed_sheet(before: &rgb::DevMode, after: &rgb::DevMode, papers:
             Some((width.map(i32::from).or(paper.map(|p| p.0))?, length.map(i32::from).or(paper.map(|p| p.1))?))
         };
         let sides_left = (old.1, old.2) == (new.1, new.2);
-        let chosen = if sides_left { listed(new.0).or_else(|| sized(new)) } else { sized(new) };
+        let from_list = if sides_left { listed(new.0) } else { None };
+        let chosen = from_list.or_else(|| sized(new));
         let same_number = old.0 == new.0;
-        // A paper given by its sides alone: any edit of them is another paper. Other sizes are the
-        // same to within half a millimeter, since a driver can round the sides it returns.
-        let custom = same_number && old.0.is_none_or(|number| number <= 0 || number == DMPAPER_USER);
+        // A paper given by its sides alone, before or after the dialog: any other size is another
+        // paper. Two numbered papers are the same to within half a millimeter, since a driver can
+        // round the sides it returns.
+        let by_sides = |number: Option<i16>| number.is_none_or(|number| number <= 0 || number == DMPAPER_USER);
+        let custom = by_sides(old.0) || by_sides(new.0);
         let differ = |a: i32, b: i32| (a - b).abs() > if custom { 0 } else { 5 };
         let edited = |a: Option<i16>, b: Option<i16>| a.zip(b).is_some_and(|(a, b)| differ(a.into(), b.into()));
-        chosen.filter(|chosen| match sized(old) {
+        let changed = chosen.filter(|chosen| match sized(old) {
             Some(opened) => differ(opened.0, chosen.0) || differ(opened.1, chosen.1),
             // The paper it opened on has no known size, as when the driver's papers can't be listed.
             None => !same_number || custom || edited(old.1, new.1) || edited(old.2, new.2),
-        })
+        });
+        // A driver can also list a custom size under a number of its own, without a size.
+        let without_size = papers.iter().any(|p| Some(p.number) == new.0 && (p.size.0 <= 0 || p.size.1 <= 0));
+        // The settings can name a paper listed under the custom number, whose size is then the list's.
+        let from_sides = from_list.is_none() && (new.1.is_some() || new.2.is_some());
+        changed.map(|size| (size, (by_sides(new.0) || without_size) && from_sides))
     };
+    let size = changed.map(|(size, _)| size);
     let micrometers = |tenths: i32| tenths.unsigned_abs().saturating_mul(100);
     crate::DriverSheet {
         size: size.map(|(width, length)| (micrometers(width), micrometers(length))),
+        custom: changed.is_some_and(|(_, custom)| custom),
         landscape: landscape(after).filter(|turned| *turned != landscape(before).unwrap_or(false)),
     }
 }

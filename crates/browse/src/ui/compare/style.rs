@@ -9,14 +9,18 @@ use super::CompareTile;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CompareTileStyle {
-    #[style(metrics)]
+    /// The tile takes the rect the comparison gives it.
+    #[style(
+        metrics,
+        closed = "the comparison gives the tile its rect, and the tile lays its picture and caption out in it before the style resolves"
+    )]
     metrics: Metrics,
     /// The veil over a rejected picture (`surface.scrim`).
-    pub(super) veil: StyleColor,
+    pub veil: StyleColor,
     /// The active ring (`accent.indicator`).
-    pub(super) ring: StyleColor,
+    pub ring: StyleColor,
     /// The ring's halo (`overlay.halo`).
-    pub(super) halo: StyleColor,
+    pub halo: StyleColor,
 }
 
 impl CompareTile<'_> {

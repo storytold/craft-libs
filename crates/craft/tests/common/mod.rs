@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 /// Crates the facade leaves out, by directory, with the reason. Everything else under `crates/` is a member.
 pub const NOT_IN_FACADE: &[(&str, &str)] = &[
     ("appkit", "the `unsafe` AppKit calls behind a safe API, used by craft-window and craft-dialogs"),
+    ("ci-root", "a CI tool: the dependency set that gives a build of some packages the features of the whole workspace"),
     ("design-lint", "a lint template and checker for apps' clippy.toml, run from xtask"),
     ("feature-root", "a build tool: the dependency set tools/cl resolves every local build's features with; never built"),
     ("fonts-build", "a build-script helper; apps call it from build.rs"),
@@ -23,6 +24,7 @@ pub const NOT_IN_FACADE: &[(&str, &str)] = &[
     ("svg-paths", "the former name of craft-svg's geometry reader; re-exports it"),
     ("ui-canvas", "part of craft-ui, which the facade exposes as `ui`"),
     ("ui-contract", "part of craft-ui, which the facade exposes as `ui`"),
+    ("ui-contract-tests", "the integration tests of craft-ui-contract"),
     ("ui-panels", "part of craft-ui, which the facade exposes as `ui`"),
     ("ui-patterns", "part of craft-ui, which the facade exposes as `ui`"),
     ("ui-shell", "part of craft-ui, which the facade exposes as `ui`"),

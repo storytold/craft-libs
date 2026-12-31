@@ -217,19 +217,26 @@ impl Face {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CaptionButtonStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the title bar places its buttons by the window family's own sizes, which are not the style's")]
     metrics: Metrics,
     /// The face: the whole slot for Windows, a disc for the round families.
-    fill: Stateful<StyleColor>,
+    pub fill: Stateful<StyleColor>,
     /// The glyph: its box and its colour per state.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// Whether the face is a disc of `side` points; otherwise it fills the slot.
+    #[style(closed = "the title bar gives the buttons slots of the window family's shape")]
     round: bool,
     /// The disc's diameter.
+    #[style(closed = "the title bar places its buttons by the same family size")]
     side: f32,
-    /// The gap on each side of the face, and between the outermost face and the window's edge.
+    /// The gap on each side of the face.
+    #[style(closed = "the title bar places its buttons by the same family size")]
     gap: f32,
+    /// The gap between the outermost button's face and the window's edge.
+    #[style(closed = "the title bar places its buttons by the same family size")]
     edge: f32,
 }
 

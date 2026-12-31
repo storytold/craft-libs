@@ -29,6 +29,7 @@ mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
 pub mod postscript;
+mod ppd_names;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
 pub mod spool;
@@ -114,8 +115,10 @@ pub struct PrinterPaper {
     /// The driver's display name, else the standard name of the size, else its size in points.
     pub name: String,
     /// The width the driver lists, in points.
+    /// Uses the standard width when the driver gives only one side of a standard paper.
     pub width: f64,
     /// The height the driver lists, in points.
+    /// Uses the standard height when the driver gives only one side of a standard paper.
     pub height: f64,
 }
 
@@ -140,9 +143,11 @@ pub fn mac_custom_papers() -> Vec<PrinterPaper> {
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowsPaperChoice {
-    /// The paper's name and size as the driver lists them.
+    /// The paper's name and size as the driver lists them; the standard size for a standard paper
+    /// the driver gives only one side of.
     pub paper: PrinterPaper,
-    /// An unnamed or ambiguous driver option can only be used by physical size.
+    /// `None` for an unnamed or ambiguous driver option, and for a standard paper the driver gives
+    /// only one side of: it can only be used by physical size.
     pub form: Option<WindowsPaperForm>,
 }
 
@@ -350,6 +355,11 @@ pub struct DriverChoices {
 pub struct DriverSheet {
     /// The width and height of the upright paper in micrometers, as the driver states them.
     pub size: Option<(u32, u32)>,
+    /// Whether [`size`](Self::size) is a custom paper's: the settings give a side or both, under no
+    /// number, the custom number or a number that the driver lists without a size. A custom sheet can
+    /// be a tenth of a millimeter off a standard paper; the size of a numbered paper can be off by
+    /// that much because the driver rounded it. `false` without a size.
+    pub custom: bool,
     /// `Some(true)`: turned to landscape; `Some(false)`: turned back upright.
     pub landscape: Option<bool>,
 }
@@ -490,7 +500,7 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     a
 }
 
-/// One of the printer driver's job options (a PPD `OpenUI` entry), such as the paper tray.
+/// One of the printer driver's job options (a PPD `OpenUI` or `JCLOpenUI` entry), such as the paper tray.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrinterOption {
     /// The PPD keyword (`InputSlot`).
@@ -544,29 +554,31 @@ fn name_label(s: &str) -> (&str, &str) {
 }
 
 /// The job options a PPD offers, in file order, without the installable-hardware group and the
-/// options Craft sets itself ([`HANDLED_OPTIONS`]). Lenient: malformed lines are skipped.
+/// options Craft sets itself ([`HANDLED_OPTIONS`]). An option the driver sends as printer commands
+/// (`*JCLOpenUI`) is one like any other. Lenient: malformed lines are skipped.
 pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
     let mut out: Vec<PrinterOption> = Vec::new();
+    let names = ppd_names::Encoding::of(ppd);
     let (mut group, mut group_key) = (String::new(), String::new());
     let mut open: Option<PrinterOption> = None;
     for line in ppd.lines() {
         let line = line.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix("*OpenGroup:") {
             let (k, l) = name_label(rest);
-            (group_key, group) = (k.to_string(), ppd_label(l));
+            (group_key, group) = (k.to_string(), ppd_label(&names.read(k, l)));
         } else if line.starts_with("*CloseGroup") {
             (group_key, group) = (String::new(), String::new());
-        } else if let Some(rest) = line.strip_prefix("*OpenUI") {
+        } else if let Some(rest) = line.strip_prefix("*OpenUI").or_else(|| line.strip_prefix("*JCLOpenUI")) {
             let Some((head, _kind)) = rest.trim().rsplit_once(':') else { continue };
             let (key, label) = name_label(head.trim().trim_start_matches('*'));
             open = is_ppd_keyword(key).then(|| PrinterOption {
                 key: key.to_string(),
-                label: ppd_label(label),
+                label: ppd_label(&names.read(key, label)),
                 group: group.clone(),
                 choices: Vec::new(),
                 default: String::new(),
             });
-        } else if line.starts_with("*CloseUI") {
+        } else if line.starts_with("*CloseUI") || line.starts_with("*JCLCloseUI") {
             if let Some(o) = open.take()
                 && !o.choices.is_empty()
                 && group_key != "InstallableOptions"
@@ -579,12 +591,12 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
             let Some(rest) = line.strip_prefix('*') else { continue };
             if let Some(value) = rest.strip_prefix("Default").and_then(|r| r.strip_prefix(o.key.as_str())).and_then(|r| r.strip_prefix(':')) {
                 o.default = value.trim().to_string();
-            } else if let Some(rest) = rest.strip_prefix(o.key.as_str()).and_then(|r| r.strip_prefix(' ')) {
+            } else if let Some(rest) = rest.strip_prefix(o.key.as_str()).and_then(|r| r.strip_prefix([' ', '\t'])) {
                 // `*InputSlot Tray2/Tray 2: "<< ... >>"`; the code after the colon is the driver's.
                 let head = rest.split_once(':').map_or(rest, |(h, _)| h);
                 let (choice, label) = name_label(head);
                 if is_ppd_keyword(choice) && o.choices.len() < MAX_CHOICES && o.choices.iter().all(|(c, _)| c != choice) {
-                    o.choices.push((choice.to_string(), ppd_label(label)));
+                    o.choices.push((choice.to_string(), ppd_label(&names.read(choice, label))));
                 }
             }
         }
@@ -642,11 +654,16 @@ fn apply_queue_defaults_for(options: &mut [PrinterOption], current: &[(String, S
     }
 }
 
-/// A PPD's text: UTF-8, or ISO Latin-1 (the PPD default) when it isn't valid UTF-8.
+/// A PPD's text: UTF-8. When it isn't valid UTF-8, it is Windows ANSI if its `*LanguageEncoding`
+/// says so, and ISO Latin-1 (the PPD default) otherwise.
 pub fn ppd_text(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+    match ppd_names::Encoding::of(&text) {
+        ppd_names::Encoding::WindowsAnsi => bytes.iter().map(|&b| craft_codepage::cp1252(b)).collect(),
+        _ => text,
     }
 }
 

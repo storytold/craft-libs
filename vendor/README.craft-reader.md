@@ -305,7 +305,10 @@ Hostile-input bounds (CodeRabbit findings):
   are refused, and a declared count longer than the data is refused before any entry is
   inserted, so a tiny stream cannot declare billions of entries.
 - Each object stream's `/N` header pairs are parsed once per document and cached beside its
-  decoded data, instead of on every compressed-object lookup.
+  decoded data, instead of on every compressed-object lookup. Both are kept by the number of the
+  stream and the offset that the table has for it, so after a repair the copy that the rebuilt table
+  found is read, and an object whose read repairs the table is looked up again in the rebuilt one
+  (`Craft patch (repaired object streams)`).
 - An embedded JBIG2 page over the document's pixel limit (2^28 by default) is refused before the output buffer is allocated,
   and that buffer is reserved fallibly (`Bitmap::reinitialize` allocates before touching the
   existing bitmap, so a failed reservation leaves it intact). A `JBIG2Globals` stream with an image filter is
@@ -805,6 +808,11 @@ fallibly, and memory that cannot be reserved is refused with `OverflowError::Bit
 `filter::jbig2::tests::the_pixel_limit_given_is_the_one_applied` and
 `decode_limits_tests::a_documents_pixel_limit_reaches_the_jbig2_decoder` in hayro-syntax.
 
+A second `Craft patch` in `hayro-jbig2` drops upstream's fixed limit of 10,000 symbol instances a text
+region (`SymbolError::TooManyInstances`), which left dense scans blank (storytold/pdfcraft#10667). Each
+instance is charged to the decoding work, which bounds them. Test:
+`pdfcraft_tests::jbig2_a_text_region_draws_as_many_marks_as_its_work_allows`.
+
 ## Craft review note: the one direct `unsafe`
 
 `hayro-syntax/src/page.rs` holds the snapshot's only direct `unsafe` block: a
@@ -873,7 +881,7 @@ A craft-libs patch, labeled `Craft patch (knockout groups)` in code comments of 
 
 `hayro`'s renderer draws each element once (`Renderer::paint_path`), so a render budget (`RenderSettings::max_coverage`) has room for all of an element or for none. A path goes straight into the group where that gives the same pixels. A group that blends in DeviceCMYK is drawn on canvases of its own, and inside a knockout group a third pass there finds its shape; the bands it is drawn in are a third smaller for that. Its color and its shape are two draws, so `RenderContext::room_to_draw_twice` tells first whether both fit the budget. 
 
-The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases.
+The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases. A paint in the `None` colorant is not drawn at all (`is_none_color`), so it has no shape in a group or in a cell (§8.6.6.4). That includes the text of an uncolored cell: `StencilPatternDevice` in `hayro-interpret` hands on glyphs in the paint of the pattern (`Craft patch (uncolored cells)`), as it does paths. Before, they had the initial black (`crates/pdf/tests/text_fill_stroke.rs`).
 
 The transparent frame of a Type 3 glyph's image (`GLYPH_IMAGE_FRAME`) is told from the image by its alpha alone. In a knockout group an image whose alpha is not shape is therefore drawn without the frame, as it is outside a glyph (`Renderer::prepare_raster`).
 
@@ -896,6 +904,9 @@ Mac-order codes. Faces are recognised per name — Arial, ArialBlack including t
 whose first 258 glyphs decode under the same order in issue5801, and TimesNewRoman; Arial Narrow,
 Arial Unicode MS, Arial Rounded and Times stay excluded. Tests: `mac_face_names_the_faces_it_reads_in_mac_order`
 in `font/cid.rs`; pixel regressions in PdfCraft's render tests (`non_embedded_arial.rs`).
+## Codes a CMap leaves unmapped
+
+A craft-libs patch, labeled `Craft patch (unmapped codes)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/cid.rs` and `font/mod.rs`, PdfCraft #11907). A character code that lies in the CMap's codespace but has no CID takes all its bytes and draws `.notdef` (ISO 32000-2 §9.7.6.3); `CMap::in_codespace` tells whether a code of a length is in a codespace range. Before, it was stepped over by one byte, and its other bytes joined the next code. A code that has a CID is read whether or not a codespace range holds it, and a byte that starts neither kind of code is still stepped over alone. A code keeps its length after it is read (`CharCode`), so `<41>` and `<0041>` each have their own CID and width. For a character-code-indexed `/ToUnicode` map, `CMap::lookup_bf_string_of_len` first reads bf entries of the code's length. If another length has the same code value and a CID, the fallback uses `CMap::lookup_cid_code_in_ranges` to read numeric destinations of the code's own length from CID and `.notdef` ranges, including inherited ranges. Otherwise, the fallback uses the length-independent lookup. Tests: `crates/pdf/tests/interpretation/unmapped_codes.rs`.
 
 ## PNG palettes that end inside a color
 

@@ -85,14 +85,17 @@ struct Held {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NavigatorStyle {
+    /// The least size. The box itself is as high as `size.plot.height` where its room allows, and nothing in it is
+    /// inset by the padding.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// Between the box and the fitted document.
-    inset: f32,
+    pub inset: f32,
     /// The corners of an upright proxy.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
 }
 
 /// The preview box of the Navigator panel with the proxy rectangle of the view.

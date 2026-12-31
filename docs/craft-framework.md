@@ -284,12 +284,12 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | Facade | One dependency for apps | `craft` |
 | UI library | Shared UI infrastructure ([3.2](#32-the-ui-library-crates)) | `craft-ui` (facade), `craft-ui-contract`, `craft-ui-widgets`, `craft-ui-panels`, `craft-ui-canvas`, `craft-ui-patterns`, `craft-ui-shell`, `craft-ui-macros`, `craft-behavior` |
 | Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-plugin-ui`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
-| Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-memory`, `craft-pdf`, `craft-prepress`, `craft-proof` |
+| Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-guard`, `craft-memory`, `craft-model-store`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-barcode`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-owner-only`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-native-crash`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
-| Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
+| Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `ci-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-ui-contract-tests`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
-Six crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, picture-window, file security, socket and caret blink calls), `craft-appkit` (the AppKit, Core Graphics, CoreText and Accessibility calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration and font change calls), `craft-font-os-fontconfig` (the fontconfig calls that read its font set) and `craft-native-crash` (signal handlers and the Windows exception filter). The workspace lint table sets `unsafe_code = "forbid"`. These six crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs` and `changes.rs`; craft-native-crash allows it on its `unix`, `windows` and `tests` modules. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
+Six crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, picture-window, file security, pipe, socket, job object, disk space and caret blink calls), `craft-appkit` (the AppKit, Core Graphics, CoreText, Accessibility and process memory calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration and font change calls), `craft-font-os-fontconfig` (the fontconfig calls that read its font set) and `craft-native-crash` (signal handlers and the Windows exception filter). The workspace lint table sets `unsafe_code = "forbid"`. These six crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs` and `changes.rs`; craft-native-crash allows it on its `unix`, `windows` and `tests` modules. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
 
 Services and adapters may carry a `ui` feature (`craft-keymap`, `craft-update`, `craft-dialogs`) but name no document concept. Module tables: [Appendix B](#appendix-b-crate-and-module-layout).
 
@@ -471,13 +471,133 @@ An app has one layout in every theme and size. A theme never changes the layout.
 
 ### 4.6 Customization ladder
 
-Use the first step that works.
+The defaults keep the apps consistent. An app that needs something else changes it in its own code, starting from the default. Use the smallest step that does the job.
 
-1. **Density.** Compact or Comfortable.
-2. **Size overrides.** The app ships a `sizes.json` that overrides base sizes (for example `size.control.md`). A base override carries to every size derived from it. Overrides stay within the validator's limits.
-3. **Builder options.** Options cover structural differences. A new need gets a new option, not a new component.
-4. **Per-app colour overrides.** A theme file can carry a section per app. Values are theme roles or literal colours, so themes, dark mode and high contrast keep working.
-5. **One-off app components.** A last resort, built from shared pieces. Allowed and not policed.
+1. **Density, sizes and theme colours.** Compact or Comfortable; a `sizes.json` that overrides base sizes (for example `size.control.md`), which carries to every size derived from it and stays within the validator's limits; the app's section in a theme file, whose values are theme roles or literal colours, so themes, dark mode and high contrast keep working.
+2. **An option the component already has.**
+3. **Change values of a component.** An `Adjust` starts from the shared style and changes what you name: colours, padding, sizes, corners, and of a text its role, letter case, weight, size, strike, alignment, family and line spacing. Apply it to the whole app, to one area or to one instance. What components share has a style too: `ScrollStyle` for scroll bars and the marks at scrolled edges, `ContainerStyle` for the rules (`rule_above_look` for the one above a section's header, which else follows `PanelRules`), the header's band and the room between a container's regions; these take the changes of the app and of an area. An `OwnIcons` list puts your own icon in place of a shared icon, or of a mark that components draw themselves.
+4. **Change tokens for an area.** A `TokenAdjust` changes a colour, a text size or a spacing for everything in it.
+5. **Change options of the components inside a shared one.** A `Change` calls the setters of a component that a dialog, a panel or another composite builds itself.
+6. **Put your own content in**, through the component's slot.
+7. **Build your own component** from shared pieces, on the component contract, so keyboard, screen reader and translation support come with it.
+
+```rust
+/// Check boxes with a smaller mark and no edge: neither the line of a flat theme nor the bevel of a bevelled one. High
+/// contrast keeps the edge.
+static TICK: Adjust<CheckboxStyle> = Adjust::new("myapp.tick", |style, cx| {
+    style.side = cx.tokens.size.icon.sm;
+    if cx.contrast() == Contrast::Standard {
+        style.well.kind = None;
+        style.well.border = None;
+    }
+});
+
+looks.adjust(&TICK);                                                // the whole app: `InstallSpec::looks`
+with_env(ui, |scope| _ = scope.adjust(&TICK), |ui| form(ui));       // one area, the parts of composites included
+Checkbox::new(bind).adjust(&TICK).show(ui);                         // one check box
+
+/// Status text a step quieter.
+static QUIET: TokenAdjust = TokenAdjust::new("myapp.quiet", |tokens, _| tokens.color.text.normal = tokens.color.text.muted);
+
+with_env(ui, |scope| _ = scope.adjust_tokens(&QUIET), |ui| status(ui));
+
+/// Menu headings in capitals. Their accessible names stay as written.
+static HEADINGS: Adjust<MenuItemStyle> = Adjust::new("myapp.headings", |style, _| style.heading.case = Some(LetterCase::Upper));
+
+/// Sections with a band behind the header and no rule above it. Panels and dialogs stay as they are.
+static BANDS: Adjust<ContainerStyle> = Adjust::new("myapp.section-bands", |style, cx| {
+    if style.is_of::<SectionStyle>() {
+        style.header_fill = Some(cx.color(cx.tokens.color.surface.canvas));
+        style.rule_above = false;
+    }
+});
+
+/// Wider bars beside what scrolls, everywhere.
+static BARS: Adjust<ScrollStyle> = Adjust::new("myapp.bars", |style, cx| style.docked.thickness = cx.tokens.size.icon.lg);
+
+/// The drawings of the app's own icons. A list passes over a name that no icon has.
+static DRAWINGS: AppIcons = AppIcons::new(
+    "myapp",
+    None,
+    &[("myapp-tick", include_bytes!("../icons/tick.svg")), ("myapp-lock", include_bytes!("../icons/lock.svg"))],
+);
+
+register_app_icons(&DRAWINGS);                                      // once, before the first pass
+
+/// The app's own check mark, and its own icon wherever a shared component shows `lock`.
+static ICONS: OwnIcons = OwnIcons::new("myapp.icons", &[(marks::CHECK, "myapp-tick"), ("lock", "myapp-lock")]);
+
+looks.own_icons(&ICONS);                                            // the whole app
+with_env(ui, |scope| _ = scope.own_icons(&ICONS), |ui| form(ui));   // one area
+
+/// The select a `BlendPair` builds opens as tall as its modes.
+static EVERY_MODE: Change<Select<String>> = Select::change("myapp.every-mode", |select, _| select.lists_every_option());
+
+with_env(ui, |scope| _ = scope.change(&EVERY_MODE), |ui| layers(ui));
+```
+
+A look the user can switch reads an app value. `#[env(style)]` puts the value into the key of the cached styles, so they follow it in the same frame:
+
+```rust
+/// How large the marks of the check boxes are: a setting of the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+enum Marks {
+    #[default]
+    Standard,
+    Small,
+}
+
+static MARKS: Adjust<CheckboxStyle> = Adjust::new("myapp.marks", |style, cx| {
+    if cx.env::<Marks>() == Marks::Small {
+        style.side = cx.tokens.size.icon.sm;
+    }
+});
+
+root.values.set(settings.marks);                                    // each frame, in the app's `RootEnv`
+```
+
+A `Change` runs on every component of its type in the scope, before the component is measured and shown. Its second argument has the component's label and the environment, to pick one of several.
+
+A label made from a word is translated. Compare it with that word, never with English text:
+
+```rust
+/// The close button of the toolbar drawer in the secondary look. The drawer's other icon buttons stay as they are.
+static CLOSE: Change<IconButton<'static>> = IconButton::change("myapp.close", |button, cx| {
+    let close = &cx.env.words::<RailWords>().drawer_close;
+    if cx.label.as_str() == close.as_str() { button.variant(Variant::SECONDARY) } else { button }
+});
+```
+
+The compiler can't tell when a `Change` no longer matches. It is for one exact type, parameters included: when a composite builds a `Select<UnitKind>` where it built a `Select<String>`, or another control in its place, the app still compiles and the `Change` does nothing. Test its effect in the app.
+
+Popups, menus and tooltips opened in an area take its changes. A dialog shown through a `DialogHost` takes those around `DialogHost::run`, not those around the button that opened it.
+
+`ContainerStyle::is_of` names the container by its own style. A `Dialog` has `DialogStyle` and a `DialogFrame`, the same chrome in the flow of its parent, `DialogFrameStyle`: a change for every dialog asks for both. An adjustment that reads the shared look it changes (`cx.scroll_style()` in an `Adjust<ScrollStyle>`) gets it as it is before all adjustments.
+
+The icon of an `OwnIcons` list takes the colour and the box of what it replaces, so nothing moves. `style::marks` names the marks. For a shared icon the order is: the lists of the area, the inner one first; the icons of the user's theme, if its pack, or the built-in set that it or its pack names (other than the default set), draws that icon itself; the list for the whole app; the shared icon as without a list. A mark that a list names always shows the app's icon, since no theme draws marks.
+
+A field you can set gives its look whole when you set it alone; where only a part of it works, its doc comment says so. A field that something else computes from the tokens as well is private, and the code says what reads the same value. Those are often the sizes of rows and tiles: a list, a tile grid, a table and a track stack place their items from the tokens before they show them. Change such a size with the collection's own option or a `TokenAdjust`.
+
+What an adjustment does not name keeps following the theme, the density and later changes to the shared look. Values taken from the tokens follow the theme, dark mode and high contrast. A fixed value stays the same in every theme. An adjustment runs after the contrast pass, so high contrast doesn't bring back what it takes away: one that removes an edge or a fill, or makes a line thinner, asks `cx.contrast()` first. A `TokenAdjust` asks its `TokenCx` for the mode, the contrast and the density; a value taken from another token, as in `QUIET`, needs no question, because high contrast has already raised it.
+
+An `Adjust` can restyle the keyboard focus, but not take it away: where nothing visible is left of it, the control has the shared focus ring. This is judged when the control is painted, for the states it is in. A line is visible when it is at least 0.25 points wide and not clear. A surface shows the focus when its lines look different with it, or when its fill is clearly another colour on the surface the control sits on: a field that takes the fill of its panel with the focus doesn't show it. So the focus can move between the ring and the lines and the fill of the component's own surface. A text field whose edge no longer shows it has the ring on its edge; one that has a box only with the focus has it where that box is hard to tell from the surface below. Where the surface shows the focus, a component with parts, such as a reference point, still has the ring round its active part. A focus shown only elsewhere, such as in the ink of a label, in the mark of a check box or in the app's own drawing around the component, gets the shared ring beside it.
+
+A focus mark a component draws itself gets its old colour back: the fill of a comment pin, a wire of a node graph, the focus line of a crop handle and of the rotate dial, a margin edge, a gradient's midpoint, the cursor of a piano roll, the edge of a column, the handle lines of a warp grid, the caret of the text editor. This is decided when the style is built. A mark comes back where the adjustment made it clear. The pin and the wire, whose colour changes with the state, also get their focus colour back where they look the same with the focus as without. An app that gives them that colour at rest sees the focus in the shared resting colour. The flags an app puts before the focus, such as `Flags::SELECTED`, keep their colour. The focus colour lies over the app's hover, pressed and `on` colours, as the colour of any flag does. A mark in the colour of what is beside it is not judged: a gradient whose `marker.selected` is its `marker.ring` doesn't show the focus on an end without a colour stop, nor on the handle of its aspect ratio.
+
+All of this holds for a style that derives `ComponentStyle`, not for one with an `impl` written by hand.
+
+A `TokenAdjust` gets `stroke.focus` back when it is thinner than 0.25 points, and `line.focus` when it is clear. Its other changes are not checked: one that gives `line.focus` the colour of `line.control_edge` does take the focus of a field away. The edge of an invalid or recording field is not kept: an `Adjust` that gives a field's border one colour for every state removes it, so set the colour for `Flags::INVALID` and `Flags::RECORDING` too.
+
+Style fields are open but not stable. craft-libs can rename, retype or remove one without a deprecation: an old field kept beside the new one would still compile and change nothing. An app that sets it fails to compile at its next repin, and the changelog names each such field and what replaces it. The style types, `Adjust`, `TokenAdjust` and `Looks` follow the normal rule for breaking changes.
+
+None of these needs a craft-libs change. Open one when:
+
+- several apps need it, or [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-shared-infrastructure-admission.md) lets it start with one;
+- it is a bug in the shared component;
+- steps 3 to 7 can't reach what you need. Then ask for the general hook or piece that is missing (a style field, a slot, a public part), not for an option that covers your case.
+
+A component one app needs starts in that app. When a second app needs it, it moves to craft-libs in its own PR, and the first app switches to the shared one. An app that expects this keeps such components in one folder or crate laid out like craft-libs, so the move is a copy.
 
 ### 4.7 Themes
 
@@ -1569,7 +1689,7 @@ Entries for crashes that are not Rust panics (fatal signals on Linux, FreeBSD an
 
 #### craft-owner-only
 
-Files and folders that only their user can use, through access lists on Windows and macOS ([README](../crates/owner-only/README.md)). `craft-platform` exposes it as `owner_only`; `craft-atomic` creates its private files with it. One module at the root; exists.
+Files and folders that only their user can use, through access lists on Windows and macOS, and folders with private modes on other Unix systems ([README](../crates/owner-only/README.md)). `craft-platform` exposes it as `owner_only`; `craft-atomic` creates its private files with it. One module at the root; exists.
 
 #### craft-pages
 
@@ -1673,6 +1793,10 @@ System PDF print spooler (Unix and Windows) and the print dialog.
 | `spool` | Spooler front end for the print dialog | planned, step 4 |
 | `ui` | Printer selection and job feedback | exists |
 | `ui::layout` | Print layout sheet | planned, step 4 |
+
+#### craft-problem-report
+
+The text of a problem report, without an interface: `Report` and `Section` hold the facts, `Masks` takes private names out, and `FinishedReport` gives the text for Copy, the text of the report file and a filled-in GitHub issue, each within a fixed size. It opens no page and sends nothing.
 
 #### craft-quit
 
@@ -1828,7 +1952,7 @@ Release-mode benchmark of the library's performance scenarios: the scenario list
 
 #### craft-ui-contract
 
-The base of the library (layers 2 to 4). The `testing` feature adds `testing`, with the snapshot renderer.
+The base of the library (layers 2 to 4). The `testing` feature adds `testing`, and `snapshot` adds the snapshot renderer to it. The package `craft-ui-contract-tests` builds and runs the tests in `crates/ui-contract/tests/it`. Tests that need another dependency or feature get it in `crates/ui-contract-tests/Cargo.toml`.
 
 | Module | Holds | State |
 | --- | --- | --- |
@@ -1930,7 +2054,7 @@ Release checking, downloading, installing and self-updating for the app suite an
 
 #### craft-win32
 
-The Win32 window-procedure subclassing, window-handle, picture-window, file security, socket and caret blink calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the five crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 window-procedure subclassing, window-handle, picture-window, file security, pipe, socket, job object, disk space and caret blink calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the five crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-window
 

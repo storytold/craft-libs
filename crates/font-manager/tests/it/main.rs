@@ -6,6 +6,7 @@ pub(crate) mod current_font_in_view;
 // their faces with this binary's dev-dependencies, so they compile here and not in the library.
 #[path = "../../src/picker/emoji_section_tests.rs"]
 pub(crate) mod emoji_section_tests;
+pub(crate) mod glyph_search;
 pub(crate) mod glyphs;
 pub(crate) mod menu_size;
 pub(crate) mod missing;

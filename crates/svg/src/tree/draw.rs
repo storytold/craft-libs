@@ -112,7 +112,8 @@ struct Cx {
 
 /// What a subtree needs, relative to what is alive where it starts. A shared definition is walked
 /// once per transform and size, and every later reference re-checks its profile against where it
-/// is used, so nothing is skipped and the walk stays linear.
+/// is used, so nothing is skipped and the walk stays linear. A mask with a filter in it is walked
+/// once per place too, since how far the filter reaches from the origin depends on that.
 #[derive(Clone, Copy, Default)]
 struct Profile {
     /// Most bytes it holds beyond the incoming live bytes.
@@ -122,6 +123,8 @@ struct Profile {
     patterns: usize,
     images: usize,
     nest: usize,
+    /// Whether it has a filter, or a layer without an area that can hold one.
+    filters: bool,
 }
 
 impl Profile {
@@ -132,6 +135,7 @@ impl Profile {
             patterns: self.patterns.max(o.patterns),
             images: self.images.max(o.images),
             nest: self.nest.max(o.nest),
+            filters: self.filters || o.filters,
         }
     }
 
@@ -144,15 +148,16 @@ impl Profile {
             patterns: self.patterns + levels[1],
             images: self.images + levels[2],
             nest: self.nest + levels[3],
+            filters: self.filters,
         }
     }
 }
 
-/// A shared definition at one linear transform, layer size and clamp.
-type Key = (usize, [u32; 4], u64, u64);
+/// A shared definition at one linear transform, layer size and clamp, and for one with a filter at one place.
+type Key = (usize, [u32; 4], u64, u64, Option<[u32; 2]>);
 
 fn key(ptr: usize, ts: Transform, cx: Cx) -> Key {
-    (ptr, [ts.sx.to_bits(), ts.kx.to_bits(), ts.ky.to_bits(), ts.sy.to_bits()], cx.layer.to_bits(), cx.cap.to_bits())
+    (ptr, [ts.sx.to_bits(), ts.kx.to_bits(), ts.ky.to_bits(), ts.sy.to_bits()], cx.layer.to_bits(), cx.cap.to_bits(), None)
 }
 
 struct Walk {
@@ -533,7 +538,8 @@ impl Walk {
         if cx.nest >= MAX_NEST {
             return Err(limit("groups are nested too deeply", MAX_NEST));
         }
-        let Some(bb) = g.layer_bounding_box().transform(ts) else { return Ok(Profile::default()) };
+        // At another place, rounding can leave the layer an area, and what is in it can have a filter.
+        let Some(bb) = g.layer_bounding_box().transform(ts) else { return Ok(Profile { filters: true, ..Profile::default() }) };
         let own = px((f64::from(bb.width()).ceil() + 4.0) * (f64::from(bb.height()).ceil() + 4.0)).min(cx.cap);
         let inner = Cx { live: cx.live + own * 4.0, layer: own, depth: cx.depth + 1, nest: cx.nest + 1, ..cx };
         deeper(inner)?;
@@ -554,8 +560,11 @@ impl Walk {
             // The mask content is drawn while this and every earlier link's pixmap and mask are alive.
             let bytes = own * 4.0 + own * 5.0 * link;
             let content = Cx { live: cx.live + bytes, ..inner };
-            let inside =
-                self.shared(key(std::ptr::from_ref(mask) as usize, ts, content), content, |w| w.nodes(mask.root().children(), ts, content))?;
+            let mut key = key(std::ptr::from_ref(mask) as usize, ts, content);
+            if self.shared.get(&key).is_some_and(|known| known.filters) {
+                key.4 = Some([ts.tx.to_bits(), ts.ty.to_bits()]);
+            }
+            let inside = self.shared(key, content, |w| w.nodes(mask.root().children(), ts, content))?;
             profile = profile.max(inside.under(bytes, [1, 0, 0, 1]));
             mask_ref = mask.mask();
             link += 1.0;
@@ -636,7 +645,7 @@ impl Walk {
         if prims > MAX_PRIMITIVES {
             return Err(limit("a filter has too many primitives", MAX_PRIMITIVES));
         }
-        let Some(region) = f.rect().transform(ts) else { return Ok(Profile::default()) };
+        let Some(region) = f.rect().transform(ts) else { return Ok(Profile { filters: true, ..Profile::default() }) };
         let reaches_too_far = |r: usvg::NonZeroRect| [r.left(), r.top(), r.right(), r.bottom()].iter().any(|edge| edge.abs() > MAX_REACH as f32);
         if reaches_too_far(region) || f.primitives().iter().filter_map(|p| p.rect().transform(ts)).any(reaches_too_far) {
             return Err(limit("a filter reaches too far from the origin", MAX_REACH));
@@ -660,7 +669,7 @@ impl Walk {
         let most = f.primitives().iter().map(|p| transient(p.kind())).fold(0.0, f64::max);
         let extra = own * 4.0 + slot * (prims as f64 + most);
         self.need(cx.live + extra, || format!("a filter with {prims} primitives over a region of {} px", region.min(1e18) as u64))?;
-        let mut profile = Profile { extra, ..Profile::default() };
+        let mut profile = Profile { extra, filters: true, ..Profile::default() };
         for (i, primitive) in f.primitives().iter().enumerate() {
             if let Kind::Image(fe) = primitive.kind() {
                 // What an feImage draws sees the results kept so far.
@@ -1071,6 +1080,37 @@ mod filter_region_tests {
             } else {
                 assert_eq!(result.unwrap_err().message, format!("a filter reaches too far from the origin (limit {MAX_REACH})"), "{primitives}");
             }
+        }
+    }
+
+    /// Two groups share a mask whose content has a filter, and one of them is moved too far away for it. Also a third
+    /// group, far enough from the first, is checked at its own place. At the farthest place the filter has no
+    /// area, because rounding takes its width.
+    #[test]
+    fn a_filter_in_a_shared_mask_is_checked_at_each_place() {
+        let (far, farthest) = (600_000_000_u64, 4_000_000_000);
+        for (places, drawn) in [
+            ([0, far, 0], false),
+            ([far, 0, 0], false),
+            ([0, 0, far], false),
+            ([farthest, far, 0], false),
+            ([farthest, 0, 10], true),
+            ([0, 10, 20], true),
+        ] {
+            let groups: String =
+                places.iter().map(|x| format!(r#"<g transform="translate({x} 0)"><rect width="1000" height="100" mask="url(#m)"/></g>"#)).collect();
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><feFlood/></filter>
+                  <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+                    <rect width="100" height="100" filter="url(#f)"/>
+                  </mask>{groups}
+                </svg>"#
+            );
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            let refusal = render(&tree, Transform::default(), 100, 100, 0, 1 << 30).err().map(|refusal| refusal.message);
+            let too_far = format!("a filter reaches too far from the origin (limit {MAX_REACH})");
+            assert_eq!(refusal, (!drawn).then_some(too_far), "{places:?}");
         }
     }
 

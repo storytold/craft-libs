@@ -275,6 +275,9 @@ fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
     assert!(store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST)));
 
     let own_variant = format!("{FIRST}#top");
+    store.remove_user_source(&own_variant).unwrap();
+    let downloaded = store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST));
+    assert!(downloaded, "an address that is not in the list removes nothing of one that is");
     store.replace_user_source(FIRST, &own_variant).unwrap();
     assert!(!store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
     assert!(store.fetch_indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
@@ -770,4 +773,22 @@ fn remove_descriptions_distinguish_sources_with_the_same_name() {
         let said = tree.description_of(button.node).unwrap_or_default();
         assert!(said.starts_with("Remove") && said.contains("Studio Fonts") && said.contains(url), "{said:?}");
     }
+}
+
+/// The store follows a source by what its address asks for: a change and a removal reach it under another fragment.
+#[trial]
+fn the_test_store_marks_and_forgets_a_change_by_the_requested_address() {
+    let other = format!("{FIRST}#top");
+    let store = store(&[]);
+    store.allow_downloads(true).unwrap();
+    let changed = |url: &str| {
+        store.add_user_source(url).unwrap();
+        store.fetch_indexes().unwrap();
+        let index = store.indexes().unwrap();
+        index.sources().iter().find(|source| source.user_url.as_deref() == Some(url)).expect("the source is listed").changed
+    };
+    store.change_index(FIRST);
+    assert!(changed(&other), "the change shows under the other address");
+    store.remove_user_source(&other).unwrap();
+    assert!(!changed(FIRST), "a source added again starts unchanged");
 }

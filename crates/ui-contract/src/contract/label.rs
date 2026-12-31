@@ -11,6 +11,7 @@ mod props;
 mod step;
 
 pub(crate) use column::{CaptionWidth, caption_column, caption_width};
+pub use leaf::LabelStyle;
 #[doc(hidden)]
 pub use leaf::colon_of;
 pub(crate) use place::{control_after, control_ahead, label_gap, with_tolerance};
@@ -20,4 +21,6 @@ pub use props::{
     HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk, LinkLabelUnderline, Scrub,
     SideLabel, UncaptionedRows, child_inset,
 };
-pub(crate) use step::{LabelIn, LeafLabel, Trailing, flow_leaf, in_column, leaf, leaf_under, report_after_reach, run, show_leaf_in_flow};
+pub(crate) use step::{
+    LabelIn, LeafLabel, Trailing, drops_inert, flow_leaf, in_column, leaf, leaf_under, report_after_reach, run, show_leaf_in_flow,
+};

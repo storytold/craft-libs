@@ -208,6 +208,13 @@
 //!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
 //!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
 //!   It skips macros whose arguments it cannot read as expressions.
+//! - `file/process-text`: outside test code, `read_to_string` on the file `status`, `stat`, `comm`, `cmdline` or `environ` of
+//!   a process in `/proc`, as a function or as the method of `Read`. The name, the arguments and the environment of a
+//!   process can have bytes that are not UTF-8, and the call then fails for the whole file. The rule reads the strings in
+//!   the call, also in a `format!(..)`. The whole path must be in one string, so `format!("/proc/{pid}/{}", "status")`
+//!   is missed. The rule does not follow a path in a local or a constant, one put together with
+//!   `join(..)`, or a file that a local holds. It skips macros whose arguments it cannot read as expressions.
+//!   `/proc/stat` and `/proc/cmdline`, which belong to no process, pass. The rule reads the files that `thread/spawn` reads;
 //! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because no target
 //!   that the standard harness runs compiles its file: a target with `harness = false` does, or only targets that
 //!   `cargo test` skips do. It skips targets with `test = false`, and examples and benchmarks without `test = true`.
@@ -254,8 +261,8 @@
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
-//! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential` or
-//! `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
+//! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential`,
+//! `file/process-text` or `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
 //! above a function with a finding of that rule covers the whole function for that rule. Other markers alone above a
 //! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
 //! reports a marker that has no reason or covers nothing.
@@ -267,6 +274,7 @@ mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
 mod private_mode;
+mod process_text;
 mod random_seed;
 mod random_source;
 mod replay_count;
@@ -292,7 +300,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
@@ -374,13 +382,15 @@ pub const WAITING_PLACES: &str = "server/waiting-places";
 pub const FREEBSD_LINT: &str = "ci/freebsd-lint";
 /// Rule id of an image made with a copy of the samples that a decoder or a conversion just filled.
 pub const COPIED_SAMPLES: &str = "image/copied-samples";
+/// Rule id of a file of `/proc` with a process's name, arguments or environment that is read as UTF-8.
+pub const PROCESS_TEXT: &str = "file/process-text";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 28] = [
+const FORMS: [MarkerForm; 29] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -404,6 +414,7 @@ const FORMS: [MarkerForm; 28] = [
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
     MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
+    MarkerForm { prefix: "file/process-text: allow", rule: TEST_MARKER, covers: "file/process-text finding" },
     MarkerForm { prefix: "test/harness: allow", rule: TEST_MARKER, covers: "test/harness finding" },
     MarkerForm { prefix: "test/system-helper: allow", rule: TEST_MARKER, covers: "test/system-helper finding" },
     MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
@@ -411,7 +422,7 @@ const FORMS: [MarkerForm; 28] = [
     MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 28] = [
+const RULES: [&str; 29] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -435,6 +446,7 @@ const RULES: [&str; 28] = [
     RANDOM_SOURCE,
     WAITING_PLACES,
     COPIED_SAMPLES,
+    PROCESS_TEXT,
     HARNESS,
     SYSTEM_HELPER,
     FEATURE_OFF,
@@ -454,8 +466,8 @@ const USAGE: &str = "usage:
       root and do not say in a marker why they are safe, tests that never run because their target has no test
       harness, cargo test skips it or a feature they need off is always on, fixtures and scripts that a Windows
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
-      views fails, tests that end the read of a socket the way only some systems do, and crates whose FreeBSD code
-      <root>/.github/workflows/freebsd.yml does not lint.
+      views fails, tests that end the read of a socket the way only some systems do, files of /proc with a process's
+      name read as UTF-8, and crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -763,6 +775,9 @@ impl FileScan {
         if file.ships && copied_samples::applies(path) {
             outside_tests.extend(copied_samples::check(tree));
         }
+        if file.ships && !is_kit(path) && process_text::applies(src) {
+            outside_tests.extend(process_text::check(tree));
+        }
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
@@ -825,7 +840,7 @@ impl FileScan {
             let shipped = SHIPPED.iter().zip(&self.shipped).find(|(shipped, _)| **shipped == rule);
             let functions = match shipped {
                 Some((_, shipped)) => shipped.functions.as_slice(),
-                None if matches!(rule, LOGGED_CREDENTIAL | ROOT_UNCHECKED) => &[],
+                None if matches!(rule, LOGGED_CREDENTIAL | PROCESS_TEXT | ROOT_UNCHECKED) => &[],
                 None => self.functions.as_slice(),
             };
             out.extend(apply_markers(form, markers, of_rule, functions));
@@ -2360,9 +2375,156 @@ impl<T: Clone> LocalClosure<T> {
 }
 
 /// Whether a path is that of `std::mem::drop`, in each form that code writes. The function runs nothing of a closure.
-fn is_drop(path: &syn::Path) -> bool {
+fn is_drop(path: &syn::Path, std_mem: &StdMem) -> bool {
     let names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-    matches!(names.join("::").as_str(), "drop" | "mem::drop" | "std::mem::drop" | "core::mem::drop")
+    match names.join("::").as_str() {
+        "drop" | "std::mem::drop" | "core::mem::drop" => true,
+        "mem::drop" => std_mem.is_at(path.span().start()),
+        _ => false,
+    }
+}
+
+/// Where `mem` is the module of the standard library in a file: an import of the block or the module around the code gives
+/// it, and nothing there gives the name another module.
+#[derive(Default)]
+struct StdMem {
+    /// The file, and then each module and each block with its code, before those in it.
+    scopes: Vec<MemScope>,
+    /// The place in `scopes` of the one that is read.
+    current: usize,
+}
+
+/// What `mem` stands for in the code of one module or block.
+struct MemScope {
+    from: LineColumn,
+    to: LineColumn,
+    /// The place of the scope around it.
+    around: Option<usize>,
+    /// The code of a block also has the names around it, and that of a module does not.
+    is_block: bool,
+    /// What its imports and modules give the name.
+    named: Vec<MemFrom>,
+    /// What it takes every name of: the standard library with `use std::*`, and a module with `use super::*`. A name that
+    /// `named` gives goes before these.
+    globs: Vec<MemFrom>,
+}
+
+/// What an import or a module gives the name `mem`.
+enum MemFrom {
+    Std,
+    Other,
+    /// What the name stands for in the module at this place, as after `use super::mem`.
+    Module(usize),
+}
+
+impl StdMem {
+    fn of(tree: &syn::File) -> Self {
+        let file = MemScope {
+            from: LineColumn { line: 0, column: 0 },
+            to: LineColumn { line: usize::MAX, column: 0 },
+            around: None,
+            is_block: false,
+            named: Vec::new(),
+            globs: Vec::new(),
+        };
+        let mut mem = Self::default();
+        mem.scopes.push(file);
+        mem.visit_file(tree);
+        mem
+    }
+
+    fn is_at(&self, at: LineColumn) -> bool {
+        let innermost = self.scopes.iter().rposition(|scope| scope.from <= at && at < scope.to);
+        innermost.and_then(|scope| self.is_standard_in(scope)).unwrap_or(false)
+    }
+
+    /// Whether the name is the standard module in a scope. `None` where nothing gives it. A scope takes names only from
+    /// those before it, so this ends.
+    fn is_standard_in(&self, scope: usize) -> Option<bool> {
+        let scope = self.scopes.get(scope)?;
+        let given_by = |from: &MemFrom| match from {
+            MemFrom::Std => Some(true),
+            MemFrom::Other => Some(false),
+            MemFrom::Module(module) => self.is_standard_in(*module),
+        };
+        if !scope.named.is_empty() {
+            return Some(scope.named.iter().all(|from| given_by(from) == Some(true)));
+        }
+        let around = scope.around.filter(|_| scope.is_block);
+        scope.globs.iter().find_map(given_by).or_else(|| self.is_standard_in(around?))
+    }
+
+    /// The module that a scope belongs to, which is the scope itself where it is one.
+    fn module_of(&self, mut scope: usize) -> usize {
+        while let Some(MemScope { is_block: true, around: Some(around), .. }) = self.scopes.get(scope) {
+            scope = *around;
+        }
+        scope
+    }
+
+    /// The module around the current scope that the `self` and `super` at the start of a path lead to, and the rest of the
+    /// path. `None` for a path without them, and for one that leads out of the file or to the scope itself.
+    fn relative<'p>(&self, path: &'p [&'p str]) -> Option<(usize, &'p [&'p str])> {
+        let mut module = self.module_of(self.current);
+        let mut rest = path.strip_prefix(&["self"]).unwrap_or(path);
+        while let Some(after) = rest.strip_prefix(&["super"]) {
+            module = self.module_of(self.scopes.get(module)?.around?);
+            rest = after;
+        }
+        (rest.len() < path.len() && module < self.current).then_some((module, rest))
+    }
+
+    /// Reads the code inside a module or a block with `read`.
+    fn inside(&mut self, span: Span, is_block: bool, read: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.current, self.scopes.len());
+        let (named, globs) = (Vec::new(), Vec::new());
+        self.scopes.push(MemScope { from: span.start(), to: span.end(), around: Some(outer), is_block, named, globs });
+        read(self);
+        self.current = outer;
+    }
+}
+
+impl<'ast> Visit<'ast> for StdMem {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        for (path, name) in private_mode::imported(&item.tree, &[]) {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let relative = self.relative(&path);
+            let Some(scope) = self.scopes.get_mut(self.current) else { return };
+            match relative {
+                Some((module, ["*"])) => scope.globs.push(MemFrom::Module(module)),
+                None if matches!(path.as_slice(), ["std" | "core", "*"]) => scope.globs.push(MemFrom::Std),
+                Some((module, ["mem"])) if name == "mem" => scope.named.push(MemFrom::Module(module)),
+                _ if name != "mem" => {}
+                _ if matches!(path.as_slice(), ["std" | "core", "mem"]) => scope.named.push(MemFrom::Std),
+                // The module of another file, which is not read here: the name nearly always stands for the standard module.
+                None if is_mem_of_parent(&path) => scope.named.push(MemFrom::Std),
+                _ => scope.named.push(MemFrom::Other),
+            }
+        }
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.ident == "mem"
+            && let Some(scope) = self.scopes.get_mut(self.current)
+        {
+            scope.named.push(MemFrom::Other);
+        }
+        self.inside(module.span(), false, |mem| visit::visit_item_mod(mem, module));
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.inside(block.span(), true, |mem| visit::visit_block(mem, block));
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        evaluated_macro_args(mac).iter().for_each(|arg| StdMem::visit_expr(self, arg));
+    }
+}
+
+/// Whether a path is `mem` in a module around, such as `super::mem`.
+fn is_mem_of_parent(path: &[&str]) -> bool {
+    path.split_last()
+        .is_some_and(|(name, around)| *name == "mem" && around.contains(&"super") && around.iter().all(|part| matches!(*part, "self" | "super")))
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.

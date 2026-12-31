@@ -350,6 +350,43 @@ fn under_values_with_runtime_parts(ui: &mut Ui, one: u32, other: u32, row: Optio
     }
 }
 
+/// The build decides `PICK`, but not `row`.
+fn under_a_constant_beside_a_runtime_part(ui: &mut Ui, row: u32) {
+    if PICK == Some(row) {
+        Dialog::new("One").show(ui, body);
+    }
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+/// Both dialogs are on `right` where the first branch gave it to the local.
+fn on_a_ui_that_a_branch_gave_before(left: &mut Ui, right: &mut Ui, moves: bool, first: bool) {
+    let mut current = &mut *left;
+    if moves {
+        current = &mut *right;
+    }
+    if first {
+        Dialog::new("One").show(current, body);
+    }
+    current = &mut *right;
+    Dialog::new("Two").show(current, body); // reported
+}
+
+/// As above, with the assignment in an arm of a `match` inside a branch.
+fn on_a_ui_that_an_arm_gave_before(left: &mut Ui, right: &mut Ui, side: Side, moves: bool, first: bool) {
+    let mut current = &mut *left;
+    if moves {
+        match side {
+            Side::Right => current = &mut *right,
+            Side::Left => {}
+        }
+    }
+    if first {
+        Dialog::new("One").show(current, body);
+    }
+    current = &mut *right;
+    Dialog::new("Two").show(current, body); // reported
+}
+
 /// The `break` in the macro leaves the outer loop.
 fn after_a_labeled_break_in_a_macro(ui: &mut Ui, first: bool) {
     'all: loop {

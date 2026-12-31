@@ -9,7 +9,7 @@ use crate::runtime::pending::{self, Job, Pending};
 use craft_behavior::eviction::owner_due;
 use craft_host::Host;
 use craft_settings::Remembered;
-use egui::{Context, Id, IdSet, ViewportId};
+use egui::{Context, Id, IdMap, IdSet, ViewportId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use smallvec::{SmallVec, smallvec};
@@ -464,10 +464,11 @@ pub(crate) fn register_ended_hook(ctx: &Context, key: TypeId, hook: EndedHook) {
     });
 }
 
-/// Drops what the services keep for each of `owners`, whose shown life ended.
-fn forget_owners(ctx: &Context, owners: &IdSet) {
-    crate::runtime::access::text::forget_owners(ctx, owners.iter().copied());
-    crate::runtime::egui::text_fields::owners_left(ctx, owners);
+/// Drops what the services keep for each of `ended`, whose shown life ended, by the window it was in.
+fn forget_owners(ctx: &Context, ended: &IdMap<ViewportId>) {
+    crate::runtime::access::text::forget_owners(ctx, ended.keys().copied());
+    crate::runtime::egui::text_fields::owners_left(ctx, ended);
+    let owners = &ended.keys().copied().collect::<IdSet>();
     let hooks: Vec<EndedHook> = pass_state::with::<Registry, _>(ctx, |reg| reg.ended_hooks.values().copied().collect());
     for hook in hooks {
         hook(ctx, owners);
@@ -486,17 +487,17 @@ pub(crate) fn evict(ctx: &Context) {
             let r = owner_stamp(reg, record);
             owner_due(r.pass, r.at, pass::pass_nr_beside(ctx, running, r.viewport), now, live.contains(&r.viewport))
         };
-        let dead: IdSet = reg.owners.iter().filter(|(_, r)| due(r)).map(|(id, _)| *id).collect();
+        let dead: IdMap<ViewportId> = reg.owners.iter().filter(|(_, r)| due(r)).map(|(id, r)| (*id, owner_stamp(reg, r).viewport)).collect();
         if dead.is_empty() {
             return dead;
         }
-        for id in &dead {
+        for id in dead.keys() {
             if let Some(record) = reg.owners.remove(id) {
                 detach_owner(reg, &record);
             }
         }
-        end_lives(reg, dead.iter().copied());
-        let moved = take_shown(ctx, reg, |owner| dead.contains(&owner));
+        end_lives(reg, dead.keys().copied());
+        let moved = take_shown(ctx, reg, |owner| dead.contains_key(&owner));
         QUEUED.fetch_add(moved.len(), Ordering::Release);
         reg.graveyard.extend(moved);
         dead
@@ -504,7 +505,6 @@ pub(crate) fn evict(ctx: &Context) {
     if !dead.is_empty() {
         forget_owners(ctx, &dead);
     }
-    crate::runtime::egui::text_fields::drop_past_limits(ctx);
 }
 
 /// Ends the shown life of `owner` at once, as eviction does once its grace ran out: its shown and press entries go
@@ -515,13 +515,14 @@ pub(crate) fn evict(ctx: &Context) {
 pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
     let moved = pass_state::with::<Registry, _>(ctx, |reg| {
         reg.owners.remove(&owner).map(|record| {
+            let viewport = owner_stamp(reg, &record).viewport;
             detach_owner(reg, &record);
             end_lives(reg, [owner]);
-            take_shown(ctx, reg, |of| of == owner)
+            (viewport, take_shown(ctx, reg, |of| of == owner))
         })
     });
-    if moved.is_some() {
-        forget_owners(ctx, &IdSet::from_iter([owner]));
+    if let Some((viewport, _)) = &moved {
+        forget_owners(ctx, &IdMap::from_iter([(owner, *viewport)]));
     }
     moved.is_some()
 }
@@ -639,7 +640,10 @@ fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
         }
     });
     let stamp = OwnerStamp { viewport: facts.viewport, pass: facts.pass_nr, at: facts.now, before: None };
-    let owners: IdSet = copied.iter().filter(|(key, _)| matches!(key.1, SHOWN | PRESS)).map(|(_, record)| record.owner).collect();
+    // A component whose first run copied the memory has no slot yet, but it can have a text widget.
+    let with_fields = crate::runtime::egui::text_fields::adopt_copied(from, to);
+    let with_slots = copied.iter().filter(|(key, _)| matches!(key.1, SHOWN | PRESS)).map(|(_, record)| record.owner);
+    let owners: IdSet = with_slots.chain(with_fields).collect();
     pass_state::with::<Registry, _>(to, |reg| {
         let replaced = std::mem::take(&mut reg.owners);
         if !replaced.is_empty() {
@@ -651,7 +655,6 @@ fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
             reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
         }
     });
-    crate::runtime::egui::text_fields::adopt_copied(from, to);
 }
 
 /// Registers a slot the motion service wrote straight into context data, so it goes with its owner's shown entries.
