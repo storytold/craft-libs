@@ -526,7 +526,16 @@ pub(crate) fn record_control_min(ctx: &Context, width: f32) {
         stack.0.iter().rev().find(|scope| matches!(scope.kind, Kind::Label(_))).map(|scope| scope.container)
     });
     if let Some(container) = container {
-        layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: false }));
+        layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: false, repeated: false }));
+    }
+}
+
+/// Reports to the innermost open label scope what the content of `body` reported to it when the body ran in this pass:
+/// the narrowest width of its controls, unless a control before it or a row around it has reported one, and that it
+/// wraps. For a run that takes the body's record.
+pub(crate) fn report_again(ctx: &Context, body: Id) {
+    if let Some(container) = label_container(ctx) {
+        layout_memory::contribute_again(ctx, body, container, label_awaiting_min(ctx).is_some());
     }
 }
 
@@ -547,7 +556,7 @@ pub(crate) fn label_awaiting_min(ctx: &Context) -> Option<Id> {
 /// them reported: the least of a row that holds them side by side, the first control of the scope
 /// (`label_awaiting_min`). Only a measuring run records it.
 pub(crate) fn record_row_min(ctx: &Context, container: Id, width: f32) {
-    layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: true }));
+    layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: true, repeated: false }));
 }
 
 /// A control's narrowest width reported to the label scope of `container`, as a measuring run hands it forward.
@@ -556,6 +565,8 @@ struct ControlMin {
     width: f32,
     /// The width is the least of a row of controls (`record_row_min`): it replaces the first control's.
     whole: bool,
+    /// `report_again` reports the width, not the control or the row itself.
+    repeated: bool,
 }
 
 impl layout_memory::Contribution for ControlMin {
@@ -572,8 +583,18 @@ impl layout_memory::Contribution for ControlMin {
     }
 
     fn report(&self) -> Option<(Id, f32)> {
-        // A row's shrink step sweeps only in a measuring run, so a real run has no row least to compare.
-        (!self.whole).then(|| (sub(self.container, "control_min"), self.width))
+        // A row's shrink step sweeps only in a measuring run, so a real run has no row least to compare. A repeated width
+        // is compared in the transcript of the body whose control reported it.
+        (!self.whole && !self.repeated).then(|| (sub(self.container, "control_min"), self.width))
+    }
+
+    fn again(&self, container: Id, awaits_min: bool) -> Option<std::sync::Arc<dyn layout_memory::Contribution>> {
+        // A row's least replaces the width the scope holds. A row reports it only when it starts in a scope that holds
+        // none (`label_awaiting_min`).
+        if self.container != container || !awaits_min {
+            return None;
+        }
+        Some(std::sync::Arc::new(ControlMin { repeated: true, ..*self }))
     }
 
     fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
@@ -618,6 +639,13 @@ impl layout_memory::Contribution for ControlWraps {
 
     fn report(&self) -> Option<(Id, f32)> {
         None
+    }
+
+    fn again(&self, container: Id, _awaits_min: bool) -> Option<std::sync::Arc<dyn layout_memory::Contribution>> {
+        if self.container != container {
+            return None;
+        }
+        Some(std::sync::Arc::new(ControlWraps { container }))
     }
 
     fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
