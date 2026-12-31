@@ -15,6 +15,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The first three rules read code outside tests. A marker such as `// image/unchecked-palette: allow(<reason>)` exempts a
   line.
 
+### craft-unix-connect, craft-ipp, craft-print, craft-wayland: a connection to a Unix socket ends at a time limit
+
+- New crate `craft-unix-connect`: `connect_unix(path, limit)` gives up with a `TimedOut` error when the server's queue of
+  connections stays full. On Linux, `UnixStream::connect` waits there with no limit.
+- `craft-ipp` waits at most 3 seconds and `craft-print` at most 1 second for the print server, the limits that both have
+  for TCP. `compositor_offers_tablet` of `craft-wayland` waits at most 5 seconds and then returns `Some(false)`.
+- `craft-ipc` connects with the new crate and keeps its limits. It no longer needs `socket2` itself.
+
 ### craft-behavior, craft-pages, craft-ui-contract: a heading without a name is reported
 
 - `role_violations` asks for a name on `Role::Heading`, as it does for a button.

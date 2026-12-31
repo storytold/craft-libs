@@ -14,8 +14,9 @@ use syn::{
 };
 
 use super::shipped::{bare, bodies, bound_names};
-use super::{AREA_FROM_ORIGIN, Words, finding};
+use super::{AREA_FROM_ORIGIN, Words, finding, for_tests};
 use crate::report::Finding;
+use crate::time_bounds::stmt_attrs;
 
 /// How many locals in a row are followed to the code that they hold.
 const DEPTH: usize = 8;
@@ -281,6 +282,12 @@ impl<'ast> Sums<'ast> {
 impl<'ast> Visit<'ast> for Sums<'ast> {
     // A function inside this one is read on its own.
     fn visit_item(&mut self, _: &'ast Item) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !for_tests(stmt_attrs(stmt)) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
 
     fn visit_block(&mut self, block: &'ast Block) {
         let outer = self.names.len();

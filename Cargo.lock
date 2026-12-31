@@ -1730,6 +1730,7 @@ dependencies = [
  "craft-ui-shell",
  "craft-ui-test-kit",
  "craft-ui-widgets",
+ "craft-unix-connect",
  "craft-update",
  "craft-usd",
  "craft-vbox",
@@ -4105,6 +4106,7 @@ dependencies = [
  "craft-owner-only",
  "craft-platform",
  "craft-testkit",
+ "craft-unix-connect",
  "craft-win32",
  "getrandom 0.2.17",
  "interprocess",
@@ -4114,13 +4116,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "socket2",
  "widestring",
 ]
 
 [[package]]
 name = "craft-ipp"
 version = "0.1.0"
+dependencies = [
+ "craft-unix-connect",
+]
 
 [[package]]
 name = "craft-iso9660"
@@ -5124,6 +5128,7 @@ dependencies = [
  "craft-testkit",
  "craft-theme",
  "craft-ui",
+ "craft-unix-connect",
  "craft-win32",
  "craft-winprint-gdi",
  "egui",
@@ -6218,6 +6223,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-unix-connect"
+version = "0.1.0"
+dependencies = [
+ "socket2",
+ "tempfile",
+]
+
+[[package]]
 name = "craft-update"
 version = "0.1.0"
 dependencies = [
@@ -6371,6 +6384,7 @@ dependencies = [
 name = "craft-wayland"
 version = "0.1.0"
 dependencies = [
+ "craft-unix-connect",
  "raw-window-handle",
  "rustix 1.1.6",
  "wayland-backend",

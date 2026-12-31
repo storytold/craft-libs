@@ -49,7 +49,15 @@ fn a_connection_to_a_unix_socket_with_no_limit_is_found() {
     );
     reports(UNBOUNDED_CONNECT, "", &["std::os::unix::net::UnixStream::connect(path)", "let s = options.connect_sync()?;"]);
 
-    passes(std, &["UnixStream::pair()", "UnixListener::connect(path)", "let s = UnixStream::from(socket);"]);
+    passes(
+        std,
+        &[
+            "UnixStream::pair()",
+            "UnixListener::connect(path)",
+            "let s = UnixStream::from(socket);",
+            "#[cfg(test)] let s = UnixStream::connect(path);",
+        ],
+    );
     passes("use tokio::net::UnixStream;", &["UnixStream::connect(path).await"]);
     passes("use uds_windows::UnixStream;", &["UnixStream::connect(path)"]);
     reports(
@@ -112,6 +120,8 @@ fn a_png_decoded_before_its_palette_is_checked_is_found() {
             "if small { check_palette(bytes)?; } else { image::load_from_memory(bytes)?; }",
             "match kind { Kind::Png => check_palette(bytes)?, Kind::Any => image::load_from_memory(bytes)? }",
             "let check = craft_png::check_palette; image::load_from_memory(bytes)",
+            "let valid = || craft_png::check_palette(bytes).is_ok(); image::load_from_memory(bytes)",
+            "ImageReader::with_format(bytes, ImageFormat::Bmp).with_guessed_format()?.decode()",
             "tiny_skia::Pixmap::decode_png(bytes)",
             "image::codecs::ico::IcoDecoder::new(bytes)",
             "let mut d = png::Decoder::new(bytes); d.set_transformations(png::Transformations::EXPAND); let mut r = d.read_info()?; r.next_frame(&mut out)?;",
@@ -123,6 +133,8 @@ fn a_png_decoded_before_its_palette_is_checked_is_found() {
             "craft_png::check_palette(bytes)?; image::load_from_memory(bytes)",
             "if craft_png::check_palette(bytes).is_err() { return None; } image::load_from_memory(bytes)",
             "if is_icon { check_icon_palettes(bytes)?; } ImageReader::with_format(bytes, format).decode()",
+            "let valid = || craft_png::check_palette(bytes).is_ok(); if !valid() { return None; } image::load_from_memory(bytes)",
+            "#[cfg(test)] let shown = image::load_from_memory(bytes);",
             "check_icon_palettes(bytes)?; image::codecs::ico::IcoDecoder::new(bytes)",
             "image::load_from_memory_with_format(bytes, ImageFormat::Bmp)",
             "ImageReader::with_format(bytes, image::ImageFormat::Jpeg).decode()",

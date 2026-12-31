@@ -305,6 +305,7 @@ craft-ui-patterns = { path = "../ui-patterns", features = ["default", "suite", "
 craft-ui-shell = { path = "../ui-shell", features = ["app", "default", "suite", "testing"], optional = true }
 craft-ui-test-kit = { path = "../ui-test-kit", features = ["suite"], optional = true }
 craft-ui-widgets = { path = "../ui-widgets", features = ["default", "suite", "testing"], optional = true }
+craft-unix-connect = { path = "../unix-connect", optional = true }
 craft-update = { path = "../update", features = ["default", "local-mirror", "oci_migration", "screen-testing", "suite", "ui"], optional = true }
 craft-usd = { path = "../usd", optional = true }
 craft-vbox = { path = "../vbox", optional = true }

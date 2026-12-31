@@ -666,8 +666,7 @@ impl Layers<'_> {
                     // (Which way round each goes: by the area of the polygon through points along it.)
                     let turn = |sp: &craft_geom::SubPath| {
                         use craft_geom::ParamCurve;
-                        let pts: Vec<_> =
-                            (0..sp.segment_count()).flat_map(|i| (0..6).map(move |k| sp.segment(i).eval(f64::from(k) / 6.0))).collect();
+                        let pts: Vec<_> = (0..sp.segment_count()).flat_map(|i| (0..6).map(move |k| sp.segment(i).eval(f64::from(k) / 6.0))).collect();
                         pts.windows(2).map(|side| (side[0] - pts[0]).cross(side[1] - pts[0])).sum::<f64>()
                     };
                     let mut exact = exact;

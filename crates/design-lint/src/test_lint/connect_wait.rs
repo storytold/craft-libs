@@ -4,11 +4,12 @@ use std::rc::Rc;
 
 use quote::ToTokens as _;
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, ExprAssign, ExprForLoop, ExprIf, ExprMatch, ExprMethodCall, ExprPath, ExprWhile, Item, Local, Macro};
+use syn::{Block, Expr, ExprAssign, ExprForLoop, ExprIf, ExprMatch, ExprMethodCall, ExprPath, ExprWhile, Item, Local, Macro, Stmt};
 
 use super::shipped::{Imports, bare, bodies, bound_names, full_path, imported_in};
-use super::{UNBOUNDED_CONNECT, Words, evaluated_macro_args, finding};
+use super::{UNBOUNDED_CONNECT, Words, evaluated_macro_args, finding, for_tests};
 use crate::report::Finding;
+use crate::time_bounds::stmt_attrs;
 
 /// Whether the file can hold a finding.
 pub(super) fn applies(src: &str) -> bool {
@@ -47,8 +48,8 @@ impl Connects {
             UNBOUNDED_CONNECT,
             name.span(),
             format!(
-                "`{name}` waits with no limit on Linux while the server's queue is full; connect a nonblocking socket and try again until a \
-                 deadline, as `connect_unix` in craft-ipc's `client.rs` does"
+                "`{name}` waits with no limit on Linux while the server's queue is full; connect with `craft_unix_connect::connect_unix`, which \
+                 has a time limit"
             ),
         ));
     }
@@ -88,6 +89,12 @@ impl Connects {
 impl<'ast> Visit<'ast> for Connects {
     // A function inside this one is read on its own.
     fn visit_item(&mut self, _: &'ast Item) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !for_tests(stmt_attrs(stmt)) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
 
     fn visit_block(&mut self, block: &'ast Block) {
         let (outer, locals) = (Rc::clone(&self.imports), self.locals.len());

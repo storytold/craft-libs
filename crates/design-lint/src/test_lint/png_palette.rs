@@ -1,17 +1,18 @@
 //! `image/unchecked-palette`: a file decoded by a decoder that panics on a PNG palette that ends inside a color.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use proc_macro2::Span;
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, ExprCall, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprPath, Item, Local, Macro, Pat, Token};
+use syn::{Block, Expr, ExprCall, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprPath, Item, Local, Macro, Pat, Stmt, Token};
 
 use super::shipped::{Imports, bare, bodies, bound_names, full_path, imported_in};
-use super::{UNCHECKED_PALETTE, Words, evaluated_macro_args, finding};
+use super::{UNCHECKED_PALETTE, Words, evaluated_macro_args, finding, for_tests};
 use crate::report::Finding;
+use crate::time_bounds::stmt_attrs;
 
 /// Whether the file can hold a finding.
 pub(super) fn applies(src: &str) -> bool {
@@ -22,7 +23,7 @@ pub(super) fn applies(src: &str) -> bool {
 pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     let mut findings = Vec::new();
     for body in bodies(tree) {
-        let mut decodes = Decodes { imports: body.imports, checked: false, readers: HashMap::new(), findings: Vec::new() };
+        let mut decodes = Decodes { imports: body.imports, checked: false, checkers: HashSet::new(), readers: HashMap::new(), findings: Vec::new() };
         decodes.visit_block(body.block);
         findings.append(&mut decodes.findings);
     }
@@ -42,6 +43,8 @@ struct Decodes {
     imports: Rc<Imports>,
     /// Whether the code read so far has checked a palette.
     checked: bool,
+    /// The locals that hold a closure with a check.
+    checkers: HashSet<String>,
     /// The readers that the locals hold.
     readers: HashMap<String, Reader>,
     findings: Vec<Finding>,
@@ -86,13 +89,18 @@ impl Decodes {
     /// The reader that a chain of calls such as `reader(left)?.decode()` starts from.
     fn reader(&self, expr: &Expr) -> Option<Reader> {
         let local = |path: &syn::Path| path.get_ident().and_then(|name| self.readers.get(&name.to_string())).copied();
-        match source(expr) {
+        let (source, guesses) = source(expr);
+        let reader = match source {
             Expr::Path(e) => local(&e.path),
             Expr::Call(call) => opened(call, &self.imports).or_else(|| match bare(&call.func) {
                 Expr::Path(function) => local(&function.path),
                 _ => None,
             }),
             _ => None,
+        };
+        match reader {
+            Some(Reader::Image { png }) => Some(Reader::Image { png: png || guesses }),
+            other => other,
         }
     }
 
@@ -126,6 +134,12 @@ impl<'ast> Visit<'ast> for Decodes {
     // A function inside this one is read on its own.
     fn visit_item(&mut self, _: &'ast Item) {}
 
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !for_tests(stmt_attrs(stmt)) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
     fn visit_block(&mut self, block: &'ast Block) {
         let outer = Rc::clone(&self.imports);
         if let Some(imports) = imported_in(block, &outer) {
@@ -136,9 +150,20 @@ impl<'ast> Visit<'ast> for Decodes {
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
+        let before = self.checked;
         visit::visit_local(self, local);
-        if let Some(init) = &local.init {
-            self.bind(&local.pat, &init.expr);
+        let Some(init) = &local.init else { return };
+        self.bind(&local.pat, &init.expr);
+        // The check of a closure counts where the closure is called.
+        let checks = matches!(bare(&init.expr), Expr::Closure(_)) && self.checked && !before;
+        for name in bound_names(&local.pat) {
+            self.checkers.remove(&name.to_string());
+            if checks {
+                self.checkers.insert(name.to_string());
+            }
+        }
+        if checks {
+            self.checked = false;
         }
     }
 
@@ -176,6 +201,7 @@ impl<'ast> Visit<'ast> for Decodes {
             for arg in &e.args {
                 self.visit_expr(arg);
             }
+            self.checked |= function.path.get_ident().is_some_and(|name| self.checkers.contains(&name.to_string()));
         } else {
             visit::visit_expr_call(self, e);
         }
@@ -209,13 +235,17 @@ impl<'ast> Visit<'ast> for Decodes {
     }
 }
 
-/// What a chain of method calls, fields and `?` starts from.
-fn source(mut expr: &Expr) -> &Expr {
+/// What a chain of method calls, fields and `?` starts from, and whether the chain takes the format from the bytes.
+fn source(mut expr: &Expr) -> (&Expr, bool) {
+    let mut guesses = false;
     loop {
         expr = match bare(expr) {
-            Expr::MethodCall(e) => &e.receiver,
+            Expr::MethodCall(e) => {
+                guesses |= e.method == "with_guessed_format";
+                &e.receiver
+            }
             Expr::Field(e) => &e.base,
-            other => return other,
+            other => return (other, guesses),
         };
     }
 }

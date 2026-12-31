@@ -9,20 +9,11 @@
 ["crates/draw/tests/it/paint_bar.rs"]
 "test/thread-jobs" = 1
 
-["crates/ipp/src/lib.rs"]
-"socket/unbounded-connect" = 1
-
 ["crates/platform/src/clipboard/offer/tests.rs"]
 "test/sleep" = 1
 
 ["crates/platform/src/watch_tests.rs"]
 "test/sleep" = 1
 
-["crates/print/src/cups/mod.rs"]
-"socket/unbounded-connect" = 1
-
 ["crates/ui-patterns/tests/it/form_dialogs/save_for_web.rs"]
 "test/control-click" = 1
-
-["crates/wayland/src/tablet.rs"]
-"socket/unbounded-connect" = 1
