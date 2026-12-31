@@ -1,7 +1,7 @@
 //! A one-shot change the binding's check refuses: it reaches nothing, and the component shows the value before it again
 //! in the same pass.
 
-use craft_behavior::{CancelReason, EditEvent, GestureId, Mixed, Proposal};
+use craft_behavior::{CancelReason, EditEvent, EditPolicy, GestureId, Mixed, Proposal};
 use craft_host::{AppInfo, Host};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit, EditResponse, PaintUi, Props as _, Role, Show as _, ShowContainer as _,
@@ -532,6 +532,28 @@ fn a_cancel_that_empties_a_saved_value_reruns_its_readers_only_when_it_stays_emp
     }
 }
 
+/// Another component that reads the saved value earlier in the pass shows the restored one in the frame a cancel restores
+/// it, also when the component is read-only by then.
+#[trial]
+fn a_cancel_that_restores_a_saved_value_reruns_its_readers() {
+    for read_only in [false, true] {
+        let mut frames = Frames::new();
+        let mut last = None;
+        for (ops, read_only) in [(&[Op::Set(1)][..], false), (&[Op::Propose(5)], false), (&[], false), (&[Op::Cancel], read_only)] {
+            // A rerun pass queues no second edit.
+            let mut ops = Some(ops);
+            frames.frame(vec![], |ui| {
+                let (painted, began) = (Cell::new(None), Cell::new(None));
+                let setter = |ops| Setter { common: Common::new(), value: Bind::kept().saved(SAVED), ops, painted: &painted, began: &began };
+                setter(&[]).id_salt("reader").show(ui);
+                last = painted.take();
+                setter(ops.take().unwrap_or(&[])).id_salt("setter").read_only(read_only).show(ui);
+            });
+        }
+        assert_eq!(last, Some(Some(1)), "read_only: {read_only}");
+    }
+}
+
 /// A gesture canceled back to its start after a refused `set`, with no proposal, replaces no value, so the refusal stays.
 #[trial]
 fn a_canceled_gesture_after_a_refused_set_keeps_the_refusal() {
@@ -672,6 +694,86 @@ fn a_childs_proposal_after_its_set_runs_in_a_new_gesture() {
         let events = pass(&mut frames, &[Op::Commit]);
         let [EditEvent::Commit { id: ended, before, after: 2, .. }] = events.as_slice() else { panic!("set {set}: one commit: {events:?}") };
         assert_eq!((ended, before), (id, &Mixed::Same(left)), "set {set}: the commit ends the new gesture");
+    }
+}
+
+/// A leaf that runs `ops` in its update and whose paint adopts the edits of a component shown before it, which can take
+/// edits while this one is read-only.
+#[derive(Component)]
+struct Follower<'a> {
+    #[common]
+    common: Common,
+    value: Bind<'a, u8>,
+    ops: &'a [Op],
+    child: &'a EditResponse<u8>,
+}
+
+impl Component for Follower<'_> {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = EditResponse<u8>;
+
+    fn style(_: &StyleCx<'_>, _: FollowerStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::splat(10.0))
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, u8>> {
+        Some(self.value.reborrow())
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        apply_ops(cx, self.ops);
+    }
+
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        cx.adopt(self.child, &1, |value, shown| *shown = *value);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<u8> {
+        cx.edit_response()
+    }
+}
+
+/// A component that turned read-only while its own gesture shows a value refuses the gesture of a child that begins then,
+/// in every pass of it: the child's cancel does not write the shown value to the binding, and the component's gesture goes
+/// on until its own cancel, or that of the child whose gesture it adopted before.
+#[trial]
+fn a_read_only_component_refuses_a_childs_gesture_with_its_cancel() {
+    let (none, propose, cancel) = (&[][..], &[Op::Propose(5)][..], &[Op::Cancel][..]);
+    // What the component and its child do before it is read-only, what the child does after, and then who cancels.
+    for (before, refused, last) in [
+        ((propose, none), &[&[Op::Begin][..], cancel][..], (cancel, none)),
+        ((propose, none), &[&[Op::Propose(3)], &[Op::Propose(4)], cancel], (cancel, none)),
+        ((propose, none), &[&[Op::Set(3)], &[Op::Propose(4)], cancel], (cancel, none)),
+        ((none, propose), &[&[Op::Propose(4)], &[Op::Set(3)]], (none, cancel)),
+    ] {
+        let mut frames = Frames::new();
+        let mut field = 1;
+        let mut pass = |read_only: bool, (own, child): (&[Op], &[Op])| {
+            let (mut shown, mut events) = (None, Vec::new());
+            // A rerun pass queues no second edit.
+            let mut ops = Some((own, child));
+            frames.frame(vec![], |ui| {
+                let (own, child) = ops.take().unwrap_or((none, none));
+                let (painted, began) = (Cell::new(None), Cell::new(None));
+                let child = Setter { common: Common::new(), value: Bind::given(1u8), ops: child, painted: &painted, began: &began };
+                let child = child.id_salt("child").show(ui);
+                let value = Bind::bound(&mut field).policy(EditPolicy::OnCommit);
+                let out = Follower { common: Common::new(), value, ops: own, child: &child }.id_salt("follower").read_only(read_only).show(ui);
+                events.extend(out.events.iter().cloned());
+                shown = out.shown;
+            });
+            (field, shown, events)
+        };
+        let shows = |value: u8| Some(Mixed::Same(Arc::new(value)));
+        let (field, shown, _) = pass(false, before);
+        assert_eq!((field, shown), (1, shows(5)), "the gesture shows its value and writes nothing yet");
+        for ops in refused {
+            assert_eq!(pass(true, (none, ops)), (1, shows(5), vec![]), "the child's edits change nothing");
+        }
+        let (field, shown, events) = pass(true, last);
+        assert_eq!((field, shown), (1, shows(1)), "the cancel takes the shown value back");
+        assert!(matches!(events.as_slice(), [EditEvent::Cancel { before: Some(Mixed::Same(1)), .. }]), "one cancel: {events:?}");
     }
 }
 

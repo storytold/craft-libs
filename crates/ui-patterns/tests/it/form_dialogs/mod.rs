@@ -35,6 +35,7 @@ pub(crate) mod preview_width;
 pub(crate) mod properties;
 pub(crate) mod save_for_web;
 pub(crate) mod save_for_web_format_order;
+pub(crate) mod save_for_web_pixel_readout;
 pub(crate) mod scale_styles_menu;
 pub(crate) mod section_list;
 pub(crate) mod size_model;

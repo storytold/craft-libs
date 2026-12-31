@@ -748,8 +748,7 @@ fn a_memoized_title_bar_fills_the_title_slot() {
         }
     });
     fixture.os(Os::Windows);
-    fixture.ctx().set_pixels_per_point(1.25);
-    fixture.room(vec2(1280.0, 800.0)).settle();
+    fixture.pixels_per_point(1.25).room(vec2(1280.0, 800.0)).settle();
     let slot = slot.get();
     let close = fixture.by_label("Close").expect("the Close caption").rect;
     assert!((close.right() - slot.right()).abs() <= 1.0, "the Close caption {close:?} ends at the slot's end {slot:?}");

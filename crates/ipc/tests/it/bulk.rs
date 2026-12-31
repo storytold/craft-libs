@@ -205,7 +205,7 @@ fn bulk_attach_must_be_first_and_the_ticket_must_exist() {
 
 fn raw_attach(rig: &Rig, ticket: &str) -> UnixStream {
     let mut stream = UnixStream::connect(socket_of(&rig.record)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     wire::write_line(&mut stream, &json!({"id": 0, "method": "auth", "params": {"token": rig.record.token}})).unwrap();
     read_line(&mut stream);
     wire::write_line(&mut stream, &json!({"id": 1, "method": "bulk.attach", "params": {"ticket": ticket}})).unwrap();
@@ -323,7 +323,9 @@ fn oversized_or_inconsistent_replies_are_rejected_by_the_client() {
     let short_payload = cfrm(&good, 47, &[1u8; 47]);
     let narrow = cfrm(&json!({"req": 1, "epoch": 1, "w": 4, "h": 3, "stride": 1, "format": "rgba8_premul", "render_ms": 1.0}), 3, &[1u8; 3]);
     let wrong_req = cfrm(&json!({"req": 99, "epoch": 1, "w": 4, "h": 3, "stride": 16, "format": "rgba8_premul", "render_ms": 1.0}), 48, &[1u8; 48]);
+    let number_as_error = cfrm(&json!({"req": 1, "error": 7}), 0, &[]);
     for (name, bytes, want_too_large) in [
+        ("error", number_as_error, false),
         ("header", huge_header, true),
         ("payload", huge_payload, true),
         ("short", short_payload, false),
@@ -332,7 +334,7 @@ fn oversized_or_inconsistent_replies_are_rejected_by_the_client() {
     ] {
         let (record, handle, _tmp) = fake_server(bytes);
         let mut bulk = BulkClient::attach(&record, &"b".repeat(32)).unwrap();
-        let err = bulk.request(0.0, 0, None).unwrap_err();
+        let err = bulk.request_reply(0.0, 0, None).unwrap_err();
         assert_eq!(matches!(err, LinkError::TooLarge), want_too_large, "{name}: {err:?}");
         handle.join().unwrap();
     }

@@ -12,8 +12,10 @@ use crate::contract::{
 use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
-use craft_behavior::{AccessAction, Flow, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook, grown};
+use craft_behavior::{
+    AccessAction, Flow, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, same_in_f32,
+};
 use craft_theme::Stateful;
 use egui::{Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
@@ -32,31 +34,33 @@ pub(crate) const UPPER: PartKey = PartKey::new("upper");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RangeSliderStyle {
+    /// The padding around the slider, and the least size: a control high, and none for an axis.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The labels under labelled marks.
     #[style(text)]
-    mark_text: TextLook,
+    pub mark_text: TextLook,
     /// The track and the part of it between the thumbs.
-    track: TrackLook,
+    pub track: TrackLook,
     /// The room marks keep.
-    space: MarkSpace,
+    pub space: MarkSpace,
     /// A thumb: a flat handle.
-    handle: Stateful<SurfaceStyle>,
+    pub handle: Stateful<SurfaceStyle>,
     /// The ring round a thumb while a press at the pointer would move it.
-    ring: ThumbRing,
+    pub ring: ThumbRing,
     /// The width of a drawn thumb.
-    thumb_width: f32,
-    /// The height of a drawn thumb.
-    thumb_height: f32,
+    pub thumb_width: f32,
+    /// The height of a drawn thumb; a span's end handle is as high as its bar.
+    pub thumb_height: f32,
     /// The length a slider asks for along its axis.
-    length: f32,
+    pub length: f32,
     /// The span bar's thickness.
-    bar_height: f32,
+    pub bar_height: f32,
     /// Categorical fills, including the disabled control state.
-    series: [Stateful<StyleColor>; 8],
+    pub series: [Stateful<StyleColor>; 8],
 }
 
 /// The range's form: two thumbs, a filled span with an end handle, or a labelled axis without input.
@@ -83,15 +87,28 @@ struct Held {
     upper_last: bool,
 }
 
-/// The thumbs as drawn, in order and inside the range. A mixed end sits at its end of the range, so both thumbs stay
-/// free to move.
+/// The number of `end`: `None` while it is mixed or not finite.
+fn number(end: &Mixed<f64>) -> Option<f64> {
+    track::finite(end.same())
+}
+
+/// Whether two ends are both mixed or hold the same number at `f32` precision.
+fn same_mixed_in_f32(proposed: &Mixed<f64>, host: &Mixed<f64>) -> bool {
+    match (proposed, host) {
+        (Mixed::Same(proposed), Mixed::Same(host)) => same_in_f32(*proposed, *host),
+        _ => proposed == host,
+    }
+}
+
+/// The thumbs as drawn, in order and inside the range. An end with no number sits at its end of the range, so both
+/// thumbs stay free to move.
 fn placed(scale: &Scale, (lower, upper): &Pair) -> (f64, f64) {
-    match (lower.same(), upper.same()) {
-        (Some(&a), Some(&b)) => {
+    match (number(lower), number(upper)) {
+        (Some(a), Some(b)) => {
             let (a, b) = (scale.place(a), scale.place(b));
             if a <= b { (a, b) } else { (b, a) }
         }
-        (a, b) => (a.map_or(scale.min, |&a| scale.place(a)), b.map_or(scale.max, |&b| scale.place(b))),
+        (a, b) => (a.map_or(scale.min, |a| scale.place(a)), b.map_or(scale.max, |b| scale.place(b))),
     }
 }
 
@@ -129,8 +146,9 @@ pub struct RangeSlider<'a> {
     #[prop]
     #[style_key]
     form: RangeSliderForm,
-    /// The least end distance every edit must leave. Infeasible edits are refused without repairing the supplied
-    /// values; a feasible end may repair a short span. A minimum larger than the range permits no edit.
+    /// The least distance between ends. A mixed or non-finite end counts as standing at its end of the range.
+    /// An edit must keep the minimum distance from there. Infeasible edits leave the values unchanged.
+    /// A feasible end edit can repair a short span. A minimum larger than the range permits no edit.
     #[prop(quantity = "span")]
     min_span: Option<f64>,
     /// Fills from the categorical data series.
@@ -143,7 +161,9 @@ pub struct RangeSlider<'a> {
 
 impl<'a> RangeSlider<'a> {
     /// A range slider of `value`, lower end first, over `range`. An end that is mixed shows a blank thumb at its end of
-    /// the range; a key, the wheel or a drag on one thumb gives that end a number and leaves the other as it was.
+    /// the range; a key, the wheel or a drag on one thumb gives that end a number and leaves the other as it was. An end
+    /// bound to NaN or infinity has no number to show and is treated as a mixed one. Dragging the body requires two
+    /// finite ends.
     pub fn new(value: Bind<'a, (Mixed<f64>, Mixed<f64>)>, range: RangeInclusive<f64>) -> Self {
         RangeSlider {
             common: Common::new(),
@@ -213,25 +233,35 @@ impl<'a> RangeSlider<'a> {
     /// Constrained ends keep their own identity even when their supplied ordering violates the minimum.
     fn shown(&self, scale: &Scale, pair: &Pair) -> (f64, f64) {
         if self.min_span.is_some() {
-            (pair.0.same().map_or(scale.min, |&value| scale.place(value)), pair.1.same().map_or(scale.max, |&value| scale.place(value)))
+            (number(&pair.0).map_or(scale.min, |value| scale.place(value)), number(&pair.1).map_or(scale.max, |value| scale.place(value)))
         } else {
             placed(scale, pair)
         }
     }
 
     /// A feasible interval for one end. The stationary end must itself be in range: editing one end cannot repair
-    /// the other. Without a requested minimum, mixed and unordered values keep the two-thumb placement policy.
+    /// the other. A stationary end with no number counts from its end of the range, and the minimum span still applies.
+    /// Without a requested minimum, mixed and unordered values keep the two-thumb placement policy.
     fn bounds(&self, scale: &Scale, pair: &Pair, upper: bool) -> Option<(f64, f64)> {
         let Some(minimum) = self.min_span else {
             let pair = placed(scale, pair);
             return Some(if upper { (pair.0, scale.max) } else { (scale.min, pair.1) });
         };
         let minimum = minimum.max(0.0);
-        let fixed = if upper { pair.0.same().copied().unwrap_or(scale.min) } else { pair.1.same().copied().unwrap_or(scale.max) };
-        if !fixed.is_finite() || fixed < scale.min || fixed > scale.max || minimum > scale.span() {
+        let fixed = if upper { number(&pair.0).unwrap_or(scale.min) } else { number(&pair.1).unwrap_or(scale.max) };
+        if fixed < scale.min || fixed > scale.max || minimum > scale.span() {
             return None;
         }
-        let bounds = if upper { (fixed + minimum, scale.max) } else { (scale.min, fixed - minimum) };
+        // Among large values the sum can round back onto the fixed end or near it: the next number is the least span then.
+        // An error too small to matter stays, so a span of just the minimum is still one.
+        let short = |limit: f64| (limit - fixed).abs() < minimum * 0.99;
+        let bounds = if upper {
+            let low = fixed + minimum;
+            (if short(low) { low.next_up() } else { low }, scale.max)
+        } else {
+            let high = fixed - minimum;
+            (scale.min, if short(high) { high.next_down() } else { high })
+        };
         (bounds.0 <= bounds.1).then_some(bounds)
     }
 
@@ -246,14 +276,23 @@ impl<'a> RangeSlider<'a> {
         }
     }
 
-    /// Whether a body may translate this pair without repairing it. End edits can still repair a short span.
+    /// Applies the `SetValue` requests on both ends. One during a drag is dropped.
+    fn take_set_values(&self, cx: &mut Cx<'_, Self>, scale: &Scale, running: bool) {
+        for upper in [false, true] {
+            let key = if self.form == RangeSliderForm::Span && !upper { TRACK } else { key_of(upper) };
+            if let Some(next) = cx.intents().take_set_value_at(key).filter(|_| !running) {
+                let pair = Self::current(cx);
+                if let Some((low, high)) = self.bounds(scale, &pair, upper) {
+                    cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));
+                }
+            }
+        }
+    }
+
+    /// Whether a body may translate two finite ends without repairing the span. End edits can still repair a short span.
     fn movable_span(&self, scale: &Scale, pair: &Pair) -> bool {
-        let (lower, upper) = if self.min_span.is_some() {
-            let (Some(&lower), Some(&upper)) = (pair.0.same(), pair.1.same()) else { return false };
-            (lower, upper)
-        } else {
-            placed(scale, pair)
-        };
+        let (Some(lower), Some(upper)) = (number(&pair.0), number(&pair.1)) else { return false };
+        let (lower, upper) = if self.min_span.is_some() { (lower, upper) } else { placed(scale, pair) };
         self.bounds(scale, pair, true).is_some_and(|(low, high)| upper >= low && upper <= high)
             && self.bounds(scale, pair, false).is_some_and(|(low, high)| lower >= low && lower <= high)
     }
@@ -268,10 +307,9 @@ impl Component for RangeSlider<'_> {
 
     fn style(cx: &StyleCx<'_>, key: RangeSliderStyleKey) -> RangeSliderStyle {
         let control = cx.control();
-        let length = cx.tokens.size.length.track;
-        let height = if key.form == RangeSliderForm::Axis { cx.track().thickness } else { control.height };
+        let height = if key.form == RangeSliderForm::Axis { 0.0 } else { control.height };
         RangeSliderStyle {
-            metrics: Metrics::new().min_size(Vec2::new(length, height)),
+            metrics: Metrics::new().min_size(Vec2::new(0.0, height)),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
             track: cx.track(),
@@ -280,7 +318,7 @@ impl Component for RangeSlider<'_> {
             ring: ThumbRing::new(cx),
             thumb_width: cx.tokens.size.handle.sm,
             thumb_height: track::knob_size(cx, craft_behavior::Axis::X).y,
-            length,
+            length: cx.tokens.size.length.track,
             bar_height: cx.tokens.size.handle.sm,
             series: std::array::from_fn(|i| cx.track_fill(cx.color(cx.tokens.color.data.series[i]))),
         }
@@ -289,7 +327,13 @@ impl Component for RangeSlider<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         // Over its labels a slider keeps a control's height, so its groove lies on the line of a field beside it.
-        let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon().max(cx.style.metrics.min_size.y) };
+        let style = cx.style;
+        let groove = track::grown_groove(cx.tokens, &style.track, self.track_face.is_some());
+        let height = match self.form {
+            RangeSliderForm::Axis => style.track.thickness,
+            RangeSliderForm::Span => cx.icon().max(style.metrics.min_size.y).max(grown(style.bar_height, cx.tokens.size.handle.sm)),
+            RangeSliderForm::Thumbs => cx.icon().max(style.metrics.min_size.y).max(style.thumb_height).max(groove),
+        };
         let labels = self.marks.least_width(&self.track_scale());
         Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track, craft_behavior::Axis::X))
     }
@@ -301,13 +345,13 @@ impl Component for RangeSlider<'_> {
     }
 
     /// The track, and a thumb each that is its own Tab stop and takes the arrow keys.
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.form == RangeSliderForm::Axis {
             return;
         }
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let scale = self.track_scale();
-        let along = self.along(rect, cx.style, cx.flow);
+        let along = self.along(cx.content_rect, cx.style, cx.flow);
         let pair = cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed));
         let (lower, upper) = self.shown(&scale, &pair);
         if self.form == RangeSliderForm::Span {
@@ -340,12 +384,17 @@ impl Component for RangeSlider<'_> {
         Some(self.value.reborrow())
     }
 
+    /// A host that keeps the ends in `f32` writes the proposal back rounded to it: that is the gesture's own value.
+    fn same_value(&self, proposed: &Pair, host: &Pair) -> bool {
+        same_mixed_in_f32(&proposed.0, &host.0) && same_mixed_in_f32(&proposed.1, &host.1)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.form == RangeSliderForm::Axis {
             return;
         }
         let scale = self.track_scale();
-        let along = self.along(cx.rect, cx.style, cx.flow);
+        let along = self.along(cx.content_rect, cx.style, cx.flow);
         let rtl = cx.flow.is_rtl();
         let length = along.length().max(1.0);
         let marks = &self.marks;
@@ -394,6 +443,7 @@ impl Component for RangeSlider<'_> {
                     } else {
                         press_at(&from, start.origin.x)
                     };
+                    let begin = picked != Some(Press::Span) || self.movable_span(&scale, &from);
                     if let Some(picked) = picked {
                         let xs = thumbs_at(&from);
                         // A span focuses the thumb nearer the press.
@@ -401,7 +451,7 @@ impl Component for RangeSlider<'_> {
                             (picked == Press::Span).then(|| usize::from((start.origin.x - xs[0]).abs() > (start.origin.x - xs[1]).abs()))
                         });
                         let held = cx.memory::<Held>();
-                        held.drag = Some((from, picked));
+                        held.drag = begin.then_some((from, picked));
                         if self.form == RangeSliderForm::Span {
                             held.upper_last = key == UPPER;
                             cx.focus_part(key);
@@ -410,7 +460,9 @@ impl Component for RangeSlider<'_> {
                             cx.focus_part(key_of(thumb == 1));
                         }
                     }
-                    cx.begin();
+                    if begin {
+                        cx.begin();
+                    }
                 }
                 PressPhase::Drag { .. } => {
                     if let Some((from, picked)) = cx.memory::<Held>().drag
@@ -496,15 +548,7 @@ impl Component for RangeSlider<'_> {
                 cx.set(with(pair, upper, next));
             }
         }
-        for upper in [false, true] {
-            let key = if self.form == RangeSliderForm::Span && !upper { TRACK } else { key_of(upper) };
-            if let Some(next) = cx.intents().take_set_value_at(key).filter(|_| !running) {
-                let pair = Self::current(cx);
-                if let Some((low, high)) = self.bounds(&scale, &pair, upper) {
-                    cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));
-                }
-            }
-        }
+        self.take_set_values(cx, &scale, running);
     }
 
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
@@ -514,12 +558,11 @@ impl Component for RangeSlider<'_> {
         self.readout.as_ref().map(|readout| cx.env.resolve(readout).as_str().to_owned()).or_else(|| self.word_value(&Self::current(cx), cx))
     }
 
-    /// The pair as "from to to"; `None` while either end is mixed.
+    /// The pair as "from to to"; `None` while either end has no number.
     fn word_value(&self, pair: &Pair, cx: &Cx<'_, Self>) -> Option<String> {
-        pair.0.same()?;
-        pair.1.same()?;
+        let (lower, upper) = (number(&pair.0)?, number(&pair.1)?);
         let scale = self.track_scale();
-        let (from, to) = if self.min_span.is_some() { (*pair.0.same()?, *pair.1.same()?) } else { placed(&scale, pair) };
+        let (from, to) = if self.min_span.is_some() { (lower, upper) } else { placed(&scale, pair) };
         let units = cx.env.units();
         let words = cx.words::<ValueDragWords>();
         Some(words.range.fill(&[("from", scale.text(&units, from).as_str()), ("to", scale.text(&units, to).as_str())]))
@@ -548,8 +591,8 @@ impl Component for RangeSlider<'_> {
             let bounds = self.bounds(&scale, &pair, upper);
             let (low, high) = bounds.unwrap_or((scale.min, scale.max));
             let end = if upper { &pair.1 } else { &pair.0 };
-            let mut numeric = match end.same() {
-                Some(&value) => Numeric::new(
+            let mut numeric = match number(end) {
+                Some(value) => Numeric::new(
                     if self.min_span.is_some() {
                         value
                     } else if upper {
@@ -575,7 +618,7 @@ impl Component for RangeSlider<'_> {
         let style = cx.style;
         let flow = cx.flow;
         let scale = self.track_scale();
-        let along = self.along(cx.rect, style, flow);
+        let along = self.along(cx.content_rect, style, flow);
         let pair = Self::current(cx);
         let (lower, upper) = self.shown(&scale, &pair);
         let fill_color = self.series.map_or(&style.track.filled, |i| &style.series[i % style.series.len()]);
@@ -595,8 +638,8 @@ impl Component for RangeSlider<'_> {
                 let end = Rect::from_center_size(Pos2::new(xs[1], along.area.center().y), Vec2::new(style.thumb_width, style.bar_height));
                 draw.surface_styled(end, &handle);
             }
-            let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
-            track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
+            let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), text: &style.mark_text };
+            track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.content_rect, &ink);
             return;
         }
         let faced = match &self.track_face {
@@ -608,15 +651,15 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
-            .map(|(key, value, end)| (key, along.centre(scale.position(value)), end.same().is_some()));
+            .map(|(key, value, end)| (key, along.centre(scale.position(value)), number(end).is_some()));
         if !faced {
-            let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
+            let reach = |value: f64| along.reach(scale.position(value));
             let both = thumbs[0].2 && thumbs[1].2;
-            let fill = (both && self.fill).then(|| Fill { color: cx.resolve(fill_color), from: reach(thumbs[0].1), to: reach(thumbs[1].1) });
+            let fill = (both && self.fill).then(|| Fill { color: cx.resolve(fill_color), from: reach(lower), to: reach(upper) });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
-        let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
-        track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
+        let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), text: &style.mark_text };
+        track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.content_rect, &ink);
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().drag.map(|(_, press)| press));
         let hovered = [LOWER, UPPER, TRACK]
             .into_iter()
