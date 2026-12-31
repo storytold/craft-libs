@@ -142,6 +142,61 @@ fn a_pick_matches_the_cut_title_shown_in_the_preview() {
     let hidden = report.finish(&Masks::new().hide(preview.title.as_str())).issue(page, false).unwrap();
     assert_eq!(hidden.title.as_str(), "<hidden>");
     assert!(hidden.url.contains("?title=%3Chidden%3E&body="));
+    // The words that the title showed are hidden in the description too.
+    let covered = "a".repeat(TITLE_CHARS - 8);
+    assert!(hidden.body.as_str().starts_with("### What happened\n\n<hidden>w continues here\n"), "{}", hidden.body);
+    assert!(!hidden.url.contains(&covered) && !hidden.url.contains("previe"), "{}", hidden.url);
+    let copied = report.finish(&Masks::new().hide(preview.title.as_str())).copy_text();
+    assert!(copied.as_str().contains("\n<hidden>w continues here\n") && !copied.as_str().contains(&covered), "{copied}");
+}
+
+#[test]
+fn a_picked_end_of_a_cut_title_hides_its_words_and_no_others() {
+    let words = "b".repeat(TITLE_CHARS - 9);
+    let report = report(&format!("{words} an xylophone, an ax\nx an ellipsis\u{2026} ax\u{2026}"));
+    let title = |masks: &Masks| report.finish(masks).issue_title.as_str().to_owned();
+    let description = |masks: &Masks| report.finish(masks).description.as_str().to_owned();
+    assert_eq!(title(&Masks::new()), format!("{words} an xylo\u{2026}"));
+    let masks = Masks::new().hide("xylo\u{2026}");
+    // The mark has no room in the title.
+    assert_eq!(title(&masks), format!("{words} an \u{2026}"));
+    assert_eq!(description(&masks), format!("{words} an <hidden>phone, an ax\nx an ellipsis\u{2026} ax\u{2026}"));
+    // The title that this left ends in an ellipsis again, and a pick of it counts too.
+    let shown = title(&masks);
+    let masks = masks.hide(&shown);
+    assert_eq!(title(&masks), "<hidden>");
+    assert_eq!(description(&masks), "<hidden> <hidden>phone, an ax\nx an ellipsis\u{2026} ax\u{2026}");
+    // Few characters: only where the text goes on in the same way.
+    let words = "b".repeat(TITLE_CHARS - 6);
+    let report = self::report(&format!("{words} an xylophone, an ax"));
+    let hidden = report.finish(&Masks::new().hide("x\u{2026}"));
+    assert_eq!(hidden.issue_title.as_str(), format!("{words} an \u{2026}"));
+    assert_eq!(hidden.description.as_str(), format!("{words} an <hidden>ylophone, an ax"));
+    // The ellipsis alone stands for nothing, and one that the person typed is a character.
+    let typed = self::report("wait\u{2026} then wait");
+    assert_eq!(typed.finish(&Masks::new().hide("\u{2026}")).description.as_str(), "wait\u{2026} then wait");
+    assert_eq!(typed.finish(&Masks::new().hide("wait\u{2026}")).description.as_str(), "<hidden> then wait");
+}
+
+#[test]
+fn picks_of_cut_texts_work_one_after_the_other() {
+    let plan = "Confidential plan ".repeat(6);
+    let report = report(&plan).summary("Last error", format!("{plan}{}", "secret ".repeat(60)));
+    let first = report.finish(&Masks::new());
+    let masks = Masks::new().hide(first.issue_title.as_str());
+    let second = report.finish(&masks);
+    assert_eq!(second.issue_title.as_str(), "<hidden>");
+    let line = second.summary.last().unwrap().as_str().to_owned();
+    assert!(line.ends_with('\u{2026}') && line.contains("secret"), "{line}");
+    // The person picks what the line shows now, which is not what it showed first.
+    let tail: String = line.chars().skip(chars(&line) - 30).collect();
+    let third = report.finish(&masks.hide(&tail));
+    assert!(third.summary.last().unwrap().as_str().ends_with("<hidden>"), "{}", third.summary.last().unwrap());
+    assert_eq!(third.issue_title.as_str(), "<hidden>");
+    // A later pick of a word in the title does not bring the rest of the title back.
+    let title = report.finish(&Masks::new().hide(first.issue_title.as_str()).hide("plan"));
+    assert_eq!(title.issue_title.as_str(), "<hidden>");
+    assert_eq!(title.description.as_str(), "<hidden>ntial <hidden>");
 }
 
 #[test]

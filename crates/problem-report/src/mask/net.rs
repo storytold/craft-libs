@@ -3,6 +3,8 @@
 use std::net::Ipv6Addr;
 use std::ops::Range;
 
+use unicode_normalization::char::is_combining_mark;
+
 use super::path::closing_quote;
 use super::scan::{before, char_at, char_before, next, part, rest, run};
 use super::{Masks, is_mark, mark_end};
@@ -125,15 +127,43 @@ pub(super) fn addresses(text: &ReportText) -> Vec<Edit> {
             at = mask.end;
             continue;
         }
-        if !in_address(c) {
+        // The mark that makes a picture of the sign before it is no part of an address after it.
+        if !in_address(c) || joins_letter(c) {
             at = next(t, at);
             continue;
         }
         let end = run(t, at, in_address);
+        let known = edits.len();
         token_addresses(t, at..end, &mut edits);
-        at = end;
+        // `ann@[10.0.0.5]` goes on after the word.
+        let found_end = edits.last().map_or(end, |edit| edit.range.end.max(end));
+        addresses_beside_joiners(t, at..end, known, &mut edits);
+        at = found_end;
     }
     edits
+}
+
+/// Hides the addresses of a word that an accent or a joiner divides, as after the picture of a key with a digit. `known`: how
+/// many of `edits` come before the word.
+fn addresses_beside_joiners(t: &str, word: Range<usize>, known: usize, edits: &mut Vec<Edit>) {
+    let text = part(t, word.start, word.end);
+    if !text.contains(joins_letter) {
+        return;
+    }
+    let found = edits.split_off(known);
+    let mut more = Vec::new();
+    let mut at = word.start;
+    for piece in text.split(joins_letter) {
+        let place = at..at + piece.len();
+        at = next(t, place.end);
+        let hidden = found.get(found.partition_point(|edit| edit.range.end <= place.start));
+        if hidden.is_none_or(|edit| edit.range.start >= place.end) {
+            token_addresses(t, place, &mut more);
+        }
+    }
+    more.extend(found);
+    more.sort_by_key(|edit| edit.range.start);
+    edits.extend(more);
 }
 
 /// Signs at the ends of a word that are no part of an address in it.
@@ -158,7 +188,12 @@ fn token_addresses(t: &str, token: Range<usize>, edits: &mut Vec<Edit>) {
 }
 
 fn in_address(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '+' | '@' | ':' | '%' | '*')
+    c.is_alphanumeric() || joins_letter(c) || matches!(c, '.' | '-' | '_' | '+' | '@' | ':' | '%' | '*')
+}
+
+/// Whether a character belongs to the letter before it in a name: an accent or a vowel sign of its own, or a joiner.
+fn joins_letter(c: char) -> bool {
+    is_combining_mark(c) || matches!(c, '\u{200c}' | '\u{200d}')
 }
 
 /// The address at the start of `token`, whose first part ends at a colon. `first`: nothing stands before it in its word.
@@ -168,7 +203,7 @@ fn address_at(t: &str, token: Range<usize>, first: bool, hidden_to: usize) -> Op
     let end = token.start + piece.trim_end_matches(SIGNS).len();
     let start = token.start + (piece.len() - piece.trim_start_matches(['.', '-', '+', '*', '%']).len());
     let core = part(t, start, end);
-    if is_email(core) {
+    if let Some(end) = email_end(t, start..end, token.end) {
         return Some((start..end, "<email>"));
     }
     // An IPv6 address can start or end with two colons. The longer of the two is meant: `aa:bb:cc:dd:ee:ff:1:2` has eight groups,
@@ -177,7 +212,50 @@ fn address_at(t: &str, token: Range<usize>, first: bool, hidden_to: usize) -> Op
         return Some((start..end, "<address>"));
     }
     let version = || first && follows_version_word(before(t, start), hidden_to);
-    ((is_v4(core) && !version()) || local_name(core)).then_some((start..end, "<address>"))
+    let plain = before_joiner(core);
+    if (is_v4(plain) && !version()) || local_name(plain) {
+        return Some((start..start + plain.len(), "<address>"));
+    }
+    local_name(core).then_some((start..end, "<address>"))
+}
+
+/// The part of `core` before an accent or a joiner, which no number has.
+fn before_joiner(core: &str) -> &str {
+    core.split(joins_letter).next().unwrap_or_default().trim_end_matches(SIGNS)
+}
+
+/// Where the e-mail address ends whose part up to the first colon is `piece`. Its host can be a number, as in `ann@10.0.0.5`,
+/// `ann@[10.0.0.5]` and `ann@fe80::1c2b:3d4e`. `token_end`: where the characters of addresses end.
+fn email_end(t: &str, piece: Range<usize>, token_end: usize) -> Option<usize> {
+    let text = part(t, piece.start, piece.end);
+    if is_email(text) {
+        return Some(piece.end);
+    }
+    let (person, host) = text.split_once('@').filter(|(person, _)| !person.is_empty())?;
+    let host_at = piece.start + person.len() + 1;
+    if is_four_numbers(before_joiner(host)) {
+        return Some(host_at + before_joiner(host).len());
+    }
+    if host.is_empty()
+        && let Some(literal) = rest(t, host_at).strip_prefix('[')
+    {
+        let inside = before(literal, run(literal, 0, |c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.')));
+        if !rest(literal, inside.len()).starts_with(']') {
+            return None;
+        }
+        let v6 = inside.get(..5).filter(|tag| tag.eq_ignore_ascii_case("IPv6:")).map_or(inside, |tag| rest(inside, tag.len()));
+        return (is_four_numbers(inside) || v6.parse::<Ipv6Addr>().is_ok()).then(|| host_at + inside.len() + "[]".len());
+    }
+    v6_end(t, host_at..token_end)
+}
+
+/// Whether the last label of a host can be a top-level domain: letters of any script, or their form in ASCII such as `xn--p1ai`
+/// (<https://www.rfc-editor.org/rfc/rfc5890>).
+fn is_top_level(label: &str) -> bool {
+    let ascii_form = |label: &str| !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let encoded = label.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("xn--")) && ascii_form(rest(label, 4).trim_end_matches(joins_letter));
+    let letters = label.starts_with(char::is_alphabetic) && label.chars().all(|c| c.is_alphabetic() || joins_letter(c));
+    encoded || (letters && label.chars().count() >= 2)
 }
 
 fn is_email(piece: &str) -> bool {
@@ -185,14 +263,18 @@ fn is_email(piece: &str) -> bool {
     let Some((site, top)) = domain.rsplit_once('.') else { return false };
     // `icon@2x.png` is a file.
     let scale = site.strip_suffix(['x', 'X']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
-    !person.is_empty() && !site.is_empty() && !scale && top.chars().count() >= 2 && top.chars().all(char::is_alphabetic)
+    !person.is_empty() && !site.is_empty() && !scale && is_top_level(top)
 }
 
 /// Whether this is an IPv4 address of another computer. A version with four numbers reads the same.
 fn is_v4(piece: &str) -> bool {
+    is_four_numbers(piece) && !matches!(piece, "127.0.0.1" | "0.0.0.0")
+}
+
+fn is_four_numbers(piece: &str) -> bool {
     let parts: Vec<&str> = piece.split('.').collect();
     let number = |p: &&str| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u8>().is_ok();
-    parts.len() == 4 && parts.iter().all(number) && !matches!(piece, "127.0.0.1" | "0.0.0.0")
+    parts.len() == 4 && parts.iter().all(number)
 }
 
 /// Words and marks after which a number is an address, even with a version word before them.
@@ -246,7 +328,7 @@ const V6_CHARS: usize = 64;
 fn v6_end(t: &str, token: Range<usize>) -> Option<usize> {
     let from = part(t, token.start, token.end);
     let digits = from.bytes().take(V6_CHARS).take_while(|&b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.')).count();
-    let whole = matches!(char_at(from, digits), None | Some('%'));
+    let whole = char_at(from, digits).is_none_or(|c| c == '%' || joins_letter(c));
     let mut end = if whole { digits } else { before(from, digits).rfind(':')? };
     loop {
         let text = before(from, end);
@@ -278,7 +360,7 @@ fn is_v6(core: &str, before: &str) -> bool {
 /// Where the hardware address ends that starts with `token`: at least six pairs of digits between colons, or six between hyphens.
 fn mac_end(t: &str, token: Range<usize>) -> Option<usize> {
     let pair = |text: &str| text.len() == 2 && text.bytes().all(|b| b.is_ascii_hexdigit());
-    let mut pieces = part(t, token.start, token.end).split(':').map(|piece| (piece, piece.trim_end_matches(SIGNS))).peekable();
+    let mut pieces = part(t, token.start, token.end).split(':').map(|piece| (piece, before_joiner(piece))).peekable();
     if let Some((_, core)) = pieces.peek()
         && core.split('-').count() == 6
         && core.split('-').all(pair)

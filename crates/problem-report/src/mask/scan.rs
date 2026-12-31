@@ -40,6 +40,13 @@ pub(super) fn run(text: &str, at: usize, is: impl Fn(char) -> bool) -> usize {
     rest(text, at).find(|c| !is(c)).map_or(text.len(), |i| at + i)
 }
 
+/// Whether a character is punctuation or a sign on a keyboard, with which prose writes more than names.
+pub(super) fn is_sign(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(c, '\u{ab}' | '\u{bb}' | '\u{2018}'..='\u{201f}' | '\u{2026}' | '\u{2039}' | '\u{203a}')
+        || matches!(c, '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}')
+}
+
 /// One form for the characters that names are compared without: upper and lower case, and the typographic apostrophe and
 /// space that a system puts into a computer's name.
 pub(super) fn fold(c: char) -> char {

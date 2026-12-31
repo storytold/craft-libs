@@ -66,13 +66,18 @@ Paths to files of the system, such as `/usr/lib/…` or `C:\Windows\…`, stay.
 In an earlier run's log, the source locations in backtraces and built-in known words in quotes stay. The app's
 `Masks::keep_quoted` list applies to current messages and logs.
 
-Words picked with `Masks::hide` are hidden along with anything the automatic rules find. Credential separators accept
+Words picked with `Masks::hide` are hidden along with anything the automatic rules find. When a picked title, summary line,
+heading or log name ends in the `…` of a cut, the words before it are hidden in the other texts too. With fewer than four
+characters before the `…`, that is only where the text goes on in the same way. Credential separators accept
 spaces and tabs on the same line. Without quotes, a value after `password:` or another key that names a secret is hidden up
 to the next field, such as `mode=debug` or `mode: debug`, or to the end of the line. After `=` it is one word, together with
 the name of an authentication scheme before it, such as `Bearer`. A `passphrase` can have several words after both signs, and
-`Authorization` and `Cookie` always hide the rest of the line.
+`Authorization` and `Cookie` always hide the rest of the line. Without a sign, a word of at least 16 characters after `Bearer`
+or `DPoP` is hidden. After `Basic`, `Digest`, `Negotiate`, `NTLM` or `token` it also needs a digit, capital letters as in
+encoded data or an `=` at its end. A shorter one is hidden after `Basic` when it holds a name and a password.
 
-A quoted credential is hidden through its value, which can span lines in one record. If its closing quote is missing, the
+A quoted credential is hidden through its value, which can span lines in one record. Text that is joined to its closing quote,
+as in `"one"two`, is a part of the value, and the quotes are hidden with it. If its closing quote is missing, the
 credential mask hides to the end of the line. The general quote mask hides an unclosed double quote through the end of a
 dated record, or through the end of the line in undated text. A value in single quotes or backticks is hidden with at most
 two line breaks in it. A quote with a backslash before it closes only at a

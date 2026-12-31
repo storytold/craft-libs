@@ -740,6 +740,157 @@ fn an_escaped_quote_closes_at_its_own_level() {
 }
 
 #[test]
+fn an_email_address_can_have_any_host() {
+    check_both(&[
+        // Top-level names in their ASCII form, and in scripts with vowel signs.
+        ("sent to person@company.xn--p1ai today", "sent to <email> today"),
+        ("person@xn--e1afmkfd.XN--P1AI.", "<email>."),
+        ("person@company.\u{0b9a}\u{0bbf}\u{0b99}\u{0bcd}\u{0b95}\u{0baa}\u{0bcd}\u{0baa}\u{0bc2}\u{0bb0}\u{0bcd}, next", "<email>, next"),
+        ("person@company.\u{0440}\u{0444}", "<email>"),
+        // An accent as a character of its own, before and after the sign.
+        ("jose\u{301}@cafe\u{301}.example", "<email>"),
+        // Numbers.
+        ("ann@192.168.1.20: refused", "<email>: refused"),
+        ("ann@127.0.0.1", "<email>"),
+        ("ann@[192.168.1.20]: refused", "<email>: refused"),
+        ("mailto:ann@[IPv6:2001:db8::1] next", "mailto:<email> next"),
+        ("ann@fe80::1c2b:3d4e next", "<email> next"),
+        // No addresses.
+        ("ann@[x] and ann@xn-- and icon@2x and core@1.2.3", "<user>@[x] and <user>@xn-- and icon@2x and core@1.2.3"),
+        // The mark that makes a picture of a sign is no part of the address after it.
+        ("\u{26a0}\u{fe0f}10.0.0.5", "\u{26a0}\u{fe0f}<address>"),
+        ("1\u{fe0f}\u{20e3}10.0.0.5", "1\u{fe0f}\u{20e3}<address>"),
+        ("1\u{fe0f}10.0.0.5:jose\u{301}@studio.example", "1\u{fe0f}<address>:<email>"),
+        // Nor is a joiner after a number.
+        ("10.0.0.5\u{200d} and nas.local\u{200d}", "<address>\u{200d} and <address>\u{200d}"),
+        ("from fe80::1c2b:3d4e\u{200d}, aa:bb:cc:dd:ee:ff\u{301}", "from <address>\u{200d}, <address>\u{301}"),
+        ("ann@10.0.0.5\u{200d} and cafe\u{301}.local", "<email>\u{200d} and <address>"),
+    ]);
+    // A long list is read once.
+    let list = "ann@[10.0.0.5],".repeat(20_000);
+    assert!(Masks::new().mask(&list, TextKind::Typed).as_str() == "<email>,".repeat(20_000));
+}
+
+#[test]
+fn a_folder_name_can_start_with_any_sign() {
+    check_both(&[
+        ("/!PrivateFolder/settings.json", "/<folder>/<file>.json"),
+        ("cannot open /!Private", "cannot open /<folder>"),
+        ("/~ann.old/settings.json", "/<folder>/<file>.json"),
+        ("/%Private/settings.json", "/<folder>/<file>.json"),
+        ("/=Private/settings.json", "/<folder>/<file>.json"),
+        ("/,Private/settings.json", "/<folder>/<file>.json"),
+        ("/;Private/settings.json", "/<folder>/<file>.json"),
+        ("/^Private/settings.json", "/<folder>/<file>.json"),
+        ("/*Private/settings.json", "/<folder>/<file>.json"),
+        ("/?Private/settings.json", "/<folder>/<file>.json"),
+        ("/|Private/settings.json", "/<folder>/<file>.json"),
+        ("/:Private/settings.json", "/<folder>/<file>.json"),
+        ("/'Private'/settings.json", "/<folder>/<file>.json"),
+        ("/)Private/settings.json", "/<folder>/<file>.json"),
+        ("/tmp/}Private/settings.json", "/tmp/<folder>/<file>.json"),
+        ("./!Private/settings.json", "./<folder>/<file>.json"),
+        (r"\\!server\Clients\settings.json", r"\\<folder>\<folder>\<file>.json"),
+        ("/\u{1f4c1} Private/settings.json", "/<folder>/<file>.json"),
+        ("/\u{2605}Private/settings.json", "/<folder>/<file>.json"),
+        ("/\u{2014}Private/settings.json", "/<folder>/<file>.json"),
+        ("/\u{300c}Private\u{300d}/settings.json", "/<folder>/<file>.json"),
+        // Slashes of the text.
+        ("either /, /; or /! and (/) or /* x */ and /*x*/ and /%", "either /, /; or /! and (/) or /* x */ and /*x*/ and /%"),
+        ("one<br />two and 3 / 4/5", "one<br />two and 3 / 4/5"),
+        ("in (/tmp/), a/b and [/tmp/]", "in (/tmp/), a/b and [/tmp/]"),
+        ("GET /?page=2 and a /= b", "GET /?page=2 and a /= b"),
+        ("https://<host>/\u{2026} a/b", "https://<host>/\u{2026} a/b"),
+    ]);
+    let typed = Masks::new().mask("split at '/' or \"/\", then \"/;Private Plan/x.json\"", TextKind::Typed);
+    assert_eq!(typed.as_str(), "split at '/' or \"/\", then \"/<folder>/<file>.json\"");
+    let earlier = Masks::new().mask("read /!Private/settings.json: denied", TextKind::EarlierLog);
+    assert_eq!(earlier.as_str(), "read <path>: denied");
+}
+
+#[test]
+fn a_credential_after_its_scheme_needs_no_digit() {
+    check_both(&[
+        ("Bearer abcdefghijklmnopqrstuvwxyz", "Bearer <secret>"),
+        ("bearer \"abcdefghijklmnopqrstuvwxyz\" next", "bearer \"<secret>\" next"),
+        ("DPoP abcdefghijklmnopqrstuvwxyz", "DPoP <secret>"),
+        // A short one, when it holds a name and a password.
+        ("Basic dXNlcjpwYXNz", "Basic <secret>"),
+        ("(Basic YTpiYw==), next", "(Basic <secret>), next"),
+        ("Basic QWxhZGRpbjpvcGVuc2VzYW1l", "Basic <secret>"),
+        ("Negotiate TlRMTVNTUAABAAAA", "Negotiate <secret>"),
+        ("NTLM abcdefghijklmnopqr==", "NTLM <secret>"),
+        ("token dXNlcjpwYXNzd29y", "token <secret>"),
+        ("Digest username=\"kim\", realm=\"x\", response=\"0f\"", "Digest <secret>"),
+        ("Digest algorithm=MD5, username=kim", "Digest <secret>"),
+        ("Hawk id=\"kim\", ts=\"1\", mac=\"abc=\"", "Hawk <secret>"),
+        ("glpat-abcdefghijklmnopqrst", "<secret>"),
+        ("AKIAIOSFODNNEXAMPLEX", "<secret>"),
+        // Words.
+        ("bearer of the document", "bearer of the document"),
+        ("basic internationalization, token AuthenticationProvider", "basic internationalization, token AuthenticationProvider"),
+        ("basic: yes, digest mode=debug, negotiate = 2", "basic: yes, digest mode=debug, negotiate = 2"),
+        ("npm_config_registry_and_more, ASIA_PACIFIC_SOUTHEAST", "npm_config_registry_and_more, ASIA_PACIFIC_SOUTHEAST"),
+        ("password internationalization", "password internationalization"),
+    ]);
+}
+
+#[test]
+fn a_value_goes_on_after_its_closing_quote() {
+    check_both(&[
+        ("API_KEY=\"one\"UnmaskedSuffix command", "API_KEY=<secret> command"),
+        ("API_KEY=\"\"UnmaskedValue command", "API_KEY=<secret> command"),
+        ("password: \"one\"'two three' mode=debug", "password: <secret> mode=debug"),
+        // A single quote before a letter reads as an apostrophe, so nothing closes the value on this line.
+        ("password: \"one\"'two three'four mode=debug", "password: <secret>"),
+        ("password='it'\\''s mine' mode=debug", "password=<secret> mode=debug"),
+        ("password=\"one\"\" two\"\"three\" next", "password=<secret> next"),
+        ("password=\"\"\"one two\"\"\" next", "password=<secret> next"),
+        ("password=\"one\"-two.three, next", "password=<secret>, next"),
+        ("password: \"one\"two, next", "password: <secret>, next"),
+        ("password=\"one\"two,three next", "password=<secret> next"),
+        ("(password=\"one\"two) next", "(password=<secret>) next"),
+        ("api_key=Bearer 'one two', next", "api_key=<secret>, next"),
+        ("[api_key=Bearer \"one two\"] next", "[api_key=<secret>] next"),
+        ("Authorization: \"Bearer one\"two next", "Authorization: <secret>"),
+        ("Cookie: 'one'\"two\" next\nlast", "Cookie: <secret>\nlast"),
+        ("password=\"one\".two next", "password=<secret> next"),
+        ("password=\"one\"\\ two next", "password=<secret> next"),
+        ("password=\u{201c}one\u{201d}two next", "password=<secret> next"),
+        ("password=\\\"one\\\"two next", "password=<secret> next"),
+        ("token=\"abcdefgh12345678\"two next", "token=<secret> next"),
+        ("api_key=Bearer \"one two\"three next", "api_key=<secret> next"),
+        ("Bearer \"abcdefghijklmnopqrstuvwxyz\"two next", "Bearer <secret> next"),
+        ("password=\"one\"'two next", "password=<secret>"),
+        // The first part has no quotes.
+        ("password=one\"two three\"four next", "password=<secret> next"),
+        ("password=$'one two' next", "password=<secret> next"),
+        // The value ends with its quote.
+        ("password=\"one\", next", "password=\"<secret>\", next"),
+        ("password=\"one\"; next", "password=\"<secret>\"; next"),
+        ("(password=\"one\")", "(password=\"<secret>\")"),
+        ("[password=\"one\"] next", "[password=\"<secret>\"] next"),
+        ("password=\"one\". Next", "password=\"<secret>\". Next"),
+        ("password=\"one\": next", "password=\"<secret>\": next"),
+        ("password=\"one\"&mode=debug", "password=\"<secret>\"&mode=debug"),
+        ("<a password=\"one\"/>", "<a password=\"<secret>\"/>"),
+        ("password=\"one\"\\nnext", "password=\"<secret>\"\\nnext"),
+    ]);
+    let masks = Masks::new();
+    for (line, want) in [
+        ("{\"password\":\"one\",\"user\":\"kim\"}", "{\"password\":\"<secret>\",\"user\":\"kim\"}"),
+        ("{\"password\":\"one\"two,\"user\":\"kim\"}", "{\"password\":<secret>,\"user\":\"kim\"}"),
+        ("{\"password\":\"one\"\"user\":\"kim\"}", "{\"password\":\"<secret>\"\"user\":\"kim\"}"),
+        ("\"password='one'\" failed", "\"password='<secret>'\" failed"),
+        ("\"password=\\\"one\\\"\" failed", "\"password=\\\"<secret>\\\"\" failed"),
+        ("password=p\"@ss mode=\"debug\"", "password=<secret> mode=\"debug\""),
+    ] {
+        assert_eq!(masks.mask(line, TextKind::Typed).as_str(), want, "{line}");
+        assert_eq!(masks.mask(want, TextKind::Typed).as_str(), want, "masked twice: {line}");
+    }
+}
+
+#[test]
 fn masked_places_are_marked() {
     let text = masks("/Users/ann").mask("read /Users/ann/Harbor/x.ai for \"Bar\"", TextKind::Message);
     let marked: Vec<&str> = text.masked().iter().map(|range| &text.as_str()[range.clone()]).collect();

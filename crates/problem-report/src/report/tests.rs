@@ -201,6 +201,32 @@ fn picks_from_joined_and_indented_lines_hide_the_shown_text() {
     }
 }
 
+#[test]
+fn a_pick_of_a_cut_line_hides_its_words_in_every_text() {
+    let value = format!("{} Quorra", "word ".repeat(100));
+    let secret = "Zyxel plan ".repeat(40);
+    let report = report()
+        .description("A crash")
+        .summary("Last error", secret.clone())
+        .section(Section::new("details", "Details").fact("Other", value).fact("Last error", secret.clone()))
+        .log(Log::from_text(
+            &format!("{}.log", "Harbor view ".repeat(12)),
+            &format!("Last error: {secret}\nHarbor view {}", "Harbor view ".repeat(12)),
+        ));
+    let shown = report.finish(&Masks::new());
+    let text = shown.file_text();
+    let line = text.as_str().lines().find(|line| line.starts_with("Last error") && line.ends_with('\u{2026}')).unwrap();
+    let name = text.as_str().lines().find(|line| line.starts_with("== Harbor view")).unwrap().trim_matches(['=', ' ']);
+    assert!(name.ends_with('\u{2026}'), "{name}");
+    let words = |picked: &str| picked.trim_end_matches('\u{2026}').trim_end().to_owned();
+    let hidden = report.finish(&Masks::new().hide(line).hide(name)).file_text();
+    for picked in [line, name] {
+        assert!(text.as_str().matches(&words(picked)).count() >= 2, "{picked}");
+        assert!(!hidden.as_str().contains(&words(picked)), "{picked}");
+    }
+    assert!(hidden.as_str().contains("\n== Summary ==\n") && hidden.as_str().contains("\n== <hidden> ==\n"), "{hidden}");
+}
+
 /// A marked name in every place where a name can stand must not reach any text.
 #[test]
 fn a_private_name_reaches_no_text() {

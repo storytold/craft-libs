@@ -5,6 +5,7 @@ mod home;
 mod names;
 mod net;
 mod path;
+mod picks;
 mod quotes;
 mod scan;
 mod secrets;
@@ -21,6 +22,8 @@ use std::path::Path;
 use crate::text::{Edit, ReportText};
 use home::Home;
 use names::{Names, literal_end};
+use picks::Pick;
+pub(crate) use picks::ShortTexts;
 pub(crate) use quotes::{DATE_PREFIX_LEN, starts_with_date, starts_with_date_bytes};
 use scan::{before, char_at, folded, next, part, rest};
 pub(crate) use split::{divided_tail, whole_head};
@@ -88,7 +91,8 @@ pub struct Masks {
     hosts: HashSet<String>,
     quoted: HashSet<String>,
     device_phrases: Vec<Vec<char>>,
-    hidden: Vec<Vec<char>>,
+    /// In the order in which the person picked them.
+    hidden: Vec<Pick>,
 }
 
 impl Default for Masks {
@@ -248,11 +252,12 @@ impl Masks {
     }
 
     /// Something that the person picked in the finished text to hide it everywhere. It becomes `<hidden>`, in any case and
-    /// inside other words too. Each line of it is hidden for itself.
+    /// inside other words too. Each line of it is hidden for itself. In a report, a pick with the ellipsis of a line that was too
+    /// long hides the words before the ellipsis everywhere too. Add picks in the order in which the person made them, because each
+    /// one is looked for in the text that the ones before it left.
     #[must_use]
     pub fn hide(mut self, text: &str) -> Self {
-        self.hidden.extend(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| line.chars().map(scan::fold).collect()));
-        self.hidden.sort_by_key(|line: &Vec<char>| std::cmp::Reverse(line.len()));
+        self.hidden.extend(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(Pick::new));
         self
     }
 
@@ -323,7 +328,7 @@ impl Masks {
             return ranges;
         }
         for (at, _) in text.char_indices() {
-            let Some(end) = self.hidden.iter().find_map(|line| literal_end(text, at, line)) else {
+            let Some(end) = self.hidden.iter().filter_map(|pick| pick.ends_at(text, at)).max() else {
                 continue;
             };
             let first = mark_at(text, at);

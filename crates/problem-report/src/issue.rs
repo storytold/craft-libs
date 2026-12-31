@@ -3,7 +3,7 @@
 // lightcraft: crates/ui-egui/src/bug_report.rs (`issue_with`)
 
 use crate::mask::Masks;
-use crate::report::{FinishedReport, chars, shortened};
+use crate::report::{FinishedReport, chars};
 use crate::text::ReportText;
 
 /// Characters that the whole address has at most.
@@ -18,7 +18,7 @@ pub const SIGN_IN_LIMIT: usize = 6_000;
 /// Characters of the summary in the address.
 pub const LINK_SUMMARY_CHARS: usize = 900;
 /// Characters of the first line of the description in the title.
-const TITLE_CHARS: usize = 80;
+pub(crate) const TITLE_CHARS: usize = 80;
 const SIGN_IN: &str = "https://github.com/login?return_to=";
 
 /// A new issue with its title and text filled in. Nothing is sent before the person's browser opens [`url`](Self::url): then
@@ -137,11 +137,10 @@ fn valid_port(port: &str) -> bool {
     port.is_empty() || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())
 }
 
-/// The first line of the description, or the kind of problem.
-pub(crate) fn title(description: &ReportText, kind: Option<&str>, masks: &Masks) -> ReportText {
+/// The first line of the description, or the kind of problem. The title has at most [`TITLE_CHARS`] of it.
+pub(crate) fn title_line(description: &ReportText, kind: Option<&str>, masks: &Masks) -> ReportText {
     let first = description.lines().find(|line| !line.as_str().trim().is_empty());
-    let title = first.unwrap_or_else(|| masks.mask_picks(masks.mask_own_words(kind.unwrap_or("Problem report")).joined(" ")));
-    masks.mask_picks(shortened(title, TITLE_CHARS))
+    first.unwrap_or_else(|| masks.mask_own_words(kind.unwrap_or("Problem report")).joined(" "))
 }
 
 fn address(page: &str, title: &str, body: &str) -> String {

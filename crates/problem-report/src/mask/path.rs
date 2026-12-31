@@ -1,6 +1,6 @@
 //! Paths of files and folders.
 
-use super::scan::{before, char_at, char_before, decoded, folded, next, part, percent_decoded, rest, run};
+use super::scan::{before, char_at, char_before, decoded, folded, is_sign, next, part, percent_decoded, rest, run};
 use super::tables::{FOLDERS, UNIX_SYSTEM, WINDOWS_SYSTEM};
 use super::{Masks, TextKind, is_mark};
 use crate::text::{Edit, ReportText};
@@ -132,15 +132,15 @@ fn path_start(t: &str, at: usize) -> Option<Start> {
             // The slashes of `https://` start no path.
             let address = prev == Some(':') && names - at == 2;
             let root = if names - at > 1 { Root::Other } else { Root::Unix };
-            (!address && starts_name(t, names)).then(|| start(names, root, false)).flatten()
+            (!address && starts_name(t, names, quote, false)).then(|| start(names, root, false)).flatten()
         }
         '.' if !joined => {
             let dots = run(t, at, |c| c == '.');
             let sign = char_at(t, dots).filter(|c| dots - at <= 2 && matches!(c, '/' | '\\'))?;
             let names = run(t, dots, |c| c == sign);
-            starts_name(t, names).then(|| start(names, Root::Other, sign == '\\')).flatten()
+            starts_name(t, names, quote, sign == '\\').then(|| start(names, Root::Other, sign == '\\')).flatten()
         }
-        '\\' if !joined && rest(t, at).starts_with(r"\\") => share_start(t, at).and_then(|names| start(names, share_root(t, names), true)),
+        '\\' if !joined && rest(t, at).starts_with(r"\\") => share_start(t, at, quote).and_then(|names| start(names, share_root(t, names), true)),
         'f' | 'F' if !joined && t.get(at..at + 5).is_some_and(|w| w.eq_ignore_ascii_case("file:")) => file_address(t, at + 5, quote),
         c if c.is_ascii_alphabetic() && !joined => {
             let names = drive_end(t, at)?;
@@ -150,8 +150,35 @@ fn path_start(t: &str, at: usize) -> Option<Start> {
     }
 }
 
-fn starts_name(t: &str, at: usize) -> bool {
-    char_at(t, at).is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '<' | '(' | '[' | '{' | '@' | '$' | '+' | '-' | '#' | '&'))
+/// Whether a folder or file name starts at `at`. Every system allows signs at the start of one, and prose has them after a slash
+/// too, as in `'/'` and `/* x */`: with most of them the name has to have more than signs, and a path that goes on after it.
+fn starts_name(t: &str, at: usize, quote: Option<char>, backslash: bool) -> bool {
+    let Some(c) = char_at(t, at) else { return false };
+    if c.is_alphanumeric() || matches!(c, '.' | '_' | '<' | '(' | '[' | '{' | '@' | '$' | '+' | '-' | '#' | '&') {
+        return true;
+    }
+    if c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\') || Some(c) == quote {
+        return false;
+    }
+    if !is_sign(c) {
+        return true;
+    }
+    let separates = |c: char| c == '/' || (backslash && c == '\\');
+    let end = run(t, at, |c| !separates(c) && c != '\n' && Some(c) != quote && (quote.is_some() || !c.is_whitespace()));
+    let name = part(t, at, end);
+    if name.chars().all(is_sign) {
+        return false;
+    }
+    if matches!(c, '!' | '~' | '%') {
+        return true;
+    }
+    let after = char_at(t, end);
+    let goes_on = after.is_some_and(|c| separates(c) || Some(c) == quote);
+    // `(see /tmp/),` closes a bracket, `/*x*/` is a comment, `<br />` is no path, and `\\"` is an escaped quote.
+    let closes = matches!(c, ')' | ']' | '}' | '>') && char_at(t, next(t, at)).is_none_or(is_sign);
+    let comment = c == '*' && name.ends_with('*');
+    let escaped = backslash && matches!(c, '"' | '\'' | '`');
+    goes_on && !closes && !comment && !escaped && !name.contains('<')
 }
 
 /// Where the names start after `C:\`, `C:/` or `C:\\`.
@@ -164,13 +191,13 @@ fn drive_end(t: &str, at: usize) -> Option<usize> {
 }
 
 /// Where the names start after `\\server` or `\\?\`.
-fn share_start(t: &str, at: usize) -> Option<usize> {
+fn share_start(t: &str, at: usize, quote: Option<char>) -> Option<usize> {
     let names = run(t, at, |c| c == '\\');
     if matches!(char_at(t, names), Some('?' | '.')) {
         let inner = run(t, names + 1, |c| c == '\\');
         return Some(drive_end(t, inner).unwrap_or(inner));
     }
-    starts_name(t, names).then_some(names)
+    starts_name(t, names, quote, true).then_some(names)
 }
 
 fn share_root(t: &str, names: usize) -> Root {
@@ -309,6 +336,8 @@ fn read_name(masks: &Masks, t: &str, start: usize, path: Start, system: bool) ->
             _ if Some(c) == path.quote && !(c == '\'' && char_at(t, after).is_some_and(char::is_alphanumeric)) => {
                 return quoted_end(masks, t, start, at, path.percent);
             }
+            // A name can start with one of the signs that end it later.
+            ')' | ']' | '}' | '>' | '"' if at == start && starts_name(t, at, path.quote, path.backslash) => {}
             '(' | '[' | '{' | '<' => open.push(c),
             ')' | ']' | '}' | '>' if open.pop().is_none() && path.quote.is_none() => return ended(at),
             '"' | '\t' if path.quote.is_none() => return ended(at),

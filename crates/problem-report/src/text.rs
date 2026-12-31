@@ -77,6 +77,13 @@ impl ReportText {
         self.slice(0..end)
     }
 
+    /// Where to cut a text of more than `most` characters so that an ellipsis has room after it. A mask is not divided.
+    pub(crate) fn cut_for(&self, most: usize) -> Option<usize> {
+        self.text.char_indices().nth(most)?;
+        let (end, _) = self.text.char_indices().nth(most.saturating_sub(1))?;
+        Some(self.mask_around(end).map_or(end, |mask| mask.start))
+    }
+
     /// The lines without their line breaks.
     pub(crate) fn lines(&self) -> impl Iterator<Item = ReportText> {
         let mut at = 0;

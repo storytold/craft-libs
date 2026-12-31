@@ -62,6 +62,11 @@ fn bytes_of_lines(text: &[u8], lines: usize) -> usize {
     text.split_inclusive(|&b| b == b'\n').take(lines).map(<[u8]>::len).sum()
 }
 
+/// Whether a sign that a value can start with also stands after the closing quote of one.
+fn can_follow_value(c: char) -> bool {
+    matches!(c, ':' | '.' | '!' | '?' | '>' | '<' | '|' | '=' | '+' | '*' | '"' | '\'' | '`' | '\u{2026}' | '\u{201d}' | '\u{2019}' | '\u{bb}')
+}
+
 fn mark(text: &str, at: usize, c: char) -> Option<Mark> {
     let closing = matches!(c, '\u{201d}' | '\u{2019}' | '\u{bb}' | '\u{300d}' | '\u{300f}');
     let kind = closing_quote(c).or_else(|| closing.then_some(c))?;
@@ -77,7 +82,11 @@ fn mark(text: &str, at: usize, c: char) -> Option<Mark> {
         let left = before(text, at).trim_end_matches('\\').chars().next_back();
         let from_left = left.is_none_or(|c| c.is_whitespace() || matches!(c, '=' | ':' | '(' | '[' | '{' | '<' | ',' | ';' | '|' | '&' | '/'));
         let into_right = after.is_some_and(|c| !c.is_whitespace() && !matches!(c, ',' | ';' | ')' | ']' | '}' | '&'));
+        // `more ": failed` ends a value, and ` ".ai"` is one. After `=` or a bracket, as in `db=":memory:"`, a value starts.
+        let ends_left = left.is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ';' | '|' | '&' | '/'));
+        let unclear = ends_left && after.is_some_and(can_follow_value);
         match (from_left, into_right) {
+            (true, true) if unclear => Side::Either,
             (true, true) => Side::Opens,
             (false, false) => Side::Closes,
             _ => Side::Either,
@@ -112,7 +121,8 @@ fn still_open(text: &str) -> Vec<(usize, bool)> {
     quotes.chain(key.map(|at| (at, false))).collect()
 }
 
-/// Whether the next quote like the one at `at` is on the same line and can only close, as in `status=" ready"`.
+/// Whether the next quote like the one at `at` is on the same line and can only close, as in `status=" ready"`. One on a later
+/// line can be a sign of another text, such as `5" wide`, so a value with a line break goes too.
 fn closes_on_line(text: &str, at: usize, opening: &Mark) -> bool {
     let from = next(text, at);
     let line = rest(text, from).char_indices().take_while(|&(_, c)| c != '\n');

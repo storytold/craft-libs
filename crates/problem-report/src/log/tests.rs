@@ -1,7 +1,12 @@
-use super::{EARLIER_LOG_END, LOG_END, LOG_START, Log, Masks};
+use super::{EARLIER_LOG_END, FinishedLog, LOG_END, LOG_START, Log, Masks, NAME_CHARS};
+
+fn finished(log: &Log, masks: &Masks) -> FinishedLog {
+    let (masks, name) = masks.with_short_texts(|masks, texts| texts.add(masks, log.masked_name(masks), NAME_CHARS));
+    log.finish_with_name(&masks, name)
+}
 
 fn shown(log: &Log, limit: usize) -> String {
-    log.finish(&Masks::new()).within(limit).as_str().to_owned()
+    finished(log, &Masks::new()).within(limit).as_str().to_owned()
 }
 
 fn line(n: usize) -> String {
@@ -92,11 +97,11 @@ fn a_pick_matches_the_short_name_of_a_log_in_the_preview() {
     let preview = shown(&log, usize::MAX);
     let name = preview.trim_start().trim_start_matches("== ").split(" ==").next().unwrap();
     assert!(name.ends_with('\u{2026}'), "{name}");
-    let hidden = log.finish(&Masks::new().hide(name)).within(usize::MAX);
+    let hidden = finished(&log, &Masks::new().hide(name)).within(usize::MAX);
     assert_eq!(hidden.as_str(), "\n== <hidden> ==\na line\n");
     // The mark is longer than the pick, and the name still has its limit.
-    let hidden = log.finish(&Masks::new().hide("C")).name;
-    assert_eq!(hidden.as_str().chars().count(), super::NAME_CHARS);
+    let hidden = finished(&log, &Masks::new().hide("C")).name;
+    assert_eq!(hidden.as_str().chars().count(), NAME_CHARS);
 }
 
 /// The start and the end that are read of a log without dates, whose middle is long.
@@ -122,6 +127,22 @@ fn a_cut_leaves_out_the_rest_of_a_key_or_a_quoted_value() {
         // An escaped quote inside the value, and another value on its last line.
         ("private \\\"x\nmore\" mode=debug\nnext\n".to_owned(), "next\n"),
         ("private=\" mode=\"debug\"\nnext\n".to_owned(), "next\n"),
+        // A space or a slash ends the value, and a sign that is no part of another value follows the quote.
+        ("private\nmore \": failed\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \".\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \"! It failed\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \"?\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \">next</a>\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \"</a>\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \"=7\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \"|7\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \\\"\"\nnext\n".to_owned(), "next\n"),
+        ("private\nmore \": \"x\"\nnext\n".to_owned(), "next\n"),
+        ("private\nmore/\": failed\nnext\n".to_owned(), "next\n"),
+        ("private\nmore,\": failed\nnext\n".to_owned(), "next\n"),
+        ("private\nmore `: failed\nnext\n".to_owned(), "next\n"),
+        // A sign on a later line does not close what this quote would open.
+        ("private\nmore \": failed\nsize 5\" wide\nnext\n".to_owned(), "next\n"),
     ] {
         assert_eq!(undated("start\n", &tail).1, want, "{tail}");
     }
@@ -129,6 +150,11 @@ fn a_cut_leaves_out_the_rest_of_a_key_or_a_quoted_value() {
         format!("next\n{begin}\nMIIabc\n{end}\nlast\n"),
         "couldn't open \"Harbor\" it's 'a' b\nlast\n".to_owned(),
         "next\nstatus=\" ready\"\nlast b\"GET\"\n".to_owned(),
+        // Values that start with a sign.
+        "next\nopened \"/path\": denied\nlast\n".to_owned(),
+        "next\ndb=\":memory:\" ready\nlast\n".to_owned(),
+        "next\nformats \".ai\" and \".svg\" ready\nlast\n".to_owned(),
+        "next\nname \"<none>\" ready\nlast\n".to_owned(),
         // Too far from the cut to be the end of a value.
         format!("{}size 5\" wide\n", "next\n".repeat(4_000)),
     ] {

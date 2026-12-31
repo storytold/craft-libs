@@ -1,7 +1,8 @@
 //! What a report holds, and the texts for copying and for the report file.
 
-use crate::log::{FinishedLog, Log};
-use crate::mask::{Masks, TextKind};
+use crate::issue::TITLE_CHARS;
+use crate::log::{FinishedLog, Log, NAME_CHARS};
+use crate::mask::{Masks, ShortTexts, TextKind};
 use crate::text::ReportText;
 
 /// Characters that the text for Copy has at most.
@@ -227,6 +228,8 @@ impl Report {
     /// Masks the whole report. Call it on a worker, and again after each change of a box, a word to hide or the description.
     pub fn finish(&self, masks: &Masks) -> FinishedReport {
         let kind = self.kind.map(|(id, _)| id);
+        let (masks, start) = masks.with_short_texts(|masks, texts| self.start(masks, texts));
+        let masks = &masks;
         let blocks = self
             .sections
             .iter()
@@ -237,32 +240,53 @@ impl Report {
             })
             .filter(|b: &Block| !b.items.is_empty())
             .collect();
+        FinishedReport {
+            heading: start.heading,
+            issue_title: start.issue_title,
+            asked: start.asked,
+            description: start.description,
+            summary: start.summary,
+            blocks,
+            logs: self.logs.iter().zip(start.log_names).map(|(log, name)| log.finish_with_name(masks, name)).collect(),
+        }
+    }
+
+    /// The texts that have a limit, and the description, from which the title comes.
+    fn start(&self, masks: &Masks, texts: &mut ShortTexts) -> Start {
         // Masks come before any change of the spaces, because a name can have two spaces or a line break.
-        let line = |label: &str, value: &str, kind| {
-            let joined = masks.mask_picks(masks.mask(&fact_line(label, value), kind).joined(" "));
-            masks.mask_picks(shortened(joined, SUMMARY_LINE_CHARS))
+        let mut line = |label: &str, value: &str, kind| {
+            let joined = masks.mask(&fact_line(label, value), kind).joined(" ");
+            texts.add(masks, joined, SUMMARY_LINE_CHARS)
         };
         let mut asked = Vec::new();
         if let Some((_, text)) = self.kind {
             asked.push(line("Kind", text, TextKind::Typed));
         }
         asked.extend(self.answers.iter().map(|(question, answer)| line(question, answer, TextKind::Typed)));
+        let summary = self.summary.iter().map(|(label, value)| line(label, value, TextKind::Message)).collect();
         let description = masks.mask(self.description.trim(), TextKind::Typed);
-        let issue_title = crate::issue::title(&description, self.kind.map(|(_, text)| text), masks);
+        let title = crate::issue::title_line(&description, self.kind.map(|(_, text)| text), masks);
         let heading =
             format!("{} problem report, {}", self.app, self.when).replace("\r\n", "\n").replace(['\r', '\u{0085}', '\u{2028}', '\u{2029}'], "\n");
-        let heading = masks.mask_picks(masks.mask_own_words(&heading).joined(" "));
-        let heading = masks.mask_picks(shortened(heading, HEADING_CHARS));
-        FinishedReport {
-            heading: shortened(heading, HEADING_CHARS),
-            issue_title,
+        Start {
+            heading: texts.add(masks, masks.mask_own_words(&heading).joined(" "), HEADING_CHARS),
+            issue_title: texts.add(masks, title, TITLE_CHARS),
             asked,
             description,
-            summary: self.summary.iter().map(|(label, value)| line(label, value, TextKind::Message)).collect(),
-            blocks,
-            logs: self.logs.iter().map(|log| log.finish(masks)).collect(),
+            summary,
+            log_names: self.logs.iter().map(|log| texts.add(masks, log.masked_name(masks), NAME_CHARS)).collect(),
         }
     }
+}
+
+/// The parts of a finished report that decide what else a pick hides.
+struct Start {
+    heading: ReportText,
+    issue_title: ReportText,
+    asked: Vec<ReportText>,
+    description: ReportText,
+    summary: Vec<ReportText>,
+    log_names: Vec<ReportText>,
 }
 
 /// What stands before the second and each further line of a value, so that it does not look like another fact.
@@ -271,16 +295,6 @@ const SET_IN: &str = "\n    ";
 fn fact_line(label: &str, value: &str) -> String {
     let value = value.trim();
     format!("{label}: {}", if value.is_empty() { "not known" } else { value })
-}
-
-/// `text` with at most `most` characters, the last of them an ellipsis when it was longer.
-pub(crate) fn shortened(text: ReportText, most: usize) -> ReportText {
-    if chars(text.as_str()) <= most {
-        return text;
-    }
-    let mut out = text.first_chars(most.saturating_sub(1));
-    out.push_str("\u{2026}");
-    out
 }
 
 fn finish_item(item: &Item, kind: Option<&str>, masks: &Masks) -> Option<FinishedItem> {

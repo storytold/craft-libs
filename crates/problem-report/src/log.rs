@@ -7,7 +7,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::mask::{DATE_PREFIX_LEN, Masks, TextKind, divided_tail, starts_with_date, starts_with_date_bytes, whole_head};
-use crate::report::shortened;
 use crate::text::ReportText;
 
 /// Bytes [`Log::read`] and [`Log::read_earlier`] can keep at the start of a long log.
@@ -17,7 +16,7 @@ pub const LOG_END: usize = 1024 * 1024;
 /// Bytes at the end of an earlier run's log that are kept.
 pub const EARLIER_LOG_END: usize = 256 * 1024;
 /// Characters of a log's name.
-const NAME_CHARS: usize = 100;
+pub(crate) const NAME_CHARS: usize = 100;
 
 /// One log for the report file. Read it on a worker, and only when the person ticked it.
 #[derive(Clone, Debug)]
@@ -80,11 +79,14 @@ impl Log {
         Self { name: name.to_owned(), kind: TextKind::Message, start: text.to_owned(), end: String::new(), left_out: 0 }
     }
 
-    pub(crate) fn finish(&self, masks: &Masks) -> FinishedLog {
+    /// The masked name in full. The log's heading has at most [`NAME_CHARS`] of it.
+    pub(crate) fn masked_name(&self, masks: &Masks) -> ReportText {
+        masks.mask(&self.name, TextKind::Message)
+    }
+
+    /// The masked log with `name` in its heading.
+    pub(crate) fn finish_with_name(&self, masks: &Masks, name: ReportText) -> FinishedLog {
         let mask = |text: &str| folded_lines(&masks.mask(text.trim_end_matches('\n'), self.kind));
-        // A pick can have the ellipsis of the short name, and `<hidden>` can be longer than the pick.
-        let name = masks.mask_picks(shortened(masks.mask(&self.name, TextKind::Message), NAME_CHARS));
-        let name = shortened(name, NAME_CHARS);
         FinishedLog { name, start: mask(&self.start), end: mask(&self.end), left_out: self.left_out }
     }
 }
