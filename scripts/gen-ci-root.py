@@ -99,8 +99,12 @@ class Rows:
     def __init__(self):
         self.sections = {}
 
-    def add(self, section, key, package, source, features, default=True):
-        """`package` is None for a dependency whose key is its name."""
+    def add(self, section, package, version, source, features, default=True):
+        """Adds a dependency. Its key is the package and the version, as in `x-png-0-18`, or `x-craft` for a member.
+
+        A key is never the name of a package: `--workspace --features craft/psd` turns on the dependency `craft` of every
+        package, and in this one it has all of its features."""
+        key = f"x-{package.lower()}-{version}".replace("_", "-").replace(".", "-").rstrip("-")
         row = self.sections.setdefault(section, {}).setdefault(
             key, {"package": package, "source": source, "features": set(), "default": False})
         if row["package"] == package and row["source"].startswith("version = ") and source.startswith("version = "):
@@ -111,21 +115,15 @@ class Rows:
         row["features"] |= set(features)
         row["default"] |= default
 
-    def add_outside(self, section, package, version, source, features, default=True):
-        """Adds a dependency that is not a member. Its key is the package and the version, as in `x-png-0-18`."""
-        key = f"x-{package.lower()}-{version}".replace("_", "-").replace(".", "-").rstrip("-")
-        self.add(section, key, package, source, features, default)
-
     def text(self):
         """The sections as TOML, those of every system first."""
         lines = []
         for section in sorted(self.sections, key=lambda name: (name.startswith("target."), name != "dependencies", name)):
             lines += ["", f"[{section}]"]
             for key, row in sorted(self.sections[section].items()):
-                package = f"package = {json.dumps(row['package'])}, " if row["package"] else ""
                 default = "" if row["default"] else ", default-features = false"
                 features = f", features = {json.dumps(sorted(row['features']))}" if row["features"] else ""
-                lines.append(f"{key} = {{ {package}{row['source']}{default}{features}, optional = true }}")
+                lines.append(f"{key} = {{ package = {json.dumps(row['package'])}, {row['source']}{default}{features}, optional = true }}")
         return "\n".join(lines) + "\n"
 
 
@@ -140,15 +138,15 @@ def manifest(metadata):
     for package in members:
         if any(kind in ("lib", "rlib", "proc-macro") for target in package["targets"] for kind in target["kind"]):
             folder = Path(package["manifest_path"]).parent.relative_to(root / "crates").as_posix()
-            rows.add("dependencies", package["name"], None, f"path = {json.dumps('../' + folder)}", package["features"])
+            rows.add("dependencies", package["name"], "", f"path = {json.dumps('../' + folder)}", package["features"])
         for dependency in package["dependencies"]:
             if dependency["kind"] != "dev" or dependency.get("path") and Path(dependency["path"]) in folders:
                 continue
             section = f"target.{json.dumps(dependency['target'])}.dependencies" if dependency["target"] else "dependencies"
-            rows.add_outside(section, dependency["name"], compatible(dependency["req"]), source_of(dependency, root),
-                             dependency["features"], dependency["uses_default_features"])
+            rows.add(section, dependency["name"], compatible(dependency["req"]), source_of(dependency, root),
+                     dependency["features"], dependency["uses_default_features"])
     for section, name, version, features in HAND:
-        rows.add_outside(section, name, version, f"version = {json.dumps(version)}", features)
+        rows.add(section, name, version, f"version = {json.dumps(version)}", features)
     return HEAD + rows.text()
 
 

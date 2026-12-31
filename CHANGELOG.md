@@ -10,6 +10,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the key only while a cell is edited, an edge or a range is dragged, a copied range is marked or End mode is on.
 - `Cx::pass_on_cancel` lets a component with an editor part pass on an Escape that its editor has no use for.
 
+### craft-ui-contract: the rows of a narrow form are as high as what they show
+
+- Rows that share columns (the fields of a form, the cells of a grid) are measured until they agree on the widths of the
+  columns, up to four times. Before, they were measured at most twice. In some rooms a number field then got the height
+  of a row with its caption beside it and showed the caption above it, and the caption of the next row covered most of
+  the field.
+- A dialog or form as wide as its content comes to rest when a field in it holds a row of controls, such as two check
+  boxes on a line. Before, it ran a second pass in every third frame, also with nothing changed.
+
 ### craft-ui: a toolbar docked above or below the canvas is as tall as its buttons
 
 - A tool rail (`DockGrid::rail`) that the host shows alone in a group above or below its neighbor lies flat when its

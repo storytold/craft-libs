@@ -3,16 +3,19 @@
 use craft_behavior::Mixed;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{
-    Bind, Change, Entry, FormLabelColumn, LabelKind, LabelScheme, LeastWidth, Props as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing,
+    Bind, Bracket, Change, Entry, FormLabelColumn, LabelKind, LabelScheme, LeastWidth, Props as _, Scroll, Show as _, ShowContainer as _, SideLabel,
+    Sizing,
 };
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::with_env;
 use craft_ui::sections::Section;
-use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{LinkedFields, LinkedLayout, NumberField};
-use egui::{Ui, Vec2};
+use craft_ui::testing::{Fixture, is_measuring, trial};
+use craft_ui::text::{LinkedFields, LinkedLayout, NumberField, link_toggle};
+use egui::{Rect, Ui, Vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 fn slider(ui: &mut Ui, label: &'static str) {
     Field::new(label).show(ui, |ui, _| {
@@ -303,5 +306,109 @@ fn a_form_whose_first_field_has_a_hidden_label_settles() {
             },
             width,
         );
+    }
+}
+
+/// A row of `tile_rows` as a pass showed it.
+struct TileRow {
+    caption: &'static str,
+    rect: Rect,
+    controls: Vec<Rect>,
+}
+
+/// What ran of `tile_rows`.
+#[derive(Default)]
+struct TileRows {
+    /// The rows of the last pass.
+    shown: RefCell<Vec<TileRow>>,
+    /// The runs of the rows inside measuring runs.
+    sweeps: Cell<usize>,
+}
+
+/// The rows of a form for the tile of a pattern: a width and a height beside their link toggle, a pair of pick lists, and
+/// a number with the widest caption. The first rows read the shared column before the rows after them report to it, and
+/// the pick lists leave the column once their caption goes above them, so a group of the rows takes several sweeps to
+/// settle.
+fn tile_rows(ui: &mut Ui, rows: &TileRows) {
+    if is_measuring(ui.ctx()) {
+        rows.sweeps.set(rows.sweeps.get() + 1);
+    } else {
+        rows.shown.borrow_mut().clear();
+    }
+    let row = |ui: &mut Ui, caption: &'static str, controls: &dyn Fn(&mut Ui) -> Vec<Rect>| {
+        let field = Field::new(caption).show(ui, |ui, _| controls(ui));
+        if !is_measuring(ui.ctx()) {
+            rows.shown.borrow_mut().push(TileRow { caption, rect: field.output.rect, controls: field.inner.unwrap_or_default() });
+        }
+    };
+    let number = |ui: &mut Ui, caption: &'static str| {
+        row(ui, caption, &|ui| vec![NumberField::new(caption, Bind::given(Some(36.0))).show(ui).edit.response.rect]);
+    };
+    let pick = |ui: &mut Ui, name: &'static str, [first, second]: [&'static str; 2]| {
+        Select::new(name, Bind::given(0), &[Entry::new(0, first), Entry::new(1, second)]).show(ui).response.rect
+    };
+    Row::new().bracket(Bracket::Unlinked).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            number(ui, "Width");
+            number(ui, "Height");
+        });
+        link_toggle("Constrain proportions", Bind::given(false)).show(ui);
+    });
+    row(ui, "Overlap", &|ui| {
+        let lists = Row::new().show(ui, |ui, _| {
+            vec![pick(ui, "Horizontal", ["Left in Front", "Right in Front"]), pick(ui, "Vertical", ["Top in Front", "Bottom in Front"])]
+        });
+        lists.inner.unwrap_or_default()
+    });
+    number(ui, "Dim Copies to");
+}
+
+/// At every width, from the first frame at that width on, each row of the form is as high as its caption and its controls
+/// as they show, so no control lies over a caption. The rows settle in at most three sweeps: the first finds the widest
+/// caption, the second the rows whose caption goes above their controls beside it, and the third measures every row at
+/// both. The form is at rest after that frame.
+#[trial]
+fn every_row_holds_its_caption_and_its_controls_at_every_width() {
+    const SLACK: f32 = 0.5;
+
+    let ran: Rc<TileRows> = Rc::default();
+    let run = Rc::clone(&ran);
+    let mut fixture = Fixture::new(move |ui| {
+        FieldGroup::new("Tile").show(ui, |ui, _| tile_rows(ui, &run));
+    });
+    for width in 160..=320_u16 {
+        fixture.room(Vec2::new(f32::from(width), 420.0));
+        for frame in 0..4 {
+            let (passes, sweeps) = (fixture.frame(Vec::new()).passes(), ran.sweeps.take());
+            if frame == 0 {
+                assert!(sweeps <= 3, "the rows settle in {sweeps} sweeps at width {width}");
+            } else {
+                assert_eq!((passes, sweeps), (1, 0), "the form is at rest in frame {frame} at width {width}");
+            }
+            let rows = ran.shown.borrow();
+            assert_eq!(rows.len(), 4, "every row shows at width {width}");
+            let captions: Vec<Rect> = rows
+                .iter()
+                .map(|row| fixture.texts().iter().find(|run| run.text.trim_end_matches(':') == row.caption).expect("the caption is painted").rect)
+                .collect();
+            for (row, caption) in rows.iter().zip(&captions) {
+                for part in row.controls.iter().chain([caption]) {
+                    assert!(
+                        row.rect.expand(SLACK).contains_rect(*part),
+                        "{} at {:?} holds {part:?} in frame {frame} at width {width}",
+                        row.caption,
+                        row.rect
+                    );
+                }
+                for control in rows.iter().flat_map(|row| &row.controls) {
+                    assert!(
+                        !control.shrink(SLACK).intersects(*caption),
+                        "no control lies over {} in frame {frame} at width {width}: {control:?} {caption:?}",
+                        row.caption
+                    );
+                }
+            }
+        }
+        assert!(!fixture.repaint_requested(), "a form {width} wide at rest asks for no frame");
     }
 }
