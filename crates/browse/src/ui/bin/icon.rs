@@ -60,8 +60,10 @@ where
 {
     let item = item_of(facts.model, key);
     let mut tile = Tile::new(item.name.clone()).status(item.status.clone()).badge_look(BadgeLook::Plate);
-    if let Some(tip) = item.status_tip.clone() {
-        tile = tile.status_tip(tip);
+    match (item.status_tip.clone(), item.tip.clone()) {
+        (Some(status), _) => tile = tile.status_tip(status),
+        (None, Some(tip)) => tile = tile.tooltip(tip),
+        (None, None) => {}
     }
     if let Some(color) = item.label_color {
         tile = tile.label_color(color).label_name(item.label_name.clone().unwrap_or_default());

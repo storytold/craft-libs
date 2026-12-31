@@ -132,6 +132,9 @@ pub struct BinItem {
     pub range: Option<(f32, f32)>,
     /// The tooltip of the status mark and of the tile: the status words alone when `None`.
     pub status_tip: Option<Label>,
+    /// A line or more about the item, shown when the pointer rests on its row or card and read with it. A status tip
+    /// stands before it.
+    pub tip: Option<Label>,
     /// The app's name for `label_color`: the colour-label chip's name in the List view and the tile's label name.
     /// Hosts setting the colour also set this name for screen readers.
     pub label_name: Option<Label>,
