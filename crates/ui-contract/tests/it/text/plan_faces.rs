@@ -93,15 +93,19 @@ struct Files(Vec<(&'static str, PathBuf)>);
 
 impl Files {
     fn new() -> Arc<Self> {
+        Files::with(faces().iter().zip(["Arab", "Hani", "Thai", "Hebr", "Deva"]).map(|(face, script)| (script, face.bytes)))
+    }
+
+    fn with<'a>(files: impl IntoIterator<Item = (&'static str, &'a [u8])>) -> Arc<Self> {
         static FOLDERS: AtomicUsize = AtomicUsize::new(0);
         let folder = std::env::temp_dir().join(format!("craft-plan-faces-{}-{}", std::process::id(), FOLDERS.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&folder).expect("make the folder");
-        let write = |(face, script): (&EmbeddedFace, &'static str)| {
-            let file = folder.join(format!("{script}.ttf"));
-            std::fs::write(&file, face.bytes).expect("write the face");
+        let write = |(at, (script, bytes)): (usize, (&'static str, &[u8]))| {
+            let file = folder.join(format!("{at}-{script}.ttf"));
+            std::fs::write(&file, bytes).expect("write the face");
             (script, file)
         };
-        Arc::new(Files(faces().iter().zip(["Arab", "Hani", "Thai", "Hebr", "Deva"]).map(write).collect()))
+        Arc::new(Files(files.into_iter().enumerate().map(write).collect()))
     }
 }
 
@@ -261,6 +265,165 @@ fn a_text_says_what_can_change_it() {
     bare.frames.ctx.set_font_providers(Vec::new());
     bare.frames.idle(1, |_| {});
     assert_eq!((settle(&mut bare, &[all("one")]).2[0].reliance(), cut(&mut bare, "one")), (Fixed, Open));
+}
+
+/// Whether a text is cut depends on all of it. So one whose cut leaves out the words without a face waits for the face as
+/// well, and has it read.
+#[trial]
+fn a_cut_text_waits_for_the_faces_of_what_is_left_out() {
+    use craft_behavior::TextWrap::{Clamp, Elide};
+    let widths = || (20..=700).map(|width| width as f32);
+    for tail in ["العربي العربي", "ภาษาไทย ภาษาไทย", "漢文名称 漢文名称"] {
+        let texts = [Elide, Clamp(1), Clamp(2)].map(|wrap| TextSpec::new(format!("Some name of a file {tail}")).wrap(wrap));
+        let measured = |app: &mut App| {
+            app.pass(|measure, _| texts.each_ref().map(|text| widths().map(|width| measure.measure(text, width)).collect::<Vec<_>>())).0
+        };
+        let mut bare = App::new(BARE);
+        let before = measured(&mut bare);
+        let mut app = on_demand(&OnDemandFaces::new(Files::new()));
+        // Only a cut that leaves out every character of the tail is asked for.
+        app.pass(|measure, _| texts.each_ref().map(|text| measure.measure(text, 100.0)));
+        app.frames.idle(4, |_| {});
+        assert_eq!(ask(&mut app, &[]).1.loaded, 1, "{tail}");
+        assert_eq!(app.identity(), bare.identity());
+        let after = measured(&mut app);
+        let mut others = 0;
+        for ((text, before), after) in texts.iter().zip(&before).zip(&after) {
+            for ((width, before), after) in widths().zip(before).zip(after) {
+                assert!(before.reliance() != Reliance::Fixed || before == after, "{:?} at {width}: {before:?} became {after:?}", text.wrap);
+                others += usize::from(before.size() != after.size());
+            }
+        }
+        assert!(others > 0, "{tail}: the face changes a size");
+    }
+}
+
+/// The faces are kept in the order they were read in, so the texts have the same sizes in the next run, whichever is shown
+/// first there, and the heights that were saved are those.
+#[trial]
+fn a_later_run_takes_the_faces_in_the_order_they_were_read() {
+    let (arabic, thai) = (TextSpec::new("العربي"), TextSpec::new("ภาษาไทย"));
+    // Both faces have the Thai letters, so the one read first draws them.
+    let both = synthetic_ttf(
+        "Both",
+        &"العربيภาษาไทย".chars().map(|c| (c, true)).collect::<std::collections::BTreeMap<_, _>>().into_iter().collect::<Vec<_>>(),
+        false,
+    );
+    let files = Files::with([("Arab", &both[..]), ("Thai", faces()[2].bytes)]);
+    let row = RowPlan::new(vec![PlanBlock::Text(thai.clone())]);
+    let key = |app: &mut App| app.pass(|measure, _| ExtentKey::new(300.0, 1.0, id(measure)).faces(measure.faces())).0;
+    let thai_first = |app: &mut App| {
+        settle(app, std::slice::from_ref(&thai));
+        settle(app, &[arabic.clone(), thai.clone()]).2[1].size()
+    };
+
+    let shelf = OnDemandFaces::new(files.clone());
+    assert!(shelf.to_bytes().is_empty());
+    let mut first = on_demand(&shelf);
+    settle(&mut first, std::slice::from_ref(&arabic));
+    let size = settle(&mut first, std::slice::from_ref(&thai)).2[0].size();
+    let mut cache = MemoryExtentCache::new(10, 1);
+    let at = key(&mut first);
+    let height = first.pass(|measure, _| {
+        let extent = row.extent_for(&at, measure, &mut PlanMemo::default()).expect("the faces stay in a pass");
+        cache.put(&extent);
+        extent.extent()
+    });
+    let (cache, order) = (cache.to_bytes(), shelf.to_bytes());
+    let found = |app: &mut App| {
+        let key = key(app);
+        MemoryExtentCache::from_bytes(&cache, 10, 1).expect("a saved cache").get(row.content_hash(), &key)
+    };
+
+    // Before any of the faces is there.
+    let next = OnDemandFaces::new(files.clone());
+    assert!(next.restore(&order));
+    let mut app = on_demand(&next);
+    assert_eq!(found(&mut app), Some(height.0));
+    assert_eq!(thai_first(&mut app), size);
+    // A run that has shown a text before the order is there goes on with it where it can.
+    let late = OnDemandFaces::new(files.clone());
+    let mut app = on_demand(&late);
+    settle(&mut app, std::slice::from_ref(&arabic));
+    assert!(late.restore(&order));
+    assert_eq!((found(&mut app), thai_first(&mut app)), (Some(height.0), size));
+
+    // Without the order, or where the other face was read before it is there, the size is another one and no height is found.
+    let mut other = on_demand(&OnDemandFaces::new(files.clone()));
+    assert_ne!(thai_first(&mut other), size);
+    assert_eq!(found(&mut other), None);
+    let late = OnDemandFaces::new(files.clone());
+    let mut app = on_demand(&late);
+    settle(&mut app, std::slice::from_ref(&thai));
+    assert!(!late.restore(&order));
+    assert_eq!(found(&mut app), None);
+
+    // Bytes that are not whole, another language's choice of faces, and a font that has changed.
+    let restored = |order: &[u8]| OnDemandFaces::new(files.clone()).restore(order);
+    assert!((0..order.len()).all(|len| !restored(&order[..len])));
+    let japanese = OnDemandFaces::new(files.clone());
+    let mut app = App::with_fonts(BARE, &stack(BARE).os_locale("ja").on_demand_from(&japanese));
+    assert!(!japanese.restore(&order));
+    settle(&mut app, std::slice::from_ref(&arabic));
+    assert!(!japanese.to_bytes().is_empty() && japanese.to_bytes() != order);
+    let before_the_fonts = OnDemandFaces::new(files.clone());
+    assert!(before_the_fonts.restore(&japanese.to_bytes()));
+    assert_eq!(ask(&mut on_demand(&before_the_fonts), &[]).1.coming, 0);
+    std::fs::write(&files.0[0].1, faces()[0].bytes).expect("write the face");
+    assert!(!restored(&order));
+}
+
+/// A face that a replaced stack had begun to add comes before those of the new stack's shelf, so its order is not that of
+/// another context with the shelf.
+#[trial]
+fn a_face_carried_over_from_another_stack_makes_another_order() {
+    let files = Files::new();
+    let shelf = OnDemandFaces::new(files.clone());
+    let mut window = on_demand(&shelf);
+    settle(&mut window, &[TextSpec::new("العربي")]);
+    let mut carried = on_demand(&OnDemandFaces::new(files));
+    carried.frames.frame(vec![], |ui| {
+        ui.label("漢");
+    });
+    stack(BARE).on_demand_from(&shelf).install(&carried.frames.ctx);
+    let texts = [TextSpec::new("العربي"), TextSpec::new("漢")];
+    let (window, carried) = (settle(&mut window, &texts).1, settle(&mut carried, &texts).1);
+    assert_eq!((window.loaded, carried.loaded), (2, 2));
+    assert_ne!(window.shelf, carried.shelf);
+    assert!(window.shelf_lasts && !carried.shelf_lasts);
+}
+
+/// The faces that a stack has after the system's are not in the definitions egui compares.
+#[trial]
+fn a_stack_installed_again_with_other_later_faces_measures_with_them() {
+    let [arabic, _, thai, ..] = faces();
+    let with = |faces: &[EmbeddedFace]| stack(BARE).craft_faces(faces).system_fonts(SystemFonts::BeforeCraft);
+    let texts = [TextSpec::new("العربي"), TextSpec::new("ภาษาไทย")];
+    let anew = ask(&mut App::with_fonts(BARE, &with(&[thai])), &texts);
+    let mut app = App::with_fonts(BARE, &with(&[arabic]));
+    let before = ask(&mut app, &texts);
+    with(&[thai]).install(&app.frames.ctx);
+    app.frames.idle(1, |_| {});
+    let after = ask(&mut app, &texts);
+    assert_eq!((after.0, &after.2), (anew.0, &anew.2));
+    assert_ne!(before.2, after.2);
+}
+
+/// A CJK face is fitted to other rows at the start of a pass, before any of the pass is shown. Its texts still have the
+/// old face, so there is no measure that a height could be kept under.
+#[trial]
+fn a_face_refitted_as_a_pass_begins_has_no_measure_in_that_pass() {
+    let mut app = on_demand(&OnDemandFaces::new(Files::new()));
+    settle(&mut app, &[TextSpec::new("漢")]);
+    let mut definitions = app.frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let inter = definitions.font_data.get_mut("Inter").expect("the face of the interface");
+    Arc::make_mut(inter).tweak.scale *= 0.5;
+    load(&app.frames.ctx, definitions);
+    let mut known = Vec::new();
+    for _ in 0..3 {
+        known.push(app.pass(|measure, _| measure.identity().is_some()).0);
+    }
+    assert_eq!(known, [false, true, true]);
 }
 
 fn egui_face(name: &str) -> FontData {

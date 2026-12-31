@@ -93,9 +93,10 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::ExtentKey`: re-export of `craft_behavior::extent_cache::ExtentKey`.
 - `craft_behavior::ExtentLayout`: re-export of `craft_behavior::extent_layout::ExtentLayout`.
 - `craft_behavior::FRAME_STEP_MAX`: re-export of `craft_behavior::frame_step::FRAME_STEP_MAX`.
-- `craft_behavior::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
+- `craft_behavior::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub coming: u32, pub shelf_lasts: bool, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
   - `pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self`. The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
   - `pub const fn lasting(open: u64) -> Self`. No faces but those that `open` stands for in every run of the app.
+  - `pub const fn from_lasting_shelf(mut self, coming: u32) -> Self`. These faces from a shelf that has `coming` of them, and that is the same one in every run of the app: what rests on its faces can be saved.
   - `pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool`. Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces `now`.
 - `craft_behavior::FixedPart`: re-export of `craft_behavior::row_plan::FixedPart`.
 - `craft_behavior::Flow`: re-export of `craft_behavior::flow::Flow`.
@@ -2086,9 +2087,10 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn extent(&self, width: f32, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> PlanExtent`. The extent of the row in a room of `width`, and the place of every block, for a painter that has the extent already.
   - `pub fn content_hash(&self) -> ContentHash`. The hash of all that decides the extent.
   - `pub fn is_cut_off(&self) -> bool`. Whether a card or a clamp lies deeper than [`MAX_PLAN_DEPTH`], so it does not show.
-- `craft_behavior::row_plan::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
+- `craft_behavior::row_plan::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub coming: u32, pub shelf_lasts: bool, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
   - `pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self`. The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
   - `pub const fn lasting(open: u64) -> Self`. No faces but those that `open` stands for in every run of the app.
+  - `pub const fn from_lasting_shelf(mut self, coming: u32) -> Self`. These faces from a shelf that has `coming` of them, and that is the same one in every run of the app: what rests on its faces can be saved.
   - `pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool`. Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces `now`.
 - `craft_behavior::row_plan::MeasureId`: `pub struct MeasureId(pub u64)`. Stands for all that a [`TextMeasure`] measures with.
   - `pub fn from_parts(parts: &MeasureParts<'_>) -> Option<Self>`. The identity of a measure that measures with `parts`, the same in every run and on every platform. `None` where a part is missing: an empty name, no face or an empty one, or a scale that is not a number above zero.

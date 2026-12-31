@@ -16,8 +16,9 @@
 //!
 //! Each key is its `width_px` (4 bytes), `scale_bits` (4), `measure` (8), `mode` (8), `language` (8), `version` (4), the
 //! number of its rows (4), and its rows, the one used last first. A row is its content hash (16), its extent (4, `f32`, from
-//! 0 to 2^40) and what [`FacesNow::open`] was (8), or 0 where the row does not rest on it. Rows that rest on faces of this
-//! run of the app are not saved.
+//! 0 to 2^40), the faces it rests on (1: 0 for none, 1 for faces of a shelf, 2 for all that can bring a face), how many of
+//! the shelf's (4) and what stands for them (8, [`FacesNow::shelf`] or [`FacesNow::open`]); the last two are 0 where the
+//! row rests on none. Rows that rest on what only this run of the app has are not saved.
 //!
 //! A saved cache can be lost at any time: at any error start with an empty one.
 
@@ -32,7 +33,7 @@ const VERSION: u16 = 1;
 const CHECKSUM: usize = 16;
 /// The bytes of a key without its rows.
 const KEY_BYTES: usize = 40;
-const ROW_BYTES: usize = 28;
+const ROW_BYTES: usize = 33;
 
 /// How a row was laid out: all that changes its extent besides its content. If any of it but [`faces`](Self::faces) changes,
 /// every extent does, so a cache drops extents by the key and not one by one.
@@ -141,9 +142,11 @@ pub trait ExtentCache {
     fn put(&mut self, extent: &KeyedExtent);
 }
 
-/// An [`ExtentCache`] in memory, bounded. For each of the `keys` keys used last it keeps exactly the `rows` rows used last,
-/// where [`get`](ExtentCache::get) and [`put`](ExtentCache::put) are use. Only a `put` of a row or a key that is not there
-/// drops one, and then the one used longest ago. Of a row that was measured with other faces the last extent is kept.
+/// An [`ExtentCache`] in memory, bounded. For each of `keys` keys it keeps exactly the `rows` rows used last, where
+/// [`get`](ExtentCache::get) and [`put`](ExtentCache::put) are use. Only a `put` of a row or a key that is not there drops
+/// one. Of the rows that is the one used longest ago. Of the keys it is the one used longest ago among those with less than
+/// half as many rows as the fullest, if there are such: the widths that a resize passes through have only the rows that were
+/// in view, and the width before it stays. Of a row that was measured with other faces the last extent is kept.
 #[derive(Clone, Debug)]
 pub struct MemoryExtentCache {
     /// The key used last at the end.
@@ -174,10 +177,21 @@ struct Row {
 
 impl Row {
     /// What the saved form names the faces with; `None` where the row is not to be saved.
-    fn saved_faces(&self) -> Option<u64> {
+    fn saved_faces(&self) -> Option<(u8, u32, u64)> {
         match self.reliance {
-            Reliance::Fixed => Some(0),
-            Reliance::Open if self.faces.lasting && self.faces.open != 0 => Some(self.faces.open),
+            Reliance::Fixed => Some((0, 0, 0)),
+            Reliance::Loaded if self.faces.shelf_lasts => Some((1, self.faces.loaded, self.faces.shelf)),
+            Reliance::Open if self.faces.lasting => Some((2, 0, self.faces.open)),
+            _ => None,
+        }
+    }
+
+    /// The reliance and the faces that [`saved_faces`](Self::saved_faces) named.
+    fn read_faces(saved: (u8, u32, u64)) -> Option<(Reliance, FacesNow)> {
+        match saved {
+            (0, 0, 0) => Some((Reliance::Fixed, FacesNow::default())),
+            (1, loaded, shelf) => Some((Reliance::Loaded, FacesNow::new(shelf, loaded, 0).from_lasting_shelf(loaded))),
+            (2, 0, open) => Some((Reliance::Open, FacesNow::lasting(open))),
             _ => None,
         }
     }
@@ -246,7 +260,9 @@ impl MemoryExtentCache {
             return;
         }
         if self.tables.len() >= self.keys {
-            self.tables.remove(0);
+            let fullest = self.tables.iter().map(|table| table.extents.len()).max().unwrap_or(0);
+            let passing = self.tables.iter().position(|table| table.extents.len() * 2 < fullest);
+            self.tables.remove(passing.unwrap_or(0));
         }
         let mut table = Table::new(*key);
         table.put(content, row, rows);
@@ -269,7 +285,7 @@ impl MemoryExtentCache {
     }
 
     /// The saved form, described [above](self). It holds the order of use, so a cache that is loaded forgets in the order
-    /// this one would. Rows that rest on faces of this run of the app ([`FacesNow`]) are left out.
+    /// this one would. Rows that rest on what only this run of the app has ([`FacesNow`]) are left out.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(14 + CHECKSUM + self.tables.len() * KEY_BYTES + self.len() * ROW_BYTES);
         bytes.extend(MAGIC);
@@ -284,12 +300,14 @@ impl MemoryExtentCache {
             bytes.extend(language.to_le_bytes());
             bytes.extend(version.to_le_bytes());
             let saved = |content: &ContentHash| extents.get(content).and_then(|row| Some((*content, row.extent, row.saved_faces()?)));
-            let rows: Vec<(ContentHash, f32, u64)> = turns.values().rev().filter_map(saved).collect();
+            let rows: Vec<(ContentHash, f32, (u8, u32, u64))> = turns.values().rev().filter_map(saved).collect();
             bytes.extend((rows.len() as u32).to_le_bytes());
-            for (content, extent, faces) in rows {
+            for (content, extent, (rests_on, loaded, stands_for)) in rows {
                 bytes.extend(content.0.to_le_bytes());
                 bytes.extend(extent.to_le_bytes());
-                bytes.extend(faces.to_le_bytes());
+                bytes.push(rests_on);
+                bytes.extend(loaded.to_le_bytes());
+                bytes.extend(stands_for.to_le_bytes());
             }
         }
         let sum = checksum(&bytes);
@@ -342,10 +360,9 @@ impl MemoryExtentCache {
         for at in 0..count {
             let content = ContentHash(u128::from_le_bytes(read.take()?));
             let extent = f32::from_le_bytes(read.take()?);
-            let (reliance, faces) = match u64::from_le_bytes(read.take()?) {
-                0 => (Reliance::Fixed, FacesNow::default()),
-                open => (Reliance::Open, FacesNow::lasting(open)),
-            };
+            let [rests_on] = read.take()?;
+            let faces = (rests_on, u32::from_le_bytes(read.take()?), u64::from_le_bytes(read.take()?));
+            let (reliance, faces) = Row::read_faces(faces).ok_or(ExtentCacheError::Damaged)?;
             if !(0.0..=MAX_EXTENT).contains(&extent) || table.extents.contains_key(&content) {
                 return Err(ExtentCacheError::Damaged);
             }

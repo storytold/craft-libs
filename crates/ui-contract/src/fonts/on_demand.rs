@@ -6,7 +6,7 @@
 pub(super) mod files;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 
 use craft_behavior::stable_id;
 use craft_host::Wake;
@@ -114,14 +114,29 @@ const REGISTER_WEIGHT: u16 = 400;
 /// The faces read so far from a set of [`FontCandidates`], in the order they were needed. Every context whose fonts were
 /// installed with a clone of it ([`super::UiFonts::on_demand_from`]) gets the same faces in the same order, whichever
 /// context needed them, so a text has one size in all of them once they have caught up.
+///
+/// A character that several of the faces have is drawn by the first one read, so what a text looks like rests on their
+/// order. An app that keeps the heights of rows between its runs keeps the order with them ([`to_bytes`](Self::to_bytes),
+/// [`restore`](Self::restore)): then a text is as large in the next run as it was in this one.
 #[derive(Clone)]
 pub struct OnDemandFaces(Arc<Shelf>);
 
 struct Shelf {
-    /// Stands for this shelf, in this run of the app.
-    id: u64,
+    name: Mutex<ShelfName>,
     candidates: Arc<dyn FontCandidates>,
     read: Mutex<FilesRead>,
+}
+
+/// What stands for the faces of a shelf. It has a lock of its own, as another thread can hold the faces for as long as it
+/// takes to read a file.
+#[derive(Clone, Copy, PartialEq)]
+struct ShelfName {
+    /// Stands for the faces and their order. In another run only a shelf that was restored from this one has it.
+    id: u64,
+    /// How many faces there are.
+    count: u32,
+    /// Stands for the Han preference of the loader made last with the shelf; `None` before there was one.
+    han: Option<u64>,
 }
 
 /// What a shelf has read. A face stays at its place.
@@ -136,9 +151,33 @@ struct FilesRead {
 }
 
 /// A face as it is before it is fitted to a context's rows. Its bytes are shared with every context that has it.
+#[derive(Clone)]
 struct ShelfFace {
     path: PathBuf,
     data: FontData,
+    /// `None` for a face taken over from another shelf.
+    choice: Option<Choice>,
+}
+
+/// Why a face was read. While this and its file are the same, the face would be read again for the same character.
+#[derive(Clone, PartialEq)]
+struct Choice {
+    script: String,
+    /// Stands for the Han preference.
+    han: u64,
+    /// Stands for the candidates of the script that come before the file.
+    before: u64,
+}
+
+impl Choice {
+    fn new(candidates: &[PathBuf], path: &Path, script: &str, han: Option<Han>) -> Self {
+        let before = candidates.iter().take_while(|candidate| *candidate != path);
+        Choice { script: script.to_owned(), han: han_id(han), before: stable_id(before.map(|path| path.as_os_str().as_encoded_bytes())) }
+    }
+}
+
+fn han_id(han: Option<Han>) -> u64 {
+    stable_id([format!("{han:?}")])
 }
 
 impl ShelfFace {
@@ -150,7 +189,75 @@ impl ShelfFace {
 impl OnDemandFaces {
     /// No faces yet, to be read from `candidates`.
     pub fn new(candidates: Arc<dyn FontCandidates>) -> Self {
-        OnDemandFaces(Arc::new(Shelf { id: unique(), candidates, read: Mutex::default() }))
+        let name = Mutex::new(ShelfName { id: unique(), count: 0, han: None });
+        OnDemandFaces(Arc::new(Shelf { name, candidates, read: Mutex::default() }))
+    }
+
+    /// Which faces were read and in which order, for [`restore`](Self::restore) in a later run. It names their files and has
+    /// none of their data. Empty where there is nothing to restore: no face, or some that were chosen for another language
+    /// of the interface.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let read = self.0.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = self.name();
+        let saved = |face: &ShelfFace| {
+            let choice = face.choice.clone().filter(|choice| name.han == Some(choice.han))?;
+            Some(SavedFace { path: face.path.to_str()?.to_owned(), index: face.data.index, stamp: file_stamp(&face.path)?, choice })
+        };
+        let faces: Option<Vec<SavedFace>> = read.faces.iter().map(saved).collect();
+        faces.filter(|faces| !faces.is_empty()).map_or_else(Vec::new, |faces| order::to_bytes(name.id, &faces))
+    }
+
+    /// Reads the faces of an earlier run, in their order, from what [`to_bytes`](Self::to_bytes) gave there. It reads the
+    /// files, so call it from a job. Whether the shelf is now the one of that run: it is not where the bytes are damaged,
+    /// where another face would be read now (a font was changed, removed or installed, or the interface has another
+    /// language), or where this shelf has read a face already that was not the next one there. Then nothing is changed.
+    pub fn restore(&self, bytes: &[u8]) -> bool {
+        let Some((id, saved)) = order::from_bytes(bytes) else { return false };
+        let han = self.name().han;
+        if saved.iter().any(|face| han.is_some_and(|han| han != face.choice.han)) {
+            return false;
+        }
+        let Some(faces) = saved.iter().map(|face| face.read(&*self.0.candidates)).collect::<Option<Vec<_>>>() else { return false };
+        let mut read = self.0.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let goes_on = read.faces.len() <= faces.len() && read.faces.iter().zip(&faces).all(|(own, (face, _))| own.is(&face.path, face.data.index));
+        if !goes_on {
+            return false;
+        }
+        let there = read.faces.len();
+        for (face, count) in faces.into_iter().skip(there) {
+            read.record_face_count(&face.path, count);
+            read.faces.push(face);
+        }
+        let mut name = self.0.name.lock().unwrap_or_else(PoisonError::into_inner);
+        name.id = id;
+        name.count = read.count();
+        true
+    }
+
+    fn name(&self) -> ShelfName {
+        *self.0.name.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that a loader with the preference `han` uses the shelf. Faces that were restored for another one, and that no
+    /// loader has used, are not what it would read.
+    fn used_for(&self, han: Option<Han>) {
+        let han = han_id(han);
+        let is_first = self.name().han.is_none();
+        if is_first {
+            let mut read = self.0.read.lock().unwrap_or_else(PoisonError::into_inner);
+            if read.faces.iter().any(|face| face.choice.as_ref().is_some_and(|choice| choice.han != han)) {
+                *read = FilesRead::default();
+                let mut name = self.0.name.lock().unwrap_or_else(PoisonError::into_inner);
+                (name.id, name.count) = (unique(), 0);
+            }
+        }
+        self.0.name.lock().unwrap_or_else(PoisonError::into_inner).han = Some(han);
+    }
+
+    /// Adds `face` to `read`, which is what this shelf has read.
+    fn push(&self, read: &mut FilesRead, face: ShelfFace) {
+        read.faces.push(face);
+        self.0.name.lock().unwrap_or_else(PoisonError::into_inner).count = read.count();
     }
 
     /// What was read, or `None` while another context reads a file.
@@ -170,7 +277,116 @@ impl std::fmt::Debug for OnDemandFaces {
     }
 }
 
+/// A face as [`OnDemandFaces::to_bytes`] names it.
+struct SavedFace {
+    path: String,
+    index: u32,
+    /// The length of the file and when it was changed.
+    stamp: [u64; 2],
+    choice: Choice,
+}
+
+impl SavedFace {
+    /// The face with the number of faces in its file, if it would be read now as it was then.
+    fn read(&self, candidates: &dyn FontCandidates) -> Option<(ShelfFace, u32)> {
+        let path = PathBuf::from(&self.path);
+        let Choice { script, han, .. } = &self.choice;
+        let han = [None, Some(Han::Simplified), Some(Han::Traditional), Some(Han::HongKong), Some(Han::Japanese), Some(Han::Korean)]
+            .into_iter()
+            .find(|known| han_id(*known) == *han)?;
+        // While a lookup runs, the list can lack files that it has later.
+        let is_chosen = || Choice::new(&candidates.files(script, han), &path, script, han) == self.choice;
+        if file_stamp(&path)? != self.stamp || !(is_chosen() || (is_cjk(script) && candidates.pending())) {
+            return None;
+        }
+        let bytes = read_font(&path)?;
+        let count = file_face_count(&bytes).filter(|count| self.index < *count)?;
+        if !face_is_readable(&bytes, self.index) {
+            return None;
+        }
+        Some((ShelfFace { data: registered_data(bytes, self.index), path, choice: Some(self.choice.clone()) }, count))
+    }
+}
+
+/// The length of a file and when it was changed, in nanoseconds since 1970.
+fn file_stamp(path: &Path) -> Option<[u64; 2]> {
+    let meta = std::fs::metadata(path).ok()?;
+    let changed = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some([meta.len(), u64::try_from(changed.as_nanos()).ok()?])
+}
+
+/// The data that a face is registered with.
+fn registered_data(bytes: Vec<u8>, index: u32) -> FontData {
+    let mut data = FontData::from_owned(bytes);
+    data.index = index;
+    set_weight(&mut data, REGISTER_WEIGHT);
+    baseline_fallback(data)
+}
+
+/// The saved form of a shelf's order: a magic, a version, the shelf's number, the faces with their lengths before each part,
+/// and a digest of all before it. It is little-endian.
+mod order {
+    use super::{Choice, SavedFace};
+    use sha2::{Digest as _, Sha256};
+
+    const MAGIC: [u8; 10] = *b"CRFTFACES\x01";
+    const DIGEST: usize = 32;
+
+    pub(super) fn to_bytes(id: u64, faces: &[SavedFace]) -> Vec<u8> {
+        let mut bytes = Vec::from(MAGIC);
+        bytes.extend(id.to_le_bytes());
+        for SavedFace { path, index, stamp, choice } in faces {
+            for text in [path, &choice.script] {
+                bytes.extend((text.len() as u64).to_le_bytes());
+                bytes.extend(text.as_bytes());
+            }
+            for number in [u64::from(*index), stamp[0], stamp[1], choice.han, choice.before] {
+                bytes.extend(number.to_le_bytes());
+            }
+        }
+        let digest: [u8; DIGEST] = Sha256::digest(&bytes).into();
+        bytes.extend(digest);
+        bytes
+    }
+
+    /// `None` for bytes that are not whole. Any are safe to give.
+    pub(super) fn from_bytes(bytes: &[u8]) -> Option<(u64, Vec<SavedFace>)> {
+        let (body, digest) = bytes.split_last_chunk::<DIGEST>()?;
+        if <[u8; DIGEST]>::from(Sha256::digest(body)) != *digest {
+            return None;
+        }
+        let mut rest = body.strip_prefix(&MAGIC)?;
+        let id = number(&mut rest)?;
+        let mut faces = Vec::new();
+        while !rest.is_empty() {
+            let (path, script) = (text(&mut rest)?, text(&mut rest)?);
+            let index = u32::try_from(number(&mut rest)?).ok()?;
+            let stamp = [number(&mut rest)?, number(&mut rest)?];
+            let choice = Choice { script, han: number(&mut rest)?, before: number(&mut rest)? };
+            faces.push(SavedFace { path, index, stamp, choice });
+        }
+        Some((id, faces))
+    }
+
+    fn number(rest: &mut &[u8]) -> Option<u64> {
+        let (number, after) = rest.split_first_chunk::<8>()?;
+        *rest = after;
+        Some(u64::from_le_bytes(*number))
+    }
+
+    fn text(rest: &mut &[u8]) -> Option<String> {
+        let length = usize::try_from(number(rest)?).ok()?;
+        let (text, after) = rest.split_at_checked(length)?;
+        *rest = after;
+        String::from_utf8(text.to_vec()).ok()
+    }
+}
+
 impl FilesRead {
+    fn count(&self) -> u32 {
+        u32::try_from(self.faces.len()).unwrap_or(u32::MAX)
+    }
+
     fn has(&self, path: &Path, index: u32) -> bool {
         self.faces.iter().any(|face| face.is(path, index))
     }
@@ -217,6 +433,8 @@ pub(crate) struct ShelfUse {
     pub(crate) id: u64,
     /// The names of each face's copies.
     pub(crate) faces: Vec<Vec<String>>,
+    /// How many faces the shelf has, whose order `id` stands for in every run; `None` where the context has another order.
+    pub(crate) coming: Option<u32>,
 }
 
 /// The loader that registers faces on demand, kept in the context's runtime store. A host installs one with
@@ -244,6 +462,8 @@ pub struct OnDemandFonts {
     /// Goes to another number with each change of `used`.
     generation: u64,
     used: Arc<ShelfUse>,
+    /// The name of the shelf in `used`.
+    named: ShelfName,
     /// Skips scanning a pass whose shapes may have used the previous definitions after an install or refit.
     skip_pass: bool,
     /// A face was registered by the last pass; egui adds it at the start of the next one.
@@ -302,7 +522,9 @@ impl OnDemandFonts {
 
     /// A loader that takes the faces of `shelf` and adds those it needs beyond them.
     pub(super) fn from_shelf(shelf: OnDemandFaces, han: Option<Han>) -> Self {
+        shelf.used_for(han);
         OnDemandFonts {
+            named: shelf.name(),
             shelf,
             han,
             registered: Vec::new(),
@@ -310,7 +532,7 @@ impl OnDemandFonts {
             taken: None,
             measured: Vec::new(),
             generation: 0,
-            used: Arc::new(ShelfUse { id: 0, faces: Vec::new() }),
+            used: Arc::new(ShelfUse { id: 0, faces: Vec::new(), coming: None }),
             skip_pass: false,
             adding: false,
             waiting: false,
@@ -318,11 +540,13 @@ impl OnDemandFonts {
         }
     }
 
-    /// Notes that `registered` changed.
+    /// Notes that `registered` or the shelf changed.
     fn changed(&mut self) {
-        let of = self.own_order.unwrap_or(self.shelf.0.id);
+        self.named = self.shelf.name();
+        let of = self.own_order.unwrap_or(self.named.id);
         let id = stable_id([&of.to_le_bytes()[..], format!("{:?}", self.cjk_rows).as_bytes()]);
-        self.used = Arc::new(ShelfUse { id, faces: self.registered.iter().map(|face| face.copies.clone()).collect() });
+        let faces = self.registered.iter().map(|face| face.copies.clone()).collect();
+        self.used = Arc::new(ShelfUse { id, faces, coming: self.own_order.is_none().then_some(self.named.count) });
         self.generation = unique();
     }
 
@@ -363,7 +587,7 @@ impl OnDemandFonts {
     fn order_with(&self, face: &RegisteredFace, data: &FontData) -> Option<u64> {
         let Some(mut read) = self.shelf.try_read() else { return Some(unique()) };
         if read.faces.is_empty() {
-            read.faces.push(ShelfFace { path: face.path.clone(), data: data.clone() });
+            self.shelf.push(&mut read, ShelfFace { path: face.path.clone(), data: data.clone(), choice: None });
         }
         (!read.faces.first().is_some_and(|first| first.is(&face.path, face.index))).then(unique)
     }
@@ -428,7 +652,8 @@ impl OnDemandFonts {
             "Bopo" => Some(Han::Traditional),
             _ => self.han,
         };
-        for path in candidates.files(script, self.han) {
+        let files = candidates.files(script, self.han);
+        for path in files.iter().cloned() {
             if read.reads_of(script) >= MAX_SCRIPT_READS {
                 break;
             }
@@ -457,10 +682,8 @@ impl OnDemandFonts {
             if !face_is_readable(&bytes, index) {
                 continue;
             }
-            let mut data = FontData::from_owned(bytes);
-            data.index = index;
-            set_weight(&mut data, REGISTER_WEIGHT);
-            return Some(ShelfFace { path, data: baseline_fallback(data) });
+            let choice = Some(Choice::new(&files, &path, script, self.han));
+            return Some(ShelfFace { path, data: registered_data(bytes, index), choice });
         }
         if pending {
             // The lookup may add a better candidate: try again, reading the same files.
@@ -503,8 +726,9 @@ impl OnDemandFonts {
         let pending = is_cjk(script) && self.shelf.0.candidates.pending();
         match self.next_face(ctx, &mut read, c, script) {
             Some(face) => {
-                self.add(ctx, &face);
-                read.faces.push(face);
+                let added = face.clone();
+                shelf.push(&mut read, face);
+                self.add(ctx, &added);
             }
             // The lookup's wake requests the next frame.
             None if pending => {}
@@ -588,7 +812,15 @@ pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
 
 /// The faces the context has from its shelf, with a number that changes with them. `None` and 0 without a loader.
 pub(crate) fn shelf_use(ctx: &Context) -> (u64, Option<Arc<ShelfUse>>) {
-    memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().map_or((0, None), |loader| (loader.generation, Some(Arc::clone(&loader.used)))))
+    memory::with::<Loader, _>(ctx, |loader| {
+        loader.0.as_mut().map_or((0, None), |loader| {
+            // Another context read a face, or the faces of an earlier run were restored.
+            if loader.named != loader.shelf.name() {
+                loader.changed();
+            }
+            (loader.generation, Some(Arc::clone(&loader.used)))
+        })
+    })
 }
 
 /// Has the loader read faces for `chars`, which a measured text has and no face draws.
