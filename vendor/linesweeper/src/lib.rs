@@ -405,7 +405,7 @@ mod tests {
         let eps = binary_op_accuracy(&path, &empty).unwrap();
         super::segments::ENTER_COMPARISONS.with(|count| count.set(0));
         let prepared_topology = Topology::<i32>::from_paths([(&path, ())], eps).unwrap();
-        assert_eq!(prepared_topology.contours(|winding| *winding != 0).len(), 64);
+        assert_eq!(prepared_topology.try_contours(|winding| *winding != 0).unwrap().len(), 64);
         let prepared = super::segments::ENTER_COMPARISONS.with(|count| count.replace(0));
         assert!(prepared > 0);
         let contours = binary_op(&path, &empty, FillRule::NonZero, BinaryOp::Union).unwrap();
@@ -431,7 +431,7 @@ mod tests {
             for (a, b) in [(&flat, &square), (&square, &flat)] {
                 assert_eq!(binary_op_accuracy(a, b).unwrap(), expected);
                 let contours = binary_op(a, b, FillRule::NonZero, BinaryOp::Union).unwrap();
-                assert_eq!(contours.contours().map(|c| c.path.area()).sum::<f64>(), size * size);
+                assert_eq!(contours.contours().map(|c| signed_area(&c.path)).sum::<f64>(), size * size);
             }
         }
     }
@@ -477,6 +477,7 @@ mod tests {
     use insta::assert_ron_snapshot;
     use kurbo::{BezPath, Shape};
 
+    use super::geom::signed_area;
     use super::*;
 
     #[test]
@@ -515,14 +516,16 @@ mod tests {
             serde_json::from_str(&format!(r#"["ClosePath",{triangle}]"#)).unwrap();
 
         let empty = Topology::<i32>::from_path(&close_only, 1e-6).unwrap();
-        assert_eq!(empty.contours(|w| *w != 0).contours().count(), 0);
+        assert_eq!(empty.try_contours(|w| *w != 0).unwrap().contours().count(), 0);
 
         let expected = Topology::<i32>::from_path(&plain, 1e-6)
             .unwrap()
-            .contours(|w| *w != 0);
+            .try_contours(|w| *w != 0)
+            .unwrap();
         let actual = Topology::<i32>::from_path(&leading, 1e-6)
             .unwrap()
-            .contours(|w| *w != 0);
+            .try_contours(|w| *w != 0)
+            .unwrap();
         let paths =
             |c: &topology::Contours| c.contours().map(|c| c.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&actual), paths(&expected));
@@ -631,19 +634,13 @@ mod tests {
         assert!(contours.contours().next().is_none());
     }
 
-    // With `slow-asserts`, building the topology checks the winding numbers
-    // and panics on this path, so the test runs only without that feature.
     #[test]
-    #[cfg(not(feature = "slow-asserts"))]
-    fn inconsistent_winding_numbers_are_an_error() {
-        // `binary_op` on this path returns either contours or
-        // `InconsistentWindingNumbers`, and does not panic or loop forever.
+    fn union_of_a_path_that_gave_inconsistent_winding_numbers() {
+        // The winding numbers of this path used to contradict each other around a point.
         let path = BezPath::from_svg("M4,-1 C8,1 -7,-2 5,8 L-4,-8 L2,1 L1,1 Z").unwrap();
-        let result = binary_op(&path, &BezPath::new(), FillRule::EvenOdd, BinaryOp::Union);
-        assert!(matches!(
-            result,
-            Ok(_) | Err(Error::InconsistentWindingNumbers)
-        ));
+        let contours =
+            binary_op(&path, &BezPath::new(), FillRule::EvenOdd, BinaryOp::Union).unwrap();
+        super::geom::assert_same_fill(&contours, &path, |w| w % 2 != 0);
     }
 
     #[test]
@@ -740,13 +737,11 @@ mod tests {
         )
     }
 
-    /// The single contour's area, measured after moving it back to the origin.
-    fn single_contour_area(contours: &topology::Contours, offset: f64) -> f64 {
+    /// The area of the only contour.
+    fn single_contour_area(contours: &topology::Contours) -> f64 {
         let contours: Vec<_> = contours.contours().collect();
         assert_eq!(contours.len(), 1);
-        (kurbo::Affine::translate((-offset, -offset)) * contours[0].path.clone())
-            .area()
-            .abs()
+        signed_area(&contours[0].path).abs()
     }
 
     const UNION_AREA: f64 = 5.054816;
@@ -783,7 +778,7 @@ mod tests {
             let paths: Vec<_> = contours.contours().map(|c| c.path.clone()).collect();
             let area: f64 = paths
                 .iter()
-                .map(|p| (Affine::scale(1.0 / s) * p.clone()).area())
+                .map(|p| signed_area(&(Affine::scale(1.0 / s) * p.clone())))
                 .sum();
             (paths.len(), area.abs())
         };
@@ -825,7 +820,7 @@ mod tests {
                     correctness,
                 )
                 .unwrap();
-                let area = single_contour_area(&top.contours(inside), offset);
+                let area = single_contour_area(&top.try_contours(inside).unwrap());
                 assert!(
                     (area - UNION_AREA).abs() < 1e-3,
                     "offset {offset}, eps {eps}, {correctness:?}: area {area}"
@@ -839,7 +834,7 @@ mod tests {
         let (a, b) = crossing_circles(1.5e8);
         let contours =
             binary_op_with_eps(&a, &b, FillRule::NonZero, BinaryOp::Union, 1e-10).unwrap();
-        let area = single_contour_area(&contours, 1.5e8);
+        let area = single_contour_area(&contours);
         assert!((area - UNION_AREA).abs() < 1e-3, "area {area}");
     }
 

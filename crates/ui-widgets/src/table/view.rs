@@ -13,7 +13,7 @@ use crate::display::Divider;
 use crate::list::{DropTest, ListRow, RowEvent, RowTest, RowText};
 use crate::menu::{Menu, MenuItem};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
 use craft_behavior::{ColumnKey, ItemSource, Metrics, Selection, SpanLayout};
 use egui::{Rect, Ui};
 use std::hash::Hash;
@@ -36,15 +36,21 @@ pub enum LabelChips {
     Strip,
 }
 
-/// The style of the table: the focus ring of its header cells, and no other look beyond its container's surface.
+/// The style of the table: the focus ring of its header cells, the surface an app gives it and its label column.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TableStyle {
+    /// Padding around the header and the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// A surface under the whole table: a frame round it, a fill. The `metrics` padding keeps the header and the rows off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
     /// The width of the leading label column (`label_chip_column`): a row's chip slot and the gap after it.
+    #[style(closed = "it is the rows' `sizes.icon` and `sizes.gap` of `ListRowStyle`, which are open")]
     chip_column: f32,
 }
 
@@ -177,7 +183,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     type Output = CollectionResponse<K, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: TableStyleKey<K>) -> TableStyle {
-        TableStyle { metrics: Metrics::default(), focus: cx.focus_look(), chip_column: crate::list::chip_column_width(cx) }
+        TableStyle { metrics: Metrics::default(), focus: cx.focus_look(), surface: None, chip_column: crate::list::chip_column_width(cx) }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -200,12 +206,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
         let Some((menu, _)) = cx.header_menu() else { return };
         let (at, for_column) = (menu.at, menu.column.is_some());
         let hidden = cx.hidden_columns().to_vec();
-        let hideable: Vec<_> = self.items.columns.iter().filter(|spec| spec.hideable).map(|spec| (spec.key.clone(), spec.header.clone())).collect();
-        let commands: Vec<(ColumnCommands, bool)> = if for_column && !self.plain_header_menu {
-            ColumnCommands::ALL.into_iter().map(|command| (command, cx.column_command_enabled(command))).collect()
-        } else {
-            Vec::new()
-        };
+        let columns = &self.items.columns;
+        let has_hideable = columns.iter().any(|spec| spec.hideable);
+        let commands =
+            (for_column && !self.plain_header_menu).then(|| ColumnCommands::ALL.map(|command| (command, cx.column_command_enabled(command))));
         let ctx = cx.core.ctx.clone();
         let words = cx.words::<TableWords>();
         let mut picks = Vec::new();
@@ -218,12 +222,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
                     }
                     Divider::horizontal().show(ui);
                 }
-                if !hideable.is_empty() {
+                if has_hideable {
                     MenuItem::new(words.columns.clone()).enabled(false).show(ui);
-                    for (key, header) in &hideable {
-                        let shown = !hidden.contains(key);
-                        if MenuItem::new(header.clone()).check(shown).keep_open(true).show(ui).ran {
-                            picks.push(ColumnRequest::Shown(key.clone(), !shown));
+                    for spec in columns.iter().filter(|spec| spec.hideable) {
+                        let shown = !hidden.contains(&spec.key);
+                        if MenuItem::new(spec.header.clone()).check(shown).keep_open(true).show(ui).ran {
+                            picks.push(ColumnRequest::Shown(spec.key.clone(), !shown));
                         }
                     }
                     Divider::horizontal().show(ui);
@@ -231,10 +235,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
                 if MenuItem::new(words.reset_columns.clone()).show(ui).ran {
                     picks.push(ColumnRequest::Reset);
                 }
-                if !commands.is_empty() {
+                if commands.is_some() {
                     Divider::horizontal().show(ui);
                 }
-                for (command, enabled) in &commands {
+                for (command, enabled) in commands.iter().flatten() {
                     let label = crate::runtime::commands::resolve(&ctx, *command).label.clone();
                     if MenuItem::new(label.to_string()).enabled(*enabled).show(ui).ran {
                         picks.push(ColumnRequest::Command(*command));
@@ -320,8 +324,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 

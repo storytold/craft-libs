@@ -35,7 +35,7 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Validate theme files and list their contrast warnings
+    /// Validate theme files and list their unknown keys and contrast warnings
     Check {
         /// Theme files
         #[arg(required = true)]

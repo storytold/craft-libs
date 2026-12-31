@@ -199,8 +199,9 @@ async fn files_stay_inside_the_roots_and_the_library_needs_its_grant() {
     let result = call(&client, "command_run", json!({ "id": "theme.new", "params": { "base": SUITE_DEFAULT, "name": "X" } })).await;
     assert_eq!(refusal(&result)["error"], "no-library");
     let folders = ok(&call(&client, "agent_folders", json!({})).await);
-    assert_eq!(folders["read_folder"], setup.read.path().display().to_string());
-    assert_eq!(folders["write_folder"], setup.write.path().display().to_string());
+    // The server holds its roots canonical: on Windows the verbatim form, with short names written out.
+    assert_eq!(folders["read_folder"], setup.read.path().canonicalize().unwrap().display().to_string());
+    assert_eq!(folders["write_folder"], setup.write.path().canonicalize().unwrap().display().to_string());
     client.cancel().await.unwrap();
 }
 

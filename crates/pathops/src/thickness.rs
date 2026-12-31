@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use craft_geom::{FillRule, PathData};
+use craft_geom::{FillRule, PathData, SubPath, signed_area};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 
 use crate::boolean::{eps_for, fill_bezpath, normalize_bez};
@@ -27,10 +27,10 @@ const ROUGH_PARTS: f64 = 8.0;
 /// `width` everywhere: does no circle of diameter `width` fit inside it? A path with no fill is.
 /// A shape within a small fraction of `width` of the limit is taken as thick enough.
 ///
-/// `None` when it can't be told: `width` isn't a finite positive number, a coordinate isn't
-/// finite, the fill can't be resolved into outlines (or only so coarsely, for a shape that large,
-/// that edges closer than `width` would merge), or measuring it would take more than
-/// [`MAX_THICKNESS_PIECES`] pieces of outline or a search too long.
+/// `None` when it can't be told: `width` isn't a finite positive number, a coordinate that the fill
+/// uses isn't finite (a handle past an end of an open subpath is not one), the fill can't be
+/// resolved into outlines (or only so coarsely, for a shape that large, that edges closer than
+/// `width` would merge), or measuring it would take more than [`MAX_THICKNESS_PIECES`] pieces of outline or a search too long.
 pub fn thinner_than(path: &PathData, rule: FillRule, width: f64) -> Option<bool> {
     thinner_than_within(path, rule, width, &mut ThicknessBudget::new(MAX_WORK))
 }
@@ -58,10 +58,13 @@ impl ThicknessBudget {
 /// more than is left. The quick checks take nothing from it, so they still settle shapes once it
 /// runs out.
 pub fn thinner_than_within(path: &PathData, rule: FillRule, width: f64, budget: &mut ThicknessBudget) -> Option<bool> {
-    let finite = |p: Point| p.x.is_finite() && p.y.is_finite();
-    if !(width.is_finite() && width > 0.0)
-        || !path.subpaths.iter().flat_map(|sp| &sp.anchors).all(|a| finite(a.p) && finite(a.h_in) && finite(a.h_out))
-    {
+    // The fill of an open subpath does not draw the handles past its ends.
+    let is_finite = |sp: &SubPath| {
+        let end = if sp.closed { None } else { sp.anchors.len().checked_sub(1) };
+        let mut anchors = sp.anchors.iter().enumerate();
+        anchors.all(|(i, a)| a.p.is_finite() && (a.h_in.is_finite() || (i == 0 && !sp.closed)) && (a.h_out.is_finite() || end == Some(i)))
+    };
+    if !(width.is_finite() && width > 0.0) || !path.subpaths.iter().all(is_finite) {
         return None;
     }
     // Every segment is at least one piece of outline, so a path of more anchors is too long to
@@ -93,7 +96,7 @@ pub fn thinner_than_within(path: &PathData, rule: FillRule, width: f64, budget: 
     if path.subpaths.len() == 1
         && rule == FillRule::NonZero
         && winds_at_most_once(&bp)
-        && bp.area().abs() > 2.0 * r * bp.perimeter(1e-3) * 1.01 + std::f64::consts::PI * r * r
+        && signed_area(&bp).abs() > 2.0 * r * bp.perimeter(1e-3) * 1.01 + std::f64::consts::PI * r * r
     {
         return Some(false);
     }
@@ -143,15 +146,16 @@ pub fn thinner_than_within(path: &PathData, rule: FillRule, width: f64, budget: 
 
 /// The points and handles of `bp`, in order.
 fn control_points(bp: &BezPath) -> Vec<Point> {
-    bp.elements()
-        .iter()
-        .flat_map(|el| match *el {
-            PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
-            PathEl::QuadTo(a, p) => vec![a, p],
-            PathEl::CurveTo(a, b, p) => vec![a, b, p],
-            PathEl::ClosePath => vec![],
-        })
-        .collect()
+    let mut points = Vec::new();
+    for &el in bp.elements() {
+        match el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
+            PathEl::QuadTo(a, p) => points.extend([a, p]),
+            PathEl::CurveTo(a, b, p) => points.extend([a, b, p]),
+            PathEl::ClosePath => {}
+        }
+    }
+    points
 }
 
 /// Does `bp`, one closed subpath, wind at most once around every point? Every line through a point
@@ -194,10 +198,11 @@ fn hull_width(bp: &BezPath) -> f64 {
     // Andrew's monotone chain: the lower hull, then the upper.
     let turn = |o: Point, a: Point, b: Point| (a - o).cross(b - o);
     let mut hull: Vec<Point> = Vec::with_capacity(pts.len() + 1);
-    for pass in [false, true] {
+    for reverse in [false, true] {
         let floor = hull.len();
-        let ordered: Box<dyn Iterator<Item = &Point>> = if pass { Box::new(pts.iter().rev()) } else { Box::new(pts.iter()) };
-        for &p in ordered {
+        let ordered = (0..pts.len()).map(|index| if reverse { pts.len() - 1 - index } else { index });
+        for index in ordered {
+            let p = pts[index];
             while hull.len() >= floor + 2 && hull.get(hull.len() - 2).zip(hull.last()).is_some_and(|(&o, &a)| turn(o, a, p) <= 0.0) {
                 hull.pop();
             }
@@ -569,5 +574,20 @@ mod tests {
         }
         let flat = one(&[(0.0, 0.0), (f64::NAN, 0.0), (40.0, 0.0)]);
         assert_eq!(thinner_than(&flat, FillRule::NonZero, 0.085), None);
+    }
+
+    /// The fill of an open path does not draw the handles past its ends, so they can hold anything.
+    #[test]
+    fn a_handle_that_the_fill_does_not_draw_needs_no_finite_place() {
+        let mut open = one(&[(0.0, 0.0), (90.0, 0.0), (90.0, 90.0)]);
+        open.subpaths[0].closed = false;
+        let measured = [1000.0, 10.0].map(|w| thinner_than(&open, FillRule::NonZero, w));
+        assert_eq!(measured, [Some(true), Some(false)]);
+        let nowhere = Point::new(f64::NAN, f64::INFINITY);
+        open.subpaths[0].anchors[0].h_in = nowhere;
+        open.subpaths[0].anchors[2].h_out = nowhere;
+        assert_eq!([1000.0, 10.0].map(|w| thinner_than(&open, FillRule::NonZero, w)), measured);
+        open.subpaths[0].anchors[1].h_out = nowhere;
+        assert_eq!(thinner_than(&open, FillRule::NonZero, 1000.0), None);
     }
 }

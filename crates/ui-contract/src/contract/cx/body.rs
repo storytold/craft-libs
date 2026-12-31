@@ -187,6 +187,14 @@ impl<'a> BodyCx<'a> {
         crate::contract::body::scroll::gliding(self.memory.ctx(), self.container)
     }
 
+    /// Reveal a native egui widget within this body's scroll area. Call with the widget's
+    /// response after showing it, for example when the response gains keyboard focus.
+    pub fn reveal_widget(&self, response: &egui::Response) {
+        if !self.memory.is_peek() {
+            crate::contract::steps::scroll_owner::queue_native_reveal(self.memory.ctx(), self.container, response);
+        }
+    }
+
     /// Whether the body is open.
     pub fn is_open(&self) -> bool {
         *self.open
@@ -254,7 +262,8 @@ impl<'a> BodyCx<'a> {
         let id = self.id.with(key);
         let under = (self.resolved.enabled, self.resolved.size);
         let content_id = crate::runtime::memory::sub(id, "content");
-        let mut content = content;
+        let env = Env::of(ui);
+        let mut content = crate::contract::changed(content, &env);
         let size = crate::contract::run::measure_under(
             &mut content,
             &*ui,
@@ -271,7 +280,6 @@ impl<'a> BodyCx<'a> {
                 None,
             );
         });
-        let env = Env::of(ui);
         label::flow_leaf((ui, env), (id, self.resolved.id), under, label, side, child, Some(label::Trailing { size, show }))
     }
 }

@@ -4,9 +4,9 @@ use craft_objects::bundle::{decode, encode};
 use craft_objects::fixtures;
 use craft_objects::model::{
     Anchor, AnchorKind, Arrowheads, AssetId, BlendMode, Cap, Caps, CellFormatId, CharAttrs, CharStyleId, ClipMode, Colour, ColourSpace, Direction,
-    Fallback, Feature, FillRule, FirstBaseline, Font, FontId, Frame, Gradient, GradientShape, Group, HeightRule, Image, Kerning, Leading, Node,
-    NodeId, NodeKind, Paint, ParaAttrs, ParaStyleId, Paragraph, Path, Position, ProfileId, Run, Slope, Solid, Stop, Story, StoryId, Stroke, SubPath,
-    SwatchId, TabAlign, Table, TableCell, TableRow, Text, TextAlign, Version, VerticalAlign,
+    Fallback, Feature, FillRule, FirstBaseline, Font, FontId, Frame, Gradient, GradientShape, Group, HeightRule, Image, Insets, Kerning, Leading,
+    Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyleId, Paragraph, Path, Position, ProfileId, Run, Slope, Solid, Stop, Story, StoryId, Stroke,
+    SubPath, SwatchId, TabAlign, Table, TableCell, TableRow, Text, TextAlign, Version, VerticalAlign,
 };
 use craft_objects::{Decoded, Error, Limit, Limits, Payload, Report};
 use serde_json::{Value, json};
@@ -1005,6 +1005,27 @@ fn exploding_a_table_gives_paths_and_text_frames_that_draw_it() {
 
     let again = decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap();
     assert_eq!(again.payload, payload, "the exploded payload is valid");
+}
+
+#[test]
+fn an_exploded_cell_lets_its_descenders_into_the_bottom_inset() {
+    // A cell's line fits by its baseline, with its descenders in the bottom inset. An area frame
+    // keeps the whole descent inside its insets, so the exploded frame has no bottom inset.
+    let mut doc = table_document();
+    doc["nodes"][0]["kind"]["formats"][0]["insets"] = json!({"top": 4, "right": 6, "bottom": 5, "left": 2});
+    let mut payload = decode_json(&doc).unwrap().payload;
+    payload.explode_tables(&mut Report::default());
+    let NodeKind::Group(group) = &payload.nodes[0].kind else { panic!("the table is a group") };
+    let insets: Vec<Insets> = group
+        .children
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Text(t) => Some(t.insets),
+            _ => None,
+        })
+        .collect();
+    let cell = Insets { top: 4.0, right: 6.0, bottom: 0.0, left: 2.0 };
+    assert_eq!(insets, [cell, Insets::default(), cell], "the header, the default-format cell and the format-0 cell");
 }
 
 #[test]

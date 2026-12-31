@@ -1,4 +1,4 @@
-use crate::cache::{Cache, DecodedImageCache, DecodedImageKey};
+use crate::cache::{Cache, DecodedImageCache, DecodedImageKey, Jbig2Key};
 use crate::cmyk_group::{CmykGroup, blends_in_device_cmyk, names_a_blending_space};
 use crate::color::{
     CmykSimulation, ColorComponents, ColorSpace, DefaultColorSpaces, DeviceFamily, InkSpace,
@@ -20,7 +20,7 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::Object;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::stream::{FilterResult, ImageColorSpace, ImageDecodeParams};
+use hayro_syntax::object::stream::{DecodeCut, FilterResult, ImageColorSpace, ImageDecodeParams};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect, Shape};
 use smallvec::{SmallVec, smallvec};
@@ -206,8 +206,12 @@ fn draw_form_xobject_once<'a, 'b>(
         context.end_nested_interpretation();
         return;
     }
+    // Craft patch (XObject groups): tell the device a form with a group of its own begins.
+    if has_oc {
+        device.begin_xobject_optional_content(&x_object.dict);
+    }
 
-    context.path_mut().truncate(0);
+    context.discard_path();
     context.save_state();
     context.pre_concat_affine(x_object.matrix);
     context.push_root_transform();
@@ -232,58 +236,22 @@ fn draw_form_xobject_once<'a, 'b>(
     let neutral = !x_object.is_isolated && !x_object.is_knockout && entered_plainly;
     // Knockout patch (pdfcraft #2974): a group drawn as an element of a knockout group replaces
     // what that group drew under its shape, the union of its own elements' shapes (pdfcraft #2971).
-    // The shape is cleared by drawing the group's content once in the device's erase mode; the
-    // group then composites over the cleared area in a layer of its own (also when it would
-    // otherwise be drawn straight onto its parent, where its elements would knock each other out).
+    // It gets a layer of its own (also when it would otherwise be drawn straight onto its parent,
+    // where its elements would knock each other out).
     let knockout_element = x_object.is_transparency_group && device.knockout_erase_wanted();
-    if knockout_element {
-        context.save_state();
-        device.begin_knockout_erase();
-        device.push_clip_path(&ClipPath {
-            path: context.get().ctm
-                * Rect::new(
-                    x_object.bbox[0] as f64,
-                    x_object.bbox[1] as f64,
-                    x_object.bbox[2] as f64,
-                    x_object.bbox[3] as f64,
-                )
-                .to_path(0.1),
-            fill: FillRule::NonZero,
-        });
-        interpret(
-            TypedIter::new(x_object.decoded.as_ref()),
-            &Resources::from_scope(x_object.resources.clone(), resources.clone()),
-            context,
-            device,
-        );
-        device.pop_clip_path();
-        device.end_knockout_erase();
-        context.restore_state(device);
-        context.path_mut().truncate(0);
-    }
+    let own_layer = x_object.is_transparency_group && (!neutral || knockout_element);
     // Knockout patch (pdfcraft #4898): a non-isolated knockout group entered the same way
     // composites each element with the backdrop already on the page, in the element's own blend
-    // mode (#870). A layer of its own starts transparent, where a blend mode has nothing to blend
-    // with, so the group is drawn in passes, one per blend mode, each composited onto the page in
-    // its mode (`Device::begin_knockout_pass`).
-    if x_object.is_transparency_group
+    // mode (#870). In a layer that starts transparent a blend mode has nothing to blend with.
+    let knocks_out_backdrop = own_layer
         && x_object.is_knockout
         && !x_object.is_isolated
         && entered_plainly
-        && !knockout_element
-    {
-        draw_knockout_passes(x_object, resources, context, device);
-        context.pop_root_transform();
-        context.restore_state(device);
-        if has_oc {
-            context.ocg_state.end_marked_content();
-        }
-        context.end_nested_interpretation();
-        return;
-    }
-    let own_layer = x_object.is_transparency_group && (!neutral || knockout_element);
+        && !knockout_element;
+    let over_backdrop = knocks_out_backdrop && device.push_knockout_over_backdrop();
 
-    if own_layer {
+    if own_layer && !over_backdrop {
+        device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
         device.push_transparency_group(
             context.get().graphics_state.non_stroke_alpha,
             std::mem::take(&mut context.get_mut().graphics_state.soft_mask),
@@ -339,6 +307,7 @@ fn draw_form_xobject_once<'a, 'b>(
 
     if has_oc {
         context.ocg_state.end_marked_content();
+        device.end_xobject_optional_content();
     }
 
     context.end_nested_interpretation();
@@ -376,63 +345,6 @@ pub(crate) fn interpret_form_contents<'a>(
     );
 
     device.pop_clip_path();
-}
-
-/// Knockout patch (pdfcraft #4898): draws a non-isolated knockout group entered at full opacity,
-/// without a soft mask and with Normal blending, once per blend mode its elements use. The
-/// Normal pass finds the other modes; there are at most as many passes as blend modes.
-fn draw_knockout_passes<'a>(
-    x_object: &FormXObject<'a>,
-    resources: &Resources<'a>,
-    context: &mut Context<'a>,
-    device: &mut impl Device<'a>,
-) {
-    let clip = ClipPath {
-        path: context.get().ctm
-            * Rect::new(
-                x_object.bbox[0] as f64,
-                x_object.bbox[1] as f64,
-                x_object.bbox[2] as f64,
-                x_object.bbox[3] as f64,
-            )
-            .to_path(0.1),
-        fill: FillRule::NonZero,
-    };
-    // Each pass starts from the same marked-content state, also after a stream that leaves a
-    // `BDC` open.
-    let visibility = context.ocg_state.visibility();
-    let mut modes = vec![BlendMode::Normal];
-    let mut pass = 0;
-    while let Some(&mode) = modes.get(pass) {
-        context.ocg_state.set_visibility(visibility.clone());
-        context.save_state();
-        device.push_transparency_group(1.0, None, mode);
-        device.set_knockout();
-        device.begin_knockout_pass(mode);
-        device.set_soft_mask(None);
-        device.set_blend_mode(BlendMode::Normal);
-        device.push_clip_path(&clip);
-        interpret(
-            TypedIter::new(x_object.decoded.as_ref()),
-            &Resources::from_scope(x_object.resources.clone(), resources.clone()),
-            context,
-            device,
-        );
-        device.pop_clip_path();
-        let others = device.end_knockout_pass();
-        device.pop_transparency_group();
-        context.restore_state(device);
-        context.path_mut().truncate(0);
-        if pass == 0 {
-            for other in others {
-                if !modes.contains(&other) {
-                    modes.push(other);
-                }
-            }
-        }
-        pass += 1;
-    }
-    context.ocg_state.set_visibility(visibility);
 }
 
 pub(crate) fn draw_image_xobject<'a, 'b>(
@@ -482,6 +394,10 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         on_plate = Some(x_object.for_plate(plate));
     }
     let x_object = on_plate.as_ref().unwrap_or(x_object);
+    // Craft patch (XObject groups): tell the device an image with a group of its own begins.
+    if has_oc {
+        device.begin_xobject_optional_content(x_object.stream.dict());
+    }
 
     let width = x_object.width as f64;
     let height = x_object.height as f64;
@@ -497,27 +413,35 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     ]));
     let transform = context.get().ctm;
 
-    let has_alpha = x_object.has_mask();
-
     let mut soft_mask = std::mem::take(&mut context.get_mut().graphics_state.soft_mask);
     let blend_mode = std::mem::take(&mut context.get_mut().graphics_state.blend_mode);
 
-    // If image has smask, the soft mask from the graphics state should be discarde.
-    if has_alpha {
+    // Craft patch (image masks and the soft mask): a colour key keeps the soft mask of the graphics
+    // state; the other masks of an image replace it. It is asked only where it makes a difference, since
+    // it can read the image data.
+    let replaces_soft_mask = (soft_mask.is_some() || device.in_knockout_group()) && x_object.replaces_soft_mask();
+    if replaces_soft_mask {
         soft_mask = None;
     }
 
+    // Craft patch (alpha is shape): this draw's alpha source parameter.
+    let alpha_is_shape = context.get().graphics_state.alpha_is_shape;
+
     // Knockout patch (pdfcraft #2974): an image without a mask covers its whole placement
     // rectangle, so in a knockout group it replaces what the group drew there (pdfcraft #2971). A
-    // stencil's or a masked image's shape is its mask; those composite as before (exact where the
-    // mask is opaque or transparent, which is what masks mostly are). Only an image the device
-    // draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or that it
-    // skips (a preview's tiny image) replaces nothing. The device decides, at its own draw size
-    // (review on #2974: a full-size decode here cost a second decode of every downscaled image).
-    if !x_object.is_mask && !has_alpha && device.in_knockout_group() {
-        device.knockout_image(&RasterImage(x_object.clone()), transform);
+    // device that keeps no shapes (`Device::set_alpha_is_shape`) can clear that here. Only an image
+    // the device draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or
+    // that it skips (a preview's tiny image) replaces nothing. The device decides, at its own draw
+    // size (review on #2974: a full-size decode here cost a second decode of every downscaled image).
+    // Craft patch (image masks and the soft mask): a colour keyed image, which may be faded by the
+    // soft mask, replaces what is under the part its key leaves.
+    if !x_object.is_mask && !replaces_soft_mask && device.in_knockout_group() {
+        let opacity = context.get().graphics_state.non_stroke_alpha;
+        let image = RasterImage(x_object.clone(), alpha_is_shape);
+        device.knockout_image_shape(&image, transform, opacity, soft_mask.as_ref(), blend_mode);
     }
 
+    device.set_alpha_is_shape(alpha_is_shape);
     device.push_transparency_group(
         context.get().graphics_state.non_stroke_alpha,
         std::mem::take(&mut soft_mask),
@@ -545,7 +469,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
             image_xobject: x_object.clone(),
         })
     } else {
-        Image::Raster(RasterImage(x_object.clone()))
+        Image::Raster(RasterImage(x_object.clone(), alpha_is_shape))
     };
 
     device.draw_image(image, transform);
@@ -556,6 +480,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
 
     if has_oc {
         context.ocg_state.end_marked_content();
+        device.end_xobject_optional_content();
     }
 }
 
@@ -603,11 +528,12 @@ pub(crate) struct ImageXObject<'a> {
 
 impl<'a> ImageXObject<'a> {
     /// PdfCraft patch (35): the image drawn on `plate`. Not cached (the cache holds colour
-    /// decodes), and without a transfer function (see `get_paint`).
+    /// decodes; see `decode_key`), and without a transfer function (see `get_paint`). Craft patch
+    /// (JBIG2 samples): it has the cache for its JBIG2 samples and its averaged-down mask, which no
+    /// plate changes.
     fn for_plate(&self, plate: &Plate) -> Self {
         Self {
             plate: Some(plate.clone()),
-            decoded_cache: None,
             transfer_function: None,
             ..self.clone()
         }
@@ -761,14 +687,16 @@ impl<'a> ImageXObject<'a> {
 
         // PdfCraft patch: decode once per `DecodedImageKey`; tiles and scales share it.
         let Some(cache) = &self.decoded_cache else {
-            return decode_raster(self, target_dimension);
+            return decode_raster(self, target_dimension, &mut false);
         };
-        cache.get_or_insert_with(
+        cache.get_or_insert_with_retryable_failure(
             self.decode_key(cache, false, target_dimension),
             MAX_DECODED_IMAGE_BYTES,
             decoded_raster_size,
             &self.warning_sink,
-            |sink| decode_raster(&self.reporting_to(sink), target_dimension),
+            |sink, retryable_failure| {
+                decode_raster(&self.reporting_to(sink), target_dimension, retryable_failure)
+            },
         )
     }
 
@@ -781,7 +709,8 @@ impl<'a> ImageXObject<'a> {
         mask_output: bool,
         target_dimension: Option<(u32, u32)>,
     ) -> Option<DecodedImageKey> {
-        if self.transfer_function.is_some() {
+        // Craft patch (JBIG2 samples): nor is a decode on a plate cached.
+        if self.transfer_function.is_some() || self.plate.is_some() {
             return None;
         }
         let dict = self.stream.dict();
@@ -808,6 +737,20 @@ impl<'a> ImageXObject<'a> {
             preview: cache.preview,
             shrunk_to: None,
         })
+    }
+
+    /// Craft patch (JBIG2 samples): the key of the samples this image's JBIG2 stream decodes to.
+    fn jbig2_key(&self, params: &ImageDecodeParams) -> Jbig2Key {
+        let dict = self.stream.dict();
+        let bytes = dict.data();
+        Jbig2Key {
+            dict_at: bytes.as_ptr() as usize,
+            dict_len: bytes.len(),
+            dict_hash: self.stream.cache_key(),
+            obj: dict.obj_id().map(|id| (id.obj_number, id.gen_number)),
+            is_indexed: params.is_indexed,
+            num_components: params.num_components,
+        }
     }
 
     /// PdfCraft patch (82): this soft mask (or `/Mask` image) for an image of `parent` samples
@@ -921,19 +864,79 @@ impl<'a> ImageXObject<'a> {
         Some((self.color_space.as_ref()?, self.default_space?))
     }
 
-    /// PdfCraft patch (review on #3884): whether `resolve_alpha` takes this image's alpha from
-    /// a colour-key `/Mask` array: no `/SMaskInData 1` and no `/SMask` stream before it.
-    fn has_colour_key_mask(&self) -> bool {
+    /// PdfCraft patch (review on #3884): whether `resolve_alpha` may take this image's alpha from
+    /// a colour-key `/Mask` array: no `/SMask` stream before it. With `/SMaskInData` it does when
+    /// the data has no opacity, which isn't known before the decode.
+    pub(crate) fn has_colour_key_mask(&self) -> bool {
         let dict = self.stream.dict();
-        dict.get::<u8>(SMASK_IN_DATA) != Some(1)
-            && dict.get::<Stream<'_>>(SMASK).is_none()
-            && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
+        dict.get::<Stream<'_>>(SMASK).is_none() && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
     }
 
-    fn has_mask(&self) -> bool {
+    /// Craft patch (image masks and the soft mask): whether `/SMaskInData` selects opacity in the
+    /// image data. Its default, 0, says to ignore that opacity, and the key has a meaning for JPEG
+    /// 2000 data only (ISO 32000-1 Table 89).
+    fn selects_opacity_in_data(&self) -> bool {
+        matches!(self.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && uses_jpx(&self.stream)
+    }
+
+    /// Whether the dictionary has an `/SMask` or a stencil `/Mask`.
+    fn has_mask_stream(&self) -> bool {
         let dict = self.stream.dict();
 
-        dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)
+        dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the image's own mask replaces the soft
+    /// mask of the graphics state. An `/SMask`, opacity in the data and a stencil `/Mask` do. ISO
+    /// 32000-1 §11.6.4.3 says so of a colour key `/Mask` too, but other readers draw such an image
+    /// through both, and so does this one.
+    ///
+    /// `/SMaskInData` selects nothing in data without an opacity, as in `uses_opacity_in_data`, which
+    /// the headers of the data tell. Data that they show to be damaged counts as having one, and so does an
+    /// image past the pixel limit: it isn't drawn then, and replaces nothing in a knockout group.
+    fn replaces_soft_mask(&self) -> bool {
+        self.has_mask_stream() || (self.selects_opacity_in_data() && self.has_opacity_in_data() != Some(false))
+    }
+
+    /// Whether the headers of the image data say that it has an opacity, `None` for damaged ones. Read
+    /// once for an image drawn many times, unless its decode isn't cached either (`decode_key`). Also
+    /// `None` for a size that `decode_context` refuses, before the filters ahead of the headers run.
+    fn has_opacity_in_data(&self) -> Option<bool> {
+        if !image_size_within(self.width, self.height, self.stream.image_limits().max_image_pixels()) {
+            return None;
+        }
+        let read = || self.stream.image_has_opacity(&self.decode_params(None));
+        match self.decoded_cache.as_ref().and_then(|cache| self.decode_key(cache, false, None)) {
+            Some(key) => {
+                let id = crate::util::hash128(&("opacity in the image data", key));
+                self.cache.get_or_insert_with(id, || Some(read()))?
+            }
+            None => read(),
+        }
+    }
+
+    /// Whether the image may have a mask of its own, by its dictionary alone.
+    fn has_mask(&self) -> bool {
+        self.selects_opacity_in_data() || self.has_mask_stream() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
+    }
+
+    /// `/BitsPerComponent`, also by its short name in an inline image.
+    fn dict_bpc(&self) -> Option<u8> {
+        let dict = self.stream.dict();
+
+        dict.get::<u8>(BPC).or_else(|| dict.get::<u8>(BITS_PER_COMPONENT))
+    }
+
+    /// What the filters are told of the image, to decode it for `target_dimension`.
+    fn decode_params(&self, target_dimension: Option<(u32, u32)>) -> ImageDecodeParams {
+        ImageDecodeParams {
+            is_indexed: self.color_space.as_ref().is_some_and(ColorSpace::is_indexed),
+            bpc: self.dict_bpc(),
+            num_components: self.color_space.as_ref().map(ColorSpace::num_components),
+            target_dimension,
+            width: self.width,
+            height: self.height,
+        }
     }
 }
 
@@ -1058,6 +1061,9 @@ pub(crate) struct DecodedMask {
 pub(crate) struct DecodedRaster {
     pub(crate) image: ImageData,
     pub(crate) alpha: Option<LumaData>,
+    /// Craft patch (knockout groups): whether `alpha` is a soft mask: an `/SMask`, or the opacity that
+    /// `/SMaskInData` selects when the data has one. An explicit mask and a color key are not.
+    pub(crate) soft_mask: bool,
 }
 
 struct DecodeContext<'a> {
@@ -1077,8 +1083,10 @@ fn decode_context<'a>(
 ) -> Option<DecodeContext<'a>> {
     // PdfCraft patch: images and masks over `MAX_IMAGE_PIXELS` are not decoded at all (the
     // renderer skips them anyway): a fuzzed `/W 4294967295` stencil mask allocated gigabytes here.
-    // The document's decode limits may set another pixel count.
-    if !image_size_within(obj.width, obj.height, obj.stream.decode_limits().max_image_pixels()) {
+    // The document's decode limits may set another pixel count, which may follow the length of the
+    // image's own data.
+    let max_pixels = obj.stream.image_limits().max_image_pixels();
+    if !image_size_within(obj.width, obj.height, max_pixels) {
         // PdfCraft patch (73): a picture's JBIG2 mask of a size this bound refuses is one a limit
         // refused, as when the decoder refuses it (below), and its size is the stream's own.
         // `ImageXObject::new` refuses a size of 0, so this is past the bound.
@@ -1092,27 +1100,27 @@ fn decode_context<'a>(
         return None;
     }
     let dict = obj.stream.dict();
-    let dict_bpc = dict
-        .get::<u8>(BPC)
-        .or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
     let color_space = obj.color_space.clone();
-    let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
-
-    let decode_params = ImageDecodeParams {
-        is_indexed,
-        bpc: dict_bpc,
-        num_components: color_space.as_ref().map(|c| c.num_components()),
-        target_dimension,
-        width: obj.width,
-        height: obj.height,
-    };
+    let decode_params = obj.decode_params(target_dimension);
+    let dict_bpc = decode_params.bpc;
 
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
     hayro_syntax::clear_jbig2_limited();
-    let decoded = obj
-        .stream
-        .decoded_image(&decode_params)
+    // Craft patch (JBIG2 samples): a JBIG2 stream that decoded is not decoded again, whether for the
+    // image, a mask, a plate or the inks (see `DecodedImageCache::jbig2_samples`).
+    let keep = obj.decoded_cache.as_ref().filter(|_| uses_jbig2(&obj.stream)).map(|cache| (cache, obj.jbig2_key(&decode_params)));
+    let (decoded, cut) = match keep.as_ref().and_then(|(cache, key)| cache.jbig2_samples(key)) {
+        Some((kept, cut)) => (Ok(kept), cut),
+        None => {
+            let (decoded, cut) = obj.stream.decoded_image_and_cut(&decode_params);
+            if let (Some((cache, key)), Ok(decoded)) = (keep, &decoded) {
+                cache.keep_jbig2_samples(key, decoded, cut);
+            }
+            (decoded, cut)
+        }
+    };
+    let decoded = decoded
         .map_err(|_| {
             // PdfCraft patch (73): left out for the page's allowance, it is content the page's
             // budget skipped, which is reported, and no failure of this image. So is a picture's
@@ -1123,10 +1131,15 @@ fn decode_context<'a>(
             let limited = obj.masks_picture && hayro_syntax::jbig2_limited();
             let left_out =
                 (hayro_syntax::page_jbig2_work_spent() || limited) && uses_jbig2(&obj.stream);
-            crate::cache::note_stream_limited(
-                left_out && obj.masks_picture && hayro_syntax::jbig2_limited_by_stream(),
-            );
-            (obj.warning_sink)(if left_out {
+            // Craft patch (cut images): so is an image that failed on data a decode limit cut, each
+            // time it is decoded.
+            let cut = cut != DecodeCut::None;
+            crate::cache::note_stream_limited(if left_out {
+                obj.masks_picture && hayro_syntax::jbig2_limited_by_stream()
+            } else {
+                cut
+            });
+            (obj.warning_sink)(if left_out || cut {
                 InterpreterWarning::ContentTruncated
             } else {
                 InterpreterWarning::ImageDecodeFailure
@@ -1147,7 +1160,7 @@ fn decode_context<'a>(
         })
         .unwrap_or((obj.width, obj.height));
     // Craft patch: the size an image codec decoded to is held to the same limit.
-    if !image_size_within(width, height, obj.stream.decode_limits().max_image_pixels()) {
+    if !image_size_within(width, height, max_pixels) {
         (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
         return None;
     }
@@ -1182,6 +1195,22 @@ fn decode_context<'a>(
         .map(|i| i.bits_per_component)
         .or(dict_bpc)
         .unwrap_or(fallback_bpc);
+
+    // Craft patch (cut images): a decode limit left out samples the stream holds. A filter also
+    // stops at twice the image's own bytes, which leaves out none of them.
+    let lacks_samples = match cut {
+        DecodeCut::None => false,
+        DecodeCut::End => {
+            let row_bits = u64::from(width) * u64::from(color_space.num_components()) * u64::from(bits_per_component);
+            (decoded.data.len() as u64) < row_bits.div_ceil(8).saturating_mul(u64::from(height))
+        }
+        // `CodecInput`: the length doesn't show what is missing.
+        _ => true,
+    };
+    if lacks_samples {
+        crate::cache::note_stream_limited(true);
+        (obj.warning_sink)(InterpreterWarning::ContentTruncated);
+    }
 
     let decode_arr = dict
         .get::<Array<'_>>(D)
@@ -1243,6 +1272,7 @@ fn decode_mask(
 fn decode_raster(
     obj: &ImageXObject<'_>,
     target_dimension: Option<(u32, u32)>,
+    retryable_failure: &mut bool,
 ) -> Option<DecodedRaster> {
     let mut ctx = decode_context(obj, target_dimension)?;
     let mut height = ctx.height;
@@ -1258,20 +1288,11 @@ fn decode_raster(
 
     let one_bit = ctx.dict_bpc == Some(1) || ctx.bits_per_component == 1;
 
-    // PdfCraft patch (73): whether the mask, decoded below or kept failed by the decoded-image
-    // cache, was left out for the page's allowance or a decoder's limit: only those report
-    // `ContentTruncated` there (`decode_context`).
-    let left_out = Arc::new(AtomicBool::new(false));
-    let sink: WarningSinkFn = {
-        let (left_out, sink) = (left_out.clone(), obj.warning_sink.clone());
-        Arc::new(move |warning| {
-            if matches!(warning, InterpreterWarning::ContentTruncated) {
-                left_out.store(true, Ordering::Relaxed);
-            }
-            sink(warning);
-        })
-    };
-    let obj = &obj.reporting_to(&sink);
+    let (obj, left_out) = &noting_left_out(obj);
+
+    // JPX opacity patch (pdfcraft #7292): the opacity in the data replaces an `/SMask`, so the
+    // `/Matte` of that one isn't removed from the image.
+    let opacity_in_data = uses_opacity_in_data(obj, &ctx.decoded);
 
     // Matte patch (pdfcraft #7291): a `/Matte` is removed from the image's own components, before they
     // are converted, when the conversion isn't the identity: "If a colour conversion is
@@ -1280,15 +1301,40 @@ fn decode_raster(
     // with it, so removing it from the converted RGB changed the colours (pdfcraft#7251).
     // DeviceGray and DeviceRGB convert to themselves, and an Indexed image's samples are not
     // colours, so those keep the removal from the RGB below.
-    let matte_in_source = !ctx.color_space.is_device_gray()
+    let matte_in_source = !opacity_in_data
+        && !ctx.color_space.is_device_gray()
         && !ctx.color_space.is_device_rgb()
         && !ctx.color_space.is_indexed()
         && matte_of(obj, &ctx.color_space).is_some();
     // The mask, once the matte was removed from the components with it.
     let mut matte_alpha = None;
 
-    let mut rgb_moved = false;
-    let image_data = if ctx.bits_per_component == 8
+    // Craft patch: the alpha from a colour key, once it was matched before the samples changed.
+    let mut key_alpha = None;
+    let image_data = if ctx.bits_per_component == 1
+        && ctx.color_space.is_device_gray()
+        && obj.transfer_function.is_none()
+        && !obj.has_mask()
+        && (is_default_decode || is_inverted_default_decode)
+        && let Some(rows) = complete_bilevel_rows(&ctx.decoded.data, ctx.width, height)
+    {
+        // Craft patch: complete, unmasked DeviceGray rows already have the two output levels.
+        // Keep one decoded byte per pixel instead of expanding to components and then RGB.
+        let Some(data) = unpack_bilevel_gray(rows, ctx.width, height, is_inverted_default_decode)
+        else {
+            *retryable_failure = true;
+            (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+            return None;
+        };
+        Some(ImageData::Luma(LumaData {
+            data,
+            width: ctx.width,
+            height,
+            interpolate: obj.interpolate,
+            one_bit,
+            scale_factors: ctx.scale_factors,
+        }))
+    } else if ctx.bits_per_component == 8
         && !matte_in_source
         && ctx.color_space.supports_u8()
         && obj.transfer_function.is_none()
@@ -1306,6 +1352,20 @@ fn decode_raster(
             0,
             &ctx.color_space,
         )?;
+
+        // Craft patch: a colour key holds sample values before `/Decode` (ISO 32000-2 §8.9.6.4), so
+        // it is matched before they are inverted or moved into the image, as in `decode_inks`.
+        if !opacity_in_data && obj.has_colour_key_mask() {
+            key_alpha = colour_key_alpha(
+                obj,
+                &ctx.decoded.data,
+                &ctx.color_space,
+                ctx.bits_per_component,
+                ctx.width,
+                &mut height,
+                ctx.scale_factors,
+            );
+        }
 
         if is_inverted_default_decode {
             for b in ctx.decoded.data.to_mut() {
@@ -1325,7 +1385,6 @@ fn decode_raster(
         } else if ctx.color_space.is_device_rgb() {
             // Craft patch: `DeviceRGB` samples are taken as they are, without a second buffer
             // of the image's size (`fix_image_length` made them whole rows).
-            rgb_moved = true;
             Some(ImageData::Rgb(RgbData {
                 data: core::mem::take(&mut ctx.decoded.data).into_owned(),
                 width: ctx.width,
@@ -1468,9 +1527,10 @@ fn decode_raster(
 
     let mut image = image_data?;
 
-    let alpha = if let Some(alpha) = matte_alpha {
+    let alpha = if let Some(alpha) = matte_alpha.or(key_alpha) {
         Some(alpha)
     } else if !matte_in_source
+        && !opacity_in_data
         && let Some((alpha, matte)) = resolve_matte(obj, &ctx.color_space, target_dimension)
         && alpha.width == ctx.width
         && alpha.height == height
@@ -1486,8 +1546,6 @@ fn decode_raster(
         resolve_alpha(
             obj,
             &mut ctx.decoded,
-            Some(&image),
-            rgb_moved,
             &ctx.color_space,
             ctx.bits_per_component,
             ctx.width,
@@ -1498,19 +1556,82 @@ fn decode_raster(
         .flatten()
     };
 
-    // PdfCraft patch (73): a bad mask leaves the image as it is, but one left out for the page's
-    // allowance, or refused by one of the decoder's limits, takes the image with it. Both are
-    // reported, and only there is the file not to blame for what the mask would have hidden being
-    // shown: a scan's colour layer drawn without its JBIG2 mask covers the page in noise (#6722).
-    // A size or count the file damaged can read as past a limit, and is taken for one: it can't
-    // be told from a hostile one, and leaving the image out is the safe side.
-    let dict = obj.stream.dict();
-    let mask = dict.get::<Stream<'_>>(SMASK).or_else(|| dict.get::<Stream<'_>>(MASK));
-    if alpha.is_none() && left_out.load(Ordering::Relaxed) && mask.is_some_and(|m| uses_jbig2(&m)) {
+    if mask_left_out(obj, alpha.as_ref(), left_out) {
         return None;
     }
 
-    Some(DecodedRaster { image, alpha })
+    let soft_mask = opacity_in_data || obj.stream.dict().get::<Stream<'_>>(SMASK).is_some();
+    Some(DecodedRaster { image, alpha, soft_mask })
+}
+
+/// PdfCraft patch (73): `obj`, and whether its mask, decoded with it or kept failed by the
+/// decoded-image cache, was left out for the page's allowance or a decoder's limit: only those
+/// report `ContentTruncated` there (`decode_context`).
+fn noting_left_out<'a>(obj: &ImageXObject<'a>) -> (ImageXObject<'a>, Arc<AtomicBool>) {
+    let left_out = Arc::new(AtomicBool::new(false));
+    let sink: WarningSinkFn = {
+        let (left_out, sink) = (left_out.clone(), obj.warning_sink.clone());
+        Arc::new(move |warning| {
+            if matches!(warning, InterpreterWarning::ContentTruncated) {
+                left_out.store(true, Ordering::Relaxed);
+            }
+            sink(warning);
+        })
+    };
+    (obj.reporting_to(&sink), left_out)
+}
+
+/// PdfCraft patch (73): a bad mask leaves the image as it is, but one left out for the page's
+/// allowance, or refused by one of the decoder's limits, takes the image with it. Both are
+/// reported, and only there is the file not to blame for what the mask would have hidden being
+/// shown: a scan's colour layer drawn without its JBIG2 mask covers the page in noise (#6722).
+/// A size or count the file damaged can read as past a limit, and is taken for one: it can't
+/// be told from a hostile one, and leaving the image out is the safe side. `left_out` is the flag
+/// of [`noting_left_out`].
+fn mask_left_out(obj: &ImageXObject<'_>, alpha: Option<&LumaData>, left_out: &AtomicBool) -> bool {
+    let dict = obj.stream.dict();
+    let mask = dict.get::<Stream<'_>>(SMASK).or_else(|| dict.get::<Stream<'_>>(MASK));
+    alpha.is_none() && left_out.load(Ordering::Relaxed) && mask.is_some_and(|m| uses_jbig2(&m))
+}
+
+/// The complete one-bit rows, if present. Short sample streams still take the general decoder's
+/// padding path.
+fn complete_bilevel_rows(data: &[u8], width: u32, height: u32) -> Option<&[u8]> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    data.get(..width.div_ceil(8).checked_mul(height)?)
+}
+
+/// Expand complete one-bit gray rows, ignoring each row's padding bits.
+fn unpack_bilevel_gray(rows: &[u8], width: u32, height: u32, inverted: bool) -> Option<Vec<u8>> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
+    let stride = width.div_ceil(8);
+    let mut gray = Vec::new();
+    let capacity = width.checked_mul(height)?;
+    // A capacity overflow produces an allocation error without attempting an allocation.
+    #[cfg(test)]
+    let capacity = if FAIL_BILEVEL_RESERVATION.with(|fail| fail.replace(false)) {
+        usize::MAX
+    } else {
+        capacity
+    };
+    gray.try_reserve_exact(capacity).ok()?;
+    let invert = u8::from(inverted);
+    for row in rows.chunks_exact(stride) {
+        for col in 0..width {
+            gray.push((((row[col / 8] >> (7 - col % 8)) & 1) ^ invert) * 255);
+        }
+    }
+    Some(gray)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_BILEVEL_RESERVATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Craft patch (flatten): the image's samples in its own space's inks (see
@@ -1538,19 +1659,20 @@ pub(crate) fn decode_inks(
     let identity = !cs.is_indexed()
         && space.len() == n
         && !matches!(space, InkSpace::Cmyk { converted: true });
+    // JPX opacity patch (pdfcraft #7292): as in `decode_raster`.
+    let opacity_in_data = uses_opacity_in_data(obj, &ctx.decoded);
     let matte = obj
         .stream
         .dict()
         .get::<Stream<'_>>(SMASK)
         .and_then(|s| s.dict().get::<ColorComponents>(MATTE))
-        .filter(|m| m.len() == n && !cs.is_indexed());
+        .filter(|m| m.len() == n && !cs.is_indexed() && !opacity_in_data);
 
     let mut alpha_height = height;
+    let (obj, left_out) = &noting_left_out(obj);
     let alpha = resolve_alpha(
         obj,
         &mut ctx.decoded,
-        None,
-        false,
         &cs,
         bpc,
         ctx.width,
@@ -1559,6 +1681,10 @@ pub(crate) fn decode_inks(
         None,
     )
     .flatten();
+    // As in `decode_raster`: without the mask, the inks would cover what it hides.
+    if mask_left_out(obj, alpha.as_ref(), left_out) {
+        return None;
+    }
     let matte_alpha = alpha
         .as_ref()
         .filter(|a| a.width == ctx.width && a.height == height && matte.is_some());
@@ -1672,14 +1798,20 @@ fn decode_mask_bytes(
     Some(data)
 }
 
-/// Craft patch: `rgb_moved` says that `image_data` holds the image's own 8-bit `DeviceRGB`
-/// samples, moved out of `decoded` (see `decode_raster`).
+/// JPX opacity patch (pdfcraft #7292): whether the opacity in an image's JPEG 2000 data is its soft
+/// mask: `/SMaskInData` is 1 or 2 (ISO 32000-2 Table 87) and the data has opacity. The filter
+/// recovers the colors that 2 says were multiplied by it. Without opacity in the data the image's
+/// `/SMask` or `/Mask` applies.
+fn uses_opacity_in_data(obj: &ImageXObject<'_>, decoded: &FilterResult<'_>) -> bool {
+    matches!(obj.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && decoded.image_data.as_ref().is_some_and(|image| image.alpha.is_some())
+}
+
+/// Craft patch: a colour key is matched against the samples in `decoded`, before `/Decode`;
+/// `decode_raster` matches it itself when it changes or moves them.
 #[allow(clippy::too_many_arguments)]
 fn resolve_alpha(
     obj: &ImageXObject<'_>,
     decoded: &mut FilterResult<'_>,
-    image_data: Option<&ImageData>,
-    rgb_moved: bool,
     color_space: &ColorSpace,
     bits_per_component: u8,
     width: u32,
@@ -1689,7 +1821,7 @@ fn resolve_alpha(
 ) -> Option<Option<LumaData>> {
     let dict = obj.stream.dict();
 
-    let alpha = if let Some(1) = dict.get::<u8>(SMASK_IN_DATA) {
+    let alpha = if uses_opacity_in_data(obj, decoded) {
         let smask_data = decoded.image_data.as_mut().and_then(|i| i.alpha.take());
 
         if let Some(mut data) = smask_data {
@@ -1715,45 +1847,51 @@ fn resolve_alpha(
 
         // PdfCraft patch (82): averaged down when far larger than where it is drawn, and cached.
         obj.decoded_soft_mask(target_dimension, (width, *height)).map(|decoded| decoded.luma)
-    } else if let Some(color_key_mask) = dict.get::<SmallVec<[u16; 4]>>(MASK) {
-        let mut mask_data = vec![];
-
-        // TODO: Make this less ugly.
-        let raw_data = match image_data {
-            Some(ImageData::Luma(d)) => &d.data,
-            Some(ImageData::Rgb(d)) if rgb_moved => &d.data,
-            _ => decoded.data.as_ref(),
-        };
-
-        let components = get_components(raw_data, width, *height, color_space, bits_per_component)?;
-
-        for pixel in components.chunks_exact(color_space.num_components() as usize) {
-            let mut mask_val = 0;
-
-            for (component, min_max) in pixel.iter().zip(color_key_mask.chunks_exact(2)) {
-                if *component > min_max[1] || *component < min_max[0] {
-                    mask_val = 255;
-                }
-            }
-
-            mask_data.push(mask_val);
-        }
-
-        fix_image_length(&mut mask_data, width, height, 0, &ColorSpace::device_gray())?;
-
-        Some(LumaData {
-            data: mask_data,
-            width,
-            height: *height,
-            interpolate: obj.interpolate,
-            one_bit: false,
-            scale_factors,
-        })
     } else {
-        None
+        colour_key_alpha(obj, &decoded.data, color_space, bits_per_component, width, height, scale_factors)
     };
 
     Some(alpha)
+}
+
+/// Craft patch: the alpha that the image's colour-key `/Mask` array, if it has one, gives `samples`,
+/// the image's own ones before `/Decode`. Split out of [`resolve_alpha`].
+fn colour_key_alpha(
+    obj: &ImageXObject<'_>,
+    samples: &[u8],
+    color_space: &ColorSpace,
+    bits_per_component: u8,
+    width: u32,
+    height: &mut u32,
+    scale_factors: (f32, f32),
+) -> Option<LumaData> {
+    let color_key_mask = obj.stream.dict().get::<SmallVec<[u16; 4]>>(MASK)?;
+    let mut mask_data = vec![];
+
+    let components = get_components(samples, width, *height, color_space, bits_per_component)?;
+
+    for pixel in components.chunks_exact(color_space.num_components() as usize) {
+        let mut mask_val = 0;
+
+        for (component, min_max) in pixel.iter().zip(color_key_mask.chunks_exact(2)) {
+            if *component > min_max[1] || *component < min_max[0] {
+                mask_val = 255;
+            }
+        }
+
+        mask_data.push(mask_val);
+    }
+
+    fix_image_length(&mut mask_data, width, height, 0, &ColorSpace::device_gray())?;
+
+    Some(LumaData {
+        data: mask_data,
+        width,
+        height: *height,
+        interpolate: obj.interpolate,
+        one_bit: false,
+        scale_factors,
+    })
 }
 
 fn resolve_matte(
@@ -2235,6 +2373,74 @@ mod tests {
             out
         }
 
+        /// Exercise a failed reservation followed by two decodes of the same cached image.
+        fn packed_gray_attempts() -> (
+            Vec<crate::InterpreterWarning>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            usize,
+        ) {
+            use super::super::FAIL_BILEVEL_RESERVATION;
+            use crate::cache::DecodedImageCache;
+            use std::sync::Mutex;
+
+            let pdf = pdf(&[stream(
+                "/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1",
+                &[0xaf, 0x51],
+            )]);
+            let stream = pdf
+                .xref()
+                .get::<Stream<'_>>(ObjectIdentifier::new(1, 0))
+                .expect("image");
+            let warnings = Arc::new(Mutex::new(Vec::new()));
+            let sink: WarningSinkFn = {
+                let warnings = warnings.clone();
+                Arc::new(move |warning| warnings.lock().unwrap().push(warning))
+            };
+            let cache = Cache::new();
+            let decoded = DecodedImageCache::new();
+            let image = ImageXObject::new(
+                &stream,
+                |_| None,
+                &sink,
+                None,
+                &cache,
+                Some(&decoded),
+                false,
+                None,
+                None,
+            )
+            .expect("image object");
+            FAIL_BILEVEL_RESERVATION.with(|fail| fail.set(true));
+            assert!(image.decoded_raster(None).is_none());
+            let first_warnings = warnings.lock().unwrap().clone();
+            let gray = || image.decoded_raster(None).map(|image| match image.image {
+                ImageData::Luma(luma) => luma.data,
+                ImageData::Rgb(_) => panic!("expected grayscale data"),
+            });
+            let retried = gray();
+            let cached = gray();
+            (first_warnings, retried, cached, decoded.decodes())
+        }
+
+        #[test]
+        fn packed_gray_allocation_failure_reports_image_omission() {
+            let (warnings, _, _, _) = packed_gray_attempts();
+            assert!(matches!(
+                warnings.as_slice(),
+                [crate::InterpreterWarning::ImageDecodeFailure]
+            ));
+        }
+
+        #[test]
+        fn packed_gray_allocation_failure_retries_then_caches() {
+            let (_, retried, cached, decodes) = packed_gray_attempts();
+            let expected = vec![255, 0, 255, 0, 0, 255, 0, 255];
+            assert_eq!(retried, Some(expected.clone()));
+            assert_eq!(cached, Some(expected));
+            assert_eq!(decodes, 2);
+        }
+
         /// The RGB that object 1 of `objects`, an image, decodes to.
         fn decode(objects: &[Vec<u8>]) -> Vec<u8> {
             let pdf = pdf(objects);
@@ -2242,7 +2448,7 @@ mod tests {
             let sink: WarningSinkFn = Arc::new(|_| {});
             let cache = Cache::new();
             let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
-            match decode_raster(&image, None).expect("decoded").image {
+            match decode_raster(&image, None, &mut false).expect("decoded").image {
                 ImageData::Rgb(rgb) => rgb.data,
                 ImageData::Luma(luma) => luma.data.iter().flat_map(|&v| [v; 3]).collect(),
             }
@@ -2421,7 +2627,7 @@ mod tests {
             let cache = Cache::new();
             let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
             let plate = Plate { ink: Ink::Black, overprint: false, simulation: None, spots_as_process };
-            match decode_raster(&image.for_plate(&plate), None).expect("decoded").image {
+            match decode_raster(&image.for_plate(&plate), None, &mut false).expect("decoded").image {
                 ImageData::Rgb(rgb) => rgb.data,
                 ImageData::Luma(luma) => luma.data.iter().flat_map(|&v| [v; 3]).collect(),
             }

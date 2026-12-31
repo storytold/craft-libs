@@ -32,7 +32,7 @@ fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
 /// install. `#[command(prefix = "..", scope = "..")]` on the enum gives the id prefix and the scope (the
 /// application scope without one); `#[command(story)]` marks a story's set, which only an install that shows stories
 /// loads (the gallery, the story fixtures), so its keys never reach an app. The prefix is one lower-camel segment naming the set's type, and ids are
-/// `prefix.variant_name`. Each variant takes `label`, `icon`, `kind`, `modal`, `edit` (the `EditCommand` a focused component takes the command as), `default`, `path` and `alias`.
+/// `prefix.variant_name`, or the variant's own `id = "prefix.segment"`. Each variant takes `label`, `icon`, `kind`, `modal`, `edit` (the `EditCommand` a focused component takes the command as), `default`, `path` and `alias`.
 #[proc_macro_derive(CommandSet, attributes(command))]
 pub fn derive_command_set(input: TokenStream) -> TokenStream {
     expanded(command_set::derive(input.into()))
@@ -119,7 +119,9 @@ pub fn derive_memo_props(input: TokenStream) -> TokenStream {
 
 /// Writes `ComponentStyle` from `#[style(surface)]`, `#[style(focus)]` and `#[style(metrics)]` fields (one each),
 /// any number of `#[style(text)]` (`TextLook`) and `#[style(icon)]` (`IconLook`) fields, and
-/// `#[style(variants = [..])]` on the type.
+/// `#[style(variants = [..])]` on the type. `#[style(focus)]` also goes on each colour (`StyleColor`, `Stateful<StyleColor>`,
+/// `ResizeLineLook`) a component draws a focus mark of its own in; a `FocusLook` without it is a ring the component draws
+/// itself. The derive knows both by the name of the type, so these fields name it, not an alias.
 #[proc_macro_derive(ComponentStyle, attributes(style))]
 pub fn derive_component_style(input: TokenStream) -> TokenStream {
     expanded(style::derive(input.into()))

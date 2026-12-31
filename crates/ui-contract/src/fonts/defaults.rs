@@ -44,11 +44,11 @@ macro_rules! bytes {
 /// The names of the suite's interface faces among the default faces.
 pub(super) const SUITE_FACES: [&str; 2] = ["Inter-Regular", "Inter-SemiBold"];
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(feature = "egui_fonts", target_arch = "wasm32")))]
 static HACK: &[u8] = embedded!("Hack-Regular");
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(feature = "egui_fonts", target_arch = "wasm32")))]
 static EGUI_ICONS: &[u8] = embedded!("egui-icons");
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(feature = "egui_fonts", target_arch = "wasm32")))]
 static UBUNTU_LIGHT: &[u8] = embedded!("Ubuntu-Light");
 #[cfg(not(target_arch = "wasm32"))]
 static NOTO_EMOJI: &[u8] = embedded!("NotoEmoji-Regular");
@@ -59,11 +59,11 @@ static INTER_REGULAR: &[u8] = embedded!("Inter-Regular");
 #[cfg(not(target_arch = "wasm32"))]
 static INTER_SEMIBOLD: &[u8] = embedded!("Inter-SemiBold");
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "egui_fonts")))]
 static HACK: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("Hack-Regular")));
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "egui_fonts")))]
 static EGUI_ICONS: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("egui-icons")));
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "egui_fonts")))]
 static UBUNTU_LIGHT: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("Ubuntu-Light")));
 #[cfg(target_arch = "wasm32")]
 static NOTO_EMOJI: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("NotoEmoji-Regular")));
@@ -89,33 +89,44 @@ fn inflate(deflated: &[u8]) -> Vec<u8> {
     }
 }
 
-/// One face of a set of definitions: its name, its inflated bytes and egui's scale for it.
-type Face = (&'static str, &'static [u8], f32);
+/// One face of a set of definitions: its name and its data at egui's scale for it; `None` when it is unavailable.
+type Face = (&'static str, Option<FontData>);
+
+/// The font `name` of the inflated `bytes` at `scale`; `None` with a log line when they are empty.
+fn font_data(name: &str, bytes: &'static [u8], scale: f32) -> Option<FontData> {
+    if bytes.is_empty() {
+        log::error!("egui default font {name} is unavailable");
+        return None;
+    }
+    Some(FontData::from_static(bytes).tweak(FontTweak { scale, ..Default::default() }))
+}
 
 /// egui's own default faces, with the scale egui gives each.
 ///
 /// The Inter statics are read only by [`deflated_default_definitions`], never here, so a build that asks for these
 /// alone inflates and links none of the Inter bytes.
+#[cfg(not(feature = "egui_fonts"))]
 fn egui_faces() -> [Face; 3] {
-    [
-        ("Hack", bytes!(HACK), 1.0),
-        ("Ubuntu-Light", bytes!(UBUNTU_LIGHT), 1.0),
-        // The handful of icons in `egui::special_emojis`, which no platform font has.
-        ("egui-icons", bytes!(EGUI_ICONS), 0.90),
-    ]
+    // egui-icons has the handful of icons in `egui::special_emojis`, which no platform font has.
+    [("Hack", bytes!(HACK), 1.0), ("Ubuntu-Light", bytes!(UBUNTU_LIGHT), 1.0), ("egui-icons", bytes!(EGUI_ICONS), 0.90)]
+        .map(|(name, bytes, scale)| (name, font_data(name, bytes, scale)))
 }
 
-/// Definitions of `faces` (a face whose copy didn't inflate is left out) with each family of `families` holding those
-/// of its names that exist.
-fn definitions(faces: &[Face], families: &[(FontFamily, &[&str])]) -> FontDefinitions {
+/// egui's own default faces, as its `default_fonts` has them.
+#[cfg(feature = "egui_fonts")]
+fn egui_faces() -> [Face; 3] {
+    let mut egui = FontDefinitions::default().font_data;
+    ["Hack", "Ubuntu-Light", "egui-icons"].map(|name| (name, egui.remove(name).map(Arc::unwrap_or_clone)))
+}
+
+/// Definitions of `faces` (an unavailable face is left out) with each family of `families` holding those of its names
+/// that exist.
+fn definitions(faces: impl IntoIterator<Item = Face>, families: &[(FontFamily, &[&str])]) -> FontDefinitions {
     let mut fonts = FontDefinitions::empty();
-    for &(name, bytes, scale) in faces {
-        if bytes.is_empty() {
-            log::error!("egui default font {name} is unavailable");
-            continue;
+    for (name, data) in faces {
+        if let Some(data) = data {
+            fonts.font_data.insert(name.to_owned(), Arc::new(data));
         }
-        let data = FontData::from_static(bytes).tweak(FontTweak { scale, ..Default::default() });
-        fonts.font_data.insert(name.to_owned(), Arc::new(data));
     }
     for (family, names) in families {
         let chain = names.iter().filter(|n| fonts.font_data.contains_key(**n)).map(|n| (*n).to_owned()).collect();
@@ -129,16 +140,18 @@ fn definitions(faces: &[Face], families: &[(FontFamily, &[&str])]) -> FontDefini
 /// tweaks and family order. Every font stack starts from these, so an app that supplies no face of its own draws in
 /// the suite's. The web build stores the faces deflated, for builds without egui's `default_fonts` (the web size gate),
 /// and desktop builds embed them uncompressed; this crate's build script makes the copies from `fonts/inter` and
-/// `epaint_default_fonts`. An app that installs its own interface face asks for [`deflated_egui_definitions`] instead.
+/// `epaint_default_fonts`. With the crate feature `egui_fonts`, egui's faces come from egui's `default_fonts` instead, so
+/// an app that builds egui with it has one copy of them. An app that installs its own interface face asks for
+/// [`deflated_egui_definitions`] instead.
 ///
 /// This is the starting point of [`UiFonts`](super::UiFonts), which keeps these defaults and adds the app's faces to
 /// them. Install the definitions yourself with [`load`](super::load) only to bypass `UiFonts`.
 pub fn deflated_default_definitions() -> FontDefinitions {
-    let [hack, ubuntu, icons] = egui_faces();
-    let faces = [("Inter-Regular", bytes!(INTER_REGULAR), 1.0), ("Inter-SemiBold", bytes!(INTER_SEMIBOLD), 1.0), hack, ubuntu, icons];
+    let inter = [("Inter-Regular", bytes!(INTER_REGULAR)), ("Inter-SemiBold", bytes!(INTER_SEMIBOLD))]
+        .map(|(name, bytes)| (name, font_data(name, bytes, 1.0)));
     // egui 0.37's family order: egui-icons last, as a fallback.
     definitions(
-        &faces,
+        inter.into_iter().chain(egui_faces()),
         &[
             (FontFamily::Monospace, &["Hack", "Ubuntu-Light", "egui-icons"]),
             (FontFamily::Proportional, &["Inter-Regular", "Ubuntu-Light", "egui-icons"]),
@@ -174,7 +187,7 @@ pub fn deflated_default_definitions() -> FontDefinitions {
 /// ```
 pub fn deflated_egui_definitions() -> FontDefinitions {
     definitions(
-        &egui_faces(),
+        egui_faces(),
         &[(FontFamily::Monospace, &["Hack", "Ubuntu-Light", "egui-icons"]), (FontFamily::Proportional, &["Ubuntu-Light", "egui-icons"])],
     )
 }
@@ -183,19 +196,11 @@ pub fn deflated_egui_definitions() -> FontDefinitions {
 /// app that builds egui without `default_fonts`. The web build's stored copy is deflated, and an app that never calls this links
 /// none of its bytes. `None` when the copy doesn't inflate.
 pub fn noto_emoji() -> Option<FontData> {
-    emoji_face("NotoEmoji-Regular", bytes!(NOTO_EMOJI), 0.81)
+    font_data("NotoEmoji-Regular", bytes!(NOTO_EMOJI), 0.81)
 }
 
 /// egui's `emoji-icon-font` (a few pictographs Noto Emoji lacks) at egui's own scale, for
 /// [`UiFonts::app_face`](super::UiFonts::app_face). `None` when the copy doesn't inflate.
 pub fn emoji_icon_font() -> Option<FontData> {
-    emoji_face("emoji-icon-font", bytes!(EMOJI_ICON_FONT), 0.90)
-}
-
-fn emoji_face(name: &str, bytes: &'static [u8], scale: f32) -> Option<FontData> {
-    if bytes.is_empty() {
-        log::error!("egui default font {name} is unavailable");
-        return None;
-    }
-    Some(FontData::from_static(bytes).tweak(FontTweak { scale, ..Default::default() }))
+    font_data("emoji-icon-font", bytes!(EMOJI_ICON_FONT), 0.90)
 }

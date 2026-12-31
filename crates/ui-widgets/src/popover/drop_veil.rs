@@ -20,8 +20,9 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropVeilStyle {
+    /// The padding around the content the veil covers, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop veil reports: its response and the files dropped on it in this pass.
@@ -51,6 +52,7 @@ type FileFilter = Arc<dyn Fn(&OsFile) -> bool + Send + Sync>;
 pub struct WholeWindow {
     rect: Rect,
     positional: bool,
+    marked: bool,
     under_modal: bool,
     accepting: Option<FileFilter>,
 }
@@ -58,13 +60,21 @@ pub struct WholeWindow {
 impl WholeWindow {
     /// A target over the window, marked with `rect` while files hover.
     pub fn new(rect: Rect) -> Self {
-        WholeWindow { rect, positional: false, under_modal: false, accepting: None }
+        WholeWindow { rect, positional: false, marked: true, under_modal: false, accepting: None }
     }
 
     /// Waits for the pointer so a more specific target can take the drop at that position.
     #[must_use]
     pub fn positional(mut self) -> Self {
         self.positional = true;
+        self
+    }
+
+    /// Shows no mark while files hover: for a window whose only drop target is this one, where an outline round the
+    /// whole window would say nothing.
+    #[must_use]
+    pub fn unmarked(mut self) -> Self {
+        self.marked = false;
         self
     }
 
@@ -101,7 +111,7 @@ impl WindowDropTarget<OsFiles> for WholeWindow {
     }
 
     fn mark(&self, _drop: &OsFiles) -> DropMark {
-        DropMark::Into(self.rect)
+        if self.marked { DropMark::Into(self.rect) } else { DropMark::None }
     }
 
     fn under_modal(&self) -> bool {
@@ -190,7 +200,7 @@ impl Component for DropVeil {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let held = drag::active::<OsFiles>(cx.ui.ctx()).is_some_and(|files| !files.files.is_empty());
         self.card = held.then(|| {
-            let size = cx.child("card", &mut StatusCard::new(cx.label()), Proposal::Width(rect.width()));
+            let size = cx.built_child("card", StatusCard::new(cx.label()), Proposal::Width(rect.width()));
             Rect::from_center_size(rect.center(), size)
         });
     }

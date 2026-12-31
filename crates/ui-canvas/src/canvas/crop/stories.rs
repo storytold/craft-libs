@@ -171,7 +171,7 @@ fn scan_photo(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
-/// The frame hidden: nothing shows over the picture, and a press anywhere draws a new frame.
+/// The frame hidden: nothing shows over the picture, a drag anywhere draws a new frame and a click asks for this one.
 #[story(CropOverlay<'static>, covers = [Default])]
 fn hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (rect, rect_at) = data.value_at("crop", CropBox::upright(StoryDocument::STANDARD.rect()));

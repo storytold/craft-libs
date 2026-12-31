@@ -5,9 +5,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
-use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, sample};
-use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
-use craft_theme::Srgba;
+use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, nudge_midpoint, sample};
+use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop};
+use craft_color_ui::ui::gradient::{StopDrop, StopFields, StopRef, StopRow, StopRows};
+use craft_theme::{Contrast, Mode, Srgba};
 use craft_ui::contract::Bind;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
@@ -102,6 +103,37 @@ fn the_default_sampler_bends_each_segment_to_its_midpoint_and_splits_alpha_by_la
     assert_eq!(sample(&stops, StopRows::Split, 0.0).a, 1.0);
     // Combined: the colours' alpha.
     assert_eq!(sample(&stops, StopRows::Combined, 0.0).a, 0.0);
+}
+
+#[trial]
+fn a_ramp_draws_the_half_mix_of_a_midpoint_stored_at_the_next_stop() {
+    let mut stops = red_to_blue();
+    stops.color[0].midpoint = 1.0;
+    let colors = GradientRamp::colors(&stops, &|stops: &GradientStops, at: f32| sample(stops, StopRows::Split, at));
+    let half: Vec<_> = colors.iter().filter(|(at, _)| (at - 0.99).abs() < 1e-5).collect();
+    assert_eq!(half.len(), 1, "one sample where the segment mixes half and half");
+    assert!((half[0].1.r - 0.5).abs() < 1e-3 && (half[0].1.b - 0.5).abs() < 1e-3, "{half:?}");
+
+    // A half mix and a nearby stop each have their own sample in either row.
+    let mut close_pair = GradientStops::new(vec![ColorStop::new(0.5, RED).with_midpoint(1.0), ColorStop::new(0.505, BLUE)]);
+    let assert_near = |stops: &GradientStops, stop: f32, half_mix: f32| {
+        let colors = GradientRamp::colors(stops, &|_: &GradientStops, at: f32| Srgba::rgb(at, 0.0, 0.0));
+        let samples: Vec<_> = colors.iter().map(|(at, _)| *at).filter(|at| (at - stop).abs() < 1e-3).collect();
+        for expected in [stop, half_mix] {
+            assert!(samples.iter().any(|at| (at - expected).abs() < 1e-6), "expected a sample at {expected}, found {samples:?}");
+        }
+    };
+    assert_near(&close_pair, 0.505, 0.5 + 0.99 * 0.005);
+    close_pair.color[1].location = 1.0;
+    close_pair.color[0].location = 0.0;
+    close_pair.opacity = vec![OpacityStop::new(0.0, 0.0), OpacityStop::new(0.99005, 1.0), OpacityStop::new(1.0, 0.0)];
+    assert_near(&close_pair, 0.99005, 0.99);
+
+    // A sampler of the app's own can turn at the stored midpoint.
+    stops.color[0].midpoint = 0.001;
+    let colors = GradientRamp::colors(&stops, &|_: &GradientStops, at: f32| Srgba::rgb(at, 0.0, 0.0));
+    let turns: Vec<f32> = colors.iter().map(|(at, _)| *at).filter(|at| *at > 0.0 && *at < 0.0125).collect();
+    assert_eq!(turns, [0.001, 0.01]);
 }
 
 /// What the editor reported, pass by pass.
@@ -503,4 +535,34 @@ fn a_disabled_editor_dims_its_ramp_and_keeps_its_hues() {
     assert!(strongest(&dim_red) < strongest(&red), "the disabled ramp's red {dim_red:?} is dimmer than the enabled {red:?}");
     assert!(strongest(&dim_blue) < strongest(&blue), "the disabled ramp's blue {dim_blue:?} is dimmer than the enabled {blue:?}");
     assert!(!dim_red.is_empty() && !dim_blue.is_empty(), "the disabled ramp keeps a red and a blue end");
+}
+
+/// A midpoint moves by a finite step alone, and not where its diamond already is at the end.
+#[trial]
+fn a_midpoint_takes_no_step_that_moves_nothing() {
+    let after = |start: f32, by: f32| {
+        let mut stops = red_to_blue();
+        stops.color[0].midpoint = start;
+        let rules = StopRules::default().midpoint_range(0.0..=1.0);
+        nudge_midpoint(&stops, StopRow::Color, 0, by, &rules).map(|(stops, _)| stops.color[0].midpoint)
+    };
+    assert_eq!([f32::INFINITY, f32::NEG_INFINITY, f32::NAN].map(|by| after(0.25, by)), [None; 3]);
+    assert_eq!(after(0.25, 0.25), Some(0.5));
+    assert_eq!([after(1.0, 0.01), after(0.0, -0.01)], [None; 2]);
+}
+
+/// The edge of a disabled editor's ramp is a broken line at high contrast, and a whole one at standard contrast.
+#[trial]
+fn a_disabled_editor_has_a_broken_ramp_edge_at_high_contrast() {
+    let lines = |enabled: bool, contrast: Contrast| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = red_to_blue();
+            let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops)).fields(false).enabled(enabled).show(ui);
+        });
+        fixture.theme(Mode::Dark, contrast).settle();
+        fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::Path(path) if !path.closed && path.points.len() == 2)).count()
+    };
+    let whole = lines(true, Contrast::High);
+    assert!(lines(false, Contrast::High) > whole + 4, "a dash along every side of the ramp at least");
+    assert_eq!(lines(false, Contrast::Standard), lines(true, Contrast::Standard));
 }
