@@ -238,8 +238,9 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   support isn't included in this build"). iPhone and Mac photos decode with `heic-rs` (pure Rust, no `unsafe`):
   single pictures and grid-tiled photos, 8 to 12 bits, auxiliary alpha, ICC, EXIF and XMP. The
   container's `irot`/`imir`/`clap` are applied and EXIF Orientation is rewritten to 1 (HEIF's EXIF
-  tag only repeats the container's, and applying both would turn the photo twice). Grayscale
-  decodes to RGB. Image sequences, overlays and identity derivations, multilayer HEVC and some
+  tag only repeats the container's, and applying both would turn the photo twice). A `clap` that is
+  below one pixel on a side or reaches outside the image crops nothing; the other transforms still
+  apply. Grayscale decodes to RGB. Image sequences, overlays and identity derivations, multilayer HEVC and some
   4:2:2/4:4:4 streams return `CodecError::Unsupported` or `Malformed`, never wrong pixels. Writing
   needs an HEVC encoder and every mature one is C, so HEIF is listed in `ASYMMETRIC_EXCEPTIONS`.
 * **AVIF.** Encoding uses `ravif`, which is pure Rust, behind the non-default `avif` feature.
@@ -248,6 +249,8 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   one `av01` image or a `grid`, 8/10/12-bit, 4:2:0/4:2:2/4:4:4/monochrome, the `nclx` colour (or
   the sequence header's) and an ICC profile, an `auxl` alpha plane (`prem` too), the Exif and XMP
   items, and `clap`/`irot`/`imir`, which are applied unless `keep_orientation` is set, as for HEIF.
+  A `clap` that is below one pixel on a side, or that ends half a pixel or more outside the image,
+  crops nothing; the other transforms still apply.
   PQ and HLG open as linear light in F32, as HEIF does. Image sequences (animated AVIF), depth and
   gain-map auxiliary images and layered progressive images aren't read. It is bounded like the
   other decoders: the `Limits` are checked against the declared size before any picture decodes,
@@ -308,10 +311,14 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   RATIONAL values in place, ResolutionUnit set to 2, an entry that can't be rewritten removed
   from IFD0 without moving any other data. IFD1 (the thumbnail's) is left as it is.
 * **Resolution without decoding** (module `resolution_probe`): `file_resolution(bytes)` reads
-  the pixels per inch a JPEG, PNG, WebP, BMP or classic TIFF records from its headers alone, for
-  placing a picture at its physical size before (or without) decoding it. JPEG, PNG, WebP and
-  TIFF answer as `decode` would; BMP reads the info header's pixels per metre. Values outside
-  1–100 000 ppi count as none.
+  pixels per inch from the metadata of a JPEG, PNG, WebP, BMP, TIFF or BigTIFF without decoding
+  pixels, so you can place a picture at its physical size. JPEG uses the same sources as `decode`.
+  PNG reads `pHYs` or falls back to `eXIf`, which it can also find after the image data. WebP
+  reads `EXIF`. The probe skips XMP in both PNG and WebP. TIFF reads the page that `decode`
+  opens, and BMP reads the info header's pixels per meter. The axes are those of the upright image. Values
+  outside 1–100 000 ppi count as none. For an image decoded with your own `Limits`, call
+  `file_resolution_with(bytes, &limits)`: the WebP decoder leaves out an `EXIF` chunk over
+  `max_alloc` and does not turn the image by it.
 * **JPEG**
   * 8-bit only. Neither decoder backend supports 12-bit.
   * A file cut off inside its image data decodes leniently (a baseline JPEG's missing rows come
@@ -342,8 +349,14 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   * Every directory is reachable: `tiff_info` lists the main IFD chain and its SubIFDs (tag 330)
     with each page's size, kind (page, reduced-resolution copy, mask), storage, InkSet and
     ExtraSamples, walked with a seen-set, a depth limit and a 10 000-directory cap;
-    `decode_tiff_page` opens any of them.
+    `decode_tiff_page` opens any of them. The ExtraSamples listed for all pages together are
+    limited to the file's length in bytes plus 4 194 304; a page whose values do not fit in what is
+    left is listed without them and `complete` is `false`.
     `decode` opens the first full-resolution page, like Photoshop (thumbnails are skipped).
+    `tiff_default_page` gives that page's index and directory offset without reading the
+    directories after it, or the first directory's when `tiff_info` lists no full-resolution page
+    with a size. `tiff_directory_resolution` reads the resolution of the directory at an offset.
+    A directory without a readable YResolution has its XResolution on both axes.
   * Banded decoding: the image is allocated once at its final size and each strip or row of
     tiles is decoded straight into it, in parallel on native targets, with at most one
     strip/tile-sized scratch buffer per worker (30 MP RGB8: Deflate 345 → 32 ms, LZW 428 → 43
@@ -367,7 +380,10 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
     many parts exist. `exr_info` lists every part (name, view, size, channels, deep/tiled)
     without decoding pixels, and `decode_exr_part` decodes a chosen one. Deep parts stay
     with the deep decoder: a file that has any is refused here with a pointer to it.
-  * Reads at full resolution, from the data window.
+  * Reads at full resolution. A part whose data window lies inside a larger display window opens
+    at the display window's size. `Limits::max_alloc` counts that image at its own channels and
+    sample size. `exr_info` still reports the display window. `exr_info`, `decode_exr_channels`
+    and `decode_cryptomatte` do not count the display window against the limits.
   * Channel names are matched by suffix, so `layer.R` counts as `R`.
   * Subsampled channels are unsupported.
   * Cryptomatte layers (specification 1.2, as written by Arnold, V-Ray, Redshift, Mantra/Karma

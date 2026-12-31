@@ -24,15 +24,17 @@ craft-atomic = { workspace = true }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-settings = { workspace = true }
+log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Only Linux and the BSDs probe a Wayland compositor; everywhere else the frame is the OS's.
-# `caps_lock` reads the XKB lock state of an X11 window (XWayland included) over x11rb, and `native::X11Window` marks a
-# floating window as the main window's, whose handle `raw-window-handle` gives.
+# On X11 (XWayland included), over x11rb: `caps_lock` reads the XKB lock state, `system::SystemWindows` the
+# window manager's order of the windows, a `system::RectsWindow` is cut to its rects and lets the pointer through
+# (`shape`), and `native::X11Window` marks a floating window as the main window's, whose handle `raw-window-handle` gives.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 wayland-client = "0.31"
-x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
+x11rb = { version = "0.13", default-features = false, features = ["shape", "xkb"] }
 raw-window-handle = "0.6"
 
 # `watch_caps_lock` (feature `wayland`); craft-wayland holds the `unsafe` calls.
@@ -41,21 +43,22 @@ craft-wayland = { workspace = true, optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 # `mac::set_movable` (`NSWindow.movable`), `mac::measure` (button frames, OS version), `system::SystemWindows`
-# (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen, `CGEventSourceKeyState` for a key),
-# `system::ListingWindows` (`NSScreen`'s visible frames), `native_menu` (muda menus, AppKit titles).
+# (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen, `CGEventSourceKeyState` for a key,
+# `NSApplication.orderedWindows`), `system::ListingWindows` (`NSScreen`'s visible frames), `native_menu` (muda menus,
+# AppKit titles).
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-appkit = { workspace = true, optional = true }
 muda = { version = "0.21.2", default-features = false, optional = true }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSApplicationScripting", "NSButton", "NSCell", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGRemoteOperation"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"], optional = true }
 
 # `caps_lock`: the toggle bit of the Caps Lock key, through winsafe's safe wrapper (the workspace forbids `unsafe`).
-# `win32`: the window procedure of an app-drawn frame and layered-window opacity; craft-win32 holds the `unsafe` calls,
-# `raw-window-handle` is the root window's handle from eframe.
+# `win32`: the window procedure of an app-drawn frame, layered-window opacity, rounded corners, and the picture window of a
+# `system::RectsWindow`; craft-win32 holds the `unsafe` calls, `raw-window-handle` is the root window's handle from eframe.
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["user", "gdi"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["user", "gdi", "dwm"] }
 craft-win32 = { workspace = true }
 raw-window-handle = "0.6"
 
@@ -74,7 +77,9 @@ required-features = ["appkit"]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSViewController"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay"] }
 
+# `craft_win32::screen_color` reads what a window shows.
 [target.'cfg(windows)'.dev-dependencies]
+craft-win32 = { workspace = true, features = ["testing"] }
 winsafe = { version = "0.0.29", default-features = false, features = ["gui"] }
 
 [lints]

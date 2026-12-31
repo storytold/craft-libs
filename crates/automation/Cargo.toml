@@ -53,6 +53,10 @@ web-time = "1.1"
 
 # The server, client, token files, profiler and trace.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The control token file, private and complete from the moment it has its name.
+craft-atomic = { workspace = true }
+# The server's connection places.
+craft-control-protocol = { workspace = true }
 getrandom = "0.3"
 hmac = "0.12"
 sha2 = { version = "0.10", default-features = false, features = ["std"] }

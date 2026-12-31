@@ -608,7 +608,14 @@ impl PsdFile {
 
     /// Decodes the merged image into planar big-endian samples.
     pub fn decode_merged(&self) -> Result<Vec<u8>> {
-        self.image_data.decode(&self.header)
+        self.decode_merged_within(MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::decode_merged`] with the caller's limit on the decoded bytes of all channels
+    /// together, in place of [`MAX_DECODED_BYTES`]. Parsing does not check a ZIP merged image
+    /// over [`MAX_DECODED_BYTES`], so a damaged one is an error here.
+    pub fn decode_merged_within(&self, max_bytes: u64) -> Result<Vec<u8>> {
+        self.image_data.decode_within(&self.header, max_bytes)
     }
 
     /// `true` if the merged image carries a transparency channel: its first extra channel, when

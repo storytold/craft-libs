@@ -152,17 +152,8 @@ impl FontStore {
         }
         let (builtin, issued, mut problems) = self.current_builtin(trust);
         problems.extend(report.finish(accepted));
-        let mut parts = vec![builtin];
-        for user in self.user_sources() {
-            match self.fetch_user(&user, cancel) {
-                Ok(index) => parts.push(index),
-                Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => {
-                    problems.push(SourceProblem { source: user.url.clone(), name: user.url.clone(), error: e.to_string(), kind: ProblemKind::Source })
-                }
-            }
-        }
-        Ok(Index::merge(parts).with_problems(problems).with_issued(issued))
+        let (users, user_problems) = self.fetch_users(cancel)?;
+        Ok(Index::merge(std::iter::once(builtin).chain(users)).with_problems(problems).with_problems(user_problems).with_issued(issued))
     }
 
     fn checked_within_interval(&self, now: u64) -> bool {

@@ -1035,6 +1035,51 @@ fn a_row_with_two_visible_conditions_needs_both_and_a_disabled_row_takes_no_inpu
     assert_ne!(fields.bool("locked"), Some(true), "the refused value is not set");
 }
 
+/// Automation can write a whole number with a zero fraction. A refused number row says which numbers it takes.
+#[trial]
+fn whole_number_rows_take_a_zero_fraction_and_a_refusal_names_the_range() {
+    let params = vec![
+        Param::new("rays", "Rays", ParamKind::int(Some(0), Some(50), 15)),
+        Param::new("copies", "Copies", ParamKind::int(Some(1), None, 1)),
+        Param::new("kernel", "Kernel", ParamKind::grid(4, 0)),
+        Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).numeric_range(0.0..=400.0),
+        Param::new("blur", "Blur", ParamKind::range(0.5, 9.5, 1.0, SliderScale::Linear)),
+        Param::new("below", "Below", ParamKind::int(None, Some(-1), -1)),
+        Param::new("any", "Any", ParamKind::int(None, None, 0)),
+        Param::new("size", "Size", ParamKind::number(Some(0.25), None, 1.0, 1.0, 2)),
+        Param::new("angle", "Angle", ParamKind::angle(0.0)),
+        Param::new("gutter", "Gutter", ParamKind::optional_number(0.0, 72.0, None, 12.0, 0)),
+        Param::new("channel", "Channel", ParamKind::channel(vec!["Red".to_owned(), "Green".to_owned()], 0)),
+    ];
+    let mut fields = DialogFields::new();
+    let mut set = |field: &str, value: serde_json::Value| set_param_field(&params, &mut fields, field, value);
+    assert_eq!(set("channel", json!(1.0)), Ok(()));
+    assert_eq!(set("copies", json!(9_007_199_254_740_991.0)), Ok(()), "the largest whole number with no float beside it");
+    assert!(set("copies", json!(9_007_199_254_740_992.0)).is_err());
+    assert_eq!(set("rays", json!(4.0)), Ok(()));
+    assert_eq!(set("kernel", json!([1.0, 2, -3.0, 0])), Ok(()));
+    for (field, value, range) in [
+        ("rays", json!(4.5), "a whole number from 0 to 50"),
+        ("rays", json!(51.0), "a whole number from 0 to 50"),
+        ("rays", json!(1e300), "a whole number from 0 to 50"),
+        ("copies", json!(0), "a whole number of at least 1"),
+        ("opacity", json!(401), "a number from 0 to 400"),
+        ("blur", json!(10), "a number from 0.5 to 9.5"),
+        ("below", json!(0), "a whole number of at most -1"),
+        ("any", json!("two"), "it takes a whole number"),
+        ("size", json!(0), "a number of at least 0.25"),
+        ("angle", json!(181), "a number from -180 to 180"),
+        ("gutter", json!(73), "a number from 0 to 72"),
+        ("channel", json!(2.0), "a whole number from 0 to 1"),
+    ] {
+        let refused = set(field, value.clone()).expect_err("the row refuses it");
+        assert!(refused.contains(field) && refused.ends_with(range), "{field} with {value}: {refused}");
+    }
+    assert!(set("kernel", json!([1.5, 0, 0, 0])).is_err(), "a cell with a fraction is refused");
+    assert_eq!(fields.get("rays"), Some(&FieldValue::Int(4)), "the row keeps an integer");
+    assert_eq!(fields.get("kernel"), Some(&FieldValue::Grid(vec![1, 2, -3, 0])));
+}
+
 // A row that resets its dependents removes them when its value changes, from the row or from automation before any
 // pass; the value it already holds keeps them.
 #[trial]
@@ -1482,6 +1527,18 @@ fn a_color_row_with_opacity_holds_four_components() {
     let kept = ParamDialog::remembered(&params, &written);
     assert_eq!(kept.get("fill"), Some(&FieldValue::Rgba([1.0, 0.0, 0.0, 1.0])), "a stored opaque color written as integers is kept");
     assert_eq!(kept.get("stroke"), None, "a stored opacity over 1 is dropped");
+}
+
+/// The value a number row commits for unreadable text is remembered as it is, outside the row's bounds too; any other
+/// value past the bounds is still dropped.
+#[trial]
+fn a_number_row_remembers_its_unreadable_value_outside_its_bounds() {
+    let row = || Param::new("factor", "Factor", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 1));
+    let mut fields = DialogFields::default();
+    fields.set("factor", FieldValue::Number(0.0));
+    assert_eq!(ParamDialog::remembered(&[row().unreadable_as(0.0)], &fields).number("factor"), Some(0.0), "the fallback is kept");
+    assert_eq!(ParamDialog::remembered(&[row().unreadable_as(3.0)], &fields).number("factor"), None, "another value past the bounds is dropped");
+    assert_eq!(ParamDialog::remembered(&[row()], &fields).number("factor"), None, "a row without the fallback drops it");
 }
 
 /// The opacity field beside a color row with opacity sets the alpha and keeps the color, held to 0 to 100 percent;
@@ -2229,6 +2286,26 @@ fn a_disabled_row_shows_its_disabled_value_and_keeps_its_own() {
     assert_eq!(ink(&fixture), Some(craft_behavior::Mixed::Same(false)), "enabled, it shows its own value again");
 }
 
+// A `blank_when_disabled` range row shows an empty field while it is disabled, and its kept value once enabled.
+#[trial]
+fn a_blank_when_disabled_range_row_is_empty_until_it_is_enabled() {
+    let params = vec![
+        Param::new("on", "On", ParamKind::bool(false)),
+        Param::new("bend", "Bend", ParamKind::range(-100.0, 100.0, 50.0, SliderScale::Linear)).enabled_when("on", true).blank_when_disabled(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("on", FieldValue::Bool(false)), ("bend", FieldValue::Number(50.0))])));
+    let mut fixture = rows(params, &values);
+    let shown = |fixture: &Fixture| {
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.tree().numeric_of(field.node).expect("a number field").value
+    };
+    assert_eq!(shown(&fixture), None, "disabled, the field is empty");
+    assert_eq!(values.borrow().number("bend"), Some(50.0), "the row keeps its value");
+    let on = fixture.by_label("On").expect("the switch");
+    fixture.click(&on).settle();
+    assert_eq!(shown(&fixture), Some(50.0), "enabled, it shows its value");
+}
+
 #[trial]
 fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_values() {
     for (whole, start, key, expected) in
@@ -2243,6 +2320,25 @@ fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_
         fixture.click(&field).settle();
         fixture.key(key, Modifiers::NONE).settle();
         assert_eq!(values.borrow().number("depth"), Some(expected), "{key:?} from {start}, whole={whole}");
+    }
+}
+
+/// A number row steps from the value as it is only when it opts in, and still stops at its bounds (photocraft#29457).
+#[trial]
+fn a_number_row_steps_from_the_value_as_it_is_when_it_opts_in() {
+    for (opted_in, start, key, expected) in [
+        (true, 101.0, Key::ArrowUp, 201.0),
+        (true, 12.5, Key::ArrowUp, 112.5),
+        (true, 50.0, Key::ArrowDown, 0.0),
+        (false, 101.0, Key::ArrowUp, 200.0),
+    ] {
+        let row = Param::number("width", "Width", start, 100.0, 1).bounds(Some(0.0), None);
+        let row = if opted_in { row.step_keeps_decimals() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Width").expect("the number row");
+        fixture.click(&field).key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("width"), Some(expected), "{key:?} from {start}, opted in: {opted_in}");
     }
 }
 
@@ -2569,6 +2665,34 @@ fn a_whole_only_length_popup_step_survives_coarse_stored_decimals() {
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     let shown = values.borrow().number("depth").expect("the stepped length") * 72.0;
     assert!((shown - 1.0).abs() < 1e-9, "the step stored one point: {shown}");
+}
+
+/// Remembering a whole-only length popup row, or setting it by automation, keeps the digits its edit stored: a
+/// whole number of points in an inch row reopens as that many points.
+#[trial]
+fn a_whole_only_length_popup_keeps_its_edits_digits_when_remembered_or_set() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    for (decimals, step, presses) in [(1, None, 1), (0, Some(1.0 / 72.0), 36)] {
+        let depth =
+            Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().decimals(decimals);
+        let depth = step.map_or(depth.clone(), |step| depth.step(step)).whole_only();
+        let params = vec![depth];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(0.0));
+        let mut fixture = rows(params.clone(), &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        for _ in 0..presses {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        let edited = values.borrow().number("depth").expect("the stepped length");
+        assert!((edited * 72.0 - f64::from(presses)).abs() < 1e-9, "decimals({decimals}): the edit stored {presses} pt: {edited}");
+        assert_eq!(ParamDialog::remembered(&params, &values.borrow()).number("depth"), Some(edited), "decimals({decimals}): remembered");
+        let mut set = DialogFields::new();
+        set_param_field(&params, &mut set, "depth", json!(edited)).expect("automation takes the edited length");
+        assert_eq!(set.number("depth"), Some(edited), "decimals({decimals}): automation");
+    }
 }
 
 #[trial]
@@ -3629,6 +3753,25 @@ fn an_extended_range_rounds_a_slider_stop_within_its_track() {
         let landed = values.borrow().number("offset").expect("the track click lands");
         assert!((1.0..=1.9).contains(&landed), "a slider edit stays on its track, popup={popup}: {landed}");
     }
+}
+
+/// A drag on the arrow of a popup slider ends on the track too: 1.9 would round to 2, which the row's wider range holds.
+#[trial]
+fn a_drag_on_a_popup_sliders_arrow_ends_within_its_track() {
+    let row = Param::new("offset", "Offset", ParamKind::range(0.6, 1.9, 1.0, SliderScale::Linear))
+        .arrow_step(1.0)
+        .decimals(0)
+        .typed_decimals(2)
+        .numeric_range(-10.0..=10.0)
+        .popup_slider();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![row], &values);
+    let arrow = fixture.by_label("Slider").expect("the popup arrow").center();
+    let landed = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("offset");
+    fixture.drag_hold_at(arrow, Vec2::new(400.0, 0.0));
+    assert_eq!(landed(&values), Some(1.9), "the drag stops at the track's end");
+    fixture.release_at(arrow + Vec2::new(400.0, 0.0)).settle();
+    assert_eq!(landed(&values), Some(1.9), "and its release stores that end");
 }
 
 /// A whole row stores an `Int` only where an `i64` holds the value: typing past that keeps the number, as automation does.

@@ -15,6 +15,7 @@ const NATIVE_ONLY: &[(&str, &str)] = &[
     ("artcraft-account", "native only: HTTPS through ring, the keychain and a lock file"),
     ("dialogs", "native only: rfd's folder picker and file paths"),
     ("font-subset", "native only: HarfBuzz's C++ builds with the target's C++ compiler"),
+    ("http-server", "native only: TCP sockets and getrandom without wasm support"),
     ("update", "native only: downloads and installs through getrandom without wasm support"),
 ];
 

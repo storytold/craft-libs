@@ -7,10 +7,10 @@ use std::sync::{Arc, OnceLock};
 use crate::clip::Rects;
 use crate::combine::{self, Combine, MAX_REGION_RECTS};
 use crate::dib::Rgba;
-use crate::geom::{Op, P};
+use crate::geom::{Op, P, lead_cubic};
 use crate::plusclip::STEPS_PER_POINT;
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, TA_UPDATECP, Text, align};
-use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, rop};
+use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, limits, rop};
 
 pub(crate) const MM_TEXT: u32 = 1;
 const MM_ISOTROPIC: u32 = 7;
@@ -406,20 +406,33 @@ pub(crate) enum Raw {
     /// `xf` maps the unit square onto the bitmap's place: `[a, b, c, d, e, f]` with
     /// `x' = a·x + c·y + e`, `y' = b·x + d·y + f`. `rect` is `[x, y, w, h]` of the same place when
     /// the mapping neither turns nor skews it, and the box around it when it does.
-    Bitmap { rect: [f64; 4], xf: [f64; 6], img: Rgba, region: RawClip },
+    Bitmap {
+        rect: [f64; 4],
+        xf: [f64; 6],
+        /// Bounds `[l, t, r, b]` from the original mapped corners, when available. Those of a turned
+        /// bitmap that crosses an EMF+ clip polygon are around what the polygon shows of it.
+        mapped_bounds: Option<[f64; 4]>,
+        img: Rgba,
+        region: RawClip,
+    },
     /// Text whose transform and clip are in device units.
     Text { text: Box<Text>, region: RawClip },
 }
 
 impl Raw {
+    pub(crate) fn lead_cubic(&mut self) {
+        if let Raw::Path { ops, .. } | Raw::Pattern { ops, .. } = self {
+            lead_cubic(ops);
+        }
+    }
+
     pub(crate) fn set_region(&mut self, region: RawClip) {
+        *self.region_mut() = region;
+    }
+
+    fn region_mut(&mut self) -> &mut RawClip {
         match self {
-            Raw::Path { region: slot, .. }
-            | Raw::Pattern { region: slot, .. }
-            | Raw::Bitmap { region: slot, .. }
-            | Raw::Text { region: slot, .. } => {
-                *slot = region;
-            }
+            Raw::Path { region, .. } | Raw::Pattern { region, .. } | Raw::Bitmap { region, .. } | Raw::Text { region, .. } => region,
         }
     }
 
@@ -463,7 +476,7 @@ pub(crate) struct Canvas {
     /// True once the file set the viewport extent itself (not the player, see [`Canvas::play_into`]).
     pub viewport_set: bool,
     saved: Vec<Saved>,
-    /// Bytes held by the items so far (path ops and pixels), capped at [`MAX_BYTES`].
+    /// Bytes held by the items so far (path ops and pixels), capped at [`MAX_BYTES`] a chunk.
     used: usize,
     /// Bytes retained outside the canvas (EMF+ objects and clips) that count against the same cap.
     held: usize,
@@ -567,9 +580,15 @@ impl Canvas {
         self.surface = clip::normalize(rect);
     }
 
-    /// True once the item cap is hit; the readers stop there and keep what they have.
+    /// True once the item cap is hit, where the readers stop and keep what they have, or the caller
+    /// has no more room.
     pub fn full(&self) -> bool {
-        self.full
+        self.full || limits::refused()
+    }
+
+    /// Stops the parse, for a player that has reached a limit of its own.
+    pub fn stop(&mut self) {
+        self.full = true;
     }
 
     /// Bytes the canvas has retained so far.
@@ -578,9 +597,26 @@ impl Canvas {
     }
 
     /// Records the bytes another part of the player retains, so the items and they stay within
-    /// [`MAX_BYTES`] together.
+    /// [`MAX_BYTES`] a chunk together. The parse stops when there is no room for them.
     pub fn hold(&mut self, bytes: usize) {
         self.held = bytes;
+        self.ask_room();
+    }
+
+    /// Stops the parse when the caller has no room for what the canvas and the player beside it hold.
+    fn ask_room(&mut self) {
+        self.ask_room_for(0);
+    }
+
+    /// [`Canvas::ask_room`] with `bytes` more, which a list is about to grow by. False when there is no
+    /// room.
+    fn ask_room_for(&mut self, bytes: usize) -> bool {
+        let items = limits::bytes_of::<Raw>(self.items.capacity());
+        let path = limits::bytes_of::<Op>(self.path.capacity());
+        let held = self.used.saturating_add(self.held).saturating_add(items).saturating_add(path);
+        let fits = limits::may_hold(held.saturating_add(bytes));
+        self.full |= !fits;
+        fits
     }
 
     /// Bytes retained outside the canvas that share its budget (see [`Canvas::hold`]).
@@ -589,18 +625,20 @@ impl Canvas {
         self.held
     }
 
-    /// Whether `cost` more bytes would take the canvas and what is held beside it past [`MAX_BYTES`].
+    /// Whether `cost` more bytes would take the canvas and what is held beside it past [`MAX_BYTES`]
+    /// a chunk.
     fn over_budget(&self, cost: usize) -> bool {
-        self.used.saturating_add(self.held).saturating_add(cost) > MAX_BYTES
+        self.used.saturating_add(self.held).saturating_add(cost) > limits::count(MAX_BYTES)
     }
 
     /// Adds `bytes` to what the canvas retains. False, with the parse stopped, when that is past
-    /// [`MAX_BYTES`].
+    /// [`MAX_BYTES`] a chunk or there is no room for them.
     pub fn charge(&mut self, bytes: usize) -> bool {
         if self.over_budget(bytes) {
             self.full = true;
         } else {
             self.used += bytes;
+            self.ask_room();
         }
         !self.full
     }
@@ -639,12 +677,31 @@ impl Canvas {
     }
 
     fn push(&mut self, raw: Raw) {
+        self.push_with(raw, Some);
+    }
+
+    fn push_with(&mut self, mut raw: Raw, bound: fn(Raw) -> Option<Raw>) {
+        raw.lead_cubic();
         match self.plus_clip.take() {
-            None => self.push_raw(raw),
+            None => {
+                if let Some(raw) = bound(raw) {
+                    self.push_raw(raw);
+                } else {
+                    self.full |= budget::empty();
+                }
+            }
             Some(c) => {
                 // Every item is held against each corner of the polygon.
                 if self.work(c.len()) {
+                    let had = raw.region().paths.len();
                     for r in crate::cliprect::clip_raw(raw, &c) {
+                        let Some(mut r) = bound(r) else { break };
+                        // A turned bitmap at an edge has the polygon as one more clip path, which the
+                        // bitmaps under the same polygon share.
+                        if let Some(own) = r.region_mut().paths.get_mut(had) {
+                            let Some(kept) = self.keep_clip(own.clone()) else { break };
+                            *own = kept;
+                        }
                         self.push_raw(r);
                     }
                     // The item may have gone for want of steps.
@@ -682,11 +739,13 @@ impl Canvas {
             }
         }
         .saturating_add(region_cost);
-        if self.items.len() >= MAX_ITEMS || self.over_budget(cost) {
+        if self.items.len() >= limits::count(MAX_ITEMS) || self.over_budget(cost) {
             self.full = true;
         } else {
             self.used += cost;
-            self.items.push(raw);
+            if self.ask_room_for(limits::growth(&self.items, 1)) {
+                self.items.push(raw);
+            }
         }
     }
 
@@ -820,12 +879,18 @@ impl Canvas {
 
     /// Pushes an item already in device units (a nested metafile's drawing).
     pub fn push_device(&mut self, raw: Raw) {
-        self.push(raw);
+        if matches!(&raw, Raw::Bitmap { region, .. } if !region.paths.is_empty()) {
+            // The outer polygon checks the original bounds before the nested clips shrink them.
+            self.push_with(raw, crate::cliprect::bound_nested_bitmap);
+        } else {
+            self.push(raw);
+        }
     }
 
     /// Fills logical `ops` with a ready-made tile, laid from the device origin.
     pub fn tile_shape(&mut self, ops: &[Op], tile: RawTile) {
-        let dev: Vec<Op> = ops.iter().map(|o| self.map_op(*o)).collect();
+        let mut dev: Vec<Op> = ops.iter().map(|o| self.map_op(*o)).collect();
+        lead_cubic(&mut dev);
         if dev.len() < 2 || self.hidden() || !self.work(tile.w * tile.h) {
             return;
         }
@@ -859,7 +924,8 @@ impl Canvas {
 
     /// [`Canvas::shade_shape`] for device ops inside `region`, with about `most` cells or fewer over
     /// the shape's box.
-    pub fn shade_device(&mut self, dev: Vec<Op>, even_odd: bool, region: RawClip, most: usize, shade: &dyn Fn(P) -> [u8; 4]) {
+    pub fn shade_device(&mut self, mut dev: Vec<Op>, even_odd: bool, region: RawClip, most: usize, shade: &dyn Fn(P) -> [u8; 4]) {
+        lead_cubic(&mut dev);
         let Some(area) = self.shaded_box(&dev) else { return };
         let (width, height) = (area[2] - area[0], area[3] - area[1]);
         let side = width.max(height);
@@ -1071,6 +1137,7 @@ impl Canvas {
         let ops = std::mem::take(&mut self.path);
         self.in_path = false;
         self.combine_clip(RawClipPath::new(ops, self.even_odd), mode);
+        self.ask_room();
     }
 
     /// Combines the clip with one shape. A combination that cannot be worked out leaves the clip as
@@ -1242,7 +1309,8 @@ impl Canvas {
     /// ABORTPATH: closes and discards the path bracket.
     pub fn abort_path(&mut self) {
         self.in_path = false;
-        self.path.clear();
+        self.path = Vec::new();
+        self.ask_room();
     }
 
     /// SETMITERLIMIT. Limits below 1 are invalid and ignored, as GDI does.
@@ -1522,10 +1590,15 @@ impl Canvas {
     }
 
     fn push_path_ops(&mut self, ops: impl IntoIterator<Item = Op>) {
+        let most = limits::count(MAX_PATH_OPS);
         for op in ops {
-            if self.path.len() >= MAX_PATH_OPS {
+            if self.path.len() >= most {
                 self.truncated_inside = true;
-                return;
+                break;
+            }
+            let growth = limits::growth(&self.path, 1);
+            if growth > 0 && !self.ask_room_for(growth) {
+                break;
             }
             self.path.push(op);
         }
@@ -1541,6 +1614,7 @@ impl Canvas {
         if self.in_path {
             return self.push_path_ops(dev);
         }
+        lead_cubic(&mut dev);
         if self.mix_skips(fill) || dev.len() < 2 {
             return;
         }
@@ -1603,8 +1677,8 @@ impl Canvas {
     }
 
     pub fn begin_path(&mut self) {
+        self.abort_path();
         self.in_path = true;
-        self.path.clear();
     }
 
     pub fn end_path(&mut self) {
@@ -1630,15 +1704,16 @@ impl Canvas {
     /// way round what is filled.
     pub fn paint_path(&mut self, fill: bool, stroke: bool) {
         let mut ops = std::mem::take(&mut self.path);
+        lead_cubic(&mut ops);
         if fill && stroke {
             ops = close_figures(ops);
         }
-        if self.mix_skips(fill) || ops.len() < 2 {
-            return;
+        if !self.mix_skips(fill) && ops.len() >= 2 {
+            let fill = if fill { self.fill_paint() } else { None };
+            let stroke = if stroke { self.stroke_pen() } else { None };
+            self.push_shape(ops, fill, stroke);
         }
-        let fill = if fill { self.fill_paint() } else { None };
-        let stroke = if stroke { self.stroke_pen() } else { None };
-        self.push_shape(ops, fill, stroke);
+        self.ask_room();
     }
 
     /// Fills a logical rectangle `[l, t, r, b]` with the current brush (PATBLT, PATCOPY blits).
@@ -1891,7 +1966,7 @@ impl Canvas {
         let (y0, y1) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
         let dev = if xf[1] == 0.0 && xf[2] == 0.0 { dev } else { [x0, y0, x1 - x0, y1 - y0] };
         let was_full = self.full;
-        self.push(Raw::Bitmap { rect: dev, xf, img, region: RawClip::default() });
+        self.push(Raw::Bitmap { rect: dev, xf, mapped_bounds: Some([x0, y0, x1, y1]), img, region: RawClip::default() });
         // A bitmap the item or byte limit refuses is counted once, however many pieces a clip cuts it into.
         if self.full && !was_full {
             self.drop_image();
@@ -1975,15 +2050,17 @@ pub(crate) fn hatch_tile(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>) -> Option
     hatch_tile_inner(style, fg, bg, false)
 }
 
-/// An 8×8 GDI+ tile for the six basic and twelve percentage HatchStyle values. Percentage styles
-/// use a Bayer tile with the specified foreground coverage. Other GDI+ styles still use the
-/// fallback in `emfplus::Painter::fill` until their patterns have been mapped.
+/// An 8×8 GDI+ tile for the HatchStyle values whose pattern the public documentation gives: the six
+/// basic styles, the twelve percentage styles, and the lines, grids and checkerboards of
+/// [`emfplus_line_hatch`]. Percentage styles use a Bayer tile with the specified foreground coverage.
+/// The other GDI+ styles are only named after what they resemble, and use the fallback in
+/// `emfplus::Painter::fill`.
 pub(crate) fn emfplus_hatch_tile(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>) -> Option<Vec<u8>> {
     hatch_tile_inner(style, fg, bg, true)
 }
 
 fn hatch_tile_inner(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>, gdi_plus: bool) -> Option<Vec<u8>> {
-    if style > if gdi_plus { 17 } else { 5 } {
+    if style > 5 && !gdi_plus {
         return None;
     }
     // An 8×8 Bayer matrix keeps percentage hatches evenly distributed in a small, repeatable
@@ -2014,12 +2091,45 @@ fn hatch_tile_inner(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>, gdi_plus: bool
                     let count = (PERCENT[(style - 6) as usize] * 64 + 50) / 100;
                     u32::from(BAYER[y as usize][x as usize]) < count
                 }
+                _ if gdi_plus => emfplus_line_hatch(style, x, y)?,
                 _ => return None,
             };
             px.extend(if on { fg } else { bg.unwrap_or([0, 0, 0, 0]) });
         }
     }
     Some(px)
+}
+
+/// Whether the pixel at (`x`, `y`) of the 8×8 tile of a GDI+ hatch style is in the foreground, for the
+/// styles that the documentation gives as lines spaced 50 or 75 percent closer than the basic ones
+/// (8 pixels apart, 1 wide) or two or three times as wide, a grid of such lines, diagonal lines that
+/// cross, and checkerboards, the large one with squares twice the size of the small one's.
+/// None for the styles it only describes by what they look like.
+fn emfplus_line_hatch(style: u32, x: u32, y: u32) -> Option<bool> {
+    // The distance along a row to the lines that fall to the right (0 on one) and to the left (7 on one).
+    let (down, up) = ((x + 8 - y) % 8, (x + y) % 8);
+    Some(match style {
+        // Light, dark and wide diagonal lines, each to the right and to the left.
+        18 => down.is_multiple_of(4),
+        19 => up % 4 == 3,
+        20 => down % 4 < 2,
+        21 => up % 4 > 1,
+        22 => matches!(down, 7 | 0 | 1),
+        23 => matches!(up, 6 | 7 | 0),
+        // Light, narrow and dark lines, each vertical and horizontal.
+        24 => x % 4 == 3,
+        25 => y % 4 == 3,
+        26 => x % 2 == 1,
+        27 => y % 2 == 1,
+        28 => x % 4 > 1,
+        29 => y % 4 > 1,
+        // The small grid, the small and the large checkerboard, and the outlined diamond.
+        48 => x % 4 == 3 || y % 4 == 3,
+        49 => (x / 2 + y / 2).is_multiple_of(2),
+        50 => (x / 4 + y / 4).is_multiple_of(2),
+        51 => down == 0 || up == 7,
+        _ => return None,
+    })
 }
 
 /// `ops` with every open figure closed.
@@ -2147,6 +2257,51 @@ mod shared_clip_tests {
             draw(&mut cv);
             assert_eq!(cv.items.len(), 1, "drawn with the steps, and not without");
         }
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use crate::{Limits, LineStyle};
+
+    /// Whether `read` is refused memory when a picture has room for `room` bytes and the caller gives
+    /// no more.
+    fn refused(room: usize, read: impl Fn(&mut Canvas)) -> bool {
+        let limits = Limits::for_chunks(2.try_into().unwrap()).with_room(|_| false);
+        let out = limits.run(|| {
+            let mut cv = Canvas::new();
+            cv.hold(MAX_BYTES - room);
+            read(&mut cv);
+        });
+        out.is_err_and(|e| e.kind() == std::io::ErrorKind::OutOfMemory)
+    }
+
+    #[test]
+    fn an_item_asks_for_room_before_its_list_grows() {
+        let push = |cv: &mut Canvas| {
+            cv.items.reserve_exact(1);
+            for _ in 0..2 {
+                let (line, region) = (LineStyle::default(), RawClip::default());
+                cv.push_raw(Raw::Path { ops: Vec::new(), fill: None, stroke: None, line, even_odd: false, region });
+            }
+            assert_eq!(cv.items.len(), if limits::refused() { 1 } else { 2 });
+        };
+        // The list of one item grows to four.
+        let grown = limits::bytes_of::<Raw>(4);
+        assert!(!refused(grown, push));
+        assert!(refused(grown - 1, push));
+    }
+
+    #[test]
+    fn a_path_asks_for_room_before_its_list_grows() {
+        let push = |cv: &mut Canvas| {
+            cv.push_path_ops([Op::Z; 5]);
+            assert_eq!(cv.path.len(), if limits::refused() { 4 } else { 5 });
+        };
+        let grown = limits::bytes_of::<Op>(8);
+        assert!(!refused(grown, push));
+        assert!(refused(grown - 1, push));
     }
 }
 

@@ -13,6 +13,7 @@
 
 use super::CanvasTool;
 use super::navigate::NavigationOptions;
+use super::rotate::RotateViewOverlay;
 use super::tools::{HandTool, RotateViewTool, ZoomTool};
 use crate::runtime::commands::{CommandChain, FirePhase, HeldDown};
 use craft_keymap::Mods;
@@ -183,6 +184,20 @@ impl Momentary {
         self
     }
 
+    /// What the momentary Rotate View tool paints over the canvas during a drag. Defaults to
+    /// [`RotateViewOverlay::Compass`].
+    #[must_use]
+    pub fn rotate_overlay(mut self, overlay: RotateViewOverlay) -> Self {
+        self.rotate.set_overlay(overlay);
+        self
+    }
+
+    /// Follows a change of what the momentary Rotate View tool paints over the canvas during a drag. An active drag
+    /// keeps the overlay it started with; the new overlay takes effect on the next drag.
+    pub fn set_rotate_overlay(&mut self, overlay: RotateViewOverlay) {
+        self.rotate.set_overlay(overlay);
+    }
+
     /// Tells the set whether the selected tool is the Hand: with the Hand selected and no Space held, Cmd and Alt at a
     /// press give Zoom In and Zoom Out with the same latch.
     pub fn hand_selected(&mut self, selected: bool) {
@@ -241,10 +256,11 @@ impl Momentary {
         self.held.filter(|_| self.held_from_key)
     }
 
-    /// Notes `start` as the press that started the current key hold, unless one of the same key is already noted. The
-    /// press of another key takes over: the key noted before is up.
+    /// Notes `start` as the press that started the current key hold, unless it is already noted. Another press takes over,
+    /// also one of the same key, in this window or another one, which counts its own presses: the press noted before is over.
     pub(crate) fn note_start(&mut self, start: HeldDown) {
-        if self.key_held().is_some() && self.held_start.as_ref().is_none_or(|noted| noted.key != start.key) {
+        let is_start = |noted: &HeldDown| (noted.viewport, noted.key, noted.press) == (start.viewport, start.key, start.press);
+        if self.key_held().is_some() && !self.held_start.as_ref().is_some_and(is_start) {
             if let Some(place) = &mut self.held_place {
                 place.viewport = start.viewport;
             }

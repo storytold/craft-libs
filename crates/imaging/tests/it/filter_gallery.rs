@@ -538,6 +538,9 @@ fn session_field_change_maps_each_automation_field_and_refuses_the_rest() {
     assert_eq!(run("delete", serde_json::json!(false)), Ok(None));
     assert_eq!(run("toggle", serde_json::json!(1)), change(EffectChange::set_visible(1, false)));
     assert_eq!(run("move", serde_json::json!({"from": 0, "to": 1})), change(EffectChange::move_to(0, 1)));
+    assert_eq!(run("select", serde_json::json!(0.0)), Ok(Some(SessionField::Select(0))), "an index written with a zero fraction");
+    assert_eq!(run("toggle", serde_json::json!(1.0)), change(EffectChange::set_visible(1, false)));
+    assert_eq!(run("move", serde_json::json!({"from": 0.0, "to": 1.0})), change(EffectChange::move_to(0, 1)));
     assert_eq!(run("filter", serde_json::json!("sponge")), change(EffectChange::set_filter(1, "sponge")));
     assert!(matches!(run("params", serde_json::json!({"glowSize": 3.0})), Ok(Some(SessionField::Change(EffectChange::Fields { index: 1, .. })))));
     let layers = serde_json::to_value(&session.effects).expect("layers serialise");
@@ -557,6 +560,40 @@ fn session_field_change_maps_each_automation_field_and_refuses_the_rest() {
         ("effects", unknown_filter),
     ] {
         assert!(run(field, value.clone()).is_err(), "{field} = {value} is refused");
+    }
+}
+
+/// A catalog of one filter with a grid of whole numbers.
+struct Kernel;
+
+impl FilterCatalog for Kernel {
+    fn categories(&self) -> Vec<FilterCategory> {
+        vec![FilterCategory::new("other", "Other", vec!["kernel".to_owned()])]
+    }
+
+    fn filter(&self, key: &str) -> Option<GalleryFilter> {
+        (key == "kernel").then(|| GalleryFilter::new("kernel", "Kernel", "other", vec![Param::new("cells", "Cells", ParamKind::grid(4, 0))]))
+    }
+}
+
+/// Replacing the stack reads a grid as setting its row does: its cells can be written with a zero fraction.
+#[trial]
+fn a_replaced_stack_reads_grid_cells_with_a_zero_fraction() {
+    let session = FilterGallerySession::new("kernel", &Kernel);
+    let run = |cells: serde_json::Value| {
+        let layers = serde_json::json!([{"filter": "kernel", "params": {"cells": cells}, "visible": true}]);
+        session.field_change(&Kernel, 0, "effects", &layers)
+    };
+    for cells in [serde_json::json!([1.0, 2, -3.0, 0.0]), serde_json::json!([1.0, 2.0, -3.0, 0.0]), serde_json::json!([1, 2, -3, 0])] {
+        match run(cells.clone()) {
+            Ok(Some(SessionField::Change(EffectChange::Replace { effects, .. }))) => {
+                assert_eq!(effects[0].fields.grid("cells"), Some(&[1, 2, -3, 0][..]), "{cells}");
+            }
+            other => panic!("{cells} is a grid: {other:?}"),
+        }
+    }
+    for refused in [serde_json::json!([1.0, 2.5, 3.0, 4.0]), serde_json::json!([1.000_000_01, 2.0, 3.0, 4.0]), serde_json::json!(1)] {
+        assert!(run(refused.clone()).is_err(), "{refused} is no grid of whole numbers");
     }
 }
 

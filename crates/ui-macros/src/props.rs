@@ -191,6 +191,11 @@ const COLLECTION: &[Forwarded] = &[
         "The rename editor takes text up to this many UTF-16 units, cut at whole characters. A longer name stays whole.",
     ),
     (
+        "rename_first_line",
+        "bool",
+        "The rename editor keeps only the first line of typed, pasted or dictated text; off, a pasted line break becomes a space.",
+    ),
+    (
         "label_double_click_rename",
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
@@ -277,6 +282,11 @@ const COLLECTION: &[Forwarded] = &[
         "A click with modifiers on a row's thumbnail picks as on the row; off, it is left to the thumbnail's own command.",
     ),
     ("primary_picks", "bool", "Whether only a primary click picks an item, leaving secondary and middle clicks to menus or panning."),
+    (
+        "menu_moves_lead",
+        "bool",
+        "Whether a secondary click moves the lead to the item whose menu it opens; off, only a primary press moves the lead.",
+    ),
 ];
 
 /// The `ContainerProps` builders a `#[container]` field forwards: the ones a collection or container takes from its

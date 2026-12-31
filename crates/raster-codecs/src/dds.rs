@@ -136,18 +136,11 @@ pub fn decode_levels(bytes: &[u8], limits: &Limits, cancel: &dyn Fn() -> bool) -
         let level = texture.mip_level(i).map_err(dds_error)?;
         let layout = layout(&level);
         let level_limits = Limits { max_alloc: remaining, ..*limits };
-        let exceeded = || CodecError::LimitExceeded("DDS mip chain exceeds max_alloc".into());
-        if wide {
-            level_limits.check(level.width(), level.height(), layout, SampleType::U16)?;
-            let pixels = level.decode16_with_limit(remaining).map_err(dds_error)?;
-            remaining = remaining.checked_sub(pixels.len() as u64 * 2).ok_or_else(exceeded)?;
-            images.push(Image::from_u16(level.width(), level.height(), layout, &pixels)?);
-        } else {
-            level_limits.check(level.width(), level.height(), layout, SampleType::U8)?;
-            let pixels = level.decode_with_limit(remaining).map_err(dds_error)?;
-            remaining = remaining.checked_sub(pixels.len() as u64).ok_or_else(exceeded)?;
-            images.push(Image::from_u8(level.width(), level.height(), layout, pixels)?);
-        }
+        let sample = if wide { SampleType::U16 } else { SampleType::U8 };
+        level_limits.check(level.width(), level.height(), layout, sample)?;
+        let pixels = if wide { level.decode16_ne_bytes_with_limit(remaining) } else { level.decode_with_limit(remaining) }.map_err(dds_error)?;
+        remaining = remaining.checked_sub(pixels.len() as u64).ok_or_else(|| CodecError::LimitExceeded("DDS mip chain exceeds max_alloc".into()))?;
+        images.push(Image::from_raw(level.width(), level.height(), layout, sample, pixels)?);
     }
     Ok(images)
 }

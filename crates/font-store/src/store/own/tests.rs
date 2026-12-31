@@ -17,6 +17,7 @@ use super::super::os_fonts::stand_in;
 use super::*;
 use crate::{Caller, OsFontFolder, OsFontLayout};
 
+mod unfinished;
 #[cfg(windows)]
 mod windows;
 
@@ -625,7 +626,7 @@ fn a_temporary_folder_is_not_reached_through_a_link() {
     std::os::unix::fs::symlink(&elsewhere, &staging).unwrap();
 
     let family = f.store.dir.join("family");
-    assert!(Commit::apply(Folder::hold(&family).unwrap(), &stage.dir, &[("A.ttf".into(), staged)], &go_on).is_err());
+    assert!(Commit::apply(Folder::hold(&family).unwrap(), &stage, &[staged], &go_on).is_err());
     assert!(stage.write("B.ttf", b"font").is_err());
     drop(stage);
     assert_eq!(entries(&same_name), ["A.ttf.part"]);
@@ -669,14 +670,129 @@ fn an_install_that_is_undone_puts_back_a_folder_it_replaced() {
     std::fs::write(family.join("B.ttf"), b"old").unwrap();
 
     let stage = Stage::new(&f.store.dir).unwrap();
-    let staged = ["A.ttf", "B.ttf"].map(|name| (name.to_string(), stage.write(name, b"new").unwrap()));
-    let commit = Commit::apply(Folder::ByPath(family.clone()), &stage.dir, &staged, &go_on).unwrap();
-    assert!(staged.iter().all(|(name, _)| std::fs::read(family.join(name)).unwrap() == b"new"));
-    commit.undo();
+    let staged = ["A.ttf", "B.ttf"].map(|name| stage.write(name, b"new").unwrap());
+    let commit = Commit::apply(Folder::ByPath(family.clone()), &stage, &staged, &go_on).unwrap();
+    assert!(staged.iter().all(|file| std::fs::read(family.join(&file.name)).unwrap() == b"new"));
+    assert!(matches!(commit.undo(Error::Cancelled), Error::Cancelled));
     drop(stage);
     assert_eq!(entries(&family), ["A.ttf", "B.ttf"]);
     assert_eq!(std::fs::read(replaced.join("mine.txt")).unwrap(), b"mine");
     assert_eq!(std::fs::read(family.join("B.ttf")).unwrap(), b"old");
+}
+
+/// Another program puts its own files where an install put new ones, and then the install fails. The
+/// new files replaced a file, a folder and nothing.
+#[test]
+fn an_install_that_is_undone_leaves_the_files_of_another_program() {
+    for held in [false, true] {
+        let f = Fixture::new();
+        let family = f.store.dir.join("family");
+        std::fs::create_dir_all(family.join("B.ttf")).unwrap();
+        std::fs::write(family.join("A.ttf"), b"old").unwrap();
+        std::fs::write(family.join("B.ttf/theirs.txt"), b"old").unwrap();
+        let stage = Stage::new(&f.store.dir).unwrap();
+        let staged = ["A.ttf", "B.ttf", "C.ttf", "D.ttf"].map(|name| stage.write(name, b"new").unwrap());
+        let folder = if held { Folder::hold(&family).unwrap() } else { Folder::ByPath(family.clone()) };
+        let fail = |from: &Path, _: &Path| {
+            if *from != staged[3].path {
+                return Ok(());
+            }
+            for name in ["A.ttf", "B.ttf", "C.ttf"] {
+                std::fs::remove_file(family.join(name)).unwrap();
+                std::fs::write(family.join(name), b"mine").unwrap();
+            }
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let error = Commit::apply(folder, &stage, &staged, &fail).err().unwrap().to_string();
+        drop(stage);
+
+        assert_eq!(entries(&family), ["A.ttf", "B.ttf", "C.ttf"], "held: {held}");
+        for name in ["A.ttf", "B.ttf", "C.ttf"] {
+            assert_eq!(std::fs::read(family.join(name)).unwrap(), b"mine", "held: {held}, {name}");
+        }
+        // What the install replaced has no place to go back to.
+        let removing = f.store.dir.join(super::super::REMOVING);
+        let kept = removing.join(&entries(&removing)[0]);
+        assert!(error.contains(kept.to_str().unwrap()), "{error}");
+        assert_eq!(entries(&kept), ["A.ttf.old", "B.ttf.old"]);
+        assert_eq!(std::fs::read(kept.join("A.ttf.old")).unwrap(), b"old");
+        assert_eq!(std::fs::read(kept.join("B.ttf.old/theirs.txt")).unwrap(), b"old");
+    }
+}
+
+/// Another program's copy of the new font takes its place, and a file is in the place of the folder of
+/// removals. The replaced font stays in the temporary folder, also when a sweep finds that folder old, and when
+/// there is no record to say that it is kept.
+#[test]
+fn an_install_that_is_undone_keeps_a_replaced_font_without_the_folder_of_removals() {
+    for (has_record, name) in [(true, "A.ttf.old"), (false, "A.ttf.old.kept")] {
+        let f = Fixture::new();
+        let family = f.store.dir.join("family");
+        std::fs::create_dir(&family).unwrap();
+        std::fs::write(family.join("A.ttf"), b"old").unwrap();
+        let removing = f.store.dir.join(super::super::REMOVING);
+        std::fs::write(&removing, b"").unwrap();
+        let stage = Stage::new(&f.store.dir).unwrap();
+        let staged = [stage.write("A.ttf", b"new").unwrap()];
+        let commit = Commit::apply(Folder::ByPath(family.clone()), &stage, &staged, &go_on).unwrap();
+        let copy = f.root.join("copy");
+        std::fs::write(&copy, b"new").unwrap();
+        std::fs::rename(&copy, family.join("A.ttf")).unwrap();
+        if !has_record {
+            std::fs::remove_file(stage.dir.join(".install.json")).unwrap();
+        }
+
+        let error = commit.undo(Error::Cancelled).to_string();
+        let kept = stage.dir.clone();
+        drop(stage);
+        assert_eq!(std::fs::read(family.join("A.ttf")).unwrap(), b"new");
+        assert!(error.contains(&format!("kept for recovery in {}. Failed", kept.display())), "{error}");
+        assert_eq!(std::fs::read(kept.join(name)).unwrap(), b"old");
+
+        std::fs::remove_file(&removing).unwrap();
+        std::fs::remove_file(family.join("A.ttf")).unwrap();
+        drop(f.store.lock().unwrap());
+        #[cfg(unix)]
+        {
+            let old = std::time::SystemTime::now() - 2 * super::super::STALE;
+            std::fs::File::open(&kept).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+            f.store.sweep_staging();
+        }
+        assert_eq!(std::fs::read(kept.join(name)).unwrap(), b"old", "has_record: {has_record}");
+        assert_eq!(entries(&family), [""; 0], "has_record: {has_record}");
+    }
+}
+
+/// The same when nothing in the temporary folder can be changed: the error says that the font isn't safe there, and
+/// the next call puts it back once its place is free.
+#[cfg(unix)]
+#[test]
+fn an_install_that_is_undone_tells_when_a_replaced_font_cannot_be_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let family = f.store.dir.join("family");
+    std::fs::create_dir(&family).unwrap();
+    std::fs::write(family.join("A.ttf"), b"old").unwrap();
+    let stage = Stage::new(&f.store.dir).unwrap();
+    let staged = [stage.write("A.ttf", b"new").unwrap()];
+    let commit = Commit::apply(Folder::ByPath(family.clone()), &stage, &staged, &go_on).unwrap();
+    std::fs::write(family.join("A.ttf"), b"mine").unwrap();
+    let set_mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(&stage.dir.join(".install.json"), 0o400);
+    set_mode(&stage.dir, 0o500);
+    if std::fs::write(stage.dir.join("probe"), b"").is_ok() {
+        return; // Modes don't hold root back.
+    }
+
+    let error = commit.undo(Error::Cancelled).to_string();
+    let kept = stage.dir.clone();
+    drop(stage);
+    set_mode(&kept, 0o700);
+    assert!(error.contains(&format!("{} (move them soon", kept.display())), "{error}");
+    assert_eq!(std::fs::read(kept.join("A.ttf.old")).unwrap(), b"old");
+    std::fs::remove_file(family.join("A.ttf")).unwrap();
+    drop(f.store.lock().unwrap());
+    assert_eq!(std::fs::read(family.join("A.ttf")).unwrap(), b"old");
 }
 
 #[test]
