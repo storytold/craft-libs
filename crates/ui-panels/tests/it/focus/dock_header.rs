@@ -6,7 +6,7 @@ use craft_ui::docking::{DockCommands, DockGroup, PanelKey, PanelTitle, Titles};
 use craft_ui::menu::PanelRow;
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, access, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Shape, Vec2};
+use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 /// The header's Tab stops of `group` in order, each with whether its focus ring is on top: drawn, and under no fill.
 fn header_rings(group: impl for<'a> Fn(DockGroup<'a, usize>) -> DockGroup<'a, usize> + 'static) -> Vec<(String, bool)> {
@@ -30,17 +30,45 @@ fn header_rings(group: impl for<'a> Fn(DockGroup<'a, usize>) -> DockGroup<'a, us
 }
 
 /// Whether a focus ring (a visible stroke at least two points wide, wider than a border) lies around `part` and no later
-/// opaque fill covers it.
+/// opaque fill covers any of its stroke.
 pub(super) fn ring_on_top(shapes: &[Shape], part: Rect) -> bool {
-    let outlines = |shape: &Shape| match shape {
+    let ring = shapes.iter().enumerate().rev().find_map(|(at, shape)| match shape {
         Shape::Rect(rect) => {
             let visible = rect.stroke.width >= 2.0 && rect.stroke.color.a() > 0;
-            visible && rect.rect.expand(4.0).contains_rect(part) && part.expand(4.0).contains_rect(rect.rect)
+            let around = rect.rect.expand(4.0).contains_rect(part) && part.expand(4.0).contains_rect(rect.rect);
+            (visible && around).then_some((at, rect))
+        }
+        _ => None,
+    });
+    let Some((at, ring)) = ring else { return false };
+    // The stroke lies between these two rects.
+    let outer = ring.visual_bounding_rect();
+    let inner = outer.shrink(ring.stroke.width);
+    let covers = |shape: &Shape| match shape {
+        Shape::Rect(rect) if rect.fill.is_opaque() => {
+            let shared = rect.rect.intersect(outer);
+            shared.is_positive() && !inner.contains_rect(shared)
         }
         _ => false,
     };
-    let covers = |shape: &Shape| matches!(shape, Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.contains_rect(part));
-    shapes.iter().rposition(outlines).is_some_and(|ring| !shapes[ring..].iter().any(covers))
+    !shapes[at..].iter().any(covers)
+}
+
+#[trial]
+fn a_later_fill_over_any_of_the_stroke_hides_the_ring() {
+    let part = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(24.0));
+    let outer = part.expand(2.0);
+    let ring = Shape::rect_stroke(outer, 0.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+    let fill = |rect: Rect| Shape::rect_filled(rect, 0.0, Color32::BLACK);
+    let (left, right) = outer.split_left_right_at_fraction(0.5);
+    let (top, _) = outer.split_top_bottom_at_y(part.top());
+
+    assert!(ring_on_top(&[fill(outer), ring.clone()], part), "a fill under the ring");
+    assert!(!ring_on_top(&[ring.clone(), fill(outer)], part), "one fill over all of it");
+    assert!(!ring_on_top(&[ring.clone(), fill(left), fill(right)], part), "two fills that cover it together");
+    assert!(!ring_on_top(&[ring.clone(), fill(top)], part), "a fill over one side");
+    assert!(ring_on_top(&[ring.clone(), fill(part)], part), "a fill inside the stroke");
+    assert!(ring_on_top(&[ring, fill(outer.translate(Vec2::new(outer.width(), 0.0)))], part), "a fill beside it");
 }
 
 #[trial]
