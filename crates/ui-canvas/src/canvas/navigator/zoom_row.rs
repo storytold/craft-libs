@@ -108,7 +108,8 @@ impl<'a> NavigatorZoomRow<'a> {
             let low = scheme.min(document).min(device);
             let high = scheme.max_device().max(device);
             let slider = || {
-                Slider::new(Bind::given(device), low..=high)
+                let zoom = if value.is_some() { Mixed::Same(device) } else { Mixed::Mixed };
+                Slider::new(Bind::given(zoom), low..=high)
                     .id(slider_id)
                     .scale(SliderScale::Log)
                     .label(zoom_label.clone())

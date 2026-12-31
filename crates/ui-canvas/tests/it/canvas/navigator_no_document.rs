@@ -22,9 +22,11 @@ fn opening_a_document_keeps_the_zoom_row_in_place() {
         });
         f.room(vec2(340.0, 390.0)).settle();
         let field = f.by_role(Role::SPIN_BUTTON)[0];
+        let slider = f.by_role(Role::SLIDER)[0];
+        assert_eq!(f.tree().value_of(slider.node).unwrap_or_default().is_empty(), empty);
         if empty {
             assert!(f.tree().value_of(field.node).unwrap_or_default().is_empty());
-            for control in [field, f.by_label("Zoom Out").unwrap(), f.by_label("Zoom In").unwrap(), f.by_role(Role::SLIDER)[0]] {
+            for control in [field, f.by_label("Zoom Out").unwrap(), f.by_label("Zoom In").unwrap(), slider] {
                 assert!(f.tree().is_disabled_key(control.node));
             }
         } else {
