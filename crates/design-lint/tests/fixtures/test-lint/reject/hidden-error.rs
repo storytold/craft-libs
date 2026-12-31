@@ -47,4 +47,15 @@ proptest! {
     fn every_text_reads(text in ".*") {
         prop_assert!(parse(&text).is_ok());
     }
+
+    #[test]
+    #[should_panic]
+    fn an_empty_text_fails_on_purpose(spaces in " *") {
+        assert!(parse(&spaces).is_ok());
+    }
+
+    #[test]
+    fn every_number_reads(n in 0..9) {
+        prop_assert!(parse(&n.to_string()).is_ok());
+    }
 }

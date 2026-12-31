@@ -31,16 +31,23 @@ pub(super) fn check(block: &Block) -> Vec<Finding> {
     asserts.findings
 }
 
-/// The findings in the functions of a `proptest!`, whose parameters `v in 0..9` are no Rust signature.
+/// The findings in the functions of a `proptest!`, whose parameters `v in 0..9` are no Rust signature. A function with
+/// `#[should_panic]` can want the assertion to fail.
 pub(super) fn properties(body: TokenStream) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let mut in_function = false;
+    let (mut in_function, mut panics) = (false, false);
     for token in body {
         match token {
             TokenTree::Ident(word) if word == "fn" => in_function = true,
+            TokenTree::Group(group) if !in_function && group.delimiter() == Delimiter::Bracket => {
+                panics |= matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(name)) if name == "should_panic");
+            }
             TokenTree::Group(group) if in_function && group.delimiter() == Delimiter::Brace => {
+                let wants_panic = std::mem::take(&mut panics);
                 in_function = false;
-                if let Ok(block) = syn::parse2::<Block>(TokenTree::Group(group).into()) {
+                if let Ok(block) = syn::parse2::<Block>(TokenTree::Group(group).into())
+                    && !wants_panic
+                {
                     findings.extend(check(&block));
                 }
             }

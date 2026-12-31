@@ -56,4 +56,10 @@ proptest! {
         let r = parse(&text);
         prop_assert!(r.is_ok(), "{r:?}");
     }
+
+    #[test]
+    #[should_panic(expected = "assertion failed")]
+    fn an_empty_text_fails_on_purpose(spaces in " *") {
+        assert!(parse(&spaces).is_ok());
+    }
 }

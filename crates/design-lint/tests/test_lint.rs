@@ -40,7 +40,7 @@ const RULES: [(&str, &str, &[usize]); 18] = [
     (SYSTEM_HELPER, "system-helper.rs", &[3, 16, 19, 32, 43]),
     (REPLAY_COUNT, "replay-count.rs", &[27, 49, 66]),
     (SOCKET_WAIT, "socket-wait.rs", &[12, 27, 28, 41, 50]),
-    (HIDDEN_ERROR, "hidden-error.rs", &[5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 34, 36, 41, 42, 48]),
+    (HIDDEN_ERROR, "hidden-error.rs", &[5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 34, 36, 41, 42, 48, 59]),
     (PROGRAM_PATH, "program-path.rs", &[3, 7, 13, 21, 27]),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
