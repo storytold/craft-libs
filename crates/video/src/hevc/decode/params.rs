@@ -661,12 +661,12 @@ impl Sps {
     pub fn check_supported(&self) -> Result<()> {
         if self.chroma_array_type() != 1 && self.chroma_array_type() != 2 {
             let what = match self.chroma_format_idc {
-                0 => "monochrome".to_string(),
-                3 if self.separate_colour_plane => "4:4:4 with separate colour planes".to_string(),
-                3 => "4:4:4".to_string(),
+                0 => super::error::MONOCHROME.to_string(),
+                3 if self.separate_colour_plane => super::error::SEPARATE_PLANES.to_string(),
+                3 => super::error::FULL_CHROMA.to_string(),
                 idc => format!("chroma_format_idc {idc}"),
             };
-            return unsupported(format!("{what} (only 4:2:0 and 4:2:2)"));
+            return unsupported(super::error::sampling_refused(&what));
         }
         if self.bit_depth_luma > 12 || self.bit_depth_chroma > 12 {
             return unsupported(format!("bit depth {}/{}", self.bit_depth_luma, self.bit_depth_chroma));

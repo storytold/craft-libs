@@ -43,7 +43,7 @@ pub mod budget;
 mod error;
 pub mod frame;
 
-pub use error::VideoError;
+pub use error::{Unsupported, VideoError};
 
 #[cfg(any(
     feature = "h264-decode",

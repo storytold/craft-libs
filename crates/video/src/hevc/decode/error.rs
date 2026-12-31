@@ -17,6 +17,28 @@ pub enum Error {
     MissingParameterSet(String),
 }
 
+impl Error {
+    /// Which of the codings of [`crate::Unsupported`] this refusal is about.
+    pub fn unsupported_cause(&self) -> Option<crate::Unsupported> {
+        use crate::Unsupported::{Chroma444, Monochrome};
+        let Error::Unsupported(message) = self else { return None };
+        match message.as_str() {
+            m if m == sampling_refused(MONOCHROME) => Some(Monochrome),
+            m if m == sampling_refused(FULL_CHROMA) || m == sampling_refused(SEPARATE_PLANES) => Some(Chroma444),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) const MONOCHROME: &str = "monochrome";
+pub(crate) const FULL_CHROMA: &str = "4:4:4";
+pub(crate) const SEPARATE_PLANES: &str = "4:4:4 with separate colour planes";
+
+/// The refusal of the chroma sampling `what`, with no decoder.
+pub(crate) fn sampling_refused(what: &str) -> String {
+    format!("{what} (only 4:2:0 and 4:2:2)")
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn invalid<T>(msg: impl Into<String>) -> Result<T> {

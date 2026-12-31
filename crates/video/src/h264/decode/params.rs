@@ -538,10 +538,10 @@ impl Sps {
             return unsupported("picture dimensions exceed the decoder memory limit");
         }
         if !self.frame_mbs_only {
-            return unsupported("interlaced (field / MBAFF) coding");
+            return unsupported(super::error::INTERLACED);
         }
         if !matches!(self.chroma_array_type(), 1 | 2) {
-            return unsupported(format!("chroma_format_idc {} (only 4:2:0 and 4:2:2 are implemented)", self.chroma_format_idc));
+            return unsupported(super::error::chroma_refused(self.chroma_format_idc));
         }
         if !(8..=10).contains(&self.bit_depth_luma) || !(8..=10).contains(&self.bit_depth_chroma) {
             return unsupported(format!(
