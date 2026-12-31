@@ -185,6 +185,12 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
 
 /// Inline spans → HTML.
 pub fn inlines_html(inlines: &[Inline]) -> String {
+    render_inlines(inlines, false)
+}
+
+const PAGE_BREAK: &str = r#"<br style="break-before:page;page-break-before:always">"#;
+
+fn render_inlines(inlines: &[Inline], page_breaks: bool) -> String {
     let mut o = String::new();
     // The last inline that shows anything: text there ends the paragraph's visible content, so a
     // trailing space needs `&nbsp;`. Finding it once keeps a paragraph that ends in many bookmarks
@@ -200,7 +206,20 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
             Inline::Text(t, f) => {
                 let (open, close) = fmt_tags(f);
                 o.push_str(&open);
-                o.push_str(&text_html(t, at_start, at_end));
+                if page_breaks && t.contains('\u{000C}') {
+                    let mut parts = t.split('\u{000C}').peekable();
+                    let mut start = at_start;
+                    while let Some(part) = parts.next() {
+                        let more = parts.peek().is_some();
+                        o.push_str(&text_html(part, start, more || at_end));
+                        if more {
+                            o.push_str(PAGE_BREAK);
+                        }
+                        start = true;
+                    }
+                } else {
+                    o.push_str(&text_html(t, at_start, at_end));
+                }
                 for c in close.iter().rev() {
                     o.push_str(c);
                 }
@@ -265,7 +284,12 @@ fn code_inlines_html(inlines: &[Inline]) -> String {
             Inline::Text(t, f) => {
                 let (open, close) = fmt_tags(f);
                 o.push_str(&open);
-                o.push_str(&esc(t));
+                for (index, part) in t.split('\u{000C}').enumerate() {
+                    if index > 0 {
+                        o.push_str(PAGE_BREAK);
+                    }
+                    o.push_str(&esc(part));
+                }
                 for c in close.iter().rev() {
                     o.push_str(c);
                 }
@@ -372,7 +396,7 @@ fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
 
 /// A paragraph, heading or rule as HTML.
 fn para_html(p: &Para, spacing: Option<&Spacing>) -> String {
-    let body = inlines_html(&p.inlines);
+    let body = render_inlines(&p.inlines, true);
     let attrs = para_attrs(p, spacing);
     match p.kind {
         Kind::Heading(n) => format!("<h{n}{attrs}>{body}</h{n}>", n = n.clamp(1, 6)),
@@ -497,7 +521,7 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
             }
             out.push_str(&format!("<{tag}{attrs} style=\"{}\">", css.join(";")));
             match single {
-                Some(p) => out.push_str(&inlines_html(&p.inlines)),
+                Some(p) => out.push_str(&render_inlines(&p.inlines, true)),
                 None => {
                     out.push('\n');
                     blocks_html(&c.blocks, out, depth + 1, spaced);
@@ -581,7 +605,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         }
                         top.2 = true;
                     }
-                    let body = inlines_html(&q.inlines);
+                    let body = render_inlines(&q.inlines, true);
                     let attrs = para_attrs(q, None);
                     out.push_str(&format!("<li{attrs}>{body}"));
                     i += 1;
