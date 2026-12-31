@@ -427,6 +427,22 @@ fn high_contrast_strengthens_the_edges_of_controls() {
     }
 }
 
+#[test]
+fn conflicting_bars_keep_the_high_contrast_control_edge_minimum() {
+    let mut def = grey_blue();
+    let controls = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome].map(|t| (t, Rgba::BLACK));
+    def.pins.dark = controls
+        .into_iter()
+        .chain([(T::SurfaceToolBar, hex("#777777")), (T::SurfaceOptionsBar, Rgba::WHITE), (T::LineControlEdge, hex("#383838"))])
+        .collect();
+    let resolved = resolve(&def, app(Mode::Dark, Contrast::High), None);
+    for bg in CONTROL_BGS {
+        let ratio = contrast_ratio(resolved.tokens.color(T::LineControlEdge), resolved.tokens.color(bg));
+        assert!(ratio >= 3.0, "{}: {ratio}", bg.path());
+    }
+    assert!(resolved.warnings.iter().any(|pair| pair.fg == T::LineControlEdge && matches!(pair.bg, T::SurfaceToolBar | T::SurfaceOptionsBar)));
+}
+
 /// An app section with distinct controls keeps its 4.5:1 edge on the control surfaces in High contrast.
 #[test]
 fn a_bar_never_weakens_the_edges_of_distinct_controls() {

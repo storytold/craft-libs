@@ -572,8 +572,9 @@ pub(super) const RULES: &[PairRule] = &[
     // The edges of panels and the lines between them are boundaries a user must find: high contrast draws them at the
     // boundary minimum on the surfaces they part, so the layout reads at a glance. Standard keeps the theme's own lines.
     rule(&[T::LineBorder, T::LineDivider], PANEL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
-    // Fields and selects get this edge minimum in High contrast.
+    // Fields and selects get this edge minimum in High contrast. Control surfaces take priority when bars conflict.
     rule(&[T::LineControlEdge], CONTROL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
+    rule(&[T::LineControlEdge], CONTROL_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // A canvas scroll bar's thumb is a boundary on its track: Standard keeps the theme's own greys.
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),

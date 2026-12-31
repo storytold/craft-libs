@@ -830,3 +830,28 @@ fn measure(c: &ColorTokens, rules: &[PairRule], high: bool, pinned: &BTreeSet<Co
     }
     out
 }
+
+#[test]
+fn measure_keeps_the_highest_minimum_and_lowest_ratio_per_pair() {
+    use ColorToken as T;
+
+    let mut colors = ColorTokens::splat(Rgba::BLACK);
+    colors.line.control_edge = Rgba::WHITE;
+    colors.overlay.stroke = Rgba::WHITE;
+    colors.overlay.halo = Rgba::BLACK.with_alpha(128);
+    let edge = PairRule { fgs: &[T::LineControlEdge], bgs: &[Bg::Token(T::SurfacePanel)], standard: 0.0, high: 3.0, on_solid: false };
+    let halo = PairRule { fgs: &[T::OverlayStroke], bgs: &[Bg::HaloOver(Rgba::BLACK), Bg::HaloOver(Rgba::WHITE)], ..edge };
+    let pairs = measure(&colors, &[edge, PairRule { high: 4.5, ..edge }, halo], true, &BTreeSet::new());
+    assert_eq!(
+        pairs,
+        [
+            ContrastCheck { fg: T::LineControlEdge, bg: T::SurfacePanel, ratio: contrast_ratio(Rgba::WHITE, Rgba::BLACK), minimum: 4.5 },
+            ContrastCheck {
+                fg: T::OverlayStroke,
+                bg: T::OverlayHalo,
+                ratio: contrast_ratio(Rgba::WHITE, over(colors.overlay.halo, Rgba::WHITE)),
+                minimum: 3.0,
+            },
+        ]
+    );
+}
