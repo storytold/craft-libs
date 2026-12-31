@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ipc, craft-win32: a closed connection is noticed on Windows
+
+- On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,
+  pictures and frame tickets until the connection had been idle for an hour, and for a client with an event subscription
+  until an event was sent. The server now ends such a connection at its next read. A client reads through the same code,
+  so it no longer waits for its time limit when the server has closed the connection.
+- `craft_win32::pipe::is_open` tells an empty pipe from one whose other end has closed.
+
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 
 - In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app
