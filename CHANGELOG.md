@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-model-list: a new crate with the list of models that a runner can offer, and checks of every entry
+
+- Each entry names one exact revision, and the address, size, SHA-256 and format of every file. It also has the license
+  with the SHA-256 of the text that was read. `ModelList::read` leaves out an entry that breaks a rule, with the reason.
+- `model-list-check` (feature `check`) asks the hosts about each address, size, SHA-256 and license text, and can
+  download every file to its end without storing it. A workflow runs it every day.
+- The list has two entries. Both are candidates, so `Entry::is_offered` is `false` for them.
+
 ### craft-ui-contract, craft-behavior: a trackpad scroll keeps the modifiers it began with through its momentum
 
 - Pressing Cmd, Ctrl or Alt while a trackpad or Magic Mouse scroll still coasts no longer turns the rest of it into a
