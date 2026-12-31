@@ -60,6 +60,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `model-list-check` (feature `check`) asks the hosts about each address, size, SHA-256 and license text, and can
   download every file to its end without storing it. A workflow runs it every day.
 - The list has two entries. Both are candidates, so `Entry::is_offered` is `false` for them.
+- The crate does not turn on `serde_json`'s feature `raw_value`, with which other crates of the same build read some
+  objects of a file as another value.
 
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
