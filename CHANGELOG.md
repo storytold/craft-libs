@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: a row dropped under the canvas goes in at the boundary the user sees
+
+- With a hidden row directly under the canvas, a panel dropped on the boundary between the canvas and the row shown under it
+  goes in below the hidden row. It went above it, so the rows had another order once the hidden one showed again.
+- A row dropped on its own boundary stays where it is, also with a hidden row above it.
+
 ### craft-design-lint: `test-lint` checks sockets, PNG palettes, areas of polygons and vendored copies
 
 - New rule `socket/unbounded-connect`: a connection to a Unix socket that waits with no limit while the server's queue is

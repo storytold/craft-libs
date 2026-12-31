@@ -2,10 +2,11 @@
 
 use super::Numbered;
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
 use craft_ui::docking::{
-    DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, GroupDrag, PanelSpec, PanelSpecs, WindowColumn, float_drop,
+    DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, GroupDrag, HidePanels, PanelKey, PanelSpec, PanelSpecs, WindowColumn,
+    float_drop,
 };
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
@@ -13,7 +14,7 @@ use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Shape, Ui, Vec2};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -356,6 +357,92 @@ fn the_only_row_stays_on_its_boundary_and_a_canvas_without_splits_takes_no_row_t
     let canvas = group_rect(&bed, 1);
     drop_tab(&mut bed, 5, Pos2::new(canvas.center().x, canvas.bottom() - 1.0));
     assert!(!is_docked(&bed, 5));
+}
+
+/// `above` over the row `[2]` and the row `[4]`, in a dock with the canvas 1 that hides panel 9.
+fn bed_hiding_nine(above: Node<usize>) -> Bed {
+    let upper = Node::split(Axis::Y, SplitSize::Ratio(0.7), above, Node::tabs(vec![2], 0));
+    let layout = Layout::new(Some(Node::split(Axis::Y, SplitSize::Ratio(0.75), upper, Node::tabs(vec![4], 0))), Vec::new());
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let shown: Shown = Rc::default();
+    let keep: Tracked<BTreeSet<PanelKey>> = Tracked::new([1, 2, 4, 5].iter().map(PanelKey::of::<usize>).collect());
+    let specs = Tracked::new(Canvas { canvases: &[1], splits: true });
+    let (held, seen) = (Rc::clone(&workspace), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let mut panels = Panels { shown: Rc::clone(&seen) };
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).hide(HidePanels::Except(&keep)).show(ui);
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(ROOM).settle();
+    Bed { fixture, workspace, shown }
+}
+
+/// `above` over the hidden row `[9]`.
+fn over_nine(above: Node<usize>) -> Node<usize> {
+    Node::split(Axis::Y, SplitSize::Ratio(0.7), above, Node::tabs(vec![9], 0))
+}
+
+/// `canvas` beside the frame of `[5]`.
+fn beside_five(canvas: Node<usize>) -> Node<usize> {
+    Node::split(Axis::X, SplitSize::Ratio(0.6), canvas, Node::tabs(vec![5], 0))
+}
+
+/// The panels of the docked tree from top to bottom, the hidden ones too.
+fn rows(bed: &Bed) -> Vec<usize> {
+    let workspace = bed.workspace.borrow();
+    craft_behavior::dock::tree_panels(workspace.layout().root.as_ref().expect("a docked tree")).into_iter().copied().collect()
+}
+
+/// #11439: a hidden row between the canvas and the row under it stays above a row dropped on the boundary the user sees.
+#[trial]
+fn a_row_dropped_on_the_boundary_under_the_canvas_goes_below_a_hidden_row() {
+    let canvas = || Node::tabs(vec![1], 0);
+    for (above, expected) in [(over_nine(canvas()), vec![1, 9, 4, 2]), (beside_five(over_nine(canvas())), vec![1, 9, 4, 5, 2])] {
+        let mut bed = bed_hiding_nine(above);
+        let (canvas, row) = (group_rect(&bed, 1), group_rect(&bed, 2));
+        let boundary = Pos2::new(canvas.center().x, canvas.bottom() - 1.0);
+        drop_tab(&mut bed, 4, boundary);
+        assert_eq!(rows(&bed), expected, "the lower row goes in at the boundary the user sees");
+        let (placed, below) = (group_rect(&bed, 4), group_rect(&bed, 2));
+        assert!((placed.width() - canvas.width()).abs() <= SLACK, "as wide as the canvas {canvas:?}: {placed:?}");
+        assert!(placed.top() >= group_rect(&bed, 1).bottom() && placed.bottom() <= below.top() + SLACK, "between the canvas and the row: {placed:?}");
+        assert!((below.height() - row.height()).abs() <= SLACK, "the row below keeps its height: {row:?} -> {below:?}");
+    }
+}
+
+/// A new row is as wide as the canvas, so it goes above a hidden row that also runs under the frame beside the canvas.
+#[trial]
+fn a_new_row_under_the_canvas_keeps_its_width_over_a_wider_hidden_row() {
+    let mut bed = bed_hiding_nine(over_nine(beside_five(Node::tabs(vec![1], 0))));
+    let canvas = group_rect(&bed, 1);
+    drop_tab(&mut bed, 4, Pos2::new(canvas.center().x, canvas.bottom() - 1.0));
+    assert_eq!(rows(&bed), [1, 4, 5, 9, 2]);
+    let placed = group_rect(&bed, 4);
+    assert!((placed.width() - canvas.width()).abs() <= SLACK, "as wide as the canvas {canvas:?}: {placed:?}");
+}
+
+/// #11439: the row under the canvas dropped on its own boundary stays below the hidden row above it, with a row under it
+/// and as the only visible row.
+#[trial]
+fn a_row_on_its_own_boundary_stays_below_a_hidden_row() {
+    for alone in [false, true] {
+        let mut bed = bed_hiding_nine(over_nine(Node::tabs(vec![1], 0)));
+        if alone {
+            let mut layout = bed.workspace.borrow().layout().clone();
+            layout.apply(Action::close(4)).expect("the lower row closes");
+            *bed.workspace.borrow_mut() = Arc::new(Workspace::new(layout));
+            bed.fixture.settle();
+        }
+        let kept = bed.workspace.borrow().layout().clone();
+        let canvas = group_rect(&bed, 1);
+        let boundary = Pos2::new(canvas.center().x, canvas.bottom() - 1.0);
+        hold_group_at(&mut bed, 2, boundary);
+        assert!(drag::mark(bed.fixture.ctx()).is_none(), "a drop that moves nothing shows no mark");
+        bed.fixture.frame(vec![release(boundary)]);
+        bed.fixture.settle();
+        assert_eq!(*bed.workspace.borrow().layout(), kept, "alone: {alone}");
+    }
 }
 
 /// A tab dropped at the window edge beside a start dock makes a new outer column there: the band centred on the
