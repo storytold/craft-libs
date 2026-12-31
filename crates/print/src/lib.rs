@@ -553,7 +553,8 @@ fn name_label(s: &str) -> (&str, &str) {
 }
 
 /// The job options a PPD offers, in file order, without the installable-hardware group and the
-/// options Craft sets itself ([`HANDLED_OPTIONS`]). Lenient: malformed lines are skipped.
+/// options Craft sets itself ([`HANDLED_OPTIONS`]). An option the driver sends as printer commands
+/// (`*JCLOpenUI`) is one like any other. Lenient: malformed lines are skipped.
 pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
     let mut out: Vec<PrinterOption> = Vec::new();
     let (mut group, mut group_key) = (String::new(), String::new());
@@ -565,7 +566,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
             (group_key, group) = (k.to_string(), ppd_label(l));
         } else if line.starts_with("*CloseGroup") {
             (group_key, group) = (String::new(), String::new());
-        } else if let Some(rest) = line.strip_prefix("*OpenUI") {
+        } else if let Some(rest) = line.strip_prefix("*OpenUI").or_else(|| line.strip_prefix("*JCLOpenUI")) {
             let Some((head, _kind)) = rest.trim().rsplit_once(':') else { continue };
             let (key, label) = name_label(head.trim().trim_start_matches('*'));
             open = is_ppd_keyword(key).then(|| PrinterOption {
@@ -575,7 +576,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
                 choices: Vec::new(),
                 default: String::new(),
             });
-        } else if line.starts_with("*CloseUI") {
+        } else if line.starts_with("*CloseUI") || line.starts_with("*JCLCloseUI") {
             if let Some(o) = open.take()
                 && !o.choices.is_empty()
                 && group_key != "InstallableOptions"

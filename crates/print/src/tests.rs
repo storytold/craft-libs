@@ -199,6 +199,24 @@ fn printer_options_come_from_the_ppd() {
     assert!(spool::parse_ppd("*OpenUI *Broken\n*Broken A/B\n").is_empty(), "unclosed or malformed blocks are skipped");
 }
 
+/// Drivers for PCL and PDF printers open the options they send as PJL with `*JCLOpenUI`, beside or
+/// instead of `*OpenUI`.
+#[trial]
+fn options_sent_as_printer_commands_are_read_from_the_ppd() {
+    let options = spool::parse_ppd(
+        "*OpenUI *Resolution/Print Quality: PickOne\n*DefaultResolution: 600dpi\n*Resolution 600dpi/Fine: \"\"\n*CloseUI: *Resolution\n\
+         *JCLOpenUI *InputSlot/Paper Tray: PickOne\n*OrderDependency: 100 JCLSetup *InputSlot\n*DefaultInputSlot: Tray2\n\
+         *InputSlot Bypass/Manual Feeder: \"@PJL SET MEDIASOURCE=SMH<0A>\"\n\
+         *InputSlot Tray2/Tray 2: \"@PJL SET MEDIASOURCE=TRAY2<0A>\"\n*JCLCloseUI: *InputSlot\n\
+         *JCLOpenUI *Duplex/Double-Sided: PickOne\n*DefaultDuplex: None\n*Duplex None/Off: \"\"\n*JCLCloseUI: *Duplex\n",
+    );
+    let keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["Resolution", "InputSlot"], "Craft sets Duplex itself");
+    let tray = &options[1];
+    assert_eq!((tray.label.as_str(), tray.default.as_str()), ("Paper Tray", "Tray2"));
+    assert_eq!(tray.choices, [("Bypass".into(), "Manual Feeder".into()), ("Tray2".into(), "Tray 2".into())]);
+}
+
 #[trial]
 fn explicit_grayscale_wins_over_saved_cups_colour_options() {
     let mut job = Job { options: vec![("Print-Color-Mode".into(), "color".into()), ("InputSlot".into(), "Tray2".into())], ..Job::default() };
