@@ -701,6 +701,8 @@ pub struct EditResponse<T> {
     pub line_break: Option<LineBreak>,
     /// The pointer's stay over the control.
     pub hover: Hover,
+    /// The pass's commit ended a drag, for a control that adopts the edit and whose `before_edit` hook refuses it.
+    pub(crate) drag_ended: bool,
 }
 
 /// A command-bound control's report of the pointer's stay over it.
@@ -739,6 +741,7 @@ impl<T> EditResponse<T> {
             caret: None,
             line_break: None,
             hover: Hover::default(),
+            drag_ended: false,
         }
     }
 
@@ -767,6 +770,7 @@ impl<T> EditResponse<T> {
             caret: None,
             line_break: None,
             hover: Hover::default(),
+            drag_ended: false,
         }
     }
 
@@ -813,6 +817,7 @@ impl<T: Clone> EditResponse<T> {
             caret: self.caret,
             line_break: self.line_break,
             hover: self.hover,
+            drag_ended: self.drag_ended,
         }
     }
 }

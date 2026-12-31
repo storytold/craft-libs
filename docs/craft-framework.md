@@ -661,7 +661,7 @@ with_env(ui, |scope| _ = scope.change(&TYPED).change(&DRAGGED), |ui| {
 ```
 
 - A control without a value of its own, such as `ZoomField` or `ConstraintFields`, has no edits to ask about. Set the rule on the number fields inside.
-- `edit.old` is the value before, `edit.mods` the modifiers of the key press or wheel turn that made it (else those held), and `edit.cause` says what made the edit: typing, a key, the wheel, the pointer, a screen reader or something else.
+- `edit.old` is the value before, `edit.mods` the modifiers of the arrow key's press or the wheel turn that made it (else those held), and `edit.cause` says what made the edit: typing, a key, the wheel, the pointer, a screen reader or something else.
 - `edit.step` is what one key press or wheel notch adds in a number field. Other edits have none.
 - The control's own check, `Bind::check`, runs after the hook. Nothing else does: a value the hook gives is not held to the control's range, so a rule that can leave it clamps its result. In a number control, a number that is not finite refuses the edit. In a control whose value is its own type, such as a curve, the rule must keep its numbers finite itself.
 

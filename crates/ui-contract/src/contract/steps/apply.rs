@@ -96,8 +96,6 @@ struct EditHooks<'p, V> {
     accepted: Option<V>,
     /// What the hooks and the check left of the last proposal in this apply.
     proposed: Option<V>,
-    /// A pointer button went up in this pass.
-    released: bool,
 }
 
 impl<'p, V: Value> EditHooks<'p, V> {
@@ -109,24 +107,16 @@ impl<'p, V: Value> EditHooks<'p, V> {
     fn of(core: &mut CxCore<'p>) -> Option<Self> {
         let hooks = core.resolved.hooks.filter(|hooks| hooks.asks_edit())?;
         let slot = Self::slot(core);
-        Some(EditHooks {
-            hooks,
-            mods: crate::runtime::pointer::mods(&core.ctx),
-            accepted: core.memory.recall::<Accepted<V>>(slot).0,
-            proposed: None,
-            released: crate::runtime::pointer::frame_raw(&core.ctx).release.is_some(),
-        })
+        Some(EditHooks { hooks, mods: crate::runtime::pointer::mods(&core.ctx), accepted: core.memory.recall::<Accepted<V>>(slot).0, proposed: None })
     }
 
     /// What the refused commit `event` leaves of a drag that ends: the last value the hooks let through, if it changed
     /// anything. The release of a pointer can bring a new value with it, which is refused as it is on the way there; a
-    /// typed value refused at Enter still gives back the value from before the edit. `cause`: what made the commit.
-    fn kept(&self, event: &EditEvent<V>, adopted: bool, cause: EditCause) -> Option<V> {
+    /// typed value refused at its end still gives back the value from before the edit.
+    fn kept(&self, event: &EditEvent<V>, drag_ended: bool) -> Option<V> {
         let EditEvent::Commit { before, .. } = event else { return None };
         let last = self.proposed.as_ref().or(self.accepted.as_ref())?;
-        // A control that adopts the edits of one it shows doesn't know what made them.
-        let dragged = self.released && (adopted || cause == EditCause::Pointer);
-        (dragged && *before != Mixed::Same(last.clone())).then(|| last.clone())
+        (drag_ended && *before != Mixed::Same(last.clone())).then(|| last.clone())
     }
 
     /// Asks the hooks about event `at`, whose value was `old` before it, then the binding's check.
@@ -137,7 +127,7 @@ impl<'p, V: Value> EditHooks<'p, V> {
         let mut edited =
             if settled { Edited::Keep { changed: false } } else { ask_edit(self.hooks, event, old, cause, step, mods.unwrap_or(self.mods)) };
         if matches!(edited, Edited::Cancel)
-            && let Some(last) = self.kept(event, core.adopted, cause)
+            && let Some(last) = self.kept(event, core.drag_ended)
             && let EditEvent::Commit { after, .. } = &mut *event
         {
             (*after, edited) = (last, Edited::Keep { changed: true });

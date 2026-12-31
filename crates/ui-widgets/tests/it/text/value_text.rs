@@ -258,7 +258,7 @@ fn a_fixed_size_steps_the_same_under_a_text() {
             held.set(now);
         });
         fixture.settle();
-        let field = fixture.by_role(Role::SPIN_BUTTON).first().expect("a side").clone();
+        let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("a side");
         fixture.click(&field).settle();
         for _ in 0..2 {
             fixture.key(Key::ArrowUp, Modifiers::ALT).settle();

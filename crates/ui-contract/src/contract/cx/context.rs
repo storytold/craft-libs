@@ -167,6 +167,8 @@ pub struct CxCore<'a> {
     pub(crate) step: Option<f64>,
     /// What made each event of the pass and its step, by index; kept only with a `before_edit` hook.
     pub(crate) causes: Vec<(MadeBy, Option<f64>)>,
+    /// The last commit of the pass ended a drag, of the component or of a control whose edit it adopted.
+    pub(crate) drag_ended: bool,
     /// An assistive tool changed the text of the text part in this pass, which commits it.
     pub(crate) text_by_access: bool,
     /// A `before_edit` hook replaced a value applied as it was typed: the open draft stands for the replacement.

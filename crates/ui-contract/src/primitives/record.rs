@@ -38,16 +38,20 @@ pub struct PaintRecord {
 
 /// An adopted child event with its value type erased, queued in the paint record and read back at step 15.
 #[doc(hidden)]
-pub struct Adopted(Box<dyn std::any::Any>);
+pub struct Adopted {
+    event: Box<dyn std::any::Any>,
+    /// Its commit ended a drag.
+    drag_ended: bool,
+}
 
 impl Adopted {
-    pub(crate) fn new<T: 'static>(event: EditEvent<T>) -> Self {
-        Adopted(Box::new(event))
+    pub(crate) fn new<T: 'static>(event: EditEvent<T>, drag_ended: bool) -> Self {
+        Adopted { event: Box::new(event), drag_ended }
     }
 
-    /// The event, when it carries values of type `T`.
-    pub(crate) fn take<T: 'static>(self) -> Option<EditEvent<T>> {
-        self.0.downcast::<EditEvent<T>>().ok().map(|event| *event)
+    /// The event, when it carries values of type `T`, and whether its commit ended a drag.
+    pub(crate) fn take<T: 'static>(self) -> Option<(EditEvent<T>, bool)> {
+        self.event.downcast::<EditEvent<T>>().ok().map(|event| (*event, self.drag_ended))
     }
 }
 

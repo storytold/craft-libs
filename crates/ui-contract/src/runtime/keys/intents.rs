@@ -133,7 +133,7 @@ impl Intents {
                 Intent::Access(request) => request.action == AccessAction::Click,
                 _ => false,
             };
-            if clicks && !matches!(reply, InputReply::Control | InputReply::ControlOnly) {
+            if clicks && !matches!(reply, InputReply::Control | InputReply::ControlOnly | InputReply::Instead(Intent::Activate)) {
                 self.access_click = None;
             }
             match reply {

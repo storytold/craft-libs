@@ -2,9 +2,10 @@
 
 use super::hooks::{Log, focused, press, turned, typed};
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, Change, EditAsk, EditCause, EditReply, EditResponse, HookProps, Props as _, Role, Show as _, Validity};
+use craft_ui::contract::{Bind, Change, EditAsk, EditCause, EditReply, EditResponse, Entry, HookProps, Props as _, Role, Show as _, Validity};
 use craft_ui::form::{SliderField, SliderFieldLayout};
-use craft_ui::runtime::env::{Message, with_env};
+use craft_ui::pickers::UnitSelect;
+use craft_ui::runtime::env::{Message, UnitKind, with_env};
 use craft_ui::testing::focus::set_value;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
@@ -429,6 +430,39 @@ fn a_release_at_a_refused_value_keeps_the_drag_of_a_slider_field() {
     assert!((20.0..=40.0).contains(&last), "{last}");
     fixture.frame(vec![moved(at(0.7)), button(at(0.7), false)]).settle();
     assert_eq!(*value.borrow(), last, "{:?}", heard.borrow());
+}
+
+/// A typed value that a rule on the control around the field refuses gives back the value from before the edit, also when
+/// one frame holds the whole click that ends it: a click is no drag.
+#[trial]
+fn a_click_that_ends_a_refused_typed_value_restores_the_start() {
+    for unit_select in [false, true] {
+        let value = Rc::new(RefCell::new(Some(10.0)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.borrow_mut();
+            if unit_select {
+                let units = [Entry::new(UnitKind::Points, "pt")];
+                let field = UnitSelect::new("Size", Bind::bound(&mut *now), Bind::given(UnitKind::Points), &units);
+                field.before_edit(|edit| reply(edit.new.map_or(Some(None), |new| to_forty(new).map(Some)))).show(ui);
+            } else {
+                let mut number = now.unwrap_or_default();
+                slider_field_to_forty(ui, &mut number);
+                *now = Some(number);
+            }
+        });
+        fixture.settle();
+        let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        for (text, expected) in [("4", 4.0), ("2", 4.0)] {
+            fixture.frame(typed(text)).settle();
+            assert_eq!(*value.borrow(), Some(expected), "unit select: {unit_select}, {text}");
+        }
+        let away = field.rect.center() + vec2(0.0, 200.0);
+        fixture.frame(vec![moved(away), button(away, true), button(away, false)]).settle();
+        assert_eq!(*value.borrow(), Some(10.0), "unit select: {unit_select}");
+    }
 }
 
 /// A screen reader's value beside an arrow key of the same frame: each edit says what made it.

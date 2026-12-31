@@ -260,6 +260,9 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// Queues `event` for the apply step, noting the shown value first if it is the first edit since the last apply.
     pub(crate) fn queue(&mut self, event: EditEvent<V>) {
         self.record_shown_before_edits();
+        if matches!(event, EditEvent::Commit { .. }) {
+            self.core.drag_ended = self.core.edit_cause() == crate::contract::EditCause::Pointer;
+        }
         if self.core.asks_edit() {
             let cause = (self.core.made_by(), self.core.step);
             self.core.causes.resize(self.events.len(), Default::default());
@@ -533,7 +536,7 @@ impl<C: Component> Edit for Cx<'_, C> {
                 EditEvent::Set { label, doc_key, .. } => EditEvent::set(before, mine, label.clone(), *doc_key),
                 _ => continue,
             };
-            self.core.paint.borrow_mut().adopted.push(Adopted::new(adopted));
+            self.core.paint.borrow_mut().adopted.push(Adopted::new(adopted, child.drag_ended));
         }
     }
 
@@ -541,6 +544,7 @@ impl<C: Component> Edit for Cx<'_, C> {
         let mut response = EditResponse::new(self.core.response.clone(), self.events.iter().cloned().collect(), self.validity.clone());
         response.escaped = self.core.escaped || matches!(self.events.last(), Some(EditEvent::Cancel { reason: CancelReason::Escape, .. }));
         response.submitted = self.core.submitted;
+        response.drag_ended = self.core.drag_ended;
         response.rejected = self.core.rejected;
         response.submit_mods = self.core.texts.as_ref().map_or(craft_keymap::Mods::NONE, |(_, text)| text.submit_mods());
         response.activation_mods =

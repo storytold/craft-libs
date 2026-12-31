@@ -39,7 +39,7 @@ pub struct EditAsk<'a, V> {
     /// What one key press or notch adds at `mods`, in the value's unit, for a number field's edit by a key or
     /// the wheel. `None` for any other edit, for a field whose steps lie on no grid and for other controls.
     pub step: Option<f64>,
-    /// The modifiers of the key press or wheel turn that made it, else those held.
+    /// The modifiers of the arrow key's press or the wheel turn that made it, else those held as the frame ends.
     pub mods: Mods,
 }
 
