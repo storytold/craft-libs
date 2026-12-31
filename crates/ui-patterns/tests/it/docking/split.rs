@@ -1,7 +1,7 @@
 //! The divider every docking container shares: dragging and the layout write-back.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, Group, Layout, Node, SplitSize};
+use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, SplitSize};
 use craft_ui::contract::{Role, Tracked};
 use craft_ui::docking::frame::maximize;
 use craft_ui::docking::tree;
@@ -95,6 +95,34 @@ fn a_resize_under_a_pruned_view_keeps_the_hidden_panels() {
         matches!(layout.root, Some(Node::Split { size: SplitSize::Ratio(ratio), .. }) if (ratio - 0.8).abs() < 1e-6),
         "the resize reached the layout"
     );
+}
+
+/// The shown layout keeps a group's tabs hidden: with other panels hidden, and with a tree group or a dock column's group
+/// maximized.
+#[trial]
+fn a_shown_layout_keeps_a_groups_hidden_tabs() {
+    let hides = |node: Option<&Node<usize>>| match node {
+        Some(Node::Tabs { tabs_hidden, .. }) => *tabs_hidden,
+        node => panic!("{node:?}"),
+    };
+    let none_protected = |_: &usize| false;
+    let tree = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1, 2], 0));
+    let mut layout = Layout::new(Some(tree), Vec::new());
+    layout.apply(Action::set_tabs_hidden(1, true)).unwrap();
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&1_usize)]));
+    let kept = maximize(&layout, None, HidePanels::Except(&keep), &none_protected);
+    assert!(hides(kept.layout.root.as_ref()), "a group that loses a hidden panel keeps its tabs hidden");
+    let alone = maximize(&layout, Some(&1), HidePanels::None, &none_protected);
+    assert!(hides(alone.layout.root.as_ref()), "a maximized tree group keeps its tabs hidden");
+    let shown = maximize(&layout, Some(&0), HidePanels::None, &none_protected);
+    assert!(!hides(shown.layout.root.as_ref()), "a maximized group that shows its tabs keeps them shown");
+
+    let column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0)]);
+    let docked = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::dock(DockEdge::End, vec![column]));
+    let mut layout = Layout::new(Some(docked), Vec::new());
+    layout.apply(Action::set_tabs_hidden(1, true)).unwrap();
+    let alone = maximize(&layout, Some(&1), HidePanels::None, &none_protected);
+    assert!(hides(alone.layout.root.as_ref()), "a maximized column group keeps its tabs hidden");
 }
 
 /// Tabs until the divider holds key focus.
