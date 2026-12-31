@@ -89,8 +89,9 @@ mod tests {
     use super::*;
     #[test]
     fn reads_first_directory_and_enforces_limits_and_bounds() {
-        let image = crate::Image::from_u8(2, 3, crate::ChannelLayout::Rgb, vec![42; 18]).unwrap();
-        let bytes = crate::encode(&image, crate::Format::Tiff, &crate::EncodeOptions::default()).unwrap();
+        let mut out = std::io::Cursor::new(Vec::new());
+        tiff::encoder::TiffEncoder::new(&mut out).unwrap().write_image::<tiff::encoder::colortype::RGB8>(2, 3, &[42; 18]).unwrap();
+        let bytes = out.into_inner();
         assert_eq!(header(&bytes, 6).unwrap(), (2, 3, 1));
         let info = decode_info(&bytes, 6).unwrap();
         assert_eq!((info.width, info.height, info.bit_depth), (2, 3, 8));

@@ -15,10 +15,15 @@
 //! - A change of [`Bar::structure`] rebuilds every menu; a change of [`Bar::windows`] rebuilds only
 //!   the [`MenuKind::Windows`] menu, because AppKit adds its own items there. Anything else is
 //!   updated in place (label, enabled, checked).
-//! - While a menu is open ([`NativeBar::tracking`]) the caller waits to apply changes: replacing a
-//!   menu the platform is tracking can leave it stranded on screen.
+//! - When a rebuild fails, the menus stay as they were and [`NativeBar::failed`] reports it, so
+//!   the caller can apply the same bar again later.
+//! - While a menu is open ([`NativeBar::tracking`]) the caller waits to rebuild: replacing a menu the
+//!   platform is tracking can leave it stranded on screen. [`NativeBar::update_in_place`] changes only
+//!   the items' labels, enabled and checked states, which the platform shows at once, and can run while
+//!   a menu is open.
 //! - Only items with a [`Shortcut`] become key equivalents; the caller decides which shortcuts
 //!   those are.
+//! - The platform supplies text-editing items, and [`NativeBar::system_panel_has_keys`] detects a key system panel.
 
 use std::sync::Arc;
 
@@ -31,7 +36,7 @@ mod other;
 #[cfg(not(all(target_os = "macos", feature = "appkit")))]
 use other as imp;
 
-pub use imp::{hide_app, hide_other_apps, install_app_menu, system_title};
+pub use imp::{hide_app, hide_other_apps, install_app_menu, install_app_menu_with, system_title};
 
 /// Called when an item is chosen: the item's `id` and how it was chosen ([`Chosen`]: key press or
 /// click, and the modifiers held either way). The platform calls it between frames from the event
@@ -39,12 +44,19 @@ pub use imp::{hide_app, hide_other_apps, install_app_menu, system_title};
 /// platform already handled.
 pub type Handler = Arc<dyn Fn(&str, Chosen) + Send + Sync>;
 
+/// Called from any thread when menu tracking ends, so the app runs a frame that applies the changes it held back,
+/// and with [`Options::wake_on_open`] also when tracking begins, so a frame runs while the menu is open and can bring
+/// the items' state up to date ([`NativeBar::update_in_place`]).
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
 /// How a menu item was chosen: by a key equivalent or a click, and the modifiers held then.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Chosen {
     /// A key-down chose the item.
     pub key_down: bool,
+    /// That key-down was the auto-repeat of a held key.
+    pub repeat: bool,
     /// The modifiers held when it was chosen.
     pub held: Held,
 }
@@ -88,6 +100,20 @@ pub enum Platform {
     BringAllToFront,
     /// Close Window.
     CloseWindow,
+    /// Undo.
+    Undo,
+    /// Redo.
+    Redo,
+    /// Cut.
+    Cut,
+    /// Copy.
+    Copy,
+    /// Paste.
+    Paste,
+    /// Delete.
+    Delete,
+    /// Select All.
+    SelectAll,
 }
 
 /// What the platform treats specially in a top-level menu.
@@ -115,6 +141,9 @@ pub struct Item {
     pub enabled: bool,
     /// `Some` makes a check item with this state.
     pub checked: Option<bool>,
+    /// The check item shows the mixed mark (a dash on macOS) in place of its check. Part of the item's kind: a change
+    /// changes [`Bar::structure`].
+    pub mixed: bool,
     /// The key equivalent.
     pub shortcut: Option<Shortcut>,
 }
@@ -122,7 +151,7 @@ pub struct Item {
 impl Item {
     /// An enabled plain item.
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Item {
-        Item { id: id.into(), label: label.into(), enabled: true, checked: None, shortcut: None }
+        Item { id: id.into(), label: label.into(), enabled: true, checked: None, mixed: false, shortcut: None }
     }
 
     /// Whether the item can be chosen.
@@ -131,9 +160,17 @@ impl Item {
         self
     }
 
-    /// Make it a check item with this state.
+    /// Make it a check item with this state, not mixed.
     pub fn checked(mut self, checked: Option<bool>) -> Item {
         self.checked = checked;
+        self.mixed = false;
+        self
+    }
+
+    /// Make it a check item in the mixed state: checked, with a dash for a mark.
+    pub fn mixed(mut self) -> Item {
+        self.checked = Some(true);
+        self.mixed = true;
         self
     }
 
@@ -161,7 +198,7 @@ pub enum Node {
     Platform {
         /// Which one.
         kind: Platform,
-        /// The title.
+        /// The title. `&` is literal.
         title: String,
     },
     /// An item the app handles.
@@ -233,11 +270,14 @@ pub struct Options {
     /// Make the [`MenuKind::Windows`] menu the platform's window list, which adds the app's
     /// windows after the menu's own items.
     pub window_list: bool,
+    /// Call `wake` when menu tracking begins too, not only when it ends, so the app runs a frame while the menu is
+    /// open (to bring the items' state up to date with [`NativeBar::update_in_place`]). Off by default.
+    pub wake_on_open: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { window_list: true }
+        Options { window_list: true, wake_on_open: false }
     }
 }
 
@@ -247,6 +287,59 @@ impl Options {
         self.window_list = on;
         self
     }
+
+    /// Set [`Options::wake_on_open`].
+    pub fn wake_on_open(mut self, on: bool) -> Options {
+        self.wake_on_open = on;
+        self
+    }
+}
+
+/// The titles of the minimal application menu ([`install_app_menu_with`]). `&` is literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AppMenu {
+    /// The menu's title.
+    pub title: String,
+    /// About.
+    pub about: String,
+    /// The Services submenu.
+    pub services: String,
+    /// Hide.
+    pub hide: String,
+    /// Hide Others.
+    pub hide_others: String,
+    /// Show All.
+    pub show_all: String,
+    /// Quit.
+    pub quit: String,
+}
+
+impl AppMenu {
+    /// English titles with `app_name`: the menu is titled `app_name`, and About, Hide and Quit
+    /// name it ("Quit WordCraft").
+    pub fn english(app_name: &str) -> AppMenu {
+        AppMenu {
+            title: app_name.to_owned(),
+            about: format!("About {app_name}"),
+            services: "Services".to_owned(),
+            hide: format!("Hide {app_name}"),
+            hide_others: "Hide Others".to_owned(),
+            show_all: "Show All".to_owned(),
+            quit: format!("Quit {app_name}"),
+        }
+    }
+}
+
+/// Whether a menu is open. Safe from any thread; false where there is no application menu bar.
+pub fn menu_tracking() -> bool {
+    imp::menu_tracking()
+}
+
+/// Whether a menu began tracking since the last call, which clears it. Safe from any thread; false where there is
+/// no application menu bar.
+pub fn take_menu_began() -> bool {
+    imp::take_menu_began()
 }
 
 /// The installed menu bar.
@@ -256,9 +349,10 @@ impl NativeBar {
     /// Make `bar` the application's menu bar. Call it once, on the main thread, before the event
     /// loop starts menus of its own. `None` when the platform refused the menus (the app keeps its
     /// in-window menus), off the main thread, when a bar is already installed, or on a platform
-    /// without an application menu bar. It replaces a menu from [`install_app_menu`].
-    pub fn install(bar: &Bar, options: Options) -> Option<NativeBar> {
-        imp::Installed::install(bar, options).map(NativeBar)
+    /// without an application menu bar. It replaces a menu from [`install_app_menu`]. `wake` is called when menu
+    /// tracking ends, and with [`Options::wake_on_open`] when it begins too.
+    pub fn install(bar: &Bar, options: Options, wake: Wake) -> Option<NativeBar> {
+        imp::Installed::install(bar, options, wake).map(NativeBar)
     }
 
     /// Where chosen items go. The process has one handler, the one set last.
@@ -273,13 +367,38 @@ impl NativeBar {
         self.0.apply(bar)
     }
 
+    /// Update labels, enabled and checked in place, as [`NativeBar::apply`] does when `bar` has the installed
+    /// [`Bar::structure`] and, for a bar with a [`MenuKind::Windows`] menu, the installed [`Bar::windows`]. Returns false and changes nothing when `bar` needs a rebuild; the
+    /// caller keeps it for [`NativeBar::apply`]. It changes no menu, only the items' properties, so it can run while a
+    /// menu is open, which then shows the new state.
+    pub fn update_in_place(&mut self, bar: &Bar) -> bool {
+        self.0.update_in_place(bar)
+    }
+
+    /// Whether the last [`NativeBar::apply`] had to rebuild menus and could not. The menus stay as
+    /// they were, and applying the same bar again tries the rebuild again.
+    pub fn failed(&self) -> bool {
+        self.0.failed()
+    }
+
     /// Whether one of the menus is open.
     pub fn tracking(&self) -> bool {
         self.0.tracking()
     }
 
+    /// Whether a menu began tracking since the last call ([`take_menu_began`]).
+    pub fn take_began(&self) -> bool {
+        self.0.take_began()
+    }
+
     /// Close the open menu, if there is one.
     pub fn cancel_tracking(&self) {
         self.0.cancel_tracking();
+    }
+
+    /// Whether the key window is a system panel (an `NSPanel`, such as the colour panel). `false` off the main
+    /// thread and on platforms without such panels.
+    pub fn system_panel_has_keys(&self) -> bool {
+        self.0.system_panel_has_keys()
     }
 }

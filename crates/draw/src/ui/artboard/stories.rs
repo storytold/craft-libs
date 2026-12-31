@@ -39,6 +39,10 @@ craft_ui::words! {
         fit: template "artboardStory.fit" = "Fit to the object at {x}, {y}";
         /// Illustrator: Esc left the tool.
         left: "artboardStory.left" = "Left the Artboard tool";
+        /// A press inside a board off its content went to the app's move tool.
+        handed: "artboardStory.handed" = "The move tool takes this drag";
+        /// A click outside the boards went to the app's move tool.
+        handed_click: "artboardStory.handedClick" = "The move tool takes this click";
         /// The bar story's board size.
         size: template "artboardStory.size" = "Size {width} × {height}";
     }
@@ -227,6 +231,8 @@ impl Boards {
                 let (x, y) = (format!("{:.0}", at.x), format!("{:.0}", at.y));
                 return Some(craft_i18n::fmt(words.fit.as_str(), &[("x", x.as_str()), ("y", y.as_str())]));
             }
+            ArtboardEvent::HandOff { .. } => return Some(words.handed.as_str().to_owned()),
+            ArtboardEvent::HandOffClick { .. } => return Some(words.handed_click.as_str().to_owned()),
             ArtboardEvent::Leave => {
                 self.selected.clear();
                 return Some(words.left.as_str().to_owned());
@@ -309,7 +315,7 @@ fn artboard_tool(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                 kept.note = Some(note);
             }
         }
-        if let Some(index) = named {
+        if let Some((index, _)) = named {
             boards.selected = vec![index];
         }
         let names: Vec<&str> = boards.selected.iter().filter_map(|&index| boards.items.get(index)).map(|item| item.name.as_str()).collect();

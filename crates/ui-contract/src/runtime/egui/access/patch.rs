@@ -9,8 +9,8 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
     match patch {
         LabelPatch::Label { id, text, disabled } => {
             ctx.accesskit_node_builder(*id, |node| {
-                // A shown label's leaf wrote its node, named, in this pass; a hidden label has no component, and its
-                // node is made here, named by the same rule.
+                // The label's leaf wrote its node, named, in this pass; one it did not write is made here, named by the
+                // same rule.
                 if node.role() == accesskit::Role::Unknown {
                     node.set_role(accesskit::Role::Label);
                     super::node::write_name(node, text);
@@ -19,6 +19,11 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
                     node.set_disabled();
                 }
             });
+        }
+        LabelPatch::RemoveClick { id } => {
+            if ctx.has_accesskit_node(*id) {
+                ctx.accesskit_node_builder(*id, |node| node.remove_action(accesskit::Action::Click));
+            }
         }
         LabelPatch::DescribedBy { node, label } => {
             ctx.accesskit_node_builder(*node, |node| {
@@ -30,7 +35,9 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
         LabelPatch::LabelledBy { node, label, text } => {
             ctx.accesskit_node_builder(*node, |node| {
                 node.set_label(text.clone());
-                node.set_labelled_by(vec![label.accesskit_id()]);
+                if let Some(label) = label {
+                    node.set_labelled_by(vec![label.accesskit_id()]);
+                }
             });
         }
         LabelPatch::GroupLabelledBy { container, label } => {
@@ -78,7 +85,8 @@ pub(crate) fn write_merge_patch(ctx: &Context, patch: &MergePatch) {
     });
 }
 
-/// Writes the place in its set of the node `id`, which the node's own report left to its roving group.
+/// Writes the place in its set of the node `id`, which the node's own report left to its roving group. The pass's
+/// output step moves the size to the node that holds the group (`sets::size_holders`).
 pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Option<usize>) {
     ctx.accesskit_node_builder(id, |node| {
         node.set_position_in_set(index);
@@ -89,6 +97,13 @@ pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Opti
     });
 }
 
+/// Writes `key` as the access key of the node `id`, when the node reported itself in this pass.
+pub(crate) fn write_access_key(ctx: &Context, id: Id, key: char) {
+    if ctx.has_accesskit_node(id) {
+        ctx.accesskit_node_builder(id, |node| node.set_access_key(key.to_string()));
+    }
+}
+
 /// The status node `id`: one live node holding `text`, none while there is nothing to say.
 pub(crate) fn write_status(ctx: &Context, id: Id, text: &str, assertive: bool) {
     crate::runtime::egui::widgets::note_node(ctx, id);
@@ -96,7 +111,9 @@ pub(crate) fn write_status(ctx: &Context, id: Id, text: &str, assertive: bool) {
         node.set_role(accesskit::Role::Status);
         node.set_live(if assertive { accesskit::Live::Assertive } else { accesskit::Live::Polite });
         node.set_live_atomic();
-        if !text.is_empty() {
+        if text.is_empty() {
+            node.clear_label();
+        } else {
             node.set_label(text);
         }
     });

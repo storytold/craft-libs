@@ -10,8 +10,9 @@ mod words;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-pub use center::{NoticeCenter, NoticeCenterOutput, NoticeEnd, PostedNotice};
-pub use notice::{Notice, NoticeAction, NoticeIcon, NoticeLayout, NoticeOutput, NoticeStyle};
+pub use center::{NoticeCenter, NoticeCenterOutput, NoticeEnd, NoticeId, PostedNotice};
+pub(crate) use notice::tone_icon;
+pub use notice::{CentredActions, EmptyStateLook, Notice, NoticeAction, NoticeCardLook, NoticeIcon, NoticeLayout, NoticeOutput, NoticeStyle};
 pub use settings::{SaveResult, SettingsLoad, SettingsNoticeState, SettingsNotices, SettingsNoticesOutput, SettingsStatus};
 pub use toasts::ToastStack;
 pub use words::NoticeWords;

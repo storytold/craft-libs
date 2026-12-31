@@ -3,7 +3,7 @@
 use super::PdfSection;
 use super::words::PdfExportWords;
 use crate::runtime::env::Label;
-use craft_pdf::settings::{Choice, ImageCompression, PdfSettings};
+use craft_pdf::settings::{Choice, ImageCompression, PdfSettings, ProfileCatalog, UNSET_CHOICE};
 
 /// The value of one setting as the Summary compares and words it.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,34 @@ enum Shown {
         id: &'static str,
         label: &'static str,
     },
+}
+
+/// The warnings of `settings` against `catalog`, worded, the one about tags the app leaves out, then the host's: what
+/// the Summary shows and Save Summary… writes.
+pub(super) fn warning_lines(
+    words: &PdfExportWords,
+    settings: &PdfSettings,
+    catalog: &dyn ProfileCatalog,
+    tags_left_out: bool,
+    host: &[String],
+) -> Vec<String> {
+    let mut lines: Vec<String> = settings.warnings(catalog).iter().map(|warning| words.warning_text(warning)).collect();
+    if tags_left_out {
+        lines.push(words.warn_tags_left_out.as_str().to_owned());
+    }
+    lines.extend(host.iter().cloned());
+    lines
+}
+
+/// The Summary's lines for `settings` against `base`, then the `warnings`, with LF line breaks (CR and CRLF in values
+/// become LF) and a final LF: what the Summary section shows and Save Summary… writes.
+pub fn summary_text(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings, warnings: &[String]) -> String {
+    let mut text = String::new();
+    for line in differences(words, settings, base).iter().chain(warnings) {
+        text.push_str(&line.replace("\r\n", "\n").replace('\r', "\n"));
+        text.push('\n');
+    }
+    text
 }
 
 fn choice<T: Choice + PartialEq>(kind: &'static str, value: T) -> Shown {
@@ -68,6 +96,7 @@ fn leaves(settings: &PdfSettings) -> Vec<(&'static str, Shown)> {
         ("viewAfterSaving", Shown::Flag(settings.view_after_saving)),
         ("createLayers", Shown::Flag(settings.create_layers)),
         ("includeNonPrinting", Shown::Flag(settings.include_non_printing)),
+        ("tagged", Shown::Flag(settings.tagged)),
         ("flattenerPreset", Shown::Text(settings.flattener_preset.clone())),
     ];
     image(&mut out, &COLOR, &settings.compression.color);
@@ -100,7 +129,12 @@ fn leaves(settings: &PdfSettings) -> Vec<(&'static str, Shown)> {
     out.extend([
         ("output.conversion", choice("colorConversion", output.conversion)),
         ("output.destination", Shown::Text(output.destination.clone())),
-        ("output.profiles", choice("profileInclusion", output.profiles)),
+        (
+            "output.profiles",
+            output.profiles.map_or(Shown::Choice { kind: "profileInclusion", id: UNSET_CHOICE, label: "Default" }, |profiles| {
+                choice("profileInclusion", profiles)
+            }),
+        ),
         ("output.outputIntent", Shown::Text(output.output_intent.clone())),
         ("output.outputCondition", Shown::Text(output.output_condition.clone())),
         ("output.outputConditionId", Shown::Text(output.output_condition_id.clone())),
@@ -148,6 +182,7 @@ fn leaf_label<'a>(words: &'a PdfExportWords, path: &str) -> Option<&'a Label> {
         "viewAfterSaving" => &words.view_after_saving,
         "createLayers" => &words.create_layers,
         "includeNonPrinting" => &words.include_non_printing,
+        "tagged" => &words.tagged,
         "flattenerPreset" => &words.flattener_preset,
         "downsample" => &words.downsampling,
         "ppi" => &words.to,
@@ -235,7 +270,7 @@ fn value_text(words: &PdfExportWords, shown: &Shown) -> String {
 
 /// One "Section › Setting: value" line for every setting of `settings` that differs from `base`, in the order of the
 /// sections. Passwords are never part of the comparison.
-pub(crate) fn differences(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings) -> Vec<String> {
+pub fn differences(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings) -> Vec<String> {
     let base = leaves(base);
     let mut diff: Vec<(&'static str, Shown)> = leaves(settings)
         .into_iter()

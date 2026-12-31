@@ -1,5 +1,5 @@
 //! `TableSizePicker`: Insert > Table's hover grid. Hover a rows-by-columns square to size the table, click to insert;
-//! the label above reads "rows × columns" or Insert Table, and the page shows a live preview of the hovered table
+//! the label above reads "columns x rows Table" or Insert Table, and the page shows a live preview of the hovered table
 //! (Word).
 
 use craft_behavior::{Metrics, NavShape, PartKey, PartRef, Roving, Sense};
@@ -24,8 +24,8 @@ craft_ui::words! {
     /// The picker's words.
     #[non_exhaustive]
     pub struct TableSizePickerWords {
-        /// The size under the pointer: rows, then columns.
-        size: template "tableSizePicker.size" = "{rows} × {columns}";
+        /// The size under the pointer: columns, then rows, and the word Table (Word and PowerPoint).
+        size: template "tableSizePicker.size" = "{columns}x{rows} Table";
     }
 }
 
@@ -54,20 +54,23 @@ impl Outcome for TableSizePickerOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TableSizePickerStyle {
+    /// The padding round the label and the grid, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The line above the grid: the hovered size, or the picker's name while no square is hovered.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The side of a square.
-    cell: f32,
-    /// The gap between squares.
-    gap: f32,
+    pub cell: f32,
+    /// The gap between squares, and between the label and the grid.
+    pub gap: f32,
     /// A square outside the highlighted rectangle: a sunken well.
-    off: SurfaceStyle,
-    /// A square inside it: the well in the selected fill with an accent outline.
-    on: SurfaceStyle,
+    pub off: SurfaceStyle,
+    /// A square inside it: the well in the selected fill with an accent outline. Its corners are its own, not `off`'s.
+    pub on: SurfaceStyle,
 }
 
 /// The picker inside a menu.
@@ -151,7 +154,7 @@ impl Component for TableSizePicker {
     fn style(cx: &StyleCx<'_>, _: TableSizePickerStyleKey) -> TableSizePickerStyle {
         let colors = &cx.tokens.color;
         let off = cx.surface(SurfaceKind::Sunken);
-        let accent = Stroke::new(cx.tokens.stroke.thin, cx.color(colors.accent.solid).egui());
+        let accent = Stroke::new(cx.tokens.stroke.thin, cx.color(colors.accent.indicator).egui());
         let on = SurfaceStyle { fill: cx.color(colors.state.selected).egui(), edge: SurfaceEdge::Border(accent), ..off };
         TableSizePickerStyle {
             metrics: Metrics::new(),
@@ -166,7 +169,7 @@ impl Component for TableSizePicker {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let step = cx.style.cell + cx.style.gap;
-        let label = cx.layout(&TextRun::new(cx.env.resolve(&cx.label()).as_str()).role(cx.style.label.role)).size().y;
+        let label = cx.layout(&TextRun::new(cx.env.resolve(&cx.label()).as_str()).look(&cx.style.label)).size().y;
         vec2(COLUMNS as f32 * step - cx.style.gap, label + cx.style.gap + ROWS as f32 * step - cx.style.gap)
     }
 
@@ -174,7 +177,8 @@ impl Component for TableSizePicker {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         for index in 0..ROWS * COLUMNS {
             let part =
                 cx.part(Self::part(index), Self::cell_rect(rect, index, cx.style, cx.flow.is_rtl())).sense(Sense::CLICK | Sense::FOCUS).focusable();
@@ -186,7 +190,7 @@ impl Component for TableSizePicker {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let pointer = (0..ROWS * COLUMNS).find(|&index| cx.hover_pos(Self::part(index)).is_some());
+        let pointer = (0..ROWS * COLUMNS).find(|&index| cx.part_if_declared(Self::part(index)).is_some_and(|result| result.hovered));
         let focused = cx.active_part().and_then(|part| (0..ROWS * COLUMNS).find(|&index| Self::part(index) == part)).filter(|_| cx.focus_visible());
         self.lead = pointer.or(focused).or_else(|| self.preset_index());
         self.picked = (0..ROWS * COLUMNS).find(|&index| cx.part_activated(Self::part(index)).is_some());
@@ -207,16 +211,16 @@ impl Component for TableSizePicker {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<TableSizePickerWords>();
-        let draw = ui.draw();
+        let (draw, rect) = (ui.draw(), cx.content_rect);
         let lit = self.lead.map(|index| (index / COLUMNS, index % COLUMNS));
         for index in 0..ROWS * COLUMNS {
             let (row, column) = (index / COLUMNS, index % COLUMNS);
             let chosen = lit.is_some_and(|(r, c)| row <= r && column <= c);
             let look = if chosen { &cx.style.on } else { &cx.style.off };
-            draw.surface_styled(Self::cell_rect(cx.rect, index, cx.style, cx.flow.is_rtl()), look);
+            draw.surface_styled(Self::cell_rect(rect, index, cx.style, cx.flow.is_rtl()), look);
         }
-        let label = Rect::from_min_max(cx.rect.min, pos2(cx.rect.max.x, Self::grid_rect(cx.rect, cx.style).min.y));
-        draw.text(label, &TextRun::new(self.text(&words, cx)).role(cx.style.label.role).color(cx.resolve(&cx.style.label.color)));
+        let label = Rect::from_min_max(rect.min, pos2(rect.max.x, Self::grid_rect(rect, cx.style).min.y));
+        draw.text(label, &TextRun::new(self.text(&words, cx)).look(&cx.style.label).color(cx.resolve(&cx.style.label.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TableSizePickerOutput {

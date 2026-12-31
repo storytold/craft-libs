@@ -14,10 +14,10 @@ pub(crate) mod menus;
 mod options;
 pub(crate) mod perspective_bar;
 pub(crate) mod perspective_crop;
-mod perspective_tool;
+pub(crate) mod perspective_tool;
 pub(crate) mod preset_list;
 mod session;
-mod size_cells;
+pub(crate) mod size_cells;
 pub(crate) mod tool;
 mod words;
 
@@ -26,11 +26,11 @@ pub use bar_words::CropBarWords;
 pub use menus::{CropOptionsMenu, CropOptionsMenuOutput, CropOverlayMenu};
 pub use options::{
     CROP_RATIOS, CROP_SIZES, CropFill, CropLength, CropPresetChoice, CropRatio, CropSettings, CropSizeFields, CropSizePreset, CropTarget,
-    CropUserPreset, FIELD_MAX, LENGTH_MIN, RATIO_DECIMALS, RATIO_MAX, RATIO_STEP, ResolutionUnit,
+    CropUserPreset, FIELD_MAX, LENGTH_MIN, RATIO_DECIMALS, RATIO_MAX, RATIO_MIN, RATIO_STEP, ResolutionUnit,
 };
 pub use perspective_bar::{PerspectiveCropBar, PerspectiveCropBarOutput};
 pub use perspective_crop::{
-    PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveCropStyle, PerspectiveQuad, grid_lines, grid_steps, is_valid, ordered,
+    PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveCropStyle, PerspectiveCropZone, PerspectiveQuad, grid_lines, grid_steps, is_valid, ordered,
 };
 pub use perspective_tool::{PerspectiveCropEvent, PerspectiveCropPass, PerspectiveCropTool, PerspectiveInput, perspective_to_form};
 pub use preset_list::{CropPresetList, CropPresetListOutput};

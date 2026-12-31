@@ -1,5 +1,7 @@
 //! Why each colour has its value: the steps of [`resolve`] for one theme and appearance, with
-//! every contrast pair the rules measure. The gallery's token browser shows them.
+//! every contrast pair the rules measure.
+
+use std::collections::BTreeMap;
 
 use super::app_sizes::{AppSizes, SizeValue, base_path};
 use super::color::Rgba;
@@ -72,6 +74,9 @@ pub struct ColorOrigin {
     pub derived: Rgba,
     /// The layer whose pin the token takes, if it is pinned.
     pub pin: Option<PinLayer>,
+    /// The token it follows, when its pin is a reference to that token. Such a token is also
+    /// [`pin`](Self::pin)ned: resolution replaces the reference with the target's value.
+    pub reference: Option<ColorToken>,
     /// The value before the contrast pass, when the pass changed it. Tokens defined by other
     /// tokens count as changed when they follow a token the pass moved.
     pub contrast_move: Option<Rgba>,
@@ -126,9 +131,15 @@ fn source_words(source: ColorSource, anchored_on: Option<ColorToken>) -> String 
         ColorSource::Fixed(c) => format!("fixed {}", c.to_hex()),
         ColorSource::Oklch(l, c, h) => format!("oklch {l} {c} {h}"),
         ColorSource::Same(t) | ColorSource::SolidFrom(t) => format!("= {}", t.path()),
-        ColorSource::ShiftedFrom { base, from, to, away_from } => {
-            format!("= {} moved away from {} as far as {} lies from {}", base.path(), away_from.path(), to.path(), from.path())
-        }
+        ColorSource::Follows(t) => format!("= {}, its pin included", t.path()),
+        ColorSource::DisabledSolid(t) => format!("= {} dimmed towards state.disabled_fill", t.path()),
+        ColorSource::ShiftedFrom { base, from, to, away_from, min } => format!(
+            "= {} moved away from {} as far as {} lies from {}, at least {min} lightness (toward it when there is no room)",
+            base.path(),
+            away_from.path(),
+            to.path(),
+            from.path()
+        ),
         ColorSource::OnSolid([only]) => format!("white or black on {}", only.path()),
         ColorSource::OnSolid(solids) => match solids.first() {
             Some(first) => format!("white or black on {} and {} more solids", first.path(), solids.len() - 1),
@@ -186,15 +197,18 @@ pub fn explain_sized(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
     let final_colors = &resolved.tokens.color;
     let changed = |before: Rgba, after: Rgba| (before != after).then_some(before);
 
+    let references: BTreeMap<ColorToken, ColorToken> =
+        resolve::effective_references(theme, appearance, app).unwrap_or_default().into_iter().map(|(_, key, target)| (key, target)).collect();
     let colors: Vec<ColorOrigin> = ColorToken::ALL
         .iter()
         .map(|&token| {
             let value = final_colors.get(token);
             ColorOrigin {
                 token,
-                source: values::source(token, mode),
+                source: values::ControlDerivation::for_app(theme, app).source(token, mode),
                 derived: steps.color.derived.get(token),
                 pin: steps.color.pins.get(&token).copied(),
+                reference: references.get(&token).copied(),
                 contrast_move: changed(steps.color.before_pass.get(token), value),
                 anchoring: steps.color.anchors.get(&token).copied(),
                 pass_move: steps.color.moves.get(&token).copied(),
@@ -214,20 +228,7 @@ pub fn explain_sized(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
             fixed_by_pass: ratio_before < pair.minimum && pair.passes(),
         }
     };
-    let mut pairs: Vec<PairReport> = steps.color.pairs.iter().map(report).collect();
-    // The variant table's own fill and ink pairs are measured, not derived: no colour moves for them, and a
-    // shortfall is a finding about the theme.
-    for (fg, bg) in crate::variant::variant_pairs() {
-        if pairs.iter().any(|p| p.pair.fg == fg && p.pair.bg == bg) {
-            continue;
-        }
-        let ratio = crate::contrast::contrast_ratio(final_colors.get(fg), final_colors.get(bg));
-        let minimum = match appearance.contrast {
-            crate::Contrast::Standard => values::TEXT_MIN.0,
-            crate::Contrast::High => values::TEXT_MIN.1,
-        };
-        pairs.push(PairReport { pair: ContrastCheck { fg, bg, ratio, minimum }, ratio_before: ratio, moved_by_pass: false, fixed_by_pass: false });
-    }
+    let pairs: Vec<PairReport> = steps.color.pairs.iter().map(report).collect();
 
     let sizes = size_origins(&resolved, appearance.size, sizes);
     Explained { resolved, ramps: steps.color.ramps, colors, pairs, sizes }
@@ -253,7 +254,7 @@ fn size_origins(resolved: &Resolved, size: Size, app: &AppSizes) -> Vec<SizeOrig
             _ => continue,
         };
         // A theme's own corner radii win over the app's, so an override that did not take is the set's.
-        let set_by_app = merged.get(path).is_some_and(|o| !path.starts_with("radius.") || *o == value);
+        let set_by_app = AppSizes::override_of(&merged, path).is_some_and(|o| !path.starts_with("radius.") || *o == value);
         let layer = if set_by_app { SizeLayer::App } else { SizeLayer::SizeSet };
         out.push(SizeOrigin { path: path.to_owned(), layer, value, range: (leaf.lo, leaf.hi) });
     }

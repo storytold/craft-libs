@@ -3,7 +3,7 @@
 use super::GapEdge;
 use super::RulerValues;
 use super::TabAlign;
-use super::items::Item;
+use super::items::RulerItem;
 use egui::{Rect, pos2, vec2};
 
 /// Where the column sits on the strip: positions are points from the column's start edge, which
@@ -137,17 +137,20 @@ impl Shapes {
     }
 
     /// The box the item occupies on the strip.
-    pub(super) fn rect(&self, g: &Geometry, item: Item, values: &RulerValues) -> Rect {
+    pub(super) fn rect(&self, g: &Geometry, item: RulerItem, values: &RulerValues) -> Rect {
         let x = g.x(item.position(values, g.width));
         match item {
-            Item::FirstLine => self.first_line(g.strip, x),
-            Item::Hanging => self.hanging(g.strip, x),
-            Item::LeftBox => self.left_box(g.strip, x),
-            Item::Right => self.right(g.strip, x),
-            Item::Stop(_) => self.stop(g.strip, x),
+            RulerItem::FirstLine => self.first_line(g.strip, x),
+            RulerItem::Hanging => self.hanging(g.strip, x),
+            RulerItem::LeftBox => self.left_box(g.strip, x),
+            RulerItem::Right => self.right(g.strip, x),
+            RulerItem::Stop(_) => self.stop(g.strip, x),
         }
     }
 }
+
+/// A bar stop's stem, as a share of a stop's.
+pub(super) const BAR_STEM: f32 = 1.4;
 
 /// The glyph of a stop of `kind` as lines standing on `base` at `x` with a dot: segments, and the decimal
 /// dot's centre. A right-to-left paragraph mirrors the foot.
@@ -155,8 +158,6 @@ pub(super) fn glyph(shapes: &Shapes, x: f32, base: f32, kind: TabAlign, right_to
     /// A decimal stop's dot sits this share of the foot along, and this share of the stem up.
     const DOT_ALONG: f32 = 0.7;
     const DOT_UP: f32 = 0.7;
-    /// A bar stop's stem, as a share of a stop's.
-    const BAR_STEM: f32 = 1.4;
     let foot = if right_to_left { -shapes.foot } else { shapes.foot };
     let stem = |height: f32| [pos2(x, base - height), pos2(x, base)];
     let along = |a: f32, b: f32| [pos2(x + a, base), pos2(x + b, base)];

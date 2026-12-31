@@ -5,6 +5,31 @@
 use crate::Error;
 use craft_ui::testing::trial;
 
+#[cfg(windows)]
+#[trial]
+fn the_default_printer_read_retries_invalid_parameter_up_to_four_reads() {
+    use crate::windows::default_printer_from;
+    use winsafe::co::ERROR;
+
+    let mut reads = 0;
+    let printer = default_printer_from(|| {
+        reads += 1;
+        if reads <= 2 { Err(ERROR::INVALID_PARAMETER) } else { Ok("Office".into()) }
+    });
+    assert_eq!(printer.as_deref(), Some("Office"));
+    assert_eq!(reads, 3);
+
+    for (error, expected_reads) in [(ERROR::INVALID_PARAMETER, 4), (ERROR::FILE_NOT_FOUND, 1)] {
+        let mut reads = 0;
+        let printer = default_printer_from(|| {
+            reads += 1;
+            Err(error)
+        });
+        assert_eq!(printer, None);
+        assert_eq!(reads, expected_reads);
+    }
+}
+
 /// One page of a test PDF: its MediaBox (`None` = inherited from the page tree's root, which is
 /// Letter), CropBox and `/Rotate`.
 #[derive(Clone, Copy)]
@@ -127,6 +152,26 @@ fn test_pdf_with_annotations(pages: &[TestPage], compressed: bool, annotations: 
 fn shapes(pdf: &[u8]) -> Vec<((i64, i64), u32)> {
     let read = crate::sheets::read(pdf).unwrap();
     read.sheets.iter().map(|s| ((s.size().0.round() as i64, s.size().1.round() as i64), s.rotate)).collect()
+}
+
+#[trial]
+fn uncollated_copies_repeat_each_sheet_with_its_back() {
+    use crate::sheets::{Repeat, read};
+    let postcard = TestPage { media: Some([0.0, 0.0, 360.0, 504.0]), ..LETTER };
+    for compressed in [false, true] {
+        let pdf = test_pdf(&[LETTER, TABLOID, postcard], compressed);
+        let source = shapes(&pdf);
+        let sheets = read(&pdf).unwrap();
+        let [front, back, last] = [source[0], source[1], source[2]];
+
+        let simplex = sheets.repeated(&[], Repeat { copies: 2, two_sided: false, collate: false }).unwrap().unwrap();
+        assert_eq!(shapes(&simplex), [front, front, back, back, last, last]);
+
+        let duplex = sheets.repeated(&[], Repeat { copies: 2, two_sided: true, collate: false }).unwrap().unwrap();
+        // A blank back takes the last page's shape. Include it between the last sheet's
+        // two fronts, and omit it after the job's final page.
+        assert_eq!(shapes(&duplex), [front, back, front, back, last, last, last]);
+    }
 }
 
 /// The `q … cm … re W n` line a reframed page's content starts with.

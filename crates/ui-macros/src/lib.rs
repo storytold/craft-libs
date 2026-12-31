@@ -32,7 +32,7 @@ fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
 /// install. `#[command(prefix = "..", scope = "..")]` on the enum gives the id prefix and the scope (the
 /// application scope without one); `#[command(story)]` marks a story's set, which only an install that shows stories
 /// loads (the gallery, the story fixtures), so its keys never reach an app. The prefix is one lower-camel segment naming the set's type, and ids are
-/// `prefix.variant_name`. Each variant takes `label`, `icon`, `kind`, `modal`, `edit` (the `EditCommand` a focused component takes the command as), `default`, `path` and `alias`.
+/// `prefix.variant_name`, or the variant's own `id = "prefix.segment"`. Each variant takes `label`, `icon`, `kind`, `modal`, `edit` (the `EditCommand` a focused component takes the command as), `default`, `path` and `alias`.
 #[proc_macro_derive(CommandSet, attributes(command))]
 pub fn derive_command_set(input: TokenStream) -> TokenStream {
     expanded(command_set::derive(input.into()))
@@ -72,9 +72,11 @@ pub fn register_contract(input: TokenStream) -> TokenStream {
     expanded(component::register(input.into()))
 }
 
-/// Writes one setter per `#[prop]` field: `#[prop]`, `#[prop(into)]`, `#[prop(flag)]`, `#[prop(name = "..")]`.
-/// The field's doc comment is the setter's. `#[prop(quantity = "..")]` names what a numeric prop measures; the
-/// `props/point-size` lint reads it as the declaration that the number is not a size in points, and it changes no
+/// Writes one setter per `#[prop]` field: `#[prop]`, `#[prop(into)]`, `#[prop(optional)]`, `#[prop(flag)]`,
+/// `#[prop(name = "..")]`. An optional field normally gets a setter taking its inner value. `optional` makes the
+/// setter take the `Option` itself, so it can set or clear the value. The field's doc comment is the setter's.
+/// `#[prop(must_use)]` makes the compiler warn when a caller discards the returned builder.
+/// `#[prop(quantity = "..")]` names what a numeric prop measures for the `props/point-size` lint and changes no
 /// generated code.
 ///
 /// A field marked `#[collection]` (type `CollectionProps`) gets one forwarding setter per `CollectionProps`
@@ -105,9 +107,10 @@ pub fn derive_plain_data(input: TokenStream) -> TokenStream {
 /// `#[memo_props(address = "why")]` and feeds where it points. A field another field of the same variant stands for (a
 /// closure a generation counter covers) carries `#[memo_props(covered_by = "<field>", reason = "why")]` and feeds
 /// nothing; the named field must exist and feed the key itself. A type parameter is bound by `MemoProps`, except one
-/// marked `#[memo_props(stateless)]`: the type of a callback held as `Stateless<E>`, which no fn item or closure
-/// implements `MemoProps` for, is bound by `'static` only (`struct Bar<#[memo_props(stateless)] E> { english:
-/// Stateless<E> }`). A type that is a handle to state written during the pass, or a context rebuilt each pass, carries
+/// that only `covered_by` fields name, which feeds nothing and takes no bound (the app state `&mut S` a shell slot's view
+/// holds), one that only `hash` fields name, bound by `Hash + Sync`, and one marked `#[memo_props(stateless)]`: the type
+/// of a callback held as `Stateless<E>`, which no fn item or closure implements `MemoProps` for, is bound by `'static`
+/// only (`struct Bar<#[memo_props(stateless)] E> { english: Stateless<E> }`). A type that is a handle to state written during the pass, or a context rebuilt each pass, carries
 /// `#[memo_props(every_pass = "why")]`: it feeds no field, and a view whose key holds it runs in every pass.
 #[proc_macro_derive(MemoProps, attributes(memo_props))]
 pub fn derive_memo_props(input: TokenStream) -> TokenStream {
@@ -116,7 +119,9 @@ pub fn derive_memo_props(input: TokenStream) -> TokenStream {
 
 /// Writes `ComponentStyle` from `#[style(surface)]`, `#[style(focus)]` and `#[style(metrics)]` fields (one each),
 /// any number of `#[style(text)]` (`TextLook`) and `#[style(icon)]` (`IconLook`) fields, and
-/// `#[style(variants = [..])]` on the type.
+/// `#[style(variants = [..])]` on the type. `#[style(focus)]` also goes on each colour (`StyleColor`, `Stateful<StyleColor>`,
+/// `ResizeLineLook`) a component draws a focus mark of its own in; a `FocusLook` without it is a ring the component draws
+/// itself. The derive knows both by the name of the type, so these fields name it, not an alias.
 #[proc_macro_derive(ComponentStyle, attributes(style))]
 pub fn derive_component_style(input: TokenStream) -> TokenStream {
     expanded(style::derive(input.into()))

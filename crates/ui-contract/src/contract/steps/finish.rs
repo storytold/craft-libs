@@ -4,6 +4,7 @@ use crate::contract::Mount;
 use crate::contract::cx::CxCore;
 use crate::runtime::commands::{self, FireSource};
 use crate::runtime::egui::response;
+use crate::runtime::pointer;
 use crate::runtime::{layout_memory, windows};
 use craft_behavior::{EditEvent, Mixed};
 use egui::{Context, Id, Response, Ui, Vec2};
@@ -21,9 +22,12 @@ pub(crate) fn before_finish(core: &mut CxCore<'_>, activated: bool, injected: Op
     if activated && let Some(command) = &core.command {
         match injected {
             Some(source) => {
-                commands::fire_resolved(&core.ctx, command, source);
+                commands::fire_resolved(&core.ctx, command, source, pointer::frame(&core.ctx).mods);
             }
-            None => commands::fire_bound(&core.ctx, command),
+            None => {
+                let mods = core.activation.map_or_else(|| pointer::frame(&core.ctx).mods, |activation| activation.mods);
+                commands::fire_bound(&core.ctx, command, mods);
+            }
         }
     }
 }
@@ -43,12 +47,26 @@ pub(crate) fn record_size(ctx: &Context, id: Id, real: Vec2) {
 
 /// The size the body of container `id`, mounted by `mount`, records at step 17 under the container's id: what it took.
 /// A body in an OS window that has not reported its place records nothing, since it laid out in room the OS has not
-/// given; a content-sized window opens by this record once its content measured in it (`ViewportHost`).
+/// given. A window not sized by its content opens by this record once its content measured in it (`ViewportHost`).
 pub(crate) fn record_body_size(ctx: &Context, mount: &Mount, id: Id, took: Vec2) {
-    if matches!(mount, Mount::Viewport { .. }) && windows::unplaced(ctx, id) {
+    if let Mount::Viewport { spec, .. } = mount
+        && windows::unplaced(ctx, id, spec.as_ref())
+    {
         return;
     }
     record_size(ctx, id, took);
+}
+
+/// The size a viewport mount of container `id` records at step 5 for an OS window sized by its content: the whole
+/// container, as its measuring run sized it from its content. The window opens and stays at this size
+/// (`ViewportHost`), which follows nothing of the window's own.
+pub(crate) fn record_window_size(ctx: &Context, id: Id, whole: Vec2) {
+    record_size(ctx, window_size_key(id), whole);
+}
+
+/// The key the window size of a viewport mount of container `id` is recorded under ([`record_window_size`]).
+pub(crate) fn window_size_key(id: Id) -> Id {
+    crate::runtime::memory::sub(id, "window_size")
 }
 
 /// The response of a component before any pass has created its root widget: inert, for the component's own id.

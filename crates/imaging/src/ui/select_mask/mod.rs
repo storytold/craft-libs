@@ -481,7 +481,13 @@ impl SelectMaskWorkspace {
     /// The events of the methods that ran between passes come first. A second pass of a frame reports only what its
     /// own input did, since the first pass took the frame's steps and commands. OK closes an open polygon first, so the
     /// result carries it.
-    fn pass(&mut self, ui: &mut Ui, source: &dyn SelectMaskSource, open: Bind<'_, bool>) -> WorkspacePass<SelectMaskEvent, SelectMaskDone> {
+    fn pass(
+        &mut self,
+        ui: &mut Ui,
+        source: &dyn SelectMaskSource,
+        revision: u64,
+        open: Bind<'_, bool>,
+    ) -> WorkspacePass<SelectMaskEvent, SelectMaskDone> {
         // pc: crates/ui-egui/src/dialogs/select_mask_ui.rs:1812 `show`, :1375 `keys`, :870
         // `enter`, :881 `escape`.
         let env = Env::of(ui);
@@ -511,7 +517,7 @@ impl SelectMaskWorkspace {
             .sides(|ui, cx| {
                 let mut guard = this.borrow_mut();
                 let work: &mut SelectMaskWorkspace = &mut guard;
-                let status = cx.pending(key.clone(), || source.preview_job(&request)).clone();
+                let status = cx.pending((revision, key.clone()), || source.preview_job(&request)).clone();
                 *side_status.borrow_mut() = Some(status.clone());
                 side_panel_open.set(None);
                 *side_pick.borrow_mut() = None;
@@ -847,17 +853,23 @@ impl SelectMaskWorkspace {
         }
     }
 
-    /// Cancels the gesture the current tool holds (a brush stroke, an outline, a resize or a Zoom drag) through the
-    /// host, and the tool's own state if the host held none. Without a context (a request between passes) only the
-    /// tool's own state is dropped.
+    /// Whether the tool host runs a gesture on the canvas.
+    fn in_gesture(&self, ctx: &Context) -> bool {
+        self.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
+    }
+
+    /// Cancels the gesture on the canvas (a brush stroke, an outline or a resize of the current tool, or a drag of the
+    /// Hand or Zoom, the momentary ones included) through the host, and the tool's own state if the host held none.
+    /// Without a context (a request between passes) only the tool's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, reason: CancelReason) {
         let tool = self.tool;
         let real_time = self.settings.real_time;
         if let (Some(ctx), Some(id)) = (ctx, self.canvas_id) {
-            match tool {
-                SelectMaskTool::Hand => false,
-                SelectMaskTool::Zoom => ToolHost::new().cancel(ctx, id, &mut self.zoom_tool, reason),
-                _ => ToolHost::new().cancel(ctx, id, &mut self.canvas.tool(tool, &mut self.options, real_time), reason),
+            // These tools request no URLs, so the cancel response has nothing to open.
+            let _ = match tool {
+                SelectMaskTool::Hand => FullWindowCanvas::cancel(ctx, id, None, reason),
+                SelectMaskTool::Zoom => FullWindowCanvas::cancel(ctx, id, Some(&mut self.zoom_tool), reason),
+                _ => FullWindowCanvas::cancel(ctx, id, Some(&mut self.canvas.tool(tool, &mut self.options, real_time)), reason),
             };
         }
         if self.canvas.busy() && tool.edits() {
@@ -910,8 +922,8 @@ impl FullWindowWorkspace for SelectMaskWorkspace {
     const KEY: &'static str = "select.selectAndMask";
 
     fn show(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, Self::Source>) -> WorkspacePass<Self::Event, Self::Result> {
-        let WorkspaceCx { source, open, .. } = cx;
-        self.pass(ui, source, open)
+        let WorkspaceCx { source, revision, open, .. } = cx;
+        self.pass(ui, source, revision, open)
     }
 
     /// The settings, and the bar's `tool`, `mode` (`"add"`, `"subtract"`), `size` (of the current tool), `hardness`,
@@ -983,6 +995,31 @@ impl FullWindowWorkspace for SelectMaskWorkspace {
                 }
             }
             _ => set_serde_field(&mut self.settings, field, value)?,
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps, the settings, the bar, the tool and the message under the panel as they were before the first, and
+    /// drops the events of the list. An open polygon stays open, and a gesture on the canvas goes on. One that a tool of the
+    /// list ended stays canceled, as after any tool switch: a resize or a Zoom drag is back where it began.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let recorded = (self.session.clone(), self.history.clone(), self.settled.clone(), self.events.clone(), self.owed.clone());
+        let shown = (self.settings.clone(), self.synced.clone(), self.mask_view.clone(), self.error);
+        let bar = (self.tool, self.options, self.canvas.clone(), self.drawing.clone());
+        let held = self.in_gesture(ctx);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.settled, self.events, self.owed) = recorded;
+                (self.settings, self.synced, self.mask_view, self.error) = shown;
+                (self.tool, self.options, self.canvas, self.drawing) = bar;
+                if held && !self.in_gesture(ctx) {
+                    // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
+                    self.cancel_gesture(None, CancelReason::Removed);
+                    ctx.request_repaint();
+                }
+                return Err(refusal);
+            }
         }
         Ok(())
     }

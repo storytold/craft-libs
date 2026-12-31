@@ -23,17 +23,41 @@ pub struct ProbePart {
     priority: HitPriority,
     over: bool,
     cursor: Option<CursorIcon>,
+    drag_to_root: bool,
+    primary_modifiers: Option<craft_keymap::Mods>,
 }
 
 impl ProbePart {
+    /// Only a primary press with exactly these captured modifiers targets this part.
+    pub fn primary_modifiers(mut self, mods: craft_keymap::Mods) -> Self {
+        self.primary_modifiers = Some(mods);
+        self
+    }
+
     /// A part `key` over `rect` sensing `sense`.
     pub fn new(key: PartKey, rect: Rect, sense: Sense) -> Self {
-        ProbePart { key, index: None, rect, sense, priority: HitPriority::BODY, over: false, cursor: None }
+        ProbePart {
+            key,
+            index: None,
+            rect,
+            sense,
+            priority: HitPriority::BODY,
+            over: false,
+            cursor: None,
+            drag_to_root: false,
+            primary_modifiers: None,
+        }
     }
 
     /// The part's tier among the shapes of its stack position.
     pub fn level(mut self, level: HitLevel, sub: u8) -> Self {
         self.priority = HitPriority::new(level, sub);
+        self
+    }
+
+    /// Send a passed drag to the arena root.
+    pub fn drag_to_root(mut self) -> Self {
+        self.drag_to_root = true;
         self
     }
 
@@ -61,6 +85,8 @@ impl ProbePart {
         decl.priority = self.priority;
         decl.over = self.over;
         decl.cursor = self.cursor.map(Cursor::System);
+        decl.drag_to_root = self.drag_to_root;
+        decl.primary_modifiers = self.primary_modifiers;
         decl
     }
 }
@@ -288,8 +314,11 @@ fn show_members(ui: &mut Ui, arena: ArenaId, root: &ProbeRoot, ctx: &Context) ->
             }
             let decls = member_decls(&member.parts);
             let id = id_of(member.name);
-            let result =
-                sensing::sense_member(ui, arena, MemberSpec { id, rect: member.rect, sense: member.sense, parts: &decls, enabled: root.enabled });
+            let result = sensing::sense_member(
+                ui,
+                arena,
+                MemberSpec { id, rect: member.rect, sense: member.sense, parts: &decls, enabled: root.enabled, canvas_control: false },
+            );
             request_cursor(ctx, &decls, &result.parts);
             SenseReport {
                 id,

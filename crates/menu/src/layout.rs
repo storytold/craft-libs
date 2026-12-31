@@ -99,8 +99,13 @@ impl<'a> LayoutOptions<'a> {
         self
     }
 
-    fn text(&self, english: &'static str) -> String {
+    pub(crate) fn text(&self, english: &'static str) -> String {
         (self.label)(english).replace("{app}", self.app_name)
+    }
+
+    /// The English text of a label `text` writes, `{app}` filled in.
+    fn english_text(&self, english: &'static str) -> String {
+        english.replace("{app}", self.app_name)
     }
 
     fn standard(&self, kind: Standard) -> Node {
@@ -138,6 +143,8 @@ pub struct Layout {
     pub bar: MenuBar,
     /// App shortcuts that collide with system ones.
     pub clashes: Vec<Clash>,
+    /// Platform text-editing items used while a system panel has the keys.
+    pub text_items: Vec<Node>,
 }
 
 /// Lay an app's menus out for `target`: [`mac_layout`], [`desktop_layout`] or [`web_layout`].
@@ -181,6 +188,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
     let mut menu = Vec::new();
     if let Some(Node::Item(mut it)) = about {
         it.label = options.text("About {app}");
+        it.english = Some(options.english_text("About {app}"));
         menu.extend([Node::Item(it), Node::Separator]);
     }
     if let Some(s) = settings {
@@ -188,8 +196,9 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
         menu.push(settings_node(s, comma, options, &mut clashes));
     }
     if let Some(mut l) = language {
-        if let Node::Submenu { label, .. } = &mut l {
+        if let Node::Submenu { label, english, .. } = &mut l {
             *label = options.text("Language");
+            *english = Some("Language".to_owned());
         }
         menu.push(l);
     }
@@ -228,6 +237,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
         _ => Item::new(Builtin::Quit.command(), "").role(ItemRole::Quit),
     };
     quit.label = options.text("Quit {app}");
+    quit.english = Some(options.english_text("Quit {app}"));
     match taken(CMD_Q, std::slice::from_ref(&quit.command)) {
         Some(command) => {
             clashes.push(Clash { shortcut: CMD_Q, system: "Quit", command, resolution: "Quit has no shortcut" });
@@ -274,7 +284,11 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
 
     // The Help menu stays even when empty: it has the search field.
     finish(&mut bar, |m| m.role == MenuRole::Help);
-    Layout { bar, clashes }
+    let text_items = [Standard::Undo, Standard::Redo, Standard::Cut, Standard::Copy, Standard::Paste, Standard::Delete, Standard::SelectAll]
+        .into_iter()
+        .map(|kind| options.standard(kind))
+        .collect();
+    Layout { bar, clashes, text_items }
 }
 
 /// Lay an app's menus out the Windows or Linux way:
@@ -289,7 +303,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
 /// the app's shortcuts. AppKit's items ([`Node::Standard`]) are dropped.
 pub fn desktop_layout(bar: &MenuBar, target: Target, options: &LayoutOptions) -> Layout {
     let quit = if target == Target::Windows { "Exit" } else { "Quit" };
-    Layout { bar: desktop_bar(bar, target, Some(quit), options), clashes: Vec::new() }
+    Layout { bar: desktop_bar(bar, target, Some(quit), options), clashes: Vec::new(), text_items: Vec::new() }
 }
 
 /// Lay an app's menus out for a browser: [`desktop_layout`] without a Quit item. Shortcuts the
@@ -306,7 +320,7 @@ pub fn web_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
             it.shortcut = None;
         }
     });
-    Layout { bar, clashes }
+    Layout { bar, clashes, text_items: Vec::new() }
 }
 
 // Browsers run these themselves and never pass them to the page. craft_keymap::reserved lists
@@ -349,15 +363,28 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
             _ => Item::new(Builtin::Quit.command(), "").role(ItemRole::Quit),
         };
         it.label = options.text(label);
+        it.english = Some(options.english_text(label));
         ensure_menu(&mut bar, MenuRole::File, "File", options).children.extend([Node::Separator, Node::Item(it)]);
     }
     if let Some(s) = settings {
         let s = match s {
             Node::Item(mut it) => {
                 it.label = options.text("Preferences…");
+                it.english = Some("Preferences…".to_owned());
                 Node::Item(it)
             }
-            Node::Submenu { children, role, platforms, .. } => Node::Submenu { label: options.text("Preferences"), children, role, platforms },
+            Node::Submenu { children, role, platforms, enabled, open_with_disabled_children, key, custom, tint, .. } => Node::Submenu {
+                label: options.text("Preferences"),
+                english: Some("Preferences".to_owned()),
+                children,
+                role,
+                platforms,
+                enabled,
+                open_with_disabled_children,
+                key,
+                custom,
+                tint,
+            },
             other => other,
         };
         ensure_menu(&mut bar, MenuRole::Edit, "Edit", options).children.extend([Node::Separator, s]);
@@ -370,10 +397,19 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
     }
     if let Some(Node::Item(mut it)) = about {
         it.label = options.text("About {app}");
+        it.english = Some(options.english_text("About {app}"));
         ensure_menu(&mut bar, MenuRole::Help, "Help", options).children.extend([Node::Separator, Node::Item(it)]);
     }
     finish(&mut bar, |_| false);
     bar
+}
+
+/// Whether the layouts write `item`'s label themselves: About, Settings and the app's Quit take the layout's text
+/// ("About {app}", "Settings…", "Preferences…", "Quit {app}"). [`crate::apply_state`] runs before the layout, so a
+/// title from the app's state never shows on them, and the in-window rows that ask the state as they are drawn
+/// ([`crate::MenuBarUi::state`]) leave their titles out too.
+pub(crate) fn writes_label(item: &Item) -> bool {
+    matches!(item.role, Some(ItemRole::About | ItemRole::Settings | ItemRole::Quit))
 }
 
 /// The app's menus with only what `target` shows: no items or submenus whose [`Platforms`]
@@ -383,8 +419,19 @@ fn shown_on(bar: &MenuBar, target: Target) -> MenuBar {
         let shown = nodes.iter().filter_map(|n| match n {
             Node::Item(it) if !it.platforms.contains(on) => None,
             Node::Submenu { platforms, .. } if !platforms.contains(on) => None,
-            Node::Submenu { label, children, role, platforms } => {
-                Some(Node::Submenu { label: label.clone(), children: keep(children, on, appkit), role: *role, platforms: *platforms })
+            Node::Submenu { label, english, children, role, platforms, enabled, open_with_disabled_children, key, custom, tint } => {
+                Some(Node::Submenu {
+                    key: key.clone(),
+                    tint: *tint,
+                    custom: custom.clone(),
+                    label: label.clone(),
+                    english: english.clone(),
+                    children: keep(children, on, appkit),
+                    role: *role,
+                    platforms: *platforms,
+                    enabled: *enabled,
+                    open_with_disabled_children: *open_with_disabled_children,
+                })
             }
             Node::Standard { .. } if !appkit => None,
             other => Some(other.clone()),
@@ -420,16 +467,31 @@ fn ensure_menu<'b>(bar: &'b mut MenuBar, role: MenuRole, english: &'static str, 
                 MenuRole::Help => bar.menus.len(),
                 _ => bar.menus.iter().position(|m| m.role == MenuRole::Help).unwrap_or(bar.menus.len()),
             };
-            bar.menus.insert(at, Menu::new(options.text(english), Vec::new()).role(role));
+            bar.menus.insert(at, Menu::new(options.text(english), Vec::new()).english(english).role(role));
             at
         }
     };
     &mut bar.menus[at]
 }
 
-/// Tidy every menu and drop the ones the moves emptied, unless `keep_empty`.
+/// Tidy every menu and drop the ones the moves emptied, unless `keep_empty`. The
+/// [`ItemRole::ShowAllMenuItems`] item of a menu or submenu goes back to its end, after a separator,
+/// past the items the moves put there (Preferences, Exit, About, the open documents, Next Theme).
 fn finish(bar: &mut MenuBar, keep_empty: impl Fn(&Menu) -> bool) {
+    fn show_all_last(nodes: &mut Vec<Node>) {
+        let show_all = |n: &Node| matches!(n, Node::Item(it) if it.role == Some(ItemRole::ShowAllMenuItems));
+        if let Some(at) = nodes.iter().position(show_all) {
+            let row = nodes.remove(at);
+            nodes.extend([Node::Separator, row]);
+        }
+        for node in nodes {
+            if let Node::Submenu { children, .. } = node {
+                show_all_last(children);
+            }
+        }
+    }
     for m in &mut bar.menus {
+        show_all_last(&mut m.children);
         tidy(&mut m.children);
     }
     bar.menus.retain(|m| !m.children.is_empty() || keep_empty(m));
@@ -450,14 +512,26 @@ fn settings_node(node: Node, comma_taken: Option<CommandRef>, options: &LayoutOp
     match node {
         Node::Item(mut it) => {
             it.label = options.text("Settings…");
+            it.english = Some("Settings…".to_owned());
             give(&mut it);
             Node::Item(it)
         }
-        Node::Submenu { mut children, role, platforms, .. } => {
+        Node::Submenu { mut children, role, platforms, enabled, open_with_disabled_children, key, custom, tint, .. } => {
             if let Some(Node::Item(first)) = children.iter_mut().find(|n| matches!(n, Node::Item(i) if i.enabled)) {
                 give(first);
             }
-            Node::Submenu { label: options.text("Settings"), children, role, platforms }
+            Node::Submenu {
+                label: options.text("Settings"),
+                english: Some("Settings".to_owned()),
+                children,
+                role,
+                platforms,
+                enabled,
+                open_with_disabled_children,
+                key,
+                custom,
+                tint,
+            }
         }
         other => other,
     }
@@ -473,18 +547,29 @@ fn appearance_node(bar: &mut MenuBar, options: &LayoutOptions) -> Vec<Node> {
         items.push(it);
     }
     match submenu {
-        Some(Node::Submenu { mut children, role, platforms, .. }) => {
+        Some(Node::Submenu { mut children, role, platforms, enabled, open_with_disabled_children, key, custom, tint, .. }) => {
             if !items.is_empty() {
                 children.push(Node::Separator);
                 children.extend(items);
             }
-            vec![Node::Submenu { label: options.text("Appearance"), children, role, platforms }]
+            vec![Node::Submenu {
+                label: options.text("Appearance"),
+                english: Some("Appearance".to_owned()),
+                children,
+                role,
+                platforms,
+                enabled,
+                open_with_disabled_children,
+                key,
+                custom,
+                tint,
+            }]
         }
         _ => items,
     }
 }
 
-fn node_commands(node: &Node) -> Vec<CommandRef> {
+pub(crate) fn node_commands(node: &Node) -> Vec<CommandRef> {
     match node {
         Node::Item(it) => vec![it.command.clone()],
         Node::Submenu { children, .. } => children.iter().flat_map(node_commands).collect(),

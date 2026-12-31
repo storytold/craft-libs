@@ -26,6 +26,38 @@ pub enum CommandKind {
     },
     /// Acts while its key is held and ends on the release.
     Momentary,
+    /// A pointer gesture the app runs while the button of one of its click bindings is held (paint, orbit, a
+    /// straight line). Its bindings are clicks, a plain primary click among them, and the shortcut editor records
+    /// only clicks for it.
+    Gesture,
+}
+
+impl CommandKind {
+    /// Whether the command is a pointer gesture ([`CommandKind::Gesture`]): its bindings are clicks.
+    pub const fn is_gesture(&self) -> bool {
+        matches!(self, CommandKind::Gesture)
+    }
+}
+
+/// Who runs a command's keys.
+///
+/// A command the app runs itself keeps its place in the catalog and its bindings: menus, tooltips, rails and buttons
+/// show its chords ([`Keymap::shown_chord`](crate::Keymap::shown_chord)) and the shortcut editor lists them, and the
+/// keymap matches none of them, so the press goes to the app as it would for a command with no binding here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Dispatch {
+    /// This keymap runs the command on its chords ([`Keymap::lookup`](crate::Keymap::lookup)).
+    #[default]
+    Keymap,
+    /// The app runs the command from its own key handling (a canvas editor with its own keymap).
+    App,
+}
+
+/// Whether a command's keys are the keymap's, which written catalogs leave out as the default.
+fn is_keymap(dispatch: &Dispatch) -> bool {
+    *dispatch == Dispatch::Keymap
 }
 
 /// Whether a command fires while a dialog is open.
@@ -57,6 +89,13 @@ pub struct CommandDef {
     /// Menu paths, the main one first; used by search and import.
     #[serde(default)]
     pub paths: Vec<Vec<String>>,
+    /// The parts of [`paths`](CommandDef::paths) that are names of the user's own, such as a folder of scripts, each as
+    /// the path's index and the part's index in it. Where the Keyboard Shortcuts dialog shows or searches menu paths, it
+    /// takes these parts as written and translates the others. Marking the main path's last part, when it is the
+    /// [`label`](CommandDef::label), keeps the label as written there too. An entry of its Show list that a menu of the user's and
+    /// one of the app's share by name is translated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_names: Vec<(usize, usize)>,
     /// Paths only import matching reads: where foreign sets file the command and the app's menus
     /// do not, such as `["Tools", label]` for a tool. They make no areas or groups in the dialog.
     #[serde(default)]
@@ -82,6 +121,10 @@ pub struct CommandDef {
     /// Whether the command fires while a dialog is open.
     #[serde(default)]
     pub modal: ModalRule,
+    /// Who runs the command's keys: this keymap, or the app, which shows them and matches none of them
+    /// ([`Dispatch`]).
+    #[serde(default, skip_serializing_if = "is_keymap")]
+    pub dispatch: Dispatch,
 }
 
 impl CommandDef {
@@ -91,6 +134,7 @@ impl CommandDef {
             command: command.into(),
             label: label.into(),
             paths: Vec::new(),
+            own_names: Vec::new(),
             import_paths: Vec::new(),
             aliases: Vec::new(),
             scope,
@@ -99,6 +143,7 @@ impl CommandDef {
             defaults: Vec::new(),
             icon: None,
             modal: ModalRule::default(),
+            dispatch: Dispatch::Keymap,
         }
     }
 
@@ -137,6 +182,12 @@ impl CommandDef {
         self
     }
 
+    /// Sets the [`dispatch`](CommandDef::dispatch).
+    pub fn with_dispatch(mut self, dispatch: Dispatch) -> CommandDef {
+        self.dispatch = dispatch;
+        self
+    }
+
     /// Adds a default binding.
     pub fn with_default(mut self, binding: Binding) -> CommandDef {
         self.defaults.push(binding);
@@ -147,6 +198,19 @@ impl CommandDef {
     pub fn with_path(mut self, path: Vec<String>) -> CommandDef {
         self.paths.push(path);
         self
+    }
+
+    /// Adds a menu path, as [`with_path`](CommandDef::with_path) does, whose parts at the indices `own` are names of the
+    /// user's own ([`CommandDef::own_names`]).
+    pub fn with_named_path(mut self, path: Vec<String>, own: impl IntoIterator<Item = usize>) -> CommandDef {
+        let index = self.paths.len();
+        self.own_names.extend(own.into_iter().map(|part| (index, part)));
+        self.with_path(path)
+    }
+
+    /// Whether part `part` of the menu path `path` is a name of the user's own ([`CommandDef::own_names`]).
+    pub fn is_own_name(&self, path: usize, part: usize) -> bool {
+        self.own_names.contains(&(path, part))
     }
 
     /// Adds a path only import matching reads ([`CommandDef::import_paths`]).
@@ -177,6 +241,19 @@ pub enum TypingRule {
     CommandKeysOnly,
     /// Nothing fires.
     AllWait,
+}
+
+/// How a press of Delete or Backspace finds its binding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DeleteKeys {
+    /// Delete and Backspace are one key, as in Photoshop: a press runs its own key's binding, else the other key's
+    /// with the same modifiers. The Mac's key labelled "delete" sends Backspace, so a Delete binding runs from it.
+    #[default]
+    OneKey,
+    /// Delete and Backspace are two keys: a press runs only its own key's binding, for an app that gives them
+    /// different jobs (Delete removes the layer, Backspace a path tool's point).
+    Apart,
 }
 
 impl TypingRule {

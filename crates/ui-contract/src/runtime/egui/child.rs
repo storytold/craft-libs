@@ -43,10 +43,26 @@ pub(crate) fn column_layout(right_to_left: bool) -> Layout {
     stack_layout(right_to_left)
 }
 
-/// Runs `body` in a child `Ui`. `disabled` disables the child and everything below it. `direction` gives the
-/// child a cloned style carrying that direction and an explicit layout, never the parent's.
-pub(crate) fn scope<R>(ui: &mut Ui, disabled: bool, direction: Option<bool>, body: impl FnOnce(&mut Ui) -> R) -> R {
+/// Where the child `Ui` of a [`scope`] takes its scope id from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScopeId {
+    /// The parent's, as egui gives a child without a salt.
+    Unsalted,
+    /// The parent's with this salt.
+    Salted(egui::Id),
+    /// This id itself, whatever the parent is.
+    Own(egui::Id),
+}
+
+/// Runs `body` in a child `Ui` whose scope id comes from `id`. `disabled` disables the child and everything below it.
+/// `direction` gives the child a cloned style carrying that direction and an explicit layout, never the parent's.
+pub(crate) fn scope<R>(ui: &mut Ui, id: ScopeId, disabled: bool, direction: Option<bool>, body: impl FnOnce(&mut Ui) -> R) -> R {
     let mut builder = UiBuilder::new();
+    match id {
+        ScopeId::Unsalted => {}
+        ScopeId::Salted(salt) => builder = builder.id_salt(salt),
+        ScopeId::Own(scope) => builder = builder.scope_id(scope),
+    }
     if let Some(right_to_left) = direction {
         let mut style = (**ui.style()).clone();
         style.right_to_left = right_to_left;

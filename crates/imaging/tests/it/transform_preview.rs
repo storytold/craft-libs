@@ -67,6 +67,45 @@ fn unit_quad() -> [Point; 4] {
     [pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 100.0), pt(0.0, 100.0)]
 }
 
+#[trial]
+fn source_clip_moves_with_the_preview_and_preserves_texture_coordinates() {
+    let clip = [pt(0.0, 0.0), pt(1.0, 0.0), pt(1.0, 0.5), pt(0.0, 0.5)];
+    let moved = [pt(20.0, 40.0), pt(120.0, 40.0), pt(120.0, 140.0), pt(20.0, 140.0)];
+    let mesh = PreviewMap::quad(moved).build(1.0, [0.8, 0.6]).clipped_to_source(clip, [0.8, 0.6]);
+    assert!(!mesh.indices.is_empty());
+    for &index in &mesh.indices {
+        let p = mesh.points[index as usize];
+        let uv = mesh.uv[index as usize];
+        assert!(p.y <= 90.001, "{p:?}");
+        assert!((f64::from(uv[1]) / 0.6 - (p.y - 40.0) / 100.0).abs() < 1e-5);
+    }
+}
+
+/// A clipped preview retains texture coordinates where its frame cuts the image.
+#[trial]
+fn a_preview_clipped_to_a_frame_keeps_its_texture_coordinates() {
+    let quad = [pt(25.0, 20.0), pt(75.0, 20.0), pt(75.0, 80.0), pt(25.0, 80.0)];
+    let mesh = PreviewMap::quad(unit_quad()).build(1.0, [1.0, 1.0]).clipped_to_quad(quad);
+    assert!(!mesh.indices.is_empty());
+    for (p, uv) in mesh.points.iter().zip(&mesh.uv) {
+        assert!(p.x >= 24.999 && p.x <= 75.001 && p.y >= 19.999 && p.y <= 80.001, "{p:?}");
+        assert!((f64::from(uv[0]) - p.x / 100.0).abs() < 1e-5 && (f64::from(uv[1]) - p.y / 100.0).abs() < 1e-5);
+    }
+}
+
+/// A small frame far from the document's origin still cuts the picture under it.
+#[trial]
+fn a_small_clip_frame_far_from_the_origin_keeps_its_part_of_the_preview() {
+    let far = |x: f64, y: f64| pt(1e9 + x, 1e9 + y);
+    let picture = [far(0.0, 0.0), far(10.0, 0.0), far(10.0, 10.0), far(0.0, 10.0)];
+    let frame = [far(2.0, 2.0), far(7.0, 2.0), far(7.0, 7.0), far(2.0, 7.0)];
+    let mesh = PreviewMap::quad(picture).build(1.0, [1.0, 1.0]).clipped_to_quad(frame);
+    assert!(!mesh.indices.is_empty());
+    for p in &mesh.points {
+        assert!(p.x >= frame[0].x - 1e-3 && p.x <= frame[2].x + 1e-3 && p.y >= frame[0].y - 1e-3 && p.y <= frame[2].y + 1e-3, "{p:?}");
+    }
+}
+
 // A Distort dragged past the horizon leaves the cells with a corner on the far side out of the mesh; the cells in
 // front stay.
 #[trial]
@@ -147,12 +186,18 @@ fn a_turned_over_cell_draws_last_and_an_unbounded_cell_goes_under() {
     pos[2] = [f64::INFINITY, 0.0];
     pos[5] = [f64::NAN, 1.0];
     assert_eq!(cell_order(&pos, &rest, 3), vec![1, 0]);
+    // So does one whose other corners lie on both sides of the unbounded one: it counts as not turned over.
+    let pos = [[0.0, 0.0], [1.0, 0.0], [2.0, 1.5], [0.0, 1.0], [1.0, -1.0], [f64::INFINITY, 1.0]];
+    assert_eq!(cell_order(&pos, &rest, 3), vec![1, 0]);
 
     // Mirrored cells go on top even when they moved less than the cells around them; a mirrored placement as a whole
     // turns nothing over.
     let rest = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [3.0, 1.0]];
     let pos = [[-9.0, 0.0], [1.0, 0.0], [2.2, 0.0], [1.6, 0.0], [-9.0, 1.0], [1.0, 1.0], [2.2, 1.0], [1.6, 1.0]];
     assert_eq!(cell_order(&pos, &rest, 4), vec![1, 0, 2]);
+    // The order is the same far from the origin.
+    let far = |points: [[f64; 2]; 8]| points.map(|[x, y]| [x + 1e9, y + 1e9]);
+    assert_eq!(cell_order(&far(pos), &far(rest), 4), vec![1, 0, 2]);
     let mirrored = rest.map(|[x, y]| [-x, y]);
     assert_eq!(cell_order(&mirrored, &mirrored, 4), vec![0, 1, 2]);
 

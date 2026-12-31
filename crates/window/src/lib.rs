@@ -51,6 +51,7 @@
 //!
 //! [`native_menu`] makes the platform's own menu bar (macOS, feature `appkit`) from a plain
 //! description of the menus and reports the chosen items by id. On other platforms it does nothing.
+//! [`color_panel`] manages sessions on the system colour panel where supported.
 //!
 //! # Window restore
 //!
@@ -58,7 +59,10 @@
 //! connected monitors, and keeps the `window.json` store beside `config.toml` on desktop (memory on the web).
 #![warn(missing_docs)]
 
+#[cfg(any(windows, test))]
+mod borderless;
 pub mod capture;
+pub mod color_panel;
 pub mod desktop;
 mod layout;
 mod list;
@@ -71,11 +75,19 @@ pub mod policy;
 pub mod system;
 #[cfg(windows)]
 mod win32;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+mod x11;
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+#[path = "x11/none.rs"]
+mod x11;
+mod x11_search;
 
 pub mod restore;
 
 pub use list::{Closed, WindowId, WindowList};
 pub use lock_state::caps_lock;
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+pub use lock_state::{CapsLockWatch, watch_caps_lock};
 pub use menu::{Document, MenuEntry, WindowMenu};
 
 /// The environment-variable prefix an app overrides the frame with: `<PREFIX>_TITLEBAR`.
@@ -366,12 +378,19 @@ mod platform {
     }
 
     /// GNOME's `button-layout`, read with `gsettings`. `None` when `gsettings` is missing, fails,
-    /// times out, or prints nothing usable. The child is spawned with piped output and read on a
-    /// worker thread; if it doesn't finish within 500 ms the child is killed and reaped, so a
-    /// stalled `gsettings` leaves neither a blocked process nor a parked worker.
+    /// times out, or prints nothing usable.
     pub(super) fn gsettings_button_layout() -> Option<String> {
+        gsettings_wm_preference("button-layout")
+    }
+
+    /// The value of `key` in `org.gnome.desktop.wm.preferences`, read with `gsettings` and printed
+    /// as `gsettings` prints it (strings quoted). `None` when `gsettings` is missing, fails, times
+    /// out, or prints nothing. The child is spawned with piped output and read on a worker thread;
+    /// if it doesn't finish within 500 ms the child is killed and reaped, so a stalled `gsettings`
+    /// leaves neither a blocked process nor a parked worker.
+    pub(super) fn gsettings_wm_preference(key: &str) -> Option<String> {
         let mut child = Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.wm.preferences", "button-layout"])
+            .args(["get", "org.gnome.desktop.wm.preferences", key])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

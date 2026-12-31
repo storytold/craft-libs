@@ -4,9 +4,9 @@ use super::draft::{SettingsDraft, insert, lookup};
 use super::rules::RuleKind;
 use super::texts::OPEN_RANGE;
 use super::{CustomSettings, SettingsDocument, table_of};
-use crate::patterns::preferences::model::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel};
+use crate::patterns::preferences::model::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, SettingSpec};
 use craft_theme::Rgba;
-use egui::{Context, Ui};
+use egui::Ui;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
@@ -46,15 +46,18 @@ pub(super) fn changed_keys(from: &toml::Table, to: &toml::Table) -> Vec<(String,
 
 impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSettings<T>> PreferencesModel for SettingsDocument<T, C> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        self.texts()
+        let texts = self.texts();
+        texts
             .pages
             .iter()
             .map(|page| {
                 if page.custom {
-                    return PageSpec::custom(&page.id, &page.title).keywords(&page.keywords);
+                    let settings = texts.settings.iter().filter(|setting| setting.page == page.id);
+                    let settings = settings.map(|setting| SettingSpec::new(&setting.key, &setting.label, setting.description.as_deref())).collect();
+                    return PageSpec::custom(&page.id, &page.title).keywords(&page.keywords).settings(settings);
                 }
                 let mut groups: Vec<GroupSpec<'_>> = std::iter::once(None)
-                    .chain(page.groups.iter().map(|title| Some(title.as_str())))
+                    .chain(page.groups.iter().map(|(title, untitled)| (!untitled).then_some(title.as_str())))
                     .map(|title| GroupSpec::new(title, Vec::new()))
                     .collect();
                 for row in &page.rows {
@@ -91,9 +94,9 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             (PrefValue::Int(n), Value::Float(_)) => Value::Float(clamp_float(n as f64)),
             (PrefValue::Float(x), Value::Float(_)) if x.is_finite() => Value::Float(clamp_float(x)),
             (PrefValue::Float(x), Value::Integer(_)) if x.is_finite() => Value::Integer(clamp_int(x.round() as i64)),
-            (PrefValue::Text(text), Value::String(_)) if matches!(kind, None | Some(RuleKind::Custom)) => Value::String(text),
+            (PrefValue::Text(text), Value::String(_)) if matches!(kind, None | Some(RuleKind::Custom | RuleKind::CustomRows)) => Value::String(text),
             (PrefValue::Choice(id), Value::String(_) | Value::Integer(_)) => match kind {
-                Some(RuleKind::Choice(options)) if options.iter().any(|(option, _)| *option == id) => match id.parse::<i64>() {
+                Some(RuleKind::Choice(options)) if !id.is_empty() && options.iter().any(|(option, _)| *option == id) => match id.parse::<i64>() {
                     Ok(n) if self.rules.get(key).is_some_and(|rule| rule.integer) => Value::Integer(n),
                     _ if matches!(current, Value::Integer(_)) => return,
                     _ => Value::String(id),
@@ -108,12 +111,14 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
         insert(&mut self.draft.table, key, new);
     }
 
-    fn custom_row(&mut self, ui: &mut Ui, key: &str) {
-        self.custom.row(ui, key, &mut self.draft);
+    fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
+        let before = self.draft.clone();
+        self.custom.row(ui, key, &mut self.draft) || self.draft != before
     }
 
-    fn custom_page(&mut self, ui: &mut Ui, page: &str) {
-        self.custom.page(ui, page, &mut self.draft);
+    fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
+        let before = self.draft.clone();
+        self.custom.page(ui, page, &mut self.draft) || self.draft != before
     }
 
     fn reset_page(&mut self, page: &str) {
@@ -133,8 +138,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
         self.custom.reset_page(page);
     }
 
-    fn nested(&mut self, ctx: &Context) {
-        self.custom.nested(ctx, &mut self.draft);
+    fn nested(&mut self, ui: &mut Ui) {
+        self.custom.nested(ui, &mut self.draft);
     }
 
     fn nested_open(&self) -> bool {

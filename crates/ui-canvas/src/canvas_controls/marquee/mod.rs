@@ -5,11 +5,13 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use super::outline::line_run;
 use super::words::CanvasControlWords;
 use crate::canvas::{MARCH_SECONDS, MARCH_TICK, canvas_space, march_shift};
-use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, WordSetCx as _};
-use crate::primitives::{ContentPainterCx, Dashes, StrokeWidth, ellipse};
-use crate::runtime::env::Label;
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, WordSetCx as _};
+use crate::primitives::{ContentPainterCx, Dashes, dashed, ellipse};
+use crate::runtime::env::{Env, Label};
+use crate::runtime::motion::loop_phase;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{CanvasView, Input, Metrics};
@@ -95,20 +97,22 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MarqueeStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The band's line and the halo of an outline being drawn.
-    light: StyleColor,
+    pub light: StyleColor,
     /// The band's dashes, the line of an outline being drawn and the halo under a contrast line.
-    dark: StyleColor,
+    pub dark: StyleColor,
     /// The band's line width.
-    band_width: f32,
+    pub band_width: f32,
     /// The band's dash length and gap.
-    band_dash: f32,
+    pub band_dash: f32,
     /// The width of the halo under an outline being drawn.
-    drawing_halo: f32,
-    /// The ants' dash length, which sets how far a march covers.
-    ants_dash: f32,
+    pub drawing_halo: f32,
+    /// The ants' dash length, drawn in whole line widths, at least one; a march covers a dash and its gap.
+    pub ants_dash: f32,
 }
 
 /// An outline over the document, shown at the canvas's rect with `show_at` and mapped through the canvas's view.
@@ -129,6 +133,29 @@ pub struct Marquee {
 }
 
 impl Marquee {
+    /// Paints the complete control in the supplied canvas space and style.
+    pub(crate) fn paint_in(
+        &self,
+        painter: &crate::primitives::ContentPainterCx<'_>,
+        space: &crate::canvas::CanvasSpace,
+        style: &MarqueeStyle,
+        env: &Env,
+    ) {
+        let runs = self.shape.runs(&space.view, self.look);
+        match self.look {
+            MarqueeLook::Ants => {
+                // The pass clock and motion policy also schedule the next march repaint.
+                let phase = march_shift(loop_phase(painter.painter.ctx(), env.view().motion(), MARCH_SECONDS, Some(MARCH_TICK)), style.ants_dash);
+                for run in &runs {
+                    painter.marching_ants_of(&run.points, run.closed, style.ants_dash, phase);
+                }
+            }
+            MarqueeLook::Band => runs.iter().for_each(|run| paint_band(painter, run, style)),
+            MarqueeLook::Drawing => runs.iter().for_each(|run| paint_haloed(painter, run, style, style.light.egui(), style.dark.egui())),
+            MarqueeLook::Contrast(color) => runs.iter().for_each(|run| paint_haloed(painter, run, style, style.dark.egui(), color.0)),
+        }
+    }
+
     /// A marquee named `label` over `shape`.
     pub fn new(label: impl Into<Label>, shape: MarqueeShape) -> Self {
         Marquee { common: Common::new(), shape, look: MarqueeLook::Ants, value: None }.label(label)
@@ -171,19 +198,20 @@ impl Marquee {
 }
 
 fn line(points: &[Pos2], closed: bool, stroke: Stroke) -> Shape {
-    if closed { Shape::closed_line(points.to_vec(), stroke) } else { Shape::line(points.to_vec(), stroke) }
+    let (points, closed) = line_run(points.to_vec(), closed);
+    if closed { Shape::closed_line(points, stroke) } else { Shape::line(points, stroke) }
 }
 
 fn paint_band(painter: &ContentPainterCx<'_>, run: &Run, style: &MarqueeStyle) {
     let (light, dark) = (style.light.egui(), style.dark.egui());
     painter.painter.add(line(&run.points, run.closed, Stroke::new(style.band_width, light)));
-    let mut dashed = run.points.clone();
+    let mut path = run.points.clone();
     if run.closed
         && let Some(&first) = run.points.first()
     {
-        dashed.push(first);
+        path.push(first);
     }
-    painter.dashed(&dashed, Dashes::even(style.band_dash), StrokeWidth::Thin, dark);
+    painter.painter.extend(dashed(&path, Dashes::even(style.band_dash), style.band_width, dark, painter.painter.clip_rect()));
 }
 
 /// A thin line over a wider translucent halo.
@@ -220,20 +248,8 @@ impl Component for Marquee {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
-        let runs = self.shape.runs(&space.view, self.look);
         let painter = ui.content_painter(cx);
-        match self.look {
-            MarqueeLook::Ants => {
-                // One march covers a dash and its gap; where motion is off the ants stand still.
-                let phase = march_shift(cx.phase(MARCH_SECONDS, Some(MARCH_TICK)), cx.style.ants_dash);
-                for run in &runs {
-                    painter.marching_ants(&run.points, run.closed, phase);
-                }
-            }
-            MarqueeLook::Band => runs.iter().for_each(|run| paint_band(&painter, run, cx.style)),
-            MarqueeLook::Drawing => runs.iter().for_each(|run| paint_haloed(&painter, run, cx.style, cx.style.light.egui(), cx.style.dark.egui())),
-            MarqueeLook::Contrast(color) => runs.iter().for_each(|run| paint_haloed(&painter, run, cx.style, cx.style.dark.egui(), color.0)),
-        }
+        self.paint_in(&painter, &space, cx.style, ui.env);
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

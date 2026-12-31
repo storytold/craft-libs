@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 
 use crate::error::{PsdError, Result};
-use crate::header::{Version, row_bytes};
+use crate::header::{Version, check_depth, checked_row_bytes, row_bytes};
 use crate::io::Reader;
 
 /// An incremental zlib encoder for PSD/PSB channel streams.
@@ -48,7 +48,8 @@ impl Default for ZlibEncoder {
 }
 
 /// Maximum number of decoded bytes a single decode call may produce: 8 GiB on
-/// 64-bit targets, 2 GiB elsewhere.
+/// 64-bit targets, 2 GiB elsewhere. The decoders whose names end in `_within`
+/// take the caller's limit instead.
 ///
 /// The decoders bound their output by their input on their own (RLE expands
 /// at most 64x, Raw needs every byte present), so this is a backstop against
@@ -339,7 +340,7 @@ pub struct PlaneLayout {
 }
 
 impl PlaneLayout {
-    /// Bytes per row.
+    /// Bytes per row. For unsupported depths, counts whole bytes per sample with a minimum of one.
     pub fn row_bytes(&self) -> usize {
         row_bytes(self.width, self.depth)
     }
@@ -347,19 +348,26 @@ impl PlaneLayout {
     pub fn rows(&self) -> Result<usize> {
         self.planes.checked_mul(self.height).ok_or(PsdError::LimitExceeded("row count overflow"))
     }
-    /// Total decoded bytes without the [`MAX_DECODED_BYTES`] cap.
+    /// Total decoded bytes without the [`MAX_DECODED_BYTES`] cap. An error for a depth other than
+    /// 1, 8, 16 or 32, also when there are no pixels.
     pub fn total_bytes(&self) -> Result<u64> {
-        (self.planes as u64)
-            .checked_mul(self.height as u64)
-            .and_then(|v| v.checked_mul(self.row_bytes() as u64))
+        check_depth(self.depth)?;
+        checked_row_bytes(self.width, self.depth)
+            .and_then(|row| (self.planes as u64).checked_mul(self.height as u64)?.checked_mul(row as u64))
             .ok_or(PsdError::LimitExceeded("decoded size overflow"))
     }
 
     /// Total decoded bytes, checked against [`MAX_DECODED_BYTES`].
     pub fn decoded_len(&self) -> Result<usize> {
+        self.decoded_len_within(MAX_DECODED_BYTES)
+    }
+
+    /// Total decoded bytes, checked against `max_bytes`, which may be above or below
+    /// [`MAX_DECODED_BYTES`].
+    pub fn decoded_len_within(&self, max_bytes: u64) -> Result<usize> {
         let total = self.total_bytes()?;
-        if total > MAX_DECODED_BYTES {
-            return Err(PsdError::LimitExceeded("decoded channel data exceeds MAX_DECODED_BYTES"));
+        if total > max_bytes {
+            return Err(PsdError::LimitExceeded("decoded channel data exceeds the decoded-byte limit"));
         }
         usize::try_from(total).map_err(|_| PsdError::LimitExceeded("decoded size exceeds address space"))
     }
@@ -368,9 +376,15 @@ impl PlaneLayout {
     }
 }
 
-/// Decodes planar data (excluding the 2-byte compression field).
+/// Decodes planar data (excluding the 2-byte compression field) of at most [`MAX_DECODED_BYTES`].
 pub fn decode_planes(compression: Compression, data: &[u8], layout: &PlaneLayout) -> Result<Vec<u8>> {
-    let total = layout.decoded_len()?;
+    decode_planes_within(compression, data, layout, MAX_DECODED_BYTES)
+}
+
+/// [`decode_planes`] with the caller's limit on the decoded bytes in place of
+/// [`MAX_DECODED_BYTES`].
+pub fn decode_planes_within(compression: Compression, data: &[u8], layout: &PlaneLayout, max_bytes: u64) -> Result<Vec<u8>> {
+    let total = layout.decoded_len_within(max_bytes)?;
     match compression {
         Compression::Raw => {
             if data.len() < total {
@@ -435,7 +449,8 @@ pub fn encode_planes(compression: Compression, decoded: &[u8], layout: &PlaneLay
 /// `LimitExceeded` anyway, so inflating it here would only be work on an
 /// untrusted file before the same error. The bytes are kept verbatim, like an
 /// unknown compression method, so a layered file whose merged composite is
-/// too large still opens.
+/// too large still opens; [`decode_planes_within`] checks the stream when a
+/// caller allows its size.
 pub(crate) fn validate_planes(compression: Compression, data: &[u8], layout: &PlaneLayout) -> Result<()> {
     let total = layout.total_bytes()?;
     match compression {
@@ -475,6 +490,11 @@ thread_local! {
 
 // Keep only the requested pixels, but consume the trailer to verify Adler-32.
 // A bounded surplus tolerates padding without unbounded decompression work.
+/// The extra output buffer held during ZIP decoding, apart from the resulting channel bytes.
+pub(crate) fn inflate_buffer_len(expected: u64) -> u64 {
+    expected.saturating_add(1).clamp(8192, 1 << 20)
+}
+
 fn inflate_checked(data: &[u8], expected: u64, keep: bool) -> Result<Vec<u8>> {
     const OOM: PsdError = PsdError::OutOfMemory("not enough memory for the decoded channel data");
     #[cfg(test)]
@@ -484,7 +504,7 @@ fn inflate_checked(data: &[u8], expected: u64, keep: bool) -> Result<Vec<u8>> {
     if keep {
         out.try_reserve_exact(expected.min(data.len().saturating_mul(1032) as u64) as usize).map_err(|_| OOM)?;
     }
-    let mut buf = vec![0; expected.saturating_add(1).clamp(8192, 1 << 20) as usize];
+    let mut buf = vec![0; inflate_buffer_len(expected) as usize];
     loop {
         let before = (decoder.total_in(), decoder.total_out());
         let input = data.get(before.0 as usize..).ok_or_else(|| PsdError::Decompress("zlib input overflow".into()))?;
@@ -514,20 +534,29 @@ fn read_count(r: &mut Reader<'_>, v: Version) -> Result<usize> {
     Ok(if v.is_psb() { r.u32()? as usize } else { r.u16()? as usize })
 }
 
+/// Reads `rows` RLE byte-count entries (`u16` for PSD, `u32` for PSB) from `data`,
+/// returning the parsed counts and the remaining row-payload slice.
+pub fn read_rle_row_counts(data: &[u8], rows: usize, version: Version) -> Result<(Vec<usize>, &[u8])> {
+    let mut r = Reader::new(data);
+    let count_size = if version.is_psb() { 4 } else { 2 };
+    r.check_count(rows as u64, count_size as u64)?;
+    let mut counts = Vec::with_capacity(rows);
+    for _ in 0..rows {
+        counts.push(read_count(&mut r, version)?);
+    }
+    Ok((counts, r.peek_rest()))
+}
+
 fn decode_rle(data: &[u8], layout: &PlaneLayout, total: usize) -> Result<Vec<u8>> {
     let rows = layout.rows()?;
     let rb = layout.row_bytes();
-    let mut r = Reader::new(data);
-    r.check_count(rows as u64, layout.count_size() as u64)?;
-    let mut counts = Vec::with_capacity(rows);
-    for _ in 0..rows {
-        counts.push(read_count(&mut r, layout.version)?);
-    }
+    let (counts, rest) = read_rle_row_counts(data, rows, layout.version)?;
+    let mut r = Reader::new(rest);
     // PackBits expands at most 64x (2 input bytes -> 128 output bytes).
     if (total as u64) > (r.remaining() as u64).saturating_mul(64) {
         return Err(PsdError::Decompress("RLE data too short for declared size".into()));
     }
-    // Up to MAX_DECODED_BYTES: report a machine without that much memory instead of aborting.
+    // Up to the caller's limit: report a machine without that much memory instead of aborting.
     let mut out = Vec::new();
     out.try_reserve_exact(total).map_err(|_| PsdError::OutOfMemory("not enough memory for the decoded channel data"))?;
     for c in counts {
@@ -742,6 +771,147 @@ pub fn zip_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Decompresses a zlib stream up to `limit` output bytes, verifying the zlib trailer
+/// when the stream ends within `limit`.
+///
+/// Unlike [`zip_decompress`], a stream that ends cleanly with fewer than `limit` bytes
+/// returns the bytes produced so far so callers can apply their own recovery (such as
+/// zero-padding a short layer channel). Corrupt streams, bad Adler-32 checksums, or
+/// streams that produce more than `limit` bytes return an error.
+pub fn zip_decompress_up_to(data: &[u8], limit: usize) -> Result<Vec<u8>> {
+    const OOM: PsdError = PsdError::OutOfMemory("not enough memory for the decoded channel data");
+    let mut decoder = flate2::Decompress::new(true);
+    let mut out = Vec::new();
+    out.try_reserve_exact(limit.min(data.len().saturating_mul(1032))).map_err(|_| OOM)?;
+    let mut buf = vec![0u8; limit.clamp(8192, 1 << 20)];
+    loop {
+        let before = (decoder.total_in(), decoder.total_out());
+        let input = data.get(before.0 as usize..).ok_or_else(|| PsdError::Decompress("zlib input overflow".into()))?;
+        let status = decoder.decompress(input, &mut buf, flate2::FlushDecompress::None).map_err(|e| PsdError::Decompress(e.to_string()))?;
+        let got = decoder.total_out();
+        if got > limit as u64 {
+            return Err(PsdError::LimitExceeded("zlib output exceeds caller limit"));
+        }
+        let n = (got - before.1) as usize;
+        out.try_reserve(n).map_err(|_| OOM)?;
+        out.extend_from_slice(buf.get(..n).ok_or_else(|| PsdError::Decompress("zlib output overflow".into()))?);
+        if status == flate2::Status::StreamEnd {
+            return Ok(out);
+        }
+        if before == (decoder.total_in(), got) {
+            return Err(PsdError::Decompress("incomplete zlib stream".into()));
+        }
+    }
+}
+
+/// Staged access to a sequence of encoded image planes (e.g. a single layer channel or
+/// a multi-plane merged image).
+///
+/// Unlike [`decode_planes`], this lets callers:
+/// - borrow uncompressed (`Raw`) planes directly from the input slice without copying,
+/// - read only a prefix of `total_planes` (for example skipping trailing spot channels),
+/// - supply their own per-plane allocation, memory budget, and RLE/ZIP recovery policy.
+#[derive(Debug, Clone)]
+pub enum PlaneStream<'a> {
+    /// Uncompressed planes: each [`Self::next_raw_plane`] borrows `plane_bytes` from `rest`.
+    Raw {
+        /// Remaining unread bytes.
+        rest: &'a [u8],
+    },
+    /// PackBits RLE planes: `counts` holds `total_planes * height` row byte counts, followed by `rest`.
+    Rle {
+        /// Per-row byte counts for all planes, plane after plane.
+        counts: Vec<usize>,
+        /// Remaining unread row payload bytes.
+        rest: &'a [u8],
+    },
+    /// Inflated ZIP data holding consecutive planes.
+    Zip {
+        /// Inflated bytes (at most `zip_limit`).
+        data: Vec<u8>,
+    },
+}
+
+impl<'a> PlaneStream<'a> {
+    /// Prepares a plane stream from `data` (positioned immediately after the 2-byte compression field).
+    ///
+    /// For RLE, reads the `total_planes * height` row-count table. For ZIP/ZIP-with-prediction,
+    /// invokes `before_zip(zip_limit)` (allowing callers to charge a memory budget before
+    /// allocation) and inflates up to `zip_limit` bytes via [`zip_decompress_up_to`].
+    pub fn open(
+        compression: Compression,
+        data: &'a [u8],
+        total_planes: usize,
+        height: usize,
+        version: Version,
+        zip_limit: usize,
+        before_zip: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<Self> {
+        match compression {
+            Compression::Raw => Ok(Self::Raw { rest: data }),
+            Compression::Rle => {
+                let total_rows = total_planes.checked_mul(height).ok_or(PsdError::LimitExceeded("row count overflow"))?;
+                let (counts, rest) = read_rle_row_counts(data, total_rows, version)?;
+                Ok(Self::Rle { counts, rest })
+            }
+            Compression::Zip | Compression::ZipPrediction => {
+                before_zip(zip_limit)?;
+                Ok(Self::Zip { data: zip_decompress_up_to(data, zip_limit)? })
+            }
+            Compression::Unknown(c) => Err(PsdError::Unsupported(format!("compression method {c}"))),
+        }
+    }
+
+    /// Borrows the next `plane_bytes` from a `Raw` stream, advancing past it.
+    pub fn next_raw_plane(&mut self, plane_bytes: usize) -> Result<&'a [u8]> {
+        let Self::Raw { rest } = self else {
+            return Err(PsdError::invalid("expected raw plane stream"));
+        };
+        if rest.len() < plane_bytes {
+            return Err(PsdError::UnexpectedEof { offset: rest.len(), needed: plane_bytes - rest.len() });
+        }
+        let (head, tail) = rest.split_at(plane_bytes);
+        *rest = tail;
+        Ok(head)
+    }
+
+    /// Decodes `height` RLE rows of `plane_index` into `out`, advancing past their payload bytes.
+    ///
+    /// When `padded` is true, uses [`packbits::decode_padded_into`] (zero-padding short rows and
+    /// clipping oversized packets); otherwise uses strict PackBits decoding.
+    pub fn next_rle_plane_into(&mut self, plane_index: usize, row_bytes: usize, height: usize, padded: bool, out: &mut Vec<u8>) -> Result<()> {
+        let Self::Rle { counts, rest } = self else {
+            return Err(PsdError::invalid("expected RLE plane stream"));
+        };
+        let base = plane_index.checked_mul(height).ok_or(PsdError::LimitExceeded("row count overflow"))?;
+        for row in 0..height {
+            let n = *counts.get(base + row).ok_or(PsdError::UnexpectedEof { offset: 0, needed: 1 })?;
+            if rest.len() < n {
+                return Err(PsdError::UnexpectedEof { offset: rest.len(), needed: n - rest.len() });
+            }
+            let (src, tail) = rest.split_at(n);
+            *rest = tail;
+            if padded {
+                packbits::decode_padded_into(src, row_bytes, row_bytes, out)?;
+            } else {
+                packbits::decode_into(src, row_bytes, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a mutable slice of `plane_bytes` for `plane_index` in a `Zip` stream.
+    pub fn zip_plane_mut(&mut self, plane_index: usize, plane_bytes: usize) -> Result<&mut [u8]> {
+        let Self::Zip { data } = self else {
+            return Err(PsdError::invalid("expected ZIP plane stream"));
+        };
+        let start = plane_index.checked_mul(plane_bytes).ok_or(PsdError::LimitExceeded("plane offset overflow"))?;
+        let end = start.checked_add(plane_bytes).ok_or(PsdError::LimitExceeded("plane offset overflow"))?;
+        let len = data.len();
+        data.get_mut(start..end).ok_or(PsdError::UnexpectedEof { offset: len, needed: end.saturating_sub(len) })
+    }
+}
+
 /// Applies horizontal delta prediction in place (encoder side).
 ///
 /// * 1/8-bit: byte-wise delta per row.
@@ -749,12 +919,13 @@ pub fn zip_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
 /// * 32-bit: each row's samples are split into four byte planes (MSB plane
 ///   first) and the resulting row is byte-wise delta coded, as Photoshop does.
 pub fn predict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if buf.len() >= 1 << 20 && matches!(layout.depth, 1 | 8 | 16 | 32) {
+    if buf.len() >= 1 << 20 {
         use rayon::prelude::*;
         let threads = rayon::current_num_threads().min(32);
         let rows = buf.len() / rb;
@@ -816,11 +987,16 @@ fn predict_rows(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
 
 /// Reverses [`predict`] in place (decoder side).
 pub fn unpredict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());
     }
-    let mut scratch = if layout.depth == 32 && buf.len() >= rb { vec![0; rb] } else { Vec::new() };
+    let mut scratch = Vec::new();
+    if layout.depth == 32 && buf.len() >= rb {
+        scratch.try_reserve_exact(rb).map_err(|_| PsdError::OutOfMemory("not enough memory to undo the prediction"))?;
+        scratch.resize(rb, 0);
+    }
     unpredict_rows(buf, layout, &mut scratch)
 }
 

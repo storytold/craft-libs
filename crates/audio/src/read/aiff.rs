@@ -14,12 +14,6 @@ pub(crate) struct AiffLayout {
     pub data_len: u64,
 }
 
-pub(crate) enum AiffParse {
-    Native(AiffLayout),
-    /// Compressed AIFF-C (ulaw, alaw, ima4, ...): handed to symphonia.
-    Foreign,
-}
-
 /// True when the bytes start like an AIFF or AIFF-C file.
 pub(crate) fn is_aiff(b: &[u8]) -> bool {
     tag(b, 0).is_some_and(|t| &t == b"FORM") && tag(b, 8).is_some_and(|t| &t == b"AIFF" || &t == b"AIFC")
@@ -44,7 +38,7 @@ pub(crate) fn extended_to_f64(b: &[u8]) -> Option<f64> {
 
 /// Parse an AIFF file's chunks: its `COMM` format and where its `SSND` samples are. Only chunk
 /// headers and the first bytes of `COMM` and `SSND` are read.
-pub(crate) fn parse(src: &Src<'_>) -> Result<AiffParse> {
+pub(crate) fn parse(src: &Src<'_>) -> Result<Option<AiffLayout>> {
     let head = src.bytes_upto(0, 12);
     if !is_aiff(&head) {
         return Err(AudioError::Malformed("not an AIFF/AIFF-C file".into()));
@@ -117,7 +111,7 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<AiffParse> {
         b"sowt" => int_kind(false)?,
         b"fl32" | b"FL32" => (PcmKind::Float { bytes: 4, big_endian: true }, SampleFormat::Float32),
         b"fl64" | b"FL64" => (PcmKind::Float { bytes: 8, big_endian: true }, SampleFormat::Float64),
-        _ => return Ok(AiffParse::Foreign),
+        _ => return Ok(None),
     };
     // SSND is required when COMM declares frames (AIFF 1.3); a file that ends before it is
     // truncated, not empty
@@ -128,7 +122,7 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<AiffParse> {
     };
     let block = kind.bytes().saturating_mul(channels as usize).max(1);
     let frames = u64::from(frames).min(data_len / block as u64);
-    Ok(AiffParse::Native(AiffLayout {
+    Ok(Some(AiffLayout {
         info: AudioInfo::new(Container::Aiff, CodecId::Pcm, sample_format, sample_rate, layout(usize::from(channels as u16)), frames),
         kind,
         data_start,

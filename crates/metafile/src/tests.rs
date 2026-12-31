@@ -4,9 +4,14 @@ use crate::canvas::Canvas;
 use crate::dib::Rgba;
 use crate::{Item, MAX_BYTES, Seg, is_metafile, parse};
 
+mod chunks;
+mod clips;
 mod limits;
 mod model;
+mod parts;
 mod played;
+mod regions;
+mod tiff;
 
 fn h16(v: i32) -> Vec<u8> {
     (v as i16).to_le_bytes().to_vec()
@@ -176,7 +181,8 @@ fn truncated_random_and_mutated_inputs_never_panic() {
         [0, 0, 20, 10],
         [0, 0, 2540, 1270],
     );
-    for file in [&wfile, &efile] {
+    let wmfc_file = wmf(&wmfc_chunks(&efile, &[efile.len() / 2, efile.len() - efile.len() / 2]), None);
+    for file in [&wfile, &efile, &wmfc_file] {
         for n in 0..=file.len() {
             let prefix = &file[..n];
             let _ = parse(prefix);
@@ -190,7 +196,11 @@ fn truncated_random_and_mutated_inputs_never_panic() {
         let _ = parse(&buf);
     }
     for i in 0..1500usize {
-        let mut buf = if i.is_multiple_of(2) { efile.clone() } else { wfile.clone() };
+        let mut buf = match i % 3 {
+            0 => efile.clone(),
+            1 => wfile.clone(),
+            _ => wmfc_file.clone(),
+        };
         for _ in 0..8 {
             let at = rng.rnd() as usize % buf.len();
             buf[at] = rng.rnd() as u8;
@@ -198,7 +208,11 @@ fn truncated_random_and_mutated_inputs_never_panic() {
         let _ = parse(&buf);
     }
     for i in 0..500usize {
-        let mut buf = if i.is_multiple_of(2) { efile.clone() } else { wfile.clone() };
+        let mut buf = match i % 3 {
+            0 => efile.clone(),
+            1 => wfile.clone(),
+            _ => wmfc_file.clone(),
+        };
         let at = rng.rnd() as usize % buf.len();
         buf[at..].iter_mut().for_each(|b| *b = 0xFF);
         let _ = parse(&buf);
@@ -272,7 +286,7 @@ fn canvas_stops_at_the_byte_budget() {
 #[test]
 fn a_bitmap_the_byte_budget_refuses_is_counted_once() {
     let img = || Rgba { w: 4, h: 4, px: vec![0u8; 64] };
-    let diamond = || Some(vec![(2.0, 0.0), (4.0, 2.0), (2.0, 4.0), (0.0, 2.0)]);
+    let diamond = || Some([(2.0, 0.0), (4.0, 2.0), (2.0, 4.0), (0.0, 2.0)].into());
     let mut cv = Canvas::new();
     cv.set_clip(diamond());
     cv.bitmap([0.0, 0.0, 4.0, 4.0], img());
@@ -287,7 +301,7 @@ fn a_bitmap_the_byte_budget_refuses_is_counted_once() {
     // A clip that leaves none of the bitmap refuses nothing.
     let mut cv = Canvas::new();
     cv.hold(MAX_BYTES - 1);
-    cv.set_clip(Some(vec![(100.0, 100.0), (110.0, 100.0), (110.0, 110.0)]));
+    cv.set_clip(Some([(100.0, 100.0), (110.0, 100.0), (110.0, 110.0)].into()));
     cv.bitmap([0.0, 0.0, 4.0, 4.0], img());
     assert!(!cv.full() && cv.dropped_images == 0);
     // A bitmap drawn with a raster operation is counted the same way.
@@ -1698,11 +1712,98 @@ fn gdi_plus_percentage_hatch_styles_keep_the_documented_coverage() {
             assert_eq!(foreground, (percent * 64 + 50) / 100, "percentage style {style}");
         }
     }
-    for style in 18..=52 {
+    for style in (30..=47).chain([52]) {
         assert!(crate::canvas::emfplus_hatch_tile(style, fg, Some(bg)).is_none(), "style {style} has no confirmed tile mapping");
     }
     assert!(crate::canvas::emfplus_hatch_tile(53, fg, Some(bg)).is_none(), "out-of-range values stay unsupported");
     assert!(crate::canvas::hatch_tile(9, fg, Some(bg)).is_none(), "GDI's six-style range is unchanged");
+}
+
+/// The first rows of the tiles of the GDI+ styles made of lines and squares, `#` for the foreground.
+#[test]
+fn gdi_plus_line_hatch_styles_have_the_documented_spacing_and_width() {
+    let (fg, bg) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+    let rows = |style| {
+        let tile = crate::canvas::emfplus_hatch_tile(style, fg, Some(bg)).expect("a tile");
+        assert_eq!(tile.len(), 8 * 8 * 4);
+        let marks: String = tile.as_chunks::<4>().0.iter().map(|px| if *px == fg { '#' } else { '.' }).collect();
+        [0, 1, 2, 3, 4].map(|y| marks[y * 8..y * 8 + 8].to_string())
+    };
+    let (none, all) = ("........", "########");
+    for (style, want) in [
+        (18, ["#...#...", ".#...#..", "..#...#.", "...#...#", "#...#..."]),
+        (19, ["...#...#", "..#...#.", ".#...#..", "#...#...", "...#...#"]),
+        (20, ["##..##..", ".##..##.", "..##..##", "#..##..#", "##..##.."]),
+        (21, ["..##..##", ".##..##.", "##..##..", "#..##..#", "..##..##"]),
+        (22, ["##.....#", "###.....", ".###....", "..###...", "...###.."]),
+        (23, ["#.....##", ".....###", "....###.", "...###..", "..###..."]),
+        (24, ["...#...#"; 5]),
+        (25, [none, none, none, all, none]),
+        (26, [".#.#.#.#"; 5]),
+        (27, [none, all, none, all, none]),
+        (28, ["..##..##"; 5]),
+        (29, [none, none, all, all, none]),
+        (48, ["...#...#", "...#...#", "...#...#", all, "...#...#"]),
+        (49, ["##..##..", "##..##..", "..##..##", "..##..##", "##..##.."]),
+        (50, ["####....", "####....", "####....", "####....", "....####"]),
+        (51, ["#......#", ".#....#.", "..#..#..", "...##...", "...##..."]),
+    ] {
+        assert_eq!(rows(style), want, "style {style}");
+    }
+}
+
+/// A turned image that crosses the clip keeps its pixels and gets the clip as a path. One inside the
+/// clip has no path, and one outside it is left out.
+#[test]
+fn emfplus_clips_turned_images_to_their_polygon() {
+    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0]));
+    let turn = prec(0x402F, 0, &f32s(&[45.0]));
+    let img = prec(0x4008, 0x0500 | 2, &bitmap_2x2());
+    // The world is turned about the origin, so the images lie along the diagonal of the clip.
+    let images = [[20.0, -5.0, 10.0, 10.0], [60.0, -10.0, 20.0, 20.0], [200.0, -5.0, 10.0, 10.0]].map(|at| draw_image(2, at));
+    let p = plus_pic([vec![clip, turn, img], images.to_vec()].concat());
+    let clips: Vec<usize> = p
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::Bitmap { width: 2, height: 2, clips, .. } => clips.len(),
+            _ => panic!("a whole bitmap: {item:?}"),
+        })
+        .collect();
+    assert_eq!((clips, p.dropped_images), (vec![0, 1], 0));
+    // The file gives no frame, so the picture is as large as what shows: from the corner (20, 5) of the image inside the
+    // clip, which the turn puts at x = 15 / √2, to the edge of the clip at 50.
+    let left = 15.0 / 2.0_f32.sqrt();
+    assert!((p.width - (50.0 - left)).abs() < 0.001, "{}", p.width);
+}
+
+/// Turned images that cross the same clip share its path.
+#[test]
+fn emfplus_turned_images_share_the_path_of_their_clip() {
+    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0]));
+    let turn = prec(0x402F, 0, &f32s(&[45.0]));
+    let img = prec(0x4008, 0x0500 | 2, &bitmap_2x2());
+    let at = draw_image(2, [60.0, -10.0, 20.0, 20.0]);
+    let p = plus_pic(vec![clip, turn, img, at.clone(), at]);
+    let paths: Vec<_> = p.items.iter().flat_map(|item| if let Item::Bitmap { clips, .. } = item { clips.as_slice() } else { &[] }).collect();
+    let [first, second] = paths.as_slice() else { panic!("a path for each image: {paths:?}") };
+    assert!(std::sync::Arc::ptr_eq(first, second));
+}
+
+/// Nested saves are restored by the id of the save, and a file with more of them than are kept stops there.
+#[test]
+fn emfplus_saves_past_the_limit_stop_the_parse() {
+    let square = || prec(0x400A, 0x8000, &cat(vec![h32(0xFF00_0000), h32(1), f32s(&[0.0, 0.0, 10.0, 10.0])]));
+    let nested = |saves: u32| {
+        let mut recs = vec![square()];
+        recs.extend((0..saves).map(|id| prec(0x4025, 0, &h32(id))));
+        // Moved after the last save, and back.
+        recs.extend([prec(0x402D, 0, &f32s(&[100.0, 0.0])), prec(0x4026, 0, &h32(saves - 1)), square()]);
+        let p = plus_pic(recs);
+        (p.items.len(), p.truncated, p.width)
+    };
+    let most = u32::try_from(crate::MAX_STACK).unwrap();
+    assert_eq!([nested(100), nested(most), nested(most + 1)], [(2, false, 10.0), (2, false, 10.0), (1, true, 10.0)]);
 }
 
 #[test]
@@ -1821,6 +1922,36 @@ fn emfplus_nested_metafile_image_draws_its_items_into_the_destination() {
     let (segs, fill, ..) = path_segs(&p.items[0]);
     assert_eq!(fill, Some([255, 255, 255, 255]));
     assert!(segs.contains(&Seg::Line(40.0, 20.0)), "{segs:?}");
+}
+
+#[test]
+fn emfplus_nested_turned_bitmap_sizes_a_frameless_picture_by_what_shows() {
+    let inner = emf(
+        &[plus_comment(&[
+            plus_header(false),
+            prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0])),
+            prec(0x402F, 0, &f32s(&[45.0])),
+            prec(0x4008, 0x0500 | 2, &bitmap_2x2()),
+            draw_image(2, [60.0, -10.0, 20.0, 20.0]),
+        ])],
+        [0; 4],
+        [0; 4],
+    );
+    let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(3), h32(inner.len() as u32), inner]);
+    let replay = |mut recs: Vec<Vec<u8>>| {
+        recs.extend([prec(0x4008, 0x0500 | 3, &obj), draw_image(3, [0.0, 0.0, 20.0, 20.0])]);
+        plus_pic(recs)
+    };
+    let p = replay(vec![]);
+    let [Item::Bitmap { clips, .. }] = p.items.as_slice() else { panic!("one nested bitmap") };
+    assert_eq!(clips.len(), 1);
+    assert!(close(p.width, 20.0) && close(p.height, 20.0), "{} x {}", p.width, p.height);
+
+    // The outer clip cuts the visible bitmap in half across its width.
+    let p = replay(vec![prec(0x4032, 0, &f32s(&[-1.0, -100.0, 11.0, 200.0]))]);
+    let [Item::Bitmap { clips, .. }] = p.items.as_slice() else { panic!("one nested bitmap") };
+    assert_eq!(clips.len(), 2);
+    assert!(close(p.width, 10.0), "{}", p.width);
 }
 
 /// Curves and a region fill, as an EMF+ only file (also written to `$CRAFT_METAFILE_EMF_OUT` to look at).
@@ -2138,4 +2269,203 @@ fn wmf_viewport_scaling_before_first_window_is_retained() {
     assert_eq!((p.width, p.height), (100.0, 100.0));
     assert_eq!(p.skipped_records, 0);
     assert_eq!(rect_extent(&p.items[0]), (0.0, 0.0, 50.0, 100.0));
+}
+
+struct WmfcChunk<'a> {
+    escape_fn: u16,
+    identifier: u32,
+    comment_type: u32,
+    version: u32,
+    flags: u32,
+    record_count: u32,
+    current_size: u32,
+    remaining: u32,
+    total_size: u32,
+    data: &'a [u8],
+}
+
+impl<'a> WmfcChunk<'a> {
+    fn single(data: &'a [u8]) -> Self {
+        let n = data.len() as u32;
+        Self {
+            escape_fn: 0x000F,
+            identifier: 0x4346_4D57,
+            comment_type: 1,
+            version: 0x0001_0000,
+            flags: 0,
+            record_count: 1,
+            current_size: n,
+            remaining: 0,
+            total_size: n,
+            data,
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let byte_count = (34 + self.data.len()) as u16;
+        let mut p = Vec::with_capacity(4 + 34 + self.data.len());
+        p.extend(self.escape_fn.to_le_bytes());
+        p.extend(byte_count.to_le_bytes());
+        p.extend(self.identifier.to_le_bytes());
+        p.extend(self.comment_type.to_le_bytes());
+        p.extend(self.version.to_le_bytes());
+        p.extend(0u16.to_le_bytes()); // checksum
+        p.extend(self.flags.to_le_bytes());
+        p.extend(self.record_count.to_le_bytes());
+        p.extend(self.current_size.to_le_bytes());
+        p.extend(self.remaining.to_le_bytes());
+        p.extend(self.total_size.to_le_bytes());
+        p.extend(self.data);
+        wrec(0x0626, &p)
+    }
+}
+
+fn wmfc_chunks(emf_bytes: &[u8], chunk_sizes: &[usize]) -> Vec<Vec<u8>> {
+    let total = emf_bytes.len() as u32;
+    let count = chunk_sizes.len() as u32;
+    let mut off = 0usize;
+    let mut out = Vec::with_capacity(chunk_sizes.len());
+    for &sz in chunk_sizes {
+        let end = off + sz;
+        let rem = (emf_bytes.len() - end) as u32;
+        out.push(
+            WmfcChunk { record_count: count, current_size: sz as u32, remaining: rem, total_size: total, ..WmfcChunk::single(&emf_bytes[off..end]) }
+                .encode(),
+        );
+        off = end;
+    }
+    assert_eq!(off, emf_bytes.len());
+    out
+}
+
+fn sample_ole_emf() -> Vec<u8> {
+    let mut stretch = cat(vec![
+        e32(0),
+        e32(0),
+        e32(100),
+        e32(50),
+        e32(0),
+        e32(0),
+        e32(0),
+        e32(0),
+        e32(2),
+        e32(2),
+        e32(80),
+        e32(40),
+        e32(120),
+        e32(16),
+        e32(0),
+        e32(0x00CC_0020),
+        e32(100),
+        e32(50),
+    ]);
+    stretch.extend(info_header(2, 2, 24, 16));
+    stretch.extend(dib24_bottom_up().get(40..).unwrap_or_default());
+    // EMR_STRETCHDIBITS + stock HOLLOW_BRUSH (0x8000_0005) + Rectangle, with rclBounds = (0, 0, -1, -1).
+    emf(
+        &[erec(81, &stretch), erec(37, &h32(0x8000_0005)), erec(43, &cat(vec![e32(10), e32(10), e32(90), e32(40)]))],
+        [0, 0, -1, -1],
+        [0, 0, 2500, 1250],
+    )
+}
+
+#[test]
+fn wmf_meta_escape_enhanced_metafile_single_and_multi_chunk() {
+    let inner = sample_ole_emf();
+    let direct = parse(&inner).unwrap();
+    assert_eq!(direct.items.len(), 2);
+    assert!(matches!(direct.items[0], Item::Bitmap { width: 2, height: 2, .. }));
+    assert!(matches!(direct.items[1], Item::Path { fill: None, stroke: Some(_), .. }));
+
+    // Single-chunk WMFC inside a placeable WMF with no native drawing records.
+    let single = wmf(&wmfc_chunks(&inner, &[inner.len()]), Some([0, 0, 1000, 500]));
+    let p1 = parse(&single).unwrap();
+    assert_eq!(p1.items, direct.items);
+    assert!((p1.width - direct.width).abs() < 1e-3 && (p1.height - direct.height).abs() < 1e-3);
+    assert_eq!(crate::size(&single).unwrap(), (p1.width, p1.height));
+
+    // Multi-chunk WMFC including an odd-sized chunk padded to a 16-bit WMF word boundary.
+    let c0 = 33usize;
+    let c1 = 75usize;
+    let c2 = inner.len() - c0 - c1;
+    let multi = wmf(&wmfc_chunks(&inner, &[c0, c1, c2]), None);
+    let p2 = parse(&multi).unwrap();
+    assert_eq!(p2.items, direct.items);
+    assert_eq!(crate::size(&multi).unwrap(), (p2.width, p2.height));
+}
+
+#[test]
+fn wmf_with_native_records_ignores_embedded_emf_escape() {
+    let inner = sample_ole_emf();
+    let mut recs = wmfc_chunks(&inner, &[inner.len()]);
+    recs.push(wrec(0x041B, &cat(vec![h16(20), h16(20), h16(10), h16(10)])));
+    let p = parse(&wmf(&recs, Some([0, 0, 100, 100]))).unwrap();
+    assert_eq!(p.items.len(), 1);
+    assert!(matches!(p.items[0], Item::Path { .. }));
+    assert_eq!(p.skipped_records, 0);
+}
+
+#[test]
+fn wmf_malformed_or_oversized_wmfc_is_rejected_without_panic() {
+    let inner = sample_ole_emf();
+
+    // 1. Truncated stream (RemainingBytes > 0 with no following chunk).
+    let truncated = wmf(
+        &[WmfcChunk { record_count: 2, remaining: (inner.len() - 10) as u32, total_size: inner.len() as u32, ..WmfcChunk::single(&inner[..10]) }
+            .encode()],
+        None,
+    );
+    let p = parse(&truncated).unwrap();
+    assert!(p.items.is_empty());
+
+    // 2. Mismatched RemainingBytes on the second chunk.
+    let half = inner.len() / 2;
+    let bad_rem = wmf(
+        &[
+            WmfcChunk {
+                record_count: 2,
+                remaining: (inner.len() - half) as u32,
+                total_size: inner.len() as u32,
+                ..WmfcChunk::single(&inner[..half])
+            }
+            .encode(),
+            WmfcChunk { record_count: 2, remaining: 1, total_size: inner.len() as u32, ..WmfcChunk::single(&inner[half..]) }.encode(),
+        ],
+        None,
+    );
+    assert!(parse(&bad_rem).unwrap().items.is_empty());
+
+    // 3. Mismatched EnhancedMetafileDataSize across chunks.
+    let bad_total = wmf(
+        &[
+            WmfcChunk {
+                record_count: 2,
+                remaining: (inner.len() - half) as u32,
+                total_size: inner.len() as u32,
+                ..WmfcChunk::single(&inner[..half])
+            }
+            .encode(),
+            WmfcChunk { record_count: 2, total_size: (inner.len() + 4) as u32, ..WmfcChunk::single(&inner[half..]) }.encode(),
+        ],
+        None,
+    );
+    assert!(parse(&bad_total).unwrap().items.is_empty());
+
+    // 4. Invalid Version and non-zero Flags.
+    let bad_ver = wmf(&[WmfcChunk { version: 0x0002_0000, ..WmfcChunk::single(&inner) }.encode()], None);
+    assert!(parse(&bad_ver).unwrap().items.is_empty());
+    let bad_flags = wmf(&[WmfcChunk { flags: 1, ..WmfcChunk::single(&inner) }.encode()], None);
+    assert!(parse(&bad_flags).unwrap().items.is_empty());
+
+    // 5. Oversized EnhancedMetafileDataSize (> MAX_EMBEDDED_EMF_BYTES) with a tiny payload.
+    let over = (crate::wmf::MAX_EMBEDDED_EMF_BYTES + 1) as u32;
+    let oversized = wmf(&[WmfcChunk { remaining: over - 8, total_size: over, ..WmfcChunk::single(&[0u8; 8]) }.encode()], None);
+    let p_over = parse(&oversized).unwrap();
+    assert!(p_over.items.is_empty());
+    assert!(p_over.truncated);
+
+    // 6. Non-EMF bytes (e.g. a WMF) inside valid WMFC chunks are ignored safely.
+    let fake_wmf = wmf(&[wrec(0x041B, &cat(vec![h16(10), h16(10), h16(0), h16(0)]))], None);
+    let wrapped_wmf = wmf(&wmfc_chunks(&fake_wmf, &[fake_wmf.len()]), None);
+    assert!(parse(&wrapped_wmf).unwrap().items.is_empty());
 }

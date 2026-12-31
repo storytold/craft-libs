@@ -124,6 +124,83 @@ fn a_shortcut_pressed_on_the_focused_bar_runs_once_where_focus_was_and_gives_foc
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), target.get(), "and the focus is back on that stop");
 }
 
+/// The commands of the access-key trial: one on a letter a title marks, one on a letter none marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui::contract::CommandSet)]
+#[command(prefix = "barAccess", scope = "trial.barAccess")]
+#[non_exhaustive]
+pub enum BarAccessCommand {
+    #[command(label = "Brush", default = "B")]
+    Brush,
+    #[command(label = "Quick", default = "Q")]
+    Quick,
+}
+
+/// On the bar that a lone Alt or F10 focused, a plain letter is an access key, as in production's menu access mode:
+/// the letter a title marks opens that title, not the shortcut on the same letter, and a letter no title marks is
+/// swallowed, its shortcut unrun and the bar still focused.
+#[trial]
+fn a_plain_letter_on_the_focused_bar_opens_its_title_and_runs_no_shortcut() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::commands::Commands as _;
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let target = Rc::new(Cell::new(None));
+    let (seen, stop) = (ran.clone(), target.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![
+            MenuTitle::new("&Edit", |ui| {
+                MenuItem::command(EditCommands::Undo).show(ui);
+            }),
+            MenuTitle::new("&Brushes", |ui| {
+                MenuItem::new("&Round").show(ui);
+            }),
+        ];
+        MenuBar::new("Main menu", titles).show(ui);
+        craft_ui::layout_components::Stack::new().command_scope(<BarAccessCommand as craft_ui::contract::CommandSet>::SCOPE).show(ui, |ui, cx| {
+            while let Some((command, _)) = cx.take_command::<BarAccessCommand>() {
+                seen.borrow_mut().push(command);
+            }
+            stop.set(Some(craft_ui::buttons::Button::new("Target").show(ui).id));
+        });
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let button = target.get().expect("the button ran");
+    for alt in [true, false] {
+        for (key, text) in [(egui::Key::B, "b"), (egui::Key::Q, "q")] {
+            craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(button));
+            fixture.settle();
+            if alt {
+                fixture.hold(egui::Modifiers::ALT).settle();
+                fixture.hold(egui::Modifiers::NONE).settle();
+            } else {
+                fixture.key(egui::Key::F10, egui::Modifiers::NONE);
+                fixture.settle();
+            }
+            let bar = fixture.focused_stop().map(|(id, _)| id);
+            assert!(bar.is_some() && bar != Some(button), "the bar takes the keyboard (alt {alt})");
+            fixture.type_key(key, text);
+            fixture.settle();
+            assert!(ran.borrow().is_empty(), "{text:?} on the bar runs no shortcut (alt {alt}): {:?}", ran.borrow());
+            if key == egui::Key::B {
+                assert!(fixture.by_label("Round").is_some(), "b opens Brushes, whose access key it is (alt {alt})");
+                fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+                fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+            } else {
+                assert!(fixture.by_label("Round").is_none() && fixture.by_label("Undo").is_none(), "q opens no menu (alt {alt})");
+                assert_eq!(fixture.focused_stop().map(|(id, _)| id), bar, "and the bar keeps the keyboard (alt {alt})");
+                fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+            }
+            fixture.settle();
+        }
+    }
+    // Off the bar the letters are the shortcuts they are bound to.
+    craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(button));
+    fixture.settle();
+    fixture.type_key(egui::Key::Q, "q");
+    fixture.settle();
+    assert_eq!(*ran.borrow(), [BarAccessCommand::Quick], "q off the bar runs its shortcut");
+}
+
 /// A command chord pressed while a menu is open closes the menu and runs where focus was, as with the menu closed
 /// (#9065); the open menu's own keys, the letters its rows' mnemonics name among them, still drive it, and a plain
 /// key no row names reaches the app's shortcuts.
@@ -267,6 +344,23 @@ fn the_help_search_takes_its_editing_keys() {
     assert!(field_reads(&fixture, "txo"), "Left moves the caret before the last letter");
 }
 
+/// A letter typed as a keyboard sends it, a key press with its text, lands in the focused Help search, also a letter a
+/// Help row or a bar title marks: the field keeps About's A and Help's H, and Help stays open.
+#[trial]
+fn a_typed_letter_a_help_row_marks_lands_in_the_help_search() {
+    let (mut fixture, count, _) = scoped_rig();
+    let help = fixture.by_label("Help").expect("the Help title");
+    fixture.click(&help);
+    fixture.settle();
+    for (key, text) in [(egui::Key::A, "a"), (egui::Key::H, "h"), (egui::Key::B, "b")] {
+        fixture.type_key(key, text);
+        fixture.settle();
+    }
+    assert!(fixture.by_label("About").is_some(), "Help stays open");
+    assert!(fixture.texts().iter().any(|run| run.text == "ahb"), "every letter lands in the search field");
+    assert_eq!(count.get(), 0, "and run nothing");
+}
+
 /// A command chord pressed after the focus moved between the rows of an open menu still runs in the scope focus came
 /// from and gives the focus back there, for a menu a title click opened and one F10 and Down opened.
 #[trial]
@@ -395,4 +489,49 @@ fn an_open_menu_takes_letters_and_arrows_from_a_focused_text_field() {
     assert!(fixture.by_label("Undo").is_none(), "and closes the menu");
     assert_eq!(*text.borrow(), "100%", "the letter does not reach the field");
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), field.get(), "focus is back in the field");
+}
+
+/// A menu bar that took the focus from no stop gives it up when a row runs: after a pick from a title the pointer
+/// opened, and after one from F10 with nothing focused, no stop holds the focus, so the bar takes no more keys (its
+/// Escape among them). Escape in the open menu is no pick and still leaves the focus on the title.
+#[trial]
+fn a_pick_from_a_bar_that_took_the_focus_from_nothing_leaves_no_stop_focused() {
+    let ran = Rc::new(Cell::new(0_u32));
+    let seen = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&View", |ui| {
+            if MenuItem::new("&One").show(ui).ran {
+                seen.set(seen.get() + 1);
+            }
+            MenuItem::new("&Two").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        craft_ui::buttons::Button::new("Target").show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), None, "nothing holds the focus to begin with");
+
+    let view = fixture.by_label("View").expect("the View title");
+    fixture.click(&view);
+    fixture.settle();
+    let one = fixture.by_label("One").expect("View is open");
+    fixture.click(&one);
+    fixture.settle();
+    assert_eq!(ran.get(), 1, "the click runs One");
+    assert!(fixture.by_label("Two").is_none(), "the pick closes the menu");
+    assert_eq!(fixture.focused_stop(), None, "after a pick from a title the pointer opened, no stop holds the focus");
+
+    fixture.key(egui::Key::F10, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Two").is_some(), "F10 and Down open View");
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(ran.get(), 2, "Enter runs One");
+    assert_eq!(fixture.focused_stop(), None, "after a pick from F10 with nothing focused, no stop holds the focus");
+
+    fixture.key(egui::Key::F10, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Two").is_none(), "Escape closes View");
+    assert!(fixture.focused_stop().is_some(), "Escape leaves the focus on the title");
 }

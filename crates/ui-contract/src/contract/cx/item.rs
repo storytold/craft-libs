@@ -31,7 +31,9 @@ pub struct ItemOpener {
 pub struct ItemCx<'a, 'r, K> {
     /// The item's key.
     pub key: &'a K,
-    /// The item's position in the source.
+    /// The item's position in the source the caller gave. A filter, another display order, and the headers and tail
+    /// rows a collection adds do not change it; `row_index` is the position among the collection's own rows. An item
+    /// the collection added, whose key the source does not hold, has its `row_index` here.
     pub at: usize,
     /// The item's rect.
     pub rect: Rect,
@@ -41,7 +43,8 @@ pub struct ItemCx<'a, 'r, K> {
     pub depth: usize,
     /// The item's place in the set.
     pub set: crate::runtime::access::SetPosition,
-    /// The row's zero-based index in the collection.
+    /// The row's zero-based index in the collection, in its display order. It counts the headers and tail rows the
+    /// collection adds and the items of a closed group.
     pub row_index: usize,
     /// The number of rows in the collection.
     pub row_count: usize,
@@ -52,7 +55,9 @@ pub struct ItemCx<'a, 'r, K> {
     /// Base id of the item's stage: `sub(item_id, "item")`.
     pub(crate) id: Id,
     pub(crate) memory: &'a mut MemoryStage,
+    pub(crate) static_leaf: Option<std::sync::Arc<()>>,
     pub(crate) tip: Option<ItemTip<'r>>,
+    pub(crate) detail: Option<ItemTip<'r>>,
     pub(crate) openers: Vec<ItemOpener>,
     pub(crate) item: Id,
     pub(crate) cells: Vec<(craft_behavior::ColumnKey, Rect)>,
@@ -60,6 +65,16 @@ pub struct ItemCx<'a, 'r, K> {
 }
 
 impl<'r, K> ItemCx<'_, 'r, K> {
+    /// Reuse this fixed, passive leaf and its native registrations at the same place.
+    /// Supply a new token after any change to its content, style, transform or context.
+    /// Only use for a leaf without children, editors, actions or output on an idle pass.
+    /// The runtime runs the leaf live while the pointer is over any of its registered shapes,
+    /// including parts outside the row where `row.pointer_over` can be false. For host-side hover
+    /// outside those shapes, omit this call on pointer movement and exit (`PointerMoved`, `PointerGone`).
+    pub fn retain_idle_leaf(&mut self, generation: &std::sync::Arc<()>) {
+        self.static_leaf = Some(generation.clone());
+    }
+
     /// The visible columns of the row with their rects.
     pub fn cells(&self) -> &[(craft_behavior::ColumnKey, Rect)] {
         &self.cells
@@ -80,9 +95,26 @@ impl<'r, K> ItemCx<'_, 'r, K> {
         self.grid
     }
 
-    /// Rich tooltip content for the item; it may borrow app data.
+    /// Rich tooltip content for the item; it may borrow app data. In a batched collection, adding
+    /// or removing this registration can change the row's accessibility ID. See
+    /// [`Collection::batch_transformed_items`](crate::contract::Collection::batch_transformed_items).
     pub fn tip(&mut self, tip: impl FnOnce(&mut Ui) + 'r) {
         self.tip = Some(Box::new(tip));
+    }
+
+    /// Shows `body` under the item, across the content width, in a child `Ui` with id `sub(item_id, "detail")`. It adds
+    /// its height to the item's slot, which keeps its last shown height out of view. In a batched
+    /// collection, opening or closing the detail can change the row's accessibility ID. See
+    /// [`Collection::batch_transformed_items`](crate::contract::Collection::batch_transformed_items).
+    pub fn detail(&mut self, body: impl FnOnce(&mut Ui) + 'r) {
+        self.detail = Some(Box::new(body));
+    }
+
+    /// The detail body the item gave, for a row that takes it: one of auto height (`auto`).
+    pub(crate) fn take_detail(&mut self, auto: bool) -> Option<ItemTip<'r>> {
+        let detail = self.detail.take();
+        debug_assert!(detail.is_none() || auto, "an item's detail needs an auto-height row; a grid and a fixed-height row ignore it");
+        detail.filter(|_| auto)
     }
 
     /// The opener for the item's part `part`: after the collection is shown, `CollectionResponse::opener` gives the

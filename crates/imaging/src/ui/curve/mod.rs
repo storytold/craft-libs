@@ -10,10 +10,9 @@ pub(crate) mod stories;
 mod words;
 
 pub use editor::{CurveEditor, CurveEditorOutput, CurveRows};
-pub(crate) use graph::PlotLook;
-pub use graph::{CurveChannel, CurveSampler};
-pub use model::{Curve, CurveRules};
-pub use preview::CurvePreview;
+pub use graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveGraphStyle, CurvePlot, CurveSampler, PlotLook, PointHandles};
+pub use model::{Curve, CurveDomain, CurveRules};
 pub(crate) use preview::paint_preview;
-pub use ramp::ToneRamp;
+pub use preview::{CurvePreview, CurvePreviewStyle};
+pub use ramp::{ToneRamp, ToneRampStyle};
 pub use words::CurveWords;

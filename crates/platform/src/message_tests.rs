@@ -7,10 +7,14 @@ fn every_message_is_in_the_registry_once() {
     let sources: Vec<(&str, &str, usize)> = vec![
         ("open", include_str!("open.rs"), crate::open::TEXTS.len()),
         ("watch", include_str!("watch.rs"), crate::watch::TEXTS.len()),
+        #[cfg(not(target_arch = "wasm32"))]
         ("temp", include_str!("temp.rs"), crate::temp::TEXTS.len()),
+        #[cfg(not(target_arch = "wasm32"))]
         ("default_app", include_str!("default_app.rs"), crate::default_app::TEXTS.len()),
         #[cfg(feature = "clipboard")]
         ("clipboard", include_str!("clipboard/types.rs"), crate::clipboard::TEXTS.len()),
+        #[cfg(feature = "drag-out")]
+        ("drag_out", include_str!("drag_out.rs"), crate::drag_out::TEXTS.len()),
     ];
     for (module, source, listed) in sources {
         let declared = source.lines().filter(|l| l.starts_with("pub const ") && l.contains(": PlatformText") && !l.contains("TEXTS")).count();
@@ -25,4 +29,17 @@ fn every_message_is_in_the_registry_once() {
         assert!(seen.insert(text.key(), text.english).is_none(), "{:?} twice", text.id);
     }
     assert!(all.len() >= 15);
+}
+
+// A clipboard failure is worded in the app's language: the catalog row of a message's id reaches its text, and
+// without a row the English stays.
+#[test]
+fn a_message_is_translated_by_its_id_and_reads_english_without_a_row() {
+    use craft_i18n::{WordRows, Words};
+    for text in texts() {
+        let translated = format!("{} (translated)", text.english);
+        let words = Words::english().overlay(&WordRows::new().row(text.word(), translated.clone()));
+        assert_eq!(words.get(text.word()), translated, "{}", text.id);
+        assert_eq!(Words::english().get(text.word()), text.english, "{}", text.id);
+    }
 }

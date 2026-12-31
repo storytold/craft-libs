@@ -1,6 +1,6 @@
 //! Where a panel goes ([`DockPlacement`]), where it was ([`Location`]) and the transaction unit ([`Action`]).
 
-use emath::Rect;
+use emath::{Rect, Vec2};
 
 use crate::placement::Placement;
 
@@ -64,7 +64,8 @@ pub enum DockPlacement<P> {
     /// `Layout::apply_with_permissions`) narrows the part to the canvas column: where neither
     /// side of a side-by-side split is a dock and only one holds a protected panel, that side;
     /// for `Top` (`Bottom`), also the first (last) row of a split of rows when only that row
-    /// holds one. `Center` is invalid.
+    /// holds one. At `Start` and `End`, panels with [`Permissions::side_edge_columns`] take a dock column there instead
+    /// of a frame. `Center` is invalid.
     Edge(DockSide),
 }
 
@@ -93,6 +94,23 @@ pub struct Location<P> {
     /// restoring creates a new group, column, dock or window for the panel.
     #[serde(default)]
     pub group: Option<GroupLocation>,
+    /// The panels of its group that closed in the same batch of actions, itself included, in group order; empty
+    /// when it closed alone. Reopening any of them brings back the others that are still hidden and were closed with
+    /// it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_with: Vec<P>,
+    /// The height in points the panel's row below the canvas was shown at when it closed; `None` when the panel's group
+    /// was not alone in such a row, or kept other tabs. The row comes back at this height, and the canvas and the rows
+    /// that [grew](Self::grown) give the room. A panel without one that reopens at the place of another hidden panel
+    /// takes that panel's. A reopen before a dock area has drawn the workspace, or while several draw it, cannot use the
+    /// height: the split comes back at its recorded size, and the record ends as with every reopen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_height: Option<f32>,
+    /// The rows below the canvas that took part of the closed row's room, as Close Group gives it, each with the share of
+    /// its new height it had before. They go back to that share when the row comes back. A tab's entry goes when the
+    /// tab moves to another group, so no row that never got the room gives it up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grown: Vec<(P, f32)>,
 }
 
 /// Groups, columns and floating windows are named by a panel they contain.
@@ -127,6 +145,16 @@ pub enum Action<P> {
     /// Select a panel in its group.
     #[non_exhaustive]
     Activate {
+        /// The panel the action applies to.
+        panel: P,
+    },
+    /// Select a panel in its group, and open whatever container hides it: a minimized group expands, and a column
+    /// collapsed to icons expands with it, docked or floating, so the panel ends showing
+    /// ([`PanelState::Front`](super::PanelState::Front)). Only the panel's column changes its collapsed state; the
+    /// rest of the layout keeps its sizes and state. A panel the layout does not hold is refused as `Activate` is:
+    /// open it first ([`Self::Open`], [`Self::OpenAt`]).
+    #[non_exhaustive]
+    Reveal {
         /// The panel the action applies to.
         panel: P,
     },
@@ -229,7 +257,7 @@ pub enum Action<P> {
         /// The destination.
         to: Target<P>,
     },
-    /// Close Tab Group.
+    /// Close Panel Group.
     #[non_exhaustive]
     CloseGroup {
         /// The panel the action applies to.
@@ -254,6 +282,16 @@ pub enum Action<P> {
         panel: P,
         /// Only the tab strip shows.
         minimized: bool,
+    },
+    /// Hide the tab strip of the panel's group, docked or floating, or show it again: while hidden, the shown panel's
+    /// body takes the whole group. Refused ([`DockError::InvalidPlacement`](super::DockError::InvalidPlacement)) for
+    /// an accordion entry, which has no tab strip.
+    #[non_exhaustive]
+    SetTabsHidden {
+        /// The panel the action applies to.
+        panel: P,
+        /// The tab strip is hidden.
+        hidden: bool,
     },
     /// Collapse the panel's column to icons, or expand it, docked or floating. Refused
     /// ([`DockError::NotAllowed`](super::DockError::NotAllowed)) for a column holding a panel that does not
@@ -290,6 +328,14 @@ pub enum Action<P> {
         /// The panel the action applies to.
         panel: P,
         /// Preferred height in points; `None` shares the free height.
+        height: Option<f32>,
+    },
+    /// Preferred height of the group's flyout, separate from its docked height.
+    #[non_exhaustive]
+    ResizeFlyoutHeight {
+        /// The panel the action applies to.
+        panel: P,
+        /// Preferred flyout height in points; `None` fits its content.
         height: Option<f32>,
     },
     /// Set the width in points of the flyout of the group holding the panel; `None` takes the column's width.
@@ -335,12 +381,33 @@ pub enum Action<P> {
         /// The destination.
         to: Target<P>,
     },
+    /// Move one shown panel, without the rest of its group, to a recorded place, as reopening a closed panel
+    /// restores it: the split size, sibling subtree, group, column and accordion state of `location` come back
+    /// with it. Dock Panel returns a floating panel to the docked place it left this way.
+    #[non_exhaustive]
+    Restore {
+        /// The panel the action applies to.
+        panel: P,
+        /// Where the panel goes back.
+        location: Location<P>,
+    },
 }
 
 impl<P> Location<P> {
     /// A location relative to `anchor` by `placement`, with no recorded sizes or siblings.
     pub fn new(anchor: Option<P>, placement: DockPlacement<P>) -> Self {
-        Self { floating: None, anchor, placement, size: None, stack: None, sibling: Vec::new(), group: None }
+        Self {
+            floating: None,
+            anchor,
+            placement,
+            size: None,
+            stack: None,
+            sibling: Vec::new(),
+            group: None,
+            closed_with: Vec::new(),
+            row_height: None,
+            grown: Vec::new(),
+        }
     }
 }
 
@@ -363,6 +430,11 @@ impl<P> Action<P> {
     /// Builds [`Action::Activate`].
     pub fn activate(panel: P) -> Self {
         Self::Activate { panel }
+    }
+
+    /// Builds [`Action::Reveal`].
+    pub fn reveal(panel: P) -> Self {
+        Self::Reveal { panel }
     }
 
     /// Builds [`Action::Open`].
@@ -440,6 +512,11 @@ impl<P> Action<P> {
         Self::SetMinimized { panel, minimized }
     }
 
+    /// Builds [`Action::SetTabsHidden`].
+    pub fn set_tabs_hidden(panel: P, hidden: bool) -> Self {
+        Self::SetTabsHidden { panel, hidden }
+    }
+
     /// Builds [`Action::SetIconic`].
     pub fn set_iconic(panel: P, iconic: bool) -> Self {
         Self::SetIconic { panel, iconic }
@@ -458,6 +535,11 @@ impl<P> Action<P> {
     /// Builds [`Action::ResizeGroup`].
     pub fn resize_group(panel: P, height: Option<f32>) -> Self {
         Self::ResizeGroup { panel, height }
+    }
+
+    /// Builds [`Action::ResizeFlyoutHeight`].
+    pub fn resize_flyout_height(panel: P, height: Option<f32>) -> Self {
+        Self::ResizeFlyoutHeight { panel, height }
     }
 
     /// Builds [`Action::ResizeFlyoutWidth`].
@@ -484,6 +566,29 @@ impl<P> Action<P> {
     pub fn move_panel(panel: P, to: Target<P>) -> Self {
         Self::MovePanel { panel, to }
     }
+
+    /// Builds [`Action::Restore`].
+    pub fn restore(panel: P, location: Location<P>) -> Self {
+        Self::Restore { panel, location }
+    }
+
+    /// The action with the rect of every floating window it names moved by `by`: a new window's (`Float`, a move to
+    /// [`Target::Float`]), a moved one's (`MoveFloating`) and a restored panel's former window (`Restore`). A dock
+    /// whose float rects are kept from its float area's corner converts the actions it measured on screen this way.
+    #[must_use]
+    pub fn translated(mut self, by: Vec2) -> Self {
+        match &mut self {
+            Self::Float { rect, .. } | Self::MoveFloating { rect, .. } => *rect = rect.translate(by),
+            Self::MoveGroup { to, .. } | Self::MoveColumn { to, .. } | Self::MoveWindow { to, .. } | Self::MovePanel { to, .. } => {
+                if let Target::Float { rect, .. } = to {
+                    *rect = rect.translate(by);
+                }
+            }
+            Self::Restore { location, .. } => location.floating = location.floating.map(|rect| rect.translate(by)),
+            _ => {}
+        }
+        self
+    }
 }
 
 impl<P> DockPlacement<P> {
@@ -500,6 +605,12 @@ impl<P> DockPlacement<P> {
     /// Builds [`DockPlacement::Column`].
     pub fn column(after: bool) -> Self {
         Self::Column { after }
+    }
+
+    /// Builds [`DockPlacement::SplitSized`]: the new split takes `size`, and the enclosing split that gives the room takes
+    /// `outer`.
+    pub fn split_sized(zone: DockSide, size: SplitSize, outer: SplitSize) -> Self {
+        Self::SplitSized { zone, size, outer }
     }
 }
 

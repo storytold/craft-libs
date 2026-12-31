@@ -56,19 +56,29 @@ pub fn shares(widths: &[f64]) -> Vec<f64> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColumnBarStyle {
+    /// The least size, which holds the bar's height. The bar draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    outline: StyleColor,
-    divider: StyleColor,
-    divider_active: StyleColor,
-    fill: StyleColor,
-    fill_alt: StyleColor,
-    label: StyleColor,
+    pub focus: FocusLook,
+    /// The outline round the whole bar: `line.control_edge`.
+    pub outline: StyleColor,
+    /// A line between two columns: `line.control_edge`.
+    pub divider: StyleColor,
+    /// A divider while it is hovered, pressed or focused: `accent.indicator`.
+    pub divider_active: StyleColor,
+    /// The fill of the first column and every second one after it: `accent.soft`.
+    pub fill: StyleColor,
+    /// The fill of the columns between those: `surface.sunken`.
+    pub fill_alt: StyleColor,
+    /// Each column's percentage: `text.normal`.
+    pub label: StyleColor,
+    /// The corners of the bar's outline.
+    #[style(closed = "the columns' fills have square corners, which would stand outside a rounder outline")]
     radius: CornerRadius,
     /// How far from a divider the pointer still grabs it.
-    grab: f32,
+    pub grab: f32,
 }
 
 /// What the column bar reports.
@@ -149,7 +159,20 @@ fn resized(widths: &[f64], at: usize, target: f32, width: f32) -> Vec<f64> {
         return widths.to_vec();
     }
     let scale = if width > 0.0 { total / f64::from(width) } else { 0.0 };
-    extents.into_iter().map(|extent| f64::from(extent) * scale).collect()
+    // A column the divider did not move keeps its width exactly, and the pair it divides keeps the sum it had, so the
+    // total does not drift with the f32 round trip however many columns the bar has.
+    let mut moved = (0..widths.len()).filter(|&i| (current[i].extent - extents[i]).abs() > slack);
+    let (first, second) = (moved.next(), moved.next());
+    let mut out = widths.to_vec();
+    if let Some(first) = first {
+        out[first] = f64::from(extents[first]) * scale;
+    }
+    match (first, second) {
+        (Some(first), Some(second)) if moved.next().is_none() => out[second] = widths[first] + widths[second] - out[first],
+        (_, Some(_)) => return extents.into_iter().map(|extent| f64::from(extent) * scale).collect(),
+        _ => {}
+    }
+    out
 }
 
 /// The distance of the divider after column `at` from the bar's reading start, in points.
@@ -186,7 +209,7 @@ impl Component for ColumnBar<'_> {
             focus: cx.focus_look(),
             outline: cx.color(colors.line.control_edge),
             divider: cx.color(colors.line.control_edge),
-            divider_active: cx.color(colors.accent.solid),
+            divider_active: cx.color(colors.accent.indicator),
             fill: cx.color(colors.accent.soft),
             fill_alt: cx.color(colors.surface.sunken),
             label: cx.color(colors.text.normal),
@@ -219,7 +242,7 @@ impl Component for ColumnBar<'_> {
             start = end;
         }
         for (at, divider) in dividers(&shares, rect, cx.style.grab) {
-            divider::declare(cx, rect, DIVIDER, at, &divider);
+            divider::declare_focusing(cx, rect, DIVIDER, at, &divider);
         }
     }
 
@@ -234,13 +257,23 @@ impl Component for ColumnBar<'_> {
             if cx.part(part).press.double_pressed() {
                 self.double_clicked = Some(*at as usize);
             }
-            match divider::pointer(cx, DIVIDER, *at, divider) {
-                Some(Drag::Start) => cx.begin(),
-                Some(Drag::To(x)) => cx.propose(resized(&widths, *at as usize, x - rect.left(), width)),
-                Some(Drag::Release) => cx.commit(),
+            let dragged = divider::pointer(cx, DIVIDER, *at, divider);
+            if let Some(Drag::Start(_)) = dragged {
+                cx.begin();
+            }
+            match dragged {
+                Some(Drag::Start(x) | Drag::To(x)) => cx.propose(resized(&widths, *at as usize, x - rect.left(), width)),
+                Some(Drag::Release) => {
+                    if cx.gesture().is_some()
+                        && let Some(x) = divider::pointer_coord(cx, DIVIDER, *at, divider)
+                    {
+                        cx.propose(resized(&widths, *at as usize, x - rect.left(), width));
+                    }
+                    cx.commit();
+                }
                 _ => {}
             }
-            if let Some(percent) = cx.intents().take_set_value_at(part) {
+            if let Some(percent) = cx.take_part_value(part) {
                 let start = if *at > 0 { position(&shares, *at as usize - 1, width) } else { 0.0 };
                 cx.set(resized(&widths, *at as usize, start + (percent / 100.0) as f32 * width, width));
             }

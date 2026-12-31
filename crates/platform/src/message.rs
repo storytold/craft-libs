@@ -1,9 +1,11 @@
 //! [`PlatformText`]: a user-visible message of a platform service, with its catalog id and
 //! English text. craft-platform has no catalog; the app looks the id up in its own.
 
+use craft_i18n::Word;
+
 /// A message with `{name}`-style placeholders the app fills after looking `id` up (the
-/// English is the fallback). The open, clipboard, watch, default-app and temp services and
-/// craft-dialogs' save flow word their messages with these, so every app shows the same text.
+/// English is the fallback). The open, clipboard, drag-out, watch, default-app and temp
+/// services and craft-dialogs' save flow word their messages with these, so every app shows the same text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PlatformText {
     /// The catalog id.
@@ -17,6 +19,12 @@ impl PlatformText {
     pub const fn key(&self) -> &'static str {
         self.id
     }
+
+    /// The message as a catalog word, keyed by its id with the English text as the fallback: the app's `Words`
+    /// resolve it (`words.get(text.word())`) and fill its placeholders with `WordTemplate`.
+    pub const fn word(&self) -> Word {
+        Word::keyed(self.id, self.english)
+    }
 }
 
 /// Every message the library's services word with a [`PlatformText`] (the services this build
@@ -27,6 +35,8 @@ pub fn texts() -> Vec<PlatformText> {
         crate::clipboard::TEXTS,
         #[cfg(not(target_arch = "wasm32"))]
         crate::default_app::TEXTS,
+        #[cfg(feature = "drag-out")]
+        crate::drag_out::TEXTS,
         crate::open::TEXTS,
         #[cfg(not(target_arch = "wasm32"))]
         crate::temp::TEXTS,

@@ -1,13 +1,14 @@
 //! Building the chains: for each family, which faces come in which order.
 
-use craft_fonts_build::{EmbeddedFace, MONO_ROLE, ServedFace};
+use craft_fonts_build::{EmbeddedFace, MONO_ROLE, PackedFace, SIGNATURE_ROLE, ServedFace, TAB_ROLE};
 use craft_i18n::Han;
 use craft_theme::InterfaceFont;
 use egui::{FontData, FontDefinitions, FontFamily};
 
-use super::{CjkRows, Family, SEMIBOLD, Stack, SystemFonts, UiFonts};
+use super::{CjkRows, Family, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, UiFonts, fit};
 use crate::fonts::defaults::SUITE_FACES;
 use crate::fonts::faces::{FaceList, baseline_fallback};
+use crate::fonts::packed::{self, Packed};
 use crate::fonts::script::EMOJI;
 use crate::fonts::system::ui_face::{SYSTEM_UI_REGULAR, SYSTEM_UI_SEMIBOLD, SystemUiFace};
 use crate::fonts::{FontRef, set_weight};
@@ -56,6 +57,13 @@ fn han_region(face: &EmbeddedFace) -> Option<Han> {
         "Kore" => Some(Han::Korean),
         _ => None,
     })
+}
+
+/// Whether `face` draws only where its role leads a family: craft-fonts' monospace face leads the monospaced families,
+/// its signature face the signature family and its tab-title face the tab-title family. As a fallback for a script
+/// they would set interface text in fixed-width letters, in handwriting or in condensed letters.
+fn lead_only(face: &EmbeddedFace) -> bool {
+    matches!(face.role, Some(MONO_ROLE | SIGNATURE_ROLE | TAB_ROLE))
 }
 
 /// `0` for the style a family of `weight` wants, `1` for an acceptable stand-in.
@@ -124,6 +132,8 @@ struct Face {
     data: FontData,
     /// The served face this stands for; `data` is empty until it is fetched.
     served: Option<ServedFace>,
+    /// The packed face this stands for; `data` has its metadata font's bytes until it is unpacked.
+    packed: Option<&'static PackedFace>,
     /// The system face's slot, whose data the stack adds when the face resolves.
     system_ui: bool,
 }
@@ -133,13 +143,13 @@ struct Chain {
     configured: Vec<Face>,
     /// Faces asked after the system fonts.
     after: Vec<Face>,
-    /// Names of the served faces the UI language needs in this family.
-    ui_downloads: Vec<String>,
+    /// The served and packed faces the UI language needs in this family.
+    ui_faces: Vec<Face>,
 }
 
 impl Face {
     fn new(name: &str, data: FontData) -> Self {
-        Self { name: name.to_owned(), data, served: None, system_ui: false }
+        Self { name: name.to_owned(), data, served: None, packed: None, system_ui: false }
     }
 
     /// Set a variable face to `weight`. A face that isn't at regular weight gets its own name, so
@@ -167,9 +177,12 @@ impl UiFonts<'_> {
                 .collect(),
             weights: Vec::new(),
             served: Vec::new(),
+            packed: Default::default(),
             ui_downloads: Vec::new(),
             cjk_rows: self.cjk_rows,
             cjk_faces: Vec::new(),
+            cjk_tweaks: Default::default(),
+            cjk_after_tweaks: Default::default(),
             system_ui_pending: false,
             fetcher: self.fetcher.clone(),
         };
@@ -181,6 +194,7 @@ impl UiFonts<'_> {
             CjkRows::Grow => Vec::new(),
         };
         let mut cjk_faces: Vec<String> = Vec::new();
+        let mut unpacked: Vec<String> = Vec::new();
         for family in self.family_specs() {
             let default_family = if family.monospaced { &FontFamily::Monospace } else { &family.family };
             let default_chain = defaults.families.get(default_family).or_else(|| defaults.families.get(&FontFamily::Proportional));
@@ -203,9 +217,11 @@ impl UiFonts<'_> {
             );
             let mut configured: Vec<String> = chain.configured.into_iter().map(|face| stack.add_configured(face.weighted(family.weight))).collect();
             let mut tail: Vec<String> = chain.after.into_iter().map(|face| stack.add_after(face.weighted(family.weight))).collect();
-            for face in chain.ui_downloads {
-                if !stack.ui_downloads.contains(&face) {
-                    stack.ui_downloads.push(face);
+            for face in chain.ui_faces {
+                if face.packed.is_some() {
+                    unpacked.push(face.weighted(family.weight).name);
+                } else if !stack.ui_downloads.contains(&face.name) {
+                    stack.ui_downloads.push(face.name);
                 }
             }
             dedup(&mut configured);
@@ -215,8 +231,17 @@ impl UiFonts<'_> {
             stack.after_system.set_chain(FontRef::from_family(family.family.clone()), tail);
             stack.weights.push((FontRef::from_family(family.family), family.weight));
         }
+        stack.unpack(&unpacked);
+        // After unpacking, so that a packed face that leads the rows has its data.
         stack.fit_into_rows(&cjk_faces);
         stack.cjk_faces = cjk_faces;
+        // With the OS's interface face, tab titles keep it: they draw in the semibold slot.
+        if self.interface != InterfaceFont::System
+            && let Some(index) = (0..self.craft_faces.len()).find(|&index| self.is_tab_face(index))
+        {
+            self.add_tab_title(&mut stack, self.craft_face(index));
+            stack.unpack(&[]);
+        }
         if self.interface == InterfaceFont::System {
             stack.system_ui_pending = true;
             if let Some(face) = resolved {
@@ -226,16 +251,53 @@ impl UiFonts<'_> {
         stack
     }
 
-    /// Proportional and Monospace, every family an app face names, then the declared families.
+    /// The [`TAB_TITLE`] family: `lead`, the craft face with the `tab` role, scaled to the x-height of the semibold
+    /// family's first face, then the semibold family's chain (the proportional family's where there is no semibold
+    /// family). The app's own faces in that chain are added again under their own names, set to sit on the lead's
+    /// baseline; craft faces already do, and egui's faces keep their names, under which egui leaves out some of their
+    /// characters.
+    fn add_tab_title(&self, stack: &mut Stack, mut lead: Face) {
+        let semibold = FontFamily::Name(SEMIBOLD.into());
+        let base = if stack.definitions.families.contains_key(&semibold) { semibold } else { FontFamily::Proportional };
+        let configured = stack.chain_of(&base).to_vec();
+        let reference = configured.iter().find_map(|name| stack.definitions.font_data.get(name)).cloned();
+        if let Some(reference) = reference {
+            fit::to_x_height(&reference, &mut lead.data);
+        }
+        let app_face = |name: &str| {
+            self.app_faces.iter().any(|face| name == face.name || name.strip_prefix(face.name.as_str()).is_some_and(|rest| rest.starts_with(" @")))
+        };
+        let mut chain = vec![stack.add_configured(lead)];
+        for name in configured {
+            match stack.definitions.font_data.get(&name) {
+                Some(data) if app_face(&name) => {
+                    let copy = format!("{name} (tab title)");
+                    let data = baseline_fallback((**data).clone());
+                    stack.definitions.font_data.insert(copy.clone(), std::sync::Arc::new(data));
+                    chain.push(copy);
+                }
+                _ => chain.push(name),
+            }
+        }
+        dedup(&mut chain);
+        let tail = stack.after_system.chain(&FontRef::from_family(base)).to_vec();
+        let family = FontRef::named(TAB_TITLE);
+        stack.definitions.families.insert(family.family(), chain);
+        stack.after_system.set_chain(family.clone(), tail);
+        stack.weights.push((family, 600));
+    }
+
+    /// Proportional, Monospace and the signature family, every family an app face names, then the declared families.
     fn family_specs(&self) -> Vec<Family> {
-        let mut specs = vec![Family::proportional(), Family::monospace()];
+        // The signature family goes in every build: egui fails on a `FontFamily::Name` it doesn't know.
+        let mut specs = vec![Family::proportional(), Family::monospace(), Family::signature()];
         // With no face of its own for the interface, the app gets the suite's, whose semibold roles draw in Inter SemiBold.
         if !self.app_faces.iter().any(|face| face.families.contains(&FontFamily::Proportional)) {
             specs.push(Family::named(super::SEMIBOLD).weight(600));
         }
         for family in self.app_faces.iter().flat_map(|f| &f.families) {
             if !specs.iter().any(|s| s.family == *family) {
-                specs.push(Family { family: family.clone(), weight: super::REGULAR, lead: None, monospaced: false });
+                specs.push(Family { family: family.clone(), weight: super::REGULAR, lead: None, monospaced: false, lead_role: None });
             }
         }
         for declared in &self.families {
@@ -278,39 +340,45 @@ impl UiFonts<'_> {
                 others.extend(self.candidates(script, han, weight));
             }
         }
-        let mut rest: Vec<(u8, usize)> =
-            self.craft_faces.iter().enumerate().filter_map(|(i, face)| style_rank(face, weight).map(|rank| (rank, i))).collect();
+        let mut rest: Vec<(u8, usize)> = self
+            .craft_faces
+            .iter()
+            .enumerate()
+            .filter(|(_, face)| !lead_only(face))
+            .filter_map(|(i, face)| style_rank(face, weight).map(|rank| (rank, i)))
+            .collect();
         rest.sort();
         others.extend(rest.into_iter().map(|(_, i)| i));
 
         let main_needs_lead = ui_scripts.first().is_some_and(|main| !covered(main) && !EM_SQUARE_SCRIPTS.contains(&main.as_str()));
         let language_first = !family.monospaced && main_needs_lead;
         let craft = |indices: Vec<usize>| indices.into_iter().map(|i| self.craft_face(i)).collect::<Vec<_>>();
-        // The best face for each of the UI language's scripts, the ones a web build fetches first.
-        let ui_downloads = ui_scripts
+        // The best face for each of the UI language's scripts, the ones a web build fetches first and a stack unpacks.
+        let ui_faces = ui_scripts
             .iter()
             .filter(|s| !covered(s))
             .filter_map(|s| self.candidates(s, ui_han, weight).first().map(|i| self.craft_face(*i)))
-            .filter(|face| face.served.is_some())
-            .map(|face| face.name)
+            .filter(|face| face.served.is_some() || face.packed.is_some())
             .collect();
         base.splice(0..0, self.system_ui_slot(&family.family));
 
-        // craft-fonts' monospace face leads a monospaced family when the build embeds it; Hack follows as the fallback.
-        let mono: Vec<usize> = if family.monospaced {
-            let mut mono: Vec<(u8, usize)> = self
-                .craft_faces
-                .iter()
-                .enumerate()
-                .filter(|(_, face)| face.role == Some(MONO_ROLE))
-                .filter_map(|(i, face)| style_rank(face, weight).map(|rank| (rank, i)))
-                .collect();
-            mono.sort();
-            mono.into_iter().map(|(_, i)| i).collect()
-        } else {
-            Vec::new()
+        // The craft-fonts faces of the family's role lead it when the build embeds them (the monospace face ahead of
+        // Hack, the signature face ahead of the proportional chain).
+        let role_lead: Vec<usize> = match family.lead_role {
+            Some(role) => {
+                let mut led: Vec<(u8, usize)> = self
+                    .craft_faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, face)| face.role == Some(role))
+                    .filter_map(|(i, face)| style_rank(face, weight).map(|rank| (rank, i)))
+                    .collect();
+                led.sort();
+                led.into_iter().map(|(_, i)| i).collect()
+            }
+            None => Vec::new(),
         };
-        let mut configured = craft(mono);
+        let mut configured = craft(role_lead);
         configured.extend(craft(lead));
         if language_first {
             configured.extend(craft(language));
@@ -335,7 +403,7 @@ impl UiFonts<'_> {
         }));
         after.extend(emoji("emoji-monochrome", &self.emoji.monochrome));
         after.extend(egui_tail);
-        Chain { configured, after, ui_downloads }
+        Chain { configured, after, ui_faces }
     }
 
     /// With [`InterfaceFont::System`], the system face's slot ahead of the app's faces in the
@@ -372,7 +440,7 @@ impl UiFonts<'_> {
             .craft_faces
             .iter()
             .enumerate()
-            .filter(|(_, face)| covers(face.scripts, script))
+            .filter(|(_, face)| covers(face.scripts, script) && !lead_only(face))
             .filter_map(|(i, face)| {
                 let style = style_rank(face, weight)?;
                 let region = if script == "Hani" { region_rank(han_region(face), han) } else { 0 };
@@ -394,12 +462,26 @@ impl UiFonts<'_> {
         ranked.into_iter().map(|(.., i)| i).collect()
     }
 
+    /// Whether the craft face at `index` is a tab-title face with data. A packed one is unpacked now, as the face that
+    /// leads a family is.
+    fn is_tab_face(&self, index: usize) -> bool {
+        self.craft_faces.get(index).is_some_and(|face| {
+            face.role == Some(TAB_ROLE)
+                && match self.packed.get(index).copied().flatten() {
+                    Some(packed) => packed.font.bytes().is_ok_and(|bytes| !bytes.is_empty()),
+                    None => !face.bytes.is_empty(),
+                }
+        })
+    }
+
     fn craft_face(&self, index: usize) -> Face {
         let face = self.craft_faces.get(index);
+        let packed = self.packed.get(index).copied().flatten();
         Face {
             name: face.map(EmbeddedFace::name).unwrap_or_default(),
-            data: face.map_or_else(|| FontData::from_static(&[]), data),
+            data: packed.map(packed::described).or_else(|| face.map(data)).unwrap_or_else(|| FontData::from_static(&[])),
             served: self.served.get(index).copied().flatten(),
+            packed,
             system_ui: false,
         }
     }
@@ -423,14 +505,31 @@ impl UiFonts<'_> {
 
 impl Stack {
     fn add_configured(&mut self, face: Face) -> String {
-        if !face.system_ui && !self.add_served(&face) {
-            self.definitions.font_data.entry(face.name.clone()).or_insert_with(|| std::sync::Arc::new(face.data));
+        let known = self.definitions.font_data.contains_key(&face.name) || self.packed.contains_key(&face.name);
+        if face.system_ui || self.add_served(&face) || known {
+            return face.name;
+        }
+        if let Some(packed) = face.packed {
+            self.packed.insert(face.name.clone(), Packed::new(packed, face.data));
+        } else {
+            self.definitions.font_data.insert(face.name.clone(), std::sync::Arc::new(face.data));
         }
         face.name
     }
 
     fn add_after(&mut self, face: Face) -> String {
-        if self.add_served(&face) { face.name } else { self.after_system.add(face.name, face.data) }
+        if self.add_served(&face) {
+            return face.name;
+        }
+        let data = match face.packed {
+            Some(packed) => Packed::new(packed, face.data).unpack(),
+            None => Some(face.data),
+        };
+        // A name without data is passed over.
+        match data {
+            Some(data) => self.after_system.add(face.name, data),
+            None => face.name,
+        }
     }
 
     /// Record a served face, whose data comes later; false for any other face.

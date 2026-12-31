@@ -63,12 +63,18 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits, keep_orientation: bool) -> R
         // from the libheif default, even though both produce the same RGB strip centres.
         chroma: craft_heif::Chroma::Apple,
     };
-    let decoded = craft_heif::decode(bytes, &options).map_err(err)?;
+    let decoded = craft_heif::decode_ne_bytes(bytes, &options).map_err(err)?;
     // The decoder re-reads the container; trust its output's shape, not the probe's.
     let layout = if decoded.has_alpha { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
     let sample = if decoded.bit_depth > 8 { SampleType::U16 } else { SampleType::U8 };
-    let image = Image::from_u16(decoded.width, decoded.height, layout, &decoded.data)?;
-    let mut img = if sample == SampleType::U16 { image } else { image.convert(layout, SampleType::U8) };
+    let image = Image::from_raw(decoded.width, decoded.height, layout, SampleType::U16, decoded.data)?;
+    let mut img = if sample == SampleType::U16 {
+        image
+    } else {
+        let narrow = image.try_convert(layout, SampleType::U8)?;
+        drop(image);
+        narrow
+    };
     img.icc = decoded.icc;
     let colour = decoded.colour;
     img.cicp = Some(Cicp { primaries: colour.primaries, transfer: colour.transfer, matrix: colour.matrix, full_range: colour.full_range });
@@ -95,7 +101,7 @@ mod tests {
 
     #[cfg(not(feature = "heif"))]
     #[test]
-    fn without_the_feature_heif_is_a_clear_unsupported_error() {
+    fn feature_config_without_the_feature_heif_is_a_clear_unsupported_error() {
         let header = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
         assert_eq!(crate::detect(header), Some(F), "still recognised");
         let r = crate::decode(header);
@@ -108,11 +114,20 @@ mod tests {
 
     #[cfg(feature = "heif")]
     #[test]
-    fn with_the_feature_heif_is_readable_and_errors_map() {
+    fn feature_config_with_the_feature_heif_is_readable_and_errors_map() {
         assert!(crate::caps(F).read);
         let r = crate::decode(b"\0\0\0\x18ftypmsf1\0\0\0\0msf1hevc");
         assert!(matches!(&r, Err(CodecError::Unsupported { format: Format::Heif, reason }) if reason.contains("sequence")), "{r:?}");
         assert!(matches!(crate::decode_as(F, b""), Err(CodecError::Malformed { .. } | CodecError::Unsupported { .. })));
+    }
+
+    /// A refused 8-bit copy of the decoded picture is an error, and does not abort.
+    #[cfg(all(feature = "corpus", feature = "heif"))]
+    #[test]
+    fn a_refused_allocation_is_an_error() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/heif/heic-rs/checker-64.heic");
+        let file = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}: run `cargo xtask corpus --all`"));
+        assert_eq!(crate::options::refusal::count(|| decode(&file, &Limits::default(), false)), 1);
     }
 
     /// Found by the `decode_heif` fuzz target: a malformed box makes heic-rs 0.1.1 slice out of range
@@ -127,7 +142,7 @@ mod tests {
 
     #[cfg(feature = "heif")]
     #[test]
-    fn a_heic_rs_panic_is_a_malformed_file_error() {
+    fn feature_config_a_heic_rs_panic_is_a_malformed_file_error() {
         assert_eq!(crate::detect(&HEIC_RS_BOX_PANIC), Some(Format::Heif));
         for opts in [crate::DecodeOptions::default(), crate::DecodeOptions { keep_orientation: true, ..Default::default() }] {
             let r = crate::decode_with(&HEIC_RS_BOX_PANIC, &opts);

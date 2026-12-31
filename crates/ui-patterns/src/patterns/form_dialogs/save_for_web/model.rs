@@ -13,8 +13,8 @@ use craft_behavior::{PixelSize, Selection, SelectionChange, SelectionModel};
 use egui::Context;
 use egui::load::SizedTexture;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Loads both sides in pixels without changing the unit shown in the fields.
 pub(super) fn set_pixels(link: &mut LinkedSize, size: PixelSize) {
@@ -30,6 +30,7 @@ pub(super) fn set_pixels(link: &mut LinkedSize, size: PixelSize) {
 
 /// The formats of Save for Web.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum WebFormat {
     /// GIF, indexed colour.
@@ -48,8 +49,9 @@ pub enum WebFormat {
 }
 
 impl WebFormat {
-    /// Every format, in the order of the format list.
-    pub const ALL: [WebFormat; 6] = [WebFormat::Gif, WebFormat::Png8, WebFormat::Png24, WebFormat::Jpeg, WebFormat::WebP, WebFormat::Wbmp];
+    /// Every format, in the order of the format list: the reference application's GIF, JPEG, PNG-8, PNG-24 and WBMP,
+    /// then WebP, which it does not offer. Settings name a format, not its place, so the order can change.
+    pub const ALL: [WebFormat; 6] = [WebFormat::Gif, WebFormat::Jpeg, WebFormat::Png8, WebFormat::Png24, WebFormat::Wbmp, WebFormat::WebP];
 
     /// The extension of a file in this format, without the dot.
     pub fn extension(self) -> &'static str {
@@ -82,6 +84,7 @@ impl WebFormat {
 
 /// How an indexed format's palette is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum ColorTable {
     /// A palette weighted toward colours the eye notices.
@@ -95,10 +98,15 @@ pub enum ColorTable {
     Restrictive,
     /// The image's own colours, when it has at most 256.
     Exact,
+    /// Black and white.
+    BlackWhite,
+    /// Evenly spaced greys.
+    Grayscale,
 }
 
 /// How an indexed format spreads colour error.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum Dither {
     /// Nearest palette colour, no dither.
@@ -114,6 +122,7 @@ pub enum Dither {
 
 /// What metadata goes into a web file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum WebMetadata {
     /// No metadata.
@@ -129,6 +138,7 @@ pub enum WebMetadata {
 
 /// The view tabs over the panes. 2-Up is the default; the last tab is remembered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum WebView {
     /// The document alone.
@@ -154,8 +164,213 @@ impl WebView {
     }
 }
 
+/// The anti-aliasing of a vector document's raster output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum WebAntiAlias {
+    /// No anti-aliasing.
+    None,
+    /// Art optimised (supersampled).
+    #[default]
+    Art,
+    /// Type optimised.
+    Type,
+}
+
+/// The Download select's speeds in Kbps, one list for every app; 56.6 is the opening speed.
+pub const WEB_SPEEDS: [f64; 8] = [28.8, 56.6, 128.0, 256.0, 512.0, 1024.0, 2048.0, 8192.0];
+
+/// A color table action: the host applies edits or handles file requests.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ColorTableEdit {
+    /// Locks the colours.
+    Lock,
+    /// Makes the colours transparent.
+    Transparent,
+    /// Shifts the colours to their web-safe colours.
+    WebShift,
+    /// Shifts the colours to the colour `to`, the colour the palette answered with.
+    Shift([u8; 3]),
+    /// Unshifts the colours.
+    Unshift,
+    /// Unshifts every colour.
+    UnshiftAll,
+    /// Deletes the colours.
+    Delete,
+    /// Sorts the table.
+    Sort(TableOrder),
+    /// Restores the generated table.
+    Restore,
+    /// The preset's name at the time of the pick. The host replaces the current table with the preset's table,
+    /// or restores the generated table if the preset has none. This event follows any [`ColorTableEdit::Restore`]
+    /// from the same pick. In every pass, the host takes and applies table events before applying preset events
+    /// so the name still resolves.
+    ///
+    /// The dialog requests the wanted variants with a new revision even if the settings stay equal. The host
+    /// applies the event before encoding those variants.
+    Preset(String),
+    /// Save Color Table…: the host asks for a path and writes the shown table to a color table file.
+    Save,
+    /// Load Color Table…: the host asks for a color table file and makes its colors the table.
+    Load,
+}
+
+/// The order a colour table sorts in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TableOrder {
+    /// The order the table was generated in.
+    #[default]
+    Unsorted,
+    /// By hue.
+    Hue,
+    /// By luminance.
+    Luminance,
+    /// By how many pixels use the colour.
+    Popularity,
+}
+
+/// A table edit and the colours it applies to.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ColorTableEvent {
+    /// The edit.
+    pub edit: ColorTableEdit,
+    /// The selected colors, so the host skips those the shown table no longer has.
+    /// Empty for [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the
+    /// whole table.
+    pub colors: Vec<[u8; 3]>,
+}
+
+/// What the host's table says, for the cell marks (web-safe is computed).
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct TableMarks {
+    /// The locked colours.
+    pub locked: Vec<[u8; 3]>,
+    /// The transparent colours.
+    pub transparent: Vec<[u8; 3]>,
+    /// The shifted colours, from and to.
+    pub shifted: Vec<([u8; 3], [u8; 3])>,
+    /// Web-shifted colours, identified by the same RGB entries the host supplies in the palette.
+    /// `None` keeps separate Shift and Unshift controls for a host that does not report this state.
+    pub web_shifted: Option<Vec<[u8; 3]>>,
+}
+
+/// What the dialog is for: a raster document or a vector one.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum WebDocument {
+    /// A raster document: Image Size shows the resample method.
+    #[default]
+    Raster,
+    /// A vector document: Image Size shows Anti-aliasing, Clip to Artboard and the Artboard select in place of
+    /// Resample; an Output row follows Metadata; Slices has no HTML check.
+    #[non_exhaustive]
+    Vector {
+        /// The artboards' names.
+        artboards: Vec<String>,
+        /// The host encodes artboard fills and offers the Include Artboard Fill checkbox.
+        artboard_fill_control: bool,
+    },
+}
+
+impl WebDocument {
+    /// A vector document with the artboards `artboards`.
+    pub fn vector(artboards: Vec<String>) -> Self {
+        WebDocument::Vector { artboards, artboard_fill_control: false }
+    }
+
+    /// A vector document whose host can include or omit artboard fills when clipped.
+    pub fn vector_with_artboard_fill(artboards: Vec<String>) -> Self {
+        WebDocument::Vector { artboards, artboard_fill_control: true }
+    }
+}
+
+/// The search Optimize to File Size… asks the host to run.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct OptimizeRequest {
+    /// The desired file size in K.
+    pub desired_k: f64,
+    /// Where the search starts.
+    pub start: OptimizeStart,
+    /// Which slices it covers.
+    pub scope: OptimizeScope,
+    /// The options the search starts from.
+    pub options: SaveForWebOptions,
+}
+
+/// Where an optimize search starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum OptimizeStart {
+    /// The current settings.
+    #[default]
+    Current,
+    /// An automatically selected GIF or JPEG.
+    Auto,
+}
+
+/// Which slices an optimize search covers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum OptimizeScope {
+    /// Every slice, together.
+    #[default]
+    AllSlices,
+    /// Every slice by itself.
+    EachSlice,
+    /// The current slice.
+    CurrentSlice,
+}
+
+/// The host's answer to an [`OptimizeRequest`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct OptimizeAnswer {
+    /// The options found, taken when given.
+    pub options: Option<SaveForWebOptions>,
+    /// The size the found options give, in bytes.
+    pub bytes: u64,
+    /// The size asked for, in bytes.
+    pub target_bytes: u64,
+    /// Whether the found options fit the target.
+    pub achieved: bool,
+}
+
+impl OptimizeAnswer {
+    /// An answer with the found `options`, their size `bytes`, the `target_bytes` and whether it was `achieved`.
+    pub fn new(options: Option<SaveForWebOptions>, bytes: u64, target_bytes: u64, achieved: bool) -> Self {
+        OptimizeAnswer { options, bytes, target_bytes, achieved }
+    }
+}
+
+/// What a preset row asked of the host; the host stores the presets and gives the new list back.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum WebPresetEvent {
+    /// The current options were saved under a new name.
+    Saved(WebPreset),
+    /// A saved preset was renamed.
+    #[non_exhaustive]
+    Renamed {
+        /// The old name.
+        from: String,
+        /// The new name.
+        to: String,
+    },
+    /// A saved preset was deleted.
+    Deleted(String),
+}
+
 /// Save for Web's settings: the result, what is remembered, and what the app encodes each variant with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SaveForWebOptions {
     /// The file format.
@@ -172,6 +387,13 @@ pub struct SaveForWebOptions {
     pub dither_amount: u8,
     /// Keeps transparency where the format allows it; otherwise the matte fills it.
     pub transparency: bool,
+    /// How an indexed format with transparency treats partly transparent pixels: `None` makes those under half
+    /// opacity transparent; the others make some of them transparent in a dither.
+    #[serde(default = "transparency_dither_default")]
+    pub transparency_dither: Dither,
+    /// 0 to 100: the strength of the `Diffusion` transparency dither.
+    #[serde(default = "transparency_dither_amount_default")]
+    pub transparency_dither_amount: u8,
     /// Writes an interlaced file (GIF, PNG).
     pub interlaced: bool,
     /// 0 to 100.
@@ -184,6 +406,21 @@ pub struct SaveForWebOptions {
     pub lossless: bool,
     /// Embeds the colour profile in the file.
     pub embed_profile: bool,
+    /// How much a GIF is allowed to lose to shrink, 0 to 100.
+    #[serde(default)]
+    pub lossy: u8,
+    /// The anti-aliasing of a vector document's output.
+    #[serde(default)]
+    pub anti_alias: WebAntiAlias,
+    /// A vector document's output is clipped to the artboard.
+    #[serde(default)]
+    pub clip_to_artboard: bool,
+    /// Includes the artboard's fill in the export when clipped to the artboard.
+    #[serde(default = "include_artboard_fill_default")]
+    pub include_artboard_fill: bool,
+    /// The artboard a clipped vector document is written for.
+    #[serde(default)]
+    pub artboard: Option<usize>,
     /// The matte, red, green and blue.
     pub matte: [u8; 3],
     /// Converts the colours to sRGB before encoding.
@@ -200,9 +437,6 @@ pub struct SaveForWebOptions {
     pub constrain_proportions: bool,
     /// How the pixels are made when the size differs from the document's.
     pub resample: Resample,
-    /// The palette colours the user edited, by index, as red, green and blue.
-    #[serde(default)]
-    pub palette_edits: BTreeMap<u16, [u8; 3]>,
     /// Which slices of the document the file holds.
     #[serde(default)]
     pub slices: WebSlices,
@@ -215,6 +449,21 @@ fn constrain_default() -> bool {
     true
 }
 
+/// Existing vector export settings include the artboard fill.
+fn include_artboard_fill_default() -> bool {
+    true
+}
+
+/// The serde default of [`SaveForWebOptions::transparency_dither`]: none.
+fn transparency_dither_default() -> Dither {
+    Dither::None
+}
+
+/// The serde default of [`SaveForWebOptions::transparency_dither_amount`]: 100.
+fn transparency_dither_amount_default() -> u8 {
+    100
+}
+
 /// The serde default of [`SaveForWebOptions::html`]: on.
 fn html_default() -> bool {
     true
@@ -222,6 +471,7 @@ fn html_default() -> bool {
 
 /// Which slices of the document Save for Web writes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum WebSlices {
     /// The whole image as one file.
@@ -261,17 +511,26 @@ pub struct WebSlice {
     pub number: u32,
     /// The slice's rectangle in document pixels.
     pub rect: egui::Rect,
+    /// A generated slice yields to a plain alternative-pane click in 4-Up.
+    pub automatic: bool,
 }
 
 impl WebSlice {
     /// The slice numbered `number` over `rect`.
     pub const fn new(number: u32, rect: egui::Rect) -> Self {
-        Self { number, rect }
+        Self { number, rect, automatic: false }
+    }
+
+    /// Marks a generated slice. Explicit user and layer slices take clicks before the pane.
+    pub const fn automatic(mut self, automatic: bool) -> Self {
+        self.automatic = automatic;
+        self
     }
 }
 
 impl Default for SaveForWebOptions {
-    /// The opening values: JPEG quality 60, Selective 128 colours, Diffusion 88 %, transparency, white matte,
+    /// The opening values: JPEG quality 60, Selective 128 colours, Diffusion 88 %, transparency without a transparency
+    /// dither (amount 100 %), white matte,
     /// Optimized, Convert to sRGB, Copyright, 100 %.
     fn default() -> Self {
         Self {
@@ -282,12 +541,19 @@ impl Default for SaveForWebOptions {
             dither: Dither::Diffusion,
             dither_amount: 88,
             transparency: true,
+            transparency_dither: transparency_dither_default(),
+            transparency_dither_amount: transparency_dither_amount_default(),
             interlaced: false,
             web_snap: 0,
             progressive: false,
             optimized: true,
             lossless: false,
             embed_profile: false,
+            lossy: 0,
+            anti_alias: WebAntiAlias::default(),
+            clip_to_artboard: false,
+            include_artboard_fill: include_artboard_fill_default(),
+            artboard: None,
             matte: [255, 255, 255],
             convert_srgb: true,
             metadata: WebMetadata::Copyright,
@@ -295,7 +561,6 @@ impl Default for SaveForWebOptions {
             size: None,
             constrain_proportions: true,
             resample: Resample::Bicubic,
-            palette_edits: BTreeMap::new(),
             slices: WebSlices::All,
             html: true,
         }
@@ -346,16 +611,15 @@ impl SaveForWebOptions {
         }
     }
 
-    /// Starts on the next document's full size with proportions linked.
+    /// The options as the next open remembers them: the slices and the artboard belong to one document, so they are
+    /// left at their defaults, and the next document starts at its full size with proportions linked.
     pub(super) fn without_document_fields(&self) -> Self {
-        SaveForWebOptions {
-            percent: 100.0,
-            size: None,
-            constrain_proportions: true,
-            slices: WebSlices::default(),
-            palette_edits: BTreeMap::new(),
-            ..self.clone()
-        }
+        SaveForWebOptions { percent: 100.0, size: None, constrain_proportions: true, slices: WebSlices::default(), artboard: None, ..self.clone() }
+    }
+
+    /// What decides the palette the encoder generates: a change of it drops the host's edits of the generated table.
+    pub(super) fn reduction(&self) -> (WebFormat, ColorTable, u16) {
+        (self.format, self.color_table, self.colors)
     }
 
     /// Whether the matte row shows: the matte fills the transparency of formats that cannot keep it.
@@ -381,23 +645,27 @@ pub struct WebPreset {
     pub name: String,
     /// The options the preset sets.
     pub options: SaveForWebOptions,
+    /// A built-in preset is not renamed or deleted.
+    pub built_in: bool,
 }
 
 impl WebPreset {
     /// A preset named `name`.
     pub fn new(name: impl Into<String>, options: SaveForWebOptions) -> Self {
-        WebPreset { name: name.into(), options }
+        WebPreset { name: name.into(), options, built_in: false }
     }
 
-    /// Whether the preset is what `current` shows apart from the size, the slices and the palette edits.
+    /// Whether the preset is what `current` shows apart from what belongs to the document: the size and its link, the
+    /// resample method, the slices and the artboard.
     pub fn is_set_in(&self, current: &SaveForWebOptions) -> bool {
         let own = &self.options;
         own == &SaveForWebOptions {
             percent: own.percent,
             size: own.size,
             constrain_proportions: own.constrain_proportions,
+            resample: own.resample,
             slices: own.slices.clone(),
-            palette_edits: own.palette_edits.clone(),
+            artboard: own.artboard,
             ..current.clone()
         }
     }
@@ -422,17 +690,19 @@ pub struct WebVariant {
     pub proxy: bool,
     /// The palette the encode used, as red, green and blue, when it is an indexed format.
     pub palette: Option<Vec<[u8; 3]>>,
+    /// The encoded pixels the readout under the pointer reads; without them the readout shows no values for this pane.
+    pub pixels: Option<WebPixels>,
 }
 
 impl WebVariant {
     /// The encoded pane `index` of `revision`, shown from `texture`.
     pub fn new(index: usize, revision: u64, texture: SizedTexture, bytes: u64) -> Self {
-        WebVariant { index, revision, picture: Ok(texture), bytes, colors: None, proxy: false, palette: None }
+        WebVariant { index, revision, picture: Ok(texture), bytes, colors: None, proxy: false, palette: None, pixels: None }
     }
 
     /// The pane `index` of `revision` whose encode failed with `message`.
     pub fn failed(index: usize, revision: u64, message: impl Into<Label>) -> Self {
-        WebVariant { index, revision, picture: Err(message.into()), bytes: 0, colors: None, proxy: false, palette: None }
+        WebVariant { index, revision, picture: Err(message.into()), bytes: 0, colors: None, proxy: false, palette: None, pixels: None }
     }
 
     /// The palette size of an indexed format.
@@ -455,6 +725,79 @@ impl WebVariant {
         self.proxy = proxy;
         self
     }
+
+    /// The encoded pixels, for the readout of the pixel under the pointer.
+    #[must_use]
+    pub fn pixels(mut self, pixels: WebPixels) -> Self {
+        self.pixels = Some(pixels);
+        self
+    }
+}
+
+/// The pixels of an encoded pane as the file decodes, which the readout under the pointer reads: the reduced colours,
+/// not the document's. They may be those of a reduced proxy; the readout scales the pointer to them.
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub struct WebPixels {
+    /// The width in pixels.
+    pub width: u32,
+    /// The height in pixels.
+    pub height: u32,
+    /// Red, green, blue and alpha of each pixel, row by row from the top left.
+    pub rgba: Arc<[u8]>,
+    /// The colour table entry of each pixel, in the same order, for an indexed format.
+    pub indices: Option<Arc<[u8]>>,
+}
+
+impl std::fmt::Debug for WebPixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebPixels").field("width", &self.width).field("height", &self.height).field("indexed", &self.indices.is_some()).finish()
+    }
+}
+
+impl WebPixels {
+    /// `width` by `height` pixels, four bytes (red, green, blue, alpha) each, row by row.
+    pub fn new(width: u32, height: u32, rgba: impl Into<Arc<[u8]>>) -> Self {
+        WebPixels { width, height, rgba: rgba.into(), indices: None }
+    }
+
+    /// The colour table entry of each pixel, for an indexed format.
+    #[must_use]
+    pub fn indices(mut self, indices: impl Into<Arc<[u8]>>) -> Self {
+        self.indices = Some(indices.into());
+        self
+    }
+
+    /// The pixel at column `x` and row `y`; `None` outside the pixels or past the end of a short buffer.
+    pub fn at(&self, x: u32, y: u32) -> Option<WebPixel> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let at = (y as usize).checked_mul(self.width as usize)?.checked_add(x as usize)?;
+        let start = at.checked_mul(4)?;
+        let rgba: [u8; 4] = self.rgba.get(start..start.checked_add(4)?)?.try_into().ok()?;
+        let index = self.indices.as_ref().and_then(|indices| indices.get(at).copied());
+        Some(WebPixel { rgba, index })
+    }
+
+    /// The pixel under `point` of a picture drawn `drawn` units large (a pane's picture point and its texture size).
+    pub(super) fn under(&self, point: egui::Pos2, drawn: egui::Vec2) -> Option<WebPixel> {
+        if !(drawn.x > 0.0 && drawn.y > 0.0) || self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let column = |at: f32, length: f32, count: u32| ((at / length * count as f32).floor().max(0.0) as u32).min(count - 1);
+        self.at(column(point.x, drawn.x, self.width), column(point.y, drawn.y, self.height))
+    }
+}
+
+/// One encoded pixel as the readout shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WebPixel {
+    /// Red, green, blue and alpha, 0 to 255.
+    pub rgba: [u8; 4],
+    /// Its colour table entry, for an indexed format.
+    pub index: Option<u8>,
 }
 
 /// A pane the dialog wants encoded.
@@ -473,12 +816,15 @@ pub struct WantedVariant {
 pub struct SaveForWebResult {
     /// The settings the user confirmed.
     pub options: SaveForWebOptions,
-    /// The file the user chose to write.
-    pub path: PathBuf,
+    /// The file the user chose to write; `None` when the dialog closed with Done (keep the settings, write nothing).
+    pub path: Option<PathBuf>,
     /// The output width in pixels.
     pub width: u32,
     /// The output height in pixels.
     pub height: u32,
+    /// The color table events still pending from [`HostedSaveForWeb`](super::HostedSaveForWeb) at confirmation,
+    /// in order. The host applies them before it uses `options`.
+    pub table_events: Vec<ColorTableEvent>,
     pub(super) remember: Option<(SaveKey, Last)>,
 }
 

@@ -1,7 +1,7 @@
 //! `InspectOverlay`: the debug inspector's drawing over an inspected region ([`inspect::record`]): each element's
 //! padding, the hit areas and the focus stops numbered in Tab order, as the record of the region says.
 
-use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role, keep_inside};
 use crate::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::inspect::Recorded;
 use crate::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
@@ -35,17 +35,31 @@ impl Default for InspectLayers {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct InspectOverlayStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the drawing lies over the region it inspects, which a padding would cut")]
     metrics: Metrics,
-    guide: StyleColor,
-    band: StyleColor,
-    stroke: StyleColor,
-    flagged: StyleColor,
-    halo: StyleColor,
-    marquee: StyleColor,
-    marquee_fill: StyleColor,
-    badge: StyleColor,
-    badge_text: StyleColor,
+    /// The hairline round each component's content, inside its padding: `overlay.guide`.
+    pub guide: StyleColor,
+    /// The tint over each component's padding: a faint `overlay.guide`.
+    pub band: StyleColor,
+    /// The outline of a hit area: `overlay.stroke`.
+    pub stroke: StyleColor,
+    /// The outline of a hit area smaller than `min_target`: `status.bad.solid`.
+    pub flagged: StyleColor,
+    /// The wider line behind a hit area's outline, and the ring round a badge: `overlay.halo`.
+    pub halo: StyleColor,
+    /// The outline of the component the inspector points at: `overlay.marquee`.
+    pub marquee: StyleColor,
+    /// The tint over the component the inspector points at: a faint `overlay.marquee`.
+    pub marquee_fill: StyleColor,
+    /// The fill of the round badge that numbers a focus stop: `status.info.solid`.
+    pub badge: StyleColor,
+    /// The number on a badge: `text.on_status`.
+    pub badge_text: StyleColor,
+    /// The width of the ring round a badge: `stroke.thin`.
+    #[style(closed = "the ring is drawn `stroke.thin` wide; a `TokenAdjust` changes both")]
+    badge_ring: f32,
     /// Hit areas under this size across are flagged.
     pub min_target: f32,
 }
@@ -120,6 +134,7 @@ impl Component for InspectOverlay {
             marquee_fill: cx.color(color.overlay.marquee.faded(Opacity::TINT)),
             badge: cx.color(color.status.info.solid),
             badge_text: cx.color(color.text.on_status),
+            badge_ring: cx.tokens.stroke.thin,
             min_target: cx.tokens.size.control.sm,
         }
     }
@@ -177,10 +192,13 @@ impl InspectOverlay {
             stops.sort_unstable();
             for (number, index) in stops {
                 let Some(bounds) = recorded.stop_rect(index) else { continue };
-                let centre = if rtl { bounds.right_top() } else { bounds.left_top() };
+                let corner = if rtl { bounds.right_top() } else { bounds.left_top() };
                 let run = TextRun::new(number.to_string()).role(TypeRole::Caption).color(style.badge_text);
                 let layout = draw.layout(&run, f32::INFINITY);
                 let radius = (layout.size().max_elem() / 2.0 + 2.0).max(7.0);
+                // Centred on the stop's leading top corner, moved in where that would put the badge past the drawing's edge.
+                let reach = Vec2::splat(2.0 * (radius + style.badge_ring));
+                let centre = keep_inside(Rect::from_center_size(corner, reach), cx.content_rect).center();
                 draw.fill(&PaintShape::Circle(centre, radius), style.badge);
                 draw.stroke(&PaintShape::Circle(centre, radius), StrokeWidth::Thin, style.halo);
                 draw.galley(centre - layout.size() / 2.0, &layout);

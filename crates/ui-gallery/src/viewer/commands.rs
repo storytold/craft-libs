@@ -8,7 +8,7 @@ use craft_ui::contract::CommandSet;
 #[command(prefix = "gallery")]
 #[non_exhaustive]
 pub enum GalleryCommands {
-    /// Put the shown workspace's panels back at their default places; open component tabs stay.
+    /// Put the panels back at their default places; open component tabs stay.
     #[command(label = "Reset Layout", icon = "undo")]
     ResetLayout,
     /// Give every shown story fresh state.

@@ -62,6 +62,7 @@ pub mod blend;
 pub mod builder;
 pub mod channel_resources;
 mod codepage;
+pub mod color_samplers;
 pub mod compression;
 pub mod csh;
 pub mod descriptor;
@@ -97,6 +98,7 @@ pub mod slices;
 pub mod smart;
 pub mod source;
 pub mod tagged;
+pub mod tbr;
 #[cfg(any(test, feature = "test-support"))]
 // Test-data generator (tests and fuzz seeds only): failing loudly is the point.
 #[allow(clippy::expect_used)]
@@ -112,7 +114,7 @@ pub use compression::{Compression, PlaneLayout};
 pub use descriptor::{Descriptor, VersionedDescriptor};
 pub use error::{PsdError, Result};
 pub use file::{GlobalLayerMask, LayerInfoPlacement, PsdFile};
-pub use float::FloatImage;
+pub use float::{FloatImage, FloatLimits};
 pub use head::{Head, HeadView};
 pub use header::{ColorMode, Header, Version};
 pub use image_data::ImageData;

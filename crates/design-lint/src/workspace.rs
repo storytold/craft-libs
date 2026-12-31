@@ -2,7 +2,7 @@
 //!
 //! Paths the rules ask about are relative to the repository root. A file's module comes from the module
 //! tree of its crate (`Index`), its layer from the layer map, and the egui facts from the crates'
-//! dependencies and `[[test]]` tables.
+//! dependencies.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -71,6 +71,16 @@ const CLOSED: &[&str] = &[
     "LineBreakOptions", // built field by field in WordCraft's paragraph dialog, a record of check boxes that mirrors the format
     "AsianTypography",  // built field by field in WordCraft's paragraph dialog, a record of check boxes that mirrors the format
     "GapEdge",          // the start and the end of a column gap: two edges, fixed by meaning, matched in WordCraft's column ruler
+    "StrokePlace",      // inside, centred on or outside an edge: three places, fixed by meaning
+    "PagerStep",        // back or next: two steps, fixed by meaning, matched in craft-pages, craft-print and PdfCraft
+    "PanePager",        // built in craft-pages, craft-print and PdfCraft's print and printer-marks dialogs
+    "PageRevision",     // built in PdfCraft's ui-egui, which keys its page pictures by the document and page revision
+    "GoTo",             // built in PdfCraft's ui-egui (link and zoom navigation) and craft-pages' tests, one per target kind
+    "NotePopupMessage", // built in PdfCraft's ui-egui, one literal per message of a note's thread
+    "DialogLayout",     // built in PdfCraft's ui-egui, which sets the dialogs' layout environment value
+    "RunWord",          // built in PdfCraft's ui-egui, one literal per word of an OCR result
+    "ScanEvent",        // matched in PdfCraft's ui-egui, whose scan tab answers each event
+    "FolderListing",    // built in PdfCraft's ui-egui and craft-ui-shell's tests, one listing per pinned folder
     "ToastEnd",         // built or matched in craft-ui-widgets
     "TrackLook",        // built or matched in craft-ui-widgets
     "VariantParts",     // built or matched in craft-ui-widgets
@@ -161,6 +171,9 @@ const NO_GLOBAL_STATE: &[(&str, &str)] = &[
     ("crates/ui-patterns/src/patterns/presets/model/library.rs", "MemoProps"),
     // Settled fact: a name check keys by its inputs and its `fn` behind `dyn NameChecker`, as `Bind::check_with` does.
     ("crates/ui-patterns/src/patterns/presets/named.rs", "MemoProps"),
+    // Settled fact: `PresetSource` erases its inputs behind a trait object; it keys on those inputs (themselves
+    // `MemoProps`) and on the addresses of its capture-free `fn`s, which stand for the code that reads them.
+    ("crates/ui-patterns/src/patterns/presets/source.rs", "MemoProps"),
     // Settled fact: constant font bytes, decompressed once from compile-time input and immutable after init.
     ("crates/ui-contract/src/fonts/defaults.rs", "HACK"),
     ("crates/ui-contract/src/fonts/defaults.rs", "EGUI_ICONS"),
@@ -183,6 +196,9 @@ const NO_GLOBAL_STATE: &[(&str, &str)] = &[
     ("crates/ui-contract/src/fonts/on_demand.rs", FS),
     // Environment fact: the icon-set registry, filled at app start before the first pass.
     ("crates/ui-contract/src/primitives/svg_set.rs", "APPS"),
+    // Settled fact: each thread's cache of the names that registry resolves, keyed by the name; a found entry never
+    // changes, and a name not found is not kept.
+    ("crates/ui-contract/src/primitives/svg_set.rs", "RESOLVED"),
     // Settled fact: the thumbnail texture cache, keyed by its content.
     ("crates/ui-contract/src/primitives/textures/thumbnails.rs", "MADE"),
     // Settled fact: the log-once set of unknown token names; it has no effect on output.
@@ -217,8 +233,6 @@ struct CrateInfo {
     name: String,
     dir: PathBuf,
     egui_linked: bool,
-    /// Test sources of `harness = false` targets: a file, or the directory of a `main.rs`.
-    harness_free: Vec<PathBuf>,
     /// Module path of each source file of the library tree.
     modules: BTreeMap<PathBuf, Vec<String>>,
 }
@@ -295,36 +309,6 @@ fn egui_linked(meta: &Metadata) -> BTreeSet<String> {
     meta.packages.iter().filter(|p| links_egui(meta, &p.name, &default, &mut Vec::new())).map(|p| p.name.clone()).collect()
 }
 
-/// Test and bench targets with `harness = false`, and the library's sources when its test target has
-/// `harness = false`, as paths relative to the crate directory.
-fn harness_free_targets(dir: &Path) -> Result<Vec<PathBuf>, Error> {
-    let manifest = dir.join("Cargo.toml");
-    let Ok(text) = std::fs::read_to_string(&manifest) else { return Ok(Vec::new()) };
-    let table: toml::Table = toml::from_str(&text).map_err(|e| Error::Toml { path: manifest.clone(), message: e.to_string() })?;
-    let mut out = Vec::new();
-    if let Some(lib) = table.get("lib").and_then(toml::Value::as_table)
-        && lib.get("harness").and_then(toml::Value::as_bool) == Some(false)
-    {
-        let path = Path::new(lib.get("path").and_then(toml::Value::as_str).unwrap_or("src/lib.rs"));
-        out.push(path.parent().map(Path::to_path_buf).unwrap_or_default());
-    }
-    for (kind, folder) in [("test", "tests"), ("bench", "benches")] {
-        for target in table.get(kind).and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_table) {
-            if target.get("harness").and_then(toml::Value::as_bool) != Some(false) {
-                continue;
-            }
-            let name = target.get("name").and_then(toml::Value::as_str).unwrap_or_default();
-            let path = match target.get("path").and_then(toml::Value::as_str) {
-                Some(p) => PathBuf::from(p),
-                None if dir.join(folder).join(name).join("main.rs").is_file() => Path::new(folder).join(name).join("main.rs"),
-                None => Path::new(folder).join(format!("{name}.rs")),
-            };
-            out.push(if path.file_name().is_some_and(|f| f == "main.rs") { path.parent().map(Path::to_path_buf).unwrap_or_default() } else { path });
-        }
-    }
-    Ok(out)
-}
-
 impl WorkspaceScope {
     /// Reads the layer maps below `root` and the module trees of the mapped crates.
     pub fn load(root: &Path, meta: &Metadata) -> Result<Self, Error> {
@@ -345,7 +329,6 @@ impl WorkspaceScope {
                 name: package.name.clone(),
                 dir: rel(dir),
                 egui_linked: linked.contains(&package.name),
-                harness_free: harness_free_targets(dir)?.into_iter().map(|p| rel(dir).join(p)).collect(),
                 modules: module_files(index, package, &rel),
             });
         }
@@ -398,10 +381,6 @@ impl RuleScope for WorkspaceScope {
 
     fn egui_linked(&self, file: &Path) -> bool {
         self.crate_of(file).is_some_and(|c| c.egui_linked)
-    }
-
-    fn harness_free(&self, file: &Path) -> bool {
-        self.crate_of(file).is_some_and(|c| c.harness_free.iter().any(|t| file.starts_with(t)))
     }
 
     fn is_closed(&self, name: &str) -> bool {

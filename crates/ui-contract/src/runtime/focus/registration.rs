@@ -1,11 +1,11 @@
 //! The registrations of the focus service: a stop and a roving group. The types are `pub` so the testing kit can
 //! name them; the module is crate-private, so no other path reaches them.
 
-use super::{FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
+use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
 use craft_behavior::{KeyRole, PartRef};
-use egui::{Context, Id};
+use egui::{Context, Id, Pos2, Rect};
 
 /// A stop as registered at step 7 of the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,10 +32,15 @@ pub struct Stop {
     pub name: Option<&'static str>,
     /// The roving group the stop belongs to.
     pub group: Option<Id>,
+    /// The column this stop belongs to for spatial Up and Down.
+    pub(crate) column: Option<Id>,
     /// The roving group of the innermost body the stop sits in, whether or not the stop joined it.
     pub body: Option<Id>,
-    /// The app's own egui widget (`focus::host_canvas`), which reads its keys from egui's input: the key stage leaves
-    /// the presses it routes to the stop there.
+    /// The arena root the stop is shown in (a canvas whose body holds it), whether or not it joined the arena: a text
+    /// stop keeps its own egui widget. A removed stop hands focus back to it.
+    pub arena: Option<Id>,
+    /// The app's own egui widget (`focus::host_canvas`, or any focusable egui widget the app draws), which reads its
+    /// keys from egui's input: the key stage leaves the presses it routes to the stop there.
     pub host: bool,
 }
 
@@ -53,7 +58,9 @@ impl Stop {
             default: false,
             name: None,
             group: None,
+            column: None,
             body: None,
+            arena: None,
             host: false,
         }
     }
@@ -73,6 +80,12 @@ impl Stop {
     /// The table role of the stop.
     pub fn role(mut self, role: KeyRole) -> Self {
         self.role = role;
+        self
+    }
+
+    /// The keys that activate the stop, in place of its component's.
+    pub fn activate(mut self, activate: ActivateKeys) -> Self {
+        self.keys = self.keys.with_activate(activate);
         self
     }
 
@@ -112,10 +125,22 @@ impl Stop {
         self
     }
 
+    /// Sits in the arena of the root `arena` (a canvas body), if any, whether or not it joined it.
+    pub fn in_arena(mut self, arena: Option<Id>) -> Self {
+        self.arena = arena;
+        self
+    }
+
     /// Marks the stop as the app's own egui widget.
     pub fn host(mut self) -> Self {
         self.host = true;
         self
+    }
+
+    /// Whether this is the stop every focusable egui widget the app draws gets by itself (`focus::take_app_widgets`):
+    /// the app's own widget, not declared as its canvas (`KeyUse::chrome_key`). No component or app call registered it.
+    pub fn automatic(&self) -> bool {
+        self.host && !self.keys.chrome_key
     }
 
     pub(crate) fn key(&self) -> StopKey {
@@ -142,12 +167,22 @@ pub struct Group {
     pub owner: Option<Id>,
     /// The group lays out right to left: a physical Left or Right arrow moves the opposite way.
     pub rtl: bool,
+    /// The group this one is a member of: a move this group does not take passes to it, entering at its selected or
+    /// first member.
+    pub parent: Option<Id>,
 }
 
 impl Group {
     /// A group of `roving` rules.
     pub fn new(id: Id, roving: Roving) -> Group {
-        Group { id, roving, selected: None, lead: None, row: false, owner: None, rtl: false }
+        Group { id, roving, selected: None, lead: None, row: false, owner: None, rtl: false, parent: None }
+    }
+
+    /// Makes this group a member of the roving group `parent`.
+    #[must_use]
+    pub fn parent(mut self, parent: Id) -> Self {
+        self.parent = Some(parent);
+        self
     }
 
     /// Reads horizontal arrows in the group's direction.
@@ -180,27 +215,25 @@ impl Group {
     }
 }
 
-/// The innermost open `KeepAnchor` layer opened from the stop `opener`, the collection its opener hands list keys
-/// to (the stop with the collection's key role that is registered inside the layer's focus scope) and the layer's
-/// policy. `None` while no such layer is open or it has no collection.
+/// The innermost open `KeepAnchor` layer opened from the stop `opener`, the collection the layer names for its
+/// opener's list keys (`FocusPolicy::list`) and the layer's policy. `None` while no such layer is open, or it names no
+/// collection or one that registered no stop (a list not shown leaves the keys with the opener). Routing reads the
+/// preceding pass's scopes, and the end hook reads the scopes just drawn to prepare the next pass's claims. A
+/// layer playing its exit fade is closed: the opener keeps its keys, so an Enter right after Escape opens the list
+/// again instead of activating the row of the list that is leaving.
 pub(crate) fn dropdown_target(ctx: &Context, opener: StopKey) -> Option<(Id, Id, FocusPolicy)> {
     with(ctx, |state| {
-        let layer =
-            *state.last_scope_order.iter().rev().find(|id| {
-                state.last_scopes.get(*id).is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && scope.opener == Some(opener))
-            })?;
-        let inside = |rec: &super::StopRec| {
-            let mut at = rec.scope;
-            while let Some(scope) = at {
-                if scope == layer {
-                    return true;
-                }
-                at = state.last_scopes.get(&scope).and_then(|record| record.parent);
-            }
-            false
+        let (order, scopes, stops) = if state.in_pass {
+            (&state.last_scope_order, &state.last_scopes, &state.last_stops)
+        } else {
+            (&state.scope_order, &state.scopes, &state.stops)
         };
-        let policy = state.last_scopes.get(&layer)?.policy;
-        state.last_stops.iter().find(|rec| rec.stop.role.type_ahead && inside(rec)).map(|rec| (layer, rec.stop.id, policy))
+        let layer = *order.iter().rev().find(|id| {
+            scopes.get(*id).is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener == Some(opener))
+        })?;
+        let policy = scopes.get(&layer)?.policy;
+        let shown = |list: &Id| stops.iter().any(|rec| rec.stop.id == *list);
+        policy.list.filter(shown).map(|list| (layer, list, policy))
     })
 }
 
@@ -218,9 +251,11 @@ fn drive_slot(field: Id) -> Id {
     sub(field, "drives")
 }
 
-/// Records that the text field `field` drives the collection `list` in this pass.
+/// Records that the text field `field` drives the collection `list` in this pass. A settled view's replay records it
+/// again, so the list keys still reach the list after passes that did not run the field.
 #[doc(hidden)]
 pub fn drive(ctx: &Context, field: Id, list: Id, empty: bool) {
+    crate::runtime::replay::journal(ctx, || (field, list, empty), |ctx, &(field, list, empty)| drive(ctx, field, list, empty));
     let slot = drive_slot(field);
     store::put(ctx, slot, Drive { list, empty, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<Drive>(ctx, field, slot);
@@ -246,6 +281,7 @@ fn tree_slot(collection: Id) -> Id {
 /// Records whether the collection `collection` navigates as a tree in this pass: the item step writes it from its
 /// layout, and the key router reads it for the text field that drives the collection.
 pub(crate) fn record_tree(ctx: &Context, collection: Id, tree: bool) {
+    crate::runtime::replay::journal(ctx, || (collection, tree), |ctx, &(collection, tree)| record_tree(ctx, collection, tree));
     let slot = tree_slot(collection);
     store::put(ctx, slot, TreeFact { tree, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<TreeFact>(ctx, collection, slot);
@@ -255,4 +291,57 @@ pub(crate) fn record_tree(ctx: &Context, collection: Id, tree: bool) {
 pub(crate) fn is_tree(ctx: &Context, collection: Id) -> bool {
     store::peek_clone::<TreeFact>(ctx, tree_slot(collection))
         .is_some_and(|fact| fact.tree && fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
+}
+
+/// Whether a collection has a lead row to activate, and the pass that recorded it.
+#[derive(Clone, Copy)]
+struct LeadFact {
+    lead: bool,
+    pass: u64,
+}
+
+fn lead_slot(collection: Id) -> Id {
+    sub(collection, "nav_lead")
+}
+
+/// Records whether the collection `collection` has a lead row in this pass: the item step writes it, and the key
+/// router reads it for the text field that drives the collection.
+pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
+    crate::runtime::replay::journal(ctx, || (collection, lead), |ctx, &(collection, lead)| record_lead(ctx, collection, lead));
+    let slot = lead_slot(collection);
+    store::put(ctx, slot, LeadFact { lead, pass: crate::runtime::pointer::pass_of(ctx) });
+    crate::runtime::memory::adopt::<LeadFact>(ctx, collection, slot);
+}
+
+/// Whether the collection `collection` recorded no lead row in this pass or the one before. A target that records no
+/// lead fact (a menu a search field drives) never lacks one.
+pub(crate) fn lacks_lead(ctx: &Context, collection: Id) -> bool {
+    store::peek_clone::<LeadFact>(ctx, lead_slot(collection))
+        .is_some_and(|fact| !fact.lead && fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
+}
+
+/// Where a focused collection showed its lead row, from the collection's top left corner; `None` for a lead row its
+/// rows scrolled out.
+#[derive(Clone, Copy)]
+struct ShownLead(Option<Rect>);
+
+fn shown_lead_slot(collection: Id) -> Id {
+    sub(collection, "shown_lead")
+}
+
+/// Records what the focused collection `collection`, whose rect starts at `at`, shows of its lead row. The place is
+/// kept relative to the collection, so it holds while a memoized view replays the collection elsewhere.
+pub(crate) fn record_shown_lead(ctx: &Context, collection: Id, at: Pos2, shown: Option<Rect>) {
+    let slot = shown_lead_slot(collection);
+    store::put(ctx, slot, ShownLead(shown.map(|rect| rect.translate(-at.to_vec2()))));
+    crate::runtime::memory::adopt::<ShownLead>(ctx, collection, slot);
+}
+
+/// What the focused component `id`, shown at `rect`, last showed of the row its focus is on (`record_shown_lead`):
+/// `rect` for a component that is no collection, `None` for a lead row scrolled out in the collection.
+pub(crate) fn shown_lead(ctx: &Context, id: Id, rect: Rect) -> Option<Rect> {
+    match store::peek_copy::<ShownLead>(ctx, shown_lead_slot(id)) {
+        Some(ShownLead(shown)) => shown.map(|shown| shown.translate(rect.min.to_vec2())),
+        None => Some(rect),
+    }
 }

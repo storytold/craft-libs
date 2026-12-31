@@ -23,12 +23,12 @@ pub use craft_ui_canvas::{canvas, canvas_controls, dialog};
 #[cfg(feature = "testing")]
 pub use craft_ui_contract::registry;
 #[doc(hidden)]
-pub use craft_ui_contract::{__private, __register_command_set, __register_contract, __register_pattern};
+pub use craft_ui_contract::{__open_style_fields, __private, __register_command_set, __register_contract, __register_pattern};
 pub use craft_ui_contract::{InstallError, InstallSpec, contract, fonts, install, layout, primitives, runtime, style, words};
 pub use craft_ui_panels::{docking, rails, sections};
 pub use craft_ui_shell::shell;
 pub use craft_ui_widgets::{
-    bars, buttons, choice, controls, display, edit, form, graph, layout_components, list, menu, notices, pickers, popover, table, tabs, text,
+    bars, buttons, choice, controls, display, edit, form, graph, layout_components, list, menu, meter, notices, pickers, popover, table, tabs, text,
     tile_grid, value_drag,
 };
 
@@ -47,6 +47,8 @@ pub mod patterns {
 #[cfg(feature = "testing")]
 pub mod testing {
     pub use craft_ui_canvas::testing::*;
+    #[cfg(feature = "app")]
+    pub use craft_ui_shell::testing::app_fixture;
 
     #[cfg(feature = "suite")]
     crate::registry!();

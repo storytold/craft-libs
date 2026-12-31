@@ -1,7 +1,8 @@
 //! Focus on press (spec 8.3): the press is classified at the begin hook from last pass's shapes, and the
 //! classified focus move applies at the end hook.
 
-use super::{Act, State, StopKey};
+use super::nav::declared_canvas;
+use super::{Act, FocusOrigin, State, StopKey, StopRec};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::{pointer, sampler};
 use craft_behavior::PartRef;
@@ -58,6 +59,10 @@ struct Plan {
 pub(crate) struct PressState {
     plan: Option<Plan>,
     pub(super) commit_now: Option<Id>,
+    /// `commit_now` was asked for by a close, a chord or a drop (`commit_focused`), not by the press.
+    pub(super) commit_asked: bool,
+    /// A Tab (`true`) or Shift+Tab (`false`) moved focus this pass, from nothing as well as from a stop.
+    pub(super) tabbed: Option<bool>,
     /// The widget a Tab or Shift+Tab moved focus off this pass, and whether the move was forward.
     pub(super) tabbed_from: Option<(Id, bool)>,
     /// Tab, Shift+Tab or F6 moved focus this pass.
@@ -75,6 +80,8 @@ impl PressState {
     pub(super) fn rotate(&mut self, focused: Option<Id>) {
         self.plan = None;
         self.commit_now = None;
+        self.commit_asked = false;
+        self.tabbed = None;
         self.tabbed_from = None;
         self.by_keys = false;
         self.focus_at_begin = focused;
@@ -99,16 +106,42 @@ impl State {
         // would take focus for, read against the framework's record: egui focus sits on an arena's root while a member
         // of its body holds the stop, so a press on the root is not on the member. A press no stop's shape wins is on
         // the focused stop when egui gives it to the widget that holds egui focus (an app's own widget).
-        let on_focused = match winner.and_then(|winner| self.press_stop(winner.owner, winner.part)) {
+        let pressed = winner.and_then(|winner| self.press_stop(winner.owner, winner.part));
+        let on_focused = match &pressed {
             Some(pressed) => self.stop_of_focus().is_some_and(|focused| focused.stop.key() == pressed.stop.key()),
             None => at.target.is_some() && at.target == self.focus_now,
         };
+        // The focus does not move, but the user reaches the stop with the pointer now. A press that egui alone puts on the
+        // focused widget is on the stop only where the widget is the stop: an arena's root also takes the presses beside
+        // its members, and a component's widget the ones beside its parts.
+        let of_stop = |stop: &StopRec| pressed.is_some() || (stop.stop.part.is_none() && stop.stop.root == stop.stop.id);
+        if on_focused && let Some(stop) = self.stop_of_focus().filter(of_stop) {
+            self.note_pressed(&stop);
+            // The app gave egui's focus to its own widget, so no move onto the stop was recorded. The frame is a past one:
+            // the focus was there already, and the press is no arrival.
+            if self.arrived.is_none_or(|(_, arrived, _)| arrived != stop.stop.key()) {
+                self.arrived = Some((0, stop.stop.key(), FocusOrigin::Press));
+            }
+        }
         let text_rec = self.stop_of_focus().filter(|stop| stop.stop.text);
         let text_stop = text_rec.as_ref().map(|stop| stop.stop.id);
         let held = !on_focused && text_rec.as_ref().is_some_and(|stop| stop.stop.keys.holds_drafts) && (at.over_focus || self.press.holds(&at.under));
         self.press.held_draft = text_stop.filter(|_| held);
-        let kind = if on_focused || held { PressFocus::Keep } else { classify_press(winner.map(|winner| winner.sense)) };
-        let (owner, part) = winner.map_or((None, None), |winner| (Some(winner.owner), winner.part));
+        // A press no shape wins that egui gives to the widget of a press-only stop (a selection part's text, which egui
+        // selects in) takes focus for that stop, as a press on any stop's shape does.
+        let widget_stop = at.target.filter(|_| winner.is_none()).and_then(|target| self.press_only_stop(target));
+        let kind = if on_focused || held {
+            PressFocus::Keep
+        } else if widget_stop.is_some() {
+            PressFocus::Take
+        } else {
+            classify_press(winner.map(|winner| winner.sense))
+        };
+        let (owner, part) = match (winner, widget_stop) {
+            (Some(winner), _) => (Some(winner.owner), winner.part),
+            (None, Some(rec)) => (Some(rec.stop.id), rec.stop.part),
+            (None, None) => (None, None),
+        };
         let was_text = text_stop.is_some() && kind.commits_draft();
         // A press that takes focus for another component commits too: the page that component switches may remove the
         // field in the same pass, so a later focus loss would never reach it.
@@ -125,15 +158,25 @@ impl State {
         self.press_stop(owner, plan.part).map(|rec| rec.stop.key())
     }
 
+    /// Whether this pass's press keeps the focus where it is (`PressFocus::Keep`).
+    pub(super) fn press_keeps(&self) -> bool {
+        self.press.plan.as_ref().is_some_and(|plan| plan.kind == PressFocus::Keep)
+    }
+
     /// The stop a press on `part` of `owner` takes focus for: the part's own stop, else the owner's.
     fn press_stop(&self, owner: Id, part: Option<PartRef>) -> Option<super::StopRec> {
         self.find_stop((owner, part)).or_else(|| self.find_stop((owner, None)))
     }
 
-    /// The press's focus move at the end hook; `focused` is egui's focus now. The press moves the framework's focus
-    /// only: when `focused` is an app's own widget (`on_app_widget`), egui's own surrender rule, by the app's
-    /// `surrender_focus_on`, decides whether a press elsewhere takes it; a press a component takes still moves focus
-    /// to the component.
+    /// The press-only stop whose egui widget is `widget`.
+    fn press_only_stop(&self, widget: Id) -> Option<super::StopRec> {
+        self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.press_only && rec.stop.root == widget).cloned()
+    }
+
+    /// The press's focus move at the end hook; `focused` is egui's focus now. A press a component takes moves focus to
+    /// the component, whatever has it. A press nothing takes ends the focus of a component only: it leaves the app's
+    /// document canvas focused (`declared_canvas`), and when `focused` is an app's own widget (`on_app_widget`),
+    /// egui's own surrender rule, by the app's `surrender_focus_on`, decides whether a press elsewhere takes it.
     pub(super) fn apply_press(&mut self, focused: Option<Id>, on_app_widget: bool) -> Vec<Act> {
         let Some(plan) = self.press.plan.take() else { return Vec::new() };
         match plan.kind {
@@ -148,10 +191,27 @@ impl State {
                 None if self.in_trapping_scope() => Vec::new(),
                 None => focused.map(Act::Surrender).into_iter().collect(),
             },
-            PressFocus::Unclaimed if focused == self.press.focus_at_begin && !on_app_widget && !self.in_trapping_scope() => {
+            PressFocus::Unclaimed
+                if focused == self.press.focus_at_begin
+                    && !on_app_widget
+                    && !focused.is_some_and(|id| declared_canvas(&self.stops, id))
+                    && !self.in_trapping_scope() =>
+            {
                 focused.map(Act::Surrender).into_iter().collect()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Ends a press that moves no focus, since a layer or a request took it in this pass. The stop the press would have
+    /// focused still counts as one a press reached: a menu's button gets the focus back when the menu closes.
+    pub(super) fn pass_over_press(&mut self) {
+        let pressed = self.pressed_stop().and_then(|key| self.find_stop(key));
+        self.press.plan = None;
+        if let Some(rec) = pressed
+            && self.stop_of_focus().is_none_or(|focused| focused.stop.key() != rec.stop.key())
+        {
+            self.note_pressed(&rec);
         }
     }
 

@@ -1,11 +1,17 @@
 //! The settings document without a window: rows, applied edits, rebase and row conditions.
 
+use craft_i18n::matcher::Matcher;
+use craft_i18n::{Folder, Word};
 use craft_theme::Rgba;
 use craft_ui::patterns::preferences::{
-    CustomSettings, PageInfo, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage,
+    CustomSettings, PageInfo, PageSetting, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingSpec,
+    SettingsDocument, SettingsDraft, StandardPage, list_pages, results, row_shown,
 };
-use craft_ui::testing::trial;
+use craft_ui::testing::{Fixture, trial};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 use toml::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -244,6 +250,41 @@ fn a_row_with_several_conditions_shows_only_while_all_hold() {
     assert!(!shown(&doc, "export.never"), "an absent key fails shown_when");
 }
 
+/// A titled group with rows in its second column, an untitled group after it, and a choice with a separator: the groups
+/// stand in the order of their first rows (the page's own untitled group first), the second column reaches the rows,
+/// and the separator is a line in the options that `set` never takes.
+#[trial]
+fn untitled_groups_follow_their_first_row_and_second_column_rows_say_so() {
+    let rules = vec![
+        SettingRule::new("export.format").choices(&[("png", "PNG"), ("", ""), ("webp", "WebP")]).group("Format"),
+        SettingRule::new("export.enabled").group("Format").second_column(),
+        SettingRule::new("export.lossless").untitled_group("after the format"),
+    ];
+    let mut doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes").rules(rules);
+    let pages = PreferencesModel::pages(&doc);
+    let page = pages.iter().find(|page| page.id == "export").expect("the export page");
+    /// A group's title and its rows' keys, each with whether it sits in the second column.
+    type Group<'a> = (Option<&'a str>, Vec<(&'a str, bool)>);
+    let groups: Vec<Group<'_>> =
+        page.groups.iter().map(|group| (group.title, group.rows.iter().map(|row| (row.key, row.second_column)).collect())).collect();
+    assert_eq!(
+        groups,
+        [
+            (None, vec![("export.quality", false), ("export.other", false), ("export.never", false)]),
+            (Some("Format"), vec![("export.format", false), ("export.enabled", true)]),
+            (None, vec![("export.lossless", false)]),
+        ]
+    );
+    let format = page.groups[1].rows.iter().find(|row| row.key == "export.format").expect("the format row");
+    let RowKind::Choice { options, .. } = &format.kind else { panic!("a choice row") };
+    assert_eq!(options.iter().map(|option| option.value().copied()).collect::<Vec<_>>(), [Some("png"), None, Some("webp")]);
+    doc.set("export.format", PrefValue::Choice(String::new()));
+    doc.set("export.format", PrefValue::Choice("webp".into()));
+    doc.set("export.format", PrefValue::Choice(String::new()));
+    doc.apply().expect("applies");
+    assert_eq!(doc.saved().export.format, "webp", "the separator is never a value");
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Memory {
@@ -260,7 +301,7 @@ struct MemoryPrefs {
 struct TurnOff;
 
 impl CustomSettings<MemoryPrefs> for TurnOff {
-    fn nested(&mut self, _: &egui::Context, draft: &mut SettingsDraft) {
+    fn nested(&mut self, _: &mut egui::Ui, draft: &mut SettingsDraft) {
         draft.remove("memory.percent");
     }
 }
@@ -269,10 +310,121 @@ impl CustomSettings<MemoryPrefs> for TurnOff {
 #[trial]
 fn a_removed_draft_value_applies_as_no_value() {
     let saved = MemoryPrefs { memory: Memory { percent: Some(70) } };
-    let mut doc = SettingsDocument::new(saved).expect("serializes").custom(TurnOff);
-    doc.nested(&egui::Context::default());
+    let doc = Rc::new(RefCell::new(SettingsDocument::new(saved).expect("serializes").custom(TurnOff)));
+    let shown = Rc::clone(&doc);
+    // P3(pdf-dialogs-w8): L-176 `PreferencesModel::nested` takes the window's `Ui`.
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().nested(ui));
+    fixture.idle(1);
+    let mut doc = doc.borrow_mut();
     doc.apply().expect("the draft fits the struct");
     let edits = doc.take_applied_edits().expect("applied");
     assert_eq!(edits, vec![("memory.percent".to_owned(), None)]);
     assert_eq!(doc.saved().memory.percent, None);
+}
+
+/// A row whose app draws its own labels is found by its rule's label: the search lists its page and shows it.
+#[trial]
+fn the_search_finds_a_host_labelled_row_by_its_rules_label() {
+    let rules = vec![
+        SettingRule::new("export.format").choices(&[("png", "PNG"), ("webp", "WebP")]),
+        SettingRule::new("export.tablet").label("Tablet pressure").custom_rows(),
+    ];
+    let doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes").rules(rules);
+    let pages = PreferencesModel::pages(&doc);
+    let matcher = Matcher::new(&Folder::new("en"), "tablet");
+    let listed = list_pages(&pages, &matcher);
+    let found: Vec<(&str, bool)> = listed
+        .iter()
+        .flat_map(|listed| pages[listed.index].groups.iter().flat_map(|group| group.rows.iter()).map(move |row| (row, listed)))
+        .filter(|(row, listed)| row_shown(&matcher, listed, row))
+        .map(|(row, _)| (row.key, matches!(row.kind, RowKind::CustomRows)))
+        .collect();
+    assert_eq!(found, [("export.tablet", true)], "the search shows the host-labelled row alone");
+}
+
+/// A rule's search words find its own row, in English and translated, and leave the page's other rows filtered.
+#[trial]
+fn a_rules_search_words_find_its_row_alone() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.pressure\tStiftdruck\n".into())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("de").expect("German is available");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build();
+    let mut doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes").rules(vec![
+        SettingRule::new("export.format").choices(&[("png", "PNG"), ("webp", "WebP")]),
+        SettingRule::new("export.tablet").label("Stylus").custom_rows().search_words([Word::keyed("trial.pressure", "Tablet pressure")]),
+        SettingRule::new("export.secret").label("Secret").custom_rows().hidden().search_words([Word::plain("Old secret")]),
+    ]);
+    doc.relabel(&host);
+    let pages = PreferencesModel::pages(&doc);
+    let find = |query| {
+        let matcher = Matcher::new(&Folder::new("de"), query);
+        list_pages(&pages, &matcher)
+            .iter()
+            .flat_map(|listed| pages[listed.index].groups.iter().flat_map(|group| &group.rows).filter(|row| row_shown(&matcher, listed, row)))
+            .map(|row| row.key)
+            .collect::<Vec<_>>()
+    };
+    for query in ["tablet pressure", "tablet", "stiftdruck", "stylus"] {
+        assert_eq!(find(query), ["export.tablet"], "searching {query:?}");
+    }
+    assert!(list_pages(&pages, &Matcher::new(&Folder::new("de"), "old secret")).is_empty(), "a hidden row's words list no page");
+}
+
+#[trial]
+fn search_words_find_a_custom_page_without_creating_rows() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.pressure\tStiftdruck\n".into())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("de").expect("German is available");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build();
+    let mut doc = SettingsDocument::new(ExportPrefs::default())
+        .expect("serializes")
+        .pages(vec![PageInfo::new("export", "Export").search_words([Word::keyed("trial.pressure", "Tablet pressure")])])
+        .custom_page("export")
+        .custom_page("other");
+    doc.relabel(&host);
+    let pages = PreferencesModel::pages(&doc);
+    let find = |query| {
+        let matcher = Matcher::new(&Folder::new("de"), query);
+        list_pages(&pages, &matcher).into_iter().map(|listed| &pages[listed.index]).collect::<Vec<_>>()
+    };
+    let listed = find("tablet pressure");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "export");
+    assert!(listed[0].custom && listed[0].groups.is_empty());
+    assert_eq!(find("stiftdruck")[0].id, "export");
+    assert_eq!(find("export")[0].id, "export");
+    assert!(find("unrelated").is_empty());
+}
+
+/// A page that draws only its rows would not show such a setting, so the search does not offer it.
+#[trial]
+fn settings_named_on_a_page_that_is_not_custom_are_ignored() {
+    let matcher = Matcher::new(&Folder::new("en"), "outline");
+    let found = |page: PageSpec<'static>| {
+        let pages = [page.settings(vec![SettingSpec::new("outline", "Brush Outline", None)])];
+        (list_pages(&pages, &matcher).len(), results(&pages, &matcher, str::cmp).len())
+    };
+    assert_eq!(found(PageSpec::custom("cursors", "Cursors")), (1, 1));
+    assert_eq!(found(PageSpec::new("cursors", "Cursors", Vec::new())), (0, 0));
+}
+
+/// A custom page's settings reach the search translated, with the app's name filled in; another page's are ignored.
+#[trial]
+fn a_custom_pages_settings_are_results_in_the_hosts_language() {
+    let (i18n, _) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.closed\tWenn {app} zu ist\n".into())], &["de"]);
+    let lang = i18n.from_code("de").expect("German is available");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build();
+    let setting = || PageSetting::new("export.closed", Word::keyed("trial.closed", "When {app} is closed")).app("Trial");
+    let found = |custom: bool| {
+        let doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes");
+        let doc = doc.pages(vec![PageInfo::new("export", "Export").settings([setting()])]);
+        let mut doc = if custom { doc.custom_page("export") } else { doc };
+        doc.relabel(&host);
+        let matcher = Matcher::new(&Folder::new("de"), "wenn trial");
+        let pages = PreferencesModel::pages(&doc);
+        assert_eq!(list_pages(&pages, &matcher).len(), usize::from(custom), "the page is listed with its setting");
+        results(&pages, &matcher, str::cmp).into_iter().map(|found| (found.key, found.label)).collect::<Vec<_>>()
+    };
+    assert_eq!(found(true), [("export.closed".to_owned(), "Wenn Trial zu ist".to_owned())]);
+    assert!(found(false).is_empty());
 }

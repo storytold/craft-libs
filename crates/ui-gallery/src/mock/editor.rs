@@ -80,9 +80,9 @@ impl<'a> EditorMock<'a> {
         let window = WindowKey::new(format!("mock-{:x}-{}", ui.scope_id().value(), label.as_str()));
         let shell = AppShell::embedded(window)
             .screen_mode(screen_mode)
-            .title_bar_if(true, |ui, _, state: &mut MockState| title_bar(ui, state))
-            .options_bar(true, |ui, _, state: &mut MockState| options_bar(ui, state))
-            .status(true, |ui, _, state: &mut MockState| status_bar(ui, state))
+            .title_bar_if(true, |_| None, |ui, _, state: &mut MockState| title_bar(ui, state))
+            .options_bar(true, |_| None, |ui, _, state: &mut MockState| options_bar(ui, state))
+            .status(true, |_| None, |ui, _, state: &mut MockState| status_bar(ui, state))
             .body_label(label)
             .body(|ui, cx, state: &mut MockState| body(ui, cx, state));
         match at {
@@ -103,6 +103,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, state: &mut MockState) {
             slots: &state.slots,
             last_used: &mut state.last_used,
             picked: None,
+            opacity: &mut state.opacity,
+            hardness: &mut state.hardness,
         };
         // The mock app is a preview inside the gallery's page: its floats stay in it.
         let mut area =
@@ -287,6 +289,17 @@ fn title_bar(ui: &mut Ui, state: &MockState) {
 fn options_bar(ui: &mut Ui, state: &MockState) {
     let colors = state.colors;
     let _ = Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+        #[cfg(feature = "color-ui")]
+        {
+            use craft_color_ui::ui::{PairWell, SwatchPair, Well};
+            let well = |label: &'static str, rgb: u32| {
+                let channel = |shift: u32| f32::from(((rgb >> shift) & 0xFF) as u8) / 255.0;
+                PairWell::new(label, craft_theme::Srgba::rgb(channel(16), channel(8), channel(0)))
+            };
+            let wells = [well("Foreground colour", colors.foreground), well("Background colour", colors.background)];
+            let _ = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        }
+        #[cfg(not(feature = "color-ui"))]
         Text::new(format!("Foreground #{:06X}   Background #{:06X}", colors.foreground, colors.background)).show(ui);
     });
 }
@@ -309,7 +322,7 @@ fn status_bar(ui: &mut Ui, state: &mut MockState) {
             Link::new(words.cpu_rendering.clone()).tone(Tone::Warn).show(ui);
         })
         .show(ui, |ui, _| {
-            chosen = StatusReadout::new(craft_ui::contract::bind_tracked!(document.view), document.size, *status_item, &values).show(ui).item;
+            chosen = StatusReadout::new(craft_ui::contract::bind_tracked!(document.view => zoom), document.size, *status_item, &values).show(ui).item;
             Divider::vertical().show(ui);
             Text::new(words.color_mode.clone()).show(ui);
             Divider::vertical().show(ui);

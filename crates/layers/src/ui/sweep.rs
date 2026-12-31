@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, GestureId, Mixed};
+use craft_keymap::Mods;
 use craft_ui::contract::{SweepApply, SweepStep, ToggleEdit};
 
 /// The cells of a sweep over `column` as events in `out`. The cells of one sweep are `Update`s of the gesture of its
 /// first, opened by a `Begin` and closed by one `Commit` on release; the cells of one pass share one event, in the order
 /// crossed. An Escape reports the cells as one `Cancel` of that gesture with the state each had before; a `Cancel` joins
-/// the last event only when its `before` equals that event's. A plain press is a `Set`. Alt on the first press of a
-/// show-only column shows only that row and drops the rest of the sweep.
+/// the last event only when its `before` equals that event's. A plain press is a `Set`, and the cells a column's key
+/// flips are one. Alt on the first press of a show-only column shows only that row and drops the rest of the sweep.
 pub(crate) fn sweep_events<K: Clone, C: Copy + PartialEq, O: SweepOut<K, C>>(
     sweep: &mut SweepApply,
     column: C,
@@ -63,6 +64,7 @@ pub(crate) fn sweep_events<K: Clone, C: Copy + PartialEq, O: SweepOut<K, C>>(
             push_cell(out, Some(gesture), cell.key, column, edit);
         }
         SweepStep::UndoShowOnly(cell) => out.undo_show_only(cell.key),
+        SweepStep::Claimed(cell) => out.claimed(cell.key, column, cell.mods),
         _ => {}
     }
 }
@@ -84,6 +86,12 @@ pub(crate) trait SweepOut<K, C> {
     fn undo_show_only(&mut self, key: K) {
         let _ = key;
     }
+
+    /// A first press on `key` in `column` with the claimed `mods` held: it belongs to the host and flips nothing. A
+    /// column that claims no modifiers never gives it.
+    fn claimed(&mut self, key: K, column: C, mods: Mods) {
+        let _ = (key, column, mods);
+    }
 }
 
 /// The gesture of the sweep of `column` that this pass already closed, for the cells of its release or cancel that come
@@ -95,10 +103,9 @@ fn closing_gesture<K, C: Copy + PartialEq, O: SweepOut<K, C>>(out: &mut O, colum
 }
 
 /// Adds `key` to the last toggle event when it is the same kind of the same gesture in the same column, and starts a
-/// new event otherwise. Events with no gesture (a plain press) never merge.
+/// new event otherwise. The cells a column's key flips have no gesture: their `Set`s to one value share one event.
 fn push_cell<K, C: Copy + PartialEq, O: SweepOut<K, C>>(out: &mut O, gesture: Option<GestureId>, key: K, column: C, edit: EditEvent<bool>) {
     if let Some((last, joined, rows)) = out.last_toggle()
-        && gesture.is_some()
         && last == column
         && joined.id() == gesture
         && joins(joined, &edit)
@@ -109,10 +116,11 @@ fn push_cell<K, C: Copy + PartialEq, O: SweepOut<K, C>>(out: &mut O, gesture: Op
     out.push_toggle(vec![key], column, edit);
 }
 
-/// Whether `edit` can share one event with `last`: the same kind, and for a `Cancel` the same state to go back to,
-/// since one event carries one `before` for all its rows.
+/// Whether `edit` can share one event with `last`: the same kind, for a `Cancel` the same state to go back to and for a
+/// `Set` the same new state, since one event carries one of each for all its rows.
 fn joins(last: &EditEvent<bool>, edit: &EditEvent<bool>) -> bool {
     match (last, edit) {
+        (EditEvent::Set { after: was, .. }, EditEvent::Set { after, .. }) => was == after,
         (EditEvent::Cancel { before: was, .. }, EditEvent::Cancel { before, .. }) => was == before,
         _ => std::mem::discriminant(last) == std::mem::discriminant(edit),
     }

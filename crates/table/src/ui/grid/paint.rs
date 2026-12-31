@@ -5,7 +5,7 @@ use craft_behavior::{
     CursorIcon, HitLevel, HitPriority, Metrics, PartKey, Positions, Proposal, RowAt, ScrollPos, SelectionModel as _, Sense, TextPos,
 };
 use craft_theme::ControlSize;
-use craft_ui::contract::{Access, Cx, Focus as _, Name, PaintUi, PartsCx, Remember as _, Role, Styled as _};
+use craft_ui::contract::{Access, Component as _, Cx, Focus as _, Name, PaintUi, PartsCx, Remember as _, Role, Styled as _};
 use craft_ui::primitives::{
     Dashes, Draw, EditorLine, EditorPurpose, EditorRun, EditorState, HAlign, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun,
 };
@@ -15,15 +15,15 @@ use craft_ui::style::{Flags, State, StateMix, StateSet, Stateful, StyleColor, St
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 use super::editor::{EditState, Mode};
-use super::row::CellPaint;
+use super::row::{CellPaint, GridRow, GridRowStyleKey};
 use super::{
-    CellAt, CellGrid, CellGridStyle, CellGridStyleKey, CellGridWords, CellRange, CellSelection, ColumnFilter, GridLayout, GridModel, SheetGeometry,
-    SheetMetrics,
+    CellAt, CellGrid, CellGridStyle, CellGridStyleKey, CellGridWords, CellRange, CellSelection, ColumnEdges, ColumnFilter, GridLayout, GridModel,
+    SheetGeometry, SheetMetrics,
 };
 use super::{digits_of, edges, header_insets, row_digits};
 use crate::ui::error_tag::ErrorTag;
 use crate::ui::filter::FilterButton;
-use crate::ui::outline::{self, OutlineBand};
+use crate::ui::outline::{self, OutlineBand, OutlineBandStyleKey};
 
 pub(super) const EDITOR: PartKey = PartKey::new("editor");
 pub(super) const COLUMN: PartKey = PartKey::new("column_header");
@@ -61,7 +61,9 @@ pub(super) fn style(cx: &StyleCx<'_>, key: CellGridStyleKey) -> CellGridStyle {
     // Headers are a small control high at every density, as a spreadsheet's are.
     let sheet = SheetMetrics::new(cx.control_of(ControlSize::Sm).height, cx.text_width(TypeRole::Label, "0"), control.pad_x);
     let zoom = f32::from(key.percent) / 100.0;
-    let bands = outline::bands(key.levels, key.headings, zoom, cx.tokens.size.icon.sm, cx.tokens.space.gap.tight);
+    let band = cx.adjusted_style(OutlineBand::style(cx, OutlineBandStyleKey));
+    let bands = outline::bands(key.levels, key.headings, zoom, band.lane, band.inset);
+    let row = cx.adjusted_style(GridRow::style(cx, GridRowStyleKey));
     let c = &cx.tokens.color;
     CellGridStyle {
         surface: cx.text_well(),
@@ -69,15 +71,15 @@ pub(super) fn style(cx: &StyleCx<'_>, key: CellGridStyleKey) -> CellGridStyle {
         metrics: Metrics::new().padding(header_insets(sheet, key.headings, zoom, digits_of(0), bands)),
         sheet,
         bands,
-        background: cx.color(c.surface.background),
+        background: row.background,
         header: Stateful::new(cx.color(c.surface.chrome)).when(Flags::SELECTED, cx.color(c.state.selected)),
         header_text: Stateful::new(cx.color(c.text.muted)).when(Flags::SELECTED, cx.color(c.text.on_selected)),
         freeze_line: cx.color(c.line.border),
-        accent: cx.color(c.accent.solid),
+        accent: cx.color(c.accent.indicator),
         accent_bar: cx.tokens.stroke.thick,
         preview: cx.color(c.text.muted),
-        tint: super::row::cell_tint(cx),
-        handle_fill: cx.color(c.accent.solid),
+        tint: row.tint,
+        handle_fill: cx.color(c.accent.indicator),
         handle_ring: cx.color(c.surface.background),
         edit_fill: cx.color(c.surface.raised),
         edit_edge: cx.color(c.line.focus),
@@ -185,13 +187,40 @@ impl CellGrid<'_> {
         Rect::from_center_size(corner, Vec2::splat(size))
     }
 
+    /// Whether the columns' resize edges are declared and pressed: on the headers, or also over the cells.
+    pub(super) fn shows_column_edges(&self) -> bool {
+        self.headings || self.column_edges == ColumnEdges::Cells
+    }
+
+    /// Declares each column's end edge once: from the header's top (the cells' top without headings) down to the
+    /// header's bottom, or with [`ColumnEdges::Cells`] to the last visible row's bottom.
+    fn declare_column_edges(&self, geometry: &SheetGeometry, columns: &[u32], rows: &[u32], cx: &mut PartsCx<'_, Self>) {
+        let cells = geometry.cells();
+        let reach = craft_behavior::hit::LINE_REACH;
+        let rtl = geometry.right_to_left();
+        let rows_bottom =
+            rows.last().map_or(cells.top(), |&row| (geometry.y(row) + geometry.rows().size(row) as f32 * geometry.zoom()).min(cells.bottom()));
+        for &column in columns {
+            let header = Self::column_header(geometry, column);
+            let top = if self.headings { header.top() } else { cells.top() };
+            let bottom = if self.column_edges == ColumnEdges::Cells { rows_bottom } else { header.bottom() };
+            let x = if rtl { header.left() } else { header.right() };
+            let edge = Rect::from_min_max(Pos2::new(x - reach, top), Pos2::new(x + reach, bottom.max(top)));
+            cx.part(COLUMN_EDGE.at(u64::from(column)), edge)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
+                .priority(HitPriority::new(HitLevel::Body, 1))
+                .cursor(CursorIcon::ResizeColumn)
+                .over()
+                .pointer_only("Column width is set from the app's menu");
+        }
+    }
+
     /// Declares the grid's own parts: header cells, edges, corner, fill handle, range border and the editor.
     pub(super) fn declare_parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let geometry = self.geometry_for(rect, cx.offset(), cx.flow.is_rtl(), cx.style);
         let (columns, rows) = Self::visible_lines(&geometry);
         let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS;
         let reach = craft_behavior::hit::LINE_REACH;
-        let rtl = geometry.right_to_left();
         let marks = Marks::of(&self.snapshot, geometry.rows().count(), geometry.columns().count());
         let flags = |held: Option<bool>| if held.is_some() { Flags::SELECTED } else { Flags::empty() };
         if self.headings {
@@ -205,14 +234,6 @@ impl CellGrid<'_> {
                     .over()
                     .flags(flags(Marks::of_line(&marks.columns, column)))
                     .pointer_only("Select the column is Cmd+Space");
-                let end = if rtl { header.left_center() } else { header.right_center() };
-                let edge = Rect::from_center_size(end, Vec2::new(reach * 2.0, header.height()));
-                cx.part(COLUMN_EDGE.at(u64::from(column)), edge)
-                    .sense(Sense::CLICK | Sense::DRAG)
-                    .priority(HitPriority::new(HitLevel::Body, 1))
-                    .cursor(CursorIcon::ResizeColumn)
-                    .over()
-                    .pointer_only("Column width is set from the app's menu");
             }
             for &row in &rows {
                 let header = Self::row_header(&geometry, row);
@@ -223,12 +244,15 @@ impl CellGrid<'_> {
                     .pointer_only("Select the row is Shift+Space");
                 let edge = Rect::from_center_size(header.center_bottom(), Vec2::new(header.width(), reach * 2.0));
                 cx.part(ROW_EDGE.at(u64::from(row)), edge)
-                    .sense(Sense::CLICK | Sense::DRAG)
+                    .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeVertical)
                     .over()
                     .pointer_only("Row height is set from the app's menu");
             }
+        }
+        if self.shows_column_edges() {
+            self.declare_column_edges(&geometry, &columns, &rows, cx);
         }
         let selection = self.snapshot.clone();
         if let Some(range) = selection.current() {
@@ -283,13 +307,13 @@ impl CellGrid<'_> {
             }
             let Some(pane) = geometry.range_panes(&CellRange::cell(cell)).first().map(|pane| geometry.mirror_rect(*pane)) else { continue };
             let rect = geometry.mirror_rect(geometry.cell_rect(cell));
-            let size = cx.child(filter_key(cell), &mut filter_button(self.model, filter), Proposal::Ideal);
+            let size = cx.built_child(filter_key(cell), filter_button(self.model, filter), Proposal::Ideal);
             let size = Vec2::new(size.x, size.y.min(rect.height()));
             let x = if rtl { rect.left() + inset } else { rect.right() - inset - size.x };
             chrome.filters.push((at, Rect::from_min_size(Pos2::new(x, rect.center().y - size.y / 2.0), size), pane));
         }
         if let Some(problem) = &self.error_tag {
-            let size = cx.child(TAG_KEY, &mut ErrorTag::new(problem.problem.clone(), problem.fixes), Proposal::Ideal);
+            let size = cx.built_child(TAG_KEY, ErrorTag::new(problem.problem.clone(), problem.fixes), Proposal::Ideal);
             let cell = geometry.cell_rect(problem.cell);
             let before = cell.left() - size.x - inset;
             let left = if before >= geometry.cells().left() { before } else { cell.right() + inset };
@@ -373,7 +397,9 @@ impl CellGrid<'_> {
                 Some(cell) if open => self.paint_editor(&draw, cx, &editing, geometry.mirror_rect(geometry.cell_rect(cell))),
                 _ => {
                     let lead = selection.active().map_or(Rect::NOTHING, |cell| geometry.mirror_rect(geometry.cell_rect(*cell)));
-                    cx.editor_state(EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0)));
+                    let state = EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0));
+                    // Composing text opens a cell, so a composition that runs with none open has ended here.
+                    cx.editor_state(state.marked(false));
                 }
             }
         }
@@ -506,8 +532,7 @@ impl CellGrid<'_> {
         let lines = [EditorLine::new(&text, line, line.top() + layout.first_baseline, &runs)];
         let mut state = EditorState::new(Rect::from_min_size(top, Vec2::new(0.0, line.height())), &lines, at);
         state.selection = editing.draft.selection();
-        state.composing = editing.draft.composing();
-        cx.editor_state(state);
+        cx.editor_state(state.marked(editing.draft.composing()));
     }
 
     /// Shows the filter buttons, the error tag and the outline band over the sheet.

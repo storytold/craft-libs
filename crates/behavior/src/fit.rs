@@ -1,6 +1,7 @@
-//! The fit rules: which tabs, bar items or titles stay in a strip and which go to an overflow menu. [`fit`] and
-//! [`fit_whole`] assign tab widths (tabs shrink before they overflow, or keep their width); [`fit_items`] shortens
-//! items that have a short form, then drops command items and titles from the end. All of them read no egui types.
+//! The fit rules: which tabs, bar items or titles stay in a strip and which go to an overflow menu. [`fit`],
+//! [`fit_each`] and [`fit_whole`] assign tab widths (tabs shrink before they overflow, or keep their width); [`fit_items`] shortens
+//! items that have a short form, in the order their host ranks, and drops command items and titles from the end.
+//! All of them read no egui types.
 
 /// Tabs visible on a strip and tabs that need an overflow menu, all in original order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,10 +51,10 @@ pub fn fit(natural: &[f32], selected: usize, available: f32, minimum_width: f32,
     }
     let floor = |w: f32| w.min(minimum_width);
     if keep_selected {
-        return fit_keeping_selected(&natural, selected, available, minimum_width, overflow_width);
+        return fit_keeping_selected(&natural, &vec![minimum_width; natural.len()], selected, available, overflow_width);
     }
     if natural.iter().map(|&w| f64::from(floor(w))).sum::<f64>() <= f64::from(available) {
-        return TabFit { shown: squeeze(&natural, &all, available, minimum_width), ..Default::default() };
+        return TabFit { shown: squeeze(&natural, &all, available, &vec![minimum_width; natural.len()]), ..Default::default() };
     }
     let overflow_width = tab_extent(overflow_width).min(available);
     let budget = available - overflow_width;
@@ -71,18 +72,34 @@ pub fn fit(natural: &[f32], selected: usize, available: f32, minimum_width: f32,
         }
     }
     let (shown, overflow): (Vec<usize>, Vec<usize>) = all.into_iter().partition(|&i| keep.get(i).copied().unwrap_or(false));
-    let shown = squeeze(&natural, &shown, budget, minimum_width);
+    let shown = squeeze(&natural, &shown, budget, &vec![minimum_width; natural.len()]);
     TabFit { shown, overflow, overflow_width }
 }
 
-/// [`fit`] with the selected tab at its natural width: the others squeeze beside it, then overflow from the end.
-fn fit_keeping_selected(natural: &[f32], selected: usize, available: f32, minimum_width: f32, overflow_width: f32) -> TabFit {
+/// [`fit`] with `keep_selected`, each tab with a least width of its own: tab `i` shrinks no further than
+/// `min(natural[i], minimums[i])`. A tab past the end of `minimums` keeps its natural width. Dimensions are sanitized
+/// as in [`fit`], and the shown widths plus `overflow_width` never exceed the sanitized available width.
+pub fn fit_each(natural: &[f32], minimums: &[f32], selected: usize, available: f32, overflow_width: f32) -> TabFit {
+    let available = tab_extent(available);
+    let natural: Vec<f32> = natural.iter().map(|&w| tab_extent(w)).collect();
+    if natural.iter().map(|&w| f64::from(w)).sum::<f64>() <= f64::from(available) {
+        return TabFit { shown: natural.into_iter().enumerate().collect(), ..Default::default() };
+    }
+    let minimums: Vec<f32> = natural.iter().enumerate().map(|(i, &width)| minimums.get(i).map_or(width, |&least| tab_extent(least))).collect();
+    fit_keeping_selected(&natural, &minimums, selected, available, overflow_width)
+}
+
+/// [`fit`] with the selected tab at its natural width: the others squeeze beside it, each down to its own of
+/// `minimums`, then overflow from the end.
+fn fit_keeping_selected(natural: &[f32], minimums: &[f32], selected: usize, available: f32, overflow_width: f32) -> TabFit {
     let selected = selected.min(natural.len().saturating_sub(1));
-    let floor = |i: usize| natural.get(i).copied().unwrap_or(0.0).min(minimum_width);
+    let floor = |i: usize| natural.get(i).copied().unwrap_or(0.0).min(minimums.get(i).copied().unwrap_or(0.0));
     let others: Vec<usize> = (0..natural.len()).filter(|&i| i != selected).collect();
     let pinned = natural.get(selected).copied().unwrap_or(0.0);
     let floors: f64 = others.iter().map(|&i| f64::from(floor(i))).sum();
-    let (kept, room, overflow_width) = if floors + f64::from(pinned) <= f64::from(available) {
+    // A lone tab never reserves a button: with no other tab there is nothing for its menu to hold, however narrow the
+    // room.
+    let (kept, room, overflow_width) = if others.is_empty() || floors + f64::from(pinned) <= f64::from(available) {
         (others, available - pinned, 0.0)
     } else {
         let overflow_width = tab_extent(overflow_width).min(available);
@@ -97,7 +114,7 @@ fn fit_keeping_selected(natural: &[f32], selected: usize, available: f32, minimu
             .collect();
         (kept, room, overflow_width)
     };
-    let squeezed = squeeze(natural, &kept, room, minimum_width);
+    let squeezed = squeeze(natural, &kept, room, minimums);
     let pinned = pinned.min(available - overflow_width);
     let mut shown = Vec::with_capacity(squeezed.len() + 1);
     let mut overflow = Vec::new();
@@ -175,10 +192,14 @@ pub fn fit_whole(natural: &[f32], selected: usize, kept: &[bool], available: f32
     TabFit { shown, overflow, overflow_width }
 }
 
-fn squeeze(natural: &[f32], indices: &[usize], total: f32, minimum: f32) -> Vec<(usize, f32)> {
+/// The widths of the tabs `indices` in `total` points: the widest shrink first to a common cap, none below its own of
+/// `minimums`.
+fn squeeze(natural: &[f32], indices: &[usize], total: f32, minimums: &[f32]) -> Vec<(usize, f32)> {
     let width = |i: usize| natural.get(i).copied().unwrap_or(0.0);
-    let sum_at = |cap: f32| indices.iter().map(|&i| f64::from(width(i).min(cap.max(width(i).min(minimum))))).sum::<f64>();
-    let (mut lo, mut hi) = (minimum, indices.iter().map(|&i| width(i)).fold(minimum, f32::max));
+    let floor = |i: usize| width(i).min(minimums.get(i).copied().unwrap_or(0.0));
+    let sum_at = |cap: f32| indices.iter().map(|&i| f64::from(width(i).min(cap.max(floor(i))))).sum::<f64>();
+    let least = indices.iter().map(|&i| floor(i)).fold(f32::INFINITY, f32::min);
+    let (mut lo, mut hi) = (if least.is_finite() { least } else { 0.0 }, indices.iter().map(|&i| width(i)).fold(0.0, f32::max));
     if sum_at(hi) > f64::from(total) {
         for _ in 0..32 {
             let mid = lo + (hi - lo) * 0.5;
@@ -198,7 +219,7 @@ fn squeeze(natural: &[f32], indices: &[usize], total: f32, minimum: f32) -> Vec<
             let natural = width(i);
             // Also handles a selected tab whose minimum alone exceeds the budget, and prevents
             // accumulated floating-point rounding from placing the overflow button past the end.
-            let width = natural.min(lo.max(natural.min(minimum))).min(remaining);
+            let width = natural.min(lo.max(floor(i))).min(remaining);
             remaining = (remaining - width).max(0.0);
             (i, width)
         })
@@ -230,17 +251,37 @@ pub struct FitItem {
     pub keep: FitKeep,
     /// The extent of the item's shorter form, if it has one.
     pub short: Option<f32>,
+    /// The rank of the item's short form: lower ranks shorten first, and equal ranks shorten the last item first.
+    pub short_order: u16,
+    /// Whether the item keeps its full form until no more free items can leave.
+    pub short_late: bool,
 }
 
 impl FitItem {
     /// An item `extent` long in `section`.
     pub const fn new(extent: f32, section: u16, keep: FitKeep) -> Self {
-        FitItem { extent, section, keep, short: None }
+        FitItem { extent, section, keep, short: None, short_order: 0, short_late: false }
     }
 
-    /// The item with a shorter form `extent` long, which it takes before any free item leaves.
+    /// The item with a shorter form `extent` long, which it takes before any free item leaves unless it is late.
+    /// An item marked [`FitItem::short_late`] takes that form only after no free item is left to leave.
     pub const fn short(mut self, extent: f32) -> Self {
         self.short = Some(extent);
+        self
+    }
+
+    /// The item with its short form ranked `order`: lower ranks shorten first, and the last item of a rank first.
+    /// Every item ranks 0 by default.
+    pub const fn short_order(mut self, order: u16) -> Self {
+        self.short_order = order;
+        self
+    }
+
+    /// The item takes its short form only after every free item that can leave has left.
+    /// The other items go to the overflow menu before this one shortens. A free item with a late short form leaves
+    /// in its turn instead.
+    pub const fn short_late(mut self) -> Self {
+        self.short_late = true;
         self
     }
 }
@@ -277,11 +318,13 @@ pub fn run_extent(items: &[FitItem], shown: &[bool], gap: f64, section_gap: f64)
 }
 
 /// Decides which items stay in a strip `available` long. Everything fits and no item is `Menu`: all items show.
-/// Otherwise the `Menu` items are in the menu, and the items with a [`FitItem::short`] form take it first, the last
-/// one first, until the run fits (listed in [`Fit::short`]); a `Pinned` item shortens as a `Free` one does. Only then
-/// does the last `Free` item leave, one at a time, until the rest and an overflow control `overflow_extent` long,
-/// set off by `gap`, fit; `Pinned` items stay even when they alone are longer than `available`. Items that leave are
-/// never listed as short. Negative and non-finite lengths count as zero.
+/// Otherwise the `Menu` items are in the menu, and the items with a [`FitItem::short`] form take it first, lowest
+/// [`FitItem::short_order`] first and the last item of a rank first, until the run fits (listed in [`Fit::short`]); a
+/// `Pinned` item shortens as a `Free` one does. Only then does the last `Free` item leave, one at a time, until the
+/// rest and an overflow control `overflow_extent` long, set off by `gap`, fit. When no `Free` item is left to go, the
+/// items marked [`FitItem::short_late`] take their short forms in the same order; items that left do not come back.
+/// `Pinned` items stay even when they alone are longer than `available`. Items that leave are never listed as short.
+/// Negative and non-finite lengths count as zero.
 pub fn fit_items(items: &[FitItem], available: f32, gap: f32, section_gap: f32, overflow_extent: f32) -> Fit {
     let (available, gap, section_gap, overflow_extent) =
         (item_extent(available), item_extent(gap), item_extent(section_gap), item_extent(overflow_extent));
@@ -302,19 +345,27 @@ pub fn fit_items(items: &[FitItem], available: f32, gap: f32, section_gap: f32, 
     // The shadow run holds each item at the extent it takes: shortened items at their `short` extent.
     let mut run: Vec<FitItem> = items.to_vec();
     let mut short = vec![false; items.len()];
-    while !fits(&run, &shown) {
-        let Some(last) = (0..items.len()).rev().find(|&at| shown[at] && !short[at] && items[at].short.is_some()) else {
-            break;
-        };
-        short[last] = true;
-        if let (Some(item), Some(extent)) = (run.get_mut(last), items[last].short) {
-            item.extent = extent;
+    // Takes the short forms of the shown items with this `late` mark, lowest rank first and the last item of a rank
+    // first (`min_by_key` keeps the first minimum, which is the last index in a reversed scan), until the run fits.
+    let shorten = |late: bool, run: &mut [FitItem], short: &mut [bool], shown: &[bool]| {
+        while !fits(run, shown) {
+            let next = (0..items.len())
+                .rev()
+                .filter(|&at| shown[at] && !short[at] && items[at].short.is_some() && items[at].short_late == late)
+                .min_by_key(|&at| items[at].short_order);
+            let Some(next) = next else { break };
+            short[next] = true;
+            if let (Some(item), Some(extent)) = (run.get_mut(next), items[next].short) {
+                item.extent = extent;
+            }
         }
-    }
+    };
+    shorten(false, &mut run, &mut short, &shown);
     while !fits(&run, &shown) {
         let Some(last) = (0..items.len()).rev().find(|&at| shown[at] && items[at].keep == FitKeep::Free) else { break };
         shown[last] = false;
     }
+    shorten(true, &mut run, &mut short, &shown);
     let (kept, left): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(|&at| shown[at]);
     let short = kept.iter().copied().filter(|&at| short[at]).collect();
     Fit { shown: kept, overflow: left, short }

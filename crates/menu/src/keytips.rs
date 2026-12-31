@@ -25,15 +25,16 @@ const ESCAPE: Chord = Chord::plain(Key::Escape);
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct KeytipsStyle {
-    /// The room around a badge's letters; its top is also a badge's inset from its control's corner.
+    /// The padding around a badge's letters; its top is also a badge's inset from its control's corner. The rest has
+    /// no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A badge: the accent fill, with the ring that parts it from the control under it. Not the component's root
     /// surface, which would fill the whole area the keytips show over.
-    badge: SurfaceLook,
+    pub badge: SurfaceLook,
     /// The badge letters.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// What the keys are on.
@@ -160,6 +161,10 @@ pub struct Keytips<'a> {
     /// app records (a quick access toolbar in the title bar).
     #[prop]
     places: &'a [Arc<inspect::Recorded>],
+    /// Whether the keytips react to the keys at all ([`Keytips::new`]). Kept apart from the contract's enabled state:
+    /// a disabled component takes a press and keeps the focus where it was, which over the whole window would take
+    /// every press and every focus change from the controls under it.
+    on: bool,
     /// The state this pass ends with.
     state: State,
     /// Each badge of this pass with the rect of the control it sits on, in this component's layer.
@@ -169,9 +174,10 @@ pub struct Keytips<'a> {
 
 impl<'a> Keytips<'a> {
     /// Keytips that react to the keys when `enabled`. An app that shows an in-window menu bar passes `false`: that
-    /// bar takes Alt and F10.
+    /// bar takes Alt and F10. Off, the keytips show nothing, claim no key and take no press or focus, so the controls
+    /// under them work as without them.
     pub fn new(enabled: bool) -> Self {
-        let keytips = Keytips {
+        Keytips {
             common: Common::new(),
             tabs: &[],
             controls: &[],
@@ -179,11 +185,11 @@ impl<'a> Keytips<'a> {
             digits: &[],
             reserved: &[],
             places: &[],
+            on: enabled,
             state: State::default(),
             badges: Vec::new(),
             reported: Reported::default(),
-        };
-        craft_ui::contract::Props::enabled(keytips, enabled)
+        }
     }
 
     /// Shows the badges and reads the keys. Show it after the regions it places badges on, in a `Ui` that covers
@@ -374,13 +380,13 @@ impl Component for Keytips<'_> {
     fn style(cx: &StyleCx<'_>, _: KeytipsStyleKey) -> KeytipsStyle {
         let colors = &cx.tokens.color;
         let pad = cx.tokens.space.pad.chip;
-        let badge = SurfaceLook::new(Stateful::new(cx.color(colors.accent.solid)))
+        let badge = SurfaceLook::new(Stateful::new(cx.color(colors.accent.fill)))
             .radius(UiTokens::corner(cx.tokens.shape.radius.sm))
             .border(Stateful::new(cx.color(colors.overlay.halo)), cx.tokens.stroke.thin);
         KeytipsStyle {
             metrics: Metrics::new().padding(Insets::new(pad, pad, pad, pad)),
             badge,
-            text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.on_accent))),
+            text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.on_accent_fill))),
         }
     }
 
@@ -396,7 +402,7 @@ impl Component for Keytips<'_> {
     /// a second pass of the frame keeps the state the first one wrote and reports nothing new.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let ctx = cx.response.ctx.clone();
-        if !cx.resolved.enabled || suppressed(&ctx) {
+        if !self.on || !cx.resolved.enabled || suppressed(&ctx) {
             *cx.memory::<State>() = State::default();
             return;
         }
@@ -459,7 +465,7 @@ impl Component for Keytips<'_> {
         let color = cx.resolve(&style.text.color);
         let at_rest = StateSet::default();
         for (control, badge) in &self.badges {
-            let run = TextRun::new(badge.clone()).role(style.text.role).color(color);
+            let run = TextRun::new(badge.clone()).look(&style.text).color(color);
             let layout = draw.layout(&run, f32::INFINITY);
             let rect = badge_rect(*control, layout.size(), style.metrics.padding, rtl);
             draw.surface_look(rect, &style.badge, &at_rest);

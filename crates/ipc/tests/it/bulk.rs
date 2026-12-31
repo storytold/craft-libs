@@ -5,8 +5,8 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -48,6 +48,8 @@ impl Activate for NoActivate {
 struct FakeSource {
     epoch: AtomicU64,
     closed: Mutex<Vec<String>>,
+    /// Signaled by every `close`.
+    closing: Condvar,
 }
 
 /// One row holds `W` pixels: 4 bytes each in rgba8, 8 bytes each in rgba16f.
@@ -82,6 +84,17 @@ impl FrameSource for FakeSource {
 
     fn close(&self, spec: &FrameSpec) {
         self.closed.lock().unwrap().push(spec.link_id.clone());
+        self.closing.notify_all();
+    }
+}
+
+impl FakeSource {
+    /// Wait until the source has closed a link. The timeout only keeps a broken build from
+    /// hanging the test run.
+    fn wait_closed(&self) {
+        let closed = self.closed.lock().unwrap();
+        let (_closed, waited) = self.closing.wait_timeout_while(closed, Duration::from_secs(60), |closed| closed.is_empty()).unwrap();
+        assert!(!waited.timed_out(), "the source never closed the link");
     }
 }
 
@@ -99,7 +112,7 @@ fn boot(epoch: u64) -> Rig {
     let serial = NEXT_RIG.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("cl-blk-{}-{serial}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let source = Arc::new(FakeSource { epoch: AtomicU64::new(epoch), closed: Mutex::new(Vec::new()) });
+    let source = Arc::new(FakeSource { epoch: AtomicU64::new(epoch), closed: Mutex::new(Vec::new()), closing: Condvar::new() });
     let tickets = Arc::new(FrameTickets::new(Arc::clone(&source) as Arc<dyn FrameSource>));
     let server = Server::start(ServerConfig {
         app: "ec".into(),
@@ -114,14 +127,6 @@ fn boot(epoch: u64) -> Rig {
     .unwrap();
     let record = server.record().clone();
     Rig { _tmp: Tmp(path), server, record, source, tickets }
-}
-
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 fn socket_of(record: &InstanceRecord) -> PathBuf {
@@ -178,7 +183,7 @@ fn a_ticket_is_refused_after_its_control_connection_closes() {
     live.request(0.0, 1, None).unwrap();
     assert_eq!(rig.tickets.open_tickets(), 1);
     drop(control);
-    wait_for("source.close", || !rig.source.closed.lock().unwrap().is_empty());
+    rig.source.wait_closed();
     assert_eq!(rig.tickets.open_tickets(), 0);
     assert!(live.request(0.0, 1, None).is_err(), "an attached connection must lose its frames");
     let again = BulkClient::attach(&rig.record, &ticket.ticket);
@@ -200,7 +205,7 @@ fn bulk_attach_must_be_first_and_the_ticket_must_exist() {
 
 fn raw_attach(rig: &Rig, ticket: &str) -> UnixStream {
     let mut stream = UnixStream::connect(socket_of(&rig.record)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     wire::write_line(&mut stream, &json!({"id": 0, "method": "auth", "params": {"token": rig.record.token}})).unwrap();
     read_line(&mut stream);
     wire::write_line(&mut stream, &json!({"id": 1, "method": "bulk.attach", "params": {"ticket": ticket}})).unwrap();
@@ -318,7 +323,9 @@ fn oversized_or_inconsistent_replies_are_rejected_by_the_client() {
     let short_payload = cfrm(&good, 47, &[1u8; 47]);
     let narrow = cfrm(&json!({"req": 1, "epoch": 1, "w": 4, "h": 3, "stride": 1, "format": "rgba8_premul", "render_ms": 1.0}), 3, &[1u8; 3]);
     let wrong_req = cfrm(&json!({"req": 99, "epoch": 1, "w": 4, "h": 3, "stride": 16, "format": "rgba8_premul", "render_ms": 1.0}), 48, &[1u8; 48]);
+    let number_as_error = cfrm(&json!({"req": 1, "error": 7}), 0, &[]);
     for (name, bytes, want_too_large) in [
+        ("error", number_as_error, false),
         ("header", huge_header, true),
         ("payload", huge_payload, true),
         ("short", short_payload, false),
@@ -327,7 +334,7 @@ fn oversized_or_inconsistent_replies_are_rejected_by_the_client() {
     ] {
         let (record, handle, _tmp) = fake_server(bytes);
         let mut bulk = BulkClient::attach(&record, &"b".repeat(32)).unwrap();
-        let err = bulk.request(0.0, 0, None).unwrap_err();
+        let err = bulk.request_reply(0.0, 0, None).unwrap_err();
         assert_eq!(matches!(err, LinkError::TooLarge), want_too_large, "{name}: {err:?}");
         handle.join().unwrap();
     }

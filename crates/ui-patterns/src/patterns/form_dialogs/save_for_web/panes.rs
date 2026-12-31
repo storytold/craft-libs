@@ -1,20 +1,53 @@
 //! The panes of Save for Web: the view tabs, the animation row, the zoom row and the preview panes with their captions.
 
 use super::{
-    Animation, Live, MODEM_KBPS, SaveForWebOptions, SaveForWebWords, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
+    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebPixel, WebSlice, WebVariant, WebView, ZOOM_RANGE,
     download_seconds, four_up_variants,
 };
 use crate::buttons::Button;
 use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
 use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::patterns::form_dialogs::{PreviewPane, PreviewState, PreviewView, PreviewZoom};
+use crate::pickers::Select;
 use crate::primitives::{ContentPainterCx, StrokeWidth, TextRun};
-use crate::runtime::env::{Label, Units};
+use crate::runtime::env::{Env, Label, Units};
 use crate::style::TypeRole;
 use craft_behavior::{CanvasTransform, PixelSize};
 use egui::{Pos2, Rect, Ui, Vec2};
+
+// Keep optional pane actions outside the public SaveForWebWords fields.
+craft_ui::words! {
+    /// The action that adopts an alternative preview's settings.
+    struct VariantWords {
+        /// `{pane}` is the name of the alternative preview to adopt.
+        use_variant: template "saveForWeb.useVariant" = "Use {pane} settings";
+    }
+}
+
+craft_ui::words! {
+    /// The readout of the encoded pixel under the pointer, below the panes.
+    struct ReadoutWords {
+        /// Red, green, blue and alpha (0 to 255), the colour as six hexadecimal digits and its colour table entry.
+        readout: template "saveForWeb.pixelReadout" = "R: {r}  G: {g}  B: {b}  Alpha: {alpha}  Hex: {hex}  Index: {index}";
+        /// A value of the readout while the pointer is not over an encoded picture.
+        no_value: "saveForWeb.pixelReadoutNone" = "--";
+    }
+}
+
+/// Whether the zoom row has Preview in Browser.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum BrowserPreview {
+    /// No button.
+    #[default]
+    Hidden,
+    /// The button works.
+    Available,
+    /// The button is disabled and the label is its reason.
+    Unavailable(Label),
+}
 
 /// A pane of the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,6 +73,13 @@ pub(super) struct Panes<'p> {
     pub(super) slices: &'p [WebSlice],
     /// The numbers of the selected slices.
     pub(super) chosen: &'p [u32],
+    /// Whether the zoom row has Preview in Browser.
+    pub(super) browser: &'p BrowserPreview,
+    /// The Download speed of the captions, in Kbps.
+    pub(super) speed: f64,
+    /// How the pane grid takes its room: `Fill` for the height left below the zoom row, `FillWidth` for the height of
+    /// its panes in a body that scrolls as one.
+    pub(super) sizing: Sizing,
 }
 
 /// A click on a slice: its number and whether Shift was held (add to or remove from the selection).
@@ -55,11 +95,21 @@ struct Reported {
     moved: Option<PreviewView>,
     shown: Option<PreviewView>,
     clicked: Option<WebPane>,
+    variant: Option<VariantChoice>,
+    refit: bool,
     slice: Option<SliceClick>,
+    /// The encoded pane under the pointer and the point of its picture there.
+    hovered: Option<(usize, Pos2)>,
 }
 
-/// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice`.
-pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) {
+pub(super) struct VariantChoice {
+    pub index: usize,
+    pub wait_for_refit: bool,
+}
+
+/// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice` and a press of Preview in
+/// Browser sets `browser`. A plain click on a ready 4-Up alternative or its Use settings button returns its variant index.
+pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) -> Option<VariantChoice> {
     let words = panes.words;
     let tabs = [
         Entry::new(WebView::Original, words.original.clone()),
@@ -71,8 +121,8 @@ pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut 
         live.view = view;
     }
     play_row(ui, panes, live);
-    zoom_row(ui, words, panes.hint, live);
-    pane_grid(ui, panes, live, slice);
+    zoom_row(ui, panes, live, browser);
+    pane_grid(ui, panes, live, slice)
 }
 
 /// Play or Pause and the frame readout, for an animation of two frames or more.
@@ -89,9 +139,16 @@ fn play_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live) {
     });
 }
 
-/// Fit, the zoom steps, 100% and the hint, over the one view the panes share.
-fn zoom_row(ui: &mut Ui, words: &SaveForWebWords, hint: &Label, live: &mut Live) {
-    Row::new().id_salt("zoom").show(ui, |ui, _| {
+/// The word of the download speed `kbps`: megabits from 1024 Kbps up.
+fn speed_label(words: &SaveForWebWords, units: &Units, kbps: f64) -> String {
+    let (word, n) = if kbps >= 1024.0 { (&words.speed_mbps, kbps / 1024.0) } else { (&words.speed_kbps, kbps) };
+    word.fill(&[("n", units.number(n, 0..=1).as_str())])
+}
+
+/// Preview controls for the view the panes share, and a separate line for the navigation hint.
+fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool) {
+    let words = panes.words;
+    Row::new().wrap(true).id_salt("zoom").show(ui, |ui, _| {
         if clicked(&Button::new(words.fit.clone()).id_salt("fit").show(ui)) {
             live.shared = PreviewView::fitting().zoom_range(ZOOM_RANGE);
         }
@@ -101,17 +158,36 @@ fn zoom_row(ui: &mut Ui, words: &SaveForWebWords, hint: &Label, live: &mut Live)
         if clicked(&Button::new(words.actual.clone()).id_salt("actual").show(ui)) {
             live.shared = PreviewView::new(CanvasTransform::new(1.0, Vec2::ZERO)).zoom_range(ZOOM_RANGE);
         }
-        Text::new(hint.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        let speeds: Vec<Entry<usize>> =
+            WEB_SPEEDS.iter().enumerate().map(|(at, kbps)| Entry::new(at, Label::from(speed_label(words, panes.units, *kbps)))).collect();
+        let current = WEB_SPEEDS.iter().position(|kbps| *kbps == live.speed).unwrap_or(0);
+        if let Some(at) = Select::new(words.download_speed.clone(), Bind::given(current), &speeds).id_salt("speed").show(ui).value().copied()
+            && let Some(kbps) = WEB_SPEEDS.get(at)
+        {
+            live.speed = *kbps;
+        }
+        if !matches!(panes.browser, BrowserPreview::Hidden) {
+            let mut button = Button::new(words.preview_browser.clone()).id_salt("browser");
+            if let BrowserPreview::Unavailable(reason) = panes.browser {
+                button = button.enabled(false).tooltip(TooltipSpec::new(words.preview_browser.clone()).disabled_text(reason.clone()));
+            }
+            if clicked(&button.show(ui)) {
+                *pressed = true;
+            }
+        }
     });
+    Text::new(panes.hint.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
 }
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
-fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) {
+/// With [`Panes::sizing`] `Fill` the rows share the height the dialog has below the zoom row, and scroll when they do not
+/// fit it.
+fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) -> Option<VariantChoice> {
     let list = live.view.panes();
     let mut reported = Reported::default();
-    Stack::new().id_salt("panes").show(ui, |ui, _| {
+    Stack::new().sizing(panes.sizing).gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
         for (line, row) in list.chunks(2).enumerate() {
-            Row::new().id_salt(line).show(ui, |ui, _| {
+            Row::new().fill().gap(Gap::Stack).id_salt(line).show(ui, |ui, _| {
                 for (at, pane) in row.iter().enumerate() {
                     one_pane(ui, panes, live, *pane, line * 2 + at, &mut reported);
                 }
@@ -120,13 +196,52 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     });
     if let Some(pane) = reported.clicked {
         live.selected = pane;
+        if let Some(pending) = &mut live.pending_variant {
+            pending.select_optimized = false;
+        }
     }
     if reported.slice.is_some() {
         *slice = reported.slice;
     }
-    if let Some(view) = reported.moved.or(reported.shown) {
+    // In a measuring run the panes are not at their size, so what they fitted to it is not what they show.
+    if !crate::runtime::measure::active(ui.ctx())
+        && let Some(view) = reported.moved.or(reported.shown)
+    {
         live.shared = view;
     }
+    if reported.refit {
+        live.pending_variant = None;
+    }
+    readout_row(ui, panes, reported.hovered);
+    reported.variant
+}
+
+/// The readout of the encoded pixel under the pointer: red, green, blue, alpha, hex and colour table entry, each `--`
+/// while the pointer is off every encoded picture (Original included) or the app gave no pixels for the pane. The
+/// entry is `--` for a format without a colour table.
+fn readout_row(ui: &mut Ui, panes: &Panes<'_>, hovered: Option<(usize, Pos2)>) {
+    let pixel = hovered.and_then(|(index, point)| pixel_under(panes, index, point));
+    let words = Env::of(ui).words::<ReadoutWords>();
+    let none = words.no_value.as_str().to_owned();
+    let channel = |at: usize| pixel.map_or_else(|| none.clone(), |pixel| pixel.rgba[at].to_string());
+    let hex = pixel.map_or_else(|| none.clone(), |WebPixel { rgba: [r, g, b, _], .. }| format!("{r:02X}{g:02X}{b:02X}"));
+    let index = pixel.and_then(|pixel| pixel.index).map_or_else(|| none.clone(), |index| index.to_string());
+    let text = words.readout.fill(&[
+        ("r", channel(0).as_str()),
+        ("g", channel(1).as_str()),
+        ("b", channel(2).as_str()),
+        ("alpha", channel(3).as_str()),
+        ("hex", hex.as_str()),
+        ("index", index.as_str()),
+    ]);
+    Text::new(Label::from(text)).role(TypeRole::Caption).id_salt("pixel-readout").show(ui);
+}
+
+/// The encoded pixel of pane `index` under `point` of its picture, from the pixels the app gave with it.
+fn pixel_under(panes: &Panes<'_>, index: usize, point: Pos2) -> Option<WebPixel> {
+    let variant = panes.pictures.variants.get(index)?.as_ref()?;
+    let texture = variant.picture.as_ref().ok()?;
+    variant.pixels.as_ref()?.under(point, texture.size)
 }
 
 /// One pane with its two caption lines.
@@ -138,9 +253,18 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         ("second", second.as_str()),
     ]));
     let state = state_of(panes, pane);
+    // Among four panes the one whose settings are the dialog's (Optimized, which a click on an alternative adopts into)
+    // is outlined; Original never is, though a click selects it.
     let shade = if live.selected == pane { Shade::Normal } else { Shade::Muted };
-    Stack::new().id_salt(at).show(ui, |ui, _| {
-        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared).click_centres(false).id_salt("pane");
+    Stack::new().fill().id_salt(at).show(ui, |ui, _| {
+        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared)
+            .click_centres(false)
+            .report_hover(matches!(pane, WebPane::Encoded(_)))
+            .sizing(Sizing::Fill)
+            .id_salt("pane");
+        if live.view == WebView::FourUp {
+            preview = preview.selected(pane == WebPane::Encoded(0));
+        }
         if !panes.slices.is_empty() {
             let (slices, chosen) = (panes.slices, panes.chosen);
             preview = preview.overlay(move |painter: &ContentPainterCx, view: CanvasTransform, picture: Rect| {
@@ -148,26 +272,51 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
             });
         }
         let shown = preview.show(ui);
-        if clicked(&shown.response) {
-            reported.clicked = Some(pane);
+        reported.refit |= shown.double_clicked;
+        if let (WebPane::Encoded(index), Some(point)) = (pane, shown.hovered) {
+            reported.hovered = Some((index, point));
         }
-        if let Some(point) = shown.clicked
-            && let Some(number) = slice_at(panes.slices, point)
-        {
-            reported.slice = Some(SliceClick { number, add: crate::runtime::pointer::frame(ui.ctx()).mods.shift });
+        let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
+        let add = mods.shift;
+        if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
+            let adopts = !(add || mods.ctrl || mods.cmd || mods.alt) && shown.single_clicked && variant_ready(panes, live, index);
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(panes.slices, point, adopts)) {
+                reported.slice = Some(SliceClick { number: slice.number, add });
+            } else if adopts {
+                reported.variant = Some(VariantChoice { index, wait_for_refit: true });
+            }
+        } else {
+            if clicked(&shown.response) {
+                reported.clicked = Some(pane);
+            }
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(panes.slices, point, false)) {
+                reported.slice = Some(SliceClick { number: slice.number, add });
+            }
         }
         if reported.moved.is_none() {
             reported.moved = shown.view;
         }
-        reported.shown.get_or_insert(shown.shown);
-        Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);
-        Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
+        if shown.response.rect.is_positive() {
+            reported.shown.get_or_insert(shown.shown);
+        }
+        Stack::new().gap(Gap::Tight).id_salt("caption").show(ui, |ui, _| {
+            Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);
+            Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
+        });
+        if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
+            let title = pane_title(panes.words, pane);
+            let words = Env::of(ui).words::<VariantWords>();
+            let label = Label::from(words.use_variant.fill(&[("pane", title.as_str())]));
+            if clicked(&Button::new(label).enabled(variant_ready(panes, live, index)).id_salt("choose-variant").show(ui)) {
+                reported.variant = Some(VariantChoice { index, wait_for_refit: false });
+            }
+        }
     });
 }
 
-/// The number of the slice a click at `point` (in document pixels) hit: the one drawn last of those that hold it.
-fn slice_at(slices: &[WebSlice], point: Pos2) -> Option<u32> {
-    slices.iter().rev().find(|slice| slice.rect.contains(point)).map(|slice| slice.number)
+/// The topmost slice containing the document point, skipping generated slices when `explicit_only` is set.
+fn slice_at(slices: &[WebSlice], point: Pos2, explicit_only: bool) -> Option<&WebSlice> {
+    slices.iter().rev().find(|slice| (!explicit_only || !slice.automatic) && slice.rect.contains(point))
 }
 
 /// Outlines each slice over the picture with its number; a selected slice has the thicker outline. `picture` is the
@@ -189,6 +338,11 @@ fn paint_slices(painter: &ContentPainterCx<'_>, view: CanvasTransform, picture: 
             draw.galley(corner, &layout);
         });
     }
+}
+
+/// Whether the alternative has an encode for the current settings.
+fn variant_ready(panes: &Panes<'_>, live: &Live, index: usize) -> bool {
+    panes.pictures.variants[index].as_ref().is_some_and(|variant| variant.revision == live.revision && variant.picture.is_ok())
 }
 
 /// The pane's name in the accessible tree.
@@ -235,7 +389,10 @@ fn captions(panes: &Panes<'_>, pane: WebPane) -> (String, String) {
             if variant.proxy {
                 first.push_str(words.proxy.as_str());
             }
-            let mut second = words.download.fill(&[("seconds", download_seconds(variant.bytes, MODEM_KBPS).to_string().as_str())]);
+            let mut second = words.download.fill(&[
+                ("seconds", download_seconds(variant.bytes, panes.speed).to_string().as_str()),
+                ("speed", speed_label(words, panes.units, panes.speed).as_str()),
+            ]);
             if let (Some(colors), true) = (variant.colors, format.indexed()) {
                 second.push_str(&words.color_count.fill(&[("count", colors.to_string().as_str())]));
             }

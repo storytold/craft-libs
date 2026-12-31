@@ -4,12 +4,12 @@ use craft_behavior::{Metrics, Sense};
 use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, Link};
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, MeasureCx, NoValue, Outcome, Pad, PaintUi, Pattern, Props, Role, RowAlign, Show as _,
-    ShowContainer as _, Sizing, clicked,
+    Common, Component, Container, ContainerProps, Cx, MeasureCx, NoValue, Outcome, Pad, PaintUi, Pattern, Props, Role, Show as _, ShowContainer as _,
+    Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::primitives::PaintShape;
+use craft_ui::primitives::{PaintShape, Wrap};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use egui::{CornerRadius, Response, Ui, Vec2};
@@ -97,21 +97,18 @@ impl<'a> RevisionsPanel<'a> {
                     RevisionKind::Changed => &words.changed,
                 };
                 RevisionCard::new().show(ui, |ui, _| {
-                    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
-                            ChangeBar::new(kind.clone(), revision.kind).show(ui);
-                            if clicked(&Link::new(revision.heading.clone()).show(ui)) {
-                                actions.push(RevisionAction::Go(index));
-                            }
-                        });
-                        Row::new().show(ui, |ui, _| {
-                            if clicked(&Button::new(words.accept.clone()).variant(Variant::PRIMARY).show(ui)) {
-                                actions.push(RevisionAction::Accept(index));
-                            }
-                            if clicked(&Button::new(words.reject.clone()).show(ui)) {
-                                actions.push(RevisionAction::Reject(index));
-                            }
-                        });
+                    // The heading takes the room the buttons leave and elides in it, so Accept and Reject stay whole.
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        ChangeBar::new(kind.clone(), revision.kind).show(ui);
+                        if clicked(&Link::new(revision.heading.clone()).wrap(Wrap::Elide).sizing(Sizing::FillWidth).show(ui)) {
+                            actions.push(RevisionAction::Go(index));
+                        }
+                        if clicked(&Button::new(words.accept.clone()).variant(Variant::PRIMARY).show(ui)) {
+                            actions.push(RevisionAction::Accept(index));
+                        }
+                        if clicked(&Button::new(words.reject.clone()).show(ui)) {
+                            actions.push(RevisionAction::Reject(index));
+                        }
                     });
                     for detail in revision.details.iter().take(DETAIL_LINES) {
                         Text::new(words.detail_line.fill(&[("detail", detail.as_str())])).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -161,9 +158,10 @@ impl RevisionCard {
 /// The style of a revision card: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct RevisionCardStyle {
+pub struct RevisionCardStyle {
+    /// Padding, on top of the control padding every card has, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 impl Component for RevisionCard {
@@ -191,13 +189,18 @@ impl Container for RevisionCard {}
 /// The style of a change's bar.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct ChangeBarStyle {
+pub struct ChangeBarStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    inserted: StyleColor,
-    deleted: StyleColor,
-    changed: StyleColor,
-    size: Vec2,
+    pub metrics: Metrics,
+    /// The bar of an insertion: the good status tone.
+    pub inserted: StyleColor,
+    /// The bar of a deletion: the bad status tone.
+    pub deleted: StyleColor,
+    /// The bar of any other change: the info status tone.
+    pub changed: StyleColor,
+    /// The bar's width and height: `stroke.thick` by `size.icon.sm`.
+    pub size: Vec2,
 }
 
 /// The bar at the start of a card in the status colour of its kind, named by the kind's word.

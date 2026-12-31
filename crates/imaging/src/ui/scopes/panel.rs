@@ -29,7 +29,7 @@ use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::FirePhase;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{DataChannel, TypeRole};
 use egui::{Rect, Response, Ui, pos2};
 
 /// The columns of the statistics grid: label and value, twice.
@@ -129,7 +129,7 @@ impl<'a> ScopePanel<'a> {
         let words = env.words::<ScopeWords>();
         let mut pass = Pass { panel: self, words, env, report: Report::default() };
         let label = pass.words.histogram.clone();
-        let shown = Stack::new().label(label).command_scope(ScopeCommand::SCOPE).show(ui, |ui, cx| pass.rows(ui, cx));
+        let shown = Stack::new().fill_width().label(label).command_scope(ScopeCommand::SCOPE).show(ui, |ui, cx| pass.rows(ui, cx));
         let Report { settings_changed, refresh, source_changed, channel_changed, zone, hovered_level, clipping_toggled } = pass.report;
         ScopePanelOutput {
             response: shown.output,
@@ -274,7 +274,7 @@ impl Pass<'_> {
         if view == ScopeView::AllChannels {
             for channel in set.channels.iter().filter(|channel| channel.color_channel) {
                 Text::new(channel.label.to_owned()).role(TypeRole::Caption).show(ui);
-                let ink = if colored { channel.ink } else { ChannelColor::Neutral };
+                let ink = if colored { channel.ink } else { ChannelColor::Channel(DataChannel::Luma) };
                 let data = HistogramData::tone(channel.bins, ink);
                 let value = Label::from(words.histogram_value.fill(&[("channel", channel.label), ("source", source)]));
                 Histogram::new(words.histogram.clone(), &data).id_salt(channel.key).value(value).height(PlotHeight::Short).show(ui);
@@ -343,7 +343,8 @@ impl Pass<'_> {
     fn warnings(&mut self, ui: &mut Ui, plot: Rect, clipping: ClippingFrame) {
         let words = self.words.clone();
         let settings = &mut self.panel.state.settings;
-        let mut shadows = ClipWarning::new(words.shadow_warning.clone(), Bind::bound(&mut settings.shadow_warning), clipping.shadows);
+        let mut shadows =
+            ClipWarning::new(words.shadow_warning.clone(), Bind::bound(&mut settings.shadow_warning), clipping.shadows).with_changes(ui);
         let side = shadows.measure_in(ui, Proposal::Ideal);
         let toggled_shadows = !shadows.show_at(ui, Rect::from_min_size(plot.min, side)).events.is_empty();
         let highlights = ClipWarning::new(words.highlight_warning.clone(), Bind::bound(&mut settings.highlight_warning), clipping.highlights);
@@ -366,7 +367,7 @@ impl Pass<'_> {
                 words.readout_lab.fill(&[("l", &number(l, 1, 1.0)), ("a", &number(a, 1, 1.0)), ("b", &number(b, 1, 1.0))])
             }
         };
-        let mut badge = Badge::new(Label::from(text));
+        let mut badge = Badge::new(Label::from(text)).with_changes(ui);
         let size = badge.measure_in(ui, Proposal::Ideal);
         badge.show_at(ui, Rect::from_center_size(pos2(plot.center().x, plot.top() + size.y / 2.0), size));
     }

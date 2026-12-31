@@ -76,14 +76,14 @@ impl Http {
     /// `user_agent` names the product and its version (`PhotoCraft/0.9.0`) and nothing about the
     /// person using it.
     pub fn new(user_agent: &str) -> Result<Self, String> {
-        Self::build(user_agent)
+        Self::build(user_agent, !cfg!(feature = "local-mirror"))
     }
 
-    /// The agents for remote hosts, and every redirect they follow, stay on HTTPS in every build:
+    /// `https_only` keeps the agents for remote hosts, and every redirect they follow, on HTTPS:
     /// a release download that GitHub's file host redirected to `http://` is refused, not read in
     /// plain text. The `direct` agents only ever fetch `is_loopback` links (a local mirror), which
     /// are plain HTTP.
-    fn build(user_agent: &str) -> Result<Self, String> {
+    fn build(user_agent: &str, https_only: bool) -> Result<Self, String> {
         // The OS checks each certificate chain itself: Windows fetches roots it hasn't stored yet
         // and trusts what antivirus HTTPS scanning installs. Reading the store ourselves missed
         // both ("invalid peer certificate: UnknownIssuer").
@@ -93,7 +93,7 @@ impl Http {
         let small = ureq::Agent::config_builder()
             .tls_config(tls())
             .proxy(proxy.clone())
-            .https_only(true)
+            .https_only(https_only)
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
             .user_agent(user_agent)
@@ -102,7 +102,7 @@ impl Http {
         let feed = ureq::Agent::config_builder()
             .tls_config(tls())
             .proxy(proxy.clone())
-            .https_only(true)
+            .https_only(https_only)
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
@@ -112,7 +112,7 @@ impl Http {
         let no_redirect = ureq::Agent::config_builder()
             .tls_config(tls())
             .proxy(proxy.clone())
-            .https_only(true)
+            .https_only(https_only)
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
             .max_redirects(0)
@@ -123,7 +123,7 @@ impl Http {
         let download = ureq::Agent::config_builder()
             .tls_config(tls())
             .proxy(proxy.clone())
-            .https_only(true)
+            .https_only(https_only)
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
             // ureq has no idle timeout: cap each attempt instead, and resume where it stopped.
@@ -168,9 +168,11 @@ impl Http {
     /// to api.github.com. Blank means none.
     ///
     /// ureq's Debug logs list only an allow-list of safe headers and leave `Authorization` out,
-    /// but its Trace logs are the unredacted wire, this token's `Authorization: Bearer` among it:
-    /// an app that sets one should redact Bearer tokens in its logger, or keep `ureq` and
-    /// `ureq_proto` at Debug or quieter.
+    /// but its Trace logs are the unredacted wire, this token's `Authorization: Bearer` among it.
+    /// While the log records that, [`Self::get_api`] sends no request with the token and returns an
+    /// error. The level can be raised while an answer is on its way, so an app that sets a token
+    /// must also keep ureq's targets at Debug or quieter in its logger
+    /// (`craft_http_log::level_for`; the log of `craft-platform` does).
     #[must_use]
     pub fn with_github_token(mut self, token: Option<String>) -> Self {
         self.token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
@@ -187,6 +189,11 @@ impl Http {
         if let Some(token) = &self.token
             && url.starts_with("https://api.github.com/")
         {
+            if craft_http_log::records_bytes() {
+                return Err(
+                    "GitHub wasn't asked, because the log records network data and the request carries a token; turn off trace logging".into()
+                );
+            }
             req = req.header("Authorization", &format!("Bearer {token}"));
         }
         let mut resp = req.call().map_err(|e| format!("couldn't reach GitHub ({})", call_failed(&e)))?;
@@ -281,7 +288,8 @@ impl Http {
     /// requests) with backoff; a paused download, or one left by an earlier run, continues from
     /// its partial file; a file that fails its checksum is fetched once more from scratch before
     /// giving up. When the connection stays down, the download ends paused (`PAUSED`), never
-    /// losing what it has. `stop` pauses or cancels it between reads.
+    /// losing what it has. `stop` pauses or cancels it between reads, and also when a finished copy
+    /// from an earlier attempt needs no transfer; that copy is kept.
     pub fn download(&self, url: &str, dest: &Path, size: u64, sha256: &str, stop: &Stop, progress: &mut dyn FnMut(Transfer)) -> Result<(), String> {
         if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("the release publishes no valid checksum for this file, so it wasn't downloaded".into());
@@ -292,6 +300,7 @@ impl Http {
         // A finished copy from an earlier attempt that never got installed. Marking it as just
         // used, before checking it, keeps `clean_downloads` away from it while it's installed.
         if dest.is_file() && touch(dest) && matches_published(dest, sha256) {
+            stop.check()?;
             progress(Transfer::Bytes { done: size, total: size });
             return Ok(());
         }
@@ -627,11 +636,15 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// SHA-256 of a file on disk.
+/// SHA-256 of a regular file on disk; anything else at `path` is an error.
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| format!("couldn't read {} ({e})", path.display()))?;
+    crate::paths::open_regular(path).and_then(|mut file| sha256_open(&mut file)).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+}
+
+/// SHA-256 of `file` from its current position to its end.
+pub(crate) fn sha256_open(file: &mut std::fs::File) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| format!("couldn't read {} ({e})", path.display()))?;
+    std::io::copy(file, &mut hasher)?;
     Ok(hex(&hasher.finalize()))
 }
 

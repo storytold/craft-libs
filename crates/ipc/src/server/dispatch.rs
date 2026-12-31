@@ -15,7 +15,15 @@ use crate::wire::{self, Request};
 pub(super) enum Outcome {
     Continue(Value),
     Close(Option<Value>),
-    Bulk { reply: Value, ticket: String },
+    Bulk { reply: Value, ticket: String, kind: BulkKind },
+}
+
+/// The kind of ticket accepted by `bulk.attach`.
+pub(super) enum BulkKind {
+    /// The connection takes frame requests.
+    Frame,
+    /// The connection takes pictures and requests for picture results.
+    Picture,
 }
 
 pub(super) fn dispatch(hub: &Hub, conn_id: u64, sub: &Subscription, first: bool, req: &Request) -> Outcome {
@@ -41,7 +49,11 @@ pub(super) fn dispatch(hub: &Hub, conn_id: u64, sub: &Subscription, first: bool,
         },
         "frames.open" => continue_result(&req.id, frames_open(hub, conn_id, &req.params)),
         "bulk.attach" => bulk_attach(hub, first, req),
-        method => forward(hub, method, &req.id, req.params.clone()),
+        method => match (method, &hub.pictures) {
+            ("picture.open", Some(desk)) => continue_result(&req.id, desk.open(conn_id, &req.params)),
+            ("picture.close", Some(desk)) => continue_result(&req.id, desk.close(conn_id, &req.params)),
+            _ => forward(hub, method, &req.id, req.params.clone()),
+        },
     }
 }
 
@@ -56,6 +68,9 @@ pub(super) fn release_tickets(hub: &Hub, conn_id: u64) {
     };
     for ticket in owned {
         hub.frames.close_ticket(&ticket);
+    }
+    if let Some(desk) = &hub.pictures {
+        desk.release(conn_id);
     }
 }
 
@@ -209,12 +224,15 @@ fn bulk_attach(hub: &Hub, first: bool, req: &Request) -> Outcome {
         Ok(ticket) => ticket,
         Err(err) => return Outcome::Close(Some(wire::reply_err(&req.id, &err))),
     };
-    let known = lock(&hub.tickets).contains_key(&ticket);
-    if !known {
+    let kind = if hub.pictures.as_ref().is_some_and(|desk| desk.has(&ticket)) {
+        BulkKind::Picture
+    } else if lock(&hub.tickets).contains_key(&ticket) {
+        BulkKind::Frame
+    } else {
         let err = LinkError::BadParams("unknown ticket".into());
         return Outcome::Close(Some(wire::reply_err(&req.id, &err)));
-    }
-    Outcome::Bulk { reply: wire::reply_ok(&req.id, json!({})), ticket }
+    };
+    Outcome::Bulk { reply: wire::reply_ok(&req.id, json!({})), ticket, kind }
 }
 
 fn ticket_param(params: &Value) -> Result<String, LinkError> {

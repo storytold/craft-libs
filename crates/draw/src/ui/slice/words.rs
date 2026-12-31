@@ -16,6 +16,9 @@ craft_ui::words! {
         new_slice: "sliceTool.newSlice" = "New Slice";
         move_slice: "sliceTool.moveSlice" = "Move Slice";
         resize_slice: "sliceTool.resizeSlice" = "Resize Slice";
+        /// The labels of the readout of a slice being drawn: its width and height.
+        readout_width: "sliceTool.readoutWidth" = "W:";
+        readout_height: "sliceTool.readoutHeight" = "H:";
         /// The tool's name for assistive technology.
         tool: "sliceTool.tool" = "Slice";
         handle_top_left: "sliceTool.handleTopLeft" = "Top left handle";
@@ -35,6 +38,8 @@ craft_ui::words! {
         hide_auto: "slice.hideAuto" = "Hide Auto Slices";
         /// The name of the bar's command strips.
         commands: "slice.commands" = "Slice commands";
+        /// The name of the bar's stacking order strip.
+        stacking: "slice.stacking" = "Slice stacking order";
         options_title: "slice.optionsTitle" = "Slice Options";
         kind: "slice.kind" = "Slice Type";
         image: "slice.image" = "Image";
@@ -49,14 +54,31 @@ craft_ui::words! {
         background: "slice.background" = "Background";
         background_none: "slice.backgroundNone" = "None";
         background_color: "slice.backgroundColor" = "Slice Background Color";
-        background_kind: "slice.backgroundKind" = "Background Type";
-        background_color_choice: "slice.backgroundColorChoice" = "Color";
+
+        h_align: "slice.hAlign" = "Horizontal";
+        v_align: "slice.vAlign" = "Vertical";
+        align_default: "slice.alignDefault" = "Default";
+        align_left: "slice.alignLeft" = "Left";
+        align_center: "slice.alignCenter" = "Center";
+        align_right: "slice.alignRight" = "Right";
+        valign_default: "slice.valignDefault" = "Default";
+        valign_top: "slice.valignTop" = "Top";
+        valign_middle: "slice.valignMiddle" = "Middle";
+        valign_baseline: "slice.valignBaseline" = "Baseline";
+        valign_bottom: "slice.valignBottom" = "Bottom";
+        background_matte: "slice.backgroundMatte" = "Matte";
+        background_white: "slice.backgroundWhite" = "White";
+        background_black: "slice.backgroundBlack" = "Black";
+        html_note: "slice.htmlNote" = "The cell's text is the slice's HTML text.";
         divide_title: "slice.divideTitle" = "Divide Slice";
         horizontally: "slice.horizontally" = "Divide Horizontally Into";
         vertically: "slice.vertically" = "Divide Vertically Into";
         divide_by: "slice.divideBy" = "Divide By";
         count: "slice.count" = "slices, evenly spaced";
-        size: "slice.size" = "pixels per slice";
+        size: "slice.size" = "per slice";
         divide_value: "slice.divideValue" = "Value";
+        /// The name a screen reader reads for one axis's Divide By group and value field: `{control}` the row's
+        /// visible label, `{axis}` the axis's caption.
+        axis_control: template "slice.axisControl" = "{control}, {axis}";
     }
 }

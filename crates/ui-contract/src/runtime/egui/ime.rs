@@ -10,7 +10,12 @@ pub(crate) enum Raw {
         text: String,
         cursor_chars: Option<std::ops::Range<usize>>,
     },
-    Commit(String),
+    /// `waited` is whether the key stage held the event from an earlier frame (`Arrived::past_ime`), so the keys of the
+    /// frame after it arrived come no later than this event does.
+    Commit {
+        text: String,
+        waited: bool,
+    },
     /// The input method deletes characters around the caret or the marked text.
     DeleteSurrounding {
         before: usize,
@@ -25,33 +30,46 @@ pub(crate) enum Raw {
     ResetCompleted(egui::ImeResetId),
     /// The integration dropped the reset request with this id; no completion follows.
     ResetRetired(egui::ImeResetId),
+    /// The window lost the focus, which ends a composition. The event stays in egui's input; the engine queues this at
+    /// its place.
+    WindowLeft,
 }
 
-/// Removes the IME events from `events`, and the other events `drop` names, and returns the IME events in order, each
-/// with its place: how many of the events left in `events` arrived before it. The key stage numbers the events it
-/// reads by the same places (`keys::input_hook`), so an editor gets the two in the order they arrived.
-pub(crate) fn take_events(events: &mut Vec<Arrived>, take: bool, drop: impl Fn(&Event) -> bool) -> Vec<(Raw, usize)> {
+/// Removes the IME events `take` names from `events`, and the other events `drop` names, and returns the IME events
+/// in order, each with its place: how many of the events left in `events` arrived before it. The key stage numbers the
+/// events it reads by the same places (`keys::input_hook`), so an editor gets the two in the order they arrived. `drop`
+/// is asked once for each event, in the frame it first comes here: one the key stage then holds for the next frame, as
+/// after an Undo, is not the key that confirmed a commit before it.
+pub(crate) fn take_events(events: &mut Vec<Arrived>, take: impl Fn(&Event) -> bool, drop: impl Fn(&Event) -> bool) -> Vec<(Arrived, usize)> {
     let mut taken = Vec::new();
     let mut kept = 0;
-    events.retain(|Arrived { event, .. }| {
-        if let Some(raw) = take.then(|| raw_of(event)).flatten() {
-            taken.extend(raw.map(|raw| (raw, kept)));
+    events.retain_mut(|arrived| {
+        let event = &arrived.event;
+        if take(event) && raw_of(arrived).is_some() {
+            taken.push((arrived.clone(), kept));
             return false;
         }
-        let keep = !drop(event);
+        let keep = arrived.past_ime || !drop(event);
+        arrived.past_ime = true;
         kept += usize::from(keep);
         keep
     });
     taken
 }
 
-/// What the IME engine reads from `event`: `None` for an event that is not the engine's, `Some(None)` for one it takes
+/// The IME event `arrived` is, as the engine reads it, for the engine to follow an app's own editor through the events
+/// it leaves to egui.
+pub(crate) fn read(arrived: &Arrived) -> Option<Raw> {
+    raw_of(arrived).flatten()
+}
+
+/// What the IME engine reads from `arrived`: `None` for an event that is not the engine's, `Some(None)` for one it takes
 /// and ignores.
-fn raw_of(event: &Event) -> Option<Option<Raw>> {
-    let raw = match event {
+fn raw_of(arrived: &Arrived) -> Option<Option<Raw>> {
+    let raw = match &arrived.event {
         Event::Ime(ime) => match ime {
             ImeEvent::Preedit { text, active_range_chars } => Some(Raw::Preedit { text: text.clone(), cursor_chars: active_range_chars.clone() }),
-            ImeEvent::Commit(text) => Some(Raw::Commit(text.clone())),
+            ImeEvent::Commit(text) => Some(Raw::Commit { text: text.clone(), waited: arrived.past_ime }),
             ImeEvent::DeleteSurrounding { before_chars, after_chars } => Some(Raw::DeleteSurrounding { before: *before_chars, after: *after_chars }),
             ImeEvent::DeleteSurroundingBytes { before_bytes, after_bytes } => {
                 Some(Raw::DeleteSurroundingBytes { before: *before_bytes, after: *after_bytes })
@@ -72,6 +90,9 @@ pub(crate) struct Output {
     pub caret: Rect,
     /// Interrupt the OS composition and ask for a reset.
     pub interrupt: bool,
+    /// The reset request the app's own editor asked for this pass (`app_reset`), which an interrupt publishes instead
+    /// of asking a new one: egui keeps one unpublished request per viewport, so a new one would replace the app's.
+    pub app_reset: Option<egui::ImeResetId>,
     /// The context generation the tracker gave the owner: it changes when the owner, its epoch, its focus or its
     /// purpose changes, and stays for ordinary edits.
     pub generation: u64,
@@ -83,9 +104,10 @@ pub(crate) struct Output {
 }
 
 /// Writes the pass's IME output; egui reads it only when it is `Some` at the end of the pass. Returns the reset
-/// request an interrupt published: its completion is the one that matches (`None` when the ids ran out).
+/// request an interrupt published, the app's own when it asked for one: its completion is the one that matches
+/// (`None` when the ids ran out).
 pub(crate) fn write(ctx: &Context, viewport: ViewportId, out: Output) -> Option<egui::ImeResetId> {
-    let reset = out.interrupt.then(|| ctx.request_ime_reset(viewport)).flatten();
+    let reset = out.interrupt.then(|| out.app_reset.or_else(|| ctx.request_ime_reset(viewport))).flatten();
     ctx.output_mut(|output| {
         let mut ime = egui::output::IMEOutput::new(
             out.owner,
@@ -99,6 +121,27 @@ pub(crate) fn write(ctx: &Context, viewport: ViewportId, out: Output) -> Option<
         ime.surrounding_text = out.surrounding;
         ime.change_cause = out.cause;
         output.ime = Some(ime);
+    });
+    reset
+}
+
+/// The reset request the app asked for this pass, as egui publishes it at the end of the pass: one asked through
+/// `Context::request_ime_reset`, which replaces the IME output's own `reset_request`, or else the one the app wrote
+/// there.
+pub(crate) fn app_reset(ctx: &Context, viewport: ViewportId) -> Option<egui::ImeResetId> {
+    ctx.pending_ime_reset(viewport).or_else(|| ctx.output(|output| output.ime.as_ref().and_then(|ime| ime.reset_request)))
+}
+
+/// Interrupts the composition of the IME output the app's own editor wrote this pass, in its context, and asks for a
+/// reset. An editor that asked for its own reset this pass (`app`, from `app_reset`) keeps its request, so the platform
+/// answers the app's id and the app gets its completion. Returns the reset request the output carries, as `write` does.
+pub(crate) fn interrupt_written(ctx: &Context, viewport: ViewportId, app: Option<egui::ImeResetId>) -> Option<egui::ImeResetId> {
+    let reset = app.or_else(|| ctx.request_ime_reset(viewport));
+    ctx.output_mut(|output| {
+        if let Some(ime) = &mut output.ime {
+            ime.should_interrupt_composition = true;
+            ime.reset_request = reset;
+        }
     });
     reset
 }

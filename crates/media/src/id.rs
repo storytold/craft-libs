@@ -46,6 +46,8 @@ pub enum Container {
     MpegPs,
     /// Sierra VMD (Video and Music Data).
     Vmd,
+    /// Bink (BIK).
+    Bink,
 }
 
 impl Container {
@@ -69,6 +71,7 @@ impl Container {
             Container::MpegTs => "MPEG-TS",
             Container::MpegPs => "MPEG-PS",
             Container::Vmd => "VMD",
+            Container::Bink => "Bink",
         }
     }
 }
@@ -111,6 +114,10 @@ pub enum CodecId {
     Vorbis,
     /// Speex.
     Speex,
+    /// Bink Audio, RDFT form.
+    BinkAudioRdft,
+    /// Bink Audio, DCT form.
+    BinkAudioDct,
     /// H.264 / AVC.
     H264,
     /// H.265 / HEVC.
@@ -141,6 +148,10 @@ pub enum CodecId {
     VmdVideo,
     /// Sierra VMD audio (8-bit PCM or 16-bit DPCM).
     VmdAudio,
+    /// Bink Video (Bink 1).
+    BinkVideo,
+    /// Cinepak video.
+    Cinepak,
     /// A codec this crate has no identifier for.
     Unknown,
 }
@@ -165,6 +176,8 @@ impl CodecId {
             CodecId::Opus => "Opus",
             CodecId::Vorbis => "Vorbis",
             CodecId::Speex => "Speex",
+            CodecId::BinkAudioRdft => "Bink Audio (RDFT)",
+            CodecId::BinkAudioDct => "Bink Audio (DCT)",
             CodecId::H264 => "H.264",
             CodecId::Hevc => "HEVC",
             CodecId::Av1 => "AV1",
@@ -180,6 +193,8 @@ impl CodecId {
             CodecId::Apv => "APV",
             CodecId::VmdVideo => "VMD video",
             CodecId::VmdAudio => "VMD audio",
+            CodecId::BinkVideo => "Bink Video",
+            CodecId::Cinepak => "Cinepak",
             CodecId::Unknown => "unknown",
         }
     }
@@ -205,6 +220,8 @@ impl CodecId {
                 | CodecId::Vorbis
                 | CodecId::Speex
                 | CodecId::VmdAudio
+                | CodecId::BinkAudioRdft
+                | CodecId::BinkAudioDct
         )
     }
 
@@ -226,6 +243,8 @@ impl CodecId {
                 | CodecId::Dnxhd
                 | CodecId::Apv
                 | CodecId::VmdVideo
+                | CodecId::BinkVideo
+                | CodecId::Cinepak
         )
     }
 }
@@ -306,12 +325,24 @@ pub struct CodecParams {
     pub width: Option<u32>,
     /// Video: coded picture height in pixels.
     pub height: Option<u32>,
+    /// Video: 256-color RGB palette (768 bytes, 3 bytes per entry) for paletted video.
+    pub palette: Option<Vec<u8>>,
 }
 
 impl CodecParams {
     /// Parameters for `codec`, with nothing else known yet.
     pub fn new(codec: CodecId) -> CodecParams {
-        CodecParams { codec, extradata: Vec::new(), tag: None, sample_rate: None, channels: None, pcm: None, width: None, height: None }
+        CodecParams {
+            codec,
+            extradata: Vec::new(),
+            tag: None,
+            sample_rate: None,
+            channels: None,
+            pcm: None,
+            width: None,
+            height: None,
+            palette: None,
+        }
     }
 
     /// Sets `tag`.
@@ -347,6 +378,12 @@ impl CodecParams {
     /// Sets `pcm`.
     pub fn with_pcm(mut self, pcm: PcmFormat) -> CodecParams {
         self.pcm = Some(pcm);
+        self
+    }
+
+    /// Sets `palette`.
+    pub fn with_palette(mut self, palette: impl Into<Vec<u8>>) -> CodecParams {
+        self.palette = Some(palette.into());
         self
     }
 }

@@ -1,5 +1,5 @@
-//! Pure focus rules (spec 9.3, 9.4, 8.3): key ownership, focus after removal, the Escape order and the
-//! focus-on-press kinds. The runtime's focus service feeds them facts and applies the result.
+//! Pure focus rules (spec 9.3, 9.4, 8.3): key ownership, the Escape order and the focus-on-press kinds. The runtime's
+//! focus service feeds them facts and applies the result.
 
 use crate::sense::Sense;
 
@@ -86,14 +86,6 @@ pub fn key_owner(blocked: bool, present: &[OwnerClass]) -> KeyOwner {
         .map_or(KeyOwner::Class(OwnerClass::App), |class| KeyOwner::Class(*class))
 }
 
-/// The stop that takes focus when `focused` is no longer registered: the one after it in last pass's order
-/// that is still registered, else the one before. `None` leaves the scope's initial stop to decide.
-pub fn after_removal<'a, T: PartialEq>(last_order: &'a [T], focused: &T, registered: impl Fn(&T) -> bool) -> Option<&'a T> {
-    let at = last_order.iter().position(|stop| stop == focused)?;
-    let after = last_order[at + 1..].iter().find(|stop| registered(stop));
-    after.or_else(|| last_order[..at].iter().rev().find(|stop| registered(stop)))
-}
-
 /// What the Escape of one pass reaches first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -108,6 +100,9 @@ pub enum EscapeStep {
     ClearScope,
     /// The scope closes.
     CloseScope,
+    /// Nothing else took it and a control that is no text field has focus: the control lets the keyboard go, so the
+    /// app's bare keys (Space) reach the app again.
+    ReleaseFocus,
     /// Nothing takes it.
     Ignore,
 }
@@ -124,12 +119,20 @@ pub struct EscapeFacts {
     pub in_row_child: bool,
     /// The scope has content to clear.
     pub scope_clearable: bool,
+    /// A control that is no text field has focus.
+    pub control_focused: bool,
 }
 
 impl EscapeFacts {
     /// No fact set.
     pub const fn new() -> Self {
-        EscapeFacts { press_captured: false, component_undoable: false, in_row_child: false, scope_clearable: false }
+        EscapeFacts { press_captured: false, component_undoable: false, in_row_child: false, scope_clearable: false, control_focused: false }
+    }
+
+    /// A control that is no text field has focus.
+    pub const fn control_focused(mut self, on: bool) -> Self {
+        self.control_focused = on;
+        self
     }
 
     /// A press is captured.
@@ -152,7 +155,8 @@ impl EscapeFacts {
 }
 
 /// The order of Escape for the top egui layer that is not exiting: a captured press, the focused component,
-/// a row's child, then the scope's rule.
+/// a row's child, then the scope's rule; where the rule ignores it, a focused control that is no text field lets the
+/// keyboard go.
 pub fn escape_step(facts: EscapeFacts, rule: CancelRule) -> EscapeStep {
     if facts.press_captured {
         EscapeStep::CancelPress
@@ -165,6 +169,7 @@ pub fn escape_step(facts: EscapeFacts, rule: CancelRule) -> EscapeStep {
             CancelRule::Close => EscapeStep::CloseScope,
             CancelRule::ClearThenClose if facts.scope_clearable => EscapeStep::ClearScope,
             CancelRule::ClearThenClose => EscapeStep::CloseScope,
+            CancelRule::Ignore if facts.control_focused => EscapeStep::ReleaseFocus,
             CancelRule::Ignore => EscapeStep::Ignore,
         }
     }
@@ -233,5 +238,18 @@ mod tests {
         assert_eq!(key_owner(false, &[App, Widget, PassivePopup]), KeyOwner::Class(PassivePopup));
         assert_eq!(key_owner(false, &[App, Widget]), KeyOwner::Class(Widget));
         assert_eq!(key_owner(false, &[]), KeyOwner::Class(App));
+    }
+
+    /// L-245: a focused control lets the keyboard go only on an Escape nothing earlier takes; a row's child still goes
+    /// back to its row first, and a scope that closes on Escape still closes.
+    #[test]
+    fn a_focused_control_lets_go_only_of_an_escape_nothing_else_takes() {
+        let control = EscapeFacts::new().control_focused(true);
+        assert_eq!(escape_step(control, CancelRule::Ignore), EscapeStep::ReleaseFocus);
+        assert_eq!(escape_step(EscapeFacts::new(), CancelRule::Ignore), EscapeStep::Ignore);
+        assert_eq!(escape_step(control.in_row_child(true), CancelRule::Ignore), EscapeStep::BackToRow);
+        assert_eq!(escape_step(control.press_captured(true), CancelRule::Ignore), EscapeStep::CancelPress);
+        assert_eq!(escape_step(control, CancelRule::Close), EscapeStep::CloseScope);
+        assert_eq!(escape_step(control.scope_clearable(true), CancelRule::ClearThenClose), EscapeStep::ClearScope);
     }
 }

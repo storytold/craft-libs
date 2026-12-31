@@ -19,6 +19,7 @@ craft_ui::words! {
         filter: "keyboardShortcuts.filter" = "Filter:";
         search: "keyboardShortcuts.search" = "Search:";
         search_by_key: "keyboardShortcuts.searchByKey" = "Search by key";
+        match_case: "keyboardShortcuts.matchCase" = "Match Case";
         all_commands: "keyboardShortcuts.allCommands" = "All Commands";
         menu_menu: template "keyboardShortcuts.menuMenu" = "{menu} Menu";
         tools: "keyboardShortcuts.tools" = "Tools";
@@ -30,10 +31,24 @@ craft_ui::words! {
         changed: "keyboardShortcuts.changed" = "Changed";
         conflicts: "keyboardShortcuts.conflicts" = "Conflicts";
         no_matching_commands: "keyboardShortcuts.noMatchingCommands" = "No matching commands";
+        no_commands_in_this_category_yet: "keyboardShortcuts.noCommandsInThisCategoryYet" = "No commands in this category yet";
         cycles: "keyboardShortcuts.cycles" = "(cycles)";
         label_cycles: template "keyboardShortcuts.labelCycles" = "{label} (cycles)";
         shares_a_shortcut: "keyboardShortcuts.sharesAShortcut" = "Shares a shortcut with another command";
         label_changed: template "keyboardShortcuts.labelChanged" = "{label} (Changed)";
+        // Hold shortcuts.
+        hold_shortcuts: "keyboardShortcuts.holdShortcuts" = "Hold Shortcuts";
+        hold_delay: "keyboardShortcuts.holdDelay" = "Hold delay (seconds):";
+        hold_explanation: "keyboardShortcuts.holdExplanation" = "Press a shortcut briefly to run its regular assignment. Hold the shortcut to run its Hold assignment.";
+        hold_column: "keyboardShortcuts.holdColumn" = "Hold";
+        add_a_hold_shortcut_to_label: template "keyboardShortcuts.addAHoldShortcutToLabel" = "Add a hold shortcut to {label}";
+        // Click shortcuts.
+        click_column: "keyboardShortcuts.clickColumn" = "Mouse";
+        add_a_click_to_label: template "keyboardShortcuts.addAClickToLabel" = "Add a mouse shortcut to {label}";
+        label_press_a_button: template "keyboardShortcuts.labelPressAButton" = "{label}: press a mouse button";
+        press_a_button: "keyboardShortcuts.pressAButton" = "Press a button…";
+        up_to_three_inputs: "keyboardShortcuts.upToThreeInputs" = "Up to 3 inputs";
+        not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: hold shortcuts use a letter, digit, or punctuation key (except Backtick) with optional Shift and Alt";
         // Table and detail pane.
         command: "keyboardShortcuts.command" = "Command";
         commands: "keyboardShortcuts.commands" = "Commands";
@@ -61,10 +76,15 @@ craft_ui::words! {
         not_assigned: "keyboardShortcuts.notAssigned" = "Not assigned";
         label_scope_both_work: template "keyboardShortcuts.labelScopeBothWork" = "{label} ({scope}, both work)";
         add_a_shortcut_to_label: template "keyboardShortcuts.addAShortcutToLabel" = "Add a shortcut to {label}";
+        replace_chord_for_label: template "keyboardShortcuts.replaceChordForLabel" = "Replace {chord} for {label}";
         remove_chord_from_label: template "keyboardShortcuts.removeChordFromLabel" = "Remove {chord} from {label}";
         restore_the_default_for_label: template "keyboardShortcuts.restoreTheDefaultForLabel" = "Restore the default for {label}";
         label_chord: template "keyboardShortcuts.labelChord" = "{label}: {chord}";
         label_press_keys: template "keyboardShortcuts.labelPressKeys" = "{label}: press keys";
+        /// The hint of a command's row and its shortcut cell (LoopCraft's shortcut cells).
+        record_hint: "keyboardShortcuts.recordHint" = "Click, then press the new keys. Esc cancels, Delete clears";
+        /// The hint of the search field.
+        search_hint: "keyboardShortcuts.searchHint" = "Type part of a command's name or menu to find it";
         now_used_by_label: template "keyboardShortcuts.nowUsedByLabel" = "Now used by {label}";
         categories: "keyboardShortcuts.categories" = "Categories:";
 
@@ -106,6 +126,7 @@ craft_ui::words! {
         also_used_by_label: template "keyboardShortcuts.alsoUsedByLabel" = "Also used by {label}";
         chord_is_reserved_by_the_system: template "keyboardShortcuts.chordIsReservedByTheSystem" = "{chord} is reserved by the system";
         a_command_can_have_at_most: template "keyboardShortcuts.aCommandCanHaveAtMost" = "A command can have at most {n} shortcuts";
+        shortcut_cannot_be_saved_in_its_scope: template "keyboardShortcuts.shortcutCannotBeSavedInItsScope" = "{chord} for {command} cannot be saved in its current scope";
         the_scope_scope_is_unknown: template "keyboardShortcuts.theScopeScopeIsUnknown" = "The scope {scope} is unknown";
         too_many_shortcuts_are_assigned: "keyboardShortcuts.tooManyShortcutsAreAssigned" = "Too many shortcuts are assigned";
         this_command_is_unknown: "keyboardShortcuts.thisCommandIsUnknown" = "This command is unknown";
@@ -114,17 +135,26 @@ craft_ui::words! {
         keep_both: "keyboardShortcuts.keepBoth" = "Keep Both";
         go_to_conflict: "keyboardShortcuts.goToConflict" = "Go to Conflict";
         undo_changes: "keyboardShortcuts.undoChanges" = "Undo Changes";
+        accept: "keyboardShortcuts.accept" = "Accept";
+        give_this_command_the_pressed_shortcut: "keyboardShortcuts.giveThisCommandThePressedShortcut" = "Give this command the shortcut you pressed";
+        chord_is_used_by_label_accept_takes_it: template "keyboardShortcuts.chordIsUsedByLabelAcceptTakesIt" = "{chord} is used by {label}. Accept takes it from there.";
+        chord_is_used_by_label_accept_keeps_both: template "keyboardShortcuts.chordIsUsedByLabelAcceptKeepsBoth" = "{chord} is used by {label}. Accept keeps both.";
+        replace_old_for_command_with_chord_used_by_label: template "keyboardShortcuts.replaceOldForCommandWithChordUsedByLabel" = "Replace {old} for {command} with {chord}, which is used by {label}";
+        the_shortcuts_changed_try_replacing_again: "keyboardShortcuts.theShortcutsChangedTryReplacingAgain" = "The shortcuts changed. Try the replacement again.";
         dismiss: "keyboardShortcuts.dismiss" = "Dismiss";
         // Saved shortcuts that could not be used.
         key_no_command_has_this_name: template "keyboardShortcuts.keyNoCommandHasThisName" = "{key}: no command has this name";
         key_text_is_not_a_shortcut: template "keyboardShortcuts.keyTextIsNotAShortcut" = "{key}: “{text}” is not a shortcut ({error})";
         key_text_is_reserved_by_the: template "keyboardShortcuts.keyTextIsReservedByThe" = "{key}: {text} is reserved by the system";
         key_the_scope_in_text_is: template "keyboardShortcuts.keyTheScopeInTextIs" = "{key}: the scope in “{text}” is unknown";
+        key_text_cannot_be_held: template "keyboardShortcuts.keyTextCannotBeHeld" = "{key}: “{text}” cannot be used as a hold shortcut for this command";
         key_listed_more_than_once: template "keyboardShortcuts.keyListedMoreThanOnce" = "{key}: listed more than once";
         key_part_of_the_entry_was: template "keyboardShortcuts.keyPartOfTheEntryWas" = "{key}: part of the entry was dropped";
         // Sets.
         set: "keyboardShortcuts.set" = "Set:";
         modified: "keyboardShortcuts.modified" = "(modified)";
+        set_modified: template "keyboardShortcuts.setModified" = "{set} (modified)";
+        set_copy: template "keyboardShortcuts.setCopy" = "{set} Copy";
         new_set_more: "keyboardShortcuts.newSetMore" = "New Set…";
         rename_more: "keyboardShortcuts.renameMore" = "Rename…";
         delete: "keyboardShortcuts.delete" = "Delete";
@@ -167,6 +197,7 @@ craft_ui::words! {
         title_n: template "keyboardShortcuts.titleN" = "{title} ({n})";
         suggestions_n: template "keyboardShortcuts.suggestionsN" = "Suggestions ({n})";
         numeric_keypad_key_read_as_main: "keyboardShortcuts.numericKeypadKeyReadAsMain" = "numeric keypad key read as main key";
+        character_read_as_french_key: "keyboardShortcuts.characterReadAsFrenchKey" = "character read as the key that types it on a French keyboard";
         matched_without_change: "keyboardShortcuts.matchedWithoutChange" = "Matched without change";
         command_for_item: template "keyboardShortcuts.commandForItem" = "Command for {item}";
         choose_a_command_more: "keyboardShortcuts.chooseACommandMore" = "Choose a command…";
@@ -193,6 +224,24 @@ craft_ui::words! {
         the_shortcuts_could_not_be_removed: "keyboardShortcuts.theShortcutsCouldNotBeRemoved" = "the shortcuts could not be removed";
         copy_report: "keyboardShortcuts.copyReport" = "Copy Report";
         done: "keyboardShortcuts.done" = "Done";
+        start: "keyboardShortcuts.start" = "Start";
+        start_current: "keyboardShortcuts.startCurrent" = "Current shortcuts";
+        start_defaults: "keyboardShortcuts.startDefaults" = "Defaults";
+        include_entry: "keyboardShortcuts.includeEntry" = "Include";
+        search_entries: "keyboardShortcuts.searchEntries" = "Search entries";
+        no_equivalent: "keyboardShortcuts.noEquivalent" = "No equivalent";
+        not_read: "keyboardShortcuts.notRead" = "Not read";
+        keys_section: "keyboardShortcuts.keysSection" = "Keys";
+        record_a_key: "keyboardShortcuts.recordAKey" = "Record a key";
+        press_a_key_without_modifiers: "keyboardShortcuts.pressAKeyWithoutModifiers" = "Press a key without modifiers";
+        undecided_key: template "keyboardShortcuts.undecidedKey" = "key code {n} is not known";
+        undecided_modifier: template "keyboardShortcuts.undecidedModifier" = "modifier code {n} is not known";
+        // The parts of a modifier combination the review composes.
+        mod_none: "keyboardShortcuts.modNone" = "No modifier";
+        mod_cmd: "keyboardShortcuts.modCmd" = "Cmd";
+        mod_ctrl: "keyboardShortcuts.modCtrl" = "Ctrl";
+        mod_alt: "keyboardShortcuts.modAlt" = "Alt";
+        mod_shift: "keyboardShortcuts.modShift" = "Shift";
         // Why a `.kys` file is refused (`KysError`), and the tooltip of a saved text that is not a shortcut.
         the_file_is_larger_than_a: "keyboardShortcuts.theFileIsLargerThanA" = "The file is larger than a keyboard shortcut set can be.";
         the_file_is_not_a_photoshop: template "keyboardShortcuts.theFileIsNotAPhotoshop" = "The file is not a Photoshop keyboard shortcut set: {message}";
@@ -207,6 +256,7 @@ craft_ui::words! {
         count_unreadable: count "shortcuts.unreadable" = "{n} item could not be read" | "{n} items could not be read";
         count_approximate: count "shortcuts.approximate" = "{n} key read approximately" | "{n} keys read approximately";
         count_cut: count "shortcuts.cut" = "{n} entry cut at a limit" | "{n} entries cut at a limit";
+        count_suggestions_omitted: count "shortcuts.suggestionsOmitted" = "{n} entry beyond the suggestion limit" | "{n} entries beyond the suggestion limit";
         count_changed: count "shortcuts.changed" = "{n} command changed" | "{n} commands changed";
     }
 }
@@ -221,21 +271,49 @@ use craft_keymap::{CommandDef, Key, Platform, Trigger};
 use craft_ui::display::{ChordWrite, DisplayWords, Kbd};
 use craft_ui::runtime::env::Env;
 
+use crate::shortcuts::rows::{PathPart, path_parts};
+
 /// What the dialog says in one pass: its words, the Host's command labels and the interface direction.
 pub(crate) struct Say {
     words: Arc<ShortcutWords>,
     keys: Arc<DisplayWords>,
     host: Option<Arc<Host>>,
     rtl: bool,
+    language: String,
     folder: Folder,
 }
 
 impl Say {
     /// The words of `ui`'s scope, the app's `Host` and the scope's direction.
     pub(crate) fn of(ui: &egui::Ui) -> Say {
-        let env = Env::of(ui);
+        Say::of_env(&Env::of(ui))
+    }
+
+    /// The words of the running viewport's root scope, for a hosted dialog's automation calls, which come with no
+    /// `Ui`.
+    pub(crate) fn of_ctx(ctx: &egui::Context) -> Say {
+        Say::of_env(&Env::of_root(ctx))
+    }
+
+    fn of_env(env: &Env) -> Say {
         let view = env.view();
-        Say { words: view.words(), keys: view.words(), host: view.host().cloned(), rtl: view.direction().is_rtl(), folder: env.folder() }
+        let host = view.host().cloned();
+        let language = host.as_deref().map_or("en", Host::language_code).to_owned();
+        Say { words: view.words(), keys: view.words(), host, rtl: view.direction().is_rtl(), language, folder: env.folder() }
+    }
+
+    /// The words of `host`'s interface language, for code without a `Ui`: what [`Say::of`] reads in a scope under
+    /// `host`, with the direction of the language.
+    pub(crate) fn of_host(host: &Arc<Host>) -> Say {
+        let words = host.words();
+        let rtl = host.i18n().is_some_and(|i18n| i18n.rtl(host.lang()));
+        let language = host.language_code().to_owned();
+        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(&language), language }
+    }
+
+    /// The code of the interface language the words and labels are in.
+    pub(crate) fn language(&self) -> &str {
+        &self.language
     }
 
     /// The folder that folds search text in the dialog's language.
@@ -248,20 +326,28 @@ impl Say {
         &self.words
     }
 
-    /// A command's label.
+    /// A command's label: the Host's, or as written when the main menu path ends in it and marks it as a name of the
+    /// user's own ([`CommandDef::own_names`]).
     pub(crate) fn command(&self, b: &CommandDef) -> String {
+        let own = path_parts(b, 0).last().is_some_and(|part| part.own && part.text == b.label);
         match &self.host {
-            Some(host) => host.commands().label(&b.command.id, &b.label),
-            None => b.label.clone(),
+            Some(host) if !own => host.commands().label(&b.command.id, &b.label),
+            _ => b.label.clone(),
         }
     }
 
-    /// A menu path part or a scope name: the Host's catalog row for it, if any.
+    /// The app's own name for a menu, a group or a scope: the Host's catalog row for it, if any. A menu path part goes
+    /// through [`Say::part`].
     pub(crate) fn segment<'a>(&'a self, s: &'a str) -> Cow<'a, str> {
         match self.host.as_deref().and_then(|host| Some(host.i18n()?.t(host.lang(), s))) {
             Some(text) => text.into(),
             None => s.into(),
         }
+    }
+
+    /// A menu path part: a name of the user's own as written, the app's as [`Say::segment`] gives it.
+    pub(crate) fn part<'a>(&'a self, part: PathPart<'a>) -> Cow<'a, str> {
+        if part.own { part.text.into() } else { self.segment(part.text) }
     }
 
     /// Extra lines for a command's tooltip.
@@ -315,8 +401,14 @@ impl Say {
         keymap.bindable(command).map_or_else(|| command.id.clone(), |b| self.command(b))
     }
 
-    /// A scope's name: Application, else the Host's row for the scope.
-    pub(crate) fn scope_name(&self, scope: &craft_keymap::Scope) -> String {
-        if scope.is_app() { self.words.application.as_str().to_owned() } else { self.segment(scope.as_str()).into_owned() }
+    /// A scope's name: Application, else the Host's row for the scope's label ([`Say::panel_name`]).
+    pub(crate) fn scope_name(&self, scopes: &craft_keymap::Scopes, scope: &craft_keymap::Scope) -> String {
+        if scope.is_app() { self.words.application.as_str().to_owned() } else { self.panel_name(scopes, scope.as_str()) }
+    }
+
+    /// A panel scope as the editor shows it: the Host's row for the label the scopes give it, else for its name. The
+    /// name stays the scope's id in bindings.
+    pub(crate) fn panel_name(&self, scopes: &craft_keymap::Scopes, name: &str) -> String {
+        self.segment(scopes.label(name)).into_owned()
     }
 }

@@ -223,7 +223,7 @@ impl<'a> ColorRangeDialog<'a> {
         let preview_words = env.words::<SelectionWords>();
         // Holding ⌘ (Ctrl off macOS; `Mods` folds Ctrl into `cmd` there) shows the other view while held: view only,
         // `show_image` does not change.
-        let swapped = pointer::frame(ui.ctx()).mods.cmd;
+        let swapped = pointer::mods(ui.ctx()).cmd;
         let image_shown = show_image != swapped;
         let source = if image_shown { image } else { mask };
         let state = match (&error, source) {
@@ -288,7 +288,7 @@ impl<'a> ColorRangeDialog<'a> {
                         f64::from(p.x.floor().max(0.0)) * f64::from(k) + f64::from(k / 2),
                         f64::from(p.y.floor().max(0.0)) * f64::from(k) + f64::from(k / 2),
                     ];
-                    let mods = pointer::frame(ui.ctx()).mods;
+                    let mods = pointer::mods(ui.ctx());
                     let mut next = pass.current.clone();
                     next.samples.pick(at, document, tool, mods);
                     pass.set(&words.eyedropper, next);
@@ -301,7 +301,8 @@ impl<'a> ColorRangeDialog<'a> {
                             Entry::new(SampleTool::Subtract, words.subtract_from_sample.clone()).icon(IconSpec::mark(CursorBadge::Subtract)),
                         ];
                         picked_tool = Segmented::new(words.sample_tools.clone(), Bind::given(tool), &tools).show(ui).value().copied();
-                        let (added, removed) = (now.samples.add.len(), now.samples.subtract.len());
+                        let added = now.samples.add.len().saturating_add(now.samples.recorded_color_count());
+                        let removed = now.samples.subtract.len();
                         let count = |n: usize| {
                             let n_text = n.to_string();
                             if n == 1 { words.one_sample.fill(&[("n", n_text.as_str())]) } else { words.many_samples.fill(&[("n", n_text.as_str())]) }
@@ -315,7 +316,7 @@ impl<'a> ColorRangeDialog<'a> {
                             }
                         };
                         Text::new(text).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                        if added + removed > 0 && clicked(&Button::new(words.clear_samples.clone()).show(ui)) {
+                        if (added > 0 || removed > 0) && clicked(&Button::new(words.clear_samples.clone()).show(ui)) {
                             let mut next = pass.current.clone();
                             next.samples.clear();
                             pass.set(&words.clear_samples, next);
@@ -325,7 +326,7 @@ impl<'a> ColorRangeDialog<'a> {
                     pass.lift(events, |value, on| value.invert = on);
                     Field::new(words.selection.clone()).layout(FieldLayout::Above).id_salt("view").show(ui, |ui, _| {
                         let group = RadioGroup::new(words.selection.clone(), Bind::given(show_image)).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
+                            Row::new().wrap(true).show(ui, |ui, _| {
                                 Radio::new(false).label(words.selection.clone()).show(ui);
                                 Radio::new(true).label(words.image.clone()).show(ui);
                             });

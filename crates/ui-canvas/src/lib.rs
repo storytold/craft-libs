@@ -18,7 +18,7 @@ pub use craft_ui_panels::registry;
 #[doc(hidden)]
 pub use craft_ui_panels::story_kit;
 #[doc(hidden)]
-pub use craft_ui_panels::{__private, __register_command_set, __register_contract, __register_pattern};
+pub use craft_ui_panels::{__open_style_fields, __private, __register_command_set, __register_contract, __register_pattern};
 pub use craft_ui_panels::{InstallError, InstallSpec, contract, fonts, install, layout, primitives, runtime, style, words};
 pub use craft_ui_panels::{
     bars, buttons, choice, controls, display, edit, form, graph, layout_components, list, menu, notices, pickers, popover, table, tabs, text,
@@ -31,7 +31,9 @@ pub mod canvas_controls;
 
 /// Dialog shells and prompts, with the full-window dialog family that shows a canvas.
 pub mod dialog {
-    pub use crate::canvas::full_window::{FullWindowDialog, FullWindowDialogStyle, FullWindowWorkspace, HostedWorkspace, WorkspaceCx, WorkspacePass};
+    pub use crate::canvas::full_window::{
+        FullWindowDialog, FullWindowDialogStyle, FullWindowWorkspace, HostedWorkspace, OWN_WINDOW_MIN_SIZE, WorkspaceCx, WorkspacePass,
+    };
     pub use crate::canvas::full_window_parts::{
         FullWindowCanvas, FullWindowCanvasOutput, FullWindowSide, FullWindowSideOutput, FullWindowSideStyle, FullWindowStatus,
         FullWindowStatusOutput, FullWindowTitle, FullWindowTitleOutput, FullWindowView, FullWindowZoomBar, FullWindowZoomBarOutput, RasterOverlay,
