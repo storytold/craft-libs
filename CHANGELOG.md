@@ -8,7 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
   a path is the nearest number to the true one, also for a curve with a point far away, a shape as thin as the least
-  number and a very large curve.
+  number and a very large curve. `SubPath::area` still takes a segment for a line when both of its handles lie on their
+  anchors but for a tiny distance.
 - A union with a path that fills nothing keeps the points of the others.
 - A union with a finer precision than the default keeps a curve apart from a line close beside it.
 - A piece that a cut takes from a path keeps the exact points of the path's anchors.

@@ -2477,7 +2477,14 @@ fn a_dropped_closure_goes_by_the_mem_that_its_call_can_name() {
         (format!("use std::mem; mod outer {{ use super::mem; {}}}\n", in_module("use super::super::mem;")), true),
         (format!("use other::mem; {}", in_module("use super::mem;")), false),
         (format!("use std::mem; {}", in_module("use super::inner::mem;")), false),
-        (format!("use std::mem; {}", in_module("use super::super::mem;")), false),
+        // From the module of another file.
+        (format!("\n{}", test("use super::mem;")), true),
+        (format!("use self::super::super::mem;\n{}", test("")), true),
+        (format!("use std::mem; {}", in_module("use super::super::mem;")), true),
+        (format!("use super::other::mem;\n{}", test("")), false),
+        // In the arguments of a macro.
+        (format!("\n{}", test("").replace("mem::drop(clear);", "assert!({ use std::mem; mem::drop(clear); true });")), true),
+        (format!("\n{}", test("").replace("mem::drop(clear);", "assert!({ use other::mem; mem::drop(clear); true });")), false),
         (format!("use std::mem; {}", in_module("")), false),
         (format!("use std::mem as memory; {}", in_module("use super::memory as mem;")), false),
         (format!("use std::*;\n{}", test("")), true),

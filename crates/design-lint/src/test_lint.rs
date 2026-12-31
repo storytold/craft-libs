@@ -2481,6 +2481,8 @@ impl<'ast> Visit<'ast> for StdMem {
                 Some((module, ["mem"])) if name == "mem" => scope.named.push(MemFrom::Module(module)),
                 _ if name != "mem" => {}
                 _ if matches!(path.as_slice(), ["std" | "core", "mem"]) => scope.named.push(MemFrom::Std),
+                // The module of another file, which is not read here: the name nearly always stands for the standard module.
+                None if is_mem_of_parent(&path) => scope.named.push(MemFrom::Std),
                 _ => scope.named.push(MemFrom::Other),
             }
         }
@@ -2498,6 +2500,16 @@ impl<'ast> Visit<'ast> for StdMem {
     fn visit_block(&mut self, block: &'ast syn::Block) {
         self.inside(block.span(), true, |mem| visit::visit_block(mem, block));
     }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        evaluated_macro_args(mac).iter().for_each(|arg| StdMem::visit_expr(self, arg));
+    }
+}
+
+/// Whether a path is `mem` in a module around, such as `super::mem`.
+fn is_mem_of_parent(path: &[&str]) -> bool {
+    path.split_last()
+        .is_some_and(|(name, around)| *name == "mem" && around.contains(&"super") && around.iter().all(|part| matches!(*part, "self" | "super")))
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.

@@ -201,6 +201,9 @@ def tokens(lines):
         if quote:
             yield index, "inside", ""
         elif not depth:
+            # A directive, such as `%YAML 1.2`, which stands before the first key.
+            if column < 0 and line.startswith("%"):
+                continue
             node = LINE.match(line)
             column = owner_column(node, column)
             if not node["value"].startswith(("{", "[", '"', "'")):
@@ -485,6 +488,7 @@ class PropertySeeds(unittest.TestCase):
 
     def test_the_lines_that_are_text_are_told_from_yaml(self):
         for text, expected in (("- |\n  a: |\n- b: 1\n", [1]), ("a: >- # b\n  c\n\n  d\ne: 1\n", [1, 2, 3]), ("a: b\n  'c\nd: 1\n", [1]), ("a:\n  b\n  \"c\nd: 1\n", [2]),
+                               ("# a\n%YAML 1.2\n---\na: b\nc: |\n  d\n", [5]), ("a: b\n  %c\nd: 1\n", [1]),
                                ("a: 'b\n  c: |\n  d'\ne: |\n  f\n", [1, 2, 4]), ("a: {b: \"c\n  d\", e: f}\ng: 1\n", [1]),
                                # Lines with keys, markers, comments and anchors, after which the next line is one of YAML.
                                ("---\na: &a\n  b: 1\n<<: *a\nc: # d\n  - &e\n    f: 1\n  -\n    g: \"h\"\n", []), ("a b: \"c\n  d\"\n", [1]),
