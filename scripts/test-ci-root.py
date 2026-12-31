@@ -45,7 +45,7 @@ def rows(*packages):
     assert text.startswith(gen.HEAD)
     hand = gen.Rows()
     for section, name, version, features in gen.HAND:
-        hand.add_outside(section, name, version, f'version = "{version}"', features)
+        hand.add(section, name, version, f'version = "{version}"', features)
     return [line for line in text.removeprefix(gen.HEAD).splitlines() if line and line not in hand.text().splitlines()]
 
 
@@ -62,6 +62,16 @@ class Manifest(unittest.TestCase):
         lines = [f'#[cfg(feature = "{key}")]\nuse {key.replace("-", "_")} as _;' for key in sorted(keys)]
         self.assertIn("\n".join(lines), source.read_text(encoding="utf-8"))
 
+    def test_no_dependency_has_the_name_of_a_package(self):
+        """`cargo test --workspace --features craft/psd` turns on the dependency `craft` of every package. Here that would
+        be all of its features, those that need the test corpus included."""
+        manifest = tomllib.loads((ROOT / gen.MANIFEST).read_text(encoding="utf-8"))
+        targets = [target.get("dependencies", {}) for target in manifest["target"].values()]
+        rows = [row for table in (manifest["dependencies"], manifest["build-dependencies"], *targets) for row in table.items()]
+        packages = {row["package"] for _, row in rows}
+        self.assertIn("craft", packages)
+        self.assertEqual([key for key, _ in rows if key in packages], [])
+
     def test_the_check_names_a_missing_member_and_a_missing_dev_dependency(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
@@ -75,7 +85,7 @@ class Manifest(unittest.TestCase):
             (path.parent / "src/main.rs").touch()
             path.write_text('[package]\nname = "ci-root"\nedition = "2024"\n')
             want = gen.manifest(gen.read_metadata(root))
-            missing = [line for line in want.splitlines() if line.startswith(("craft-b ", "x-tempfile-3 "))]
+            missing = [line for line in want.splitlines() if line.startswith(("x-craft-b ", "x-tempfile-3 "))]
             self.assertEqual(len(missing), 2, want)
             # Cargo reads this one as a member too, so it has no `workspace = true` that the test workspace lacks.
             plain = '[package]\nname = "ci-root"\nedition = "2024"\n' + want[want.index("\n[dependencies]"):]
@@ -92,8 +102,8 @@ class Manifest(unittest.TestCase):
     def test_members_have_all_their_features_and_need_a_library(self):
         self.assertEqual(rows(package("craft-b", features=["z", "default"]), package("tool", kind="bin"),
                               package("craft-a", kind="proc-macro"), package("ci-root")),
-                         ['craft-a = { path = "../craft-a", optional = true }',
-                          'craft-b = { path = "../craft-b", features = ["default", "z"], optional = true }'])
+                         ['x-craft-a = { package = "craft-a", path = "../craft-a", optional = true }',
+                          'x-craft-b = { package = "craft-b", path = "../craft-b", features = ["default", "z"], optional = true }'])
 
     def test_dev_dependencies_from_outside_are_merged_by_compatible_version(self):
         found = rows(
@@ -103,7 +113,7 @@ class Manifest(unittest.TestCase):
                     dependency("rustix", target="cfg(unix)"), kind="bin"),
             package("craft-a", dependency("usvg", "*", source=None, path="/w/vendor/usvg"), dependency("png", "0.18.*")))
         self.assertEqual(found, [
-            'craft-a = { path = "../craft-a", optional = true }',
+            'x-craft-a = { package = "craft-a", path = "../craft-a", optional = true }',
             'x-png-0-17 = { package = "png", version = "0.17", optional = true }',
             'x-png-0-18 = { package = "png", version = "0.18", features = ["a", "b"], optional = true }',
             'x-serde-x-1 = { package = "serde_x", version = "1", default-features = false, optional = true }',
