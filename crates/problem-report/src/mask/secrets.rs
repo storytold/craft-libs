@@ -37,6 +37,12 @@ const PRIVATE: &[&str] = &["password", "passwd", "passphrase", "pwd", "secret", 
 /// Words after which a long value with letters and digits is hidden.
 const MAYBE_PRIVATE: &[&str] = &["token", "key", "credential", "credentials", "signature", "session", "auth", "nonce"];
 
+/// Names of authentication schemes that can stand before a credential.
+const SCHEMES: &[&str] = &["basic", "bearer", "digest", "negotiate", "ntlm", "token"];
+
+/// Schemes that make the word after them a credential even when the key alone does not say so, as in `auth: Bearer abc`.
+const CLEAR_SCHEMES: &[&str] = &["basic", "bearer"];
+
 /// Credential labels without spaces, hyphens, or underscores.
 const LABELS: &[&str] = &[
     "apikey",
@@ -181,8 +187,20 @@ fn label_at(t: &str, at: usize, labels_end: &mut usize) -> Option<usize> {
     }
     let end = run(t, at, |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
     *labels_end = end;
-    let word = part(t, at, end).trim_end_matches(['_', '-']);
-    LABELS.iter().any(|label| matches_label(word, label)).then_some(end)
+    is_label(part(t, at, end)).then_some(end)
+}
+
+fn is_label(word: &str) -> bool {
+    let word = word.trim_end_matches(['_', '-']);
+    LABELS.iter().any(|label| matches_label(word, label))
+}
+
+/// Whether `word` ends with a word of `list`, in any case.
+fn ends_with(word: &str, list: &[&str]) -> bool {
+    list.iter().any(|known| {
+        let head = word.len().checked_sub(known.len());
+        head.and_then(|i| word.get(i..)).is_some_and(|end| end.eq_ignore_ascii_case(known))
+    })
 }
 
 /// Matches a label after an optional prefix such as `OPENAI_`.
@@ -201,47 +219,200 @@ fn matches_label(word: &str, label: &str) -> bool {
 fn after_word(t: &str, at: usize, label: Option<usize>, keys: &mut KeyRun, quotes: &mut QuoteEnds) -> Option<(usize, usize)> {
     let end = label.unwrap_or_else(|| run(t, at, |c| c.is_ascii_alphanumeric()));
     let word = part(t, at, end);
-    let ends_with = |list: &[&str]| {
-        list.iter().any(|known| {
-            let head = word.len().checked_sub(known.len());
-            head.and_then(|i| word.get(i..)).is_some_and(|end| end.eq_ignore_ascii_case(known))
-        })
-    };
-    let private = label.is_some() || ends_with(PRIVATE);
-    if !private && !ends_with(MAYBE_PRIVATE) {
+    let private = label.is_some() || ends_with(word, PRIVATE);
+    if !private && !ends_with(word, MAYBE_PRIVATE) {
         return None;
     }
-    let mut start = run(t, end, |c| matches!(c, '"' | '\'' | '`' | '\\' | ']'));
-    let separator = run(t, start, |c| matches!(c, ' ' | '\t'));
-    let sign = char_at(t, separator).is_some_and(|c| matches!(c, '=' | ':'));
-    if sign {
-        start = next(t, separator);
+    let key_end = run(t, end, |c| matches!(c, '"' | '\'' | '`' | '\\' | ']'));
+    let separator = run(t, key_end, is_space);
+    let sign = char_at(t, separator).filter(|c| matches!(c, '=' | ':'));
+    let after_sign = if sign.is_some() { next(t, separator) } else { key_end };
+    let start = run(t, after_sign, is_space);
+    // No value stands before the next key, as in `password= api_key = 7`.
+    if sign == Some('=') && separator == key_end && start > after_sign && starts_secret(t, start) {
+        return None;
     }
-    let start = run(t, start, |c| matches!(c, ' ' | '\t'));
     let quote_at = run(t, start, |c| c == '\\');
     let quote = char_at(t, quote_at).and_then(closing_quote).map(|close| (close, escape_level(t, quote_at)));
     let start = if quote.is_some() { next(t, quote_at) } else { start };
-    value_end(t, start, word, private && sign, quote, keys, quotes).map(|end| (start, end))
+    let whole_line = word.eq_ignore_ascii_case("authorization") || word.eq_ignore_ascii_case("cookie");
+    let value = match sign {
+        Some(_) if private && (whole_line || has_digest_fields(t, start)) => Value::Line,
+        Some(sign) if private && (sign == ':' || ends_with(word, &["passphrase"])) => Value::Words,
+        Some(_) if private || after_scheme(t, start, CLEAR_SCHEMES).is_some() => Value::Word,
+        _ => Value::Random,
+    };
+    value_end(t, start, value, quote, keys, quotes).map(|end| (start, end))
 }
 
-fn value_end(
-    t: &str,
-    start: usize,
-    word: &str,
-    certain: bool,
-    quote: Option<(char, u32)>,
-    keys: &mut KeyRun,
-    quotes: &mut QuoteEnds,
-) -> Option<usize> {
-    let random = if certain { None } else { Some(random_end(t, start, keys)?) };
-    let whole_line = word.eq_ignore_ascii_case("authorization") || word.eq_ignore_ascii_case("cookie");
-    let end = match (quote, random) {
-        (Some((quote, level)), _) => quotes.find(t, start, quote, level).map_or_else(|_| line_end(t, start), |closing| closing.text_end),
-        (None, Some(end)) => end,
-        (None, None) if whole_line => start + part(t, start, line_end(t, start)).trim_end().len(),
-        _ => run(t, start, |c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '`' | '&')),
+/// How much text after a key is its value when no quotes hold it.
+#[derive(Clone, Copy)]
+enum Value {
+    /// Everything to the end of the line.
+    Line,
+    /// Every word up to the next field.
+    Words,
+    /// One word, and the credential after the name of an authentication scheme.
+    Word,
+    /// One word that looks random. Anything else is no secret.
+    Random,
+}
+
+fn value_end(t: &str, start: usize, value: Value, quote: Option<(char, u32)>, keys: &mut KeyRun, quotes: &mut QuoteEnds) -> Option<usize> {
+    let random = if matches!(value, Value::Random) { Some(random_end(t, start, keys)?) } else { None };
+    let closing = quote.map(|(quote, level)| quotes.find(t, start, quote, level));
+    let whole_line = quote.is_some() || matches!(value, Value::Line);
+    let end = match closing {
+        Some(Ok(closing)) => closing.text_end,
+        // The value was hidden before, and what follows it is not a part of it.
+        _ if is_hidden(t, start, whole_line) => return None,
+        Some(Err(_)) => before_key_block(t, start, line_end(t, start)),
+        None => {
+            let end = random.unwrap_or_else(|| match value {
+                Value::Line => trimmed_line_end(t, start),
+                Value::Words => words_end(t, start),
+                Value::Word | Value::Random => word_or_credential_end(t, start, quotes),
+            });
+            before_key_block(t, start, end)
+        }
     };
     (end > start && !is_mark(part(t, start, end))).then_some(end)
+}
+
+/// Where a value ends, before a private key that starts in it. The key goes on in the next lines and is hidden as a block.
+fn before_key_block(t: &str, start: usize, end: usize) -> usize {
+    // The value can end inside the first words of the block.
+    let mut blocks = part(t, start, end).match_indices("-----BEGIN").map(|(i, _)| start + i);
+    let block = blocks.find(|&at| rest(t, at).starts_with("-----BEGIN "));
+    block.map_or(end, |at| start + part(t, start, at).trim_end().len())
+}
+
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t')
+}
+
+fn trimmed_line_end(t: &str, start: usize) -> usize {
+    start + part(t, start, line_end(t, start)).trim_end().len()
+}
+
+/// Whether the value was hidden before: its mark stands at `start`, and nothing that a mask would have hidden follows it. A
+/// value that is a `whole_line` can have a private key after it, which has a mark of its own.
+fn is_hidden(t: &str, start: usize, whole_line: bool) -> bool {
+    let Some(after) = rest(t, start).strip_prefix("<secret>") else { return false };
+    if whole_line {
+        return part(t, start, line_end(t, start)).replace("<secret>", "").trim().is_empty();
+    }
+    let at = run(t, t.len() - after.len(), |c| c == '\\');
+    match char_at(t, at) {
+        Some(c) if is_quote(c) => ends_value(t, at),
+        Some(c) => c.is_whitespace() || c == '&' || rest(t, at).starts_with("<secret>"),
+        None => true,
+    }
+}
+
+/// Where a value of several words ends: at the next field, at the quote around the whole field, or with the line.
+fn words_end(t: &str, start: usize) -> usize {
+    let mut open = None;
+    let mut starts_word = false;
+    for (i, c) in rest(t, start).char_indices().take_while(|&(_, c)| c != '\n') {
+        let at = start + i;
+        match (open, closing_quote(c)) {
+            // Words in quotes belong to the value.
+            (Some(quote), _) if c == quote && ends_value(t, at) => open = None,
+            (Some(_), _) => {}
+            (None, _) if (starts_word || is_quote(c)) && starts_field(rest(t, at)) => return value_before(t, start, at),
+            (None, None) if c == '&' && starts_field(rest(t, next(t, at))) => return value_before(t, start, at),
+            (None, close @ Some(_)) if starts_word => open = close,
+            // An apostrophe can end a word of the value.
+            (None, Some('"' | '`')) if ends_value(t, at) => return value_before(t, start, at),
+            _ => {}
+        }
+        // The backslashes that escape a quote belong to it.
+        starts_word = c.is_whitespace() || (starts_word && c == '\\');
+    }
+    trimmed_line_end(t, start)
+}
+
+/// Where the word at `start` ends, or the word after it when the first one names an authentication scheme.
+fn word_or_credential_end(t: &str, start: usize, quotes: &mut QuoteEnds) -> usize {
+    let Some(credential) = after_scheme(t, start, SCHEMES) else { return word_end(t, start) };
+    if starts_field(rest(t, credential)) || starts_secret(t, credential) {
+        return word_end(t, start);
+    }
+    let quote_at = run(t, credential, |c| c == '\\');
+    let Some(close) = char_at(t, quote_at).and_then(closing_quote) else { return word_end(t, credential) };
+    let closing = quotes.find(t, next(t, quote_at), close, escape_level(t, quote_at));
+    closing.map_or_else(|_| trimmed_line_end(t, start), |closing| next(t, closing.quote))
+}
+
+/// Whether the key at `at` names a secret and has a sign after it, also with spaces between them.
+fn starts_secret(t: &str, at: usize) -> bool {
+    let end = run(t, at, |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    let word = part(t, at, end);
+    let sign = char_at(t, run(t, end, is_space));
+    matches!(sign, Some('=' | ':')) && (is_label(word) || ends_with(word, PRIVATE))
+}
+
+fn word_end(t: &str, start: usize) -> usize {
+    let ends = |at: usize, c: char| c.is_whitespace() || c == '&' || (is_quote(c) && ends_value(t, at));
+    let end = rest(t, start).char_indices().map(|(i, c)| (start + i, c)).find(|&(at, c)| ends(at, c));
+    match end {
+        Some((at, c)) if is_quote(c) => value_before(t, start, at),
+        Some((at, _)) => at,
+        None => t.len(),
+    }
+}
+
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`')
+}
+
+/// Whether the quote at `at` can close the text around a value. In `it's` and `p"@ss` it is a character of the value.
+fn ends_value(t: &str, at: usize) -> bool {
+    let after = char_at(t, next(t, at));
+    after.is_none_or(|c| c.is_whitespace() || is_quote(c) || matches!(c, ',' | ';' | ':' | '.' | '!' | '?' | ')' | ']' | '}' | '>' | '&' | '\\'))
+        || starts_field(rest(t, at))
+}
+
+/// Where the value before `at` ends, without spaces and without the backslashes that escape a quote at `at`.
+fn value_before(t: &str, start: usize, at: usize) -> usize {
+    start + part(t, start, at).trim_end_matches('\\').trim_end().len()
+}
+
+/// Where the credential starts when one of `schemes` stands before it, as in `Bearer abc`.
+fn after_scheme(t: &str, start: usize, schemes: &[&str]) -> Option<usize> {
+    let end = run(t, start, |c| c.is_ascii_alphanumeric());
+    let scheme = part(t, start, end);
+    let credential = run(t, end, is_space);
+    let follows = credential > end && char_at(t, credential).is_some_and(|c| !c.is_whitespace());
+    (follows && schemes.iter().any(|known| scheme.eq_ignore_ascii_case(known))).then_some(credential)
+}
+
+/// Whether the value is a Digest credential, which has fields of its own: `Digest username="ann", response="0f"`.
+fn has_digest_fields(t: &str, start: usize) -> bool {
+    after_scheme(t, start, &["digest"]).is_some_and(|fields| starts_field(rest(t, fields)))
+}
+
+/// Whether `text` starts with the key and the sign of a field, as in `mode=debug`, `mode: debug` and `"mode":"debug"`. The `=`
+/// at the end of encoded data is no such sign.
+fn starts_field(text: &str) -> bool {
+    let quote = char_at(text, 0).filter(|&c| is_quote(c));
+    let key = usize::from(quote.is_some());
+    let end = run(text, key, |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if !rest(text, key).starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let after = rest(text, end);
+    if let Some(quote) = quote {
+        let sign = after.trim_start_matches('\\').strip_prefix(quote).map(|after| after.trim_start_matches(is_space));
+        return sign.is_some_and(|sign| sign.starts_with(':'));
+    }
+    let mut signs = after.chars();
+    match (signs.next(), signs.next()) {
+        (Some('='), Some(c)) => c != '=' && !c.is_whitespace(),
+        (Some(':'), Some(c)) => c.is_whitespace(),
+        _ => false,
+    }
 }
 
 /// Where a value ends if it is long and has both letters and digits.

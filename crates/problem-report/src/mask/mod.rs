@@ -279,7 +279,7 @@ impl Masks {
 
     fn automatic(&self, mut out: ReportText, kind: TextKind, selected: &mut Vec<Range<usize>>) -> ReportText {
         // The order matters: an address or a key can hold a path or a name, and a path can hold a name.
-        let rules: [&Rule<'_>; 11] = [
+        let rules: [&Rule<'_>; 12] = [
             &secrets::secrets,
             &|t| net::urls(self, t),
             &net::addresses,
@@ -291,6 +291,8 @@ impl Masks {
             &|t| path::paths(self, t, kind),
             &|t| files::file_names(self, t),
             &|t| if kind == TextKind::Typed { Vec::new() } else { quotes::quoted(self, t, kind) },
+            // A name that reads like `build` made the number after it a version until the rules above hid the name.
+            &net::addresses,
         ];
         for rule in rules {
             let edits = rule(&out);

@@ -67,10 +67,15 @@ In an earlier run's log, the source locations in backtraces and built-in known w
 `Masks::keep_quoted` list applies to current messages and logs.
 
 Words picked with `Masks::hide` are hidden along with anything the automatic rules find. Credential separators accept
-spaces and tabs on the same line. A quoted credential is hidden through its value, which can span lines in one record.
-If its closing quote is missing, the credential mask hides to the end of the line. The general quote mask hides an
-unclosed double quote through the end of a dated record, or through the end of the line in undated text. A value in
-single quotes or backticks is hidden with at most two line breaks in it. A quote with a backslash before it closes only at a
+spaces and tabs on the same line. Without quotes, a value after `password:` or another key that names a secret is hidden up
+to the next field, such as `mode=debug` or `mode: debug`, or to the end of the line. After `=` it is one word, together with
+the name of an authentication scheme before it, such as `Bearer`. A `passphrase` can have several words after both signs, and
+`Authorization` and `Cookie` always hide the rest of the line.
+
+A quoted credential is hidden through its value, which can span lines in one record. If its closing quote is missing, the
+credential mask hides to the end of the line. The general quote mask hides an unclosed double quote through the end of a
+dated record, or through the end of the line in undated text. A value in single quotes or backticks is hidden with at most
+two line breaks in it. A quote with a backslash before it closes only at a
 quote that is escaped as often.
 
 A mask can miss a name. A name of several words without quotes that the app did not give is one example: in

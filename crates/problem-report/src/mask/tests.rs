@@ -227,6 +227,128 @@ fn quoted_credentials_keep_the_fields_after_them() {
 }
 
 #[test]
+fn a_secret_of_several_words_is_hidden_up_to_the_next_field() {
+    check_both(&[
+        ("passphrase: correct horse battery staple", "passphrase: <secret>"),
+        ("passphrase=correct horse battery staple", "passphrase=<secret>"),
+        ("password: correct horse, battery & staple\nnext line", "password: <secret>\nnext line"),
+        ("client_secret: two words mode=debug user: 7", "client_secret: <secret> mode=debug user: 7"),
+        ("password: one two mode: debug", "password: <secret> mode: debug"),
+        ("password=hunter2 mode=debug api_key=7 user", "password=<secret> mode=debug api_key=<secret> user"),
+        ("password: \t", "password: \t"),
+        // The key of the next field can be hidden too.
+        ("passphrase: one two ann: 7", "passphrase: <secret> <user>: 7"),
+        // Signs that are no field: encoded data, a time and an address.
+        ("password: one Zm9vYg== two Zm9v= three", "password: <secret>"),
+        ("password: one 12:30 https://a b:c", "password: <secret>"),
+    ]);
+}
+
+#[test]
+fn a_credential_goes_with_its_authentication_scheme() {
+    check_both(&[
+        ("access_token: Bearer opaque", "access_token: <secret>"),
+        ("access_token=Bearer opaque mode=debug", "access_token=<secret> mode=debug"),
+        ("access_token=Bearer opaque user", "access_token=<secret> user"),
+        ("api_key=BASIC \t YTpi user", "api_key=<secret> user"),
+        ("api_key=Bearer 'two words' mode=debug", "api_key=<secret> mode=debug"),
+        ("api_key=Digest user=7, response=8", "api_key=<secret>"),
+        ("api_key: Digest user=7, response=8", "api_key: <secret>"),
+        // The scheme makes the word a credential after a key that alone does not.
+        ("auth: Bearer opaque user", "auth: <secret> user"),
+        ("token=Basic YTpi user", "token=<secret> user"),
+        ("session: token expired, auth: basic", "session: token expired, auth: basic"),
+        // A scheme's name alone is the value.
+        ("password=token mode=debug", "password=<secret> mode=debug"),
+        ("password=basic", "password=<secret>"),
+        // The next key names a secret of its own, also with spaces before its sign.
+        ("password=token api_key = hunter2 user", "password=<secret> api_key = <secret> user"),
+        ("password=token api_key= hunter2 user", "password=<secret> api_key= <secret> user"),
+        ("password= api_key = hunter2 user", "password= api_key = <secret> user"),
+        ("password=password : login rejected", "password=<secret> : login rejected"),
+        // A mark that was in the line before is no end of a value that takes the whole line.
+        ("Cookie: <secret> id=7", "Cookie: <secret>"),
+        ("Authorization: <secret> two words", "Authorization: <secret>"),
+    ]);
+}
+
+#[test]
+fn many_fields_with_secrets_fit_on_one_line() {
+    let field = "password: a b mode: 1 ";
+    let count = 200_000 / field.len();
+    let masks = Masks::new();
+    let text = masks.mask(&field.repeat(count), TextKind::Typed);
+    assert!(text.as_str() == "password: <secret> mode: 1 ".repeat(count));
+    assert!(masks.mask(text.as_str(), TextKind::Typed).as_str() == text.as_str());
+}
+
+#[test]
+fn quotes_in_and_around_a_secret_without_quotes_of_its_own() {
+    let masks = Masks::new();
+    for (line, want) in [
+        // The quote is a part of the value.
+        ("password=it's mode=debug", "password=<secret> mode=debug"),
+        ("password=p\"@ss mode=debug", "password=<secret> mode=debug"),
+        ("passphrase: say \"mode=x\" to dogs' friends mode=debug", "passphrase: <secret> mode=debug"),
+        ("api_key=Bearer 'two mode=x words' failed", "api_key=<secret> failed"),
+        ("api_key=Bearer 'it's mode=x' mode=debug", "api_key=<secret> mode=debug"),
+        ("api_key=Bearer \u{201c}two mode=x words\u{201d} mode=debug", "api_key=<secret> mode=debug"),
+        (r#"api_key=Bearer \"two mode=x words\" mode=debug"#, "api_key=<secret> mode=debug"),
+        // An ampersand is a part of the value, unless a field follows it.
+        ("passphrase=salt & pepper&more&mode=debug", "passphrase=<secret>&mode=debug"),
+        // The value only starts like a mark.
+        ("password=<secret>,hunter2 mode=debug", "password=<secret> mode=debug"),
+        // The quote closes the text around the field.
+        ("\"password=hunter2\" failed", "\"password=<secret>\" failed"),
+        ("\"passphrase: two words\" failed", "\"passphrase: <secret>\" failed"),
+        (r#"\"passphrase: two words\" failed"#, r#"\"passphrase: <secret>\" failed"#),
+        // Fields with quoted keys.
+        (r#"{"api_key": 7, "mode": "debug"}"#, r#"{"api_key": <secret> "mode": "debug"}"#),
+        (r#"{"api_key":7,"mode":"debug"}"#, r#"{"api_key":<secret>"mode":"debug"}"#),
+        (r#"{\"api_key\": 7, \"mode\": 1}"#, r#"{\"api_key\": <secret> \"mode\": 1}"#),
+        ("{'api_key': 7, 'mode': 1}", "{'api_key': <secret> 'mode': 1}"),
+    ] {
+        assert_eq!(masks.mask(line, TextKind::Typed).as_str(), want, "{line}");
+        assert_eq!(masks.mask(want, TextKind::Typed).as_str(), want, "masked twice: {line}");
+    }
+}
+
+#[test]
+fn a_private_key_after_its_name_is_hidden_with_its_data() {
+    let begin = concat!("-----BEGIN ", "PRIVATE KEY-----");
+    let end = concat!("-----END ", "PRIVATE KEY-----");
+    for (line, want) in [
+        (format!("private_key: {begin}\nQUJD\n{end}\nnext"), "private_key: <secret>\nnext"),
+        (format!("private_key={begin}\nQUJD\nnext line"), "private_key=<secret>\nnext line"),
+        (format!("private_key: \"{begin}\nQUJD\nnext line"), "private_key: \"<secret>\nnext line"),
+        (format!("Authorization: one {begin}\nQUJD\nnext line"), "Authorization: <secret> <secret>\nnext line"),
+    ] {
+        assert_eq!(Masks::new().mask(&line, TextKind::Typed).as_str(), want, "{line}");
+        assert_eq!(Masks::new().mask(want, TextKind::Typed).as_str(), want, "masked twice: {line}");
+    }
+}
+
+#[test]
+fn a_hidden_name_is_no_version_word() {
+    let masks = Masks::new().home("/Users/ann").names(["Build", "Release Plan", "driver.ai"]).computer("sdk").device("Runtime");
+    for (line, want) in [
+        ("Build 10.0.0.5", "<name> <address>"),
+        ("Release Plan 10.0.0.5", "<name> <address>"),
+        ("sdk 10.0.0.5, Runtime 10.0.0.6", "<computer> <address>, <device> <address>"),
+        // The name of a file goes the same way.
+        ("driver.ai 10.0.0.5", "<name>.ai <address>"),
+        ("version.svg 10.0.0.5", "<file>.svg <address>"),
+        ("version Build 10.0.0.5", "version <name> 10.0.0.5"),
+        ("version 10.0.0.5", "version 10.0.0.5"),
+    ] {
+        for kind in [TextKind::Message, TextKind::EarlierLog, TextKind::Typed] {
+            assert_eq!(masks.mask(line, kind).as_str(), want, "{kind:?}: {line}");
+            assert_eq!(masks.mask(want, kind).as_str(), want, "{kind:?}, masked twice: {line}");
+        }
+    }
+}
+
+#[test]
 fn quotes_in_messages() {
     check(
         unix,
