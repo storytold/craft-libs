@@ -18,14 +18,14 @@ use crate::fine::common::gradient::{GradientPainter, calculate_t_vals};
 use crate::fine::common::image::{FilteredImagePainter, NNImagePainter, PlainNNImagePainter};
 use crate::fine::common::rounded_blurred_rect::BlurredRoundedRectFiller;
 use crate::layer_manager::LayerManager;
-use crate::peniko::{BlendMode, ImageQuality};
+use crate::peniko::{BlendMode, Compose, ImageQuality, Mix};
 use crate::region::Region;
 use crate::util::EncodedImageExt;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Debug;
 use core::iter;
-use vello_common::coarse::{Cmd, CommandAttrs, WideTile};
+use vello_common::coarse::{Cmd, CommandAttrs, FillAttrs, LayerKind, ShapeCmd, WideTile};
 use vello_common::encode::{
     EncodedBlurredRoundedRectangle, EncodedGradient, EncodedImage, EncodedKind, EncodedPaint,
 };
@@ -443,6 +443,21 @@ pub trait FineKernel<S: Simd>: Send + Sync + 'static {
         alphas: Option<&[u8]>,
         mask: Option<&Mask>,
     );
+
+    /// Craft patch (knockout groups): composites an element into its knockout group (ISO 32000-2
+    /// §11.4.6). With the shape `f` of a pixel, the group keeps `1 - f` of its difference from its
+    /// initial backdrop, and `element` is added:
+    /// `group = element + (1 - f) * (group - backdrop)`.
+    ///
+    /// `element` is the element drawn over `backdrop`, or over nothing when there is none. The shape is
+    /// the alpha channel of `shape`. All four buffers have the same length.
+    fn knock_out(
+        simd: S,
+        group: &mut [Self::Numeric],
+        element: &[Self::Numeric],
+        shape: &[Self::Numeric],
+        backdrop: Option<&[Self::Numeric]>,
+    );
 }
 
 /// Fine rasterizer for processing tiles at the pixel level.
@@ -459,6 +474,12 @@ pub struct Fine<S: Simd, T: FineKernel<S>> {
     /// Each layer pushes a new buffer onto this stack, and layers are composited
     /// by popping and blending with the buffer below.
     pub(crate) blend_buf: Vec<ScratchBuf<T::Numeric>>,
+
+    /// Craft patch (knockout groups): the shapes of the topmost blend buffers, from the element of a
+    /// knockout group that is drawn ([`LayerKind::Shaped`] or [`LayerKind::ShapedFiltered`]) to the
+    /// innermost buffer. Empty outside knockout groups. Each has the layout of a blend buffer, so that
+    /// the same operations draw both, and the shape is its alpha channel.
+    pub(crate) shape_buf: Vec<ScratchBuf<T::Numeric>>,
 
     /// Intermediate buffer used by painters to store generated pixel data before compositing.
     pub(crate) paint_buf: ScratchBuf<T::Numeric>,
@@ -481,6 +502,7 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
             simd,
             wide_coords: (0, 0),
             blend_buf: vec![[T::Numeric::ZERO; SCRATCH_BUF_SIZE]],
+            shape_buf: vec![],
             f32_buf: vec![0.0; SCRATCH_BUF_SIZE / 4],
             paint_buf: [T::Numeric::ZERO; SCRATCH_BUF_SIZE],
         }
@@ -518,10 +540,16 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
     /// This copies pixel data from the tile region to the internal scratch buffer,
     /// performing the reverse operation of `pack`. This is typically used when a layer
     /// needs to be read back for further processing.
+    ///
+    /// Craft patch (knockout groups): the alpha of the region is its shape too, since a layer with a
+    /// filter is drawn into its region without a shape.
     pub fn unpack(&mut self, region: &mut Region<'_>) {
         let blend_buf = self.blend_buf.last_mut().unwrap();
 
         T::unpack(self.simd, region, blend_buf);
+        if let Some(shape) = self.shape_buf.last_mut() {
+            shape.copy_from_slice(blend_buf);
+        }
     }
 
     /// Apply a filter to a layer.
@@ -562,6 +590,9 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                     None,
                     fill_attrs.mask.as_ref(),
                 );
+                if !self.shape_buf.is_empty() {
+                    self.fill_shape(f.x, f.width, fill_attrs, paints, None);
+                }
             }
             Cmd::AlphaFill(s) => {
                 let fill_attrs = &attrs.fill[s.attrs_idx as usize];
@@ -576,6 +607,9 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                     Some(&alphas[alpha_idx..]),
                     fill_attrs.mask.as_ref(),
                 );
+                if !self.shape_buf.is_empty() {
+                    self.fill_shape(s.x, s.width, fill_attrs, paints, Some(&alphas[alpha_idx..]));
+                }
             }
             Cmd::Filter(_filter, _) => {
                 // TODO: Apply non-spatial filters here; spatial filters need layer-level processing
@@ -585,11 +619,24 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                 // color matrix, component transfer) can be processed here directly on the
                 // blend buffer per-pixel as wide commands.
             }
-            Cmd::PushBuf(_layer_kind, _) => {
-                self.blend_buf.push([T::Numeric::ZERO; SCRATCH_BUF_SIZE]);
+            Cmd::PushBuf(layer_kind, _) => {
+                // Craft patch (knockout groups): such a group can start from what is under it, and
+                // its elements and all buffers in them have a shape.
+                if matches!(layer_kind, LayerKind::OverBackdrop(_)) {
+                    let backdrop = *self.blend_buf.last().unwrap();
+                    self.blend_buf.push(backdrop);
+                } else {
+                    self.blend_buf.push([T::Numeric::ZERO; SCRATCH_BUF_SIZE]);
+                }
+                if !self.shape_buf.is_empty()
+                    || matches!(layer_kind, LayerKind::Shaped(_) | LayerKind::ShapedFiltered(_))
+                {
+                    self.shape_buf.push([T::Numeric::ZERO; SCRATCH_BUF_SIZE]);
+                }
             }
             Cmd::PopBuf => {
                 self.blend_buf.pop();
+                self.shape_buf.pop();
             }
             Cmd::ClipFill(cf) => {
                 self.clip(cf.x as usize, cf.width as usize, None);
@@ -601,56 +648,31 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
             }
             Cmd::Blend(b) => self.blend(*b),
             Cmd::Mask(m) => {
-                let start_x = self.wide_coords.0 * WideTile::WIDTH;
-                let start_y = self.wide_coords.1 * Tile::HEIGHT;
-
                 let blend_buf = self.blend_buf.last_mut().unwrap();
-
-                let width = (blend_buf.len() / (Tile::HEIGHT as usize * COLOR_COMPONENTS)) as u16;
-                let y = start_y as u32 + u32x4::from_slice(self.simd, &[0, 1, 2, 3]);
-
-                let iter = (start_x..(start_x + width)).map(|x| {
-                    let x_in_range = x < m.width();
-
-                    macro_rules! sample {
-                        ($idx:expr) => {
-                            if x_in_range && (y[$idx] as u16) < m.height() {
-                                m.sample(x, y[$idx] as u16)
-                            } else {
-                                0
-                            }
-                        };
-                    }
-
-                    let s1 = sample!(0);
-                    let s2 = sample!(1);
-                    let s3 = sample!(2);
-                    let s4 = sample!(3);
-
-                    let samples = u8x16::from_slice(
-                        self.simd,
-                        &[
-                            s1, s1, s1, s1, s2, s2, s2, s2, s3, s3, s3, s3, s4, s4, s4, s4,
-                        ],
-                    );
-                    T::NumericVec::from_u8(self.simd, samples)
-                });
-
-                T::apply_mask(self.simd, blend_buf, iter);
+                Self::mask_buffer(self.simd, self.wide_coords, blend_buf, m);
             }
             Cmd::Opacity(o) => {
-                if *o != 1.0 {
-                    let blend_buf = self.blend_buf.last_mut().unwrap();
-
-                    T::apply_mask(
-                        self.simd,
-                        blend_buf,
-                        iter::repeat(T::NumericVec::from_f32(
-                            self.simd,
-                            f32x16::splat(self.simd, *o),
-                        )),
-                    );
+                let blend_buf = self.blend_buf.last_mut().unwrap();
+                Self::fade_buffer(self.simd, blend_buf, *o);
+            }
+            Cmd::Shape(ShapeCmd::Mask(m)) => {
+                if let Some(shape) = self.shape_buf.last_mut() {
+                    Self::mask_buffer(self.simd, self.wide_coords, shape, m);
                 }
+            }
+            Cmd::Shape(ShapeCmd::Opacity(o)) => {
+                if let Some(shape) = self.shape_buf.last_mut() {
+                    Self::fade_buffer(self.simd, shape, *o);
+                }
+            }
+            Cmd::Shape(ShapeCmd::Knockout {
+                blend_mode,
+                over_backdrop,
+            }) => self.knock_out(*blend_mode, *over_backdrop),
+            Cmd::Shape(ShapeCmd::Replace) => {
+                let (group, rest) = self.blend_buf.split_last_mut().unwrap();
+                rest.last_mut().unwrap().copy_from_slice(group);
+                self.blend_shape(Compose::SrcOver);
             }
             Cmd::PushZeroClip(_) | Cmd::PopZeroClip => {
                 // These commands are handled by the dispatcher and should not reach fine rasterization
@@ -658,6 +680,158 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
             }
             Cmd::BatchEnd => {}
         }
+    }
+
+    /// Multiplies `buffer`, over the whole wide tile at `wide_coords`, with the mask `m`.
+    fn mask_buffer(simd: S, wide_coords: (u16, u16), buffer: &mut [T::Numeric], m: &Mask) {
+        let start_x = wide_coords.0 * WideTile::WIDTH;
+        let start_y = wide_coords.1 * Tile::HEIGHT;
+
+        let width = (buffer.len() / (Tile::HEIGHT as usize * COLOR_COMPONENTS)) as u16;
+        let y = start_y as u32 + u32x4::from_slice(simd, &[0, 1, 2, 3]);
+
+        let iter = (start_x..(start_x + width)).map(|x| {
+            let x_in_range = x < m.width();
+
+            macro_rules! sample {
+                ($idx:expr) => {
+                    if x_in_range && (y[$idx] as u16) < m.height() {
+                        m.sample(x, y[$idx] as u16)
+                    } else {
+                        0
+                    }
+                };
+            }
+
+            let s1 = sample!(0);
+            let s2 = sample!(1);
+            let s3 = sample!(2);
+            let s4 = sample!(3);
+
+            let samples = u8x16::from_slice(
+                simd,
+                &[
+                    s1, s1, s1, s1, s2, s2, s2, s2, s3, s3, s3, s3, s4, s4, s4, s4,
+                ],
+            );
+            T::NumericVec::from_u8(simd, samples)
+        });
+
+        T::apply_mask(simd, buffer, iter);
+    }
+
+    /// Multiplies `buffer` with `opacity`.
+    fn fade_buffer(simd: S, buffer: &mut [T::Numeric], opacity: f32) {
+        if opacity != 1.0 {
+            T::apply_mask(
+                simd,
+                buffer,
+                iter::repeat(T::NumericVec::from_f32(simd, f32x16::splat(simd, opacity))),
+            );
+        }
+    }
+
+    /// Craft patch (knockout groups): adds the shape of a fill to the shape of the current buffer: the
+    /// union of the two, `1 - (1 - a) * (1 - b)`. Called right after [`Self::fill`], whose pixels are
+    /// still in the paint buffer.
+    fn fill_shape(
+        &mut self,
+        x: u16,
+        width: u16,
+        attrs: &FillAttrs,
+        encoded_paints: &[EncodedPaint],
+        alphas: Option<&[u8]>,
+    ) {
+        let start_x = self.wide_coords.0 * WideTile::WIDTH + x;
+        let start_y = self.wide_coords.1 * Tile::HEIGHT;
+        let range = usize::from(x) * TILE_HEIGHT_COMPONENTS
+            ..usize::from(x + width) * TILE_HEIGHT_COMPONENTS;
+        let shape = &mut self.shape_buf.last_mut().unwrap()[range.clone()];
+        let mask = attrs.mask.as_ref().filter(|_| attrs.alpha_is_shape);
+
+        let opaque = match &attrs.paint {
+            _ if !attrs.alpha_is_shape => true,
+            Paint::Solid(color) => color.is_opaque(),
+            // As in `fill`, which draws an opaque paint without the paint buffer.
+            Paint::Indexed(paint) => {
+                alphas.is_none()
+                    && match &encoded_paints[paint.index()] {
+                        EncodedPaint::Gradient(gradient) => !gradient.may_have_transparency,
+                        EncodedPaint::Image(image) => !image.may_have_transparency,
+                        EncodedPaint::BlurredRoundedRect(_)
+                        | EncodedPaint::ExternalTexture(_) => false,
+                    }
+            }
+        };
+        let indexed = matches!(attrs.paint, Paint::Indexed(_));
+        if opaque && alphas.is_none() && (mask.is_none() || indexed) {
+            T::copy_solid(self.simd, shape, [T::Numeric::ONE; 4]);
+        } else if indexed && !opaque {
+            let painted = &self.paint_buf[range];
+            if mask.is_none() {
+                T::alpha_composite_buffer(self.simd, shape, painted, alphas);
+            } else {
+                T::blend(
+                    self.simd,
+                    shape,
+                    start_x,
+                    start_y,
+                    painted
+                        .chunks_exact(T::Composite::LENGTH)
+                        .map(|s| T::Composite::from_slice(self.simd, s)),
+                    BlendMode::default(),
+                    alphas,
+                    mask,
+                );
+            }
+        } else {
+            let alpha = match &attrs.paint {
+                Paint::Solid(color) if !opaque => T::extract_color(*color)[3],
+                _ => T::Numeric::ONE,
+            };
+            if mask.is_none() {
+                T::alpha_composite_solid(self.simd, shape, [alpha; 4], alphas);
+            } else {
+                T::blend(
+                    self.simd,
+                    shape,
+                    start_x,
+                    start_y,
+                    iter::repeat(T::Composite::from_color(self.simd, [alpha; 4])),
+                    BlendMode::default(),
+                    alphas,
+                    mask,
+                );
+            }
+        }
+    }
+
+    /// Craft patch (knockout groups): composites the shape of the top buffer into the shape of the
+    /// buffer below it, if that one has a shape.
+    fn blend_shape(&mut self, compose: Compose) {
+        if let [.., target, source] = self.shape_buf.as_mut_slice() {
+            let blend_mode = BlendMode::new(Mix::Normal, compose);
+            Self::blend_buffer(self.simd, target, source, blend_mode);
+        }
+    }
+
+    /// Craft patch (knockout groups): composites the top buffer, an element, into the knockout group
+    /// below it ([`ShapeCmd::Knockout`]).
+    fn knock_out(&mut self, blend_mode: BlendMode, over_backdrop: bool) {
+        let [below @ .., group, element] = self.blend_buf.as_mut_slice() else {
+            unreachable!("an element is pushed into its group");
+        };
+        let shape = self.shape_buf.last().expect("an element has a shape");
+        let backdrop = below.last().filter(|_| over_backdrop);
+        if let Some(backdrop) = backdrop {
+            self.paint_buf.copy_from_slice(backdrop);
+            Self::blend_buffer(self.simd, &mut self.paint_buf, element, blend_mode);
+            T::knock_out(self.simd, group, &self.paint_buf, shape, Some(backdrop));
+        } else {
+            // Nothing is there to blend with.
+            T::knock_out(self.simd, group, element, shape, None);
+        }
+        self.blend_shape(Compose::SrcOver);
     }
 
     /// Fill a horizontal strip within the current tile using the given paint.
@@ -930,11 +1104,22 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
         let (source_buffer, rest) = self.blend_buf.split_last_mut().unwrap();
         let target_buffer = rest.last_mut().unwrap();
 
+        Self::blend_buffer(self.simd, target_buffer, source_buffer, blend_mode);
+        self.blend_shape(blend_mode.compose);
+    }
+
+    /// Composites a whole buffer over another one of the same length.
+    fn blend_buffer(
+        simd: S,
+        target_buffer: &mut [T::Numeric],
+        source_buffer: &[T::Numeric],
+        blend_mode: BlendMode,
+    ) {
         if blend_mode == BlendMode::default() {
-            T::alpha_composite_buffer(self.simd, target_buffer, source_buffer, None);
+            T::alpha_composite_buffer(simd, target_buffer, source_buffer, None);
         } else {
             T::blend(
-                self.simd,
+                simd,
                 target_buffer,
                 // `start_x` and `start_y` are only needed to sample the correct position
                 // of a mask, so we can just pass dummy values here.
@@ -942,7 +1127,7 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                 0,
                 source_buffer
                     .chunks_exact(T::Composite::LENGTH)
-                    .map(|s| T::Composite::from_slice(self.simd, s)),
+                    .map(|s| T::Composite::from_slice(simd, s)),
                 blend_mode,
                 None,
                 None,
@@ -964,6 +1149,12 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
             &mut target_buffer[x * TILE_HEIGHT_COMPONENTS..][..TILE_HEIGHT_COMPONENTS * width];
 
         T::alpha_composite_buffer(self.simd, target_buffer, source_buffer, alphas);
+
+        // Craft patch (knockout groups): a clip is part of the shape.
+        if let [.., target, source] = self.shape_buf.as_mut_slice() {
+            let range = x * TILE_HEIGHT_COMPONENTS..(x + width) * TILE_HEIGHT_COMPONENTS;
+            T::alpha_composite_buffer(self.simd, &mut target[range.clone()], &source[range], alphas);
+        }
     }
 }
 

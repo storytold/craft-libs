@@ -9,13 +9,15 @@ use craft_behavior::{Metrics, Proposal, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::Stateful;
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, Pointer as _, Props as _, Role, Show as _, Styled as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, Pointer as _, Props as _, Role, Styled as _,
 };
 use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{self, FocusTarget, KeepKeys, KeyUse};
+use craft_ui::runtime::overlay;
+use craft_ui::runtime::pointer::{self, RecordedClick};
 use craft_ui::style::{ComponentStyle, FocusLook, Ink, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
-use egui::{Rect, Response, Ui, Vec2};
+use egui::{Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -27,13 +29,15 @@ const ESCAPE: &[Chord] = &[Chord::plain(Key::Escape)];
 /// What the recorder reports in one pass.
 #[derive(Debug)]
 #[non_exhaustive]
-pub(crate) struct RecorderOutput {
+pub struct RecorderOutput {
     /// The field's response.
     pub response: Response,
     /// The chords pressed this pass while recording, in order.
     pub chords: Vec<Chord>,
     /// A click or Enter asked to start recording.
     pub started: bool,
+    /// The button presses taken this pass while recording clicks ([`ChordRecorder::clicks`]), in order.
+    pub clicks: Vec<RecordedClick>,
 }
 
 impl Outcome for RecorderOutput {
@@ -44,29 +48,34 @@ impl Outcome for RecorderOutput {
     }
 }
 
-/// The style of the field: a well, the text in the normal ink and an accent well while recording.
+/// The style of the recorder's field: a well, the text in the normal ink and an accent well while recording.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct FieldStyle {
+pub struct ChordRecorderStyle {
+    /// Padding, on top of `pad`, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The text.
     #[style(text)]
-    text: TextLook,
-    /// Around the text.
+    pub text: TextLook,
+    /// The room the field keeps beside, over and under its text.
+    #[style(closed = "it widens the field past the end of the text, which stands at the start; `metrics.padding` moves both")]
     pad: f32,
 }
 
-fn field_style(cx: &StyleCx<'_>, recording: bool) -> FieldStyle {
+fn field_style(cx: &StyleCx<'_>, recording: bool) -> ChordRecorderStyle {
     let well = cx.surface(SurfaceKind::Well);
     let fill = if recording { cx.tone_fill(craft_theme::variant::Tone::Accent) } else { cx.color(cx.tokens.color.surface.sunken) };
     let control = cx.control();
-    // The accent well reads in the accent ink, the pair the theme tables for it.
-    let ink = if recording { cx.tone(craft_theme::variant::Tone::Accent) } else { cx.ink(Ink::OnPanel) };
-    FieldStyle {
+    // The accent well reads in the ink the theme pairs with the accent fill.
+    let ink = if recording { cx.tone_on_fill(craft_theme::variant::Tone::Accent) } else { cx.ink(Ink::OnPanel) };
+    ChordRecorderStyle {
         metrics: Metrics::new().min_size(Vec2::splat(control.height)),
         surface: SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Well).radius(well.radius),
         focus: cx.focus_look(),
@@ -75,9 +84,10 @@ fn field_style(cx: &StyleCx<'_>, recording: bool) -> FieldStyle {
     }
 }
 
-/// The field that records. `shown` is the recording prompt or the chord.
-#[derive(craft_ui::contract::Component)]
-struct Recorder {
+/// The field that records: its accessible name, whether it records now and the text it shows (the recording
+/// prompt, or the chord).
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+pub struct ChordRecorder {
     #[common]
     common: Common,
     #[style_key]
@@ -85,26 +95,34 @@ struct Recorder {
     shown: Label,
     chords: Vec<Chord>,
     started: bool,
+    /// While recording, the field also takes every button press in the window ([`pointer::record_clicks`]) and
+    /// reports it in [`RecorderOutput::clicks`]; with `false` a plain primary press stays the control's under
+    /// the pointer and is reported as passed on.
+    #[prop(must_use, name = "clicks")]
+    click_mode: Option<bool>,
+    clicks: Vec<RecordedClick>,
+    /// Whether a recording may take focus when the field does not have it.
+    #[prop(vis = "pub(crate)")]
     take_focus: bool,
 }
 
-impl Component for Recorder {
+impl Component for ChordRecorder {
     const ROLE: Role = Role::BUTTON;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer);
-    type Style = FieldStyle;
+    type Style = ChordRecorderStyle;
     type Output = RecorderOutput;
 
     fn keys(&self) -> KeyUse {
         if self.recording { KeyUse::RECORDER.with_keep(KeepKeys::Tab).with_claims(ESCAPE) } else { Self::KEYS }
     }
 
-    fn style(cx: &StyleCx<'_>, key: RecorderStyleKey) -> FieldStyle {
+    fn style(cx: &StyleCx<'_>, key: ChordRecorderStyleKey) -> ChordRecorderStyle {
         field_style(cx, key.recording)
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(self.shown.as_str()).role(cx.style.text.role).wrap(Wrap::Line)).size();
+        let text = cx.layout(&TextRun::new(self.shown.as_str()).look(&cx.style.text).wrap(Wrap::Line)).size();
         text + Vec2::splat(cx.style.pad * 2.0)
     }
 
@@ -115,12 +133,19 @@ impl Component for Recorder {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.recording {
             if !cx.response.has_focus() {
-                if !self.take_focus {
+                // A dialog opened over the recorder's own has the keys: the recorder waits under it, still recording,
+                // and takes the focus back only once nothing covers it.
+                if !self.take_focus || overlay::covered_by_modal(&cx.response.ctx) {
                     return;
                 }
                 focus::request(&cx.response.ctx, FocusTarget::Id(cx.response.id));
             }
             self.chords.extend(cx.intents().take_chords());
+            if let Some(plain_binds) = self.click_mode {
+                let ctx = cx.response.ctx.clone();
+                self.clicks.extend(pointer::take_recorded_clicks(&ctx, cx.response.id));
+                pointer::record_clicks(&ctx, cx.response.id, !plain_binds);
+            }
             if cx.take_claimed(ESCAPE[0]) {
                 self.chords.push(ESCAPE[0]);
             }
@@ -135,66 +160,39 @@ impl Component for Recorder {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let run = TextRun::new(self.shown.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Elide);
+        let run = TextRun::new(self.shown.as_str()).look(&cx.style.text).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Elide);
         ui.draw().text(cx.content_rect, &run);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RecorderOutput {
-        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started }
+        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started, clicks: self.clicks }
     }
-}
-
-/// The field that records: its accessible name, whether it records now and the text it shows (the recording
-/// prompt, or the chord).
-pub(crate) struct ChordRecorder {
-    label: Label,
-    recording: bool,
-    shown: Label,
-    salt: Option<&'static str>,
-    take_focus: bool,
 }
 
 impl ChordRecorder {
     /// A recorder named `label` showing `shown`.
-    pub(crate) fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
-        ChordRecorder { label: label.into(), recording, shown: shown.into(), salt: None, take_focus: true }
-    }
-
-    /// Salts the field's id.
-    #[must_use]
-    pub(crate) fn id_salt(mut self, salt: &'static str) -> Self {
-        self.salt = Some(salt);
-        self
-    }
-
-    /// Whether a recording may take focus when the field does not have it.
-    pub(crate) fn take_focus(mut self, take_focus: bool) -> Self {
-        self.take_focus = take_focus;
-        self
-    }
-
-    fn component(self) -> (Recorder, Option<&'static str>) {
-        let ChordRecorder { label, recording, shown, salt, take_focus } = self;
-        (Recorder { common: Common::new(), recording, shown, chords: Vec::new(), started: false, take_focus }.label(label), salt)
-    }
-
-    /// Shows the field.
-    pub(crate) fn show(self, ui: &mut Ui) -> RecorderOutput {
-        let (mut field, salt) = self.component();
-        if let Some(salt) = salt {
-            field = field.id_salt(salt);
+    pub fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
+        ChordRecorder {
+            common: Common::new(),
+            recording,
+            shown: shown.into(),
+            chords: Vec::new(),
+            started: false,
+            click_mode: None,
+            clicks: Vec::new(),
+            take_focus: true,
         }
-        field.show(ui)
+        .label(label)
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.
     pub(crate) fn width<C: Component>(self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
-        cx.child(key, &mut self.component().0, Proposal::Ideal).x
+        cx.built_child(key, self, Proposal::Ideal).x
     }
 
     /// Shows the field as a child of a component's paint at `rect`. Idle and recording share `key`, so focus
     /// stays on the field when recording starts.
     pub(crate) fn child(self, ui: &mut PaintUi<'_>, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect) -> RecorderOutput {
-        ui.child(key, rect, self.component().0)
+        ui.child(key, rect, self)
     }
 }

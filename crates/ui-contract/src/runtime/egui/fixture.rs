@@ -44,14 +44,16 @@ pub(crate) struct FrameResult {
     pub cursor_image: Option<egui::CustomCursorImage>,
     /// The wait egui asks for before the root viewport's next pass; `Duration::MAX` when it asks for none.
     pub repaint_delay: std::time::Duration,
-    /// The AccessKit tree update of the frame.
+    /// The AccessKit tree update of the frame, each node's bounds as the runtime laid it out.
     pub tree: Option<crate::runtime::egui::access::AccessTree>,
+    /// The AccessKit tree update of the frame as the platform gets it: each node's bounds clamped into its clip.
+    pub platform_tree: Option<crate::runtime::egui::access::AccessTree>,
     /// What the frame's `PlatformOutput.ime` said.
     pub ime: Option<ImeSeen>,
     /// The texts the frame put on the clipboard.
     pub copied: Vec<String>,
-    /// The URLs the frame asked the platform to open, each with whether it asked for a new tab.
-    pub opened: Vec<(String, bool)>,
+    /// What the frame asked the host to open (`FrameOutput::opened`).
+    pub opened: Vec<crate::runtime::open::OpenRequest>,
     /// The text runs the frame painted.
     pub texts: Vec<PaintedText>,
     /// The visual bounds of every shape the frame painted, within its clip rect. A shape with no extent (egui reports an empty galley's
@@ -159,10 +161,11 @@ fn open_children(ctx: &Context, viewport: egui::ViewportId) -> Vec<egui::Viewpor
 
 /// One run of `ui` on `input`; a root pass declares the open `children` after it, as an eframe app shows each of its
 /// windows every frame: egui keeps a child viewport only while its parent's passes show it. Each child's content runs
-/// in its own frames, so the declaration shows nothing.
+/// in its own frames, so the declaration shows nothing. A fault in the frame's accessibility tree is reported before the
+/// next frame.
 fn run_ui(ctx: &Context, input: RawInput, children: &[egui::ViewportId], mut ui: impl FnMut(&mut Ui)) -> egui::FullOutput {
     let root = input.viewport_id == egui::ViewportId::ROOT;
-    ctx.run_ui(input, |top| {
+    let output = ctx.run_ui(input, |top| {
         ui(top);
         if root && !children.is_empty() {
             let embedded = ctx.embed_viewports();
@@ -172,7 +175,9 @@ fn run_ui(ctx: &Context, input: RawInput, children: &[egui::ViewportId], mut ui:
             }
             ctx.set_embed_viewports(embedded);
         }
-    })
+    });
+    super::access::report_kept_fault(ctx, None);
+    output
 }
 
 /// Closes the child window `viewport`: later frames no longer list it.
@@ -279,7 +284,7 @@ pub(crate) fn run_frame(
     let mut output = drive(|| run_ui(ctx, input, &children, ui));
     Service::<ImeResets>::run(ctx, |resets| resets.output(viewport, &output.platform_output));
     for (name, bytes) in files.read {
-        let file = crate::runtime::drag::OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) };
+        let file = crate::runtime::drag::OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()), handle: None };
         super::files::post(ctx, viewport, Some(file));
     }
     let mut flat = Vec::new();
@@ -314,17 +319,14 @@ pub(crate) fn run_frame(
         })
         .filter(|(rect, _)| rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y)
         .unzip();
-    let mut painted_before: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let texts = flat
         .iter()
         .filter_map(|(shape, transform, clip, in_chunk)| match shape {
             Shape::Text(text) => {
-                let nth = painted_before.entry(Arc::as_ptr(&text.galley) as usize).or_insert(0);
-                let full = super::painted::full_text_of_painted(ctx, &text.galley, *nth);
-                *nth += 1;
                 if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) {
                     return None;
                 }
+                let full = super::painted::full_text_of_painted(ctx, &text.galley);
                 let baseline = text.galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
                     Some(glyph) => placed.pos.y + glyph.pos.y,
                     None => placed.pos.y + placed.row.size.y,
@@ -366,12 +368,17 @@ pub(crate) fn run_frame(
         .iter()
         .filter_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None })
         .collect();
-    let opened = output
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|command| if let egui::OutputCommand::OpenUrl(open) = command { Some((open.url.clone(), open.new_tab)) } else { None })
-        .collect();
+    // The pass's own open requests, then the egui `OpenUrl` commands no installed link opener took out of the output
+    // (what the integration would open).
+    let mut opened = crate::runtime::frame::take_opened(ctx);
+    opened.extend(output.platform_output.commands.iter().filter_map(|command| match command {
+        egui::OutputCommand::OpenUrl(open) => Some(crate::runtime::open::OpenRequest::url(open.url.clone(), open.new_tab)),
+        _ => None,
+    }));
+    let platform_tree = crate::runtime::egui::access::tree_of(&mut output);
+    // A context without the runtime keeps no settled update, and its platform update carries the bounds as laid out.
+    // A frame's output carries no hinted set, so the fallback reports no node hinted.
+    let tree = crate::runtime::egui::access::kept_tree(ctx, viewport).or_else(|| platform_tree.clone());
     FrameResult {
         closed,
         copied,
@@ -382,7 +389,8 @@ pub(crate) fn run_frame(
         cursor: output.platform_output.cursor_icon,
         cursor_image: output.platform_output.cursor_image.clone(),
         repaint_delay,
-        tree: crate::runtime::egui::access::tree_of(&mut output),
+        tree,
+        platform_tree,
         ime: output.platform_output.ime.as_ref().map(|ime| ImeSeen {
             owner: ime.owner,
             interrupt: ime.should_interrupt_composition,
@@ -488,13 +496,14 @@ pub(crate) fn reordered_fonts() -> egui::FontDefinitions {
 
 /// Runs one frame like `run_frame` and returns the shapes it painted, nested shapes flattened.
 /// Mirrored text returns its visible underlines as separate line segments immediately after the text, whose underline is `Stroke::NONE`.
-pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
+pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, native_pixels_per_point: Option<f32>, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
     let screen = Rect::from_min_size(Pos2::ZERO, screen);
     let children = open_children(ctx, egui::ViewportId::ROOT);
     let mut viewports = egui::ViewportIdMap::default();
-    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo::default());
+    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point, ..egui::ViewportInfo::default() });
     for child in &children {
-        viewports.insert(*child, egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), ..egui::ViewportInfo::default() });
+        let info = egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), native_pixels_per_point, ..egui::ViewportInfo::default() };
+        viewports.insert(*child, info);
     }
     let input = RawInput { screen_rect: Some(screen), time: Some(time), viewports, ..RawInput::default() };
     let mut output = drive(|| run_ui(ctx, input, &children, ui));
@@ -600,6 +609,46 @@ fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
         }
         _ => {}
     }
+}
+
+/// A shape in a layer's paint list, as its component drew it.
+#[cfg(feature = "suite")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    /// Its visual bounds, of a text what lies in its lines, whether or not its clip shows all of them.
+    pub rect: Rect,
+    pub clip: Rect,
+    /// Half its stroke width: how far its edge may overshoot a rect it was drawn to.
+    pub overshoot: f32,
+    /// The text of a text run and the rect of its lines.
+    pub text: Option<(String, Rect)>,
+}
+
+/// The shapes `ui`'s layer got since its paint list was `from` long. A shape with no extent or no colour and a shadow
+/// are none.
+#[cfg(feature = "suite")]
+pub(crate) fn drawn_since(ui: &Ui, from: usize) -> Vec<Drawn> {
+    ui.ctx().graphics(|layers| {
+        let mut flat = Vec::new();
+        for clipped in layers.get(ui.layer_id()).into_iter().flat_map(|list| list.all_entries().skip(from)) {
+            flatten_ref(&clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, &mut flat);
+        }
+        flat.into_iter()
+            .filter(|(shape, ..)| !is_shadow(shape))
+            .filter_map(|(shape, transform, clip, _)| {
+                let bounds = shape.visual_bounding_rect();
+                let rect = transform * bounds;
+                let text = match shape {
+                    Shape::Text(text) => Some((text.galley.job.text.clone(), transform * text.galley.rect.translate(text.pos.to_vec2()))),
+                    _ => None,
+                };
+                // A large face's ink reaches past its line, whoever draws it: the line is what a layout can hold.
+                let rect = text.as_ref().map_or(rect, |(_, lines): &(String, Rect)| rect.intersect(*lines));
+                let shown = bounds.is_finite() && rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y;
+                shown.then(|| Drawn { rect, clip, overshoot: stroke_width(shape) * transform.scaling.abs() / 2.0, text })
+            })
+            .collect()
+    })
 }
 
 /// A blurred rect: the shadow of a surface.
@@ -945,6 +994,8 @@ pub enum AccessActionKind {
     ScrollRight,
     /// AccessKit `ScrollIntoView`.
     ScrollIntoView,
+    /// AccessKit `ShowContextMenu`.
+    ShowContextMenu,
 }
 
 impl AccessActionKind {
@@ -967,6 +1018,7 @@ impl AccessActionKind {
             AccessActionKind::ScrollLeft => accesskit::Action::ScrollLeft,
             AccessActionKind::ScrollRight => accesskit::Action::ScrollRight,
             AccessActionKind::ScrollIntoView => accesskit::Action::ScrollIntoView,
+            AccessActionKind::ShowContextMenu => accesskit::Action::ShowContextMenu,
         }
     }
 
@@ -1077,8 +1129,8 @@ pub(crate) fn allocate_blocker(ui: &mut Ui, size: egui::Vec2) {
 }
 
 /// A clickable egui widget placed by hand in `rect`: what a component's own widgets never are.
-pub(crate) fn raw_widget(ui: &mut Ui, rect: egui::Rect) {
-    ui.interact(rect, crate::runtime::egui::memory::unique("raw_widget"), egui::Sense::click());
+pub(crate) fn raw_widget(ui: &mut Ui, rect: egui::Rect) -> egui::Id {
+    ui.interact(rect, crate::runtime::egui::memory::unique("raw_widget"), egui::Sense::click()).id
 }
 
 /// Whether a component's `Response` reports a click, by pointer or by keyboard activation.

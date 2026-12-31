@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StencilCraft cutter check</title>
+<link rel="icon" href="data:,">
+<link data-trunk rel="rust" data-bin="cutter-check" data-cargo-features="webusb,web-bluetooth">
+<style>
+  body { font: 1.1rem/1.5 system-ui; max-width: 38rem; margin: 6vh auto; padding: 1rem; color-scheme: light dark; background: Canvas; color: CanvasText }
+  select, button { font: inherit; padding: .4em; margin: .3em 0; max-width: 100% }
+  output { display: block; margin-top: 2rem; border: 1px solid; padding: 1rem; overflow-wrap: anywhere }
+</style>
+<main>
+  <h1>StencilCraft cutter check</h1>
+  <p>Experimental connection tests. No test moves the cutter or sends a job.</p>
+  <h2>USB</h2>
+  <p>Claim and release the USB interface without sending a cutter command.</p>
+  <label for="model">Cutter model</label>
+  <select id="model" disabled></select>
+  <button id="usb" disabled>Check USB</button>
+  <h2>Bluetooth LE</h2>
+  <p>Choose a nearby supported cutter to read its firmware and readiness.</p>
+  <label for="filter">Bluetooth filter</label>
+  <select id="filter" disabled>
+    <option value="service">Model and cutter service</option>
+    <option value="name">Model name only</option>
+  </select>
+  <p>Try model name only if the list is empty. This can also show a Classic device with the same name. Both options verify the LE service before sending queries.</p>
+  <button id="ble" disabled>Check Bluetooth LE</button>
+  <h2>Bluetooth Classic</h2>
+  <p>Pair in system settings first. Choose only your cutter in the serial port list.
+  Other paired serial devices may appear. The check reads firmware and readiness.</p>
+  <label for="classic-model">Paired cutter model</label>
+  <select id="classic-model" disabled></select>
+  <button id="classic" disabled>Check Bluetooth Classic</button>
+  <output id="result" aria-live="polite">Loading connection tests…</output>
+</main>
+</html>

@@ -5,16 +5,79 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
-use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, sample};
-use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
-use craft_theme::Srgba;
+use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, nudge_midpoint, sample};
+use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop};
+use craft_color_ui::ui::gradient::{StopDrop, StopFields, StopRef, StopRow, StopRows};
+use craft_theme::{Contrast, Mode, Srgba};
 use craft_ui::contract::Bind;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, vec2};
+use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
 const BLUE: Srgba = Srgba::rgb(0.0, 0.0, 1.0);
+
+#[trial]
+fn a_diagonal_ramp_covers_a_rect_with_equal_colour_along_each_contour() {
+    let rect = Rect::from_min_size(pos2(-10.0, 20.0), vec2(80.0, 32.0));
+    let mesh = GradientRamp::diagonal_mesh(rect, &[(0.0, Srgba::BLACK), (1.0, Srgba::WHITE)]).unwrap();
+    assert_eq!(mesh.vertices.first().unwrap().pos, rect.left_top());
+    assert_eq!(mesh.vertices.last().unwrap().pos, rect.right_bottom());
+    let (pairs, remainder) = mesh.vertices.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for [a, b] in pairs {
+        assert_eq!(a.color, b.color);
+        for vertex in [a, b] {
+            let at = ((vertex.pos.x - rect.left()) / rect.width() + (vertex.pos.y - rect.top()) / rect.height()) * 0.5;
+            assert!((f32::from(vertex.color.r()) - at * 255.0).abs() <= 1.0);
+        }
+    }
+    let middle: Vec<_> = mesh.vertices.iter().filter(|v| v.pos == rect.right_top() || v.pos == rect.left_bottom()).collect();
+    assert_eq!(middle.len(), 2);
+    assert_eq!(middle[0].color, middle[1].color);
+    let (triangles, remainder) = mesh.indices.as_chunks::<3>();
+    assert!(remainder.is_empty());
+    let area: f32 = triangles
+        .iter()
+        .map(|[a, b, c]| {
+            let (a, b, c) = (mesh.vertices[*a as usize].pos, mesh.vertices[*b as usize].pos, mesh.vertices[*c as usize].pos);
+            let (ab, ac) = (b - a, c - a);
+            (ab.x * ac.y - ab.y * ac.x).abs() * 0.5
+        })
+        .sum();
+    assert!((area - rect.area()).abs() < 0.01, "the bands must cover the rectangle without gaps");
+}
+
+#[trial]
+fn a_diagonal_ramp_keeps_held_ends_premultiplied_colour_and_hard_steps() {
+    let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(64.0, 64.0));
+    let transparent_red = Srgba::new(1.0, 0.0, 0.0, 0.0);
+    let colors = [(0.125, transparent_red), (0.5, BLUE), (0.5, Srgba::WHITE), (0.875, Srgba::WHITE)];
+    let mesh = GradientRamp::diagonal_mesh(rect, &colors).unwrap();
+    assert_eq!(mesh.vertices.first().unwrap().color, Color32::TRANSPARENT);
+    assert_eq!(mesh.vertices.last().unwrap().color, Color32::WHITE);
+    let hard_step: Vec<_> = mesh.vertices.iter().filter(|v| v.pos == rect.right_top()).map(|v| v.color).collect();
+    assert_eq!(hard_step, [Color32::BLUE, Color32::WHITE]);
+    for vertex in &mesh.vertices {
+        let at = ((vertex.pos.x - rect.left()) / rect.width() + (vertex.pos.y - rect.top()) / rect.height()) * 0.5;
+        if at < 0.5 {
+            assert_eq!(vertex.color.r(), 0, "hidden transparent red cannot bleed into blue");
+            assert_eq!(vertex.color.b(), vertex.color.a());
+        }
+    }
+}
+
+#[trial]
+fn a_diagonal_ramp_refuses_invalid_geometry_and_missing_stops() {
+    let colors = [(0.0, Srgba::BLACK), (1.0, Srgba::WHITE)];
+    let point = pos2(10.0, 20.0);
+    let rect = Rect::from_min_size(point, vec2(64.0, 64.0));
+    assert!(GradientRamp::diagonal_mesh(rect, &[]).is_none());
+    assert!(GradientRamp::diagonal_mesh(rect, &[(f32::NAN, Srgba::BLACK)]).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(point, point), &colors).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(point, pos2(f32::NAN, 64.0)), &colors).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(pos2(-f32::MAX, 0.0), pos2(f32::MAX, 1.0)), &colors).is_none());
+}
 
 fn red_to_blue() -> GradientStops {
     GradientStops::new(vec![ColorStop::new(0.0, RED).with_tag(7), ColorStop::new(1.0, BLUE).with_tag(9)])
@@ -40,6 +103,37 @@ fn the_default_sampler_bends_each_segment_to_its_midpoint_and_splits_alpha_by_la
     assert_eq!(sample(&stops, StopRows::Split, 0.0).a, 1.0);
     // Combined: the colours' alpha.
     assert_eq!(sample(&stops, StopRows::Combined, 0.0).a, 0.0);
+}
+
+#[trial]
+fn a_ramp_draws_the_half_mix_of_a_midpoint_stored_at_the_next_stop() {
+    let mut stops = red_to_blue();
+    stops.color[0].midpoint = 1.0;
+    let colors = GradientRamp::colors(&stops, &|stops: &GradientStops, at: f32| sample(stops, StopRows::Split, at));
+    let half: Vec<_> = colors.iter().filter(|(at, _)| (at - 0.99).abs() < 1e-5).collect();
+    assert_eq!(half.len(), 1, "one sample where the segment mixes half and half");
+    assert!((half[0].1.r - 0.5).abs() < 1e-3 && (half[0].1.b - 0.5).abs() < 1e-3, "{half:?}");
+
+    // A half mix and a nearby stop each have their own sample in either row.
+    let mut close_pair = GradientStops::new(vec![ColorStop::new(0.5, RED).with_midpoint(1.0), ColorStop::new(0.505, BLUE)]);
+    let assert_near = |stops: &GradientStops, stop: f32, half_mix: f32| {
+        let colors = GradientRamp::colors(stops, &|_: &GradientStops, at: f32| Srgba::rgb(at, 0.0, 0.0));
+        let samples: Vec<_> = colors.iter().map(|(at, _)| *at).filter(|at| (at - stop).abs() < 1e-3).collect();
+        for expected in [stop, half_mix] {
+            assert!(samples.iter().any(|at| (at - expected).abs() < 1e-6), "expected a sample at {expected}, found {samples:?}");
+        }
+    };
+    assert_near(&close_pair, 0.505, 0.5 + 0.99 * 0.005);
+    close_pair.color[1].location = 1.0;
+    close_pair.color[0].location = 0.0;
+    close_pair.opacity = vec![OpacityStop::new(0.0, 0.0), OpacityStop::new(0.99005, 1.0), OpacityStop::new(1.0, 0.0)];
+    assert_near(&close_pair, 0.99005, 0.99);
+
+    // A sampler of the app's own can turn at the stored midpoint.
+    stops.color[0].midpoint = 0.001;
+    let colors = GradientRamp::colors(&stops, &|_: &GradientStops, at: f32| Srgba::rgb(at, 0.0, 0.0));
+    let turns: Vec<f32> = colors.iter().map(|(at, _)| *at).filter(|at| *at > 0.0 && *at < 0.0125).collect();
+    assert_eq!(turns, [0.001, 0.01]);
 }
 
 /// What the editor reported, pass by pass.
@@ -94,6 +188,46 @@ fn rig_below(start: GradientStops, rules: StopRules, fields: bool, above: f32) -
     Rig { fixture, stops, seen }
 }
 
+#[trial]
+fn a_held_payload_that_stops_matching_loses_the_gradient_drop_mark() {
+    use std::cell::Cell;
+
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::{DragPreview, DropMark, Props as _, Show as _};
+    use craft_ui::runtime::drag;
+    use craft_ui::testing::pointer;
+
+    let generation = Rc::new(Cell::new(1_u32));
+    let dropped = Rc::new(RefCell::new(Vec::new()));
+    let (active, reported) = (generation.clone(), dropped.clone());
+    let mut stops = red_to_blue();
+    let mut fixture = Fixture::new(move |ui| {
+        IconButton::new(IconId::new("copy")).label("Source").drag_source(active.get(), DragPreview::None).show(ui);
+        let out = GradientEditor::new("Gradient", Bind::bound(&mut stops))
+            .fields(false)
+            .drop_target_where(|payload: &u32| *payload == active.get())
+            .show(ui);
+        reported.borrow_mut().extend(out.dropped);
+    });
+    fixture.settle();
+    let from = fixture.by_label("Source").expect("the drag source").center();
+    let first = fixture.by_label("Color stop 1 of 2").expect("the first stop").center();
+    let last = fixture.by_label("Color stop 2 of 2").expect("the last stop").center();
+    let over = first.lerp(last, 0.5);
+    fixture.drag_hold_at(from, over - from).settle();
+    assert!(matches!(drag::mark(fixture.ctx()), Some(DropMark::Line { .. })), "a matching payload shows the drop line");
+
+    generation.set(2);
+    fixture.frame(vec![]).settle();
+    assert!(drag::mark(fixture.ctx()).is_none(), "a now-stale payload has no drop line");
+    fixture.frame(vec![pointer::release(over)]).settle();
+    assert!(dropped.borrow().is_empty(), "a stale release is refused");
+
+    fixture.drag_at(from, over - from).settle();
+    assert_eq!(dropped.borrow().as_slice().iter().map(|(_, payload)| *payload).collect::<Vec<_>>(), [2], "the fresh payload still lands");
+}
+
 fn three() -> GradientStops {
     GradientStops::new(vec![
         ColorStop::new(0.0, RED).with_tag(1),
@@ -143,6 +277,45 @@ fn a_double_click_on_a_colour_stop_requests_its_colour() {
     assert_eq!(rig.stops.borrow().color[*index].tag, tag, "the requested stop is the one under the pointer");
     assert!(rect.x_range().contains(marker.center().x), "the picker is anchored under the marker");
     assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
+}
+
+/// Without the fields, a double click on a color stop opens the editor's own popover only with `color_popover`;
+/// without it the request goes to the host alone.
+#[trial]
+fn a_double_click_without_fields_opens_the_popover_only_with_color_popover() {
+    for popover in [false, true] {
+        let stops = Rc::new(RefCell::new(three()));
+        let requested = Rc::new(RefCell::new(0));
+        let (shared, count) = (stops.clone(), requested.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = shared.borrow_mut();
+            let out = GradientEditor::new("Gradient", Bind::bound(&mut stops)).fields(false).color_popover(popover).show(ui);
+            *count.borrow_mut() += usize::from(out.color_requested.is_some());
+        });
+        fixture.settle();
+        let marker = fixture.by_label("Color stop 2 of 3").expect("the marker is in the tree");
+        fixture.click(&marker).click(&marker).settle();
+        let shown = fixture.by_label("Stop color").is_some();
+        assert_eq!(shown, popover, "the editor's popover shows only with color_popover (color_popover {popover})");
+        assert_eq!(*requested.borrow(), usize::from(!popover), "the host is asked only without color_popover (color_popover {popover})");
+    }
+}
+
+/// The pointer drifting while the second press of a double click is held asks for the stop's color and leaves the
+/// stop where it was; the next drag moves it again.
+#[trial]
+fn a_double_click_that_drifts_requests_the_color_and_leaves_the_stop_in_place() {
+    let mut rig = rig(three(), StopRules::default(), false);
+    let marker = rig.marker("Color stop 2 of 3");
+    let locations = |rig: &Rig| rig.stops.borrow().color.iter().map(|s| s.location).collect::<Vec<_>>();
+    let before = locations(&rig);
+    rig.seen.borrow_mut().events.clear();
+    rig.fixture.click(&marker).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert_eq!(rig.seen.borrow().requested.len(), 1, "the second press asks for the color");
+    assert_eq!(locations(&rig), before, "the drift moves no stop");
+    assert!(rig.seen.borrow().events.is_empty(), "no edit: {:?}", rig.seen.borrow().events);
+    rig.fixture.advance(1.0).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert!(locations(&rig)[1] > before[1], "a drag of its own moves the stop: {:?}", locations(&rig));
 }
 
 #[trial]
@@ -362,4 +535,34 @@ fn a_disabled_editor_dims_its_ramp_and_keeps_its_hues() {
     assert!(strongest(&dim_red) < strongest(&red), "the disabled ramp's red {dim_red:?} is dimmer than the enabled {red:?}");
     assert!(strongest(&dim_blue) < strongest(&blue), "the disabled ramp's blue {dim_blue:?} is dimmer than the enabled {blue:?}");
     assert!(!dim_red.is_empty() && !dim_blue.is_empty(), "the disabled ramp keeps a red and a blue end");
+}
+
+/// A midpoint moves by a finite step alone, and not where its diamond already is at the end.
+#[trial]
+fn a_midpoint_takes_no_step_that_moves_nothing() {
+    let after = |start: f32, by: f32| {
+        let mut stops = red_to_blue();
+        stops.color[0].midpoint = start;
+        let rules = StopRules::default().midpoint_range(0.0..=1.0);
+        nudge_midpoint(&stops, StopRow::Color, 0, by, &rules).map(|(stops, _)| stops.color[0].midpoint)
+    };
+    assert_eq!([f32::INFINITY, f32::NEG_INFINITY, f32::NAN].map(|by| after(0.25, by)), [None; 3]);
+    assert_eq!(after(0.25, 0.25), Some(0.5));
+    assert_eq!([after(1.0, 0.01), after(0.0, -0.01)], [None; 2]);
+}
+
+/// The edge of a disabled editor's ramp is a broken line at high contrast, and a whole one at standard contrast.
+#[trial]
+fn a_disabled_editor_has_a_broken_ramp_edge_at_high_contrast() {
+    let lines = |enabled: bool, contrast: Contrast| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = red_to_blue();
+            let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops)).fields(false).enabled(enabled).show(ui);
+        });
+        fixture.theme(Mode::Dark, contrast).settle();
+        fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::Path(path) if !path.closed && path.points.len() == 2)).count()
+    };
+    let whole = lines(true, Contrast::High);
+    assert!(lines(false, Contrast::High) > whole + 4, "a dash along every side of the ramp at least");
+    assert_eq!(lines(false, Contrast::Standard), lines(true, Contrast::Standard));
 }

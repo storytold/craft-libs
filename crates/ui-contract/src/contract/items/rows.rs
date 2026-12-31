@@ -1,15 +1,16 @@
 //! The item step's row work beyond selection by row: rows with focusable children (17.5), cell selection with a
 //! lead column (17.7) and auto-height rows measured into `LayoutMemory` (17.3, I1).
 
+use super::ItemsHooks;
 use super::lead::PickBy;
-use super::{ItemsHooks, key_hash};
-use crate::contract::{Collection, Cx, Internal, Meta, SelectMode, Sizing};
+use crate::contract::{Collection, Cx, DragScope, Internal, Meta, SelectMode, Sizing, reorder};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
 use crate::runtime::{focus, lazy};
 use crate::style::Flags;
 use craft_behavior::{
-    CellAt, CellDirection, CellSpace, Granularity, ItemLayout, MoveMods, NavMove, NavShape, PlacedSelection, RowAt, SelectionChange, SelectionModel,
+    CellAt, CellDirection, CellSpace, Granularity, ItemLayout, MoveMods, NavMove, NavShape, Outline, PlacedSelection, RowAt, SelectionChange,
+    SelectionModel,
 };
 use egui::{Context, Id, Vec2};
 use std::sync::Arc;
@@ -39,9 +40,10 @@ pub(in crate::contract) fn cell_flags(ctx: &Context, item: Id, column: u64) -> F
     flags.iter().find(|(at, _)| *at == column).map_or(Flags::empty(), |(_, flags)| *flags)
 }
 
-/// The id a row's measured height is kept under.
-pub(super) fn measured_id<K: std::hash::Hash>(collection: Id, key: &K) -> Id {
-    sub(collection, ("row_size", key_hash(key)))
+/// The id a row's measured height is kept under, `item` being the row's `members::item_hash`.
+pub(super) fn measured_id(collection: Id, item: u64, height_key: Option<u64>) -> Id {
+    let row = sub(collection, ("row_size", item));
+    height_key.map_or(row, |key| sub(row, key))
 }
 
 /// Runs `f` with a reader of the heights the auto rows of the collection `collection` had in the last pass that built
@@ -57,9 +59,10 @@ pub(super) fn measured_this_pass<R>(ctx: &Context, collection: Id, f: impl FnOnc
     lazy::reading(ctx, collection, |read| f(&|id| read(id).and_then(|(size, now)| now.then_some(size))))
 }
 
-/// The id an auto-width item's measured widths (ideal, then minimum) are kept under.
-pub(super) fn measured_width_id<K: std::hash::Hash>(collection: Id, key: &K) -> Id {
-    sub(collection, ("item_width", key_hash(key)))
+/// The id an auto-width item's measured widths (ideal, then minimum) are kept under, `item` being the item's
+/// `members::item_hash`.
+pub(super) fn measured_width_id(collection: Id, item: u64) -> Id {
+    sub(collection, ("item_width", item))
 }
 
 /// Runs `f` with a reader of the `(ideal, min)` widths the auto-width items of the collection `collection` had in the
@@ -165,6 +168,35 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.placed().rows().into_iter().filter(|row| self.source.sub_row(*row).is_some() == sub).collect()
     }
 
+    /// The rows of [`acted_on`](Self::acted_on) that share row `at`'s parent ([`DragScope::Siblings`](DragScope)).
+    pub(super) fn siblings_acted_on(&self, comp: &C, at: usize) -> Vec<usize> {
+        let mut rows = self.acted_on(at);
+        rows.sort_unstable();
+        let key = self.source.key(at);
+        let told: Option<Vec<bool>> = rows.iter().map(|&row| comp.siblings(&key, &self.source.key(row))).collect();
+        match told {
+            Some(told) => rows.into_iter().zip(told).filter_map(|(row, sibling)| (sibling || row == at).then_some(row)).collect(),
+            None => reorder::siblings_among(&Outline::new(&*self.source), at, &rows),
+        }
+    }
+
+    /// The rows that move when row `at` is dragged, or moved by a stacking key: the ones `scope` names, without those
+    /// the collection leaves behind ([`Collection::drags_with`](super::super::Collection::drags_with)).
+    pub(super) fn moved_with(&self, comp: &C, at: usize, scope: DragScope) -> Vec<usize> {
+        let mut rows = if scope == DragScope::Siblings { self.siblings_acted_on(comp, at) } else { self.acted_on(at) };
+        let grabbed = self.source.key(at);
+        rows.retain(|&row| row == at || comp.drags_with(&grabbed, &self.source.key(row)));
+        rows
+    }
+
+    /// Whether row `at` is the only selected row. A sub-row stays the only one beside the row it belongs to, which an app
+    /// may keep selected with it.
+    pub(super) fn only_selected(&self, at: usize) -> bool {
+        let rows = self.placed().rows();
+        let owner = self.source.sub_row(at).and_then(|_| reorder::parent_of(&Outline::new(&*self.source), at));
+        rows.contains(&at) && rows.iter().all(|&row| row == at || Some(row) == owner)
+    }
+
     /// The keys of the rows at `places`.
     pub(super) fn keys_at(&self, places: &[usize]) -> Vec<C::Key> {
         places.iter().map(|&at| self.source.key(at)).collect()
@@ -216,7 +248,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.lead.column = column;
             if !mods.lead {
                 let anchor = if mods.extend { self.anchor_at(row) } else { row };
-                self.change_by(SelectionChange::Set(self.range(anchor, row)), PickBy::Keys);
+                self.change_by(SelectionChange::Set(self.range(Some(layout), anchor, row)), PickBy::Keys);
             }
             return row;
         };
@@ -257,20 +289,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         reveal
     }
 
-    /// A press on row `at` at `column`: the lead cell goes there and the selection follows the modifiers. A press
+    /// A press on row `at` at `column`: the selection follows the modifiers, and the caller moves the lead. A press
     /// selects the cell, Shift extends from the anchor cell, and Cmd/Ctrl adds a range at an unselected cell or
     /// takes a selected one out.
     pub(super) fn cell_press(&mut self, comp: &C, layout: &C::ItemLayout, at: usize, column: usize, mods: craft_keymap::Mods) {
         let (extend, toggle) = (mods.shift, mods.cmd);
         let by = PickBy::Pointer(mods);
-        self.lead.column = column;
         let key = self.source.key(at);
         let Some(mut cells) = self.selection.cells().cloned() else {
             if toggle {
                 self.change_by(SelectionChange::Toggle(key), by);
             } else {
                 let anchor = if extend { self.anchor_at(self.lead.at) } else { at };
-                self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
+                self.change_by(SelectionChange::Set(self.range(Some(layout), anchor, at)), by);
             }
             return;
         };

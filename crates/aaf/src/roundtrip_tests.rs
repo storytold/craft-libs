@@ -73,7 +73,7 @@ fn aaf_round_trips_the_edit_at_every_rate() {
             c.gain = Some(Gain::Varying { linear: true, points: vec![(Tick::ZERO, 1.0), (rate.tick_of(25), 0.5)] });
         }
         doc.sources[0].markers =
-            vec![CMarker { start: rate.tick_of(30), duration: Tick::ZERO, name: "In media".into(), comment: String::new(), color: None }];
+            [CMarker { start: rate.tick_of(30), duration: Tick::ZERO, name: "In media".into(), comment: String::new(), color: None }].into();
         for small in [false, true] {
             let back = read_clean(&aaf_bytes(&doc, small), true);
             let (want, got) = (&doc.compositions[0], &back.compositions[0]);
@@ -138,6 +138,20 @@ fn omf_round_trips_sound_linked_to_wave_and_aiff_files() {
     }
 }
 
+/// The second channel of a stereo file, linked or embedded, is the only one that the edit uses.
+#[test]
+fn the_only_channel_used_of_a_file_comes_back() {
+    for embedded in [None, Some(pcm_ramp(480, 2, 1))] {
+        let mut doc = sound_only(embedded);
+        (doc.sources[0].channel, doc.sources[0].channels) = (Some(1), 1);
+        for (bytes, is_aaf) in [(aaf_bytes(&doc, false), true), (omf_bytes(&doc), false)] {
+            let sources = read_clean(&bytes, is_aaf).sources;
+            let got: Vec<_> = sources.iter().map(|s| (s.channel, s.channels, s.file_channels)).collect();
+            assert_eq!(got, [(Some(1), 1, 2)], "AAF: {is_aaf}, embedded: {}", doc.sources[0].embedded.is_some());
+        }
+    }
+}
+
 #[test]
 fn omf_leaves_picture_out() {
     let doc = picture_and_sound(FrameRate::FPS_25);
@@ -173,6 +187,9 @@ fn damaged_documents_never_panic() {
         let read = |b: &[u8]| {
             let mut report = Report::default();
             let _ = if is_aaf { aaf::read(b, &mut report) } else { omf::read(b, &mut report) };
+            if is_aaf {
+                let _ = aaf::turnover::read(b, None);
+            }
         };
         for cut in (0..bytes.len()).step_by(97) {
             read(&bytes[..cut]);

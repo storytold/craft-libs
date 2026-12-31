@@ -126,8 +126,8 @@ impl ProofLang {
     /// `ProofLang::spanish`), for Portuguese (Portugal and the regions CLDR gives `pt_PT` as
     /// parent) and for German (`CH`, `LI`). No tag (or an empty one) is English, WordCraft's
     /// default editing language. Any other valid language tag is [`ProofLang::Pack`] with its
-    /// [`PackLocale`]; `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are
-    /// [`ProofLang::Other`].
+    /// [`PackLocale`] (liturgical Latin, `la-x-liturgic`, is its own; other `la-x-…` tags are
+    /// `la`); `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are [`ProofLang::Other`].
     pub fn from_tag(tag: Option<&str>) -> ProofLang {
         let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else { return ProofLang::En };
         let primary = tag.split(['-', '_', '.', '@']).next().unwrap_or("");
@@ -170,11 +170,8 @@ impl ProofLang {
             } else {
                 ProofLang::De
             }
-        } else if tag.split_once('@').is_some_and(|(_, m)| m.eq_ignore_ascii_case("latin")) {
-            // POSIX `sr_RS@latin`: the Latin-script language (`sr-latn`).
-            PackLocale::new(&format!("{primary}-latn")).map_or(ProofLang::Other, ProofLang::Pack)
         } else {
-            PackLocale::new(tag).map_or(ProofLang::Other, ProofLang::Pack)
+            document_pack_locale(tag, primary).map_or(ProofLang::Other, ProofLang::Pack)
         }
     }
 
@@ -294,11 +291,15 @@ impl ProofLang {
 
 /// The locale of a [`ProofLang::Pack`] language: a lowercase BCP 47 tag (`nl`, `fr-fr`,
 /// `sr-latn`) of at most [`PackLocale::MAX_LEN`] bytes, stored inline so [`ProofLang`] stays `Copy`.
+/// It holds no private-use or extension subtags, except liturgical Latin's `la-x-liturgic`
+/// ([`PackLocale::new`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PackLocale {
     len: u8,
     bytes: [u8; PackLocale::MAX_LEN],
 }
+
+pub(crate) const LITURGICAL_LATIN: &str = "la-x-liturgic";
 
 impl PackLocale {
     /// Longest locale kept; a longer tag is cut at the subtag that would pass it (whatever the
@@ -308,8 +309,18 @@ impl PackLocale {
     /// The locale of a language tag (`nl-NL`, `sr_Latn`, `fr-FR.UTF-8`): lowercased, `_` as `-`,
     /// without a POSIX `.…`/`@…` tail or anything from a singleton on (`-x-…`, `-u-…`). `None` for
     /// a tag that isn't a language (`x-none`, `i-…`, `und`, `zxx`, `mul`, `mis`, malformed ones).
+    ///
+    /// One private-use tag is kept whole: liturgical Latin, `la-x-liturgic` (or `la_x_liturgic`,
+    /// in any case), whose hyphenation patterns are their own. Any other `la-x-…` tag is `la`.
     pub fn new(tag: &str) -> Option<PackLocale> {
         let tag = tag.trim().split(['.', '@']).next().unwrap_or("");
+        if tag.replace('_', "-").eq_ignore_ascii_case(LITURGICAL_LATIN) {
+            let mut bytes = [0u8; Self::MAX_LEN];
+            for (b, c) in bytes.iter_mut().zip(LITURGICAL_LATIN.bytes()) {
+                *b = c;
+            }
+            return Some(PackLocale { len: u8::try_from(LITURGICAL_LATIN.len()).ok()?, bytes });
+        }
         let mut parts = tag.split(['-', '_']);
         let primary = parts.next()?.to_ascii_lowercase();
         if !(2..=8).contains(&primary.len())
@@ -369,7 +380,16 @@ pub(crate) fn default_script(primary: &str) -> Option<&'static str> {
         "sr" | "ru" | "uk" | "be" | "bg" | "mk" | "kk" | "ky" | "tg" | "mn" | "tt" | "ba" | "cv" | "os" | "ce" => "cyrl",
         "bs" | "hr" | "sh" | "az" | "uz" | "tk" | "ms" | "ha" | "ro" | "sq" | "tr" | "ku" | "so" => "latn",
         "zh" => "hans",
-        "pa" => "guru",
+        "pa" | "pan" => "guru",
+        "bn" | "ben" | "as" | "asm" => "beng",
+        "gu" | "guj" => "gujr",
+        "hi" | "hin" | "mr" | "mar" | "ne" | "npi" | "sa" | "san" | "mai" | "bho" | "kok" | "gom" => "deva",
+        "ks" | "kas" => "arab",
+        "or" | "ori" | "ory" => "orya",
+        "ta" | "tam" => "taml",
+        "te" | "tel" => "telu",
+        "kn" | "kan" => "knda",
+        "ml" | "mal" => "mlym",
         _ => return None,
     })
 }
@@ -393,6 +413,83 @@ pub(crate) fn region_index<S: AsRef<str>>(parts: &[S]) -> Option<usize> {
 /// `items` without the one at `index`.
 pub(crate) fn without_index<T: Clone>(items: &[T], index: usize) -> Vec<T> {
     items.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, p)| p.clone()).collect()
+}
+
+const PACK_PRIMARY_ALIASES: &[(&str, &[&str])] = &[
+    ("nb", &["no", "nor", "nob"]),
+    ("nn", &["nno"]),
+    ("he", &["iw", "heb"]),
+    ("ro", &["mo", "mol", "ron", "rum"]),
+    ("nl", &["dut", "nld"]),
+    ("fr", &["fra", "fre"]),
+    ("sv", &["swe"]),
+];
+
+pub(crate) const NORWEGIAN_PACK_PREFIX_ALIASES: &[(&str, &str)] = &[("no-bok", "nb"), ("no-nyn", "nn")];
+pub(crate) const NORWEGIAN_PACK_TAG_ALIASES: &[(&str, &str)] = &[("no-NO-NY", "nn-no"), ("no-NO-x-lvariant-NY", "nn-no")];
+
+pub(crate) fn legacy_pack_primaries(primary: &str) -> &'static [&'static str] {
+    PACK_PRIMARY_ALIASES.iter().find_map(|&(canonical, aliases)| (primary == canonical).then_some(aliases)).unwrap_or_default()
+}
+
+fn canonical_pack_primary(primary: &str) -> Option<&'static str> {
+    PACK_PRIMARY_ALIASES.iter().find_map(|&(canonical, aliases)| aliases.iter().any(|alias| primary.eq_ignore_ascii_case(alias)).then_some(canonical))
+}
+
+/// The canonical written form and the suffix to keep, for a tag with dash separators.
+fn norwegian_pack_alias_parts(tag: &str) -> Option<(&'static str, &str)> {
+    if let Some(&(_, canonical)) = NORWEGIAN_PACK_TAG_ALIASES.iter().find(|(legacy, _)| legacy.eq_ignore_ascii_case(tag)) {
+        return Some((canonical, ""));
+    }
+    NORWEGIAN_PACK_PREFIX_ALIASES.iter().find_map(|&(legacy, canonical)| {
+        let prefix = tag.get(..legacy.len())?;
+        let suffix = &tag[legacy.len()..];
+        (legacy.eq_ignore_ascii_case(prefix) && (suffix.is_empty() || suffix.starts_with('-'))).then_some((canonical, suffix))
+    })
+}
+
+pub(crate) fn norwegian_pack_alias(tag: &str) -> Option<String> {
+    norwegian_pack_alias_parts(tag).map(|(canonical, suffix)| format!("{canonical}{suffix}"))
+}
+
+/// The primary language of a normalized resource name, distinguishing Norwegian written forms.
+pub(crate) fn pack_written_primary(tag: &str) -> &str {
+    let primary = tag.split('-').next().unwrap_or_default();
+    if primary == "no" { norwegian_pack_alias_parts(tag).and_then(|(canonical, _)| canonical.split('-').next()).unwrap_or("nb") } else { primary }
+}
+
+/// An installed dictionary's matching name, including its written form and region.
+pub(crate) fn resource_locale(name: &str) -> String {
+    let name = name.to_ascii_lowercase().replace('_', "-");
+    if let Some(canonical) = norwegian_pack_alias(&name) {
+        return canonical;
+    }
+    let primary = name.split('-').next().unwrap_or_default();
+    if let Some(canonical) = canonical_pack_primary(primary) {
+        return format!("{canonical}{}", &name[primary.len()..]);
+    }
+    name
+}
+
+/// Resolves aliases used in document tags to the names of the corresponding proof packs.
+fn document_pack_locale(tag: &str, primary: &str) -> Option<PackLocale> {
+    if primary.eq_ignore_ascii_case("no") {
+        let base = tag.split(['.', '@']).next().unwrap_or(tag).replace('_', "-");
+        if let Some(canonical) = norwegian_pack_alias(&base) {
+            return PackLocale::new(&canonical);
+        }
+    }
+    let canonical = canonical_pack_primary(primary).unwrap_or(primary);
+    // POSIX `sr_RS@latin`: the Latin-script language (`sr-latn`).
+    if tag.split_once('@').is_some_and(|(_, modifier)| modifier.eq_ignore_ascii_case("latin")) {
+        return PackLocale::new(&format!("{canonical}-latn"));
+    }
+    if canonical == primary {
+        PackLocale::new(tag)
+    } else {
+        let suffix = tag.strip_prefix(primary)?;
+        PackLocale::new(&format!("{canonical}{suffix}"))
+    }
 }
 
 /// The region of a tag: the first two-letter or three-digit subtag after the language and
@@ -469,6 +566,35 @@ pub fn normalize_tag(tag: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_document_tags_resolve_to_the_proof_pack() {
+        for (legacy, canonical) in [
+            ("no", "nb"),
+            ("NOR_no", "nb-NO"),
+            ("no-bok", "nb"),
+            ("no-nyn", "nn"),
+            ("NO_BOK_Latn_NO", "nb-Latn-NO"),
+            ("no-nyn-u-co-phonebk", "nn"),
+            ("NOB", "nb"),
+            ("nno", "nn"),
+            ("no_NO_NY.UTF-8", "nn-NO"),
+            ("no-NO-x-lvariant-NY", "nn-NO"),
+            ("IW_il.UTF-8", "he-IL"),
+            ("heb", "he"),
+            ("mo-MD", "ro-MD"),
+            ("mol", "ro"),
+            ("ron", "ro"),
+            ("rum", "ro"),
+            ("nld_Latn_BE", "nl-Latn-BE"),
+            ("dut", "nl"),
+            ("fra-CA-u-co-phonebk", "fr-CA"),
+            ("fre", "fr"),
+            ("swe-FI", "sv-FI"),
+        ] {
+            assert_eq!(ProofLang::from_tag(Some(legacy)), ProofLang::Pack(PackLocale::new(canonical).unwrap()), "{legacy}");
+        }
+    }
+
     /// The regions CLDR gives `pt_PT` as parent write like Portugal: they read the `pt-pt` pack,
     /// however the tag is written; other regions, no region and private use stay Brazilian.
     #[test]
@@ -498,5 +624,20 @@ mod tests {
         for bad in ["", " ", "p", "1pl", "pl--PL", "pl PL", "pl-PL;", "polski język", "-pl", "pl-", "abcdefghi", &"a".repeat(40)] {
             assert_eq!(normalize_tag(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn indic_language_tags_have_default_scripts() {
+        for tag in
+            ["ne", "npi", "sa", "san", "mai", "bho", "kok", "gom", "ks", "kas", "mr", "mar", "bn", "as", "pa", "pan", "or", "ta", "te", "kn", "ml"]
+        {
+            assert!(effective_script(tag).is_some(), "{tag}");
+        }
+        assert_eq!(effective_script("ne-NP").as_deref(), Some("deva"));
+        assert_eq!(effective_script("kok-Latn").as_deref(), Some("latn"));
+        assert_eq!(effective_script("pa-Arab").as_deref(), Some("arab"));
+        assert_eq!(effective_script("ks").as_deref(), Some("arab"));
+        assert_eq!(effective_script("ks-Deva").as_deref(), Some("deva"));
+        assert_eq!(effective_script("pan").as_deref(), Some("guru"));
     }
 }

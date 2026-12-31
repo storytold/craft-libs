@@ -117,6 +117,27 @@ impl EditSubpath {
     }
 }
 
+/// The two facing handles of a curve, relative to their anchors, after a constrained drag by `by`: each stays on its
+/// own line, on the other side of its anchor when the drag takes it there. As measured in the reference application
+/// (storytold/photocraft#13214), where the curve is grabbed does not matter:
+///
+/// - Lines clearly at an angle (measured from 21 degrees): the drag is split along the two directions, with the weight
+///   that keeps the middle of the curve under the pointer.
+/// - Lines close to parallel (measured up to 20.2 degrees), or one handle retracted: each handle takes the length it
+///   would have if its end moved with the pointer. A retracted handle has no direction and stays retracted.
+fn constrained_handles(a: Vec2, b: Vec2, by: Vec2) -> (Vec2, Vec2) {
+    let unit = |c: Vec2| if c.hypot() < 1e-9 { Vec2::ZERO } else { c / c.hypot() };
+    let (va, vb) = (unit(a), unit(b));
+    let det = va.cross(vb);
+    if det.abs() < 0.35 {
+        let along = |c: Vec2, v: Vec2| v * (c + by).hypot().copysign((c + by).dot(v));
+        return (along(a, va), along(b, vb));
+    }
+    // At t = 1/2 the point moves by 3/8 of the sum of the two changes.
+    let by = by * (8.0 / 3.0);
+    (a + va * (by.cross(vb) / det), b + vb * (va.cross(by) / det))
+}
+
 impl PathEdit {
     /// Applies the edit to `path` and returns whether it changed it. Nothing changes when the
     /// edit's key is not `path.key` or a knot or segment it names does not exist. The rules are
@@ -128,10 +149,14 @@ impl PathEdit {
     ///   stays retracted).
     /// - `BendSegment`: a straight segment moves with both its anchors; a curve's handles move so
     ///   the point at `t` (clamped to 0.05..=0.95, 0.5 when not finite) moves exactly `by`, the
-    ///   nearer handle more; smooth end knots stay smooth.
+    ///   nearer handle more; smooth end knots stay smooth. With `constrain` a curve's two handles
+    ///   only change length, whatever `t` is, and nothing else moves.
     /// - `Convert`: `None` a corner with retracted handles; `Some(out)` a smooth knot with the out
-    ///   handle at `out` and the in handle mirrored.
-    /// - `MoveCurvature`: `MoveAnchors`, then [`EditSubpath::reflow`] on every subpath touched.
+    ///   handle at `out` and the in handle mirrored; `Some(out)` with `alone` moves only the out
+    ///   handle to `out`, the in handle stays where it is and the knot becomes a corner. The anchor
+    ///   and its handles move by `by` first.
+    /// - `MoveCurvature`: `MoveAnchors`, with `corner` the smooth ones made corners with retracted handles, then
+    ///   [`EditSubpath::reflow`] on every subpath touched.
     /// - `InsertCurvature`: [`EditSubpath::insert_at`] (the new knot made smooth, on a straight
     ///   segment too, as Photoshop's Curvature Pen adds a smooth point), the new knot moved by
     ///   `by`, then the subpath reflowed.
@@ -156,9 +181,23 @@ impl PathEdit {
                     return false;
                 }
                 move_knots(path, anchors, *by);
-                if matches!(self, PathEdit::MoveCurvature { .. }) {
+                if let PathEdit::MoveCurvature { corner, .. } = self {
+                    for r in anchors.iter().filter(|_| *corner) {
+                        let k = &mut path.subpaths[r.subpath].knots[r.knot];
+                        if k.smooth {
+                            *k = Knot::corner(k.anchor);
+                        }
+                    }
                     reflow_all(path, anchors);
                 }
+            }
+            PathEdit::MoveSubpath { subpath, by, .. } => {
+                let Some(sub) = path.subpaths.get(*subpath) else { return false };
+                if !by.x.is_finite() || !by.y.is_finite() {
+                    return false;
+                }
+                let anchors: Vec<_> = (0..sub.knots.len()).map(|knot| KnotRef::new(*subpath, knot)).collect();
+                move_knots(path, &anchors, *by);
             }
             PathEdit::MoveHandle { knot, side, to, alone, .. } => {
                 if !knot_ok(path, *knot) {
@@ -174,11 +213,19 @@ impl PathEdit {
                 }
                 keep_smooth(k, *side);
             }
-            PathEdit::BendSegment { segment, t, by, .. } => {
+            PathEdit::BendSegment { segment, t, by, constrain, .. } => {
                 let sub = &mut path.subpaths[..];
                 let Some(sp) = sub.get_mut(segment.subpath) else { return false };
                 let Some((a, b)) = sp.segment_ends(segment.knot) else { return false };
-                if sp.is_straight(segment.knot) {
+                if *constrain && !sp.is_straight(segment.knot) {
+                    if !by.x.is_finite() || !by.y.is_finite() || *by == Vec2::ZERO {
+                        return false;
+                    }
+                    let (ka, kb) = (sp.knots[a], sp.knots[b]);
+                    let (ca, cb) = constrained_handles(ka.out_ctrl - ka.anchor, kb.in_ctrl - kb.anchor, *by);
+                    sp.knots[a].out_ctrl = ka.anchor + ca;
+                    sp.knots[b].in_ctrl = kb.anchor + cb;
+                } else if sp.is_straight(segment.knot) {
                     for i in [a, b] {
                         let k = &mut sp.knots[i];
                         k.anchor += *by;
@@ -225,15 +272,20 @@ impl PathEdit {
                 k.in_ctrl = incoming;
                 k.smooth = in_ctrl.is_none();
             }
-            PathEdit::Convert { knot, out, .. } => {
-                if !knot_ok(path, *knot) {
+            PathEdit::Convert { knot, by, out, alone, .. } => {
+                if !knot_ok(path, *knot) || !by.x.is_finite() || !by.y.is_finite() {
                     return false;
                 }
+                move_knots(path, &[*knot], *by);
                 let k = &mut path.subpaths[knot.subpath].knots[knot.knot];
-                *k = match out {
-                    Some(o) => Knot::smooth(k.anchor, *o),
-                    None => Knot::corner(k.anchor),
-                };
+                match out {
+                    Some(o) if *alone => {
+                        k.out_ctrl = *o;
+                        k.smooth = false;
+                    }
+                    Some(o) => *k = Knot::smooth(k.anchor, *o),
+                    None => *k = Knot::corner(k.anchor),
+                }
             }
             PathEdit::InsertCurvature { segment, t, by, .. } => {
                 let Some(sp) = path.subpaths.get_mut(segment.subpath) else { return false };
@@ -263,6 +315,16 @@ impl PathEdit {
                 *k = if k.smooth { Knot::corner(k.anchor) } else { Knot { smooth: true, ..*k } };
                 sp.reflow();
             }
+        }
+        if matches!(self, PathEdit::MoveSubpath { .. } | PathEdit::BendSegment { constrain: true, .. })
+            && path
+                .subpaths
+                .iter()
+                .flat_map(|sub| &sub.knots)
+                .any(|knot| [knot.anchor, knot.in_ctrl, knot.out_ctrl].iter().any(|point| !point.x.is_finite() || !point.y.is_finite()))
+        {
+            *path = before;
+            return false;
         }
         *path != before
     }

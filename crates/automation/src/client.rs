@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use serde_json::{Value, json};
 
 use crate::protocol::REPLY_DEADLINE;
-use crate::security::{AUTH_METHOD, IO_TIMEOUT};
+use crate::security::{AUTH_METHOD, CHALLENGE_METHOD, IO_TIMEOUT, ProofRole, generate_nonce, handshake_proof, proof_matches};
 
 /// How long a call waits for its reply: the server's [`REPLY_DEADLINE`] plus a margin, so the
 /// server's own timeout error arrives before the client gives up.
@@ -24,7 +24,8 @@ pub const MAX_REPLY_BYTES: u64 = 256 << 20;
 pub enum ConnectError {
     /// A socket or read failure: the server was not reached.
     Transport(String),
-    /// The server answered the `auth` request with an error.
+    /// The server answered the sign-in with an error, or (with [`ControlClient::connect_challenged`]) did not prove it
+    /// holds the token.
     Refused(String),
 }
 
@@ -40,8 +41,8 @@ impl std::error::Error for ConnectError {}
 
 /// One authenticated connection.
 pub struct ControlClient {
-    stream: std::net::TcpStream,
     broken: bool,
+    /// The connection's one socket, read through this buffer; see [`ControlClient::socket`].
     reader: BufReader<std::net::TcpStream>,
     next_id: u64,
 }
@@ -58,11 +59,11 @@ impl ControlClient {
     /// next call could be read from it. Every call checks this before it sends and, when false,
     /// closes the connection and fails with nothing sent; a caller reconnects instead.
     pub fn is_usable(&self) -> bool {
-        if self.broken || !self.reader.buffer().is_empty() || self.stream.set_nonblocking(true).is_err() {
+        if self.broken || !self.reader.buffer().is_empty() || self.socket().set_nonblocking(true).is_err() {
             return false;
         }
-        let probe = self.stream.peek(&mut [0]);
-        self.stream.set_nonblocking(false).is_ok() && probe.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        let probe = self.socket().peek(&mut [0]);
+        self.socket().set_nonblocking(false).is_ok() && probe.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
     }
 
     /// Connect (read timeout [`CALL_TIMEOUT`]), send
@@ -75,12 +76,29 @@ impl ControlClient {
         Self::over(stream).map_err(io)?.sign_in(token)
     }
 
+    /// [`Self::connect`] with the challenge handshake ([`crate::security::ServerHandshake`]): sends
+    /// `auth.challenge {clientNonce}`, checks that the answer's `serverProof` was made with `token`, and only then sends
+    /// `auth {proof}`. Neither the token nor anything derived from it reaches a listener that doesn't hold the token,
+    /// such as another program that took the port of an app that quit. A server that doesn't prove it holds the token
+    /// is `Refused`, and the connection is closed before the client's proof is sent.
+    pub fn connect_challenged(addr: SocketAddr, token: &str) -> Result<Self, ConnectError> {
+        let io = |e: std::io::Error| ConnectError::Transport(e.to_string());
+        let stream = std::net::TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(io)?;
+        Self::over(stream).map_err(io)?.sign_in_challenged(token)
+    }
+
     /// A client over a connected `stream`, not yet signed in.
     fn over(stream: std::net::TcpStream) -> std::io::Result<Self> {
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        let reader = BufReader::new(stream.try_clone()?);
-        Ok(Self { stream, broken: false, reader, next_id: 2 })
+        Ok(Self { broken: false, reader: BufReader::new(stream), next_id: 2 })
+    }
+
+    /// The socket the reader reads, which requests are written to as well. A `try_clone` of it would be inheritable
+    /// on Windows (rust-lang/rust#70719), so a child process started while the client was connected would hold the
+    /// connection open after the client was dropped.
+    fn socket(&self) -> &std::net::TcpStream {
+        self.reader.get_ref()
     }
 
     /// Sends the sign-in and reads its answer. A server that refuses the connection at once (over its connection
@@ -93,6 +111,48 @@ impl ControlClient {
             self.read_reply(1, None).and_then(|_| Err(Failure::Io("reply before the sign-in".into())))
         };
         match auth {
+            Ok(_) => Ok(self),
+            Err(Failure::Reply(why)) => Err(ConnectError::Refused(why)),
+            Err(Failure::Io(why)) => {
+                self.close();
+                Err(ConnectError::Transport(why))
+            }
+        }
+    }
+
+    /// The challenge handshake of [`Self::connect_challenged`]: request 0 is the challenge, request 1 the proof.
+    fn sign_in_challenged(mut self, token: &str) -> Result<Self, ConnectError> {
+        let refused = |mut client: Self, why: &str| {
+            client.close();
+            Err(ConnectError::Refused(why.to_owned()))
+        };
+        let client_nonce = match generate_nonce() {
+            Ok(nonce) => nonce,
+            Err(e) => return refused(self, &e.to_string()),
+        };
+        let challenge = if self.is_usable() {
+            self.round_trip(0, CHALLENGE_METHOD, json!({"clientNonce": client_nonce}), None)
+        } else {
+            self.read_reply(0, None).and_then(|_| Err(Failure::Io("reply before the sign-in".into())))
+        };
+        let challenge = match challenge {
+            Ok(challenge) => challenge,
+            Err(Failure::Reply(why)) => return refused(self, &why),
+            Err(Failure::Io(why)) => {
+                self.close();
+                return Err(ConnectError::Transport(why));
+            }
+        };
+        let field = |name: &str| challenge.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let (server_nonce, server_proof) = (field("serverNonce"), field("serverProof"));
+        if !proof_matches(token, ProofRole::Server, &client_nonce, &server_nonce, &server_proof) {
+            return refused(self, "the server did not prove it holds the token");
+        }
+        let proof = match handshake_proof(token, ProofRole::Client, &client_nonce, &server_nonce) {
+            Ok(proof) => proof,
+            Err(e) => return refused(self, &e.to_string()),
+        };
+        match self.round_trip(1, AUTH_METHOD, json!({"proof": proof}), None) {
             Ok(_) => Ok(self),
             Err(Failure::Reply(why)) => Err(ConnectError::Refused(why)),
             Err(Failure::Io(why)) => {
@@ -138,13 +198,14 @@ impl ControlClient {
 
     fn close(&mut self) {
         self.broken = true;
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        let _ = self.socket().shutdown(std::net::Shutdown::Both);
     }
 
     fn round_trip(&mut self, id: u64, method: &str, params: Value, cancelled: Option<&dyn Fn() -> bool>) -> Result<Value, Failure> {
         let io = |e: std::io::Error| Failure::Io(e.to_string());
-        writeln!(self.stream, "{}", json!({"id": id, "method": method, "params": params})).map_err(io)?;
-        self.stream.flush().map_err(io)?;
+        let mut out = self.socket();
+        writeln!(out, "{}", json!({"id": id, "method": method, "params": params})).map_err(io)?;
+        out.flush().map_err(io)?;
         self.read_reply(id, cancelled)
     }
 
@@ -175,7 +236,13 @@ impl ControlClient {
             return if reply.get("ok") == Some(&Value::Bool(true)) {
                 Ok(reply.get_mut("result").map(Value::take).unwrap_or(Value::Null))
             } else {
-                Err(Failure::Reply(reply.get("error").and_then(Value::as_str).unwrap_or("request failed").to_string()))
+                // An app may answer a refusal as an object (`{error, detail, next}`); it is kept as its JSON text.
+                let text = match reply.get("error") {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Null) | None => "request failed".to_string(),
+                    Some(other) => other.to_string(),
+                };
+                Err(Failure::Reply(text))
             };
         }
     }
@@ -190,9 +257,9 @@ impl ControlClient {
         }
         let io = |e: std::io::Error| Failure::Io(e.to_string());
         let start = std::time::Instant::now();
-        self.stream.set_read_timeout(Some(POLL)).map_err(io)?;
+        self.socket().set_read_timeout(Some(POLL)).map_err(io)?;
         let outcome = loop {
-            match self.stream.peek(&mut [0]) {
+            match self.socket().peek(&mut [0]) {
                 Ok(_) => break Ok(()),
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
                     if cancelled() {
@@ -206,7 +273,7 @@ impl ControlClient {
                 Err(e) => break Err(io(e)),
             }
         };
-        self.stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(io)?;
+        self.socket().set_read_timeout(Some(CALL_TIMEOUT)).map_err(io)?;
         outcome
     }
 }

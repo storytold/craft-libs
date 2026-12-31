@@ -7,6 +7,8 @@ supplies its command catalog, its file-format readers and its UI.
 
 ## Boundaries
 
+For contextual ribbon/menu letter allocation, see [contextual keytips](docs/contextual-keytips.md).
+
 - Data and logic. The Keyboard Shortcuts dialog is `craft_menu::shortcuts`. The apps keep
   the command catalog (ids, labels, menu paths, defaults), the readers for other applications'
   files, file dialogs and running the commands.
@@ -21,6 +23,13 @@ supplies its command catalog, its file-format readers and its UI.
   `egui` feature; `global-hotkey`, and `x11rb` on Linux and the BSDs, with the `global` feature.
 
 ## A catalog and dispatch
+
+Use `Mods::CMD` for the platform command key and `Mods::CTRL` for physical Control.
+Compare bindings with their platform-effective modifiers. For synthetic egui input, use
+`Chord::to_egui_input` or `Mods::to_egui` with the receiving window's platform.
+UI contract trials can send chords with `Fixture::chord`, which also follows a simulated
+platform. Model shortcuts that distinguish the keys should be exercised on macOS and
+Windows in the same test suite.
 
 A command with parameters has the key `window.panel {"panel":"layers"}` in settings and reports.
 Tools of one group share a key and cycle. A binding can name a scope other than the command's
@@ -73,13 +82,18 @@ the command modifier: ⌘ on macOS, Ctrl on Windows and Linux. `ctrl` is the Mac
 macOS it folds into `cmd` (`Chord::effective`).
 
 - Canonical text, as stored and sent: `Cmd+Ctrl+Alt+Shift+K`, `Cmd++` for Plus, `A A` for a
-  double press, `Hold H` for a hold (a chord that types a character, alone or with Shift).
+  double press, `Hold H` for a hold (a letter, digit or punctuation key except Backtick, with
+  optional Shift and Alt). A default hold that follows this rule, such as `Hold H`, can be assigned
+  in any known scope. A default hold on any other chord, such as `Hold F1`, can be assigned to its
+  command only in the scope of that default. Reserved chords cannot be used for any hold.
+  `problems()` lists stored holds that cannot be used.
   Hold bindings count only after `Keymap::set_holds(true)`; while off they stay in the overrides
   and no lookup, binding list, conflict or summary shows them.
 - `Chord::parse` also reads common aliases (`⇧⌘Z`, `opt+left`, `Ctrl+Cmd+M`).
 - `Chord::display(Platform)` gives `⇧⌘Z` on macOS and `Ctrl+Shift+Z` elsewhere.
 - `chord::foreign::read_foreign` reads key text written by other applications (Windows or Mac
-  modifier names, numeric keypad keys).
+  modifier names, numeric keypad keys, and the French AZERTY characters with no key of their own,
+  such as `Ctrl+À`, read as the key that types them there).
 
 ## Keyboard layouts
 

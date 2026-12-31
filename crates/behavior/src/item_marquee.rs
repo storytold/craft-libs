@@ -46,7 +46,17 @@ pub struct MarqueeSelect<K> {
 impl<K: Clone + PartialEq> MarqueeSelect<K> {
     /// A marquee that began at `origin` over `base`, in the mode `mods` pick.
     pub fn begin(origin: Pos2, mods: Mods, base: Vec<K>) -> Self {
-        MarqueeSelect { mode: MarqueeMode::of(mods), base, origin, pos: origin }
+        Self::begin_as(origin, MarqueeMode::of(mods), base)
+    }
+
+    /// A marquee that began at `origin` over `base`, in `mode`.
+    pub fn begin_as(origin: Pos2, mode: MarqueeMode, base: Vec<K>) -> Self {
+        MarqueeSelect { mode, base, origin, pos: origin }
+    }
+
+    /// Moves the fixed corner to `origin`, so a marquee over content that scrolled keeps its start on the same item.
+    pub fn re_anchor(&mut self, origin: Pos2) {
+        self.origin = origin;
     }
 
     /// The mode the drag runs in.

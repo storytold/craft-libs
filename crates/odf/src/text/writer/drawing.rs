@@ -26,6 +26,7 @@ pub(in crate::text) fn box_look_attrs(look: &model::BoxLook, defs: &mut crate::t
     a.push_str(match look.vert {
         craft_wordmodel::props::TextVert::Vert => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextVert::Vert270 => " loext:writing-mode=\"bt-lr\"",
+        craft_wordmodel::props::TextVert::VertLeftToRight => " style:writing-mode=\"tb-lr\"",
         _ => "",
     });
     a

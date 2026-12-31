@@ -1,8 +1,6 @@
 //! `GradientBar`: the stop bar of the gradient editor, a leaf with a part per marker. The editor shows it
 //! above the fields row.
 
-use std::marker::PhantomData;
-
 use craft_behavior::part::PartRef;
 use craft_behavior::{
     Axis, CursorIcon, Granularity, HitLevel, HitPriority, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense,
@@ -84,36 +82,37 @@ pub enum StopDrop {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GradientBarStyle {
+    /// The least size. The ramp and its rows of markers keep their heights at the top of a taller one, `inset` is the
+    /// room at the ends, and there is no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The width a bar asks for when the layout offers none.
-    length: f32,
+    pub length: f32,
     /// Height of the ramp.
-    ramp_height: f32,
-    /// Inset of the ramp at both ends of the bar.
-    inset: f32,
-    /// Side of a stop marker's square.
-    marker: f32,
+    pub ramp_height: f32,
+    /// Inset of the ramp at both ends of the bar: the room half a marker at either end has.
+    pub inset: f32,
+    /// Side of a stop marker's square: change `inset` with it, or the markers at the ends pass the bar's.
+    pub marker: f32,
     /// Height of a stop marker's pointer.
-    pointer: f32,
+    pub pointer: f32,
     /// Radius of a midpoint diamond.
-    diamond: f32,
-    /// How far from a marker and a diamond a press takes it.
-    hit: f32,
+    pub diamond: f32,
+    /// The width a press takes a marker or a diamond in: change it with `marker` and `diamond`.
+    pub hit: f32,
     /// How far above or below the ramp a dragged stop is removed.
-    tear_off: f32,
+    pub tear_off: f32,
     /// Marker outlines, pointers and diamonds.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// The outline of a hovered marker.
-    hovered: StyleColor,
+    pub hovered: StyleColor,
     /// The outline of the selected marker and the fill of the selected diamond.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// The one-point edge round the ramp.
-    ramp_edge: Stateful<StyleColor>,
-    /// The line that marks a drop place.
-    drop: StyleColor,
+    pub ramp_edge: Stateful<StyleColor>,
 }
 
 /// The selection and the drag the bar remembers.
@@ -122,6 +121,9 @@ struct Held {
     drag: Option<Drag>,
     /// The selection before the press, restored when the press is cancelled.
     before: Option<StopRef>,
+    /// The press asked for a stop's color (a double click): moving the pointer before its release does not move the
+    /// stop.
+    requested: bool,
 }
 
 /// The marker a press captured.
@@ -184,9 +186,8 @@ pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
     /// Decimals of a location in percent, for the accessible values.
     #[prop]
     location_decimals: usize,
-    /// Registers the bar as a drop target for `P` payloads.
-    #[prop(flag)]
-    drop_target: bool,
+    /// The host's acceptance rule for dragging over or dropping on the bar.
+    drop_filter: Option<&'a super::DropFilter<'a, P>>,
     /// The selected marker.
     #[prop]
     selected_marker: Option<StopRef>,
@@ -194,10 +195,14 @@ pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
     color_requested: Option<(usize, Rect)>,
     field_requested: bool,
     dropped: Option<(StopDrop, P)>,
-    payload: PhantomData<fn() -> P>,
 }
 
 impl<'a, P: Clone + Send + Sync + 'static> GradientBar<'a, P> {
+    pub(super) fn accepts_drop(mut self, accepts: &'a super::DropFilter<'a, P>) -> Self {
+        self.drop_filter = Some(accepts);
+        self
+    }
+
     /// A bar named `label` over `value`.
     pub fn new(label: impl Into<craft_ui::runtime::env::Label>, value: Bind<'a, GradientStops>) -> Self {
         GradientBar {
@@ -208,13 +213,12 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientBar<'a, P> {
             opacity_midpoints: true,
             sampler: None,
             location_decimals: 0,
-            drop_target: false,
+            drop_filter: None,
             selected_marker: None,
             select: None,
             color_requested: None,
             field_requested: false,
             dropped: None,
-            payload: PhantomData,
         }
         .label(label)
         .ltr_axis()
@@ -463,15 +467,14 @@ fn diamond(center: Pos2, r: f32) -> PaintShape {
 struct OnBar<'s, P> {
     geo: Geometry,
     stops: &'s GradientStops,
-    live: bool,
-    payload: PhantomData<fn() -> P>,
+    accepts: &'s super::DropFilter<'s, P>,
 }
 
 impl<P: Clone + Send + Sync + 'static> DropTarget<P> for OnBar<'_, P> {
     type Drop = (StopDrop, P);
 
     fn accept(&self, payload: &P, at: Pos2, _: DropOperation) -> Option<Self::Drop> {
-        self.live.then(|| (self.geo.drop_place(self.stops, at), payload.clone()))
+        (self.accepts)(payload).then(|| (self.geo.drop_place(self.stops, at), payload.clone()))
     }
 
     fn mark(&self, drop: &Self::Drop) -> DropMark {
@@ -540,13 +543,16 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
                 cx.memory::<Held>().before = self.selected_marker;
                 self.choose(Some(marker));
                 cx.focus_part(part);
-                if press.double_pressed()
-                    && let StopRef::Color(i) = marker
-                {
+                let requested = match marker {
+                    StopRef::Color(i) if press.double_pressed() => Some(i),
+                    _ => None,
+                };
+                if let Some(i) = requested {
                     self.color_requested = Some((i, geo.color_square(stops, i)));
                 }
+                cx.memory::<Held>().requested = requested.is_some();
             }
-            PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
+            PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary && !cx.memory::<Held>().requested => {
                 let drag = Drag {
                     marker,
                     base: stops.clone(),
@@ -679,7 +685,8 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
             let by = dir.x.signum() * if mods.shift { STOP_STEP_FAR } else { STOP_STEP };
             let Some(m) = self.selected_marker.filter(|m| geo.valid(&stops, *m)).filter(|_| dir.x != 0.0) else { continue };
             let moved = match m {
-                StopRef::Midpoint(row, i) => stops::set_midpoint(&stops, row, i, midpoint(&stops, row, i) + by, &self.rules).map(|(s, _)| (s, m)),
+                // A press moves the diamond from where it is drawn.
+                StopRef::Midpoint(row, i) => stops::nudge_midpoint(&stops, row, i, by, &self.rules).map(|(s, _)| (s, m)),
                 _ => stops::move_to(&stops, m.row(), m.index(), location(&stops, m.row(), m.index()) + by, &self.rules)
                     .map(|(s, j)| (s, m.with_index(j))),
             };
@@ -720,9 +727,8 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             tear_off: cx.control().height * TEAR_OFF_SHARE,
             edge: Stateful::new(rest).off(States::new(rest, rest, rest, disabled)),
             hovered: cx.color(colors.text.normal),
-            selected: cx.color(colors.accent.solid),
+            selected: cx.color(colors.accent.indicator),
             ramp_edge: Stateful::new(ramp_rest).off(States::new(ramp_rest, ramp_rest, ramp_rest, ramp_disabled)),
-            drop: cx.color(colors.accent.solid),
         }
     }
 
@@ -756,6 +762,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
                 .priority(priority)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect);
             if self.selected_marker == Some(*marker) {
@@ -794,8 +801,8 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             if focused.is_some() && cx.memory::<Held>().drag.is_none() && cx.gesture().is_none() {
                 self.keys(cx, &geo, &stops);
             }
-            if self.drop_target {
-                let target = OnBar::<P> { geo, stops: &stops, live: true, payload: PhantomData };
+            if let Some(accepts) = self.drop_filter {
+                let target = OnBar::<P> { geo, stops: &stops, accepts };
                 self.dropped = cx.drop_target::<P, _>(&target);
             }
         }
@@ -841,7 +848,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
         GradientRamp::paint(&ui.content_painter(cx), geo.ramp, egui::CornerRadius::ZERO, &GradientRamp::colors(stops, sampler));
         let dragging = cx.recall::<Held>().drag.is_some();
         let draw = ui.draw();
-        draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        if !draw.disabled_outline(geo.ramp, CornerRadius::ZERO, cx.state()) {
+            draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        }
         let edge_of = |m: StopRef| {
             if self.selected_marker == Some(m) {
                 style.selected

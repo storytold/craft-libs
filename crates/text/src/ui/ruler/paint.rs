@@ -1,5 +1,6 @@
 //! The ruler's drawing.
 
+use super::TabAlign;
 use super::geometry::glyph;
 use super::items::{RulerItem, SELECTOR};
 use super::run::{Held, ruler_text};
@@ -9,6 +10,12 @@ use craft_ui::contract::{Cx, Edit as _, PaintUi, Remember as _, Styled as _};
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick, TickEdge, TickRank};
 use craft_ui::style::StyleColor;
 use egui::{CornerRadius, Pos2, Rect, pos2, vec2};
+
+/// The share of the tab selector's box between its edge and the mark on each side.
+const INSET: f32 = 0.3;
+
+/// The most a decimal stop's dot takes of the way from its stem, as a share of that way.
+const DOT_CLEARANCE: f32 = 0.4;
 
 impl TextRuler<'_> {
     pub(super) fn paint_ruler(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -55,13 +62,14 @@ impl TextRuler<'_> {
                 draw.fill(&PaintShape::Circle(centre, style.dot), line);
             }
         }
+        let reach = vec2(0.0, style.grip_in(g.strip));
         for marker in &column_boxes {
             draw.fill(&rect(*marker), style.margin);
             draw.stroke(&rect(*marker), StrokeWidth::Thin, cx.resolve(&style.marker));
             let middle = marker.center();
             for step in GRIP_LINES {
                 let at = pos2(middle.x + step * style.grip_gap, middle.y);
-                draw.stroke(&path(at - vec2(0.0, style.grip_reach), at + vec2(0.0, style.grip_reach)), StrokeWidth::Thin, cx.resolve(&style.marker));
+                draw.stroke(&path(at - reach, at + reach), StrokeWidth::Thin, cx.resolve(&style.marker));
             }
         }
         if held.widths {
@@ -70,7 +78,7 @@ impl TextRuler<'_> {
             let color: StyleColor = cx.resolve(&style.label.color);
             for pair in self.columns.windows(2) {
                 let [left, right] = pair else { continue };
-                let run = TextRun::new(text.format_value(&units, f64::from((right - left).abs()), 0.0)).role(style.label.role).color(color);
+                let run = TextRun::new(text.format_value(&units, f64::from((right - left).abs()), 0.0)).look(&style.label).color(color);
                 let size = draw.layout(&run, f32::INFINITY).size();
                 let boxed = Rect::from_center_size(pos2(g.x((left + right) / 2.0), g.strip.center().y), size);
                 draw.fill(&rect(boxed), style.fill);
@@ -101,19 +109,33 @@ impl TextRuler<'_> {
             // The corner continues the strip round it, the box is the column's colour.
             let surround = if style.face == RulerFace::Centred { style.strip } else { style.margin };
             draw.fill(&rect(corner), surround);
-            let side = style.selector_side.min(corner.width()).min(corner.height());
-            let boxed = PaintShape::Rect(Rect::from_center_size(corner.center(), vec2(side, side)), style.selector_radius);
-            draw.fill(&boxed, cx.resolve_part(SELECTOR, &style.selector));
-            draw.stroke(&boxed, StrokeWidth::Thin, style.tick);
-            // The glyph is centred on the box by its own bounds: a left or right stop's foot runs to one side of its stem.
-            let (segments, dot) = glyph(&shapes, 0.0, 0.0, kind, false);
-            let bounds = Rect::from_points(&segments.iter().flatten().copied().chain(dot).collect::<Vec<_>>());
-            let shift = corner.center() - bounds.center();
-            for [a, b] in segments {
-                draw.stroke(&path(a + shift, b + shift), StrokeWidth::Thin, cx.resolve(&style.marker));
-            }
-            if let Some(centre) = dot {
-                draw.fill(&PaintShape::Circle(centre + shift, style.dot), cx.resolve(&style.marker));
+            // The layout's selector box is the one test of whether the selector shows: with none, nothing is drawn,
+            // and the corner neither takes a press nor is announced.
+            if let Some(selector) = layout.selector {
+                let side = selector.width();
+                let room = side - 2.0 * INSET * side;
+                let boxed = PaintShape::Rect(selector, style.selector_radius);
+                draw.fill(&boxed, cx.resolve_part(SELECTOR, &style.selector));
+                draw.stroke(&boxed, StrokeWidth::Thin, style.selector_edge);
+                // One scale for every kind, set by the stem standing inside the room (never grown); a mark wider or
+                // taller than the room is squeezed along that axis only, so the stems stay alike. It is centred on the
+                // box by its own bounds (a left or right stop's foot runs to one side of its stem).
+                let stem = glyph(&shapes, 0.0, 0.0, TabAlign::Left, false).0.first().map_or(0.0, |[a, b]| (b.y - a.y).abs());
+                let scale = (room / stem.max(f32::EPSILON)).min(1.0);
+                let (segments, dot) = glyph(&shapes, 0.0, 0.0, kind, false);
+                let bounds = Rect::from_points(&segments.iter().flatten().copied().chain(dot).collect::<Vec<_>>());
+                let sx = scale.min(room / bounds.width().max(f32::EPSILON));
+                let sy = scale.min(room / bounds.height().max(f32::EPSILON));
+                let at = |p: egui::Pos2| corner.center() + (p - bounds.center()) * vec2(sx, sy);
+                for [a, b] in segments {
+                    draw.stroke(&path(at(a), at(b)), StrokeWidth::Thin, cx.resolve(&style.marker));
+                }
+                if let Some(centre) = dot {
+                    // The dot keeps clear of the stem it stands beside.
+                    let from_stem = (at(centre).x - at(pos2(0.0, 0.0)).x).abs();
+                    let radius = style.dot.min(DOT_CLEARANCE * from_stem);
+                    draw.fill(&PaintShape::Circle(at(centre), radius), cx.resolve(&style.marker));
+                }
             }
         }
     }
@@ -144,7 +166,7 @@ impl TextRuler<'_> {
             }
             let x = g.x(at(tick));
             let label = text.tick_label(&numbers, tick.value, tick.step);
-            let run = TextRun::new(label).role(style.label.role).color(color);
+            let run = TextRun::new(label).look(&style.label).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
             let boxed = match style.face {
                 RulerFace::Edge => {

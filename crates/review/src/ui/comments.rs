@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 
 use craft_behavior::{IconId, Selection, Value};
 use craft_i18n::{DateLength, DateStyle, DateTime, TimePrecision, TimeZone};
-use craft_ui::contract::{Bind, CollectionEvent, Entry, NoValue, Outcome, Pattern, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, CollectionEvent, Entry, NoValue, Outcome, Pattern, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeIcon, NoticeLayout};
@@ -35,9 +37,11 @@ use super::annotate::{AnnotateWords, PALETTE};
 use crate::annotate::AnnotationKind;
 use crate::comments::{CommentAnchor, CommentFilter, CommentSort, CommentThread, PageOrder, ReviewStatus, ThreadId, matches, sort_threads};
 
+pub use list::CommentListStyle;
 use list::{CardKey, CommentList, RowEntry, Rows};
 use menus::{card_menu, filter_menu, pages_menu, sort_menu};
 pub use menus::{comments_filter_menu, comments_more_menu};
+pub use row::CommentRowStyle;
 use row::MORE;
 
 pub(super) use list::CardEvent;
@@ -111,7 +115,7 @@ craft_ui::words! {
         cancelled: "comments.cancelled" = "Cancelled";
         completed: "comments.completed" = "Completed";
         empty: "comments.empty" = "No comments yet.";
-        empty_hint: "comments.emptyHint" = "Pick an annotation tool, or type above.";
+        empty_hint: "comments.emptyHint" = "Write a comment or add an annotation.";
         sort_heading: "comments.sortHeading" = "Sort by";
     }
 }
@@ -193,7 +197,11 @@ pub enum CommentEdit {
         /// The new text.
         text: String,
     },
-    /// Message `index` deleted; 0 deletes the thread.
+    /// Message `index` deleted; 0 deletes the thread. For a delete from the [`CommentsPanel`], the panel has already
+    /// moved [`editing`](CommentsPanelState::editing): an edit of a later message of the thread is one index lower,
+    /// and an edit of the deleted message, or of any message of a deleted thread, has ended. A host should not move it
+    /// again for that delete. A delete from the thread popover does not touch the panel's `editing`, so a host that
+    /// shows the popover beside the panel moves it itself.
     #[non_exhaustive]
     Delete {
         #[allow(missing_docs)]
@@ -261,9 +269,13 @@ pub enum CommentEdit {
 }
 
 /// "5 min ago" under a week, then the date; nothing for `then` 0, a message or version that carries no date.
+/// When `now <= 0` (the caller passed no current clock), falls back to the local date instead of "Just now".
 pub(crate) fn age_text(env: &EnvView<'_>, then: i64, now: i64) -> String {
     if then == 0 {
         return String::new();
+    }
+    if now <= 0 {
+        return env.dates().format(DateTime::from_unix(then, TimeZone::Local), DateStyle::DATE);
     }
     let age = now.saturating_sub(then).max(0).unsigned_abs();
     if age < AGE_SHOWN_AS_DATE {
@@ -700,6 +712,7 @@ impl<H: Value> CommentsPanel<'_, H> {
             if !read_only && form == CommentsForm::Full {
                 let field = TextField::new(words.add_comment.clone(), Bind::bound(&mut state.new_comment))
                     .placeholder(words.add_comment.clone())
+                    .sizing(Sizing::FillWidth)
                     .submits()
                     .show(ui);
                 let text = state.new_comment.trim().to_owned();
@@ -856,7 +869,7 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
         CardEvent::Mark { thread, marked } => edits.push(CommentEdit::Mark { thread, marked }),
         CardEvent::Resolve { thread, resolved } => edits.push(CommentEdit::Resolve { thread, resolved }),
         // Index 0 deletes the whole thread.
-        CardEvent::Delete { thread } => edits.push(CommentEdit::Delete { thread, index: 0 }),
+        CardEvent::Delete { thread } => delete(state, edits, thread, 0),
         CardEvent::EditText(text) => {
             if let Some((_, _, draft)) = state.editing.as_mut() {
                 *draft = text;
@@ -890,6 +903,23 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
     }
 }
 
+/// Asks the app to delete message `index` of `thread` (0: the whole thread). An edit of that message, or of any message
+/// of a deleted thread, ends. An edit of a later message keeps its draft, and its index drops by one so that it still
+/// names the same message: once the host drops the message, the old index would name the message after it, whose text
+/// the draft would cover and a Save would replace.
+fn delete(state: &mut CommentsPanelState, edits: &mut Vec<CommentEdit>, thread: ThreadId, index: usize) {
+    if let Some((editing, edited, _)) = state.editing.as_mut()
+        && *editing == thread
+    {
+        if index == 0 || *edited == index {
+            state.editing = None;
+        } else if *edited > index {
+            *edited -= 1;
+        }
+    }
+    edits.push(CommentEdit::Delete { thread, index });
+}
+
 /// Applies the row of a card's menu that ran; a host row goes to `host` with the value of `rows` at its index.
 fn apply_menu<H: Value>(
     action: CardMenu,
@@ -908,7 +938,7 @@ fn apply_menu<H: Value>(
         }
         CardMenu::Status(status) => edits.push(CommentEdit::SetStatus { thread: id, status }),
         CardMenu::Copy => edits.push(CommentEdit::CopyText { thread: id, index }),
-        CardMenu::Delete => edits.push(CommentEdit::Delete { thread: id, index }),
+        CardMenu::Delete => delete(state, edits, id, index),
         CardMenu::Host(at) => {
             if let Some(value) = rows.get(at).and_then(Entry::value) {
                 *host = Some((id, index, value.clone()));

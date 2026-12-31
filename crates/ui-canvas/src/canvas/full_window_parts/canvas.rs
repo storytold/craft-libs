@@ -13,8 +13,8 @@ use crate::runtime::measure;
 use crate::runtime::memory::{global, with_session};
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point, Rect as Rect64};
-use craft_behavior::{EditEvent, Mixed, PixelSize};
-use egui::{Color32, ColorImage, Rect, Response, Ui};
+use craft_behavior::{CancelReason, EditEvent, Mixed, PixelSize};
+use egui::{Color32, ColorImage, Context, Id, Rect, Response, Ui};
 use std::sync::Arc;
 
 /// An image drawn over the canvas's image: the selection's ants, Content-Aware Fill's sampling tint, Liquify's freeze
@@ -125,7 +125,7 @@ type ControlsFn<'a> = Box<dyn FnMut(&mut Ui, Rect) + 'a>;
 ///   then each [`RasterOverlay`] in the order given (they paint and have no AccessKit node of their own); then the canvas controls of [`controls`](Self::controls); then
 ///   the tool's own painting and cursor.
 /// - **View.** [`FullWindowView`], bound by the app, fits the image on the first pass and keeps fitting it until the
-///   user zooms or pans. The canvas settles it on the rect its body fills and writes it back. The inner `Canvas`
+///   user zooms or pans. The inner `Canvas` fits it on the rect its body fills and writes it back. The canvas
 ///   moves the view as every document canvas does: the wheel, pinch and two-finger scroll follow the user's
 ///   [`NavigationOptions`], zooming about the pointer; the middle button pans; Overscroll off keeps the image in view;
 ///   a tool's eased zoom eases. Space-drag and the momentary Zoom (Cmd+Space, Alt+Space) run in the tool host
@@ -196,6 +196,30 @@ impl<'a> FullWindowCanvas<'a> {
         self
     }
 
+    /// Ends the gesture in progress on the full-window canvas `canvas` (the id of its response) now, without a commit:
+    /// the workspace switches its tool or steps its history. `tool` is the tool the canvas ran in its last pass, `None`
+    /// for a canvas without one.
+    ///
+    /// Call it in place of [`ToolHost::cancel`], which does not reach the tools the canvas keeps. A drag of the momentary
+    /// Hand or Zoom, or of the Hand a canvas without a tool navigates with, ends here too: the view goes back to where
+    /// the press found it, and a zoom marquee is no longer drawn. `tool` is not told of such a drag. Returns what
+    /// [`ToolHost::cancel`] returns.
+    pub fn cancel(ctx: &Context, canvas: Id, tool: Option<&mut dyn CanvasTool>, reason: CancelReason) -> ToolHostResponse {
+        with_session(ctx, kept_tools(canvas), |slot: &mut KeptTools| {
+            let host = match slot.momentary.as_mut() {
+                Some(momentary) => ToolHost::new().momentary(momentary),
+                None => ToolHost::new(),
+            };
+            match tool {
+                Some(tool) => host.cancel(ctx, canvas, tool, reason),
+                None => {
+                    let hand = slot.hand.get_or_insert_with(|| HandTool::new(NavigationOptions::default()));
+                    host.cancel(ctx, canvas, hand, reason)
+                }
+            }
+        })
+    }
+
     /// Shows the canvas in the rest of `ui`.
     pub fn show(self, ui: &mut Ui) -> FullWindowCanvasOutput {
         let FullWindowCanvas { mut view, source, checkerboard, overlays, mut tool, navigation, mut controls } = self;
@@ -216,10 +240,13 @@ impl<'a> FullWindowCanvas<'a> {
             let shown = given.settled(rect, size, ppp, &scheme);
             // What the tool host did; none in a measuring run, where it does not run.
             let mut hosted = None;
-            let canvas = Canvas::new(label.clone()).view(shown.view()).document(shown.size()).navigation(navigation).outer_view_commands().show_at(
-                ui,
-                rect,
-                |ui, body| {
+            let canvas = Canvas::new(label.clone())
+                .view(shown.view())
+                .fitted(shown.is_fit())
+                .document(shown.target())
+                .navigation(navigation)
+                .outer_view_commands()
+                .show_at(ui, rect, |ui, body| {
                     if let Some(controls) = controls.as_mut() {
                         controls(ui, body.rect);
                     }
@@ -227,8 +254,7 @@ impl<'a> FullWindowCanvas<'a> {
                     // which show what it did with this pass's input. The body runs for the measuring pass and again
                     // for the real one, so the tool is reborrowed on each run.
                     if let Some(pass) = tool_pass(&body.env) {
-                        let key = global("craft-ui full-window canvas tools", pass.id);
-                        hosted = Some(with_session(&ui.ctx().clone(), key, |slot: &mut KeptTools| {
+                        hosted = Some(with_session(&ui.ctx().clone(), kept_tools(pass.id), |slot: &mut KeptTools| {
                             let momentary = slot.momentary.get_or_insert_with(|| Momentary::new(navigation));
                             momentary.set_options(navigation);
                             let host = ToolHost::new().momentary(momentary);
@@ -263,8 +289,7 @@ impl<'a> FullWindowCanvas<'a> {
                         }
                         display.show_at(ui, body.rect);
                     }
-                },
-            );
+                });
             let output = canvas.output;
             let hosted: ToolHostResponse = hosted.unwrap_or_default();
             // The host's view is the tool's, else the canvas's own (the wheel, a middle-button pan, the clamp).
@@ -291,6 +316,11 @@ impl<'a> FullWindowCanvas<'a> {
 struct KeptTools {
     momentary: Option<Momentary>,
     hand: Option<HandTool>,
+}
+
+/// The session slot of the [`KeptTools`] of the canvas `canvas`.
+fn kept_tools(canvas: Id) -> Id {
+    global("craft-ui full-window canvas tools", canvas)
 }
 
 #[cfg(feature = "testing")]

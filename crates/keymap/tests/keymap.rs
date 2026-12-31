@@ -152,6 +152,39 @@ fn a_command_shows_only_the_chords_the_lookup_runs_it_for() {
     assert_eq!(alone.shown_chord(&cmd("edit.settings")), None, "every key shadowed");
 }
 
+/// Every single press that runs a command is among its shown chords, the shown chord first: a shadowed chord and a
+/// double press are left out, and a chord bound in two scopes is there once.
+#[test]
+fn shown_chords_list_every_single_press_that_runs_the_command() {
+    let catalog = vec![
+        app("layer.hide", &["Cmd+,"]),
+        app("edit.settings", &["Cmd+,", "Cmd+Alt+,", "F5", "F6"]),
+        in_scope("timeline.loop", "Timeline", &["Cmd+L"]),
+        app("view.extras", &[]),
+        app("tool.brush", &["J", "B"]).with_dispatch(Dispatch::App),
+    ];
+    let mut km = Keymap::new(catalog, scopes(), Platform::Mac);
+    assert_eq!(*km.shown_chords(&cmd("edit.settings")), [chord("Cmd+Alt+,"), chord("F5"), chord("F6")]);
+    assert_eq!(km.shown_chord(&cmd("edit.settings")), Some(chord("Cmd+Alt+,")));
+    assert_eq!(*km.shown_chords(&cmd("tool.brush")), [chord("J"), chord("B")], "a command the app runs itself");
+    assert!(km.shown_chords(&cmd("view.extras")).is_empty() && km.shown_chords(&cmd("no.command")).is_empty());
+
+    let loops = Trigger::single(chord("Cmd+L"));
+    let list = vec![Binding::in_scope(loops, Scope::app()), Binding::in_scope(loops, scope("Timeline")), b("F7 F7"), b("F9")];
+    km.set_bindings(&cmd("timeline.loop"), list, Policy::Refuse).expect("free chords");
+    assert_eq!(*km.shown_chords(&cmd("timeline.loop")), [chord("Cmd+L"), chord("F9")]);
+}
+
+/// Several chords are a comma apart in one line, and a middle dot apart when one of them is on the comma key.
+#[test]
+fn a_list_of_chords_keeps_them_apart() {
+    let list = |keys: &[&str]| Chord::display_list(&keys.iter().map(|key| chord(key)).collect::<Vec<_>>(), Platform::Windows);
+    assert_eq!(list(&[]), "");
+    assert_eq!(list(&[","]), ",");
+    assert_eq!(list(&["Shift+/", "F1"]), "Shift+/, F1");
+    assert_eq!(list(&[",", "Shift+,"]), ", · Shift+,");
+}
+
 /// A command the app runs itself keeps its bindings and the chord they show, and matching passes over it: the lookup
 /// finds nothing for its chords, the command holds none, another command on a chord it binds still shows it, and an
 /// assignment takes nothing from it.
@@ -179,6 +212,60 @@ fn a_command_the_app_runs_itself_shows_its_chords_and_matches_none() {
     assert!(done.taken_from.is_empty(), "the command the app runs keeps its binding");
     assert_eq!(stealer.bindings(&cmd("tool.brush")), [b("B")]);
     assert_eq!(press(&stealer, "B", &Active::NONE), run("view.grid"));
+}
+
+/// A keymap's basis is equal for the keymap after an edit, for a clone and for one built again from the same parts, and
+/// differs as soon as one of the parts does.
+#[test]
+fn a_basis_tells_a_replaced_keymap_from_an_equal_one() {
+    let catalog = || vec![app("layer.hide", &["Cmd+,"]).with_path(vec!["Layer".into(), "Hide".into()]), app("view.extras", &["Cmd+H"])];
+    let build = |catalog| Keymap::new(catalog, Scopes::new(), Platform::Mac);
+    let mut km = build(catalog());
+    let basis = km.basis();
+    km.assign(&cmd("view.extras"), b("Cmd+J"), Policy::Keep).expect("assigns");
+    km.set_holds(true);
+    assert!(km.has_basis(&basis), "the user's edits and the holds are not part of it");
+    assert!(km.clone().has_basis(&basis) && build(catalog()).has_basis(&basis), "the same parts");
+
+    let edited = |edit: fn(&mut CommandDef)| {
+        let mut catalog = catalog();
+        edit(&mut catalog[0]);
+        build(catalog)
+    };
+    let others = [
+        ("label", edited(|def| def.label = "Conceal".into())),
+        ("path", edited(|def| def.paths[0][0] = "Object".into())),
+        ("own names", edited(|def| def.own_names = vec![(0, 0)])),
+        ("default", edited(|def| def.defaults = vec![b("Cmd+.")])),
+        ("order", build(catalog().into_iter().rev().collect())),
+        ("scopes", Keymap::new(catalog(), Scopes::new().with_panel("Layers"), Platform::Mac)),
+        ("platform", Keymap::new(catalog(), Scopes::new(), Platform::Windows)),
+        ("reserved chords", build(catalog()).with_reserved(vec![chord("Cmd+Q")])),
+        ("shared tool keys", build(catalog()).with_shared_tool_keys(true)),
+    ];
+    for (part, other) in others {
+        assert!(!other.has_basis(&basis), "another {part}");
+    }
+}
+
+/// Reserving other chords brings back a default that only the earlier chords dropped, so keymaps with an equal basis
+/// list the same bindings.
+#[test]
+fn reserving_other_chords_restores_the_defaults_the_earlier_ones_dropped() {
+    let build = || Keymap::new(vec![app("app.quit", &["Cmd+Q"]), app("file.save", &["Cmd+S"])], Scopes::new(), Platform::Mac);
+    let km = build().with_reserved(vec![chord("Cmd+Q")]);
+    assert_eq!((km.bindings(&cmd("app.quit")), km.bindings(&cmd("file.save"))), (vec![], vec![b("Cmd+S")]));
+    let km = km.with_reserved(vec![chord("Cmd+S")]);
+    assert_eq!((km.bindings(&cmd("app.quit")), km.bindings(&cmd("file.save"))), (vec![b("Cmd+Q")], vec![]));
+    assert_eq!(press(&km, "Cmd+Q", &Active::NONE), run("app.quit"));
+    assert!(build().with_reserved(vec![chord("Cmd+S")]).has_basis(&km.basis()));
+
+    // A user's shortcut on a chord that becomes reserved rests while it is: its text stays.
+    let mut km = build();
+    km.set_bindings(&cmd("file.save"), vec![b("Cmd+K")], Policy::Refuse).expect("a free chord");
+    let km = km.with_reserved(vec![chord("Cmd+K")]);
+    assert_eq!(km.bindings(&cmd("file.save")), [b("Cmd+S")], "the default stands in");
+    assert_eq!(km.with_reserved(vec![]).bindings(&cmd("file.save")), [b("Cmd+K")]);
 }
 
 /// The shown chords are worked out when the bindings change, not per call, and follow every change: a key freed by one
@@ -346,6 +433,39 @@ fn a_refused_command_leaves_its_chord_to_the_next_binding() {
     assert_eq!(all, Some(cmd("view.zoomIn")), "a plain press accepts every command");
 }
 
+/// A press whose twin chords (`Cmd++` beside `Cmd+=` for Cmd+Shift+=) are bound in different scopes runs the binding
+/// nearest the focus: the focused panel's own `Cmd+=`, not the app's `Cmd++`; with the panel unfocused, the app's.
+#[test]
+fn twin_chords_run_the_binding_nearest_the_focus() {
+    let km = Keymap::new(
+        vec![in_scope("view.zoomIn", "Canvas", &["Cmd+="]), app("app.zoomIn", &["Cmd++"])],
+        Scopes::new().with_panel("Canvas"),
+        Platform::Linux,
+    );
+    let c = chord("Cmd+Shift++");
+    let input = KeyInput::new(c.mods).with_typed(c.key).with_physical(Key::Equals);
+    let ran = |active: &Active| {
+        let press = Press { input: &input, repeat: false, now: 0.0, active, outer: &[] };
+        Matcher::new().press(&Layout::new(), &km, &press).map(|hit| hit.command)
+    };
+    assert_eq!(ran(&Active::panel("Canvas")), Some(cmd("view.zoomIn")), "the focused panel's twin wins");
+    assert_eq!(ran(&Active::NONE), Some(cmd("app.zoomIn")), "elsewhere the app's chord runs");
+}
+
+/// Of the panels around the focused one, the nearer one's binding runs, whatever the catalog order: a 3D view's F
+/// inside a window whose F cycles the screen mode frames the view.
+#[test]
+fn the_nearest_enclosing_panel_takes_a_chord_they_share() {
+    let km = Keymap::new(
+        vec![in_scope("window.cycle", "Window", &["F"]), in_scope("view.frame", "View", &["F"])],
+        Scopes::new().with_panel("Canvas").with_panel("View").with_panel("Window"),
+        Platform::Linux,
+    );
+    let active = Active::panel("Canvas");
+    assert_eq!(km.lookup_nested(&chord("F"), false, &active, &["View", "Window"]), run("view.frame"));
+    assert_eq!(km.lookup_nested(&chord("F"), false, &active, &["Window"]), run("window.cycle"), "the outer one runs where it alone surrounds");
+}
+
 /// Rule 3's exception (lead ruling): on a layout where `=` is ⇧0 (German), Ctrl+Shift+0 types `=` with Shift held.
 /// Rule 3 reads it as Ctrl+=, but when the keymap binds Ctrl+Shift+= that binding runs (Word's Superscript, not
 /// Subscript), as the old app did; with Ctrl+Shift+= unbound the press is Ctrl+= as before. The layout's own reading,
@@ -459,7 +579,11 @@ fn hold_bindings_clash_only_with_holds() {
     assert!(matches!(km.assign(&cmd("edit.c"), hold("H"), Policy::Refuse), Err(AssignError::Taken(_))), "two holds on one chord clash");
     km.assign(&cmd("edit.c"), b("H"), Policy::Refuse).expect("a single press on a held chord does not clash");
     km.assign(&cmd("edit.c"), hold("Shift+H"), Policy::Refuse).expect("Shift keeps a chord holdable");
-    for text in ["Space", "`", "Cmd+K", "Ctrl+K", "Alt+K"] {
+    for text in ["Alt+K", "Alt+Shift+K", "Alt+1", "Alt+Shift+1", "Alt+/", "Alt+Shift+/"] {
+        km.assign(&cmd("edit.c"), hold(text), Policy::Refuse).expect("an Alt chord can be held");
+        assert_eq!(km.hold_of(&chord(text), &Active::NONE), Some(cmd("edit.c")));
+    }
+    for text in ["Space", "`", "Cmd+K", "Ctrl+K"] {
         let binding = match Chord::parse(text) {
             Ok(c) => Binding::new(Trigger::hold(c)),
             Err(_) => Binding::new(Trigger::hold(Chord::plain(Key::Backtick))),
@@ -470,6 +594,111 @@ fn hold_bindings_clash_only_with_holds() {
         km.assign(&cmd("edit.c"), Binding::new(Trigger::hold(Chord::plain(Key::Space))), Policy::Steal),
         Err(AssignError::NotHoldable(_))
     ));
+}
+
+/// A default hold on a chord the user cannot assign (`Hold F1`, `Hold Cmd+Space`) stays through an edit of its command
+/// and the reload of that edit, and can be given back after it was removed.
+#[test]
+fn a_default_hold_on_any_chord_survives_an_edit_and_a_reload() {
+    use craft_keymap::AssignError;
+    let keymap = || {
+        let catalog = vec![app("view.peek", &["Hold F1", "Hold Cmd+Space"]), app("edit.a", &[])];
+        let mut km = Keymap::new(catalog, scopes(), Platform::Windows);
+        km.set_holds(true);
+        km
+    };
+    let (peek, f1) = (cmd("view.peek"), b("Hold F1"));
+    let mut km = keymap();
+    km.assign(&peek, b("K"), Policy::Steal).expect("assign");
+    let reloaded = keymap().with_overrides(km.overrides().clone());
+    assert_eq!(reloaded.bindings(&peek), [f1.clone(), b("Hold Cmd+Space"), b("K")]);
+    assert_eq!(reloaded.hold_of(&chord("F1"), &Active::NONE), Some(peek.clone()));
+    assert!(reloaded.problems().is_empty(), "{:?}", reloaded.problems());
+
+    // Cmd and Ctrl are one modifier on Windows, so either spelling is the default.
+    let mut o = Overrides::new();
+    o.insert("view.peek", vec!["Hold Ctrl+Space".into()]);
+    let respelled = keymap().with_overrides(o);
+    assert_eq!(respelled.hold_of(&chord("Cmd+Space"), &Active::NONE), Some(peek.clone()));
+    assert_eq!(respelled.bindings(&peek).len(), 1, "the stored entry is read, not the defaults");
+
+    assert!(km.remove(&peek, &f1));
+    assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), None);
+    km.assign(&peek, f1.clone(), Policy::Steal).expect("the command's own default can be given back");
+    assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), Some(peek));
+    assert_eq!(km.assign(&cmd("edit.a"), f1.clone(), Policy::Keep), Err(AssignError::NotHoldable(f1.trigger)), "no default of this command");
+}
+
+/// A default hold on a chord outside the hold rules can be restored and reloaded only in the default's scope,
+/// even when that scope differs from the command's home scope.
+#[test]
+fn a_default_hold_stays_in_its_scope() {
+    use craft_keymap::AssignError;
+    let keymap = || {
+        let catalog = vec![in_scope("timeline.peek", "Timeline", &["Hold F1"]), in_scope("timeline.preview", "Timeline", &["Composition: Hold F1"])];
+        let mut km = Keymap::new(catalog, scopes(), Platform::Mac);
+        km.set_holds(true);
+        km
+    };
+    let peek = cmd("timeline.peek");
+    let elsewhere = Binding::in_scope(b("Hold F1").trigger, scope("Composition"));
+    let mut km = keymap();
+    assert_eq!(km.assign(&peek, elsewhere.clone(), Policy::Keep), Err(AssignError::NotHoldable(elsewhere.trigger)));
+    let missing = Binding::in_scope(elsewhere.trigger, scope("Missing"));
+    assert_eq!(km.assign(&peek, missing, Policy::Keep), Err(AssignError::UnknownScope(scope("Missing"))));
+
+    let preview = cmd("timeline.preview");
+    assert!(km.remove(&preview, &elsewhere));
+    assert!(km.bindings(&preview).is_empty());
+    km.assign(&preview, elsewhere.clone(), Policy::Keep).expect("restore the scoped default");
+    assert_eq!(km.bindings(&preview), std::slice::from_ref(&elsewhere));
+    km.assign(&preview, b("K"), Policy::Keep).expect("assign an extra binding");
+    let reloaded = keymap().with_overrides(km.overrides().clone());
+    assert!(reloaded.bindings(&preview).contains(&elsewhere));
+    assert!(reloaded.bindings(&preview).contains(&b("K")));
+
+    let mut o = Overrides::new();
+    o.insert("timeline.peek", vec!["Composition: Hold F1".into(), "Missing: Hold F1".into(), "Hold F1".into(), "K".into()]);
+    let km = keymap().with_overrides(o);
+    assert_eq!(km.bindings(&peek), [b("Hold F1"), b("K")]);
+    let expected = [
+        Problem::NotHoldable { key: "timeline.peek".into(), text: "Composition: Hold F1".into() },
+        Problem::UnknownScope { key: "timeline.peek".into(), text: "Missing: Hold F1".into() },
+    ];
+    assert_eq!(km.problems(), expected);
+}
+
+/// A default press does not make its chord holdable. An invalid hold is refused on assignment and stays in the
+/// overrides as a reported problem without binding.
+#[test]
+fn a_stored_hold_that_cannot_be_held_is_reported() {
+    use craft_keymap::AssignError;
+    let mut o = Overrides::new();
+    o.insert("edit.a", vec!["Hold F1".into(), "Hold H".into()]);
+    let mut km = Keymap::new(vec![app("edit.a", &["F1"])], scopes(), Platform::Mac).with_overrides(o);
+    km.set_holds(true);
+    assert_eq!(km.bindings(&cmd("edit.a")), [b("Hold H")]);
+    assert_eq!(km.problems(), [Problem::NotHoldable { key: "edit.a".into(), text: "Hold F1".into() }]);
+    let hold = b("Hold F1");
+    assert_eq!(km.assign(&cmd("edit.a"), hold.clone(), Policy::Keep), Err(AssignError::NotHoldable(hold.trigger)));
+    km.assign(&cmd("edit.a"), b("K"), Policy::Steal).expect("assign");
+    assert!(km.overrides().get("edit.a").is_some_and(|texts| texts.contains(&"Hold F1".to_string())), "the text stays");
+}
+
+#[test]
+fn a_reserved_chord_takes_precedence_over_a_default_hold() {
+    use craft_keymap::AssignError;
+    let mut km = Keymap::new(vec![app("view.peek", &["Hold F1"])], scopes(), Platform::Mac).with_reserved(vec![chord("F1")]);
+    km.set_holds(true);
+    let peek = cmd("view.peek");
+    let hold = b("Hold F1");
+    assert!(km.bindings(&peek).is_empty());
+    assert_eq!(km.assign(&peek, hold.clone(), Policy::Keep), Err(AssignError::Reserved(hold.trigger)));
+
+    let mut o = Overrides::new();
+    o.insert("view.peek", vec!["Hold F1".into()]);
+    km.set_overrides(o);
+    assert_eq!(km.problems(), [Problem::Reserved { key: "view.peek".into(), text: "Hold F1".into() }]);
 }
 
 /// Two command references are equal when their binding keys are: no parameters and an empty object are the same
@@ -483,4 +712,60 @@ fn command_refs_are_equal_when_their_keys_are() {
     assert_eq!(bare, empty, "no parameters and an empty object are one command");
     assert_ne!(bare.key(), given.key());
     assert_ne!(bare, given, "parameters tell commands apart");
+}
+
+/// A press runs a binding only when it holds that binding's modifiers exactly: an extra Shift, Alt or Control is
+/// another chord and never falls through to the shorter binding (Ctrl+Opt+Cmd+N ran New Project, bound to Cmd+Opt+N;
+/// Shift+Delete must be Ripple Delete, not Delete, #680). Off macOS Ctrl and Cmd are one key, so either spelling of a
+/// binding and either flag of a press meet (#245); on a Mac Control is a key of its own.
+#[test]
+fn an_extra_modifier_is_another_chord() {
+    let catalog = || {
+        vec![
+            app("file.new.project", &["Cmd+Alt+N"]),
+            app("file.new", &["Cmd+N"]),
+            app("edit.undo", &["Ctrl+Z"]),
+            app("edit.redo", &["Cmd+Shift+Z"]),
+            app("timeline.delete", &["Delete"]),
+            app("timeline.rippleDelete", &["Shift+Delete"]),
+            app("shuttle.right", &["L"]),
+            app("shuttle.slowRight", &["Shift+L"]),
+            app("clip.markIn", &["I"]),
+        ]
+    };
+    let hit = |platform: Platform, mods: Mods, key: Key| {
+        let km = Keymap::new(catalog(), Scopes::new(), platform);
+        let input = KeyInput::new(mods).with_physical(key);
+        let press = Press { input: &input, repeat: false, now: 0.0, active: &Active::NONE, outer: &[] };
+        Matcher::new().press(&Layout::new(), &km, &press).map(|hit| hit.command)
+    };
+    let held = |cmd: bool, ctrl: bool, alt: bool, shift: bool| Mods { cmd, ctrl, alt, shift };
+    let cmd_alt = held(true, false, true, false);
+    for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+        let at = format!("{platform:?}");
+        assert_eq!(hit(platform, cmd_alt, Key::N), Some(cmd("file.new.project")), "{at}: Cmd+Alt+N runs its binding");
+        assert_eq!(hit(platform, held(true, false, false, true), Key::N), None, "{at}: Cmd+Shift+N is not Cmd+N");
+        assert_eq!(hit(platform, held(true, false, true, true), Key::N), None, "{at}: an extra Shift is not Cmd+Alt+N");
+        assert_eq!(hit(platform, Mods::SHIFT, Key::Delete), Some(cmd("timeline.rippleDelete")), "{at}: Shift+Delete is not Delete");
+        assert_eq!(hit(platform, Mods::NONE, Key::Delete), Some(cmd("timeline.delete")), "{at}: a plain Delete is Delete");
+        assert_eq!(hit(platform, Mods::ALT, Key::I), None, "{at}: Alt+I is not I");
+        assert_eq!(hit(platform, Mods::SHIFT, Key::L), Some(cmd("shuttle.slowRight")), "{at}: Shift+L is its own chord");
+        assert_eq!(hit(platform, Mods::NONE, Key::L), Some(cmd("shuttle.right")), "{at}: a chord's Shift is required");
+        assert_eq!(hit(platform, Mods::NONE, Key::Z), None, "{at}: a bare key never stands in for a chord");
+    }
+
+    let ctrl_cmd_alt = held(true, true, true, false);
+    assert_eq!(hit(Platform::Mac, ctrl_cmd_alt, Key::N), None, "on a Mac an extra Control is not Cmd+Alt+N");
+    assert_eq!(hit(Platform::Mac, held(true, true, false, false), Key::N), None, "on a Mac Control+Cmd+N is not Cmd+N");
+    assert_eq!(hit(Platform::Mac, Mods::CMD, Key::Z), None, "on a Mac Cmd is not Control");
+    assert_eq!(hit(Platform::Mac, held(false, true, false, false), Key::Z), Some(cmd("edit.undo")), "on a Mac Control+Z is Ctrl+Z");
+    assert_ne!(chord("Ctrl+Z").effective(Platform::Mac), chord("Cmd+Z").effective(Platform::Mac), "two keys on a Mac");
+    for platform in [Platform::Linux, Platform::Windows] {
+        let at = format!("{platform:?}");
+        for press in [Mods::CMD, held(false, true, false, false), held(true, true, false, false)] {
+            assert_eq!(hit(platform, press, Key::Z), Some(cmd("edit.undo")), "{at}: {press:?} meets a Ctrl+Z binding");
+        }
+        assert_eq!(hit(platform, held(false, true, false, true), Key::Z), Some(cmd("edit.redo")), "{at}: Ctrl+Shift+Z meets Cmd+Shift+Z");
+        assert_eq!(chord("Ctrl+Z").effective(platform), chord("Cmd+Z").effective(platform), "{at}: one key off a Mac");
+    }
 }

@@ -5,7 +5,7 @@ use crate::font::{Font, StandardFont};
 use crate::interpret::state::{ClipType, State, TextStateFont};
 use crate::ocg::OcgState;
 use crate::util::{BezPathExt, Float64Ext};
-use crate::{ClipPath, Device, FillRule, InterpreterSettings, InterpreterWarning, StrokeProps};
+use crate::{ClipPath, Device, FillRule, InterpreterSettings, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -276,9 +276,30 @@ impl<'a> InterpreterCache<'a> {
     }
 }
 
+/// The clip contributed by the current text object, pending until `ET`.
+#[derive(Default)]
+pub(crate) struct TextClip {
+    /// Glyph outlines in device space, using the transform at each text show.
+    pub(crate) path: BezPath,
+}
+
+/// The stream-local state to restore when interpretation returns to the caller.
+pub(crate) struct StreamState {
+    floor: usize,
+    text_clip: TextClip,
+    in_text_object: bool,
+    alpha_is_shape: bool,
+    marked_content_floor: usize,
+}
+
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
 pub struct Context<'a> {
     states: Vec<State<'a>>,
+    /// Pending glyph outlines belong to a text object and are outside the `q/Q` state stack.
+    pub(crate) text_clip: TextClip,
+    /// Craft patch (text operators): the current content has begun a text object that hasn't
+    /// ended.
+    pub(crate) in_text_object: bool,
     path: BezPath,
     sub_path_start: Point,
     last_point: Point,
@@ -294,10 +315,17 @@ pub struct Context<'a> {
     /// a limit was reached, the clip count to return to at its `Q`.
     saved_bytes: usize,
     skipped_saves: Vec<usize>,
-    /// PdfCraft patch (68): the `num_states` at which the nested content stream (a form, an
-    /// appearance, a glyph or pattern cell) being interpreted started, or 0 in page content. A
-    /// `Q` there has no `q` of its own stream to match (see `stream_floor_reached`).
+    /// The graphics-state depth at entry to page or nested content. A `Q` at this depth has
+    /// no matching `q` in the current content.
     stream_floor: usize,
+    /// Craft patch (stream state): the open marked-content sequences at entry to page or nested
+    /// content. An `EMC` at this depth has no matching `BMC` or `BDC` in the current content.
+    marked_content_floor: usize,
+    /// Craft patch (alpha is shape): the `AIS` at entry to page or nested content. The cells of the
+    /// tiling patterns it sets start with it, whatever it sets itself (ISO 32000-2 §8.7.3.1).
+    pub(crate) stream_alpha_is_shape: bool,
+    /// An uncolored Type 3 glyph uses the soft mask of the text that draws it.
+    pub(crate) inherits_type3_soft_mask: bool,
     // PdfCraft patch (63).
     /// This is the content of a luminosity soft mask whose group colour space is `/DeviceCMYK`,
     /// so a `/DeviceCMYK` fill or stroke colour paints as its gray (ISO 32000-2 §11.5.3,
@@ -323,7 +351,6 @@ fn state_bytes(state: &State<'_>) -> usize {
                 .saturating_mul(size_of::<f32>()),
         )
         .saturating_add(state.clips.len().saturating_mul(size_of::<ClipType>()))
-        .saturating_add(state.text_state.clip_paths.elements().len().saturating_mul(size_of::<PathEl>()))
 }
 
 impl<'a> Context<'a> {
@@ -346,6 +373,8 @@ impl<'a> Context<'a> {
         hayro_syntax::set_page_jbig2_work(settings.jbig2_work);
         // PdfCraft patch (55): a fallback left over from another page is not this page's.
         crate::color::take_color_fallback();
+        // Craft patch (ICC fallback): and so are its ICC profile fallbacks.
+        crate::color::reset_icc_fallbacks();
         crate::encode::reset_mesh_budget();
 
         Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0)
@@ -380,6 +409,8 @@ impl<'a> Context<'a> {
             sub_path_start: Point::default(),
             clip: None,
             bbox: vec![bbox],
+            text_clip: TextClip::default(),
+            in_text_object: false,
             path: BezPath::new(),
             interpreter_cache: cache.clone(),
             ocg_state,
@@ -387,6 +418,9 @@ impl<'a> Context<'a> {
             saved_bytes: 0,
             skipped_saves: Vec::new(),
             stream_floor: 0,
+            marked_content_floor: 0,
+            stream_alpha_is_shape: false,
+            inherits_type3_soft_mask: false,
             luminosity_in_device_cmyk: false,
         }
     }
@@ -633,30 +667,48 @@ impl<'a> Context<'a> {
         name: &Name<'_>,
     ) -> Option<ColorSpace> {
         let cs_object = resources.get_color_space(name)?;
-        self.interpreter_cache
-            .object_cache
-            .get_or_insert_with(cs_object.cache_key(), || {
-                ColorSpace::new_allowing_tableless(
-                    cs_object.clone(),
-                    &self.interpreter_cache.object_cache,
-                )
-            })
+        // Craft patch (ICC fallback): a space read for an earlier page reports for this one.
+        let cache = &self.interpreter_cache.object_cache;
+        ColorSpace::cached(cache, cs_object.cache_key(), || {
+            ColorSpace::read_allowing_tableless(cs_object.clone(), cache)
+        })
     }
 
     pub(crate) fn stroke_props(&self) -> StrokeProps {
         self.get().graphics_state.stroke_props.clone()
     }
 
-    /// PdfCraft patch (68): starts a nested content stream at the current depth and returns the
-    /// floor of the stream it runs inside, for `leave_stream`.
-    pub(crate) fn enter_stream(&mut self) -> usize {
-        let depth = self.num_states();
-        std::mem::replace(&mut self.stream_floor, depth)
+    /// Craft patch (stream state): drops the current path and the clip that waits for the operator
+    /// that ends it. Neither goes from one content stream into another.
+    pub(crate) fn discard_path(&mut self) {
+        self.path.truncate(0);
+        self.clip = None;
     }
 
-    /// PdfCraft patch (68): ends a content stream begun with `enter_stream`.
-    pub(crate) fn leave_stream(&mut self, outer_floor: usize) {
-        self.stream_floor = outer_floor;
+    /// Start page or nested content with its own path, pending clips, and floors of the graphics
+    /// state and of marked content.
+    pub(crate) fn enter_stream(&mut self) -> StreamState {
+        self.discard_path();
+        let depth = self.num_states();
+        let marked_content = self.ocg_state.depth();
+        let alpha_is_shape = self.get().graphics_state.alpha_is_shape;
+        StreamState {
+            marked_content_floor: std::mem::replace(&mut self.marked_content_floor, marked_content),
+            alpha_is_shape: std::mem::replace(&mut self.stream_alpha_is_shape, alpha_is_shape),
+            floor: std::mem::replace(&mut self.stream_floor, depth),
+            text_clip: std::mem::take(&mut self.text_clip),
+            in_text_object: std::mem::take(&mut self.in_text_object),
+        }
+    }
+
+    /// Discard an unfinished path and unfinished clipping before returning to the enclosing content.
+    pub(crate) fn leave_stream(&mut self, outer: StreamState) {
+        self.discard_path();
+        self.stream_floor = outer.floor;
+        self.marked_content_floor = outer.marked_content_floor;
+        self.stream_alpha_is_shape = outer.alpha_is_shape;
+        self.text_clip = outer.text_clip;
+        self.in_text_object = outer.in_text_object;
     }
 
     /// PdfCraft patch (68): every `q` of the current content stream has been matched, so a `Q`
@@ -664,6 +716,13 @@ impl<'a> Context<'a> {
     /// ISO 32000-2 §8.4.2, §8.10.1).
     pub(crate) fn stream_floor_reached(&self) -> bool {
         self.num_states() <= self.stream_floor
+    }
+
+    /// Craft patch (stream state): every `BMC` and `BDC` of the current content stream has been
+    /// matched, so an `EMC` now would end a sequence of its caller (a sequence is "entirely
+    /// contained within a single content stream", ISO 32000-2 §14.6.1).
+    pub(crate) fn marked_content_floor_reached(&self) -> bool {
+        self.ocg_state.depth() <= self.marked_content_floor
     }
 
     pub(crate) fn num_states(&self) -> usize {

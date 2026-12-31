@@ -107,20 +107,25 @@ pub fn write_unknown_size(out: &mut Vec<u8>, len: usize) {
     out.extend(std::iter::repeat_n(0xFF, len - 1));
 }
 
-/// Big-endian unsigned integer of 0..=8 bytes.
-pub fn uint(data: &[u8]) -> u64 {
-    data.iter().take(8).fold(0u64, |a, &b| (a << 8) | b as u64)
+/// Longest data, in bytes, of an integer element (RFC 8794 §7.1, §7.2).
+pub const MAX_INT_LEN: usize = 8;
+
+/// Big-endian unsigned integer of 0 to [`MAX_INT_LEN`] bytes, leading zeros included (0 bytes read
+/// as 0). Longer data states no value and gives `None`; the demuxer then reads the file as if the
+/// element were not there, so its field keeps the default, or what an earlier copy of it set.
+pub fn uint(data: &[u8]) -> Option<u64> {
+    (data.len() <= MAX_INT_LEN).then(|| data.iter().fold(0u64, |a, &b| (a << 8) | b as u64))
 }
 
-/// Big-endian two's-complement signed integer of 0..=8 bytes.
-pub fn int(data: &[u8]) -> i64 {
-    let n = data.len().min(8);
-    if n == 0 {
-        return 0;
+/// Big-endian two's-complement signed integer of 0 to [`MAX_INT_LEN`] bytes, sign-extended from
+/// its first byte (0 bytes read as 0). Longer data gives `None`, as in [`uint`].
+pub fn int(data: &[u8]) -> Option<i64> {
+    let v = uint(data)?;
+    if data.is_empty() {
+        return Some(0);
     }
-    let v = uint(&data[..n]);
-    let shift = 64 - 8 * n as u32;
-    ((v << shift) as i64) >> shift
+    let shift = 64 - 8 * data.len() as u32;
+    Some(((v << shift) as i64) >> shift)
 }
 
 /// IEEE float of 0, 4 or 8 bytes.
@@ -330,4 +335,33 @@ pub fn parse_lacing(lacing: Lacing, data: &[u8]) -> Result<Vec<(usize, usize)>> 
         pos += s;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_integer_reads_back_from_every_length_up_to_eight_bytes_and_not_from_nine() {
+        for v in [0, 1, 0x80, 0xFFFF, 1 << 32, u64::MAX] {
+            let bytes = v.to_be_bytes();
+            let zeros = bytes.iter().take_while(|&&b| b == 0).count();
+            for start in 0..=zeros {
+                assert_eq!(uint(&bytes[start..]), Some(v), "{v:#x} in {} bytes", 8 - start);
+            }
+            assert_eq!(uint(&[&[0][..], &bytes].concat()), None, "{v:#x} in 9 bytes");
+        }
+        for v in [0, 1, -1, 0x7F, 0x80, -0x80, -0x81, i64::MIN, i64::MAX] {
+            let bytes = v.to_be_bytes();
+            let sign = if v < 0 { 0xFF } else { 0 };
+            for start in 0..=8 {
+                let (dropped, kept) = bytes.split_at(start);
+                // a shorter form drops only sign bytes and keeps the sign bit
+                if dropped.iter().all(|&b| b == sign) && kept.first().map_or(v == 0, |&b| (b & 0x80 != 0) == (v < 0)) {
+                    assert_eq!(int(kept), Some(v), "{v} in {} bytes", 8 - start);
+                }
+            }
+            assert_eq!(int(&[&[sign][..], &bytes].concat()), None, "{v} in 9 bytes");
+        }
+    }
 }

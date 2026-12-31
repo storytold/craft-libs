@@ -6,7 +6,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::memory::{Remember, SaveKey, saved_value, set_saved_value};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::memory::{Stage, dispose_evicted, forget, forget_saved, global, records_written};
+use craft_ui::testing::memory::{Stage, dispose_evicted, forget, forget_saved, global, records_written, slot_records_at};
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Response, Ui, Vec2};
@@ -45,6 +45,28 @@ fn counted_host() -> (Arc<Counted>, Arc<Host>) {
     let store = Arc::new(Counted::default());
     let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).settings(store.clone()).build());
     (store, host)
+}
+
+/// A session value at rest makes no slot, and takes away the slot of the value before it.
+#[trial]
+fn a_session_value_at_rest_has_no_slot() {
+    let mut frames = Frames::new();
+    let id = Id::unique("resting");
+    let mut keep = |value: u32| {
+        let mut before = 0;
+        frames.frame(vec![], |ui| {
+            let mut stage = Stage::open(ui.ctx(), id);
+            before = stage.recall_session();
+            stage.keep_session(value);
+            assert_eq!(stage.recall_session(), value, "the stage reads what it kept");
+            stage.finish();
+        });
+        (before, slot_records_at(&frames.ctx, id))
+    };
+    let (_, without) = keep(0);
+    assert_eq!(keep(7), (0, without + 1), "a value that is not at rest has a slot");
+    assert_eq!(keep(0), (7, without), "the value at rest takes the slot away");
+    assert_eq!(keep(0), (0, without), "and reads as the default");
 }
 
 /// The saved `u32` of `KEPT` a stage of `id` reads in one frame of `frames`.
@@ -224,7 +246,7 @@ fn a_slot_written_by_an_owning_stage_goes_with_that_owner() {
 }
 
 /// Write-back records a slot once: a stage that keeps writing the same slots records nothing after its first
-/// frame, and a stage owned by another component than its base records what it writes every frame.
+/// frame, and a stage owned by another component than its base records what it writes under that owner once.
 #[trial]
 fn a_settled_stage_records_no_slot_again() {
     let mut frames = Frames::new();
@@ -239,12 +261,54 @@ fn a_settled_stage_records_no_slot_again() {
     assert!(first > 0, "the first frame records the slot and its seen mark");
     frames.idle(3, show);
     assert_eq!(records_written(&frames.ctx), first, "settled frames record nothing");
-    frames.idle(3, |ui| {
+    let owned = |ui: &mut egui::Ui| {
         let mut stage = Stage::open_owned(ui.ctx(), base, container);
         *stage.memory::<u32>() += 1;
         stage.finish();
-    });
-    assert!(records_written(&frames.ctx) >= first + 3, "an owning stage records what it writes in every frame");
+    };
+    frames.frame(vec![], owned);
+    let retagged = records_written(&frames.ctx);
+    assert!(retagged > first, "an owning stage records what it writes under its owner");
+    frames.idle(3, owned);
+    assert_eq!(records_written(&frames.ctx), retagged, "an owning stage records nothing again while its owner stays");
+}
+
+/// A one-slot edit (`with_shown`, `with_session`) keeps its slot as a stage does: each edit sees what the one before
+/// left, repeated edits record nothing after the first, a shown slot goes with the owner it names, and a session slot
+/// stays until `forget`.
+#[trial]
+fn one_slot_edits_keep_their_slots_as_a_stage_does() {
+    use craft_ui::runtime::memory::{with_session, with_shown};
+    let mut frames = Frames::new();
+    let (owner, shown, session) = (global("one_slot_owner", ()), global("one_slot_shown", ()), global("one_slot_session", ()));
+    let edit = |ui: &mut Ui, owner_shows: bool| {
+        if owner_shows {
+            Stage::open(ui.ctx(), owner).finish();
+        }
+        let bump = |n: &mut u32| {
+            *n += 1;
+            *n
+        };
+        (with_shown::<u32, _>(ui.ctx(), owner, shown, bump), with_session::<u32, _>(ui.ctx(), session, bump))
+    };
+    let mut counts = (0, 0);
+    frames.frame(vec![], |ui| counts = edit(ui, true));
+    assert_eq!(counts, (1, 1), "[shown, session] after the first edit");
+    let first = records_written(&frames.ctx);
+    for _ in 0..3 {
+        frames.frame(vec![], |ui| counts = edit(ui, true));
+    }
+    assert_eq!(counts, (4, 4), "[shown, session] after four edits");
+    assert_eq!(records_written(&frames.ctx), first, "repeated edits record nothing again");
+
+    frames.idle(60, |_| {});
+    dispose_evicted(&frames.ctx);
+    frames.frame(vec![], |ui| counts = edit(ui, false));
+    assert_eq!(counts, (1, 5), "[shown, session]: the shown slot went with its owner and the session slot stayed");
+
+    forget(&frames.ctx, session);
+    frames.frame(vec![], |ui| counts = edit(ui, false));
+    assert_eq!(counts.1, 1, "a forgotten session slot starts again");
 }
 
 /// A layer with a bound open state whose output has an unshown form: closed, it runs no pipeline.

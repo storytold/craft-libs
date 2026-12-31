@@ -6,9 +6,12 @@ mod aux_outputs;
 mod bounds;
 mod camera;
 mod differential;
+mod headless;
 mod moved;
 mod near_plane;
 mod opacity;
+#[cfg(feature = "ray-trace")]
+mod ray_trace;
 mod work;
 
 /// Copies of the apps' previous code, run by `differential` and `camera`.

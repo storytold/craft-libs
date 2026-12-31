@@ -39,7 +39,7 @@ pub(super) const JUST_UPDATED_FOR: i64 = 24 * 3600;
 /// loop: update, restart, "update available", … That happens if a release's binary reports a
 /// different version from its tag, or while a pretend version is set.
 pub fn just_updated_to(paths: &Paths, release: &Release) -> bool {
-    let Ok(text) = std::fs::read_to_string(marker(paths)) else { return false };
+    let Ok(text) = crate::paths::read_regular_text(&marker(paths), super::helper::RECORD_LIMIT as u64) else { return false };
     let mut lines = text.lines();
     let (Some(tag), Some(at)) = (lines.next(), lines.next().and_then(|a| a.parse::<i64>().ok())) else { return false };
     tag == release.tag && crate::now().checked_sub(at).is_some_and(|age| (0..JUST_UPDATED_FOR).contains(&age))
@@ -115,18 +115,12 @@ pub(super) fn is_cargo_build_dir(dir: &Path) -> bool {
 // An archive inventory identifies only its listed binaries, not every installation below
 // its extraction directory. Bound the metadata read and refuse symlink markers.
 fn is_nextest_binary(root: &Path, exe: &Path) -> bool {
-    use std::io::Read;
     const LIMIT: u64 = 1024 * 1024;
     let marker = root.join("nextest/binaries-metadata.json");
-    let Ok(metadata) = std::fs::symlink_metadata(&marker) else { return false };
-    if !metadata.file_type().is_file() || metadata.len() > LIMIT {
+    if !super::replace::is_plain_file(&marker) {
         return false;
     }
-    let Ok(file) = std::fs::File::open(&marker) else { return false };
-    let mut bytes = Vec::new();
-    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT {
-        return false;
-    }
+    let Ok(bytes) = crate::paths::read_regular(&marker, LIMIT) else { return false };
     let Ok(inventory) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
     let Some(build) = inventory.get("rust-build-meta") else { return false };
     let Some(target) = build.get("target-directory").and_then(|v| v.as_str()) else { return false };
@@ -144,6 +138,10 @@ fn is_nextest_binary(root: &Path, exe: &Path) -> bool {
 /// Whether this installed copy can update itself. [`release_installs`] says whether a given
 /// release has a file to update it from.
 pub fn is_self_updating(app: &App) -> bool {
+    #[cfg(target_os = "macos")]
+    if Platform::current().is_none() {
+        return false;
+    }
     std::env::current_exe().is_ok_and(|exe| can_self_update_at(app, &exe, std::env::var_os(DEV_VAR).is_some()))
 }
 
@@ -154,10 +152,56 @@ pub(super) fn can_self_update_at(app: &App, exe: &Path, opted_in: bool) -> bool 
     current_at(app, exe, opted_in).is_some() && (opted_in || is_signed(exe))
 }
 
-/// Whether `exe` carries a valid Authenticode signature.
+/// Whether `exe` carries an Authenticode signature. It reads only the program's headers and
+/// signature entry: verifying the signature hashes the whole program, which takes about a second
+/// for a 300 MB program. The update helper verifies the signature in full before it installs
+/// anything (`helper::signed_like`), and refuses a copy whose signature does not verify.
 #[cfg(windows)]
 pub(super) fn is_signed(exe: &Path) -> bool {
-    verifysign::verify_file(exe).is_ok()
+    std::fs::File::open(exe).is_ok_and(|mut file| has_signature_entry(&mut file))
+}
+
+/// Whether the Windows program read by `file` has a certificate table whose first entry is a
+/// PKCS #7 signature (`WIN_CERT_TYPE_PKCS_SIGNED_DATA`), as Authenticode stores it. Reads the
+/// DOS header, the PE headers and the entry's 8-byte header, and nothing else.
+#[cfg(any(windows, test))]
+pub(super) fn has_signature_entry<R: std::io::Read + std::io::Seek>(file: &mut R) -> bool {
+    use std::io::SeekFrom;
+    let mut read_at = |offset: u64, buf: &mut [u8]| file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(buf)).is_ok();
+    let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let mut dos = [0u8; 64];
+    if !read_at(0, &mut dos) || &dos[..2] != b"MZ" {
+        return false;
+    }
+    let pe = u64::from(u32_at(&dos, 0x3c));
+    // The PE signature (4 bytes), the file header (20) and the optional header's magic (2).
+    let mut head = [0u8; 26];
+    if !read_at(pe, &mut head) || &head[..4] != b"PE\0\0" {
+        return false;
+    }
+    // The data directories follow the optional header's fixed fields; the certificate table is
+    // the fifth directory.
+    let directories = match u16_at(&head, 24) {
+        0x10b => 96,
+        0x20b => 112,
+        _ => return false,
+    };
+    let optional = pe + 24;
+    let mut count = [0u8; 4];
+    if !read_at(optional + directories - 4, &mut count) || u32_at(&count, 0) < 5 {
+        return false;
+    }
+    let mut entry = [0u8; 8];
+    if !read_at(optional + directories + 4 * 8, &mut entry) {
+        return false;
+    }
+    let (offset, size) = (u32_at(&entry, 0), u32_at(&entry, 4));
+    if offset == 0 || size < 8 {
+        return false;
+    }
+    let mut cert = [0u8; 8];
+    read_at(u64::from(offset), &mut cert) && u32_at(&cert, 0) >= 8 && u16_at(&cert, 6) == 0x0002
 }
 
 /// Only Windows refuses an unsigned copy's update.
@@ -174,14 +218,15 @@ pub fn release_installs(app: &App, release: &Release) -> bool {
     if !cfg!(target_os = "macos") {
         return true;
     }
-    let Ok(exe) = std::env::current_exe() else { return true };
-    release_installs_at(app, &exe, std::env::var_os(DEV_VAR).is_some(), release, Platform::current())
+    let platform = Platform::current();
+    let Ok(exe) = std::env::current_exe() else { return platform.is_some() };
+    release_installs_at(app, &exe, std::env::var_os(DEV_VAR).is_some(), release, platform)
 }
 
 /// [`release_installs`] for a known executable, opt-in setting and platform, without reading the
 /// ambient environment.
 pub(super) fn release_installs_at(app: &App, exe: &Path, opted_in: bool, release: &Release, platform: Option<Platform>) -> bool {
-    current_at(app, exe, opted_in).is_none_or(|install| installs_from(app, &install, release, platform))
+    platform.is_some() && current_at(app, exe, opted_in).is_none_or(|install| installs_from(app, &install, release, platform))
 }
 
 /// Whether the update can install `install` from `release` on `platform`. Only a standalone

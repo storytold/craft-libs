@@ -2,7 +2,8 @@
 //! drawing, and what it can't hold is refused or reported.
 
 use craft_cdr::model::{
-    Cap, Color, Drawing, Flags, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Path, Pt, Segment, Shape, SubPath,
+    Align, Blend, Cap, Color, Drawing, Flags, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Paragraph, Path, Pt, Run, Segment,
+    Shape, SubPath, Text,
 };
 use craft_cdr::{Error, Limits, MAX_CURVE_POINTS, Written, is_cmx, read_cmx};
 use proptest::prelude::*;
@@ -17,7 +18,16 @@ fn layer(name: &str, objects: Vec<Object>) -> Layer {
 }
 
 fn drawing(pages: Vec<Page>) -> Drawing {
-    Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: Vec::new() }
+    Drawing {
+        version: 0,
+        page_size: None,
+        open_curves_filled: None,
+        pages,
+        master: Vec::new(),
+        guides: Vec::new(),
+        warnings: Vec::new(),
+        left_out: Default::default(),
+    }
 }
 
 fn square(x: f64, y: f64, side: f64) -> Geometry {
@@ -457,6 +467,55 @@ fn hidden_art_is_left_out_and_what_the_file_cant_hold_is_reported() {
     let mut master = one_shape(plain());
     master.master = vec![layer("Master", vec![Object::Shape(Box::new(plain()))])];
     assert!(write_cmx(&master).unwrap().left_out, "a master layer");
+}
+
+/// The file has no setting for the fills of open curves, so a filled open curve of a drawing that
+/// does not show them is reported; a closed one and one without a fill are not.
+#[test]
+fn a_fill_that_an_open_curve_does_not_show_is_reported() {
+    let curve = |closed, fill| {
+        let Geometry::Path(mut path) = square(0.0, 0.0, 1.0) else { panic!("not a path") };
+        path.subpaths[0].closed = closed;
+        // An open subpath that draws nothing.
+        path.subpaths.push(SubPath { start: Pt { x: 0.0, y: 0.0 }, segments: Vec::new(), closed: false });
+        one_shape(Shape::new(Geometry::Path(path), Matrix::IDENTITY, fill, Some(outline(Color::Gray(1.0)))))
+    };
+    let gray = Some(Color::Gray(0.5));
+    for (closed, fill, setting, reported) in [
+        (false, gray.clone(), Some(false), true),
+        (false, gray.clone(), Some(true), false),
+        (false, gray.clone(), None, false),
+        (true, gray, Some(false), false),
+        (false, None, Some(false), false),
+    ] {
+        let d = Drawing { open_curves_filled: setting, ..curve(closed, fill.clone()) };
+        let w = write_cmx(&d).unwrap();
+        assert_eq!(w.left_out, reported, "closed {closed}, setting {setting:?}");
+        let back = read_cmx(&w.bytes, Limits::default()).unwrap();
+        assert_eq!(back.open_curves_filled, None, "closed {closed}, setting {setting:?}");
+        assert_eq!(shape(&back.pages[0].layers[0].objects[0]).fill.is_some(), fill.is_some(), "closed {closed}, setting {setting:?}");
+    }
+}
+
+/// Text is left out, and the shapes beside it are written.
+#[test]
+fn text_is_left_out() {
+    let plain = Shape::new(square(0.0, 0.0, 1.0), Matrix::IDENTITY, Some(Color::Gray(0.5)), None);
+    let run = Run { text: "A".into(), font: None, size: Some(12.0), weight: 400, italic: false, fill: None, outline: None };
+    let text = Text {
+        frame: None,
+        matrix: Matrix::IDENTITY,
+        on_path: None,
+        paragraphs: vec![Paragraph { align: Align::None, line_spacing: None, runs: vec![run] }],
+        opacity: 1.0,
+        blend: Blend::Normal,
+        flags: Flags::default(),
+    };
+    let d = drawing(vec![Page { size: None, layers: vec![layer("L", vec![Object::Text(Box::new(text)), Object::Shape(Box::new(plain))])] }]);
+    let w = write_cmx(&d).unwrap();
+    assert!(w.left_out);
+    let back = read_cmx(&w.bytes, Limits::default()).unwrap();
+    assert!(matches!(back.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
 }
 
 #[test]

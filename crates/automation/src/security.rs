@@ -5,15 +5,13 @@
 //! handshake, which never sends the token, or with the one-frame
 //! `{"id": 1, "method": "auth", "params": {"token": "<64 hex>"}}`. Until then nothing else is
 //! answered. Before authentication, a request line stays capped at [`MAX_REQUEST_BYTES`]; afterwards
-//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`] at once; a connection
-//! idle for [`IO_TIMEOUT`] is closed. Tokens are 64 hex characters in either case, kept
-//! lower-cased by the server and compared in constant time with hex letters folded. None of this depends on the transport: the TCP server and a test channel share it.
+//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`]
+//! authenticated clients at once; a connection idle for [`IO_TIMEOUT`] is closed. The tokens this module makes and reads are 64 hex characters in either case,
+//! kept lower-cased, and compared with hex letters folded; an app may serve any other token it accepts, which is
+//! compared exactly as given ([`token_matches`]). Every comparison runs in constant time. None of this depends on the
+//! transport: the TCP server and a test channel share it.
 
-#[cfg(not(windows))]
-use std::fs::OpenOptions;
 use std::io::BufRead;
-#[cfg(not(windows))]
-use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -30,7 +28,7 @@ pub const CHALLENGE_METHOD: &str = "auth.challenge";
 /// Default `ServerLimits::max_request` and the fixed pre-authentication cap, in bytes including the newline.
 /// A longer line gets an error reply and the connection closes.
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
-/// Connections served at once; the next one gets `connection limit reached` and is closed.
+/// Authenticated clients served at once; the next connection gets `connection limit reached` and is closed.
 pub const MAX_CONNECTIONS: usize = 16;
 /// Steps a `batch` request may carry.
 pub const MAX_BATCH_STEPS: usize = 256;
@@ -148,15 +146,19 @@ pub fn validate_token(token: &str) -> Result<(), AutomationError> {
     Ok(())
 }
 
-/// Constant-time comparison (no early exit on a mismatching byte); false unless both are
-/// [`TOKEN_HEX_LEN`] long. Only `A`–`Z` fold to lower case, so a client sending the token as it
-/// was configured authenticates against the server's lower-cased copy, and a non-hex byte never
-/// matches a hex digit.
+/// Constant-time comparison (no early exit on a mismatching byte) of a supplied token with the server's, which is
+/// never empty; false unless both are as long. The bytes compare exactly as given, so a token an app accepts in
+/// another form (TextureCraft takes any 16 to 1024 printable characters) authenticates only as configured. Two
+/// tokens of the framework's form, [`TOKEN_HEX_LEN`] hex digits each, name the same bytes in either case: their
+/// letters fold to lower case, so a client sending the token as it was configured authenticates against the server's
+/// lower-cased copy.
 pub fn token_matches(expected: &str, supplied: &str) -> bool {
-    if expected.len() != TOKEN_HEX_LEN || supplied.len() != TOKEN_HEX_LEN {
+    if expected.is_empty() || expected.len() != supplied.len() {
         return false;
     }
-    expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (a.to_ascii_lowercase() ^ b.to_ascii_lowercase())) == 0
+    let fold = is_hex256(expected) && is_hex256(supplied);
+    let byte = |b: u8| if fold { b.to_ascii_lowercase() } else { b };
+    expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (byte(a) ^ byte(b))) == 0
 }
 
 /// Which side of the challenge handshake a proof comes from. Each side's proof is keyed by the
@@ -169,9 +171,10 @@ pub enum ProofRole {
     Client,
 }
 
-/// HMAC-SHA256 keyed by the lower-cased token over `<label>\n<client nonce>\n<server nonce>`
-/// (nonces lower-cased), as 64 lower-case hex characters. The labels are
-/// `photocraft-control-v1 server` and `photocraft-control-v1 client`.
+/// HMAC-SHA256 keyed by the token over `<label>\n<client nonce>\n<server nonce>` (nonces
+/// lower-cased), as 64 lower-case hex characters. A token of [`TOKEN_HEX_LEN`] hex digits keys it
+/// lower-cased; any other token an app accepts keys it as given, so its case counts as it does in
+/// [`token_matches`]. The labels are `photocraft-control-v1 server` and `photocraft-control-v1 client`.
 pub fn handshake_proof(token: &str, role: ProofRole, client_nonce: &str, server_nonce: &str) -> Result<String, AutomationError> {
     // The wire label of protocol version 1, which PhotoCraft's clients and scripts already speak:
     // changing these bytes is a protocol version change.
@@ -179,17 +182,19 @@ pub fn handshake_proof(token: &str, role: ProofRole, client_nonce: &str, server_
         ProofRole::Server => b"photocraft-control-v1 server",
         ProofRole::Client => b"photocraft-control-v1 client",
     };
-    let mut mac = Hmac::<Sha256>::new_from_slice(token.to_ascii_lowercase().as_bytes())
-        .map_err(|e| AutomationError::Io(format!("cannot key the authentication proof: {e}")))?;
+    let key = if is_hex256(token) { token.to_ascii_lowercase() } else { token.to_owned() };
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key.as_bytes()).map_err(|e| AutomationError::Io(format!("cannot key the authentication proof: {e}")))?;
     for part in [label, b"\n", client_nonce.to_ascii_lowercase().as_bytes(), b"\n", server_nonce.to_ascii_lowercase().as_bytes()] {
         mac.update(part);
     }
     Ok(hex(&mac.finalize().into_bytes()))
 }
 
-/// Whether `supplied` is `role`'s proof for these nonces, compared without an early exit.
+/// Whether `supplied` is `role`'s proof for these nonces, compared without an early exit. A proof is
+/// [`TOKEN_HEX_LEN`] hex digits in either case; anything else never matches.
 pub fn proof_matches(token: &str, role: ProofRole, client_nonce: &str, server_nonce: &str, supplied: &str) -> bool {
-    handshake_proof(token, role, client_nonce, server_nonce).is_ok_and(|expected| token_matches(&expected, supplied))
+    is_hex256(supplied) && handshake_proof(token, role, client_nonce, server_nonce).is_ok_and(|expected| token_matches(&expected, supplied))
 }
 
 /// Where a connection's authentication stands after one frame.
@@ -277,18 +282,64 @@ fn token_conflict() -> AutomationError {
     AutomationError::BadRequest("use either a control token or a control token file, not both".into())
 }
 
-/// The most a Windows token file read takes: a token, its newline and room for stray whitespace.
-#[cfg(windows)]
+/// The most a token file read takes: a token, its newline and room for stray whitespace.
 const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 
-/// Validates what was opened, not just the name: the file must be a regular file that no other
-/// local principal can read, so a group- or world-readable token is refused rather than trusted.
-fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    let io = |e: std::io::Error| AutomationError::Io(format!("{}: {e}", path.display()));
+/// A token failure retains its I/O kind internally; the public error text/API stays unchanged.
+#[derive(Debug)]
+pub(crate) struct TokenFileError {
+    pub(crate) error: AutomationError,
+    pub(crate) kind: Option<std::io::ErrorKind>,
+    /// Whether the file was missing and could not be made. A file at the path afterwards can be one that another process
+    /// is still writing. When it made the file first and its contents are refused, `kind` is `AlreadyExists`.
+    pub(crate) creating: bool,
+    /// Whether the create failed because the name was taken, whatever `kind` a read of the file there then gave.
+    pub(crate) lost_create: bool,
+}
+
+impl From<AutomationError> for TokenFileError {
+    fn from(error: AutomationError) -> Self {
+        Self { error, kind: None, creating: false, lost_create: false }
+    }
+}
+
+impl TokenFileError {
+    /// The error for callers outside this crate. Without the agent link nothing reads the other fields.
+    fn into_public(self) -> AutomationError {
+        let Self { error, kind: _kind, creating: _creating, lost_create: _lost_create } = self;
+        error
+    }
+
+    fn io(error: std::io::Error, text: String) -> Self {
+        Self { error: AutomationError::Io(text), kind: Some(error.kind()), creating: false, lost_create: false }
+    }
+}
+
+/// Validates what was opened, not just the name: the file must be a regular file of at most
+/// 4096 bytes that no other local principal can read, so a group- or world-readable token is
+/// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
+/// would block the open). On macOS the access control list of a file that holds a valid token is
+/// removed, and the token is refused when that fails.
+pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
+    read_token_file_classified(path).map_err(TokenFileError::into_public)
+}
+
+fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
+    let io = |e: std::io::Error| {
+        let text = format!("{}: {e}", path.display());
+        TokenFileError::io(e, text)
+    };
+    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display())).into();
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_regular());
+    }
     let file = std::fs::File::open(path).map_err(io)?;
     let meta = file.metadata().map_err(io)?;
     if !meta.is_file() {
-        return Err(AutomationError::Io(format!("{}: control token file is not a regular file", path.display())));
+        return Err(not_regular());
+    }
+    if meta.len() > TOKEN_FILE_MAX_BYTES {
+        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())).into());
     }
     #[cfg(unix)]
     {
@@ -298,7 +349,8 @@ fn read_token_file(path: &Path) -> Result<String, AutomationError> {
                 "{}: control token file is readable by group or others (mode {:o}); restrict it to its owner (e.g. chmod 600)",
                 path.display(),
                 meta.mode() & 0o777
-            )));
+            ))
+            .into());
         }
     }
     // A Windows file inherits its folder's access list, so the owner and the access list are read with the contents
@@ -314,19 +366,37 @@ fn read_token_file(path: &Path) -> Result<String, AutomationError> {
             return Err(AutomationError::Io(format!(
                 "{}: control token file can be reached by others: {problem}; restrict it to its owner",
                 path.display()
-            )));
+            ))
+            .into());
         }
         String::from_utf8(bytes).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?
     };
     #[cfg(not(windows))]
-    let token = std::io::read_to_string(&file).map_err(io)?;
+    let token = {
+        use std::io::Read as _;
+        // The file can grow after the size check; the read stops one byte past the limit.
+        let token = std::io::read_to_string((&file).take(TOKEN_FILE_MAX_BYTES + 1)).map_err(io)?;
+        if token.len() as u64 > TOKEN_FILE_MAX_BYTES {
+            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())).into());
+        }
+        token
+    };
     let token = token.trim().to_owned();
     validate_token(&token)?;
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_platform::owner_only::remove_access_list_opened_at(path, &file).map_err(|e| {
+        let text = format!("{}: the control token file's access control list can't be removed ({e}); remove it with chmod -N", path.display());
+        TokenFileError::io(e, text)
+    })?;
     Ok(token)
 }
 
 /// Create the token file `path` holding `token` and a newline. An error keeps the kind of the one
 /// that caused it, with the path in its message.
+/// With the atomic writer, the finished token takes the name at once when the volume supports hard links.
+/// Without hard links, an empty file can be at the path first. If the volume also refuses the rename,
+/// the file can hold part of the token while it is copied.
 fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     let at = |p: &Path, e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", p.display()));
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -337,22 +407,23 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use craft_platform::owner_only;
-        owner_only::current_user_sid()
-            .and_then(|me| owner_only::create_private_file(path, &me, format!("{token}\n").as_bytes()))
+        owner_only::create_private_file_for_current_user(path, format!("{token}\n").as_bytes())
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: cannot create the control token file for its owner only: {e}", path.display())))
     }
     #[cfg(not(windows))]
     {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path).map_err(|e| at(path, e))?;
-        writeln!(file, "{token}").map_err(|e| at(path, e))
+        // On macOS the file does not keep the access control list that its folder gives new files.
+        craft_atomic::WriteOptions::default()
+            .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
+            .write_new_no_follow(path, format!("{token}\n").as_bytes())
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(at(path, e)) })
     }
+}
+
+/// The given server token: `supplied` (validated) or an existing `token_file`'s content, read with the file checks of
+/// [`server_token`]. Neither given, or a missing file, is an error; it never generates or writes a token.
+pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
+    given_token(supplied, token_file)?.ok_or_else(|| AutomationError::BadRequest("a control token or token file is required".into()))
 }
 
 /// The server's token, lower-cased. Both given is
@@ -363,11 +434,15 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
 /// others (mode {mode & 0o777:o}); restrict it to its owner (e.g. chmod 600)`), on Windows be
 /// owned by the user with an access list of the user and SYSTEM only (`I/O: <path>: control token
 /// file can be reached by others: <why>; restrict it to its owner`), and its trimmed content is
-/// validated. A missing one is created with a generated token (parent directories created,
-/// `create_new`, mode 0600 on Unix, the user and SYSTEM only on Windows, the token and a
-/// newline); losing that create race to another process reads the winner's file instead. On
-/// Windows a create that does not finish in time fails (`I/O: <path>: cannot create the control
-/// token file for its owner only: <why>`), and a file it left at the path is not read as a winner's.
+/// validated. On macOS the access control list of a valid one is then removed (`I/O: <path>: the
+/// control token file's access control list can't be removed (<why>); remove it with chmod -N`). The
+/// token stays the same, so an account that the list let read the file can still have it; delete the
+/// file to get a new token. A missing one is created with a generated token (parent directories created,
+/// mode 0600 on Unix and no access control list on macOS, the user and SYSTEM only on Windows, the
+/// token and a newline); losing that create race to another process reads the winner's file instead. On
+/// Windows a create that the system ends with a timeout (a network drive that gave up) fails
+/// (`I/O: <path>: cannot create the control token file for its owner only: <why>`), and a file it
+/// left at the path is not read as a winner's. The file operations have no time limit of their own.
 pub fn server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
     server_token_with(supplied, token_file, create_token_file)
 }
@@ -378,8 +453,22 @@ fn server_token_with(
     token_file: Option<&Path>,
     create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<String, AutomationError> {
+    server_token_classified_with(supplied, token_file, create).map_err(TokenFileError::into_public)
+}
+
+/// The server token with its original I/O failure kind, for the link's retry policy.
+#[cfg(all(feature = "ui", feature = "agents"))]
+pub(crate) fn server_token_classified(token_file: &Path) -> Result<String, TokenFileError> {
+    server_token_classified_with(None, Some(token_file), create_token_file)
+}
+
+fn server_token_classified_with(
+    supplied: Option<&str>,
+    token_file: Option<&Path>,
+    create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
+) -> Result<String, TokenFileError> {
     if supplied.is_some() && token_file.is_some() {
-        return Err(token_conflict());
+        return Err(token_conflict().into());
     }
     if let Some(token) = supplied {
         validate_token(token)?;
@@ -389,14 +478,22 @@ fn server_token_with(
     let Some(path) = token_file else {
         return Ok(token);
     };
-    match read_token_file(path) {
+    match read_token_file_classified(path) {
         Ok(existing) => Ok(existing.to_ascii_lowercase()),
-        Err(AutomationError::Io(_)) if !path.exists() => match create(path, &token) {
-            Ok(()) => Ok(token),
-            // Another process won the create-new race. A file left by a create that ran out of time is this one's.
-            Err(e) if e.kind() != std::io::ErrorKind::TimedOut && path.exists() => read_token_file(path).map(|v| v.to_ascii_lowercase()),
-            Err(e) => Err(AutomationError::Io(e.to_string())),
-        },
+        Err(TokenFileError { error: AutomationError::Io(_), kind, .. }) if kind == Some(std::io::ErrorKind::NotFound) || !path.exists() => {
+            match create(path, &token) {
+                Ok(()) => Ok(token),
+                // Another process created the file first. It can still be empty.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => read_token_file_classified(path)
+                    .map(|v| v.to_ascii_lowercase())
+                    .map_err(|read| TokenFileError { creating: true, lost_create: true, kind: read.kind.or(Some(e.kind())), error: read.error }),
+                Err(e) => {
+                    let text = e.to_string();
+                    let lost_create = e.kind() == std::io::ErrorKind::AlreadyExists;
+                    Err(TokenFileError { creating: true, lost_create, ..TokenFileError::io(e, text) })
+                }
+            }
+        }
         Err(e) => Err(e),
     }
 }
@@ -412,23 +509,25 @@ pub fn client_token(
     flags: &crate::args::FlagNames,
     env: &crate::args::EnvNames,
 ) -> Result<String, AutomationError> {
-    if supplied.is_some() && token_file.is_some() {
-        return Err(token_conflict());
-    }
-    if let Some(token) = supplied {
-        validate_token(token)?;
-        return Ok(token.to_ascii_lowercase());
-    }
-    match token_file {
-        Some(path) => read_token_file(path).map(|v| v.to_ascii_lowercase()),
-        None => {
-            Err(AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file)))
+    given_token(supplied, token_file)?.ok_or_else(|| {
+        AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file))
+    })
+}
+
+fn given_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<Option<String>, AutomationError> {
+    match (supplied, token_file) {
+        (Some(_), Some(_)) => Err(token_conflict()),
+        (Some(token), None) => {
+            validate_token(token)?;
+            Ok(Some(token.to_ascii_lowercase()))
         }
+        (None, Some(path)) => read_token_file(path).map(|token| Some(token.to_ascii_lowercase())),
+        (None, None) => Ok(None),
     }
 }
 
-/// Counts live connections against [`MAX_CONNECTIONS`]; a [`ConnectionPermit`] releases one when
-/// released or dropped.
+/// Counts live connections against a limit; a [`ConnectionPermit`] releases one when released or
+/// dropped. The server bounds the drains of refused connections with it.
 #[derive(Debug, Default)]
 pub struct ConnectionLimiter {
     live: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -468,8 +567,7 @@ pub struct ConnectionPermit {
 impl ConnectionPermit {
     /// Frees the slot once, atomically, without `Drop` freeing it again; answers whether this was
     /// the last live connection. One atomic decrement decides it, so of two connections ending
-    /// together exactly one sees itself as the last. A connection admitted between the decrement and
-    /// `end_injection` may lose input it sends before authenticating; it sends none.
+    /// together exactly one sees itself as the last.
     pub fn release(mut self) -> bool {
         self.released = true;
         self.live.fetch_sub(1, Ordering::AcqRel) == 1
@@ -503,7 +601,7 @@ pub fn real_clock() -> DeadlineClock {
 /// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
 /// after that only [`IO_TIMEOUT`] applies.
 pub struct AuthDeadlineStream {
-    inner: std::net::TcpStream,
+    inner: std::sync::Arc<std::net::TcpStream>,
     deadline: Option<std::time::Instant>,
     clock: DeadlineClock,
 }
@@ -515,16 +613,22 @@ impl std::fmt::Debug for AuthDeadlineStream {
 }
 
 impl AuthDeadlineStream {
-    /// Wraps `inner`; reads fail once `auth_deadline` has passed unauthenticated.
-    pub fn new(inner: std::net::TcpStream, auth_deadline: Duration) -> Self {
+    /// Wraps `inner`, a socket or an `Arc` of one; reads fail once `auth_deadline` has passed unauthenticated.
+    pub fn new(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration) -> Self {
         Self::with_clock(inner, auth_deadline, real_clock())
     }
 
     /// [`Self::new`] with the deadline read against `clock` instead of the real clock.
-    pub fn with_clock(inner: std::net::TcpStream, auth_deadline: Duration, clock: DeadlineClock) -> Self {
+    pub fn with_clock(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration, clock: DeadlineClock) -> Self {
         // A limit too large to represent expires at once rather than never.
         let now = clock();
-        Self { inner, deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+        Self { inner: inner.into(), deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+    }
+
+    /// The socket this reads, for writing replies through the same handle. A `try_clone` of it would be inheritable on
+    /// Windows (rust-lang/rust#70719), so child processes could hold the connection open.
+    pub fn get_ref(&self) -> &std::net::TcpStream {
+        &self.inner
     }
 
     /// The handshake succeeded: lift the deadline and restore the idle timeout.
@@ -544,7 +648,7 @@ impl std::io::Read for AuthDeadlineStream {
             // Wait no longer than what is left, so a silent client is dropped at the deadline too.
             self.inner.set_read_timeout(Some(left.min(IO_TIMEOUT)))?;
         }
-        self.inner.read(buf)
+        (&*self.inner).read(buf)
     }
 }
 

@@ -187,8 +187,12 @@ fn a_mapping_names_only_configured_floors_and_residues() {
 
 /// The setup of [`setup_with`] with one floor 1 (partition list, then classes) and one residue.
 fn books_setup(floor: &dyn Fn(&mut BitWriter), residue: &dyn Fn(&mut BitWriter)) -> Option<VorbisModes> {
-    let plain = Codebook { dims: 1, lookup: 0 };
-    VorbisModes::parse(&identification(), &setup_parts(&[false, true], plain, 0, 0, floor, residue))
+    books_setup_with(Codebook { dims: 1, lookup: 0 }, floor, residue)
+}
+
+/// [`books_setup`] with the given codebook.
+fn books_setup_with(book: Codebook, floor: &dyn Fn(&mut BitWriter), residue: &dyn Fn(&mut BitWriter)) -> Option<VorbisModes> {
+    VorbisModes::parse(&identification(), &setup_parts(&[false, true], book, 0, 0, floor, residue))
 }
 
 #[test]
@@ -203,9 +207,28 @@ fn residue_books_name_configured_codebooks() {
     let floor = |w: &mut BitWriter| {
         w.put(0, 6).put(1, 16).put(0, 5).put(0, 2).put(0, 4);
     };
-    assert!(books_setup(&floor, &residue(0, 0)).is_some());
-    assert_eq!(books_setup(&floor, &residue(1, 0)), None, "classbook 1 of one codebook");
-    assert_eq!(books_setup(&floor, &residue(0, 1)), None, "book 1 of one codebook");
+    let mapped = Codebook { dims: 1, lookup: 1 };
+    assert!(books_setup_with(mapped, &floor, &residue(0, 0)).is_some());
+    assert_eq!(books_setup_with(mapped, &floor, &residue(1, 0)), None, "classbook 1 of one codebook");
+    assert_eq!(books_setup_with(mapped, &floor, &residue(0, 1)), None, "book 1 of one codebook");
+}
+
+#[test]
+fn residue_cascade_books_need_a_value_mapping() {
+    // one classification with the first cascade bit set, naming book 0; or no cascade books
+    let cascade = |w: &mut BitWriter| {
+        w.put(0, 6).put(0, 16).put(0, 24).put(0, 24).put(0, 24).put(0, 6).put(0, 8).put(1, 3).put(0, 1).put(0, 8);
+    };
+    let classbook_only = |w: &mut BitWriter| {
+        w.put(0, 6).put(0, 16).put(0, 24).put(0, 24).put(0, 24).put(0, 6).put(0, 8).put(0, 3).put(0, 1);
+    };
+    let floor = |w: &mut BitWriter| {
+        w.put(0, 6).put(1, 16).put(0, 5).put(0, 2).put(0, 4);
+    };
+    let scalar = Codebook { dims: 1, lookup: 0 };
+    assert_eq!(books_setup_with(scalar, &floor, &cascade), None, "cascade book of lookup type 0");
+    assert!(books_setup_with(scalar, &floor, &classbook_only).is_some(), "classbook of lookup type 0");
+    assert!(books_setup_with(Codebook { dims: 1, lookup: 1 }, &floor, &cascade).is_some());
 }
 
 #[test]
@@ -317,6 +340,8 @@ fn a_page_with_only_the_priming_packet_does_not_place_the_stream() {
     let negative = VorbisTiming::of(&stream(&[(&[SHORT], 0), (&[LONG], 476), (&[LONG, SHORT], 2076)])).unwrap();
     assert_eq!(negative.starts[1], -100);
     assert_eq!((negative.skip, negative.first, negative.total), (100, 0, 2076));
+    assert!(!negative.first_damaged, "a priming page above a negative start is not damage");
+    assert_eq!(negative.starts[0], 0);
     let offset = VorbisTiming::of(&stream(&[(&[SHORT], 0), (&[LONG], 44_676), (&[LONG, SHORT], 46_276)])).unwrap();
     assert_eq!(offset.starts[1], 44_100);
     assert_eq!((offset.skip, offset.first, offset.total), (0, 44_100, 2176));
@@ -335,6 +360,49 @@ fn one_page_shorter_than_its_packets_trims_the_end() {
     let t = VorbisTiming::of(&stream(&[(&[SHORT, LONG, SHORT], 1000)])).unwrap();
     assert_eq!((t.skip, t.first, t.total), (0, 0, 1000));
     assert_eq!(t.starts[1], 0);
+}
+
+#[test]
+fn a_first_page_above_the_next_page_ends_where_it_starts() {
+    let t = VorbisTiming::of(&stream(&[(&[SHORT, LONG], 5000), (&[LONG, LONG], 2624), (&[SHORT], 3200)])).unwrap();
+    assert!(t.first_damaged);
+    assert_eq!(t.starts, [0, 0, 576, 1600, 2624]);
+    assert_eq!((t.skip, t.first, t.total), (0, 0, 3200));
+    let sound = VorbisTiming::of(&stream(&[(&[SHORT, LONG], 576), (&[LONG, LONG], 2624), (&[SHORT], 3200)])).unwrap();
+    assert!(!sound.first_damaged);
+}
+
+#[test]
+fn a_first_page_above_the_final_page_is_placed_from_zero() {
+    let t = VorbisTiming::of(&stream(&[(&[SHORT, LONG], 5000), (&[LONG, LONG, SHORT], 2500)])).unwrap();
+    assert!(t.first_damaged);
+    assert_eq!(t.starts, [0, 0, 576, 1600, 2624]);
+    assert_eq!((t.skip, t.first, t.total), (0, 0, 2500), "the final page still trims the end");
+}
+
+#[test]
+fn a_priming_page_does_not_hide_a_first_page_above_the_final_page() {
+    let s = stream(&[(&[SHORT], 0), (&[LONG, LONG], 5000), (&[LONG, SHORT], 2500)]);
+    let mut given = [0, 576, 1024, 1024, 576].into_iter();
+    let t = VorbisTiming::of_with_durations(&s, |_| given.next().unwrap_or(0));
+    assert!(t.first_damaged);
+    assert_eq!(t.starts, [0, 0, 576, 1600, 2624]);
+    assert_eq!((t.skip, t.first, t.total), (0, 0, 2500));
+}
+
+#[test]
+fn given_durations_place_packets_as_the_block_sizes_do() {
+    let s = stream(&[(&[SHORT, LONG], 476), (&[LONG, LONG, SHORT], 3100)]);
+    let mut given = [0, 576, 1024, 1024, 576].into_iter();
+    let t = VorbisTiming::of_with_durations(&s, |_| given.next().unwrap_or(0));
+    assert_eq!(t, VorbisTiming::of(&s).unwrap());
+    // a concealed packet keeps the duration the decoder gives it
+    let mut concealed = [0, 576, 1024, 1024, 576].into_iter();
+    let mut s = s;
+    s.packets[3].prefix = [0xFF, 0];
+    let t = VorbisTiming::of_with_durations(&s, |_| concealed.next().unwrap_or(0));
+    assert_eq!(t.durations[3], 1024);
+    assert_eq!(t.starts, [-100, -100, 476, 1500, 2524]);
 }
 
 #[test]

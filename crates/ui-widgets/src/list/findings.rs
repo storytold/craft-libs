@@ -1,6 +1,7 @@
 //! `FindingsList`: a list of findings, each a `ListRow` with a severity icon, its text and an optional detail line,
 //! and `FindingsSummary`, the line of counts above it. The list is the contract's collection.
 
+use super::events::LogListLook;
 use super::view_words::FindingsWords;
 use super::words::ListWords;
 use super::{ListRow, RowEvent};
@@ -8,9 +9,10 @@ use crate::contract::{
     ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, PaintUi,
     Props as _, Role, RowState, SelectMode, Sizing, Styled as _, WordSetCx as _,
 };
-use crate::primitives::{IconSpec, TextRun, glyph};
+use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::{Label, WordSet as _};
-use crate::style::{ComponentStyle, IconLook, Stateful, StyleCx, SurfaceKind, TextLook, TypeRole};
+use crate::style::marks;
+use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, Selection, Sense, SpanLayout};
 use craft_i18n::Format;
 use craft_theme::variant::Tone;
@@ -138,12 +140,19 @@ impl DisplayOrder<u64> for Findings<'_> {
 
 impl ItemSource<u64> for Findings<'_> {}
 
-/// The style of the list: it has no look of its own beyond its container's surface.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+/// The style of the list: the ground its app's [`LogListLook`] names, and the focus ring around the whole list.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FindingsListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
+    /// The focus ring.
+    #[style(focus)]
+    pub focus: FocusLook,
 }
 
 /// The list of findings: one selected finding, a click or Enter activates it (the app goes to what it is about), and an
@@ -167,7 +176,7 @@ impl<'a> FindingsList<'a> {
     pub fn new(label: impl Into<Label>) -> Self {
         FindingsList {
             common: Common::new(),
-            props: ContainerProps::new().surface(SurfaceKind::Sunken).sizing(Sizing::Fill),
+            props: ContainerProps::new().sizing(Sizing::Fill),
             items: CollectionProps::new()
                 .select(SelectMode::Single)
                 .activate(ActivateOn::Click)
@@ -184,8 +193,8 @@ impl Component for FindingsList<'_> {
     type Style = FindingsListStyle;
     type Output = CollectionResponse<u64, RowEvent>;
 
-    fn style(_: &StyleCx<'_>, _: FindingsListStyleKey) -> FindingsListStyle {
-        FindingsListStyle::default()
+    fn style(cx: &StyleCx<'_>, _: FindingsListStyleKey) -> FindingsListStyle {
+        FindingsListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx), focus: cx.focus_look() }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -224,16 +233,18 @@ const NO_FINDINGS: &str = "findingsList.noFindings";
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FindingsSummaryStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text.
     #[style(text)]
-    text: TextLook,
-    /// The status dot when there are no errors.
+    pub text: TextLook,
+    /// The status dot when there are no errors: its ink, and the side of the square the dot is centred in.
     #[style(icon)]
-    good: IconLook,
-    /// The status dot when there are errors.
+    pub good: IconLook,
+    /// The status dot when there are errors, as `good`.
     #[style(icon)]
-    bad: IconLook,
+    pub bad: IconLook,
 }
 
 /// The line over a list of findings: a status dot that says whether there are errors, then the counts.
@@ -254,8 +265,9 @@ impl<'a> FindingsSummary<'a> {
         summary_text(words, format, self.findings)
     }
 
-    fn has_errors(&self) -> bool {
-        self.findings.iter().any(|finding| finding.severity == Severity::Error)
+    /// The dot's look: `bad` with an error among the findings, else `good`.
+    fn dot<'s>(&self, style: &'s FindingsSummaryStyle) -> &'s IconLook {
+        if self.findings.iter().any(|finding| finding.severity == Severity::Error) { &style.bad } else { &style.good }
     }
 }
 
@@ -278,8 +290,9 @@ impl Component for FindingsSummary<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<FindingsWords>();
-        let text = cx.layout(&TextRun::new(self.text(&words, cx.format()))).size();
-        Vec2::new(text.x + cx.icon() + cx.gap(), text.y.max(cx.icon()))
+        let text = cx.layout(&TextRun::new(self.text(&words, cx.format())).look(&cx.style.text)).size();
+        let dot = self.dot(cx.style).side;
+        Vec2::new(text.x + dot + cx.gap(), text.y.max(dot))
     }
 
     fn sense(&self) -> Sense {
@@ -287,14 +300,15 @@ impl Component for FindingsSummary<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let rtl = cx.env.direction().is_rtl();
-        let (mark, rest) = Flow::new(cx.content_rect, rtl).take_start(cx.style.good.side);
+        let rtl = cx.flow.is_rtl();
+        let look = self.dot(cx.style);
+        let (mark, rest) = Flow::new(cx.content_rect, rtl).take_start(look.side);
         let (_, rest) = rest.take_start(cx.style.metrics.gap);
         let draw = ui.draw();
-        let look = if self.has_errors() { &cx.style.bad } else { &cx.style.good };
-        draw.fill(&glyph::dot(mark.center(), look.side), cx.resolve(&look.color));
+        draw.dot_mark(marks::DOT, mark.center(), look.side, cx.resolve(&look.color));
         let words = cx.words::<FindingsWords>();
-        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).color(cx.resolve(&cx.style.text.color)).elide());
+        let look = &cx.style.text;
+        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).look(look).color(cx.resolve(&look.color)).elide());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

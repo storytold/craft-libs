@@ -9,14 +9,18 @@
 //! - [`outline`] returns the canvas, the pages (artboards or compositions) and the layers.
 //! - [`pcraft_document`] reads a caller-defined PhotoCraft document head without its payloads.
 //! - `pcraft_layer_rgba`, with the feature `pcraft-pixels`, decodes a PhotoCraft layer's pixels
-//!   and its layer mask.
+//!   and its layer mask. `PcraftLayers` reads several layers of one opened document.
 //! - `pcraft_icc_profile`, with the same feature, returns a document's raw declared ICC payload.
+//! - [`PcraftBundle`] reads the same parts of a PhotoCraft document from a [`ByteSource`], such as
+//!   a file on disk, without holding the whole file in memory.
 //!
 //! Bytes go in and plain data comes out: no file system access, no rendering and no app crate.
 //! Each format's envelope is read through its craft-libs crate: `craft-pcraft-format`,
 //! `craft-vectorcraft-format` and `craft-ecproj-format`.
 //! A file whose format version is newer than this crate reads gives [`Info::supported`] `false`
-//! from [`info`] and [`Error::TooNew`] from the other calls.
+//! from [`info`]. [`renditions`] and [`rendition`] still read its previews and PDF, and give
+//! [`Error::TooNew`] only when the part of the file that names them does not read. The other
+//! calls give [`Error::TooNew`].
 //!
 //! Nothing panics on input. Every length a file states is checked against [`Limits`] before
 //! anything is allocated for it, and every decompressed byte is counted against them.
@@ -31,22 +35,30 @@
 #![warn(missing_docs)]
 
 mod budget;
+mod bundle;
 mod cancel;
 mod ecproj;
 mod lenient;
 mod pcraft;
 #[cfg(feature = "pcraft-pixels")]
 mod pcraft_pixels;
+mod source;
 mod vectorcraft;
 mod zip;
 
 use budget::{Budget, check_depth, counted, counted_map, counted_option, counting, parse, parse_checked};
 use lenient::{Lenient, Scalar, Shaped, lenient, parse_versioned, too_new};
+use zip::Zip;
 
 use serde::de::DeserializeOwned;
 
+pub use bundle::PcraftBundle;
+pub use craft_media::ByteSource;
 #[cfg(feature = "pcraft-pixels")]
-pub use pcraft_pixels::{LayerMask, LayerPixels, Samples, pcraft_icc_profile, pcraft_layer_rgba};
+pub use pcraft_pixels::{
+    LayerMask, LayerPixels, Masks, PcraftLayers, Samples, pcraft_icc_profile, pcraft_icc_profile_with_cancel, pcraft_layer_rgba,
+    pcraft_layer_rgba_with_cancel,
+};
 
 /// The app that wrote a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,8 +106,9 @@ pub struct Info {
     /// PhotoCraft's `generator` (`"photocraft-format 0.1.0"`) or EffectCraft's `savedBy` (the
     /// app version, `"0.12.0"`). `None` when the file has none.
     pub generator: Option<String>,
-    /// `false` when [`Info::version`] is newer than [`Kind::supported_version`]; the other calls
-    /// then return [`Error::TooNew`].
+    /// `false` when [`Info::version`] is newer than [`Kind::supported_version`]. [`renditions`]
+    /// and [`rendition`] still read such a file's previews and PDF when the members that name them
+    /// read, and give [`Error::TooNew`] otherwise. The other calls return [`Error::TooNew`].
     pub supported: bool,
 }
 
@@ -131,10 +144,14 @@ pub enum Error {
     /// Reading the file would exceed the caller's [`Limits`].
     #[error("limit exceeded: {0}")]
     LimitExceeded(String),
+    /// The [`ByteSource`] could not be read, with the message of its error.
+    #[error("the document could not be read: {0}")]
+    Read(String),
 }
 
 /// Bounds on the work and memory one call may use. Each is checked before the bytes it covers
-/// are allocated.
+/// are allocated. With the feature `pcraft-pixels`, a `PcraftLayers` reader's opening and all its
+/// reads count as one call.
 ///
 /// ```
 /// let mut limits = craft_doc::Limits::default();
@@ -308,13 +325,32 @@ pub fn sniff(head: &[u8]) -> Option<Kind> {
     }
 }
 
-fn read_kind(bytes: &[u8], budget: &Budget) -> Result<Kind, Error> {
-    if pcraft::sniff_checked(bytes, budget.control)? {
-        Ok(Kind::PhotoCraft)
+/// A recognized document: its kind, and for a bundle the archive that recognizing it opened.
+enum Document<'a> {
+    Photo(Zip<'a>),
+    Vector,
+    Effect,
+}
+
+impl Document<'_> {
+    fn kind(&self) -> Kind {
+        match self {
+            Document::Photo(_) => Kind::PhotoCraft,
+            Document::Vector => Kind::VectorCraft,
+            Document::Effect => Kind::EffectCraft,
+        }
+    }
+}
+
+/// Recognize the whole file `bytes`, as [`sniff`] does. An archive that names a manifest but does
+/// not open gives the error that opening it gave.
+fn recognize<'a>(bytes: &'a [u8], budget: &Budget) -> Result<Document<'a>, Error> {
+    if let Some(zip) = pcraft::open(bytes, budget.control)? {
+        Ok(Document::Photo(zip))
     } else if vectorcraft::sniff_checked(bytes, budget.control)? {
-        Ok(Kind::VectorCraft)
+        Ok(Document::Vector)
     } else if ecproj::sniff_checked(bytes, budget.control)? {
-        Ok(Kind::EffectCraft)
+        Ok(Document::Effect)
     } else {
         Err(Error::Unrecognized)
     }
@@ -342,11 +378,12 @@ pub fn info_with_cancel(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn() -> b
 }
 
 fn read_info(bytes: &[u8], budget: &mut Budget) -> Result<Info, Error> {
-    let kind = read_kind(bytes, budget)?;
-    let (version, generator) = match kind {
-        Kind::PhotoCraft => pcraft::info(bytes, budget)?,
-        Kind::VectorCraft => vectorcraft::info(bytes, budget)?,
-        Kind::EffectCraft => ecproj::info(bytes, budget)?,
+    let document = recognize(bytes, budget)?;
+    let kind = document.kind();
+    let (version, generator) = match document {
+        Document::Photo(zip) => pcraft::info(&zip, budget)?,
+        Document::Vector => vectorcraft::info(bytes, budget)?,
+        Document::Effect => ecproj::info(bytes, budget)?,
     };
     Ok(Info { kind, version, generator, supported: version <= kind.supported_version() })
 }
@@ -366,10 +403,10 @@ pub fn renditions_with_cancel(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn(
 }
 
 fn read_renditions(bytes: &[u8], wanted: Option<RenditionKind>, budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
-    match read_kind(bytes, budget)? {
-        Kind::PhotoCraft => pcraft::renditions(bytes, wanted, budget),
-        Kind::VectorCraft => vectorcraft::renditions(bytes, wanted, budget),
-        Kind::EffectCraft => ecproj::renditions(bytes, budget),
+    match recognize(bytes, budget)? {
+        Document::Photo(zip) => pcraft::renditions(&zip, wanted, budget),
+        Document::Vector => vectorcraft::renditions(bytes, wanted, budget),
+        Document::Effect => ecproj::renditions(bytes, budget),
     }
 }
 
@@ -379,6 +416,13 @@ fn read_renditions(bytes: &[u8], wanted: Option<RenditionKind>, budget: &mut Bud
 /// compressed member still count against the usual limits.
 pub fn rendition(bytes: &[u8], kind: RenditionKind, limits: &Limits) -> Result<Option<Rendition>, Error> {
     Ok(read_renditions(bytes, Some(kind), &mut Budget::new(limits))?.pop())
+}
+
+/// [`rendition`] with cooperative cancellation, as [`info_with_cancel`].
+/// Only the requested rendition is extracted; unrequested payloads are not
+/// decoded or copied. The same container checks and resource limits apply.
+pub fn rendition_with_cancel(bytes: &[u8], kind: RenditionKind, limits: &Limits, cancelled: &dyn Fn() -> bool) -> Result<Option<Rendition>, Error> {
+    cancel::run(cancelled, |control| Ok(read_renditions(bytes, Some(kind), &mut Budget::controlled(limits, control))?.pop()))
 }
 
 /// The document's canvas, pages and layers (see [`Outline`]).
@@ -393,10 +437,10 @@ pub fn outline_with_cancel(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn() -
 }
 
 fn read_outline(bytes: &[u8], budget: &mut Budget) -> Result<Outline, Error> {
-    match read_kind(bytes, budget)? {
-        Kind::PhotoCraft => pcraft::outline(bytes, budget),
-        Kind::VectorCraft => vectorcraft::outline(bytes, budget),
-        Kind::EffectCraft => ecproj::outline(bytes, budget),
+    match recognize(bytes, budget)? {
+        Document::Photo(zip) => pcraft::outline(&zip, budget),
+        Document::Vector => vectorcraft::outline(bytes, budget),
+        Document::Effect => ecproj::outline(bytes, budget),
     }
 }
 
@@ -425,9 +469,20 @@ fn read_outline(bytes: &[u8], budget: &mut Budget) -> Result<Outline, Error> {
 /// # }
 /// ```
 pub fn pcraft_document<D: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<D, Error> {
-    match sniff(bytes).ok_or(Error::Unrecognized)? {
-        Kind::PhotoCraft => pcraft::head(bytes, &mut Budget::new(limits)),
-        kind => Err(Error::Unsupported(format!("document metadata is read from .pcraft bundles, not .{}", kind.extension()))),
+    read_pcraft_document(bytes, &mut Budget::new(limits))
+}
+
+/// [`pcraft_document`] with cooperative cancellation, as [`info_with_cancel`].
+/// Checkpoints cover format detection, ZIP reads, and manifest validation and parsing.
+/// A caller's custom deserializer can run between checkpoints until it reads more input or returns.
+pub fn pcraft_document_with_cancel<D: DeserializeOwned>(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn() -> bool) -> Result<D, Error> {
+    cancel::run(cancelled, |control| read_pcraft_document(bytes, &mut Budget::controlled(limits, control)))
+}
+
+fn read_pcraft_document<D: DeserializeOwned>(bytes: &[u8], budget: &mut Budget) -> Result<D, Error> {
+    match recognize(bytes, budget)? {
+        Document::Photo(zip) => pcraft::document_with_items(&zip, budget),
+        other => Err(Error::Unsupported(format!("document metadata is read from .pcraft bundles, not .{}", other.kind().extension()))),
     }
 }
 

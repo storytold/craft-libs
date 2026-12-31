@@ -5,8 +5,8 @@ use crate::contract::{Component, Cx, Remember as _};
 use crate::runtime::env::{AppValues, EnvValue};
 use craft_behavior::NavMove;
 use craft_i18n::Folder;
-use craft_keymap::mnemonic;
-use egui::{Id, IdMap, Pos2, Rect, pos2};
+use craft_keymap::mnemonic::{self, Own};
+use egui::{Id, IdMap, Pos2, Rangef, Rect, pos2};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Whether the pointer at `now`, having come from `from`, heads for `submenu`: it lies inside the triangle from
@@ -24,8 +24,8 @@ pub fn heads_toward(from: Pos2, now: Pos2, submenu: Rect) -> bool {
 struct Row {
     id: Id,
     text: String,
-    /// The letter the row asks for in place of the level's pick, shown or not in its text.
-    own: Option<char>,
+    /// The letter the row asks for in place of the level's pick, shown or not in its text, or that it takes none.
+    own: Option<Own>,
     enabled: bool,
 }
 
@@ -44,10 +44,20 @@ struct OpenSubmenu {
 }
 
 /// A row's text and own letter, as the level's letters were assigned for it.
-type Lettered = (String, Option<char>);
+type Lettered = (String, Option<Own>);
 
 /// A level's letters (each row's mnemonic, or none) with the folder and rows they were assigned for.
 type KeptLetters = (Folder, Vec<Lettered>, Vec<Option<(char, Option<usize>)>>);
+
+/// A row that a typed letter or a key of the menu named to run.
+#[derive(Clone, Copy)]
+struct PendingRun {
+    row: Id,
+    /// The key was an auto-repeat of a held one.
+    repeat: bool,
+    /// The pass the key arrived in.
+    pass: u64,
+}
 
 #[derive(Default)]
 struct LevelState {
@@ -61,10 +71,12 @@ struct LevelState {
     keyboard: bool,
     /// A value menu: every row is a radio item.
     values: bool,
+    /// The level is a context menu's, or a submenu of one, and the app hides a context menu's shortcuts.
+    shortcuts_hidden: bool,
     /// How the value menu marks its current value.
     value_mark: ValueMark,
-    /// The row a typed letter runs in this pass.
-    run: Option<Id>,
+    /// The row a typed letter or a key of the menu runs, until the row takes it.
+    run: Option<PendingRun>,
     close: bool,
     /// The Left or Right key a row of a top-level level left unhandled.
     step: Option<MenuStep>,
@@ -75,10 +87,15 @@ struct LevelState {
     previous_pointer: Option<Pos2>,
     /// The padding of the popup around the rows, as the menu that set the level has it.
     pad: f32,
+    /// Where a menu with a scroll bar ran across in its last pass, the bar's lane included.
+    width: Option<Rangef>,
     /// The last assignment of letters, with the labels and folder it was made for. Every row of a level asks for its
     /// letter in every pass, and assigning them all for each row made opening a long menu or submenu cost many times
     /// a plain row's frame: the letters are assigned again only when the labels or the folder change.
     letters: Option<KeptLetters>,
+    /// The automation key the level's rows are keyed under: the menu's own, or for a submenu with none, the
+    /// enclosing level's. `level_env` writes it at every run of the container, so it is never older than the pass.
+    owner_key: Option<Arc<str>>,
     /// How many rows of `now`, from the first, are known to match the labels `letters` was assigned for.
     matched: usize,
     /// The shortcut width each row measured in the pass `widths_pass`, at the ideal and at the least proposal.
@@ -87,6 +104,10 @@ struct LevelState {
 }
 
 impl LevelState {
+    fn pointer_over_submenu(&self) -> bool {
+        self.open_submenu.as_ref().and_then(|open| open.rect).zip(self.pointer).is_some_and(|(rect, pointer)| rect.contains(pointer))
+    }
+
     /// The letter of each row of this pass, in order, assigned once for these labels. A pass in which no measuring
     /// run registered the rows registers them one at a time as each row runs: while the rows so far match the start of
     /// the kept labels, the kept letters of the whole level serve, so a row gets the letter it has among all its
@@ -105,8 +126,8 @@ impl LevelState {
         };
         if !same {
             let labels: Vec<&str> = self.now.iter().map(|row| row.text.as_str()).collect();
-            let own: Vec<Option<char>> = self.now.iter().map(|row| row.own).collect();
-            let assigned = mnemonic::assign_with(&labels, &own, &folder);
+            let own: Vec<Option<Own>> = self.now.iter().map(|row| row.own).collect();
+            let assigned = mnemonic::assign_own(&labels, &own, &folder);
             self.letters = Some((folder, self.now.iter().map(|row| (row.text.clone(), row.own)).collect(), assigned));
             self.matched = self.now.len();
         }
@@ -181,22 +202,54 @@ impl MenuLevel {
         });
     }
 
-    /// The padding of the popup around the level's rows.
-    pub(super) fn pad(&self) -> f32 {
-        self.with(|state| state.pad)
+    /// Sets whether the level's rows show no shortcut for this run.
+    fn set_shortcuts_hidden(&self, hidden: bool) {
+        self.with(|state| state.shortcuts_hidden = hidden);
     }
 
-    /// Starts a run of the menu in pass `pass`. A menu that did not run in the pass before (it was closed, and a
-    /// closed menu does not run) drops what its last open run left for the next: the letters shown, a typed row, a
-    /// close or a step not yet taken.
-    pub(crate) fn resume(&self, pass: u64) {
+    /// Sets the key the level's rows are keyed under for this run.
+    fn set_owner_key(&self, key: Option<Arc<str>>) {
+        self.with(|state| state.owner_key = key);
+    }
+
+    /// The automation key the level's rows are keyed under (`<owner key>.<entry key>`): the menu's own key, or for a
+    /// submenu with none, the enclosing level's; `None` when no menu above has one.
+    pub(crate) fn owner_key(&self) -> Option<Arc<str>> {
+        self.with(|state| state.owner_key.clone())
+    }
+
+    /// Notes where a menu with a scroll bar runs across, or `None` for a menu without one.
+    pub(super) fn note_width(&self, width: Option<Rangef>) {
+        self.with(|state| state.width = width);
+    }
+
+    /// The rect a submenu of the row at `row` hangs from: the row grown by the popup's padding, and across the whole
+    /// menu where a scroll bar stands beside the rows, so the submenu starts at the menu's edge.
+    pub(super) fn submenu_frame(&self, row: Rect) -> Rect {
+        let (pad, width) = self.with(|state| (state.pad, state.width));
+        let mut frame = row.expand(pad);
+        if let Some(width) = width {
+            frame.min.x = frame.min.x.min(width.min);
+            frame.max.x = frame.max.x.max(width.max);
+        }
+        frame
+    }
+
+    /// Starts a run of the menu. A menu whose layer shows first in this pass (`opening`: it was closed, and a closed
+    /// menu does not run) drops what its last open run left for the next: the letters shown, a typed row, a close or a
+    /// step not yet taken, and the open submenu and the active row, so it opens again with no submenu open. A menu
+    /// that stayed open keeps them, though passes went by without it running: a memo view around it replays them.
+    pub(crate) fn resume(&self, opening: bool) {
         self.with(|state| {
-            if state.pass.saturating_add(1) < pass {
+            if opening {
                 state.now.clear();
                 state.shown.clear();
                 state.run = None;
                 state.close = false;
                 state.step = None;
+                state.open_submenu = None;
+                state.active = None;
+                state.width = None;
             }
         });
     }
@@ -216,7 +269,7 @@ impl MenuLevel {
 
     /// Registers the row `id` for the pass `pass`. A row registers several times in a pass, in the measuring run and
     /// in the real run, each time right after the one before it: the last row registered is looked at first.
-    pub(super) fn register(&self, pass: u64, id: Id, text: &str, own: Option<char>, enabled: bool) {
+    pub(super) fn register(&self, pass: u64, id: Id, text: &str, own: Option<Own>, enabled: bool) {
         self.with(|state| {
             if state.pass != pass {
                 state.pass = pass;
@@ -274,13 +327,45 @@ impl MenuLevel {
         width
     }
 
-    /// The enabled rows the user last saw with a mnemonic, and the letter of each.
-    pub(crate) fn lettered_rows(&self) -> Vec<(char, Id)> {
-        self.with(|state| state.shown.iter().filter(|row| row.enabled).filter_map(|row| row.mnemonic.map(|(letter, _)| (letter, row.id))).collect())
+    /// The rows the user last saw with a mnemonic, the letter of each and whether the row is enabled: the enabled rows
+    /// first, so a letter an enabled row shares with a greyed one runs the enabled row.
+    pub(crate) fn lettered_rows(&self) -> Vec<(char, Id, bool)> {
+        self.with(|state| {
+            let lettered = |enabled: bool| {
+                state
+                    .shown
+                    .iter()
+                    .filter(move |row| row.enabled == enabled)
+                    .filter_map(move |row| row.mnemonic.map(|(letter, _)| (letter, row.id, enabled)))
+            };
+            lettered(true).chain(lettered(false)).collect()
+        })
+    }
+
+    /// The rows the user last saw, in menu order.
+    pub(super) fn row_ids(&self) -> Vec<Id> {
+        self.with(|state| state.shown.iter().map(|row| row.id).collect())
+    }
+
+    /// The enabled row a typed `letter` lands on, and whether other enabled rows hold it too: the only one that holds
+    /// it, or of several the next one after the active row, from the last on to the first.
+    pub(super) fn row_of_letter(&self, letter: char) -> Option<(Id, bool)> {
+        self.with(|state| {
+            let holds = |row: &&Assigned| row.enabled && row.mnemonic.is_some_and(|(held, _)| held == letter);
+            let from = state.active.and_then(|active| state.shown.iter().position(|row| row.id == active)).map_or(0, |at| at + 1);
+            let next = state.shown[from..].iter().chain(&state.shown[..from]).find(holds)?;
+            Some((next.id, state.shown.iter().filter(holds).count() > 1))
+        })
     }
 
     pub(crate) fn values(&self) -> bool {
         self.with(|state| state.values)
+    }
+
+    /// Whether the level's rows show no shortcut: a context menu's level, or a submenu of one, in an app that sets
+    /// `ContextMenuShortcuts::Hidden`.
+    pub(super) fn shortcuts_hidden(&self) -> bool {
+        self.with(|state| state.shortcuts_hidden)
     }
 
     /// How the level marks its current value; the radio mark outside a value menu.
@@ -293,18 +378,28 @@ impl MenuLevel {
         self.with(|state| state.keyboard)
     }
 
-    /// The container's typed letter names the row `id` to run in this pass.
-    pub(crate) fn run(&self, id: Id) {
-        self.with(|state| state.run = Some(id));
+    /// The container's typed letter or key names the row `row` to run in the pass `pass`; `repeat` when the key is an
+    /// auto-repeat of a held one. A repeat does not take the place of a press that named a row in the same pass, or
+    /// whose row the menu still shows enabled: a row above the one that named it takes the press in the next pass. It
+    /// does take the place of an earlier press whose row is gone.
+    pub(crate) fn run(&self, pass: u64, row: Id, repeat: bool) {
+        self.with(|state| {
+            let shown = |id: Id| state.shown.iter().any(|row| row.id == id && row.enabled);
+            let press_first = |pending: PendingRun| !pending.repeat && (pending.pass == pass || shown(pending.row));
+            if !repeat || !state.run.is_some_and(press_first) {
+                state.run = Some(PendingRun { row, repeat, pass });
+            }
+        });
     }
 
-    pub(super) fn take_run(&self, id: Id) -> bool {
+    /// Whether the row `id` runs in this pass, and whether an auto-repeat runs it.
+    pub(super) fn take_run(&self, id: Id) -> Option<bool> {
         self.with(|state| {
-            let mine = state.run == Some(id);
-            if mine {
+            let repeat = state.run.filter(|pending| pending.row == id).map(|pending| pending.repeat);
+            if repeat.is_some() {
                 state.run = None;
             }
-            mine
+            repeat
         })
     }
 
@@ -373,6 +468,11 @@ impl MenuLevel {
         })
     }
 
+    /// Clears the level's active row. Returns whether it had one.
+    pub(super) fn clear_active(&self) -> bool {
+        self.with(|state| state.active.take().is_some())
+    }
+
     /// Makes the enabled row `under` names, among the rows as the user last saw them, the active row: the row the
     /// pointer moved onto. Returns whether that changed it.
     pub(super) fn follow_pointer(&self, under: impl Fn(Id) -> bool) -> bool {
@@ -428,15 +528,20 @@ impl MenuLevel {
         self.with(|state| state.active.is_some())
     }
 
-    pub(super) fn is_active(&self, id: Id) -> bool {
-        self.with(|state| state.active == Some(id))
+    /// The logical active row and whether it should paint its active fill. A pointer in the submenu
+    /// leaves the fill to the submenu's parent, even if it crossed another row on the way in.
+    pub(super) fn row_activity(&self, id: Id) -> (bool, bool) {
+        self.with(|state| {
+            let active = state.active == Some(id);
+            (active, active && (state.keyboard || !state.pointer_over_submenu()))
+        })
     }
 
     /// Whether the user is in the open submenu of row `id`: the pointer is over it, or the keyboard has left `id` for it.
     pub(super) fn descended(&self, id: Id, focused: bool) -> bool {
         self.with(|state| {
-            let Some(OpenSubmenu { row, rect }) = &state.open_submenu else { return false };
-            *row == id && (rect.zip(state.pointer).is_some_and(|(rect, pointer)| rect.contains(pointer)) || (state.keyboard && !focused))
+            let Some(open) = &state.open_submenu else { return false };
+            open.row == id && (state.pointer_over_submenu() || (state.keyboard && !focused))
         })
     }
 
@@ -451,13 +556,31 @@ impl MenuLevel {
 }
 
 /// The level a menu container puts into its body's env: the rows of the body register with it.
-pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, submenu: bool, valued: bool, pad: f32) {
+///
+/// `context` is whether the menu is a context menu (a `Trigger::Context` opener opens it); a submenu of one is too, so
+/// its rows show no shortcut either when the app hides a context menu's (`ContextMenuShortcuts::Hidden`).
+pub(crate) fn level_env<C: Component>(
+    cx: &Cx<'_, C>,
+    values: &mut AppValues,
+    submenu: bool,
+    valued: bool,
+    context: bool,
+    pad: f32,
+    rows_key: Option<Arc<str>>,
+) {
     let level = MenuLevel::of(&cx.recall::<LevelMemory>());
     // The aim follows every move of the pointer while the menu shows: a tracked read.
     let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
     let marked = valued.then(|| cx.env.get::<ValueMark>());
-    level.begin(submenu, marked, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    level.begin(submenu, marked, keyboard, (!cx.env.os().is_mac()).then(|| cx.env.folder()), pointer, pad);
+    // The env here is the one around the container: a submenu reads the level of the menu it opens from.
+    let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
+    level.set_owner_key(owner_key);
+    // The env here is the one around the container: a submenu inherits the level it opens from.
+    let hidden = cx.env.get::<super::item::ContextMenuShortcuts>() == super::item::ContextMenuShortcuts::Hidden
+        && (context || (submenu && cx.env.get::<MenuLevel>().shortcuts_hidden()));
+    level.set_shortcuts_hidden(hidden);
     values.set(level);
 }
 
@@ -470,7 +593,7 @@ pub enum ValueMark {
     /// Every row is a radio item, and the current one carries the dot.
     #[default]
     Radio,
-    /// The rows carry no mark: the current one shows the selection fill (`state.selected`), as a listbox's chosen
-    /// option does.
+    /// The rows carry no mark: the current one shows the app's chosen-option fill (`list::ChosenOption`), as a
+    /// listbox's chosen option does.
     Fill,
 }

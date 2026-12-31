@@ -218,6 +218,18 @@ impl ControlKind {
     }
 }
 
+/// An ODF radio button's group and stored default. Its current selection is the checkbox
+/// state's `checked` bit; changing that bit must not overwrite this default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RadioState {
+    /// Identity of the containing ODF form, distinct even when two forms have the same name.
+    pub form: u32,
+    /// The original `form:name`, shared by mutually exclusive choices (ODF 1.3 §13.5.18).
+    pub group: String,
+    pub default_selected: bool,
+}
+
 /// A content control's properties (`w:sdtPr`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -237,6 +249,9 @@ pub struct ContentControl {
     /// The control goes away once its content is edited (`w:temporary`).
     pub temporary: bool,
     pub kind: ControlKind,
+    /// Radio-button semantics from ODF, independent of its round checkbox symbols.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio: Option<RadioState>,
     /// The text shown while the control is empty.
     pub placeholder_text: String,
     /// Around whole paragraphs rather than inside one.
@@ -269,6 +284,11 @@ pub struct ContentControl {
 }
 
 impl ContentControl {
+    /// Radio semantics apply only while this control remains a checkbox state.
+    pub fn radio_state(&self) -> Option<&RadioState> {
+        if matches!(self.kind, ControlKind::CheckBox { .. }) { self.radio.as_ref() } else { None }
+    }
+
     pub fn new(kind: ControlKind) -> ContentControl {
         let placeholder_text = kind.default_placeholder().to_string();
         ContentControl { kind, placeholder_text, ..Default::default() }
@@ -353,6 +373,7 @@ pub fn pair_events(events: &[ControlEvent]) -> (Vec<(usize, usize, usize)>, Vec<
     let mut open: Vec<usize> = Vec::new();
     let (mut pairs, mut orphans) = (Vec::new(), Vec::new());
     for (i, e) in events.iter().enumerate() {
+        crate::work::steps(1);
         match e {
             ControlEvent::Open { .. } => open.push(i),
             ControlEvent::Close { .. } => match open.pop() {
@@ -444,6 +465,7 @@ pub fn orphans(bl: &Blocks, prefix: &mut Vec<u32>, depth: usize, out: &mut Vec<(
         let mut table_counts: HashMap<usize, usize> = HashMap::new();
         let mut open_nth = Vec::with_capacity(events.len());
         for e in &events {
+            crate::work::steps(1);
             if let ControlEvent::Open { block, off: None, .. } = e {
                 let count = table_counts.entry(*block).or_insert(0);
                 open_nth.push(*count);
@@ -508,6 +530,17 @@ fn balance_list(bl: &mut Blocks) -> usize {
 }
 
 impl Document {
+    /// Whether any retained control in any story has editable radio-button semantics.
+    pub fn has_radio_controls(&self) -> bool {
+        self.control_stories().into_iter().filter_map(|story| self.story(story)).any(|blocks| {
+            let mut found = false;
+            // Positional ranges omit table/row/cell wrappers. Those wrappers are still written
+            // as SDTs, so they need the same explicit permission to lose radio interactivity.
+            walk_controls(blocks, &mut |control| found |= control.radio_state().is_some());
+            found
+        })
+    }
+
     fn control_stories(&self) -> Vec<StoryRef> {
         std::iter::once(StoryRef::Body).chain(self.parts.keys().map(|k| StoryRef::Part(*k))).collect()
     }
@@ -632,6 +665,8 @@ impl Document {
             if let Ok(t) = self.table_mut(s, &path) {
                 if open {
                     if nth < t.controls.open.len() {
+                        // The opens `remove` moves down, and the one it removes.
+                        crate::work::steps(t.controls.open.len() - nth);
                         t.controls.open.remove(nth);
                         removed += 1;
                     }

@@ -5,13 +5,15 @@ both revisions, decoded by ffmpeg and by the Rust decoder, and compared sample f
     python3 fuzz_diff.py "{}" 0 400          # options (a dict), first seed, number of cases
 
 The options dict narrows what is generated, for example {'w': 17, 'h': 8, 'sig': b'BIKi'},
-{'planes': [7, 8, 9]}, {'frames': 4, 'new16': 1, 'cover': 1}; see the opt.get calls. Use
-'new16' with 'cover' so every block is drawn: where a 16x16 entry steps over blocks nothing
+{'planes': [7, 8, 9]}, {'frames': 4, 'new16': 1, 'cover': 1}; see the opt.get calls. It is read
+as a Python literal, and anything else is an error. 'maxchunk' is the most values in one chunk
+of more than one block row: a whole number for every kind, or a dict such as {'bt': 40, 'col': 900} for
+the kinds it names. Use 'new16' with 'cover' so every block is drawn: where a 16x16 entry steps over blocks nothing
 drew, ffmpeg shows whatever its recycled buffer held, which differs from run to run of content. Cases that
 differ, or that a decoder doesn't finish, are kept in a new directory, made for the run in the one BINK_PROBE_CASES
 names (default: the system's temporary directory) and printed at the end. BINK_PROBE_DECODER names the decoder program if it is not the
 example in the workspace's target directory."""
-import re, random, struct, subprocess, os, sys, tempfile
+import ast, re, random, struct, subprocess, os, sys, tempfile
 S=os.path.dirname(os.path.abspath(__file__))
 W=os.path.normpath(os.path.join(S,'..','..','..','..'))
 PARENT=os.environ.get('BINK_PROBE_CASES') or None
@@ -274,11 +276,12 @@ def gen_plane(b,rnd,bw,bh,inter,opt,subn=None):
             if tot==0:
                 b.put(0,widths[k]); done[k]=True; continue
             mx=(1<<widths[k])-1
-            if opt.get('maxchunk'): mx=min(mx,opt['maxchunk'](k,bw))
+            lim=opt.get('maxchunk') or mx
+            if isinstance(lim,dict): lim=lim.get(k,mx)
             v=[]; j=by
             while j<bh:
                 nv=vals[k][j]
-                if v and (len(v)+len(nv)>mx or rnd.random()<opt.get('pcut',0.5)): break
+                if v and (len(v)+len(nv)>min(mx,lim) or rnd.random()<opt.get('pcut',0.5)): break
                 v=v+nv; j+=1
             assert 0<len(v)<=mx,(k,len(v),mx)
             b.put(len(v),widths[k]); emit_chunk(k,v)
@@ -342,10 +345,28 @@ def compare(seed,opt,keep,sig,w,h,pk,path):
     if not keep and res in ('same','botherr'):
         os.remove(path)
     return info
+KINDS=('bt','sub','col','pat','x','y','idc','pdc','run')
+def read_options(text):
+    """The options dict written in text as a Python literal; no code in it is run."""
+    try: opt=ast.literal_eval(text)
+    except (ValueError,TypeError,SyntaxError,MemoryError,RecursionError) as e:
+        raise ValueError('not a Python literal (%s)'%e) from None
+    if not isinstance(opt,dict) or not all(isinstance(k,str) for k in opt):
+        raise ValueError("not a dict with string keys, such as {'w': 17}")
+    lim=opt.get('maxchunk')
+    if lim is not None:
+        if isinstance(lim,dict) and not all(k in KINDS for k in lim):
+            raise ValueError("'maxchunk' names a kind that is not one of "+', '.join(KINDS))
+        if not all(type(v) is int and v>0 for v in (lim.values() if isinstance(lim,dict) else [lim])):
+            raise ValueError("'maxchunk' takes a positive whole number or a dict of them by kind")
+    return opt
 if __name__=='__main__':
     import json
     from concurrent.futures import ThreadPoolExecutor
-    opt=eval(sys.argv[1]); a=int(sys.argv[2]); n=int(sys.argv[3])
+    try: opt=read_options(sys.argv[1])
+    except ValueError as e:
+        os.rmdir(CASES); sys.exit('fuzz_diff.py: options: %s'%e)
+    a=int(sys.argv[2]); n=int(sys.argv[3])
     with ThreadPoolExecutor(8) as ex: res=list(ex.map(lambda s: run_case(s,opt),range(a,a+n)))
     from collections import Counter
     print(Counter(r['res'] for r in res))

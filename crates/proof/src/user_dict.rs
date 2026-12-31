@@ -128,6 +128,12 @@ pub fn load_user_dictionary(path: &std::path::Path) -> Vec<String> {
 /// out. The file is replaced atomically: written beside it, then renamed over it. Errors (a
 /// read-only folder, a full disk) go back to the caller; the in-memory words are kept.
 pub fn save_user_dictionary(path: &std::path::Path, removed: &[String]) -> std::io::Result<()> {
+    save_user_dictionary_bounded(path, removed, MAX_CUSTOM_FILE_BYTES)
+}
+
+/// Never replace a readable dictionary with a merged file startup would truncate.
+/// The parameter permits a small fixture for the same persistence boundary.
+fn save_user_dictionary_bounded(path: &std::path::Path, removed: &[String], max_bytes: u64) -> std::io::Result<()> {
     let removed: HashSet<String> = removed.iter().map(|w| dictionary_key(w)).collect();
     let on_disk = read_dictionary_file(path);
     {
@@ -152,6 +158,9 @@ pub fn save_user_dictionary(path: &std::path::Path, removed: &[String]) -> std::
     for w in user_dictionary() {
         out.push_str(&w);
         out.push('\n');
+        if out.len() as u64 > max_bytes {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the merged custom dictionary exceeds its readable file size"));
+        }
     }
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
@@ -163,4 +172,31 @@ pub fn save_user_dictionary(path: &std::path::Path, removed: &[String]) -> std::
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_merged_dictionary_leaves_the_existing_file_intact() {
+        crate::hold_dictionary_tests();
+        let dir = std::env::temp_dir().join(format!("proof-dictionary-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("custom-dictionary.txt");
+        let (on_disk, in_memory) = ("zqvlimitdisk", "zqvlimitmemory");
+        remove_word(on_disk);
+        remove_word(in_memory);
+        let original = format!("{on_disk}\n");
+        std::fs::write(&path, &original).unwrap();
+        add_word(in_memory);
+        let limit = user_dictionary().iter().map(|word| word.len() as u64 + 1).sum();
+        let error = save_user_dictionary_bounded(&path, &[], limit).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original, "a failed merge must preserve every previously saved word");
+        assert!(user_dictionary().contains(&on_disk.to_string()), "words merged from the other process remain available for caller rollback");
+        remove_word(on_disk);
+        remove_word(in_memory);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -6,10 +6,10 @@ pub(crate) mod stories;
 
 use craft_behavior::{Metrics, Mixed, Sense};
 use craft_theme::{Hsb, Srgba};
-use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchFill, SwatchMetrics, SwatchShape};
+use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchFill, SwatchShape};
 use craft_ui::contract::{
-    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, MeasureCx, Outcome, PaintUi, Pattern, Props as _, Remember as _, Role, Show as _,
-    ShowContainer as _,
+    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, MeasureCx, Meta as _, Outcome, PaintUi, Pattern, Props as _, Remember as _, Role,
+    Show as _, ShowContainer as _,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
@@ -29,8 +29,6 @@ use crate::ui::curve::ToneRamp;
 const SAMPLES: usize = 37;
 /// The distance between two samples of a spectrum bar, in degrees.
 const SAMPLE_STEP: f64 = 10.0;
-/// The distance between two stops of the Hue slider's track, in degrees.
-const TRACK_STEP: f64 = 30.0;
 /// The stops of the Hue slider's track: red through the spectrum and back to red.
 const TRACK_STOPS: usize = 13;
 /// Colorize keeps Saturation at or above this (Photoshop's 25 %).
@@ -231,8 +229,8 @@ fn hue_color(degrees: f64) -> DataColor {
 }
 
 /// The hue spectrum for a colour track: red, yellow, green, cyan, blue, magenta, red.
-fn hue_stops() -> Vec<DataColor> {
-    (0..TRACK_STOPS).map(|i| hue_color(i as f64 * TRACK_STEP)).collect()
+pub(crate) fn hue_stops(count: usize) -> Vec<DataColor> {
+    (0..count).map(|i| hue_color(i as f64 * TURN / count.saturating_sub(1).max(1) as f64)).collect()
 }
 
 /// What a Hue/Saturation editor keeps between passes: the range shown (0 Master, 1 Reds … 6 Magentas) and the value
@@ -395,7 +393,7 @@ impl<'a> HueSaturationEditor<'a> {
                 });
             }
             let mut run = Run::start(&mut value, context, now, memory.began);
-            let hue_track = AdjustTrack::Colors(hue_stops());
+            let hue_track = AdjustTrack::Colors(hue_stops(TRACK_STOPS));
             let degrees =
                 |range: std::ops::RangeInclusive<f64>| AdjustField::new("hue", words.hue.clone(), range, 0.0).unit_kind(UnitKind::Degrees).step(1.0);
             let percent = |key, name: &Label, range: std::ops::RangeInclusive<f64>, default| {
@@ -489,12 +487,13 @@ impl<'a> HueSaturationEditor<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EditedMarkStyle {
+    /// The least size. The dot grows with the height of its rect, padding included.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The slot: a swatch wide, `space.gap.tight` tall.
-    slot: Vec2,
+    pub metrics: Metrics,
+    /// The slot: as wide as the swatch above it, `space.gap.tight` tall. The dot is a share of its height.
+    pub slot: Vec2,
     /// The dot.
-    dot: StyleColor,
+    pub dot: StyleColor,
 }
 
 /// The mark under a range swatch: a dot while the range is edited. Its slot is always there, so the row keeps its
@@ -527,7 +526,11 @@ impl Component for EditedMark {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: EditedMarkStyleKey) -> EditedMarkStyle {
-        let slot = Vec2::new(SwatchMetrics::of(cx).side, cx.tokens.space.gap.tight);
+        let swatch = Swatch::new(Label::default(), Srgba::BLACK).shape(SwatchShape::Round);
+        let swatch = cx.adjusted_style(Swatch::style(cx, swatch.style_key()));
+        let padding = swatch.metrics.padding;
+        let width = (swatch.side + (padding.start + padding.end)).max(swatch.metrics.min_size.x);
+        let slot = Vec2::new(width, cx.tokens.space.gap.tight);
         EditedMarkStyle { metrics: Metrics::new(), slot, dot: cx.color(cx.tokens.color.text.muted) }
     }
 

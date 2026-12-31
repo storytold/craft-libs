@@ -9,19 +9,21 @@
 //! }
 //! ```
 
-use craft_behavior::{Mixed, Selection, SelectionChange, keyed};
+use craft_behavior::{CursorIcon, Mixed, Selection, SelectionChange, keyed};
 use craft_cms::convert::CmykConverter;
 use craft_host::Host;
 use craft_host::target::Caps;
 use craft_settings::Remembered;
 use craft_theme::variant::Tone;
-use craft_theme::{ColorModel, DefaultOn, RgbModel, Srgba, builtin_models};
+use craft_theme::{ChannelPrecision, ColorModel, DefaultOn, ModelValues, RgbModel, Srgba, builtin_models};
 use craft_ui::choice::{SwatchArrangement, SwatchSpacing, SwatchTable};
 use craft_ui::contract::{
-    Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, LeastWidth, Sampler as _, SaveKey, Show as _, ShowCollection as _,
+    ShowContainer as _,
 };
 use craft_ui::dialog::{
-    ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field,
+    Alert, BlockingOverlay, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields,
+    set_serde_field, whole_number,
 };
 use craft_ui::display::Text;
 use craft_ui::layout::{CellAlign, GridFit};
@@ -31,18 +33,22 @@ use craft_ui::patterns::form_dialogs::{HostRequests, ResetFooter};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::Initial;
-use craft_ui::runtime::overlay::CloseReason;
+use craft_ui::runtime::overlay::{Backdrop, CloseReason};
 use craft_ui::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
+use craft_ui::text::TextWords;
 use egui::{Context, Id, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::picker::TWO_COLUMNS;
-use super::{ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, PickedColor, ScreenPickGesture, SwatchPalette};
+use super::{
+    ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, HeldInput, PaletteCell, PickedColor, ScreenPickGesture,
+    SwatchPalette,
+};
 use crate::{AreaMode, CmykModel, not_web_safe, web_safe};
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
@@ -127,10 +133,12 @@ impl PickerSwatches {
 
 /// The Color Swatches view: the library `Select` over the chosen library's spaced palette, whose cell equal to the colour
 /// in `held` is marked and whose pick replaces `held`; the notice for a library without swatches. `library` is the
-/// remembered index, which may lie past the end; it is written only when the user chooses another. The dialog's buttons
-/// stand in the cell after it, as they head the Full picker's second column. `selected`, the swatch the colour was
-/// picked from, is the marked cell when its library is shown. Returns the swatch clicked this pass, also one with the
-/// colour already held, whose colour `held` then takes.
+/// remembered index, which may lie past the end; it is written only when the user chooses another. The library and its
+/// palette keep one width, a dialog paragraph's line (`LeastWidth::Palette`), so the palette wraps its swatches into
+/// rows of that width whatever the library holds. The dialog's buttons stand in the cell after it, as they head the Full
+/// picker's second column. `selected`, the swatch the colour was picked from, is the marked cell when its library is
+/// shown. `drawn` gives the color a cell draws in place of its own. Returns the swatch clicked this pass, also one with
+/// the colour already held, whose colour `held` then takes.
 fn show_swatches(
     ui: &mut Ui,
     view: &PickerSwatches,
@@ -138,11 +146,12 @@ fn show_swatches(
     held: &mut Mixed<PickedColor>,
     selected: Option<PickedSwatch>,
     library_label: &Label,
+    drawn: Option<&DrawnSwatch>,
 ) -> Option<PickedSwatch> {
     let mut chosen = (*library).min(view.libraries.len().saturating_sub(1));
     let mut clicked = None;
     Grid::new(TWO_COLUMNS).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::Section).show(ui, |ui, _| {
-        Stack::new().show(ui, |ui, _| {
+        Stack::new().width(LeastWidth::Palette).show(ui, |ui, _| {
             if !view.libraries.is_empty() {
                 let entries: Vec<Entry<usize>> = view.libraries.iter().enumerate().map(|(i, lib)| Entry::new(i, lib.name.clone())).collect();
                 let shown = Select::new(library_label.clone(), Bind::given(chosen), &entries).show(ui);
@@ -156,10 +165,16 @@ fn show_swatches(
                     // A colour that is not set marks no cell of a library without it; black stands for "none yet".
                     let color = held.same().map_or(Srgba::BLACK, |picked| picked.color);
                     let marked = selected.filter(|s| s.library == chosen).map(|s| s.index);
-                    let shown = SwatchPalette::new(lib.name.clone(), Bind::given(color), &lib.swatches)
+                    let mut palette = SwatchPalette::new(lib.name.clone(), Bind::given(color), &lib.swatches)
                         .spacing(SwatchSpacing::Spaced)
-                        .selected_swatch(marked)
-                        .show(ui);
+                        .selected_swatch(marked);
+                    if let Some(drawn) = drawn {
+                        palette = palette.drawn(move |cell| match cell {
+                            PaletteCell::Swatch(index) => drawn(PickedSwatch { library: chosen, index }),
+                            PaletteCell::Recent(_) => None,
+                        });
+                    }
+                    let shown = palette.show(ui);
                     if let Some(picked) = shown.edit.as_ref().and_then(|edit| edit.value()).copied() {
                         *held = Mixed::Same(PickedColor::rgb(picked));
                     }
@@ -197,6 +212,12 @@ impl PickedSwatch {
     }
 }
 
+/// The color a swatch of the Color Swatches view draws in place of its own ([`ColorPickerDialog::swatches_drawn`]).
+type DrawnSwatch = Box<dyn Fn(PickedSwatch) -> Option<Srgba> + Send + Sync>;
+
+/// The model values a swatch of the Color Swatches view stands for ([`ColorPickerDialog::swatch_values`]).
+type SwatchValues = Box<dyn Fn(PickedSwatch) -> Option<ModelValues> + Send + Sync>;
+
 /// The remembered scope of [`ColorPickerMemory`].
 const MEMORY_SCOPE: &str = "colorPicker.memory";
 
@@ -206,7 +227,8 @@ const MEMORY_SCOPE: &str = "colorPicker.memory";
 pub struct ColorPickerResult {
     /// The dialog's key: `"foreground"`, `"background"`, or the app's own.
     pub key: String,
-    /// The colour, with the model values the user typed while they still give it (CMYK inks, Lab values outside sRGB).
+    /// The colour, with the model values the user typed while they still give it (CMYK inks, Lab values outside sRGB),
+    /// or the ones [`ColorPickerDialog::swatch_values`] gives for the swatch picked.
     pub picked: PickedColor,
     /// The swatch of the Color Swatches view the colour was picked from, when the last change to the colour was a click
     /// on that swatch; `None` when the colour was set any other way, or changed after the click.
@@ -264,7 +286,9 @@ enum Title {
 ///   its `ScreenPick` and answers with [`set_color`](Self::set_color).
 /// - **Buttons:** Enter is OK and Esc is Cancel (not while a popup is open or a gesture runs). Alt turns Cancel into
 ///   Reset: the colour from when the dialog opened, and the dialog stays open. Add to Swatches keeps the dialog open;
-///   the app takes the colour with [`take_add_to_swatches`](Self::take_add_to_swatches).
+///   the app takes the colour with [`take_add_to_swatches`](Self::take_add_to_swatches). An Enter or OK that commits a
+///   field's input held to its range does not confirm: the dialog stays open on the closest value and holds the
+///   alert for [`take_range_alert`](Self::take_range_alert); the next Enter or OK confirms.
 /// - **Preview:** [`current`](Self::current) follows every edit, so an app that previews reads it each pass through
 ///   `DialogHost::get_by_id` and shows it live; Cancel is the app's cue to put the old colour back.
 #[derive(craft_ui::contract::Pattern)]
@@ -279,6 +303,9 @@ pub struct ColorPickerDialog {
     opening: Option<PickedColor>,
     /// The colour as it stands; `None` until the first pick when the dialog opened without one.
     current: Option<PickedColor>,
+    /// The last colour the caller set or the user picked from a swatch. While the dialog holds it, the fields show its
+    /// model values as given.
+    given: Option<PickedColor>,
     /// The colour was set by the caller ([`set_color`](Self::set_color), [`pick_swatch`](Self::pick_swatch)); the
     /// Only Web Colors snap at the start then leaves it as it is.
     color_set: bool,
@@ -286,13 +313,19 @@ pub struct ColorPickerDialog {
     /// [`no_current`](Self::no_current).
     no_current: bool,
     remember: bool,
+    placement: Option<SaveKey>,
     add_to_swatches: bool,
     cmyk: Option<CmykConverter>,
     working_rgb: Option<Box<dyn ColorModel + Send + Sync>>,
     gamut: Option<Gamut<'static>>,
     swatches: Option<PickerSwatches>,
+    /// [`swatches_drawn`](Self::swatches_drawn).
+    swatches_drawn: Option<DrawnSwatch>,
+    /// [`swatch_values`](Self::swatch_values).
+    swatch_values: Option<SwatchValues>,
     /// The swatch the current colour was picked from, while no other change has followed the click.
     picked_swatch: Option<PickedSwatch>,
+    restored_swatch: bool,
     eyedropper: bool,
     canvas_samples: bool,
     canvas: Option<Id>,
@@ -300,6 +333,10 @@ pub struct ColorPickerDialog {
     memory: ColorPickerMemory,
     pending_swatch: Option<PickedColor>,
     pending_screen: Option<ScreenPickGesture>,
+    /// Input the picker held to its range in the last pass, with the title and scope that word its alert.
+    pending_alert: Option<(Label, HeldInput, Env)>,
+    focus_lab_lightness: bool,
+    lab_values_as_shown: bool,
     requests: HostRequests,
     sampling: bool,
     sample: Option<Srgba>,
@@ -314,6 +351,10 @@ pub struct ColorPickerDialog {
     /// The request asked to open on the Color Swatches view ([`ColorRequest::on_swatches`]); it wins over the
     /// remembered view, once.
     on_swatches: bool,
+    /// Whether the hex fields also take `0x` digits, `rgb(r, g, b)` and three channel values.
+    hex_notations: bool,
+    /// [`external`](Self::external).
+    external: bool,
 }
 
 /// What the tabbed body shows besides the memory and the colour it edits.
@@ -323,8 +364,11 @@ struct TabbedBody<'a> {
     words: &'a ColorPickerDialogWords,
     standard: Option<&'a StandardColors>,
     compare: Option<Mixed<PickedColor>>,
+    hex_notations: bool,
     /// The compare block's current half shows no colour and restores nothing.
     no_current: bool,
+    /// The colors whose model values the app gave with them.
+    given: [Option<PickedColor>; 2],
 }
 
 /// The built-in models `on` takes, the host's working RGB in place of the built-in RGB.
@@ -346,11 +390,12 @@ impl TabbedBody<'_> {
         Stack::new().show(ui, |ui, _| {
             let tabs = [(ColorPickerTab::Standard, words.standard_tab.clone()), (ColorPickerTab::Custom, words.custom_tab.clone())];
             let source = keyed(&tabs[..], |tab: &(ColorPickerTab, Label)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-            let out = TabStrip::new(self.title.clone()).kind(TabKind::Text).shown(memory.tab).natural_height(true).show_items(
-                ui,
-                &source,
-                &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone())),
-            );
+            let out =
+                TabStrip::new(self.title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(memory.tab).natural_height(true).show_items(
+                    ui,
+                    &source,
+                    &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone())),
+                );
             for event in out.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(picked) = keys.last()
@@ -421,7 +466,9 @@ impl TabbedBody<'_> {
         let mut picker = ColorPicker::new(self.title.clone(), Bind::bound_mixed(held))
             .layout(ColorPickerLayout::Compact)
             .models(models)
-            .shown_model(Bind::bound(&mut model));
+            .shown_model(Bind::bound(&mut model))
+            .given(self.given)
+            .hex_notations(self.hex_notations);
         if let Some(compare) = self.compare {
             picker = picker.compare(compare).compare_none(self.no_current);
         }
@@ -466,23 +513,32 @@ impl ColorPickerDialog {
             title_args: Vec::new(),
             opening,
             current: opening,
+            given: None,
             color_set: false,
             compare: true,
             no_current: false,
             remember: true,
+            placement: None,
             add_to_swatches: true,
             cmyk: None,
             working_rgb: None,
             gamut: None,
             swatches: None,
+            swatches_drawn: None,
+            swatch_values: None,
             picked_swatch: None,
+            restored_swatch: false,
             eyedropper: true,
             canvas_samples: true,
+            external: false,
             canvas: None,
             screen_busy: false,
             memory: ColorPickerMemory::default(),
             pending_swatch: None,
             pending_screen: None,
+            pending_alert: None,
+            focus_lab_lightness: false,
+            lab_values_as_shown: false,
             requests: HostRequests::new(),
             sampling: false,
             sample: None,
@@ -493,6 +549,7 @@ impl ColorPickerDialog {
             standard: None,
             tab: None,
             on_swatches: false,
+            hex_notations: false,
         }
     }
 
@@ -503,6 +560,30 @@ impl ColorPickerDialog {
     pub fn swatch_view(mut self, swatches: PickerSwatches) -> ColorPickerDialog {
         self.swatches = Some(swatches);
         self.picked_swatch = None;
+        self
+    }
+
+    /// The color each swatch of the [`swatch_view`](Self::swatch_view) draws in place of its own, for a host that
+    /// previews how a color comes out (its nearest printable one). It is asked for the shown library's swatches while
+    /// the view shows; `None` draws the swatch's own color. Display only: a pick, the marked cell, the names and the
+    /// accessible values keep the colors of the view.
+    #[must_use]
+    pub fn swatches_drawn(mut self, drawn: impl Fn(PickedSwatch) -> Option<Srgba> + Send + Sync + 'static) -> ColorPickerDialog {
+        self.swatches_drawn = Some(Box::new(drawn));
+        self
+    }
+
+    /// The model values for a picked swatch, such as its CMYK inks. The fields show these even if the dialog would
+    /// convert the color differently. If any channel is non-finite, the fields convert the color. An edit keeps the
+    /// other channels. With [`lab_values_as_shown`](Self::lab_values_as_shown), it rounds the other Lab channels to
+    /// their displayed precision.
+    /// Float (`ChannelPrecision::Float32`) working RGB fields use the color itself and ignore mismatched RGB values.
+    /// OK returns the kept values. A [`working_rgb`](Self::working_rgb) model that changes the color drops the values,
+    /// as does an edit that snaps the color to a web color with Only Web Colors on. The callback returns `None` to
+    /// pick the color alone. Set it before [`pick_swatch`](Self::pick_swatch).
+    #[must_use]
+    pub fn swatch_values(mut self, values: impl Fn(PickedSwatch) -> Option<ModelValues> + Send + Sync + 'static) -> ColorPickerDialog {
+        self.swatch_values = Some(Box::new(values));
         self
     }
 
@@ -547,17 +628,18 @@ impl ColorPickerDialog {
         self
     }
 
-    /// The model values the colour was picked in (a CMYK fill's inks): the fields show them as they were typed, not
-    /// what the sRGB colour converts to (storytold/photocraft#4196).
+    /// The fields show the original model values, such as a CMYK fill's inks.
+    /// This holds even if the dialog's converter maps those values to a different sRGB color (storytold/photocraft#4196).
+    /// Float (`ChannelPrecision::Float32`) working RGB fields use the color itself and ignore mismatched RGB values.
     #[must_use]
-    pub fn kept(mut self, values: craft_theme::ModelValues) -> ColorPickerDialog {
+    pub fn kept(mut self, values: ModelValues) -> ColorPickerDialog {
+        let keep_current = self.picked_swatch.is_none() || self.restored_swatch;
         if let Some(held) = &mut self.opening {
             held.model = Some(values);
         }
-        if self.picked_swatch.is_none()
-            && let Some(held) = &mut self.current
-        {
+        if keep_current && let Some(held) = &mut self.current {
             held.model = Some(values);
+            self.given = self.current;
         }
         self
     }
@@ -592,6 +674,15 @@ impl ColorPickerDialog {
         self
     }
 
+    /// Remembers where this dialog was dragged, including on Cancel. Pickers can
+    /// share a placement by using the same key. This does not change how the
+    /// picker sizes itself or which colour settings it remembers.
+    #[must_use]
+    pub fn remember_placement(mut self, key: SaveKey) -> Self {
+        self.placement = Some(key);
+        self
+    }
+
     /// The Add to Swatches button; on by default.
     #[must_use]
     pub fn add_to_swatches(mut self, on: bool) -> ColorPickerDialog {
@@ -612,7 +703,35 @@ impl ColorPickerDialog {
     /// working space shows its own numbers, and [`kept`](Self::kept) values in it stay as given.
     #[must_use]
     pub fn working_rgb(mut self, model: impl ColorModel + Send + Sync + 'static) -> ColorPickerDialog {
+        let current = self.current;
+        if model.channel_precision() == ChannelPrecision::Float32 {
+            for held in [&mut self.opening, &mut self.current] {
+                *held = held.filter(|picked| [picked.color.r, picked.color.g, picked.color.b, picked.color.a].iter().all(|v| v.is_finite())).map(
+                    |mut picked| {
+                        let color = picked.color;
+                        let constrained = model.to_srgb(&model.from_srgb(color).values).with_alpha(color.a);
+                        if color != constrained {
+                            picked.model = None;
+                        }
+                        picked.color = constrained;
+                        picked
+                    },
+                );
+            }
+        }
+        if self.current != current {
+            self.picked_swatch = None;
+            self.restored_swatch = false;
+        }
         self.working_rgb = Some(Box::new(model));
+        self
+    }
+
+    /// Whether the hex fields also take a colour written as `0x` digits, `rgb(r, g, b)` or three channel values, as
+    /// WordCraft's custom colour field did; off by default.
+    #[must_use]
+    pub fn hex_notations(mut self, on: bool) -> ColorPickerDialog {
+        self.hex_notations = on;
         self
     }
 
@@ -630,11 +749,47 @@ impl ColorPickerDialog {
         self
     }
 
+    /// Another dialog stands in for this one, such as the operating system's colour dialog: the picker draws only a
+    /// modal layer with no look that takes the window's input, and answers when the app calls [`set_color`](Self::set_color)
+    /// and confirms it on the host (`DialogHost::confirm_by_id`), or cancels it. Escape does not close it; the stand-in
+    /// owns the keys. Off by default; [`set_external`](Self::set_external) turns it off when the stand-in cannot open.
+    #[must_use]
+    pub fn external(mut self, on: bool) -> ColorPickerDialog {
+        self.external = on;
+        self
+    }
+
+    /// Turns [`external`](Self::external) on or off while the dialog is open: off shows the picker itself from the
+    /// next pass.
+    pub fn set_external(&mut self, on: bool) {
+        self.external = on;
+    }
+
+    /// Whether another dialog stands in for this one ([`external`](Self::external)).
+    pub fn is_external(&self) -> bool {
+        self.external
+    }
+
     /// The canvas whose presses pass through the dialog's modal layer while the dropper is armed
     /// (`Sampler::pass_canvas_gesture`), and whose view stays usable (`keep_view_open`).
     #[must_use]
     pub fn canvas(mut self, canvas: Id) -> ColorPickerDialog {
         self.canvas = Some(canvas);
+        self
+    }
+
+    /// Opens the full picker with the Lab lightness field focused and selected instead of the hex field.
+    #[must_use]
+    pub fn focus_lab_lightness(mut self) -> Self {
+        self.focus_lab_lightness = true;
+        self
+    }
+
+    /// In the Full layout, a typed Lab channel keeps the other Lab channels as their fields show them, for a host whose
+    /// document is Lab ([`ColorPicker::lab_values_as_shown`]). The Compact layout does not use it.
+    #[must_use]
+    pub fn lab_values_as_shown(mut self) -> Self {
+        self.lab_values_as_shown = true;
         self
     }
 
@@ -672,9 +827,29 @@ impl ColorPickerDialog {
     /// Sets the colour as an edit would, for automation, scripts and the host's screen pick: the fields show `picked`'s
     /// model values when it has them, and the colour is what OK answers. The compare swatch keeps the opening colour.
     pub fn set_color(&mut self, picked: PickedColor) {
+        let Some(picked) = self.constrain_color(picked) else {
+            return;
+        };
         self.current = Some(picked);
+        self.given = self.current;
+        self.restored_swatch = false;
         self.color_set = true;
         self.picked_swatch = None;
+    }
+
+    fn constrain_color(&self, mut picked: PickedColor) -> Option<PickedColor> {
+        if let Some(model) = self.exact_rgb() {
+            let color = picked.color;
+            if ![color.r, color.g, color.b, color.a].iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let constrained = model.to_srgb(&model.from_srgb(color).values).with_alpha(color.a);
+            if constrained != color {
+                picked.model = None;
+            }
+            picked.color = constrained;
+        }
+        Some(picked)
     }
 
     /// The swatch of the Color Swatches view the colour was picked from, while no other change has followed the click
@@ -683,18 +858,47 @@ impl ColorPickerDialog {
         self.picked_swatch
     }
 
-    /// Picks `swatch` of the Color Swatches view as a click on it would, for automation and scripts: the colour becomes
-    /// the swatch's and its library the one shown. `None` when the layout is not Full or the view has no such swatch.
-    pub fn pick_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
+    /// Restores a swatch selection while preserving the current and opening colors.
+    /// Returns `None` when the layout is not Full or the swatches view has no such swatch.
+    pub fn restore_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
         if self.layout != ColorPickerDialogLayout::Full {
             return None;
         }
-        let (_, color) = self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
-        self.current = Some(PickedColor::rgb(*color));
+        self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
+        self.restored_swatch |= self.picked_swatch.is_none() && self.current == self.opening;
         self.color_set = true;
         self.memory.library = swatch.library;
         self.picked_swatch = Some(swatch);
         Some(())
+    }
+
+    /// Picks `swatch` as a click in the Color Swatches view would.
+    /// Sets the color with its [`swatch_values`](Self::swatch_values) and shows its library.
+    /// Returns `None` outside the Full layout or when the swatch is missing.
+    /// With a float working RGB model, it also returns `None` if any color channel is non-finite.
+    pub fn pick_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
+        if self.layout != ColorPickerDialogLayout::Full {
+            return None;
+        }
+        self.current = Some(self.constrain_color(self.swatch_color(swatch)?)?);
+        self.given = self.current;
+        self.restored_swatch = false;
+        self.color_set = true;
+        self.memory.library = swatch.library;
+        self.picked_swatch = Some(swatch);
+        Some(())
+    }
+
+    /// What a pick of `swatch` gives: its color with its model values, or without them when one is not a finite number:
+    /// the fields convert the color then. `None` when the view has no such swatch.
+    fn swatch_color(&self, swatch: PickedSwatch) -> Option<PickedColor> {
+        let (_, color) = self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
+        let model = self.swatch_values.as_ref().and_then(|values| values(swatch));
+        Some(PickedColor { color: *color, model: model.filter(|model| model.values.iter().all(|value| value.is_finite())) })
+    }
+
+    fn exact_rgb(&self) -> Option<&dyn ColorModel> {
+        self.working_rgb.as_deref().filter(|model| model.channel_precision() == ChannelPrecision::Float32).map(|model| model as &dyn ColorModel)
     }
 
     /// The colour Add to Swatches was pressed for, once; `None` otherwise.
@@ -705,6 +909,41 @@ impl ColorPickerDialog {
     /// The picker's screen-pick press, once: the host starts or feeds its `ScreenPick` with it.
     pub fn take_screen_pick(&mut self) -> Option<ScreenPickGesture> {
         self.pending_screen.take()
+    }
+
+    /// The alert for input the picker held to its range and replaced with the closest value, once, titled like the
+    /// dialog: "A number between 000000 and ffffff is required. Closest value inserted." for the hex field, "An integer
+    /// between 0 and 255 is required. Closest value inserted." for a channel field (its range, without the unit), or "A
+    /// number between ..." for one that takes decimals. The host opens it over the picker.
+    pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
+        let (title, message) = self.range_alert_words()?;
+        self.pending_alert = None;
+        Some(Alert::new(title, message))
+    }
+
+    /// The title and message of the range alert the dialog holds.
+    fn range_alert_words(&self) -> Option<(Label, Label)> {
+        let (title, held, env) = self.pending_alert.as_ref()?;
+        let words = env.words::<TextWords>();
+        let message = match held {
+            HeldInput::Hex => Label::from(words.range_number.fill(&[("low", "000000"), ("high", "ffffff")])),
+            HeldInput::Number(alert) => {
+                let units = env.units();
+                let low = units.number(*alert.range.start(), alert.decimals.clone());
+                let high = units.number(*alert.range.end(), alert.decimals.clone());
+                let sentence = if alert.whole { &words.range_integer } else { &words.range_number };
+                Label::from(sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]))
+            }
+        };
+        Some((title.clone(), message))
+    }
+
+    /// The held alert's title and message as text, taken once, for the tests.
+    #[cfg(test)]
+    pub(crate) fn take_alert_text(&mut self) -> Option<(String, String)> {
+        let (title, message) = self.range_alert_words()?;
+        self.pending_alert = None;
+        Some((title.as_str().to_owned(), message.as_str().to_owned()))
     }
 
     /// What the dialog asks of the host (the canvas eyedropper) and the host's answers.
@@ -739,7 +978,7 @@ impl ColorPickerDialog {
                 self.picked_swatch = None;
                 return Ok(());
             }
-            let index = |i: usize| value.get(i).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
+            let index = |i: usize| value.get(i).and_then(whole_number::<usize>);
             let swatch = match (value.as_array().map(Vec::len), index(0), index(1)) {
                 (Some(2), Some(library), Some(index)) => PickedSwatch { library, index },
                 _ => return Err(FieldRefusal::Rejects(&value).message(field)),
@@ -749,8 +988,16 @@ impl ColorPickerDialog {
         if field != "color" {
             return set_serde_field(&mut self.memory, field, value);
         }
-        let parsed = value.as_str().and_then(Srgba::from_hex);
-        let color = parsed.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+        let exact = self.exact_rgb().is_some();
+        let parsed = value.as_str().and_then(Srgba::from_hex).or_else(|| {
+            let values = value.as_array().filter(|v| exact && v.len() == 3)?;
+            let channel = |i: usize| values[i].as_f64().map(|v| v as f32).filter(|v| v.is_finite());
+            Some(Srgba::rgb(channel(0)?, channel(1)?, channel(2)?))
+        });
+        let mut color = parsed.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+        if exact {
+            color.a = self.current.map_or(1.0, |current| current.color.a);
+        }
         self.set_color(PickedColor { color, model: None });
         Ok(())
     }
@@ -797,6 +1044,26 @@ impl ColorPickerDialog {
     }
 }
 
+impl ColorPickerDialog {
+    /// The title the dialog shows, in the view's language with its arguments filled in.
+    fn title_label(&self, env: &Env, words: &ColorPickerDialogWords) -> Label {
+        match &self.title {
+            Title::Default => words.title.clone(),
+            Title::Foreground => words.foreground_title.clone(),
+            Title::Background => words.background_title.clone(),
+            Title::Given(label) => {
+                let resolved = env.view().resolve(label);
+                if self.title_args.is_empty() {
+                    resolved
+                } else {
+                    let args: Vec<(&str, &str)> = self.title_args.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+                    Label::from(craft_i18n::fmt(resolved.as_str(), &args))
+                }
+            }
+        }
+    }
+}
+
 impl StackDialog for ColorPickerDialog {
     type Result = ColorPickerResult;
 
@@ -819,11 +1086,14 @@ impl StackDialog for ColorPickerDialog {
         self.instance
     }
 
-    /// `color` (`#rrggbb`, null when there is none yet), `swatch` (`[library, index]` of the swatch the colour was picked
-    /// from, or null), and the memory's own `mode`, `webColors`, `swatches`, `library`, `tab` and `model`.
+    /// `color` (`#rrggbb` or an RGB array with an exact-float working model, null when empty),
+    /// `swatch` (`[library, index]` of the swatch the colour was picked from, or null), and the memory's own
+    /// `mode`, `webColors`, `swatches`, `library`, `tab` and `model`.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.memory)?;
-        let color = self.current.map_or(serde_json::Value::Null, |picked| picked.color.to_hex().into());
+        let color = self.current.map_or(serde_json::Value::Null, |picked| {
+            if self.exact_rgb().is_some() { serde_json::json!(picked.color.to_rgb_array()) } else { picked.color.to_hex().into() }
+        });
         let swatch = self.picked_swatch.map_or(serde_json::Value::Null, |s| serde_json::json!([s.library, s.index]));
         let object = fields.as_object_mut()?;
         object.insert("color".to_owned(), color);
@@ -845,8 +1115,10 @@ impl StackDialog for ColorPickerDialog {
             self.host.clone(),
             self.opening,
             self.current,
+            self.given,
             self.color_set,
             self.picked_swatch,
+            self.restored_swatch,
             self.memory.clone(),
             self.tab,
             self.on_swatches,
@@ -854,8 +1126,19 @@ impl StackDialog for ColorPickerDialog {
         self.start_headless(ctx);
         for (field, value) in fields {
             if let Err(refusal) = self.set_field(field, value.clone()) {
-                (self.started, self.host, self.opening, self.current, self.color_set, self.picked_swatch, self.memory, self.tab, self.on_swatches) =
-                    before;
+                (
+                    self.started,
+                    self.host,
+                    self.opening,
+                    self.current,
+                    self.given,
+                    self.color_set,
+                    self.picked_swatch,
+                    self.restored_swatch,
+                    self.memory,
+                    self.tab,
+                    self.on_swatches,
+                ) = before;
                 return Err(refusal);
             }
         }
@@ -870,6 +1153,11 @@ impl StackDialog for ColorPickerDialog {
     fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<ColorPickerResult>> {
         let env = Env::of(ui);
         let words = env.words::<ColorPickerDialogWords>();
+        if self.external {
+            // The stand-in shows the colour; the window stays blocked until the app answers for it.
+            BlockingOverlay::new(self.title_label(&env, &words)).cursor(CursorIcon::Default).show(ui, |_, _| {});
+            return None;
+        }
         let common = env.words::<CommonWords>();
         if !self.started {
             self.start(env.view().host());
@@ -881,20 +1169,7 @@ impl StackDialog for ColorPickerDialog {
         });
         self.sample = answered.or(self.sample.take());
 
-        let title = match &self.title {
-            Title::Default => words.title.clone(),
-            Title::Foreground => words.foreground_title.clone(),
-            Title::Background => words.background_title.clone(),
-            Title::Given(label) => {
-                let resolved = env.view().resolve(label);
-                if self.title_args.is_empty() {
-                    resolved
-                } else {
-                    let args: Vec<(&str, &str)> = self.title_args.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
-                    Label::from(craft_i18n::fmt(resolved.as_str(), &args))
-                }
-            }
-        };
+        let title = self.title_label(&env, &words);
         let cmyk = CmykModel::new(self.cmyk.clone().unwrap_or_else(|| CmykConverter::coated().clone()));
         let fallback;
         let gamut = match &self.gamut {
@@ -925,9 +1200,12 @@ impl StackDialog for ColorPickerDialog {
         let arm = self.sampling.then_some(self.canvas).flatten();
         let keep_open = self.canvas;
         let screen = self.eyedropper && full && env.view().shell().caps.contains(Caps::SCREEN_CAPTURE);
+        let hex_notations = self.hex_notations;
         // The Full picker keeps a cell for the buttons; the tabbed body has none, so they stand in the side column, as in
         // Word's Colors dialog.
         let place = if full { ButtonPlace::Body } else { ButtonPlace::Side };
+        // The colors whose model values the app gave with them.
+        let given = [self.opening, self.given];
         let Self {
             current,
             opening,
@@ -937,12 +1215,17 @@ impl StackDialog for ColorPickerDialog {
             screen_busy,
             sample,
             pending_screen,
+            pending_alert,
+            focus_lab_lightness,
+            lab_values_as_shown,
             open,
             layout,
             standard,
             swatches: view,
+            swatches_drawn,
             picked_swatch,
             working_rgb,
+            placement,
             ..
         } = self;
         let working_rgb = working_rgb.as_deref().map(|model| model as &dyn ColorModel);
@@ -950,16 +1233,27 @@ impl StackDialog for ColorPickerDialog {
         let (sampled, busy, compare_with) = (sample.take(), *screen_busy, compare.then(|| opening.map_or(Mixed::Mixed, Mixed::Same)));
         let color = current.map(|current| current.color);
         let web_only = memory.web_colors;
+        // A field that held its input to the range in this pass raises the alert; the Enter that committed it then does
+        // not confirm, so the dialog stays on the host's stack for the host to take the alert. The next Enter confirms.
+        let held_now = std::cell::Cell::new(false);
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
-        let shown = Dialog::new(title.clone())
+        // The body has one size, so no edge is a grip: a press beside the title moves the dialog.
+        let dialog = Dialog::new(title.clone()).resizable(false);
+        let picker_dialog = match placement {
+            Some(key) => dialog.remember(key.clone()),
+            None => dialog,
+        };
+        let shown = picker_dialog
             .opened(Bind::bound(open))
             .buttons(buttons)
             .button_place(place)
             .close_on_enter(true)
             .initial_focus(Initial::Keep)
+            .backdrop(Backdrop::None)
             .roomy(true)
+            .close_guard(|button, _| button.role() != DialogRole::Accept || !held_now.get())
             .show(ui, |ui, cx| {
                 if let Some(canvas) = keep_open {
                     cx.keep_view_open(canvas);
@@ -975,6 +1269,8 @@ impl StackDialog for ColorPickerDialog {
                         standard: standard.as_ref(),
                         compare: compare_with,
                         no_current: *no_current,
+                        hex_notations,
+                        given,
                     };
                     body.show(ui, &mut *memory, &mut held);
                     return;
@@ -982,7 +1278,7 @@ impl StackDialog for ColorPickerDialog {
                 // PLAN: the swatch view should keep the value fields and replace only the area and strip, which the picker body
                 // (picker/mod.rs, not in this set) lays out; here it replaces the whole picker body.
                 if let Some(view) = view.as_ref().filter(|_| memory.swatches) {
-                    clicked = show_swatches(ui, view, &mut memory.library, &mut held, *picked_swatch, &words.library);
+                    clicked = show_swatches(ui, view, &mut memory.library, &mut held, *picked_swatch, &words.library, swatches_drawn.as_ref());
                     return;
                 }
                 let mut models = models_with(working_rgb, |on| on.full);
@@ -1007,7 +1303,11 @@ impl StackDialog for ColorPickerDialog {
                     .web_colors(Bind::bound(&mut memory.web_colors))
                     .warnings(warnings)
                     .eyedropper(screen)
-                    .eyedropper_busy(busy);
+                    .eyedropper_busy(busy)
+                    .hex_notations(hex_notations)
+                    .given(given)
+                    .focus_lab_lightness(*focus_lab_lightness)
+                    .lab_values_as_shown(*lab_values_as_shown);
                 if let Some(sampled) = sampled {
                     picker = picker.sampled(sampled);
                     sample_processed = true;
@@ -1021,25 +1321,45 @@ impl StackDialog for ColorPickerDialog {
                 if let Some(gesture) = output.screen_pick {
                     *pending_screen = Some(gesture);
                 }
+                if let Some(held) = output.held {
+                    *pending_alert = Some((title.clone(), held, Env::of(ui)));
+                    held_now.set(true);
+                }
             });
-        let after = held.same().copied();
-        // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
-        if clicked.is_some() {
-            self.picked_swatch = clicked;
-        } else if restored || sample_processed || after != self.current {
-            self.picked_swatch = None;
+        let after = clicked.and_then(|swatch| self.swatch_color(swatch)).or_else(|| held.same().copied());
+        let constrained = after.and_then(|picked| self.constrain_color(picked));
+        if after.is_none() || constrained.is_some() {
+            // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
+            if clicked.is_some() {
+                self.picked_swatch = clicked;
+                self.given = constrained;
+                self.restored_swatch = false;
+            } else if restored || sample_processed || after != self.current {
+                self.picked_swatch = None;
+                self.restored_swatch = false;
+            }
+            self.current = constrained;
         }
-        self.current = after;
 
         let (picked, closed) = (shown.output.picked, shown.output.closed);
         if picked.is_some() && picked == toggle_at {
             self.memory.swatches = !self.memory.swatches;
             return None;
         }
-        let ok = (picked == Some(0) || closed == Some(CloseReason::Enter)) && self.current.is_some();
+        let ok = (picked == Some(0) || closed == Some(CloseReason::Enter)) && self.current.is_some() && !held_now.get();
+        if picked == Some(0) && held_now.get() {
+            return None;
+        }
+        if closed == Some(CloseReason::Enter) && held_now.get() {
+            // With OK off (no colour yet) Enter dismissed the dialog in the press that inserted the closest value: it stays
+            // open over that value for the alert, as when OK takes the Enter.
+            self.open = true;
+            return None;
+        }
         if !ok && picked == Some(1) && footer.resetting() {
             self.current = self.opening;
             self.picked_swatch = None;
+            self.restored_swatch = false;
             return None;
         }
         if picked.is_some() && picked == add_at {

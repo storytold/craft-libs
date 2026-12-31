@@ -7,8 +7,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -21,21 +20,51 @@ use craft_ipc::server::{Activate, Activation, Assets, ControlSink, Extensions, F
 use craft_ipc::{Endpoint, LinkError, RuntimeDir};
 
 const DEADLINE: Duration = Duration::from_millis(400);
+/// Longest a test waits for shutdown or for a provider call to start. It only keeps a broken build from hanging the test run.
+const HANG_GUARD: Duration = Duration::from_secs(60);
 /// `link.refresh` with this link id blocks until the test releases it. `app.activate` with this
 /// token blocks the same way.
 const STUCK: &str = "stuck";
 
-/// Blocks while `release` is false, so a test can end its helper threads when it is done.
+/// Holds the calls that enter it until it is released, so a test can end its helper threads when it is done.
+#[derive(Default)]
 struct Gate {
-    release: AtomicBool,
-    entered: AtomicUsize,
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    is_released: bool,
+    entered: usize,
 }
 
 impl Gate {
     fn wait(&self) {
-        self.entered.fetch_add(1, Ordering::SeqCst);
-        while !self.release.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(10));
+        let mut state = self.state.lock().unwrap();
+        state.entered += 1;
+        self.changed.notify_all();
+        drop(self.changed.wait_while(state, |state| !state.is_released).unwrap());
+    }
+
+    fn release(&self) {
+        self.state.lock().unwrap().is_released = true;
+        self.changed.notify_all();
+    }
+
+    fn entered(&self) -> usize {
+        self.state.lock().unwrap().entered
+    }
+
+    /// Waits until `count` calls are held. Without them it releases the others and panics with their number.
+    fn wait_for(&self, count: usize) {
+        let state = self.state.lock().unwrap();
+        let (state, waited) = self.changed.wait_timeout_while(state, HANG_GUARD, |state| state.entered < count).unwrap();
+        let entered = state.entered;
+        drop(state);
+        if waited.timed_out() {
+            self.release();
+            panic!("{entered} of {count} calls reached the gate");
         }
     }
 }
@@ -111,7 +140,7 @@ impl Rig {
     fn boot(label: &str, deadline: Duration) -> Self {
         let dir = std::env::temp_dir().join(format!("cl-stall-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let gate = Arc::new(Gate { release: AtomicBool::new(false), entered: AtomicUsize::new(0) });
+        let gate = Arc::new(Gate::default());
         let server = Server::start_with_limits(
             ServerConfig {
                 app: "ec".into(),
@@ -142,22 +171,22 @@ impl Rig {
         read(&mut self.reader)
     }
 
-    /// Shut down on a thread and return how long it took. A hang fails the test after `limit`.
-    fn shutdown_within(self, limit: Duration) -> Duration {
+    /// Shut down on a thread while the stuck provider calls are still held. The gate opens only
+    /// after shutdown has finished, so a shutdown that waits for a stuck call never finishes.
+    /// [`HANG_GUARD`] only keeps that failure from hanging the test run.
+    fn shut_down_while_stuck(self) {
         let Self { server, gate, reader, dir } = self;
         let (done, finished) = mpsc::channel();
-        let started = Instant::now();
         std::thread::spawn(move || {
             let result = server.shutdown();
             let _ = done.send(result.is_ok());
         });
-        let waited = finished.recv_timeout(limit);
-        // Let the detached helpers end, so the test process leaves no spinning threads.
-        gate.release.store(true, Ordering::SeqCst);
+        let waited = finished.recv_timeout(HANG_GUARD);
+        // Let the detached helpers end, so the test process leaves no waiting threads.
+        gate.release();
         drop(reader);
         let _ = std::fs::remove_dir_all(dir);
         assert!(waited.expect("shutdown did not finish: a stuck provider held it up"), "shutdown failed");
-        started.elapsed()
     }
 }
 
@@ -185,28 +214,25 @@ fn a_stuck_asset_call_times_out_and_the_connection_keeps_working() {
     let waited = started.elapsed();
     assert!(timed_out(&reply), "{reply}");
     assert_eq!(reply["id"], json!(1));
-    assert!(waited >= DEADLINE && waited < DEADLINE * 5, "{waited:?}");
+    assert!(waited >= DEADLINE && waited < DEADLINE * 5, "{waited:?}"); // time-bound: allow(the configured provider deadline is the subject)
     // Other calls on the same connection still work, asset calls included.
     let fine = rig.call(2, "link.refresh", json!({"link_id": "ok"}));
     assert_eq!(fine["ok"], json!(true), "{fine}");
     assert_eq!(fine["result"]["link_id"], json!("ok"));
     let hello = rig.call(3, "link.hello", json!({"protocol": {"min": 1, "max": 1}}));
     assert_eq!(hello["ok"], json!(true), "{hello}");
-    assert_eq!(rig.gate.entered.load(Ordering::SeqCst), 1);
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(rig.gate.entered(), 1);
+    rig.shut_down_while_stuck();
 }
 
 #[test]
 fn shutdown_does_not_wait_for_a_stuck_asset_call() {
-    // The deadline is long, so shutdown meets the call still in flight.
-    let mut rig = Rig::boot("assets-stop", Duration::from_secs(60));
+    // The deadline is far longer than the hang guard, so shutdown meets the call still in flight
+    // and a shutdown that waits for the call's deadline fails too.
+    let mut rig = Rig::boot("assets-stop", Duration::from_secs(60 * 60));
     send(&mut rig.reader, &json!({"id": 1, "method": "link.refresh", "params": {"link_id": STUCK}}));
-    while rig.gate.entered.load(Ordering::SeqCst) == 0 {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    rig.gate.wait_for(1);
+    rig.shut_down_while_stuck();
 }
 
 #[test]
@@ -218,11 +244,8 @@ fn a_stuck_activate_call_times_out_and_shutdown_does_not_wait_for_it() {
     assert_eq!(fine["result"]["activated"], json!(true), "{fine}");
     // A second stuck call, then shut down while it is in flight.
     send(&mut rig.reader, &json!({"id": 3, "method": "app.activate", "params": {"token": STUCK}}));
-    while rig.gate.entered.load(Ordering::SeqCst) < 2 {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    rig.gate.wait_for(2);
+    rig.shut_down_while_stuck();
 }
 
 #[test]
@@ -239,10 +262,11 @@ fn stuck_helpers_are_capped_and_the_server_says_busy() {
     }
     let busy_at = busy_at.expect("the server kept starting helper threads past its cap");
     assert_eq!(busy_at, 33, "32 stuck helpers are allowed, the next call is refused");
-    assert_eq!(rig.gate.entered.load(Ordering::SeqCst), 32, "a refused call starts no thread");
+    // A call can time out before its helper thread has reached the gate.
+    rig.gate.wait_for(32);
+    assert_eq!(rig.gate.entered(), 32, "a refused call starts no thread");
     // A call that needs no helper still works while the cap is full.
     let hello = rig.call(100, "link.hello", json!({"protocol": {"min": 1, "max": 1}}));
     assert_eq!(hello["ok"], json!(true), "{hello}");
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    rig.shut_down_while_stuck();
 }

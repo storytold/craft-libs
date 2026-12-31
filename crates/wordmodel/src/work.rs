@@ -1,6 +1,7 @@
-//! A count of the characters a paragraph's object lookups walk, the blocks
-//! [`crate::Document::para_paths`] visits, and each block lookup by path with the table levels it
-//! descends, for the linear-time tests of the crates that use them: an input 8x the size must cost
+//! A count of the characters a paragraph's object lookups walk, the runs an insertion walks, the
+//! blocks [`crate::Document::para_paths`] visits, each block lookup by path with the table levels
+//! it descends, the content control events an orphan scan walks, and the media entries and names
+//! [`crate::Document::add_media`] looks at, for the linear-time tests of the crates that use them: an input 8x the size must cost
 //! about 8x the steps, which a busy machine can't skew the way it skews a timing. Counted only in
 //! tests (this crate's, and other crates' through the `test-support` feature, which they turn on
 //! as a dev-dependency); in the app the count is nothing.

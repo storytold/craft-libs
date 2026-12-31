@@ -61,6 +61,85 @@ fn the_every_item_menu_lists_the_items_on_the_strip_too() {
     assert_eq!(fixture.by_role(Role::MENU_ITEM).len(), 5, "the menu lists every item");
 }
 
+#[trial]
+fn an_item_keeps_its_key_and_disabled_state_in_the_overflow_menu() {
+    use super::memo::ToolCommand;
+    use craft_ui::contract::{CommandSet, ShowContainer as _};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::commands::Commands as _;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let calls = Rc::new(Cell::new(0));
+    let captured = calls.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().command_scope(<ToolCommand as CommandSet>::SCOPE).show(ui, |ui, cx| {
+            while cx.take_command::<ToolCommand>().is_some() {
+                captured.set(captured.get() + 1);
+            }
+            BarItems::new(vec![
+                BarItem::new(ToolCommand::Pick).automation_key("tools.enabled"),
+                BarItem::new(ToolCommand::Pick).automation_key("tools.disabled").enabled(false),
+            ])
+            .more(MoreMenu::Every)
+            .show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 80.0)).settle();
+    let enabled = fixture.tree().find_key("tools.enabled");
+    let disabled = fixture.tree().find_key("tools.disabled");
+    assert_eq!(enabled.len(), 1);
+    assert_eq!(disabled.len(), 1);
+    assert!(!fixture.tree().is_disabled_key(enabled[0]));
+    assert!(fixture.tree().is_disabled_key(disabled[0]));
+    let more = fixture.by_label("More").expect("overflow");
+    fixture.click(&more).settle();
+    assert!(fixture.by_role(Role::MENU_ITEM).iter().any(|row| fixture.tree().is_disabled_key(row.node)));
+    assert_eq!(calls.get(), 0);
+}
+
+/// A text item with painted short text shows that text on its face; the command's label stays its accessible name.
+#[trial]
+fn a_painted_item_shows_its_short_text_and_keeps_the_commands_name() {
+    let mut fixture = Fixture::new(|ui| {
+        BarItems::new(vec![BarItem::new(EditCommands::Undo).display(ItemDisplay::Text).painted("Z")]).show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 80.0)).settle();
+    assert!(fixture.by_label("Undo").is_some(), "the item is named by its command");
+    let texts: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text == "Z"), "the face paints the short text: {texts:?}");
+    assert!(!texts.iter().any(|text| text.contains("Undo")), "and not the label: {texts:?}");
+    // A short painted label packs as an icon button does: about as wide as it is high
+    let item = fixture.by_label("Undo").expect("the item").rect;
+    assert!(item.width() <= item.height() * 1.25, "a one-letter painted item is about square: {item:?}");
+}
+
+/// Toggle and icon-and-text faces keep the command name while painting their short label.
+#[trial]
+fn every_text_bar_face_can_paint_a_short_label() {
+    use craft_ui::runtime::commands::CommandState;
+    for display in [ItemDisplay::Text, ItemDisplay::IconText] {
+        for toggle in [false, true] {
+            let mut fixture = Fixture::new(move |ui| {
+                BarItems::new(vec![BarItem::new(EditCommands::Undo).display(display).icon(IconId::new("undo")).painted("Z")]).show(ui);
+            });
+            if toggle {
+                fixture.command_state(EditCommands::Undo, CommandState::new().checked(false));
+            }
+            fixture.room(Vec2::new(300.0, 80.0)).settle();
+            assert!(fixture.by_label("Undo").is_some(), "the accessible command name stays");
+            assert!(fixture.texts().iter().any(|run| run.text == "Z"), "{display:?}, toggle {toggle}: short label painted");
+            assert!(!fixture.texts().iter().any(|run| run.text == "Undo"), "the long command label is not painted");
+        }
+    }
+}
+
 /// A context request identifies the part, survives input-free passes while its menu is open, and expires on close.
 #[trial]
 fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
@@ -136,12 +215,15 @@ fn an_item_of_a_strip_with_a_context_menu_offers_it_on_its_own_node() {
     }
 }
 
-/// The textures a control paints let the trial compare its icon before and after an override without pixel constants.
-fn icon_textures(shapes: &[Shape], rect: Rect) -> Vec<TextureId> {
+/// The textures and atlas UVs a control paints let the trial compare its icon before and after an override without pixel constants.
+fn icon_textures(shapes: &[Shape], rect: Rect) -> Vec<(TextureId, Rect)> {
     shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => Some(mesh.texture_id),
+            Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => {
+                let uv = Rect::from_points(&mesh.vertices.iter().map(|v| v.uv).collect::<Vec<_>>());
+                Some((mesh.texture_id, uv))
+            }
             _ => None,
         })
         .collect()

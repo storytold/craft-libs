@@ -2,6 +2,11 @@
 
 use std::collections::BTreeSet;
 
+/// The ids of the rows (`| R<n> |`) of `table`, in order, repeats included.
+fn row_ids(table: &str) -> Vec<u32> {
+    table.lines().filter_map(|l| l.strip_prefix("| R")).filter_map(|l| l.split(' ').next()?.parse().ok()).collect()
+}
+
 /// The ids `R<n>` in `text`.
 fn ids(text: &str) -> BTreeSet<u32> {
     let b = text.as_bytes();
@@ -24,7 +29,7 @@ fn ids(text: &str) -> BTreeSet<u32> {
 fn every_cited_layout_has_a_row() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let table = std::fs::read_to_string(dir.join("PROVENANCE.md")).unwrap();
-    let rows: BTreeSet<u32> = table.lines().filter_map(|l| l.strip_prefix("| R")).filter_map(|l| l.split(' ').next()?.parse().ok()).collect();
+    let rows: BTreeSet<u32> = row_ids(&table).into_iter().collect();
     let mut cited = BTreeSet::new();
     for entry in std::fs::read_dir(dir.join("src")).unwrap() {
         let path = entry.unwrap().path();
@@ -35,6 +40,29 @@ fn every_cited_layout_has_a_row() {
     assert!(!cited.is_empty());
     let missing: Vec<_> = cited.difference(&rows).collect();
     assert!(missing.is_empty(), "cited without a PROVENANCE.md row: {missing:?}");
+}
+
+#[test]
+fn no_row_id_is_used_twice() {
+    let table = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("PROVENANCE.md")).unwrap();
+    let all = row_ids(&table);
+    assert!(all.len() > 1);
+    let mut seen = BTreeSet::new();
+    let repeated: Vec<_> = all.iter().filter(|id| !seen.insert(**id)).collect();
+    assert!(repeated.is_empty(), "PROVENANCE.md rows with the same id: {repeated:?}");
+}
+
+#[test]
+fn row_ids_keep_repeats() {
+    assert_eq!(
+        row_ids(
+            "| R1 | a |
+| R2 | b |
+| R2 | c |
+text R9"
+        ),
+        vec![1, 2, 2]
+    );
 }
 
 #[test]

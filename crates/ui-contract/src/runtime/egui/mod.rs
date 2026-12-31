@@ -17,6 +17,7 @@ pub mod files;
 pub(crate) mod fixture;
 pub mod focus;
 pub mod fonts;
+pub(crate) mod graceful_exit;
 pub mod ime;
 pub mod input;
 pub mod memory;
@@ -27,6 +28,7 @@ pub mod pass;
 pub mod plugin;
 pub mod repaint;
 pub mod response;
+pub(crate) mod root;
 pub mod scale;
 pub mod sizing;
 pub mod stack;
@@ -34,10 +36,14 @@ pub mod style;
 #[cfg(feature = "testing")]
 pub(crate) mod surface;
 pub mod text_edit;
+pub(crate) mod text_fields;
 pub mod text_layout;
 pub mod textures;
 pub mod viewports;
+#[cfg(target_arch = "wasm32")]
+mod web_access;
 pub mod widgets;
+pub(crate) mod window_fill;
 
 pub mod injected;
 pub mod input_filter;

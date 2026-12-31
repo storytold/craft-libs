@@ -2,7 +2,7 @@
 //!
 //! [`ContentAwareFillWorkspace`] is a [`FullWindowDialog`] with the title strip "Content-Aware Fill
 //! (layer, 66%)", the full-width options bar ([`FillBar`]), the tool strip (Sampling Brush, Lasso,
-//! Hand, Zoom), the canvas with the sampling tint ([`FillOverlay`]) and the fill area's ants, and
+//! Polygonal Lasso in the Lasso flyout, Hand, Zoom), the canvas with the sampling tint ([`FillOverlay`]) and the fill area's ants, and
 //! two side columns from the end edge inwards: the Content-Aware Fill panel ([`FillPanel`]) with the
 //! footer (Reset; OK, Apply, Cancel), and the Preview panel ([`FillPreviewPane`]).
 //!
@@ -34,9 +34,12 @@ pub(crate) mod stories;
 mod tool;
 mod words;
 
+#[cfg(test)]
+pub(crate) mod size_step_tests;
+
 pub use bar::{FillBar, FillBarOutput};
 pub use commands::FillCommands;
-pub use lasso::FillAreaEdit;
+pub use lasso::{FillAreaEdit, LassoEdges};
 pub use overlay::{FillOverlay, SamplingPlane, fill_area_edges};
 pub use panel::{FillPanel, FillPanelOutput};
 pub use preview_pane::{FillPreviewPane, PreviewFraming};
@@ -71,13 +74,14 @@ use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{FormDialogWords, ParamDialogWords};
 use craft_ui::primitives::{Checker, IconSpec};
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
-use craft_ui::runtime::commands::{CommandSet as _, Commands as _, FirePhase};
+use craft_ui::runtime::commands::{CommandSet as _, Commands as _, FirePhase, FireSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft_ui::runtime::pending::{Job, Pending};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::text::RangeAlert;
 
 use crate::ui::wide_angle::PreviewDone;
 
@@ -180,6 +184,8 @@ pub enum FillEvent {
     PickColor(ColorRequest),
     /// A fill setting changed.
     SettingsChanged(FillSettings),
+    /// Opacity was typed past its range and clamped: the app shows `Alert::range` on its dialog host once.
+    OutOfRange(RangeAlert),
 }
 
 /// An edit the control requests make of the workspace through [`ContentAwareFillWorkspace::perform`]. Each carries what
@@ -282,7 +288,7 @@ impl ContentAwareFillWorkspace {
             options: FillToolOptions {
                 brush_add: open.settings.sampling.brush_adds(),
                 brush_size: open.brush_size,
-                lasso: SelectionOperation::New,
+                lasso: SelectionOperation::Add,
                 grow_by: FillToolOptions::GROW_BY,
             },
             session,
@@ -573,6 +579,9 @@ impl ContentAwareFillWorkspace {
 
     /// What the panel reported: a slider's gesture, a sampling option, a Reset, the colour request.
     fn absorb_panel(&mut self, panel: FillPanelOutput) {
+        if let Some(alert) = panel.out_of_range {
+            self.events.push(FillEvent::OutOfRange(alert));
+        }
         match panel.edit.last() {
             Some(EditEvent::Begin { .. } | EditEvent::Update { .. }) => self.settings_gesture = true,
             Some(_) => self.settings_gesture = false,
@@ -636,7 +645,12 @@ impl ContentAwareFillWorkspace {
                     let slot = self.slots.iter().find(|slot| slot.tools.iter().any(|entry| entry.id == tool));
                     let tools: Vec<&RailTool<FillTool>> = slot.into_iter().flat_map(|slot| slot.tools.iter()).collect();
                     let picked = slot.and_then(|slot| {
-                        tool_pick(&tools, slot.id, &self.tool, &self.last_used, PickStep::of(&fired), |_| true).map(|entry| (slot.id, entry.id))
+                        if fired.source == FireSource::Key {
+                            tool_pick(&tools, slot.id, &self.tool, &self.last_used, PickStep::of(&fired), |_| true).map(|entry| (slot.id, entry.id))
+                        } else {
+                            // Named commands select their member; only shortcuts recall or cycle the slot.
+                            Some((slot.id, tool))
+                        }
                     });
                     if let Some((slot_id, tool)) = picked {
                         self.pick(Some(&ctx), tool);
@@ -647,12 +661,13 @@ impl ContentAwareFillWorkspace {
                 match command {
                     FillCommands::Smaller => self.options.step_size(false),
                     FillCommands::Larger => self.options.step_size(true),
+                    FillCommands::CycleToolMode if fired.phase == FirePhase::Press => self.options.cycle_mode(self.tool),
                     FillCommands::HideTint => self.tint_hidden = !self.tint_hidden,
                     _ => {}
                 }
             }
 
-            let bar = FillBar::new(self.tool, &mut self.options).show(ui);
+            let bar = FillBar::new(self.tool, &mut self.options).lasso_edges(&mut self.canvas.lasso_edges).show(ui);
             if let Some(edit) = bar.edit {
                 // A refusal is already shown and reported by `add_edit`.
                 let _ = self.add_edit(edit);
@@ -688,7 +703,10 @@ impl ContentAwareFillWorkspace {
             .filter(|_| self.settings.show_overlay && !self.tint_hidden)
             .map(|plane| FillOverlay::new(plane, source.fill_area(), image.size()).excluded(self.settings.excluded));
         let ants = source.fill_area().map(|plane| self.ants_of(plane));
-        let lasso: Option<Vec<Point>> = self.canvas.lasso_points().map(<[Point]>::to_vec);
+        let mut lasso: Option<Vec<Point>> = self.canvas.lasso_points().map(<[Point]>::to_vec);
+        if let Some([from, to]) = self.canvas.lasso_rubber_band() {
+            lasso.get_or_insert_with(|| vec![from]).push(to);
+        }
         let falloff = self.canvas.resize().dimensions().map(|dimensions| TipFalloff::hard(dimensions.diameter / 2.0));
         let resize = falloff.as_ref().and_then(|falloff| self.canvas.resize().preview(falloff));
         let fill_area_name = words.fill_area.clone();
@@ -713,7 +731,7 @@ impl ContentAwareFillWorkspace {
         let shown = match self.tool {
             FillTool::Hand => canvas.tool(&mut self.hand).show(ui),
             FillTool::Zoom => canvas.tool(&mut self.zoom).show(ui),
-            FillTool::SamplingBrush | FillTool::Lasso => {
+            FillTool::SamplingBrush | FillTool::Lasso | FillTool::PolygonalLasso => {
                 let mut tool = self.canvas.tool(self.tool, &mut self.options, &self.session, &self.limits, &self.cursor_options);
                 canvas.tool(&mut tool).show(ui)
             }
@@ -843,20 +861,28 @@ impl ContentAwareFillWorkspace {
             self.cancel_gesture(ctx, CancelReason::Removed);
             self.tool = tool;
         }
+        if let Some(slot) = self.slots.iter().find(|slot| slot.tools.iter().any(|entry| entry.id == tool)) {
+            self.last_used.set(slot.id, tool);
+        }
     }
 
-    /// Cancels the gesture the current tool holds (a stroke, a lasso or a resize, or the Hand's or Zoom's drag)
-    /// through the host, and the canvas's own state if the host held none. Without a context (a request between
-    /// passes) only the canvas's own state is dropped.
+    /// Whether the tool host runs a gesture on the canvas.
+    fn in_gesture(&self, ctx: &Context) -> bool {
+        self.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
+    }
+
+    /// Cancels the gesture on the canvas (a stroke, a lasso or a resize of the current tool, or a drag of the Hand or
+    /// Zoom, the momentary ones included) through the host, and the canvas's own state if the host held none. Without a
+    /// context (a request between passes) only the canvas's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, reason: CancelReason) {
         if let (Some(ctx), Some(id)) = (ctx, self.canvas_id) {
             // These tools request no URLs, so the cancel response has nothing to open.
             let _ = match self.tool {
-                FillTool::Hand => ToolHost::new().cancel(ctx, id, &mut self.hand, reason),
-                FillTool::Zoom => ToolHost::new().cancel(ctx, id, &mut self.zoom, reason),
-                FillTool::SamplingBrush | FillTool::Lasso => {
+                FillTool::Hand => FullWindowCanvas::cancel(ctx, id, Some(&mut self.hand), reason),
+                FillTool::Zoom => FullWindowCanvas::cancel(ctx, id, Some(&mut self.zoom), reason),
+                FillTool::SamplingBrush | FillTool::Lasso | FillTool::PolygonalLasso => {
                     let mut tool = self.canvas.tool(self.tool, &mut self.options, &self.session, &self.limits, &self.cursor_options);
-                    ToolHost::new().cancel(ctx, id, &mut tool, reason)
+                    FullWindowCanvas::cancel(ctx, id, Some(&mut tool), reason)
                 }
             };
         }
@@ -868,8 +894,13 @@ impl ContentAwareFillWorkspace {
 }
 
 /// The names the automation surface gives the tools.
-const TOOL_KEYS: [(&str, FillTool); 4] =
-    [("samplingBrush", FillTool::SamplingBrush), ("lasso", FillTool::Lasso), ("hand", FillTool::Hand), ("zoom", FillTool::Zoom)];
+const TOOL_KEYS: [(&str, FillTool); 5] = [
+    ("samplingBrush", FillTool::SamplingBrush),
+    ("lasso", FillTool::Lasso),
+    ("polygonalLasso", FillTool::PolygonalLasso),
+    ("hand", FillTool::Hand),
+    ("zoom", FillTool::Zoom),
+];
 
 /// The names the automation surface gives the lasso's operations.
 const LASSO_KEYS: [(&str, SelectionOperation); 4] = [
@@ -926,7 +957,7 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
     }
 
     /// The settings, and the bar's `tool`, `brushSize`, `brushMode` (`"add"`, `"subtract"`), `lassoMode` (`"new"`,
-    /// `"add"`, `"subtract"`, `"intersect"`) and `expandBy`.
+    /// `"add"`, `"subtract"`, `"intersect"`), `lassoFeather` (pixels, 0..=1000), `lassoAntiAlias` and `expandBy`.
     fn json_fields(&self, _source: &Self::Source) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.settings)?;
         let bar = fields.as_object_mut()?;
@@ -935,6 +966,8 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
         bar.insert("brushSize".to_owned(), self.options.brush_size.into());
         bar.insert("brushMode".to_owned(), brush_mode.into());
         bar.insert("lassoMode".to_owned(), key_of(&LASSO_KEYS, self.options.lasso).into());
+        bar.insert("lassoFeather".to_owned(), self.canvas.lasso_edges.feather.into());
+        bar.insert("lassoAntiAlias".to_owned(), self.canvas.lasso_edges.anti_alias.into());
         bar.insert("expandBy".to_owned(), self.options.grow_by.into());
         Some(fields)
     }
@@ -961,6 +994,11 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
             "lassoMode" => {
                 self.options.lasso = value.as_str().and_then(|key| item_of(&LASSO_KEYS, key)).ok_or_else(|| rejects(&value))?;
             }
+            "lassoFeather" => {
+                let radius = value.as_f64().filter(|radius| radius.is_finite()).ok_or_else(|| rejects(&value))?;
+                self.canvas.lasso_edges.feather = radius.clamp(0.0, 1000.0);
+            }
+            "lassoAntiAlias" => self.canvas.lasso_edges.anti_alias = value.as_bool().ok_or_else(|| rejects(&value))?,
             "expandBy" => {
                 let by = value.as_f64().ok_or_else(|| rejects(&value))?;
                 self.options.grow_by = by.clamp(FillAreaEdit::GROW_RANGE.0, FillAreaEdit::GROW_RANGE.1);
@@ -988,7 +1026,8 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
                 if !finite(&arg.points) {
                     return Err(rejects(&value));
                 }
-                let edit = FillAreaEdit::lasso(operation, arg.points).ok_or_else(|| rejects(&value))?;
+                let mut edit = FillAreaEdit::lasso(operation, arg.points).ok_or_else(|| rejects(&value))?;
+                edit.set_lasso_edges(self.canvas.lasso_edges);
                 self.perform(FillOp::FillArea(edit)).map_err(|limit| limit.message(&Env::of_root(ctx)))?;
             }
             "reset" => {
@@ -1014,6 +1053,29 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
                 }
             }
             _ => set_serde_field(&mut self.settings, field, value)?,
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps, the settings, the bar, the tool and the message under the panel as they were before the first, and
+    /// drops the events of the list. A gesture on the canvas goes on. One that a tool of the list ended stays canceled, as
+    /// after any tool switch: a resize or a Zoom drag is back where it began.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let recorded = (self.session.clone(), self.history.clone(), self.settings.clone(), self.events.clone(), self.error.clone());
+        let bar = (self.tool, self.last_used.clone(), self.options, self.canvas.clone());
+        let held = self.in_gesture(ctx);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.settings, self.events, self.error) = recorded;
+                (self.tool, self.last_used, self.options, self.canvas) = bar;
+                if held && !self.in_gesture(ctx) {
+                    // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
+                    self.cancel_gesture(None, CancelReason::Removed);
+                    ctx.request_repaint();
+                }
+                return Err(refusal);
+            }
         }
         Ok(())
     }

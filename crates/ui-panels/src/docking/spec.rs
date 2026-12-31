@@ -1,10 +1,10 @@
 //! `PanelSpec`: what the dock asks of a panel before it shows its body.
 
 use super::DockSizes;
-use crate::contract::SizeLimits;
+use crate::contract::{Pad, SizeLimits};
 use crate::primitives::IconSpec;
 use crate::rails::RailDensity;
-use crate::runtime::commands::CommandRef;
+use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
 use craft_host::target::WindowKind;
 use craft_theme::Srgba;
@@ -76,6 +76,7 @@ pub enum FlyoutHeight {
 #[non_exhaustive]
 pub struct DockGrid {
     widths: GridWidths,
+    rail: bool,
     /// The most columns the content fills, its cell count: more steps show it no wider.
     pub most: u16,
 }
@@ -93,17 +94,23 @@ enum GridWidths {
 impl DockGrid {
     /// A grid `first` wide at one column, `step` wider for each further column, up to `most` columns.
     pub const fn new(first: f32, step: f32, most: u16) -> Self {
-        DockGrid { widths: GridWidths::Content { first, step }, most }
+        DockGrid { widths: GridWidths::Content { first, step }, rail: false, most }
     }
 
     /// The grid of a tool rail of `cells` cells: a rail button and the control padding on both sides at one column,
     /// a button and the tight gap for each further column, in the style the dock shows it in.
     pub fn rail(cells: usize) -> Self {
-        DockGrid { widths: GridWidths::Rail(RailDensity::Regular), most: u16::try_from(cells).unwrap_or(u16::MAX).max(1) }
+        DockGrid { widths: GridWidths::Rail(RailDensity::Regular), rail: true, most: u16::try_from(cells).unwrap_or(u16::MAX).max(1) }
+    }
+
+    /// Whether the grid lays out a tool rail's icons, including after its widths are resolved.
+    pub(crate) fn is_rail(self) -> bool {
+        self.rail
     }
 
     /// A [`rail`](Self::rail) grid whose cells are the buttons of a rail at `density`, as the rail shows them
-    /// ([`ToolRail::density`](crate::rails::ToolRail::density)); a content grid is left as it is.
+    /// ([`ToolRail::density`](crate::rails::ToolRail::density)); a content grid or an already resolved rail is left as
+    /// it is. The grid keeps its rail identity.
     #[must_use]
     pub fn density(mut self, density: RailDensity) -> Self {
         if let GridWidths::Rail(at) = &mut self.widths {
@@ -112,13 +119,23 @@ impl DockGrid {
         self
     }
 
-    /// The grid with its widths in points: a [`rail`](Self::rail) grid takes the rail widths of `sizes`.
-    pub fn resolved(self, sizes: &DockSizes) -> Self {
-        match self.widths {
-            GridWidths::Content { .. } => self,
-            GridWidths::Rail(RailDensity::Regular) => DockGrid::new(sizes.rail_first, sizes.rail_step, self.most),
-            GridWidths::Rail(RailDensity::Dense) => DockGrid::new(sizes.dense_rail_first, sizes.dense_rail_step, self.most),
-        }
+    /// The grid with its widths in points: an unresolved [`rail`](Self::rail) grid takes the rail widths of `sizes`.
+    /// It keeps its rail identity, so the dock keeps a dragged panel's name off its icons.
+    pub fn resolved(mut self, sizes: &DockSizes) -> Self {
+        self.widths = match self.widths {
+            GridWidths::Content { .. } => self.widths,
+            GridWidths::Rail(density) => {
+                let (button, first, step) = if density.is_dense() {
+                    (sizes.dense_rail_button, sizes.dense_rail_first, sizes.dense_rail_step)
+                } else {
+                    (sizes.rail_button, sizes.rail_first, sizes.rail_step)
+                };
+                // Only the button in each cell is scaled: the padding and the gaps keep their size.
+                let grown = density.scale(button) - button;
+                GridWidths::Content { first: first + grown, step: step + grown }
+            }
+        };
+        self
     }
 
     /// The content's width at one column and the width each further column adds; zero for a rail grid not yet
@@ -159,6 +176,17 @@ impl DockGrid {
         let most = self.most.max(1);
         (1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
     }
+
+    /// The fewest columns more than `steps` at which `height`, the content's height at a width
+    /// ([`width`](Self::width)), fits `room`; the most columns when none fits. The height need not fall as the width
+    /// grows, so counts at or below `steps` are not tried.
+    pub fn steps_above_for_height(self, steps: u16, room: f32, mut height: impl FnMut(f32) -> f32) -> u16 {
+        let most = self.most.max(1);
+        if steps >= most {
+            return most;
+        }
+        (steps + 1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
+    }
 }
 
 /// How far a width or height may pass the room and still fit it: the rounding of laid-out sizes.
@@ -167,8 +195,9 @@ const WIDTH_SLACK: f32 = 0.5;
 /// A document a panel shows (a composition in a Timeline): a tab of the panel's group after the group's panel tabs,
 /// whichever panel the group shows. Picking the tab shows the panel and reports
 /// [`DockEvent::DocumentPicked`](super::DockEvent::DocumentPicked); its close button and a middle click report
-/// [`DockEvent::DocumentClosed`](super::DockEvent::DocumentClosed). The host opens, shows and closes documents by editing
-/// the panel's spec; the dock never changes them. A document tab is not dragged and takes no tab drop.
+/// [`DockEvent::DocumentClosed`](super::DockEvent::DocumentClosed); dragging it among the panel's other documents reports
+/// [`DockEvent::DocumentMoved`](super::DockEvent::DocumentMoved). The host opens, shows, orders and closes documents by
+/// editing the panel's spec; the dock never changes them. A document tab is not torn off and takes no panel tab drop.
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct PanelDocument {
@@ -224,15 +253,45 @@ pub struct PanelSpec {
     pub icon: Option<IconSpec<'static>>,
     /// Body size limits.
     pub limits: SizeLimits,
+    /// Padding around a dock group's panel body. Defaults to [`Pad::Regular`]. Document and
+    /// [host](Self::host_body) bodies always use the whole body. Headers keep their own insets.
+    pub body_pad: Pad,
+    /// The panel's group is at least as wide as it measures at its least (`Proposal::Min`) with the panel shown, its
+    /// padding included, on top of [`limits`](Self::limits): a dock area keeps a split, a dock column and a floating
+    /// window holding the panel at least that wide, so the floor follows the body's content and the tokens it lays out
+    /// with. The area measures the group once more in each pass that runs it as a dock group with the panel in front (a
+    /// pass that replays a kept view keeps the width measured before), and applies the width from the next pass. It
+    /// does not measure a minimized group, a group the host's `group_view` shows, or a `host_body` panel, whose
+    /// measuring run takes the size it last took. A stepped column (one with steps and a valid panel
+    /// [`grid`](Self::grid)) takes the widths of its steps and not the limits, so the measured width does not change it
+    /// either.
+    pub least_width_from_content: bool,
     /// How the panel's group sizes itself in a dock column until the user resizes it, and under
     /// [`FlyoutHeight::Docked`] the least height of its flyout. `None` shares the column's free height with the
     /// column's last open group, which fills it, and with the other groups that have none.
     pub heights: Option<DockHeights>,
     /// How tall the panel's flyout opens: at least its docked default height, or as tall as its body measures.
     pub flyout_height: FlyoutHeight,
+    /// How much taller than its body measures the panel's flyout may be made, for a body that uses only so much more
+    /// (a Color panel's ramp): a taller height the user gave the group, or one saved, shows at that limit while the
+    /// panel is the one its group shows. `None` has no limit: a list uses any height.
+    pub flyout_growth: Option<f32>,
+    /// The least width the panel's flyout opens with, in points, for a body that needs more than its column of icons
+    /// asks for when expanded. It applies while the panel is the one the flyout shows and until the user sizes the
+    /// group's flyout, and is held to the most width of the panel's [`limits`](Self::limits). The flyout of a panel that
+    /// asks is also at least the least width of those limits, both when it opens and after the user sizes it: when that
+    /// least width is wider, it wins over the ask. `None`, like a width that is not a positive finite number, asks for
+    /// none: the flyout opens with the column's expanded width, and the user can size it down to the dock's least width.
+    pub flyout_width: Option<f32>,
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.
     pub float_size: Option<Vec2>,
+    /// The panel's floating window is as wide and as tall as its body measures (`Proposal::Ideal`), its title row
+    /// above, at most the float area's size, and its edges do not resize it: a window of controls laid out once (a
+    /// plugin editor), at least as wide as the panel's [`limits`](Self::limits) ask. It applies while every panel of
+    /// the window has it. The body is measured in each pass that shows the window, so the window follows its content,
+    /// at the place it keeps.
+    pub float_fits_content: bool,
     /// Whether the panel's floating window may be an OS window of its own. A panel that disallows it keeps its
     /// window in the main window.
     pub allow_native: bool,
@@ -242,6 +301,13 @@ pub struct PanelSpec {
     /// What an OS window holding the panel is for. A window holding any `WindowKind::Document` panel is a document
     /// window; the rest are tool windows.
     pub window_kind: WindowKind,
+    /// A floating window that holds only such panels shows a compact title band: Close and the column's arrow on one
+    /// line with no rule under it, and before them the grip mark while the band has room for it. The band moves the
+    /// window and opens its menu as a title row does. A tool rail (a panel with a [`grid`](Self::grid)) that is the only
+    /// group of such a window, in a column with steps (`Column::steps`), which the window fits to the rail's rows, shows
+    /// no grip strip of its own while the band shows the grip mark: the window is then the band and the rail's rows. In a
+    /// band too narrow for the mark, the rail keeps its grip strip, which moves the window.
+    pub compact_window: bool,
     /// The panel is a document canvas: its group shows it without the tab and side drops of a panel group, and the
     /// host draws it with `DockPanels::group_view`.
     pub canvas: bool,
@@ -254,6 +320,13 @@ pub struct PanelSpec {
     /// The panel has a footer pinned under its body, which `DockPanels::footer` fills: it stays in view while the
     /// body scrolls.
     pub footer: bool,
+    /// The panel has a strip pinned above its body, which `DockPanels::strip` fills (a strip of jump tabs over the
+    /// body's sections): it stays in view while the body scrolls. The group then scrolls the body itself, so the body
+    /// shows no scrolling container of its own, and the strip reads the body's scroll from its context.
+    pub strip: bool,
+    /// Centers the title and shows the panel menu at the reading start when
+    /// [`DockConfig::titled_headers`](super::DockConfig::titled_headers) is enabled.
+    pub menu_at_start: bool,
     /// A number after the panel's name on its tab, in faint type and in its accessible name ("Comments, 3"): what
     /// the panel lists.
     pub count: Option<usize>,
@@ -265,6 +338,10 @@ pub struct PanelSpec {
     pub swatch: Option<Option<Srgba>>,
     /// The documents the panel shows, as tabs of its group after the panel tabs ([`PanelDocument`]).
     pub documents: Vec<PanelDocument>,
+    /// The panel shows no tab while it is alone in its group: the host's items in the group's header already name what
+    /// it shows (a timeline's sequence tabs). The group is still dragged by its header's empty room, and among other
+    /// panels the tab shows, as it is how the panel is reached.
+    pub hide_lone_tab: bool,
     /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
     /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style
     /// of the `Ui` the dock was shown in, so the code lays out as it does outside the dock, and runs them once per pass,
@@ -272,6 +349,9 @@ pub struct PanelSpec {
     /// the group's spacing, which framework components expect. An app moves onto the framework panel by panel by
     /// clearing it on each panel it ports.
     pub host_body: bool,
+    /// The command scope the panel's body is an instance of: the scope's bindings match while focus is inside the
+    /// body, as they do inside any container of the scope. `None` leaves the body in its group's scope.
+    pub command_scope: Option<CommandScope>,
 }
 
 impl PanelSpec {
@@ -281,22 +361,52 @@ impl PanelSpec {
             label: label.into(),
             icon: None,
             limits: SizeLimits::default(),
+            body_pad: Pad::Regular,
+            least_width_from_content: false,
             heights: None,
             flyout_height: FlyoutHeight::Docked,
+            flyout_growth: None,
+            flyout_width: None,
             float_size: None,
+            float_fits_content: false,
             allow_native: true,
             allow_float_resize: true,
             window_kind: WindowKind::Tool,
+            compact_window: false,
             canvas: false,
             grid: None,
             command: None,
             footer: false,
+            strip: false,
+            menu_at_start: false,
             count: None,
             caption: None,
             swatch: None,
             documents: Vec::new(),
+            hide_lone_tab: false,
             host_body: false,
+            command_scope: None,
         }
+    }
+
+    /// Centers the title and puts the panel menu at the reading start when
+    /// [`DockConfig::titled_headers`](super::DockConfig::titled_headers) is enabled.
+    #[must_use]
+    pub fn menu_at_start(mut self) -> Self {
+        self.menu_at_start = true;
+        self
+    }
+
+    /// The icon the panel shows in a collapsed column: its own, or the first letter of its name in a box.
+    pub(crate) fn column_icon(&self) -> IconSpec<'static> {
+        self.icon.clone().unwrap_or_else(|| IconSpec::initial(self.label.as_str()))
+    }
+
+    /// The command scope the panel's body is an instance of.
+    #[must_use]
+    pub fn command_scope(mut self, scope: Option<CommandScope>) -> Self {
+        self.command_scope = scope;
+        self
     }
 
     /// Shows `n` after the panel's name on its tab.
@@ -327,10 +437,24 @@ impl PanelSpec {
         self
     }
 
+    /// Whether the panel shows no tab while it is alone in its group.
+    #[must_use]
+    pub fn hide_lone_tab(mut self, hide: bool) -> Self {
+        self.hide_lone_tab = hide;
+        self
+    }
+
     /// The panel has a footer pinned under its body, which `DockPanels::footer` fills.
     #[must_use]
     pub fn footer(mut self) -> Self {
         self.footer = true;
+        self
+    }
+
+    /// The panel has a strip pinned above its body, which `DockPanels::strip` fills, and its group scrolls the body.
+    #[must_use]
+    pub fn strip(mut self) -> Self {
+        self.strip = true;
         self
     }
 
@@ -362,6 +486,20 @@ impl PanelSpec {
         self
     }
 
+    /// Insets the panel body by `pad`, including when the dock measures its content.
+    #[must_use]
+    pub fn body_pad(mut self, pad: Pad) -> Self {
+        self.body_pad = pad;
+        self
+    }
+
+    /// Sets the field `least_width_from_content`: the panel's group is at least as wide as it measures at its least.
+    #[must_use]
+    pub fn least_width_from_content(mut self) -> Self {
+        self.least_width_from_content = true;
+        self
+    }
+
     /// The heights the panel asks for in a dock column.
     #[must_use]
     pub fn heights(mut self, heights: DockHeights) -> Self {
@@ -376,10 +514,34 @@ impl PanelSpec {
         self
     }
 
+    /// How much taller than its body measures the panel's flyout may be made, in points. A non-finite or negative
+    /// growth sets no limit.
+    #[must_use]
+    pub fn flyout_growth(mut self, growth: f32) -> Self {
+        self.flyout_growth = (growth.is_finite() && growth >= 0.0).then_some(growth);
+        self
+    }
+
+    /// The least width the panel's flyout opens with, in points, until the user sizes it, held to the most width of the
+    /// panel's [`limits`](Self::limits); their least width wins when it is wider. A width that is not a positive finite
+    /// number asks for none.
+    #[must_use]
+    pub fn flyout_width(mut self, width: f32) -> Self {
+        self.flyout_width = (width.is_finite() && width > 0.0).then_some(width);
+        self
+    }
+
     /// The size the panel floats at.
     #[must_use]
     pub fn float_size(mut self, size: Vec2) -> Self {
         self.float_size = Some(size);
+        self
+    }
+
+    /// Sets the field `float_fits_content`: the panel's floating window is its body's size and does not resize.
+    #[must_use]
+    pub fn float_fits_content(mut self) -> Self {
+        self.float_fits_content = true;
         self
     }
 
@@ -394,6 +556,13 @@ impl PanelSpec {
     #[must_use]
     pub fn window_kind(mut self, kind: WindowKind) -> Self {
         self.window_kind = kind;
+        self
+    }
+
+    /// A floating window holding only such panels shows a compact title band ([`compact_window`](Self::compact_window)).
+    #[must_use]
+    pub fn compact_window(mut self) -> Self {
+        self.compact_window = true;
         self
     }
 

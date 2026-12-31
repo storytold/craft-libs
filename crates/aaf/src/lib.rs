@@ -15,14 +15,18 @@
 //! Clean-room: written from the public specifications only (AMWA *AAF Object Specification* v1.1,
 //! *AAF Low-Level Container Specification* v1.0.1, *AAF Edit Protocol* v1.0, SMPTE RP 224 / RP 210
 //! labels; Avid *OMF Interchange Specification* 2.0, Apple *Bento Specification* 1.0d5). No file
-//! I/O: documents are bytes and media references are strings.
+//! implicit file I/O: documents are bytes or a caller-supplied seekable reader, and media references are strings.
 //!
 //! Input is untrusted: a damaged or crafted file gives an [`Error`] or a [`Report`] entry, never
 //! a panic, a hang or an allocation sized by a count in the file.
 #![warn(missing_docs)]
 
 pub mod aaf;
+mod grouped;
+#[cfg(test)]
+mod growth_tests;
 pub mod model;
+mod names;
 pub mod omf;
 mod pcm;
 #[cfg(test)]
@@ -57,6 +61,17 @@ pub enum Error {
 
 /// `Result` with this crate's [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The (0-based) channel of a sound file with `file_channels` channels that a slot of its file mob gives, or `None` for
+/// all of them. `sound_slots` is the number of sound slots of the mob, `physical` the slot's physical track, which counts
+/// channels from one, and `id` the slot's or track's id, which counts without one.
+///
+/// The only slot of a mob has one channel when its physical track is one of the later channels. With the first, or
+/// without a physical track, it has the whole file: files that other programs write number that slot 1 too.
+fn channel_of_slot(file_channels: u32, sound_slots: usize, physical: Option<u32>, id: u32) -> Option<u32> {
+    let is_later = physical.is_some_and(|track| (2..=file_channels).contains(&track));
+    (file_channels > 1 && (sound_slots > 1 || is_later)).then(|| physical.unwrap_or(id).saturating_sub(1).min(file_channels - 1))
+}
 
 /// Who a written file says made it (the AAF `Identification` object, the OMF `IDNT` object).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

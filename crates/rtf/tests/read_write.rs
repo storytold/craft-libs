@@ -157,6 +157,12 @@ fn code_pages() {
     assert_eq!(text(rtf), "α б ł α α");
 }
 
+#[test]
+fn the_oem_font_charset_decodes_multilingual_dos_text() {
+    let rtf = br"{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset255 OEM;}{\f1\fcharset254 PC;}{\f2\fcharset255\cpg437 Named;}{\f3\cpg437\fcharset255 Other;}}\'9b\f1\'9b\f2\'9b\f3\'9b}";
+    assert_eq!(text(rtf), "ø¢¢¢");
+}
+
 /// A symbol font (`\fcharset2`: Symbol, Wingdings) has no letters: a byte from 0x80 is the font's
 /// own code, U+F000 + the byte, whatever the document's code page.
 #[test]
@@ -447,4 +453,29 @@ fn damaged_files_do_not_panic() {
             let _ = read(&damaged);
         }
     }
+}
+
+/// Whether a table runs right to left after an RTF round trip through the word model (RTF 1.9.1
+/// `\taprtl`, "Table direction is right to left").
+#[cfg(feature = "doc")]
+fn reopened_rtl(rtl: bool) -> bool {
+    use craft_wordmodel::{Block, Document, Table};
+    let mut doc = Document::from_text("");
+    let mut t = Table::new(2, 3, 400.0);
+    t.props.bidi_visual = rtl;
+    doc.body.push(std::sync::Arc::new(Block::Table(t)));
+    let back = craft_rtf::doc::import(craft_rtf::doc::export(&doc).as_bytes()).unwrap();
+    back.body.iter().find_map(|b| b.as_table()).expect("a table").props.bidi_visual
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_right_to_left_table_stays_right_to_left() {
+    assert!(reopened_rtl(true));
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_left_to_right_table_stays_left_to_right() {
+    assert!(!reopened_rtl(false));
 }

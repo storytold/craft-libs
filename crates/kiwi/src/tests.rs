@@ -320,10 +320,18 @@ fn a_wide_schema_decodes_without_a_scan_per_field() {
             w.var_uint(i);
         }
     }
-    let started = std::time::Instant::now();
+    let comparisons = || super::ID_COMPARISONS.with(std::cell::Cell::get);
+    super::ID_COMPARISONS.with(|n| n.set(0));
     let sc = Schema::decode(&w.0).unwrap();
     assert_eq!(sc.defs.iter().map(|d| d.fields.len()).sum::<usize>(), 200_000);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    // A set compares a new id with the few ids that share its hash bucket, not with every earlier
+    // one: fewer comparisons than fields, where a scan makes about 10 000 per field.
+    assert!(comparisons() < 200_000, "{} id comparisons", comparisons());
+    // The text form checks its ids the same way.
+    let text = format!("message M {}", (0..super::MAX_FIELDS).map(|i| format!("bool f{i}")).collect::<Vec<_>>().join(", "));
+    super::ID_COMPARISONS.with(|n| n.set(0));
+    assert_eq!(Schema::parse(&text).unwrap().defs[0].fields.len(), super::MAX_FIELDS);
+    assert!(comparisons() < super::MAX_FIELDS, "{} id comparisons", comparisons());
     // A repeated id is still refused.
     let mut w = encode::Writer::default();
     w.var_uint(1);

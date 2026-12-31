@@ -7,13 +7,15 @@ use std::sync::Arc;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CancelReason, CanvasView, PartKey, PointerButton};
 use craft_ui::canvas::{
-    Canvas, CanvasScrollbars, CanvasTool, NavigationOptions, RotateView, Rulers, ScrollBounds, ShownBars, ToolAction, ToolContext, ToolHost,
-    ToolPath, ToolPointer, ViewTarget, canvas_space, tool_pass,
+    Canvas, CanvasScrollbars, CanvasTool, CoveredEdges, NavigationOptions, RotateView, RotateViewStyle, Rulers, ScrollBounds, ScrollbarsStyle,
+    ShownBars, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, THUMB};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::Adjust;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::slop;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Pos2, Rect, Shape, Vec2, pos2, vec2};
@@ -300,13 +302,48 @@ fn track(fixture: &Fixture, axis: Axis) -> Rect {
     bars.into_iter().map(|bar| bar.rect).find(along).expect("the bars show both tracks")
 }
 
+/// Assistive technology sets a bar's number, the start of what shows, and the view scrolls along that bar alone, inside
+/// the document. A request on either bar is dropped while its thumb is held.
+#[trial]
+fn a_set_value_request_on_a_bar_scrolls_the_view_along_it() {
+    let (mut fixture, view, _) = bars_rig(None);
+    let start = view.get();
+    let bars = fixture.by_role(Role::SCROLL_BAR);
+    let vertical = *bars.iter().find(|bar| bar.rect.height() > bar.rect.width()).expect("the vertical bar");
+    let horizontal = *bars.iter().find(|bar| bar.rect.width() > bar.rect.height()).expect("the horizontal bar");
+    let shown = |fixture: &Fixture| fixture.tree().numeric_of(vertical.node).expect("the bar has a range");
+    let most = *shown(&fixture).range.end();
+    assert!(most > 100.0, "the document is longer than the view: {most}");
+    for (asked, expected) in [(100.0, 100.0), (most * 2.0, most), (-5.0, 0.0)] {
+        fixture.access(AccessActionKind::SetValue(asked), &vertical).settle();
+        let value = shown(&fixture).value.expect("the bar has a position");
+        assert!((value - expected).abs() < 0.5, "{asked}: {value}, expected {expected}");
+        assert!((view.get().center.x - start.center.x).abs() < 1e-6 && view.get().zoom == start.zoom, "{:?}", view.get());
+    }
+
+    let before = view.get();
+    let position = shown(&fixture).value.expect("the bar has a position");
+    fixture.access(AccessActionKind::SetValue(position), &vertical).settle();
+    assert_eq!(view.get(), before);
+
+    let threshold = slop(fixture.ctx());
+    fixture.drag_hold_at(grip(vertical.rect, Axis::Y, threshold), Vec2::new(0.0, 3.0 * threshold));
+    let held = view.get();
+    fixture.access(AccessActionKind::SetValue(most), &vertical).settle();
+    assert_eq!(view.get(), held, "a request while the thumb is dragged is dropped");
+    let across = *fixture.tree().numeric_of(horizontal.node).expect("the horizontal bar has a range").range.end();
+    assert!(across > 100.0, "the document is wider than the view: {across}");
+    fixture.access(AccessActionKind::SetValue(across), &horizontal).settle();
+    assert_eq!(view.get(), held, "and so is one on the other bar");
+}
+
 /// Where a thumb at the start of the track `track` along `axis` is gripped: a little past the track's start.
 fn grip(track: Rect, axis: Axis, slop: f32) -> Pos2 {
     if axis == Axis::Y { track.center_top() + Vec2::new(0.0, slop) } else { track.left_center() + Vec2::new(slop, 0.0) }
 }
 
 #[trial]
-fn a_track_press_pages_one_screen_and_a_press_beside_the_bar_does_not() {
+fn a_track_press_pages_with_overlap_and_a_press_beside_the_bar_does_not() {
     let (mut fixture, view, dragging) = bars_rig(None);
     let start = view.get();
     let bar = track(&fixture, Axis::Y);
@@ -315,8 +352,8 @@ fn a_track_press_pages_one_screen_and_a_press_beside_the_bar_does_not() {
     dragging.borrow_mut().clear();
     fixture.click_at(below_thumb);
     let paged = view.get();
-    let screen = f64::from(VIEW.height()) / start.zoom;
-    assert!((paged.center.y - start.center.y - screen).abs() < 0.5, "a track press pages one screen down: {start:?} -> {paged:?}");
+    let page = f64::from(VIEW.height() - 16.0) / start.zoom;
+    assert!((paged.center.y - start.center.y - page).abs() < 0.5, "a track press pages down with overlap: {start:?} -> {paged:?}");
     assert_eq!(paged.center.x, start.center.x, "and not sideways");
     assert!(dragging.borrow().iter().all(Option::is_none), "a page press is no thumb drag");
 
@@ -413,6 +450,65 @@ fn large_document_scrollbars(chrome: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
     });
     fixture.room(vec2(760.0, 560.0)).settle();
     (fixture, view)
+}
+
+/// The bar parts a #4146 trial presses: the vertical thumb, its track below the thumb, and the down arrow when the
+/// document chrome shows one.
+const BAR_PARTS: [&str; 3] = ["thumb", "track", "arrow"];
+
+/// Large document scroll bars with `part` pressed and released and the pointer then moved over the canvas, or `None`
+/// for an arrow without the document chrome.
+fn after_bar_press(chrome: bool, part: &str) -> Option<(Fixture, Rc<Cell<CanvasView>>)> {
+    let (mut fixture, view) = large_document_scrollbars(chrome);
+    let track = fixture.by_label("Vertical scroll bar").expect("the vertical track").rect;
+    let at = match part {
+        "thumb" => track.center(),
+        "track" => pos2(track.center().x, track.bottom() - 4.0),
+        _ => fixture.by_label("Scroll down")?.center(),
+    };
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    let canvas = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(canvas)]).settle();
+    Some((fixture, view))
+}
+
+/// #4146: after a press on a bar's thumb, track or arrow, the wheel over the canvas still scrolls and zooms the view.
+#[trial]
+fn after_a_bar_press_the_wheel_over_the_canvas_still_scrolls_and_zooms() {
+    for chrome in [false, true] {
+        for part in BAR_PARTS {
+            let Some((mut fixture, view)) = after_bar_press(chrome, part) else { continue };
+            let before = view.get();
+            fixture.frame(vec![pointer::wheel(-30.0)]).settle();
+            let scrolled = view.get();
+            assert!(scrolled.center.y > before.center.y, "chrome {chrome}, {part}: the wheel scrolls the canvas: {before:?} -> {scrolled:?}");
+
+            fixture.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::ALT,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            fixture.settle();
+            let zoomed = view.get();
+            assert!(zoomed.zoom > scrolled.zoom, "chrome {chrome}, {part}: Alt + wheel zooms the canvas: {scrolled:?} -> {zoomed:?}");
+        }
+    }
+}
+
+/// #4146: after a press on a bar's thumb, track or arrow, Page Down still pages the canvas.
+#[trial]
+fn after_a_bar_press_page_down_still_pages_the_canvas() {
+    for chrome in [false, true] {
+        for part in BAR_PARTS {
+            let Some((mut fixture, view)) = after_bar_press(chrome, part) else { continue };
+            let before = view.get();
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+            let paged = view.get();
+            assert!(paged.center.y > before.center.y, "chrome {chrome}, {part}: Page Down pages the canvas: {before:?} -> {paged:?}");
+        }
+    }
 }
 
 /// photocraft#16006: a drag on a thumb moves the view on every pointer move until the release, not only on the first.
@@ -764,4 +860,156 @@ fn the_rotate_view_compass_placed_clear_of_the_bars_is_not_covered_by_them() {
         assert!(room.right() <= vertical.left() + TOLERANCE, "chrome {chrome}: {room:?} reaches the vertical bar {vertical:?}");
         assert!(room.bottom() <= horizontal.top() + TOLERANCE, "chrome {chrome}: {room:?} reaches the horizontal bar {horizontal:?}");
     }
+}
+
+/// Bars thicker than the shared ones and farther from the canvas's edge.
+static THICK_BARS: Adjust<ScrollbarsStyle> = Adjust::new("test.thick-bars", |style, _| {
+    style.look.thickness += 6.0;
+    style.margin += 4.0;
+});
+/// A compass twice as large as the shared one.
+static LARGE_COMPASS: Adjust<RotateViewStyle> = Adjust::new("test.large-compass", |style, _| style.side *= 2.0);
+
+/// The rects a canvas works out before it shows its controls, the room beside the scroll bars and the compass's own,
+/// follow an adjustment of the scope they are asked in.
+#[trial]
+fn the_room_beside_the_bars_and_the_compass_follow_an_adjusted_style() {
+    let rects = |ui: &egui::Ui| {
+        let room = |chrome| CanvasScrollbars::clear_of(ui, DOCUMENT_WINDOW, chrome, ShownBars::Both);
+        [room(false), room(true), RotateView::compass_rect(ui, DOCUMENT_WINDOW)]
+    };
+    let seen = Rc::new(Cell::new([[Rect::NOTHING; 3]; 2]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let plain = rects(ui);
+        let mut adjusted = plain;
+        with_env(ui, |scope| _ = scope.adjust(&THICK_BARS).adjust(&LARGE_COMPASS), |ui| adjusted = rects(ui));
+        out.set([plain, adjusted]);
+    });
+    fixture.settle();
+    let [plain, adjusted] = seen.get();
+    for (at, chrome) in [false, true].into_iter().enumerate() {
+        let taken = plain[at].size() - adjusted[at].size();
+        assert!((taken - Vec2::splat(10.0)).length() < TOLERANCE, "chrome {chrome}: the thicker bars take {taken:?} more");
+    }
+    let (small, large) = (plain[2], adjusted[2]);
+    assert!((large.size() - small.size() * 2.0).length() < TOLERANCE, "{large:?} against {small:?}");
+    assert!((large.right_top() - small.right_top()).length() < TOLERANCE, "the larger compass stays in its corner: {large:?}");
+}
+
+/// A document window's scroll bars cover the view's bottom and right edges ([`ViewTarget::covered`]): the first fit and
+/// the Overscroll-off clamp centre the document in the part of the view they leave, and the view keeps its whole rect,
+/// so the canvas still draws under them.
+#[trial]
+fn covered_edges_keep_a_fitted_and_a_clamped_document_centred_in_what_they_leave() {
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let bars = CoveredEdges::new(0.0, 0.0, 16.0, 16.0);
+    let uncovered = bars.uncovered(room);
+    // The view the canvas leaves for `document`, from `start`, and the rect the document shows in.
+    let settle = |document: Size, start: CanvasView| {
+        let view = Rc::new(Cell::new(start));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let target = ViewTarget::new(document).covered(bars);
+            let output = Canvas::new("Document").document(target).view(given).show_at(ui, room, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.room(room.size()).settle();
+        let view = view.get();
+        let quad = view.quad(DocRect::from_origin_size(Point::ZERO, document));
+        let image = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |rect, &corner| rect.union(Rect::from_min_max(corner, corner)));
+        (view, image)
+    };
+    // The first pass fits a large document on screen.
+    let (fitted, image) = settle(Size::new(3000.0, 3000.0), CanvasView::new(Rect::ZERO, Point::ZERO, 1.0));
+    assert!((fitted.rect.size() - room.size()).length() < TOLERANCE, "the view keeps its whole rect: {:?}", fitted.rect);
+    assert!(uncovered.contains_rect(image), "the fitted document clears the bars: {image:?} in {uncovered:?}");
+    assert!((image.center() - uncovered.center()).length() < 0.5, "and is centred in what they leave: {image:?} in {uncovered:?}");
+    // With Overscroll off, a document smaller than the view is centred in what the bars leave, not under them.
+    let (_, image) = settle(Size::new(200.0, 100.0), CanvasView::new(room, Point::new(-60.0, 140.0), 1.0));
+    assert!((image.center() - uncovered.center()).length() < 0.5, "the clamp centres it in what they leave: {image:?} in {uncovered:?}");
+}
+
+#[trial]
+fn covered_edges_leave_a_view_the_clamp_accepts_where_it_is() {
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let document = Size::new(2000.0, 2000.0);
+    let start = CanvasView::new(room, Point::new(1000.0, 1000.0), 1.0);
+    let view = Rc::new(Cell::new(start));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let given = shown.get();
+        let target = ViewTarget::new(document).covered(CoveredEdges::new(0.0, 0.0, 16.0, 16.0));
+        let output = Canvas::new("Document").document(target).view(given).show_at(ui, room, |_, _| {}).output;
+        shown.set(output.view.unwrap_or(given));
+    });
+    fixture.room(room.size());
+    for _ in 0..5 {
+        fixture.frame(Vec::new());
+    }
+    let center = view.get().center;
+    assert!((center - start.center).hypot() < 1e-6, "a scrolled view inside the document does not drift: {center:?}");
+}
+
+/// Bars that cover the view's bottom and right edges measure the part they leave ([`CanvasScrollbars::covered`]): a
+/// thumb dragged to the end of its track shows the document's far edge clear of the bars, not under them.
+#[trial]
+fn a_thumb_at_its_end_shows_the_document_edge_clear_of_covering_bars() {
+    let document = Size::new(4000.0, 3000.0);
+    let bars = CoveredEdges::new(0.0, 0.0, 16.0, 16.0);
+    let uncovered = bars.uncovered(DOCUMENT_WINDOW);
+    for (label, by) in [("Horizontal scroll bar", vec2(3000.0, 0.0)), ("Vertical scroll bar", vec2(0.0, 3000.0))] {
+        let view = Rc::new(Cell::new(CanvasView::new(DOCUMENT_WINDOW, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+        let observed = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut next = observed.get();
+            let target = ViewTarget::new(document).covered(bars);
+            Canvas::new("Document").document(target).view(next).show_at(ui, DOCUMENT_WINDOW, |_, body| {
+                if let Some(space) = canvas_space(&body.env) {
+                    next = space.view;
+                }
+            });
+            let doc = DocRect::from_origin_size(Point::ZERO, document);
+            let _ = CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), doc).covered(bars).document_chrome().show_at(ui, DOCUMENT_WINDOW);
+            observed.set(next);
+        });
+        fixture.room(vec2(760.0, 560.0)).settle();
+        drag_thumb(&mut fixture, label, by);
+        let corner = view.get().to_screen(Point::new(document.width, document.height));
+        let (edge, clear) = if by.x > 0.0 { (corner.x, uncovered.right()) } else { (corner.y, uncovered.bottom()) };
+        assert!((edge - clear).abs() < 1.0, "{label}: the document's far edge at {edge} meets the bars' edge {clear}");
+    }
+}
+
+/// With Overscroll on, the wheel's limit is measured in the part of the view covering bars leave, as the bars measure
+/// it: scrolled up as far as it goes, the document's top edge stops the bars' thickness higher than with no bars, so
+/// the strip of document left in view is as tall as without them.
+#[trial]
+fn the_wheel_overscroll_limit_keeps_clear_of_covering_bars() {
+    let document = Size::new(4000.0, 3000.0);
+    let top_edge_at_the_limit = |covered: CoveredEdges| {
+        let view = Rc::new(Cell::new(CanvasView::new(DOCUMENT_WINDOW, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut navigation = NavigationOptions::default();
+        navigation.overscroll = true;
+        navigation.animated_zoom = false;
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let target = ViewTarget::new(document).covered(covered);
+            let output = Canvas::new("Document").document(target).view(given).navigation(navigation).show_at(ui, DOCUMENT_WINDOW, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.room(vec2(760.0, 560.0)).settle();
+        fixture.frame(vec![pointer::moved(DOCUMENT_WINDOW.center())]);
+        for _ in 0..40 {
+            fixture.frame(vec![pointer::wheel(400.0)]);
+        }
+        fixture.idle(3);
+        view.get().to_screen(Point::ZERO).y
+    };
+    let bare = top_edge_at_the_limit(CoveredEdges::default());
+    let covered = top_edge_at_the_limit(CoveredEdges::new(0.0, 0.0, 16.0, 16.0));
+    assert!(bare > DOCUMENT_WINDOW.center().y, "the wheel scrolled the document down past the middle: {bare}");
+    assert!((bare - covered - 16.0).abs() < 1.0, "the limit moves up by the bars' 16 points: {bare} without, {covered} with them");
 }

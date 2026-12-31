@@ -43,7 +43,7 @@ pub fn wav_pcm(bytes: &[u8]) -> Option<RawPcm> {
 /// The integer PCM of an AIFF or AIFF-C (`NONE`, `twos`, `sowt`) file, converted to the layout of
 /// [`RawPcm`]: little-endian, and 8-bit samples made unsigned. `None` for anything else.
 pub fn aiff_pcm(bytes: &[u8]) -> Option<RawPcm> {
-    let aiff::AiffParse::Native(layout) = aiff::parse(&Src::Slice(bytes)).ok()? else { return None };
+    let layout = aiff::parse(&Src::Slice(bytes)).ok()??;
     let PcmKind::Int { bytes: width, big_endian, .. } = layout.kind else { return None };
     let stored = stored(bytes, layout.data_start, layout.data_len);
     let mut data = Vec::with_capacity(stored.len());
