@@ -16,7 +16,7 @@ use crate::style::AppIconArt;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
-use craft_window::native::NativeWindow;
+use craft_window::native::{Corners, NativeWindow};
 use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
 use craft_window::system::{HeldButtons, WindowSystem};
@@ -340,6 +340,7 @@ struct BeforeEnd {
     modal_focus: Option<f64>,
     modal_restore: Option<(ViewportId, u64)>,
     modal_opened: Option<u64>,
+    blocked_presses: Vec<Press>,
 }
 
 /// A window raised without the focus.
@@ -821,8 +822,9 @@ pub(crate) struct Record {
     owned: bool,
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,
-    /// The window's X11 window, once it is marked as belonging to the root window ([`native::own_on_x11`]).
+    /// The window's X11 window and its immediate owner once marked ([`native::own_on_x11`]).
     x11_owned: Option<native::OnX11>,
+    x11_owner: Option<native::OnX11>,
     /// The search for the X11 window while it is not marked.
     x11_search: craft_window::native::X11Search,
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
@@ -958,6 +960,8 @@ pub(crate) struct Record {
     native: Option<NativeWindow>,
     /// The pass of the last failed search for the OS window, so the search repeats only every `SEARCH_EVERY` passes.
     searched: Option<u64>,
+    /// The last corner preference accepted by Windows.
+    rounded: Option<Corners>,
     /// The opacity the window was last set to; 1 is opaque.
     opacity: Option<f32>,
     /// Windows keeps an existing palette in place with zero opacity while an inline popup covers it.
@@ -1032,9 +1036,9 @@ impl Record {
         self.has_os_owner && (os == Os::Windows || self.x11_owned.is_some())
     }
 
-    /// X11 tool palettes keep their usual level while the app has focus so they stay above other document windows too.
+    /// X11 palettes and their owned popovers stay above other documents while the app has focus.
     fn stands_at_owner_level(&self, os: Os, away: bool) -> bool {
-        let active_x11_tool = !away && self.x11_owned.is_some() && self.kind == Some(WindowKind::Tool) && self.opener.is_none();
+        let active_x11_tool = !away && self.x11_owned.is_some() && self.kind == Some(WindowKind::Tool) && !self.lifted;
         self.kept_above_owner(os) && !active_x11_tool
     }
 }
@@ -2714,6 +2718,7 @@ fn keep_left_out(ctx: &Context) {
                 modal_focus: shared.modal_focus,
                 modal_restore: shared.modal_restore,
                 modal_opened: shared.modal_opened,
+                blocked_presses: shared.blocked_presses.clone(),
             });
         }
         shared.kept = (shared.shown.clone(), shared.immediate.clone());
@@ -2735,6 +2740,8 @@ pub(crate) fn take_back_left_out(ctx: &Context, discarded: bool) {
             shared.modal_focus = before.modal_focus;
             shared.modal_restore = before.modal_restore;
             shared.modal_opened = before.modal_opened;
+            // The end dropped them with the modal, whose menus they still close.
+            shared.blocked_presses = before.blocked_presses;
         }
         shared.app = before.app;
         // A focus the app gained in a window that did show has activated the system reader.

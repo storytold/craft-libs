@@ -807,6 +807,36 @@ fn damaged_link_single_picture_ignores_a_leading_empty_element() {
 }
 
 #[test]
+fn damaged_link_empty_element_past_the_duration_takes_no_edit_unit() {
+    let mut bytes = build_with_packages(3, prores_like, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+    let picture_at = bytes.windows(16).position(|v| v == PIC_KEY).unwrap();
+    let mut empty = Vec::new();
+    klv(&mut empty, PIC_KEY, &[]);
+    bytes.splice(picture_at..picture_at, empty);
+
+    let file = open(&bytes).unwrap();
+    let track = file.track_of_kind(TrackKind::Picture).unwrap();
+    let picture = &file.tracks[track];
+    assert_eq!(picture.samples.iter().map(|s| (s.pts, s.size > 0)).collect::<Vec<_>>(), [(0, true), (1, true), (2, true)]);
+    for at in 0..3 {
+        assert_eq!(file.read_sample(&bytes, track, at).unwrap(), prores_like(at), "picture {at}");
+    }
+}
+
+#[test]
+fn a_clip_shorter_than_the_essence_keeps_the_slot_of_an_empty_element() {
+    let mut bytes = build_with_packages(3, |i| if i == 1 { Vec::new() } else { prores_like(i) }, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 2, umid(3), 2));
+
+    let file = open(&bytes).unwrap();
+    let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+    assert_eq!(picture.duration, Some(2));
+    assert_eq!(picture.samples.iter().map(|s| (s.pts, s.size > 0)).collect::<Vec<_>>(), [(0, true), (1, false), (2, true)]);
+}
+
+#[test]
 fn damaged_link_empty_picture_slot_is_not_a_seek_target() {
     for empty in [0, 1] {
         for (mpeg, flags) in [(false, &[][..]), (true, &[][..]), (true, &[0xC0; 3][..])] {

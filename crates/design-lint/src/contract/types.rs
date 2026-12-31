@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use syn::{Attribute, Item, ItemImpl, Visibility};
+use syn::{Attribute, Item, ItemImpl, ItemMod, Visibility};
 
 use crate::rules::is_test_attr;
 
@@ -65,12 +65,17 @@ pub(crate) fn file_items(file: &syn::File) -> Vec<&Item> {
 
 /// Every item of the list, inline modules included; test code is left out.
 pub(crate) fn flat_items<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<&'a Item> {
+    flat_items_in(items, &|_| true)
+}
+
+/// [`flat_items`] without what the inline modules `enter` refuses hold.
+pub(crate) fn flat_items_in<'a>(items: impl IntoIterator<Item = &'a Item>, enter: &dyn Fn(&ItemMod) -> bool) -> Vec<&'a Item> {
     let mut out = Vec::new();
-    walk(items, &mut out);
+    walk(items, enter, &mut out);
     out
 }
 
-fn walk<'a>(items: impl IntoIterator<Item = &'a Item>, out: &mut Vec<&'a Item>) {
+fn walk<'a>(items: impl IntoIterator<Item = &'a Item>, enter: &dyn Fn(&ItemMod) -> bool, out: &mut Vec<&'a Item>) {
     for item in items {
         if attrs_of(item).iter().any(is_test_attr) {
             continue;
@@ -78,8 +83,9 @@ fn walk<'a>(items: impl IntoIterator<Item = &'a Item>, out: &mut Vec<&'a Item>) 
         out.push(item);
         if let Item::Mod(m) = item
             && let Some((_, inner)) = &m.content
+            && enter(m)
         {
-            walk(inner, out);
+            walk(inner, enter, out);
         }
     }
 }

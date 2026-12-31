@@ -1,7 +1,7 @@
 //! Draft records: written on the timer, read back by the next run with the source, stamp, base and draft they held.
 
 use crate::fixtures::library_session;
-use craft_host::{InlineJobs, Jobs, ManualJobs, NoPickFiles};
+use craft_host::{FileError, Files, InlineJobs, Jobs, ManualJobs, NoPickFiles, PendingPick, PickId, PickRequest, Picked, WriteIntent};
 use craft_settings::{DiskFiles, SettingsFiles};
 use craft_theme::edit::{Edit, PinSlot};
 use craft_theme::{ColorToken, Mode, Rgba};
@@ -47,6 +47,43 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     assert!(written.contains("kept by every write"), "an unknown key of the loaded file survives the write: {written}");
 }
 
+/// The file system, on which no file may be read.
+#[derive(Default)]
+struct DeniedReads(NoPickFiles);
+
+impl Files for DeniedReads {
+    fn pick(&self, request: PickRequest) -> PickId {
+        self.0.pick(request)
+    }
+    fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.0.take_answer(id)
+    }
+    fn forget(&self, id: PickId) {
+        self.0.forget(id);
+    }
+    fn pending_pick(&self) -> Option<PendingPick> {
+        self.0.pending_pick()
+    }
+    fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        Err(FileError::PermissionDenied(path.to_owned()))
+    }
+    fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
+        self.0.write(path, bytes, intent)
+    }
+    fn last_folder(&self, purpose: &str) -> Option<PathBuf> {
+        self.0.last_folder(purpose)
+    }
+    fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
+        self.0.save(request, bytes)
+    }
+    fn can_pick(&self) -> bool {
+        self.0.can_pick()
+    }
+    fn browser_saves(&self) -> bool {
+        self.0.browser_saves()
+    }
+}
+
 /// A record in the recovery folder that cannot be read is noted and stays for a later restore. One that another window of
 /// the app removed since the folder was listed is no fault.
 #[trial]
@@ -55,20 +92,9 @@ fn a_restore_notes_a_draft_file_it_cannot_read() {
     let mut sessions = Sessions::default();
     sessions.open(library_session()).edit(panel(70)).unwrap();
     Drafts::open(dir.path()).unwrap().flush(&sessions);
-    let record = |entry: io::Result<std::fs::DirEntry>| {
-        let path = entry.unwrap().path();
-        (path.extension() == Some(craft_theme_editor::drafts::EXTENSION.as_ref())).then_some(path)
-    };
-    let record = std::fs::read_dir(dir.path()).unwrap().find_map(record).expect("the draft's record");
-    let aside = dir.path().join("aside");
-    std::fs::rename(&record, &aside).unwrap();
-    // Reading a folder as a file fails on every system.
-    std::fs::create_dir(&record).unwrap();
     let mut drafts = Drafts::open(dir.path()).unwrap();
-    assert!(drafts.restore(&NoPickFiles::default()).is_empty(), "the record cannot be read");
+    assert!(drafts.restore(&DeniedReads::default()).is_empty(), "the record cannot be read");
     assert!(drafts.take_note().is_some(), "the failed read is noted");
-    std::fs::remove_dir(&record).unwrap();
-    std::fs::rename(&aside, &record).unwrap();
     assert!(drafts.restore(&craft_host::ScriptedFiles::default()).is_empty(), "a file service that does not find the record");
     assert_eq!(drafts.take_note(), None, "a record that is gone is not noted");
     assert_eq!(drafts.restore(&NoPickFiles::default()).len(), 1, "a later restore brings the draft back");

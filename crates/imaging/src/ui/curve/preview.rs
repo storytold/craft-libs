@@ -14,11 +14,14 @@ use egui::{Rect, Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CurvePreviewStyle {
+    /// The least size. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
-    look: PlotLook,
+    pub metrics: Metrics,
+    /// The plot: its frame, the diagonal and the curve in its channel's colour, and a contour thumbnail's, which has a
+    /// `pad` of its own. A preview has no histogram and one curve.
+    pub look: PlotLook,
     /// The side of the preview.
-    side: f32,
+    pub side: f32,
 }
 
 /// A curve drawn read-only: the plot, the quarter grid, the diagonal and the curve in its channel colour, without

@@ -298,7 +298,14 @@ impl AccessTree {
     pub fn numeric_of(&self, key: NodeKey) -> Option<Numeric> {
         let node = self.lookup(NodeId(key.0))?;
         let range = node.min_numeric_value()?..=node.max_numeric_value()?;
-        Some(Numeric { value: node.numeric_value(), range, step: node.numeric_value_step(), wraps: false, text: node.value().map(str::to_owned) })
+        Some(Numeric {
+            value: node.numeric_value(),
+            range,
+            step: node.numeric_value_step(),
+            wraps: false,
+            text: node.value().map(str::to_owned),
+            settable: node.supports_action(Action::SetValue),
+        })
     }
 
     /// Whether the node of `id` is reported as disabled.

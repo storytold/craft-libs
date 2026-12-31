@@ -7,7 +7,7 @@ use craft_ui::primitives::{IconSpec, PaintShape};
 use craft_ui::runtime::access::PopupKind;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, Variant};
+use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, Variant, held};
 use egui::{Pos2, Rect, Response, Vec2};
 
 /// The radius of the dot on the Filters button, as a share of the button's height.
@@ -16,11 +16,18 @@ const DOT_IN_CONTROL: f32 = 0.1;
 /// The style of the Filters button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct FiltersButtonStyle {
+pub struct FiltersButtonStyle {
+    /// The padding around the button and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    dot: StyleColor,
-    radius: f32,
+    pub metrics: Metrics,
+    /// The dot that shows while a filter is on.
+    pub dot: StyleColor,
+    /// The radius of the dot, whose middle stands two radii from the button's top and end edges. The dot is drawn at most
+    /// half as high as the button.
+    pub radius: f32,
+    /// The dot's radius by the tokens.
+    #[style(closed = "it is what `radius` starts from, which tells a dot an adjustment made larger")]
+    own_radius: f32,
 }
 
 /// The button that opens the filters, with a dot at its top reading-end corner while a filter is on. Its tooltip, which
@@ -78,7 +85,8 @@ impl Component for FiltersButton {
     type Output = FiltersOut;
 
     fn style(cx: &StyleCx<'_>, _: FiltersButtonStyleKey) -> FiltersButtonStyle {
-        FiltersButtonStyle { metrics: Metrics::new(), dot: cx.color(cx.tokens.color.accent.indicator), radius: cx.control().height * DOT_IN_CONTROL }
+        let radius = cx.control().height * DOT_IN_CONTROL;
+        FiltersButtonStyle { metrics: Metrics::new(), dot: cx.color(cx.tokens.color.accent.indicator), radius, own_radius: radius }
     }
 
     fn sense(&self) -> Sense {
@@ -86,16 +94,18 @@ impl Component for FiltersButton {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.child("button", &mut self.button(), Proposal::Ideal)
+        cx.built_child("button", self.button(), Proposal::Ideal)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let out = ui.child("button", cx.rect, self.button());
+        let rect = cx.content_rect;
+        let out = ui.child("button", rect, self.button());
         self.pressed = clicked(&out.response);
         if self.on.is_some() {
-            let (radius, inset) = (cx.style.radius, 2.0 * cx.style.radius);
-            let x = if cx.flow.is_rtl() { cx.rect.left() + inset } else { cx.rect.right() - inset };
-            ui.draw().fill(&PaintShape::Circle(Pos2::new(x, cx.rect.top() + inset), radius), cx.style.dot);
+            let radius = held(cx.style.radius, cx.style.own_radius, rect.width().min(rect.height()) / 4.0);
+            let inset = 2.0 * radius;
+            let x = if cx.flow.is_rtl() { rect.left() + inset } else { rect.right() - inset };
+            ui.draw().fill(&PaintShape::Circle(Pos2::new(x, rect.top() + inset), radius), cx.style.dot);
         }
     }
 
@@ -107,10 +117,12 @@ impl Component for FiltersButton {
 /// The style of the download card's answers.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct ConsentAnswersStyle {
+pub struct ConsentAnswersStyle {
+    /// The padding around the answers and the least size. `gap` spaces the answers.
     #[style(metrics)]
-    metrics: Metrics,
-    gap: f32,
+    pub metrics: Metrics,
+    /// Space between the two answers, side by side or one over the other.
+    pub gap: f32,
 }
 
 /// Not Now and Allow Downloads at the reading end of the download card, one over the other where the card is too narrow
@@ -159,8 +171,8 @@ impl ConsentAnswers {
     }
 
     fn sizes(&self, cx: &MeasureCx<'_, Self>) -> [Vec2; 2] {
-        let [mut not_now, mut allow] = self.buttons();
-        [cx.child("not-now", &mut not_now, Proposal::Ideal), cx.child("allow", &mut allow, Proposal::Ideal)]
+        let [not_now, allow] = self.buttons();
+        [cx.built_child("not-now", not_now, Proposal::Ideal), cx.built_child("allow", allow, Proposal::Ideal)]
     }
 
     /// Whether both answers fit side by side in `width`.
@@ -187,12 +199,13 @@ impl Component for ConsentAnswers {
         let sizes = self.sizes(cx);
         let gap = cx.style.gap;
         let line = sizes[0].x + gap + sizes[1].x;
-        let width = crate::panel::lines::given_width(cx.proposal, cx.room).unwrap_or(line);
+        let width = crate::panel::lines::given_width(cx.proposal, cx.room, cx.style.metrics.padding).unwrap_or(line);
         let height = if Self::beside(sizes, gap, width) { sizes[0].y.max(sizes[1].y) } else { sizes[0].y + gap + sizes[1].y };
         Vec2::new(width, height)
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let sizes = self.sizes(&*cx);
         let gap = cx.style.gap;
         let rtl = cx.flow.is_rtl();

@@ -103,7 +103,7 @@ fn thumbnail(ui: &mut Ui, picture: &RecentPicture) {
     });
     let at = empty.show(ui).rect;
     if making {
-        let mut spinner = Spinner::new().extent(SpinnerSize::Sm);
+        let mut spinner = Spinner::new().extent(SpinnerSize::Sm).with_changes(ui);
         let size = spinner.measure_in(ui, craft_behavior::Proposal::Ideal);
         spinner.show_at(ui, Rect::from_center_size(at.center(), size));
     }
