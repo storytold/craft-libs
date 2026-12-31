@@ -13,6 +13,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A repository with a `design/test-lint.toml` records the sites it has with
   `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
 
+### craft-ui, craft-ipc, craft-platform, craft-control: the `ui-snapshot` feature builds alone, and process names on Linux need not be UTF-8
+
+- `ui-snapshot` of `craft`, and `snapshot` of `craft-ui`, compile without `suite` of `craft-ui`. Before, the build failed.
+- On Linux, a program whose name has bytes that are not UTF-8 finds its runtime folder in `craft-ipc`, continues its log
+  after a restart in `craft-platform`, and has its start time in the token file of `craft-control`. Before, `craft-ipc`
+  returned an error, the restarted program began a new log, and a token file whose process number was used again did not
+  count as stale.
+- `craft-design-lint`: `test-lint` has the new rule `file/process-text`. It reports `read_to_string` on the files `status`,
+  `stat`, `comm`, `cmdline` and `environ` of a process in `/proc`. A `// file/process-text: allow(<reason>)` marker exempts
+  a call.
+
+### craft-ui-contract: a scroll bar's thumb stays with the pointer past the end of its track
+
+- A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the
+  place where it held the thumb. Before, it moved back as soon as the pointer turned around. A view that the app moves
+  during the drag is kept, and the drag goes on from it.
+
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
 - `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
@@ -2520,6 +2537,14 @@ Each is off, or as before, unless the app sets it.
 - `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
   `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
   size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
+
+### vendor/usvg: the copies of a definition count toward the element limit
+
+- `usvg::Options::max_elements` is also the most elements that are converted. The content of a pattern, clip path, mask,
+  filter or marker counts each time it is converted or copied for a shape or a viewport. A drawing with more gives
+  `Error::ElementsLimitReached`. Before, only the elements of the drawing counted, and a small file could ask for any
+  amount of memory. A drawing with more than 1,000,000 elements in its copies was read before. To read one, set a higher
+  `max_elements`.
 
 ### vendor/usvg: an app sets how many elements a drawing may have
 
