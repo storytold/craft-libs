@@ -2229,6 +2229,7 @@ dependencies = [
  "craft-color",
  "craft-color-transform",
  "craft-color-ui",
+ "craft-confine",
  "craft-control",
  "craft-control-protocol",
  "craft-cpio",
