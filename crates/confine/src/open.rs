@@ -2,8 +2,8 @@
 //! the root, and a directory swapped after the lookup starts is caught by the kernel, not by a
 //! check made before the open.
 //!
-//! Linux asks the kernel to resolve beneath the root (`openat2` with `RESOLVE_BENEATH`). Other Unix
-//! systems use the available beneath-root flags or walk directory components with `O_NOFOLLOW`.
+//! Linux asks the kernel to resolve beneath the root (`openat2` with `RESOLVE_BENEATH`), and macOS and
+//! FreeBSD use their own beneath-root flags. Other Unix systems refuse the open (`Unsupported`).
 //! The input to these opens has already had its links resolved by the policy layer.
 
 use std::fs::File;
@@ -11,7 +11,7 @@ use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 use rustix::fs::openat;
 use rustix::fs::{FileType, Mode, OFlags, fstat};
 #[cfg(target_os = "linux")]
@@ -102,25 +102,13 @@ fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Resul
     openat(root, relative, flags(access) | BENEATH | OFlags::NOFOLLOW, Mode::from_raw_mode(0o666)).map_err(to_reason)
 }
 
-/// Walks each directory beneath the root without following replacement links.
+/// Other Unix systems have no beneath-root open that this crate verifies. A walk that opens one name
+/// at a time through held descriptors can be redirected by a directory moved mid-walk, so the open is
+/// refused here rather than attempted.
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
 fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Result<OwnedFd, Reason> {
-    let mut names = Vec::new();
-    for component in relative.components() {
-        match component {
-            std::path::Component::Normal(name) => names.push(name),
-            _ => return Err(Reason::OutsideRoots),
-        }
-    }
-    let Some((leaf, directories)) = names.split_last() else {
-        return Err(Reason::NotRegularFile);
-    };
-    let mut dir = rustix::io::fcntl_dupfd_cloexec(root, 0).map_err(to_reason)?;
-    for name in directories {
-        let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        dir = openat(&dir, *name, directory_flags, Mode::empty()).map_err(to_reason)?;
-    }
-    openat(&dir, *leaf, flags(access) | OFlags::NOFOLLOW, Mode::from_raw_mode(0o666)).map_err(to_reason)
+    let _ = (root, relative, access);
+    Err(Reason::Unsupported)
 }
 
 /// A link that leads outside the root, or that can't be followed, is `Link`. Anything else is an
