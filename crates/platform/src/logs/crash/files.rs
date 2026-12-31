@@ -112,8 +112,10 @@ fn prune(dir: &Path, today: u64) {
     }
 }
 
-/// The text of an entry: `head`, `message` on one line and `backtrace`, the last two cut when they are very long.
+/// Writes `head` and `message` on one line each, followed by `backtrace`. Cuts long fields.
 pub(super) fn entry(head: &str, message: &str, backtrace: &str) -> String {
+    let head = cut(head, 1024);
+    let head = crate::logs::one_line(&head);
     let message = cut(message, MAX_MESSAGE_BYTES);
     let backtrace = cut(backtrace, MAX_BACKTRACE_BYTES);
     format!("{head}\n{}\n{backtrace}\n\n", crate::logs::one_line(&message))

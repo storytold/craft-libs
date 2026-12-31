@@ -174,12 +174,18 @@ fn the_nearest_day_stays_and_the_days_are_bounded() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-// A huge message leaves room for the backtrace, and an entry of the greatest size fits in an empty file.
+// A huge head and message each take one line and leave room for the backtrace.
 #[test]
 fn an_entry_is_bounded() {
-    let entry = entry("=== App 1 (unix 1)", &"é\n".repeat(MAX_FILE_BYTES as usize), &"frame\n".repeat(MAX_FILE_BYTES as usize));
+    let head = format!("=== App 1 (unix 1)\n{}", "x".repeat(MAX_FILE_BYTES as usize));
+    let entry = entry(&head, &"é\n".repeat(MAX_FILE_BYTES as usize), &"frame\n".repeat(MAX_FILE_BYTES as usize));
     assert!(entry.len() < MAX_FILE_BYTES as usize, "{}", entry.len());
-    assert!(entry.starts_with("=== App 1 (unix 1)\né\\né"));
-    assert_eq!(entry.lines().nth(1).map(|line| line.contains(" [cut, ")), Some(true));
+    let mut lines = entry.lines();
+    let head = lines.next().expect("entry head");
+    let (kept, _) = head.split_once(" [cut, ").expect("head was cut");
+    assert!(kept.starts_with("=== App 1 (unix 1)\\nx"));
+    assert_eq!(kept.len(), 1025, "1024 bytes plus one byte for the escaped newline");
+    let message = lines.next().expect("entry message");
+    assert!(message.starts_with("é\\né") && message.contains(" [cut, "));
     assert!(entry.contains("\nframe\nframe\n") && entry.ends_with(" bytes in all]\n\n"));
 }

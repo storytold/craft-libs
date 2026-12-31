@@ -7,7 +7,7 @@
 //! which Help › Reveal Log Files opens). Each start moves the previous log to `<app>.1.log` and
 //! that one to `.2`, so the log of a run that crashed survives the next launch. A start while
 //! another instance still writes `<app>.log` leaves it alone and writes `<app>-<pid>.log`.
-//! [`AppLogger::log_paths`] has the log of this run and those of the earlier ones.
+//! On native targets, `AppLogger::log_paths` lists the log of this run and those of earlier runs.
 //!
 //! Levels: `info` for the app's own crates, `warn` for the rest (wgpu and naga are chatty).
 //! `RUST_LOG` replaces that with env_logger-style directives (`debug`, `warn,photocraft_gpu=trace`);

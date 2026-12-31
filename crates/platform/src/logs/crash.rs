@@ -17,8 +17,9 @@
 //! A panic whose entry would take the file past 512 KiB first renames it to
 //! `crash-<days since 1970>.1.log`, in place of the one before it, so a day keeps its latest entries
 //! in at most two files. Several instances that write at once, and native crashes, can take a file a
-//! few entries over that. [`install`] and the first panic of a day remove the files of days more than
-//! a week away, but for those of the nearest day, and cut longer files down to their latest entries.
+//! few entries over that. Cleanup runs in [`install`] and with the first entry in a day's file.
+//! It removes files more than a week away and cuts longer files down to their latest entries.
+//! The files of the nearest other day with an entry stay at any age.
 //! [`log_paths`] lists the files.
 //!
 //! ```ignore
@@ -366,8 +367,9 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
     });
 }
 
-/// Write a fatal error that isn't a panic (the window could not be created) to the crash log, on
-/// one line and with its paths replaced by `<path>`.
+/// Write a fatal error outside a panic to the crash log. The message takes one line, with paths replaced by `<path>`.
+/// This does nothing on the web or without a directory from [`install`]. A failed write is ignored.
+/// The app still has to show the error.
 pub fn record(message: &str) {
     // filmcraft: crates/ui-egui/src/crash.rs:45
     #[cfg(not(target_arch = "wasm32"))]
