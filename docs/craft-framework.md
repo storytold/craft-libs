@@ -602,7 +602,7 @@ A component one app needs starts in that app. When a second app needs it, it mov
 
 #### Your app's rules in a shared control
 
-Import `HookProps` from `craft_ui::contract` to set `before_input` and `before_edit` on any control. A hook only decides, because a pass can run twice. Your app acts on the control's response. A hook captures plain copies of what it needs, or an atomic or a mutex if it must record something.
+Import `HookProps` from `craft_ui::contract` to set `before_input` and `before_edit` on any control. A hook only decides, because a pass can run twice. Your app acts on the control's response. A hook captures plain copies of what it needs, or an `Arc` of an atomic or a mutex if it must record something.
 
 **Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text nor the text of an input method. It hears the input of its own control, not that of a control inside: a hook on a `SliderField` hears nothing of what is typed in its number field.
 
@@ -629,7 +629,7 @@ for taken in input_for_app(&out.edit.response) {
 | `Instead(intent)` | The control gets another input, such as `Intent::Open` for a click. In a text, it does what its own key or typing does: a key can type a text, and a letter can delete, move the caret or press Enter. |
 
 - `input.draft` is the text being typed.
-- `input_for_app` lists only what the reply `App` took. To act after another reply too, note it in an `AtomicBool` that your view makes in the same pass: a font size whose click opens its list (`Instead(Intent::Open)`) then calls `select_text`.
+- `input_for_app` lists only what the reply `App` took. To act after another reply too, note it in an `Arc<AtomicBool>` that your view makes in the same pass: a font size whose click opens its list (`Instead(Intent::Open)`) then calls `select_text`.
 - `select_text` selects a field's whole text in its next pass. It works for a control that is a text field itself, such as `NumberField` or `TextField`.
 - A screen reader's click arrives as `Intent::Activate`, as a mouse click and the key that activates the control do. The hook can't tell them apart, so give each the same answer.
 - Menu letters and shortcuts run before any control. The hook isn't asked about them.
@@ -642,7 +642,7 @@ NumberField::new("Angle", Bind::bound(angle)).before_edit(|edit| EditReply::Use(
 ```
 
 - The rule must accept its own corrections: given a value it returned, it returns the same value. It is asked again when the edit ends.
-- **Correct a value on the control the user edits, not on one around it.** The rule for every control that shows another control over its own value and adopts its edits: its own `before_edit` can refuse, for typed values and for drags, but it can't correct. A correction there breaks the edit off. Typing 4 and 2 gives 50, not 40, because the 4 becomes "5" and the 2 makes it "52". A drag ends at its first corrected value. A debug build logs a warning. `SliderField`, `UnitSelect`, `LinkedFields` and `LevelsEditor` are such controls. A `NumberField` with a popup slider is not: the rule on the field covers its slider.
+- **Correct a value on the control the user edits, not on one around it.** The rule for every control that shows another control over its own value and adopts its edits: its own `before_edit` can refuse, for typed values and for drags, but it can't correct. A refused Enter there puts back the value from before the edit. A correction there breaks the edit off. Typing 4 and 2 gives 50, not 40, because the 4 becomes "5" and the 2 makes it "52". A drag ends at its first corrected value. A debug build logs a warning. `SliderField`, `UnitSelect`, `LinkedFields` and `LevelsEditor` are such controls. A `NumberField` with a popup slider is not: the rule on the field covers its slider.
 - For those controls, set the rule on each control inside, with a `Change`. A `SliderField` needs two, one for its number field and one for its slider:
 
 ```rust
@@ -663,7 +663,7 @@ with_env(ui, |scope| _ = scope.change(&TYPED).change(&DRAGGED), |ui| {
 - A control without a value of its own, such as `ZoomField` or `ConstraintFields`, has no edits to ask about. Set the rule on the number fields inside.
 - `edit.old` is the value before, `edit.mods` the modifiers held, and `edit.cause` says what made the edit: typing, a key, the wheel, the pointer, a screen reader or something else.
 - `edit.step` is what one key press or wheel notch adds in a number field. Other edits have none.
-- The control's own check, `Bind::check`, runs after the hook. Nothing else does: a value the hook gives is not held to the control's range, so a rule that can leave it clamps its result. A number that is not finite refuses the edit.
+- The control's own check, `Bind::check`, runs after the hook. Nothing else does: a value the hook gives is not held to the control's range, so a rule that can leave it clamps its result. In a number control, a number that is not finite refuses the edit. In a control whose value is its own type, such as a curve, the rule must keep its numbers finite itself.
 
 **A number's text.** A `ValueText` reads and writes the numbers of a field. `cx.read` and `cx.write` are the field's own way, so your app changes only its part. Sums, the decimal mark, ranges and steps still work.
 

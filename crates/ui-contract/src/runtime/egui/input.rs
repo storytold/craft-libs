@@ -9,7 +9,8 @@ use crate::runtime::pen::PenPass;
 use craft_behavior::keys::KeyRole;
 use craft_behavior::one_press::split_after_first_press;
 use craft_behavior::{
-    Buttons, EditCommand, Intent, NavMove, PointerButton, PointerEvent, PointerKind, PointerSample, WheelMods, WheelPhase, WheelSource, WheelUnit,
+    Buttons, EditCommand, Granularity, Intent, NavMove, PointerButton, PointerEvent, PointerKind, PointerSample, WheelMods, WheelPhase, WheelSource,
+    WheelUnit,
 };
 use craft_host::target::Os;
 use craft_keymap::{KeyInput, Mods};
@@ -2012,12 +2013,28 @@ fn giving(ctx: &Context, intent: &Intent, rtl: bool) -> Option<Event> {
         Intent::Move(..) | Intent::Delete { .. } => intent.clone(),
         _ => return None,
     };
-    // Fewest modifiers first.
-    let held = (0..8).map(|bits| Mods { shift: bits & 1 != 0, cmd: bits & 2 != 0, alt: bits & 4 != 0, ..Mods::NONE });
-    let (mods, key) = held
-        .flat_map(|mods| KEYS.iter().map(move |key| (mods, *key)))
-        .find(|(mods, key)| craft_behavior::keys::intent(os, *key, *mods, ROLE).as_ref() == Some(&flipped))?;
+    let find = |wanted: &dyn Fn(Intent) -> bool| {
+        // Fewest modifiers first.
+        let held = (0..8).map(|bits| Mods { shift: bits & 1 != 0, cmd: bits & 2 != 0, alt: bits & 4 != 0, ..Mods::NONE });
+        held.flat_map(|mods| KEYS.iter().map(move |key| (mods, *key)))
+            .find(|(mods, key)| craft_behavior::keys::intent(os, *key, *mods, ROLE).is_some_and(wanted))
+    };
+    let (mods, key) = find(&|given| given == flipped).or_else(|| find(&|given| in_text(given) == in_text(flipped.clone())))?;
     Some(pressed(mods, key))
+}
+
+/// A move as a text takes it: a text has no lead apart from the caret, and its Start and End reach at least a line.
+fn in_text(intent: Intent) -> Intent {
+    match intent {
+        Intent::Move(mv, mut mods) => {
+            mods.lead = false;
+            if matches!(mv, NavMove::Start | NavMove::End) && mods.by != Granularity::Document {
+                mods.by = Granularity::Line;
+            }
+            Intent::Move(mv, mods)
+        }
+        other => other,
+    }
 }
 
 /// Removes this pass's Tab and Shift+Tab presses from the input events; returns the direction of one if there was

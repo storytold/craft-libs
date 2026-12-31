@@ -17,7 +17,8 @@ pub enum InputReply {
     /// `ScalarKeyPolicy` has no way around: it reaches nothing.
     Around,
     /// The control, which gets this in its place, in a text too: a key can type a text, and a typed letter can move the
-    /// caret or delete. A text acts on what a key press or typing gives; anything else reaches the control only.
+    /// caret or delete. A text acts on what typing or a key of the platform gives (a move's `lead` aside); anything
+    /// else reaches the control only.
     Instead(Intent),
 }
 

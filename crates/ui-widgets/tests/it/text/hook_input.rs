@@ -93,13 +93,16 @@ fn taking_a_key_leaves_the_others_of_its_frame() {
 /// An input a hook gives in place of another does in a text what its own key or typing does.
 #[trial]
 fn a_replacement_reaches_the_text() {
-    let cases: [(&str, Vec<Event>, Intent, &str); 6] = [
+    let cases: [(&str, Vec<Event>, Intent, &str); 9] = [
         ("a key types", vec![down(Key::ArrowUp)], Intent::Text("9".into()), "1239|"),
         ("a letter deletes back", typed("x"), Intent::delete(false, Granularity::Unit), "12|"),
         ("a letter deletes a word", typed("x"), Intent::delete(false, Granularity::Word), "|"),
         ("a letter moves the caret", typed("x"), moved(NavMove::Back), "12|3"),
         ("a letter moves to the start", typed("x"), Intent::Move(NavMove::Start, MoveMods::new(false, false, Granularity::Line)), "|123"),
         ("a key turns round", vec![down(Key::Backspace)], moved(NavMove::Back), "12|3"),
+        ("a letter moves a word back", typed("x"), Intent::Move(NavMove::Back, MoveMods::new(false, false, Granularity::Word)), "|123"),
+        ("a plain move to the start", typed("x"), Intent::Move(NavMove::Start, MoveMods::PLAIN), "|123"),
+        ("a move to the document's start", typed("x"), Intent::Move(NavMove::Start, MoveMods::new(false, false, Granularity::Document)), "|123"),
     ];
     for (case, events, instead, expected) in cases {
         let mut typing = typing("123", move |intent, nth| {
