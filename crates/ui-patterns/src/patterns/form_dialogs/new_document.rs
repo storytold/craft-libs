@@ -208,7 +208,7 @@ struct Session<S: DocumentSettings> {
     /// The card the user picked in the open tab (the saved row in Saved).
     card: Option<usize>,
     /// The last explicit pick survives edits that remove the selection outline.
-    last_pick: Option<usize>,
+    last_pick: Option<(usize, DocumentCard<S>)>,
     /// The orientation picked with the control; built-in cards turn with it.
     orientation: Option<Orientation>,
     /// The Save Document Preset pane's name, while the pane stands in for the details.
@@ -444,10 +444,11 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         session.last_pick = None;
     }
     if let Some(picked) = left.picked {
-        if picked.activated || session.last_pick != Some(picked.index) {
+        let repeated = session.last_pick.as_ref().is_some_and(|(index, card)| *index == picked.index && card == &picked.card);
+        if picked.activated || !repeated {
             S::apply_card(values, &picked.card, setup, &mut session.memory);
             session.card = Some(picked.index);
-            session.last_pick = Some(picked.index);
+            session.last_pick = Some((picked.index, picked.card));
         }
         if picked.activated {
             form.request_close_as(CloseReason::Activated);

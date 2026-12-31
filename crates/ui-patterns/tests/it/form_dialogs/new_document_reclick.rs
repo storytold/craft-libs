@@ -9,8 +9,29 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 fn pick(fixture: &mut Fixture, title: &str) {
-    let point = fixture.texts().iter().find(|text| text.text == title).expect("a visible Web card").rect.center();
+    let point = fixture.texts().iter().find(|text| text.text == title).expect("a visible card").rect.center();
     fixture.advance(1.0).click_at(point).settle();
+}
+
+#[trial]
+fn replacing_the_recent_card_at_the_same_index_applies_its_settings() {
+    let options = Rc::new(RefCell::new(DocumentOptions::default()));
+    let mut first = DocumentOptions::default();
+    first.size = craft_behavior::PixelSize::new(912, 640);
+    first.pixels_per_inch = 72.0;
+    first.unit = craft_ui::runtime::env::UnitKind::Pixels;
+    let recent = Rc::new(RefCell::new(vec![first]));
+    let (bound, list) = (Rc::clone(&options), Rc::clone(&recent));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut *bound.borrow_mut())).recent(Bind::bound(&mut *list.borrow_mut())).show(ui);
+    });
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    pick(&mut fixture, "912 × 640 px @ 72 ppi");
+    assert_eq!(options.borrow().size.width, 912);
+    recent.borrow_mut()[0].size = craft_behavior::PixelSize::new(856, 640);
+    fixture.idle(8);
+    pick(&mut fixture, "856 × 640 px @ 72 ppi");
+    assert_eq!(options.borrow().size.width, 856);
 }
 
 #[trial]
