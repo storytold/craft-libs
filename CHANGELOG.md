@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: `optional-content` reads and edits layers
+
+- The new `optional-content` feature adds `craft_pdf::optional_content`: `properties` reads a layer's name, default
+  state, lock and print and export states; `set_properties`, `set_properties_all` and `add_layer` change them in the
+  object layer, with bounded reads, no panics on hostile input and a failed batch leaving the document as it was. Before,
+  an app that edited layers wrote this itself.
+- The module docs list what it reads the same way the renderer does (the default configuration's lists and the View
+  usage state) and what differs; a test draws each case and compares.
+
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 
 - In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another
