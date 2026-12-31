@@ -93,6 +93,8 @@ pub(super) struct Left<S> {
     pub(super) picked: Option<Picked<S>>,
     /// The saved presets the Delete intent removed.
     pub(super) delete: Vec<PresetId>,
+    /// The usable Saved cards in display order, for picking a replacement after a delete.
+    pub(super) saved: Vec<DocumentCard<S>>,
 }
 
 /// The cards as a display order keyed by position.
@@ -195,6 +197,11 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         route(shown.events, &cards, left);
         if let Some(card) = pressed.get().and_then(|at| cards.get(at)) {
             left.delete.extend(saved_id(card));
+        }
+        if session.tab != TabId::Saved || !left.delete.is_empty() {
+            use crate::runtime::focus::{self, FocusTarget};
+            focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
+            left.saved = cards;
         }
     } else {
         let count = read.units.number(cards.len() as f64, 0..=0);
