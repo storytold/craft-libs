@@ -117,7 +117,7 @@ Both need downloads on (`Error::NetworkOff`) and ask nothing otherwise. They ask
 
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
 
-When several files in one source share a PostScript suffix, `Family::face` checks their instance names. For example, both Open Sans files list the suffix `CondensedBold`, but only the upright file names an instance `Condensed Bold`. An exact spelling wins. If none matches exactly, the store compares lowercase letters and digits, so `CondensedBold` also selects the upright file. If this leaves no single file, `Family::face` returns `Unavailable::NoStyle` and `Index::find_face` tries the next source.
+When no weight matches and several files in one source share the PostScript suffix asked for, `Family::face` checks their instance names. For example, both Open Sans files list the suffix `CondensedBold`, but only the upright file names an instance `Condensed Bold`. An exact spelling wins. If none matches exactly, the store compares lowercase letters and digits, so `CondensedBold` also selects the upright file. If this leaves no single file, `Family::face` returns `Unavailable::NoStyle` and `Index::find_face` tries the next source.
 
 ## Listing collection faces
 
