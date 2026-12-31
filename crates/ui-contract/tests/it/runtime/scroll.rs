@@ -1116,6 +1116,38 @@ fn a_scroll_bar_follows_the_pointer_through_a_reset() {
     assert!(scroll_position(fixture.ctx(), owner).y > 0.0, "the press on the track scrolls the body");
 }
 
+/// A thumb dragged past either end of its track stays there until the pointer is back at the end, and shows at each
+/// place what it showed there before.
+#[trial]
+fn a_thumb_dragged_past_an_end_of_its_track_waits_for_the_pointer_to_come_back() {
+    let owner = Id::unique("body dragged past the ends");
+    let mut fixture = Fixture::new(move |ui| body(ui, owner));
+    fixture.settle();
+    let bar = PartKey::new("body_scroll_y");
+    let track = fixture.part_rect(owner, bar).expect("the bar's track");
+    let thumb = fixture.part_rect(owner, bar.at(THUMB)).expect("the bar's thumb").center();
+    let at = |fixture: &mut Fixture, y: f32| {
+        fixture.frame(vec![pointer::moved(Pos2::new(thumb.x, y))]);
+        fixture.frame(vec![]);
+        scroll_position(fixture.ctx(), owner).y
+    };
+    fixture.drag_hold_at(thumb, vec2(0.0, 20.0));
+    let inside = at(&mut fixture, thumb.y + 20.0);
+    assert!(inside > 0.0, "the held thumb scrolls the body");
+
+    let end = at(&mut fixture, track.bottom() + 60.0);
+    assert!(end > inside, "past the end the body shows its end: {inside} to {end}");
+    assert_eq!(at(&mut fixture, track.bottom() + 30.0), end, "the pointer is still past the end");
+    let back = at(&mut fixture, thumb.y + 20.0);
+    assert!((back - inside).abs() < 0.5, "back at the same place the body is at {back}, not {inside}");
+
+    assert_eq!(at(&mut fixture, track.top() - 60.0), 0.0, "past the start the body shows its start");
+    assert_eq!(at(&mut fixture, track.top() - 30.0), 0.0, "the pointer is still past the start");
+    let back = at(&mut fixture, thumb.y + 20.0);
+    assert!((back - inside).abs() < 0.5, "back at the same place the body is at {back}, not {inside}");
+    fixture.release_at(thumb + vec2(0.0, 20.0));
+}
+
 #[trial]
 fn resetting_a_scroll_body_cancels_a_pending_child_reveal() {
     let mut frames = Frames::new();
