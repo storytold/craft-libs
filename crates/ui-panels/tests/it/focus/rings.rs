@@ -12,7 +12,7 @@ use craft_ui::menu::PanelRow;
 use craft_ui::sections::{HeaderAction, Panel, TitleRow};
 use craft_ui::testing::memory::global;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Shape, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 
 /// Presses Tab until a stop that `wanted` accepts holds the focus, and returns the rect of the focused part, or of
 /// the focused component when the stop is a whole component. Panics when Tab never reaches one.
@@ -37,12 +37,9 @@ fn tab_to_part(fixture: &mut Fixture, key: &'static str) -> Rect {
     tab_to(fixture, |part| part == Some(PartKey::new(key)))
 }
 
-/// Whether the latest frame paints a focus ring (a rectangle stroke at least two points wide) around `target`.
+/// Whether the latest frame shows a focus ring around `target`, with no fill painted over it.
 fn ringed(fixture: &mut Fixture, target: Rect) -> bool {
-    fixture.frame_shapes().iter().any(|shape| match shape {
-        Shape::Rect(rect) if rect.stroke.width >= 2.0 => rect.rect.expand(1.0).contains_rect(target),
-        _ => false,
-    })
+    super::dock_header::ring_on_top(&fixture.frame_shapes(), target)
 }
 
 fn spec(panel: &u8) -> PanelSpec {

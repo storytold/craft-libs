@@ -228,8 +228,9 @@ pub(crate) fn ringed_part(core: &CxCore<'_>, style: &dyn StyleView) -> Option<cr
 /// Step 13, paint, after `C::paint` (after `C::paint_over` for a collection and for a container's part): the focus ring
 /// of the focused component or its active part, when focus is keyboard-visible. An active part's ring takes the shape
 /// the part declared (`focus_shape`), else its rect; the component's own ring takes the shape it declared
-/// (`Cx::focus_shape`), else its rect with its surface's corners. Never on `Well` surfaces. A collection with no active
-/// part rings itself, empty or not, around the shape it declared (`Collection::rings_lead`), else its rect.
+/// (`Cx::focus_shape`), else its rect with its surface's corners. A `Well` surface shows the focus itself and has no ring
+/// of its own. A collection with no active part rings itself, empty or not, around the shape it declared
+/// (`Collection::rings_lead`), else its rect.
 ///
 /// Where an adjustment left nothing of the focus (`style::focus`), the shared ring stands in for a ring that doesn't show,
 /// and a component whose surface doesn't tell the focus has a ring, a well and a field without a ring look included.

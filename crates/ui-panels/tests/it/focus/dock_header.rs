@@ -29,11 +29,12 @@ fn header_rings(group: impl for<'a> Fn(DockGroup<'a, usize>) -> DockGroup<'a, us
     stops
 }
 
-/// Whether a visible stroke lies around `part` and no later opaque fill covers it.
-fn ring_on_top(shapes: &[Shape], part: Rect) -> bool {
+/// Whether a focus ring (a visible stroke at least two points wide, wider than a border) lies around `part` and no later
+/// opaque fill covers it.
+pub(super) fn ring_on_top(shapes: &[Shape], part: Rect) -> bool {
     let outlines = |shape: &Shape| match shape {
         Shape::Rect(rect) => {
-            let visible = rect.stroke.width > 0.0 && rect.stroke.color.a() > 0;
+            let visible = rect.stroke.width >= 2.0 && rect.stroke.color.a() > 0;
             visible && rect.rect.expand(4.0).contains_rect(part) && part.expand(4.0).contains_rect(rect.rect)
         }
         _ => false,
