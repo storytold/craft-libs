@@ -36,7 +36,9 @@ use crate::resource;
 use crate::resource::{Resource, ResourceDictionaryBuilder};
 use crate::serialize::{MaybeDeviceColorSpace, SerializeContext};
 use crate::stream::Stream;
-use crate::text::group::{use_text_spanner, GlyphGroup, GlyphGrouper, GlyphSpan, GlyphSpanner};
+use crate::text::group::{
+    map_replaced_glyphs, use_text_spanner, GlyphGroup, GlyphGrouper, GlyphSpan, GlyphSpanner,
+};
 use crate::text::type3::ColoredGlyph;
 use crate::text::{Font, FontContainer, FontIdentifier, PdfFont, PDF_UNITS_PER_EM};
 use crate::text::{Glyph, GlyphId};
@@ -697,8 +699,11 @@ impl ContentBuilder {
                 let mut cur_y = ys;
 
                 // When the glyph ranges are monotonically decreasing, the glyphs are in reverse
-                // order and we should write `/ReversedChars` marked content.
-                let reversed = glyphs.len() > 1
+                // order and we should write `/ReversedChars` marked content. A replacement text
+                // around them already is in reading order.
+                let replaced = sb.optional_content.replaces_text();
+                let reversed = !replaced
+                    && glyphs.len() > 1
                     && glyphs
                         .windows(2)
                         .all(|w| w[0].text_range().start >= w[1].text_range().end);
@@ -707,13 +712,27 @@ impl ContentBuilder {
                 sb.content.begin_text();
 
                 let font_container = sc.register_font_container(font.clone());
-                let do_text_span = reversed
-                    || use_text_spanner(
+                let requires_codepoints = sc
+                    .serialize_settings()
+                    .validators()
+                    .requires_codepoint_mappings();
+                if replaced {
+                    map_replaced_glyphs(
                         glyphs,
                         text,
+                        requires_codepoints,
                         context_color,
                         &mut font_container.borrow_mut(),
                     );
+                }
+                let do_text_span = !replaced
+                    && (reversed
+                        || use_text_spanner(
+                            glyphs,
+                            text,
+                            context_color,
+                            &mut font_container.borrow_mut(),
+                        ));
 
                 if do_text_span {
                     // Separate into distinct glyph runs that either are encoded using actual text, or are
@@ -722,9 +741,7 @@ impl ContentBuilder {
                         glyphs,
                         text,
                         reversed,
-                        sc.serialize_settings()
-                            .validators()
-                            .requires_codepoint_mappings(),
+                        requires_codepoints,
                         context_color,
                         font_container.clone(),
                     );

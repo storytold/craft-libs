@@ -1,8 +1,14 @@
 //! A panel shows no header unless it is titled: in a dock the tab names it, and its title only names the group for
 //! assistive technology.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use craft_behavior::IconId;
 use craft_ui::contract::{Role, ShowContainer as _};
-use craft_ui::sections::Panel;
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::sections::{HeaderStrength, Panel, TitleRowStyle};
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 
 /// A screen reader says a dialog's title as level 1, a title row of its own as 2 and the header of a section or a group
@@ -64,6 +70,47 @@ fn each_header_menu_is_named_after_its_title() {
         .collect();
     assert_eq!(names.len(), titles.len(), "each row's menu button starts with its own title: {names:?}");
     assert_ne!(names[0], names[1], "the two menus have different names");
+}
+
+#[trial]
+fn a_corner_title_row_names_its_heading_and_menu_from_spoken() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::{HeaderAction, TitleActionLook, TitleRow};
+    for key in [None, Some(std::sync::Arc::from("test.menu"))] {
+        let keyed = key.is_some();
+        let mut fixture = Fixture::new(move |ui| {
+            let row = TitleRow::new("").spoken("Properties").action_look(TitleActionLook::Corner).actions([HeaderAction::Menu]);
+            row.menu_key(key.clone()).show(ui);
+        });
+        fixture.settle();
+        let tree = fixture.tree();
+        assert!(fixture.by_role(Role::HEADING).iter().any(|heading| tree.name_of(heading.node) == Some("Properties")));
+        let named = fixture.by_role(Role::BUTTON).iter().any(|button| tree.name_of(button.node) == Some("Properties menu"));
+        assert!(named, "with a menu key: {keyed}");
+    }
+}
+
+#[trial]
+fn a_spoken_title_word_is_translated_in_the_heading_and_menu_name() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::contract::Show as _;
+    use craft_ui::runtime::env::{Label, WordsOverride};
+    use craft_ui::sections::{HeaderAction, TitleRow};
+
+    const TITLE: Word = Word::keyed("titleRowTrial.properties", "Properties");
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(WordRows::new().row(TITLE, "Eigenschaften"))),
+            |ui| {
+                TitleRow::new("").spoken(Label::Word(TITLE)).actions([HeaderAction::Menu]).show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    assert!(fixture.by_role(Role::HEADING).iter().any(|heading| tree.name_of(heading.node) == Some("Eigenschaften")));
+    assert!(fixture.by_role(Role::BUTTON).iter().any(|button| tree.name_of(button.node) == Some("Eigenschaften menu")));
 }
 
 #[trial]
@@ -342,5 +389,40 @@ fn collect_thin(shape: egui::Shape, row: egui::Rect, out: &mut Vec<egui::Rect>) 
     let bounds = shape.visual_bounding_rect();
     if bounds.is_positive() && bounds.height() <= 2.5 && bounds.width() >= row.width() / 2.0 && bounds.top() >= row.bottom() - 0.5 {
         out.push(bounds);
+    }
+}
+
+static GLYPH: Adjust<TitleRowStyle> = Adjust::new("test.title-glyph", |style, _| style.icon.side *= 2.0);
+
+/// A title row holds its icon and its drag handle at twice their side.
+#[trial]
+fn a_title_row_holds_the_glyphs_an_app_doubled() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::TitleRow;
+    let shown = |strength: HeaderStrength, change: fn(&mut Overrides)| {
+        let seen = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let row =
+                |ui: &mut egui::Ui| TitleRow::new("Clip").strength(strength).icon(IconId::new("eye").into()).handle(true).show(ui).edit.response.rect;
+            out.set(with_env(ui, change, row));
+        });
+        fixture.settle();
+        let row = seen.get();
+        // The handle shows under the pointer.
+        fixture.frame(vec![craft_ui::testing::pointer::moved(row.center())]).settle();
+        let glyphs =
+            fixture.frame_shapes().into_iter().filter(|shape| shape.texture_id() != egui::TextureId::default()).filter_map(|shape| match shape {
+                egui::Shape::Text(_) => None,
+                _ => Some(shape.visual_bounding_rect()),
+            });
+        (row, glyphs.filter(|at| row.contains(at.center())).collect::<Vec<_>>())
+    };
+    for strength in [HeaderStrength::Bar, HeaderStrength::TitledBar, HeaderStrength::Band] {
+        let (plain, own) = shown(strength, |_| {});
+        let (row, glyphs) = shown(strength, |scope| _ = scope.adjust(&GLYPH));
+        assert_eq!((glyphs.len(), row.height() > plain.height()), (own.len(), true), "{strength:?}: {row:?} from {plain:?}");
+        let (room, out) = (row.expand(0.5), |at: &&egui::Rect| !row.expand(0.5).contains_rect(**at));
+        assert!(!glyphs.is_empty() && glyphs.iter().find(out).is_none(), "{strength:?}: {glyphs:?} leave {room:?}");
     }
 }

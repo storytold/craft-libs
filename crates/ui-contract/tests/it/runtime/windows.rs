@@ -13668,6 +13668,9 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
     };
     assert_eq!(asked(Cursor::System(CursorIcon::PointingHand)), Some(egui::CursorIcon::PointingHand), "the system cursor reaches the menu window");
     assert_eq!(asked(Cursor::Painted(PaintedCursor::IBeam)), Some(egui::CursorIcon::Text), "the painted I-beam uses the text cursor");
+    let ring = craft_behavior::CursorRing::new(vec![egui::pos2(9.0, 0.0), egui::pos2(0.0, 9.0), egui::pos2(-9.0, 0.0)]);
+    let ringed = Cursor::Painted(PaintedCursor::IBeam.ringed(vec![ring]));
+    assert_eq!(asked(ringed), Some(egui::CursorIcon::Text), "and so does one with a ring round it");
     assert_eq!(
         asked(Cursor::Painted(PaintedCursor::badged(CursorIcon::PointingHand, CursorBadge::Add))),
         Some(egui::CursorIcon::PointingHand),
@@ -17446,6 +17449,44 @@ fn a_press_that_a_modal_blocks_closes_the_menu_inside_the_modal() {
         let expected = (!picks).then_some(CloseReason::Outside);
         assert_eq!(closed.borrow().first(), expected.as_ref(), "{case}: what the blocked press closes the menu for");
         assert!(!received.get(), "{case}: the press reaches no window");
+    }
+}
+
+/// The press that a modal's window blocks still closes the menu inside the modal when only a discarded pass, the one that
+/// got the press, leaves that window out, also when a plugin that runs after the runtime asks for the discard.
+#[trial]
+fn a_press_blocked_in_a_discarded_pass_without_the_modal_closes_the_menu_inside_it() {
+    for late in [false, true] {
+        let windows = on_x11();
+        let discards = Discards::on(&windows, late);
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        let (open, leaves_out, closed) = (Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = |blocked: Vec<Event>| {
+            windows.frame(blocked, vec![], |ui| {
+                if leaves_out.take() {
+                    discards.ask(ui.ctx());
+                    return;
+                }
+                let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            })
+        };
+        let at = Pos2::new(250.0, 250.0);
+        after_frames(4, || frame(vec![]));
+        open.set(true);
+        after_frames(4, || frame(vec![]));
+        frame(vec![moved(at)]);
+        assert_eq!(*closed.borrow(), [], "late {late}: the menu stays open without a press");
+        leaves_out.set(true);
+        frame(vec![press(at), release(at)]);
+        assert!(!leaves_out.get(), "late {late}: the pass that left the dialog out ran");
+        frame(vec![]);
+        assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "late {late}: the blocked press closes the menu");
     }
 }
 

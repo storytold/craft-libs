@@ -8,7 +8,11 @@
 //! - `test/committed-text`: an equality assertion between the whole text of a committed file and text that is not
 //!   computed from a committed file, when `.gitattributes` does not fix the file's line endings. A Windows checkout
 //!   gives the file CRLF. The file is named by `include_str!`, `include_bytes!`, or a read of a path built from
-//!   `CARGO_MANIFEST_DIR` and literals;
+//!   `CARGO_MANIFEST_DIR` and literals. Without fixed line endings, two more files are reported where `include_str!` or
+//!   `include_bytes!` names them: in test code, a file in a folder for fixtures (`testdata`, `fixtures`, `golden`,
+//!   `snapshots` and the like) that is no Rust source, and anywhere, a file for Linux by its extension (`.sh`, `.repo`,
+//!   `.sources`, `.service`, `.desktop`, `.install`, `.flatpakrepo`). In `lib.rs` and `main.rs`, the definition of a
+//!   macro that nothing expands includes no file;
 //! - `test/thread-jobs`: `Host::builder(..)` without `.jobs(..)`, in a test that settles or idles a fixture and reads
 //!   `texture_id`, itself or through functions of its file. The default jobs run on threads, so a picture's job can
 //!   finish after the fixture stops;
@@ -19,6 +23,19 @@
 //!   panics (`hostile`, `panic`, `crash`, `overflow`) pass, and so do tests that only name types, which the compiler checks;
 //! - `test/sleep`: `thread::sleep` in the body of a test. A sleep in a loop that waits for a condition, in a closure
 //!   or in a helper function passes;
+//! - `test/short-limit`: a real time limit under 5 seconds that a test gives to the code under test and has to finish
+//!   within: `receive(&job, TransferLimits { retry: Duration::from_millis(650), ..limits }).unwrap()`. A limit is a duration
+//!   in a field, a parameter, a function or a local named for one (`timeout`, `deadline`, `retry`, `budget`, `window`,
+//!   `wait` and the like), or in any field of a struct named `*Limits`, `*Timeouts`, `*Budget`, `*Deadlines` or `*Waits`
+//!   except a pace such as `poll`. The rule follows it through locals and a socket's `set_read_timeout(..)` into the call
+//!   that works under it, and from there the result. A test needs the result when it has an `unwrap`, an `expect`, a `?`, a
+//!   `match` or a `let` that otherwise panics or returns an error from the test, or an assertion of success or of an error
+//!   that is no timeout. A limit that one branch of an `if` leaves counts after it, and what a closure in a local sets counts
+//!   where the test calls it. The test uses a socket, a thread, a program or a file lock, itself or through functions of its
+//!   crate's test code or of a test kit. A test that expects the limit to end the work passes, also when its
+//!   `#[should_panic]` can take the panic after the limit, and so does one that uses a name with the word `clock` in it,
+//!   since it sets the time itself. A client or a server that is made with a limit is not followed, and neither is a helper that
+//!   takes the limit and unwraps the result inside;
 //! - `test/save-key`: a string literal in `SaveKey::new(..)` or `SaveKey::named(..)` that is not `crate_prefix.name`. The
 //!   call compiles and panics when it runs. This rule also reads code outside tests. A key from a constant or a
 //!   `format!` is not read, and neither are the calls under `#[should_panic]` and in a closure that `catch_unwind(..)` or a
@@ -191,6 +208,45 @@
 //!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
 //!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
 //!   It skips macros whose arguments it cannot read as expressions.
+//! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because no target
+//!   that the standard harness runs compiles its file: a target with `harness = false` does, or only targets that
+//!   `cargo test` skips do. It skips targets with `test = false`, and examples and benchmarks without `test = true`.
+//!   Where only skipped targets compile the file, the rule also reports a `#[trial]`. A library's trials can run in the
+//!   crates that use it, so there it reports only a trial under `#[cfg(test)]`, which is off for them. The targets come
+//!   from the manifests, and their module declarations tell which files they compile, `#[path]` included. A test inside
+//!   a macro's tokens counts too. The `cfg` of a module declaration is read only for the trials of a library;
+//! - `test/system-helper`: a private function, constant or static of test code that only code under a `cfg` for other
+//!   systems uses, such as a helper of `#[cfg(unix)]` tests. It is dead code in the test build of the systems left out,
+//!   and only their lint job says so. The `cfg` of the item, of what is around it and of the declarations that lead to the
+//!   file count, and a use in another helper counts where that one is used. A name in a macro, a string or an attribute is
+//!   a use. The rule skips a name that a local, a parameter or a second module has too, an item under an `allow` of dead
+//!   code or with an attribute it does not know, and a file whose modules in other files can use the helper;
+//! - `test/feature-off`: a test under a `cfg` that needs a feature off, in a crate whose `[dev-dependencies]` name the crate
+//!   itself with that feature. Cargo then turns the feature on in every test build, also with `--no-default-features`, so
+//!   the test never runs. The features that the listed ones turn on count, and so do the default ones unless
+//!   `default-features = false`. The rule reads the `cfg` attributes of the test and of what is around it in its file, not
+//!   those of a module declaration in another file, and no dependency under a `target`. A dependency with
+//!   `workspace = true` counts with what the root's entry adds. The rule skips a library's `#[trial]` outside
+//!   `#[cfg(test)]`, which the tests of another crate can run;
+//! - `test/replay-count`: `assert_eq!` of how often a memoized view ran with an earlier count held in a local, which says
+//!   that the view replays. The replay audit (`CRAFT_UI_AUDIT_REPLAY=1`), with which CI runs the interface tests again, runs
+//!   each view that would replay. The count is a static, a `thread_local!` or a local that the function or closure given to
+//!   `MemoView::new(..)` adds one to in each run. Between the two counts a frame has to run: a call of a method of
+//!   `craft_ui::testing::Fixture` or `Frames` that runs one, of `Context::run_ui`, or of a function or a closure of the
+//!   file that does so. The rule does not see a frame that a method of another type or a function of another file runs. A
+//!   test passes when it, the view or a function of the file that it calls names `in_audit_run`, or `audit_replays` other
+//!   than to turn the audit on;
+//! - `test/socket-wait`: in a test that Windows compiles, `shutdown(Shutdown::Both)` or `Shutdown::Read` on a socket that a
+//!   thread reads, when the test then waits for a thread. The end of a `std::thread::scope` waits for the threads that the
+//!   scope started, and for no other. On Windows, `shutdown` does not end a read that has begun.
+//!   `cancel_io`, `CancelIoEx` or `CancelSynchronousIo` on the same socket after the shutdown ends it. On an open socket
+//!   the read can start to wait again. Where a test cancels a read, the rule reports
+//!   `read.join().unwrap().unwrap()` on the reading thread, since a canceled read returns no bytes on some versions of
+//!   Windows and fails on others. The end of the other side ends the read too, so a test passes when it drops something or
+//!   shuts another socket down before the wait, or gives a local to a thread that does not read this socket. The drop of
+//!   a lock's guard or of the test's own handle of the socket, and `Shutdown::Read` on another socket, do not count. A
+//!   cancel of a socket that no thread reads ends every read, unless both sockets come from calls that name no other local,
+//!   as in `let socket = connect();`. A shutdown in a test that names `windows` or `unix` passes.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -205,13 +261,19 @@
 //! reports a marker that has no reason or covers nothing.
 
 mod copied_samples;
+mod feature_off;
+mod fixture_text;
 mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
 mod private_mode;
 mod random_seed;
 mod random_source;
+mod replay_count;
 mod root_command;
+mod short_limit;
+mod socket_wait;
+mod system_helper;
 mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
@@ -225,20 +287,26 @@ use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
+use syn::{
+    Attribute, BinOp, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility,
+};
 
+use self::feature_off::Gated;
+pub(crate) use self::feature_off::{TestFeatures, own_features};
 use self::freebsd_lint::Difference;
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
+use crate::harness::{self, HARNESS, is_quoting};
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::systems::Systems;
@@ -260,6 +328,8 @@ pub const CONTROL_CLICK: &str = "test/control-click";
 pub const NO_ASSERTION: &str = "test/no-assertion";
 /// Rule id of a sleep in test code.
 pub const SLEEP: &str = "test/sleep";
+/// Rule id of a short real time limit that the code under test has to finish within.
+pub const SHORT_LIMIT: &str = "test/short-limit";
 /// Rule id of a saved slot's key that panics when the code runs.
 pub const SAVE_KEY: &str = "test/save-key";
 /// Rule id of a file that the font store uses by path while it holds the file's folder open.
@@ -276,6 +346,14 @@ pub const WHEEL_FOCUS: &str = "test/wheel-focus";
 pub const RANDOM_SEED: &str = "test/random-seed";
 /// Rule id of an `unwrap` that clippy refuses in the tests of one system alone.
 pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
+/// Rule id of a helper that is dead code in the test build of a system, since only the tests of others use it.
+pub const SYSTEM_HELPER: &str = "test/system-helper";
+/// Rule id of a test that needs a feature off, in a crate whose test builds always have it.
+pub const FEATURE_OFF: &str = "test/feature-off";
+/// Rule id of a test that expects no run of a memoized view, which the replay audit runs.
+pub const REPLAY_COUNT: &str = "test/replay-count";
+/// Rule id of a test that ends a read of a socket on another thread the way only some systems do.
+pub const SOCKET_WAIT: &str = "test/socket-wait";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -302,13 +380,14 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 22] = [
+const FORMS: [MarkerForm; 28] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
     MarkerForm { prefix: "test/control-click: allow", rule: TEST_MARKER, covers: "test/control-click finding" },
     MarkerForm { prefix: "test/no-assertion: allow", rule: TEST_MARKER, covers: "test/no-assertion finding" },
     MarkerForm { prefix: "test/sleep: allow", rule: TEST_MARKER, covers: "test/sleep finding" },
+    MarkerForm { prefix: "test/short-limit: allow", rule: TEST_MARKER, covers: "test/short-limit finding" },
     MarkerForm { prefix: "test/save-key: allow", rule: TEST_MARKER, covers: "test/save-key finding" },
     MarkerForm { prefix: "test/held-folder: allow", rule: TEST_MARKER, covers: "test/held-folder finding" },
     MarkerForm { prefix: "test/name-count: allow", rule: TEST_MARKER, covers: "test/name-count finding" },
@@ -325,15 +404,21 @@ const FORMS: [MarkerForm; 22] = [
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
     MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
+    MarkerForm { prefix: "test/harness: allow", rule: TEST_MARKER, covers: "test/harness finding" },
+    MarkerForm { prefix: "test/system-helper: allow", rule: TEST_MARKER, covers: "test/system-helper finding" },
+    MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
+    MarkerForm { prefix: "test/replay-count: allow", rule: TEST_MARKER, covers: "test/replay-count finding" },
+    MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 22] = [
+const RULES: [&str; 28] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
     CONTROL_CLICK,
     NO_ASSERTION,
     SLEEP,
+    SHORT_LIMIT,
     SAVE_KEY,
     HELD_FOLDER,
     NAME_COUNT,
@@ -350,17 +435,26 @@ const RULES: [&str; 22] = [
     RANDOM_SOURCE,
     WAITING_PLACES,
     COPIED_SAMPLES,
+    HARNESS,
+    SYSTEM_HELPER,
+    FEATURE_OFF,
+    REPLAY_COUNT,
+    SOCKET_WAIT,
 ];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
-      tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
+      tests under <root>/crates that pass on one system or by luck of timing, that have to finish within a short
+      time limit which they set for the code under test, or that check nothing, atomic writes that
       report a file in place as a failed save, threads whose start panics when the system can start no more, files made
       for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
       on macOS, credentials sent without asking whether the log records them, random values made from the time or
       the process id, servers that do not count connections that have not signed in apart, font store files used by
       path in a folder that is held open, images made with a copy of the decoded samples, commands that run as
-      root and do not say in a marker why they are safe, and crates whose FreeBSD code
+      root and do not say in a marker why they are safe, tests that never run because their target has no test
+      harness, cargo test skips it or a feature they need off is always on, fixtures and scripts that a Windows
+      checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
+      views fails, tests that end the read of a socket the way only some systems do, and crates whose FreeBSD code
       <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
@@ -435,6 +529,7 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
     report.files = texts.len();
     let mut scans =
         scan_files(&texts, &targets, &|path| may_convert(root, path), &mut report).map_err(|source| Error::Io { path: root.to_owned(), source })?;
+    keep_limits_of_real_work(&mut scans);
     let asserting = Asserting::of(scans.iter_mut().map(|scan| (scan.path.as_path(), std::mem::take(&mut scan.bodies))));
     let mut differences = BTreeMap::new();
     // The threads take the files in any order, and the finding of a crate goes to its first file.
@@ -443,6 +538,11 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
         if let Some(difference) = scan.freebsd.take() {
             differences.entry(crate_of(&scan.path)).or_insert_with(|| (scan.path.clone(), difference));
         }
+    }
+    for scan in &mut scans {
+        let (unbuilt, functions) = feature_off::check(&scan.path, std::mem::take(&mut scan.gated), &targets.test_features);
+        scan.findings.extend(unbuilt);
+        scan.functions.extend(functions);
     }
     let mut packages = targets.packages;
     packages.retain(|folder, _| folder.parent() == Some(Path::new("crates")));
@@ -534,17 +634,39 @@ fn scan_files(
 /// The findings of one file's source at `path` (from the workspace root), with no path set. `test_file` makes the
 /// whole file test code. `converts` tells whether a checkout may change the line endings of the committed file at a
 /// path from the workspace root. Helpers of other files are unknown, so `test/no-assertion` counts only this file's.
-/// This function does not check `ci/freebsd-lint`.
+/// This function does not check `ci/freebsd-lint`, `test/harness` or `test/feature-off`, which need the manifests.
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
             let crate_root = is_crate_root(path, &Targets::default());
-            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root, systems: Systems::ALL };
+            let ships = !test_file && !is_developer_source(path);
+            let file = FileUse { test: test_file, ships, crate_root, ..FileUse::default() };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
+            keep_limits_of_real_work(std::slice::from_mut(&mut scan));
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
         }
         Err(e) => vec![parse_finding(&e)],
+    }
+}
+
+/// Keeps the `test/short-limit` findings of the functions that do real work, themselves or through functions of their
+/// crate's test code or of a test kit.
+fn keep_limits_of_real_work(scans: &mut [FileScan]) {
+    let crates: HashSet<PathBuf> = scans.iter().filter(|scan| !scan.limited.is_empty()).map(|scan| crate_of(&scan.path)).collect();
+    if crates.is_empty() {
+        return;
+    }
+    // The question is which functions do real work here, not which assert, and the search through their calls is the same.
+    let real = |body: &Body| Body { asserts: body.calls.iter().any(|call| short_limit::is_real_work(call)), calls: body.calls.clone() };
+    let read = scans.iter().filter(|scan| is_kit(&scan.path) || crates.contains(&crate_of(&scan.path)));
+    let working = Asserting::of(read.map(|scan| (scan.path.as_path(), scan.bodies.iter().map(|(name, body)| (name.clone(), real(body))).collect())));
+    for scan in scans {
+        for (finding, calls) in std::mem::take(&mut scan.limited) {
+            if calls.iter().any(|call| short_limit::is_real_work(call) || working.covers(&scan.path, call)) {
+                scan.findings.push(finding);
+            }
+        }
     }
 }
 
@@ -559,6 +681,8 @@ struct FileScan {
     findings: Vec<Finding>,
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
+    /// The `test/short-limit` findings, with the calls of the function around each that can tell whether it does real work.
+    limited: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
     markers: [Vec<Marker>; FORMS.len()],
     functions: Vec<FunctionLines>,
@@ -568,6 +692,8 @@ struct FileScan {
     bodies: Vec<(String, Body)>,
     /// The first condition outside test code that holds on one of Linux and FreeBSD alone.
     freebsd: Option<Difference>,
+    /// The tests under a `cfg` that names a feature.
+    gated: Vec<Gated>,
 }
 
 /// The rules for code that ships whose marker above a function covers the function's findings of that rule.
@@ -588,9 +714,12 @@ impl FileScan {
         let mut facts = FileFacts::of(tree, src.contains("texture_id"));
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
+        facts.limits = src.contains("Duration").then(|| short_limit::Declared::of(tree));
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
+        let (unrun, unrun_functions) = harness::check(tree, file.gap);
+        outside_tests.extend(unrun);
         if test == 0 && held_folder::applies(path) {
             outside_tests.extend(held_folder::check(tree));
         }
@@ -598,6 +727,15 @@ impl FileScan {
         // crate than the library, whose root has the `deny` of these lints.
         if !file.test && src.contains("cfg") {
             outside_tests.extend(system_unwrap::check(tree));
+        }
+        if (test > 0 || src.contains("test")) && src.contains("cfg") {
+            outside_tests.extend(system_helper::check(tree, test > 0, file.test_systems));
+        }
+        if socket_wait::applies(src) {
+            outside_tests.extend(socket_wait::check(tree, file.test_systems));
+        }
+        if src.contains("MemoView") {
+            outside_tests.extend(replay_count::check(tree));
         }
         // A file that a product module and a test both declare ships too.
         if file.ships && !is_kit(path) && src.contains("spawn") {
@@ -639,20 +777,40 @@ impl FileScan {
             }),
             findings: outside_tests,
             silent: Vec::new(),
+            limited: Vec::new(),
             functions: Vec::new(),
             bodies: Vec::new(),
             window_uses: src.contains("Windows::").then(Vec::new),
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, mut limited, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
+        if let Some(declared) = &facts.limits {
+            // A function of this file that is no test code is not the one that another file's tests have by that name.
+            for (_, calls) in &mut limited {
+                calls.retain(|call| !declared.declares(call) || bodies.iter().any(|(name, _)| name == call));
+            }
+        }
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
         let (random, properties) = random_seed::check(src, tree, test > 0);
         findings.extend(random);
         functions.extend(properties);
+        // The walk takes no function for a test that only a `cfg_attr` makes one.
+        functions.extend(unrun_functions);
+        if src.contains("include_") {
+            // A comparison of the file is reported once, as a whole.
+            let mut included = fixture_text::check(tree, path, file.declared, test > 0, converts);
+            included.retain(|(file, include)| {
+                let named = format!("`{file}`");
+                let compares = |f: &Finding| f.rule == COMMITTED_TEXT && (f.line..=f.end_line).contains(&include.line) && f.message.contains(&named);
+                !findings.iter().any(compares)
+            });
+            findings.extend(included.into_iter().map(|(_, finding)| finding));
+        }
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies, freebsd }
+        let gated = if src.contains("feature") { feature_off::gated(tree, file.ships) } else { Vec::new() };
+        Self { path: path.to_owned(), findings, silent, limited, markers, functions, shipped, bodies, freebsd, gated }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
@@ -702,6 +860,8 @@ struct FileFacts {
     ui_rules: Option<HashSet<String>>,
     /// `None` when the file cannot break `atomic/unflushed`.
     atomic_writes: Option<AtomicWrites>,
+    /// The durations and the parameters for limits that the file declares; `None` when it names no `Duration`.
+    limits: Option<short_limit::Declared>,
 }
 
 impl FileFacts {
@@ -772,6 +932,7 @@ impl FileFacts {
             sets_jobs,
             ui_rules: None,
             atomic_writes: None,
+            limits: None,
         }
     }
 }
@@ -952,7 +1113,7 @@ fn macro_args(mac: &Macro) -> Vec<Expr> {
 /// The expressions a macro evaluates.
 fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
     let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
-    if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+    if is_quoting(name) {
         return Vec::new();
     }
     // `vec![value; count]`
@@ -1287,6 +1448,7 @@ struct Walk<'a> {
     owner: Option<String>,
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
+    limited: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
     /// What each rule of [`SHIPPED`] found, and in which functions.
     shipped: [ShippedFunctions; SHIPPED.len()],
@@ -1452,6 +1614,10 @@ impl Walk<'_> {
         body.visit_block(block);
         if let Some(owner) = &self.owner {
             body.resolve_self(owner);
+        }
+        if let Some(declared) = &self.facts.limits {
+            let found = short_limit::check(attrs, sig, block, declared).into_iter();
+            self.limited.extend(found.map(|finding| (finding, short_limit::calls(sig, block, &body, self.owner.as_deref()))));
         }
         if let Some(uses) = &mut self.window_uses {
             let family = |a: &Attribute| a.path().is_ident("cfg") && window_os::cfg_family(a.meta.to_token_stream());
@@ -2138,6 +2304,212 @@ impl<'ast> FunctionBody<'_, 'ast> {
             _ => None,
         }
     }
+}
+
+/// How many closures in locals a rule follows into one another. Each one can call the one before it twice, and the calls
+/// of a deeper one are not read.
+const CLOSURES_DEEP: usize = 4;
+
+/// A local of a function: its name, and how many locals the function had declared up to it. A name that the function does
+/// not declare has the number 0.
+type LocalId = (String, usize);
+
+/// The locals that the names at one place of a function stand for. Two locals of one name have different numbers, so what a
+/// rule notes of one by its [`LocalId`] is never taken for the other: after a block, in a closure, or below a `let` that
+/// hides the first one.
+#[derive(Default)]
+struct Scope {
+    /// The number of the local that each name stands for.
+    names: HashMap<String, usize>,
+    /// How many locals the function has declared so far.
+    declared: usize,
+}
+
+impl Scope {
+    /// The local that `name` stands for.
+    fn local(&self, name: &str) -> LocalId {
+        (name.to_owned(), self.names.get(name).copied().unwrap_or_default())
+    }
+
+    /// Whether the function has a local of the name here.
+    fn has(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    /// Declares a new local, which `name` stands for from here on.
+    fn declare(&mut self, name: &str) -> LocalId {
+        self.declared += 1;
+        self.names.insert(name.to_owned(), self.declared);
+        (name.to_owned(), self.declared)
+    }
+}
+
+/// A closure in a local, which a rule reads where the function calls it.
+struct LocalClosure<T> {
+    closure: ExprClosure,
+    /// What the names stood for where the closure was made. Those in its body stand for the same locals wherever it runs.
+    names: HashMap<String, usize>,
+    /// What the locals held where a `move` closure was made, since it has its own copies of them.
+    copies: Option<T>,
+}
+
+impl<T: Clone> LocalClosure<T> {
+    fn new(closure: &ExprClosure, scope: &Scope, locals: &T) -> Rc<Self> {
+        Rc::new(Self { closure: closure.clone(), names: scope.names.clone(), copies: closure.capture.is_some().then(|| locals.clone()) })
+    }
+}
+
+/// Whether a path is that of `std::mem::drop`, in each form that code writes. The function runs nothing of a closure.
+fn is_drop(path: &syn::Path, std_mem: &StdMem) -> bool {
+    let names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+    match names.join("::").as_str() {
+        "drop" | "std::mem::drop" | "core::mem::drop" => true,
+        "mem::drop" => std_mem.is_at(path.span().start()),
+        _ => false,
+    }
+}
+
+/// Where `mem` is the module of the standard library in a file: an import of the block or the module around the code gives
+/// it, and nothing there gives the name another module.
+#[derive(Default)]
+struct StdMem {
+    /// The file, and then each module and each block with its code, before those in it.
+    scopes: Vec<MemScope>,
+    /// The place in `scopes` of the one that is read.
+    current: usize,
+}
+
+/// What `mem` stands for in the code of one module or block.
+struct MemScope {
+    from: LineColumn,
+    to: LineColumn,
+    /// The place of the scope around it.
+    around: Option<usize>,
+    /// The code of a block also has the names around it, and that of a module does not.
+    is_block: bool,
+    /// What its imports and modules give the name.
+    named: Vec<MemFrom>,
+    /// What it takes every name of: the standard library with `use std::*`, and a module with `use super::*`. A name that
+    /// `named` gives goes before these.
+    globs: Vec<MemFrom>,
+}
+
+/// What an import or a module gives the name `mem`.
+enum MemFrom {
+    Std,
+    Other,
+    /// What the name stands for in the module at this place, as after `use super::mem`.
+    Module(usize),
+}
+
+impl StdMem {
+    fn of(tree: &syn::File) -> Self {
+        let file = MemScope {
+            from: LineColumn { line: 0, column: 0 },
+            to: LineColumn { line: usize::MAX, column: 0 },
+            around: None,
+            is_block: false,
+            named: Vec::new(),
+            globs: Vec::new(),
+        };
+        let mut mem = Self::default();
+        mem.scopes.push(file);
+        mem.visit_file(tree);
+        mem
+    }
+
+    fn is_at(&self, at: LineColumn) -> bool {
+        let innermost = self.scopes.iter().rposition(|scope| scope.from <= at && at < scope.to);
+        innermost.and_then(|scope| self.is_standard_in(scope)).unwrap_or(false)
+    }
+
+    /// Whether the name is the standard module in a scope. `None` where nothing gives it. A scope takes names only from
+    /// those before it, so this ends.
+    fn is_standard_in(&self, scope: usize) -> Option<bool> {
+        let scope = self.scopes.get(scope)?;
+        let given_by = |from: &MemFrom| match from {
+            MemFrom::Std => Some(true),
+            MemFrom::Other => Some(false),
+            MemFrom::Module(module) => self.is_standard_in(*module),
+        };
+        if !scope.named.is_empty() {
+            return Some(scope.named.iter().all(|from| given_by(from) == Some(true)));
+        }
+        let around = scope.around.filter(|_| scope.is_block);
+        scope.globs.iter().find_map(given_by).or_else(|| self.is_standard_in(around?))
+    }
+
+    /// The module that a scope belongs to, which is the scope itself where it is one.
+    fn module_of(&self, mut scope: usize) -> usize {
+        while let Some(MemScope { is_block: true, around: Some(around), .. }) = self.scopes.get(scope) {
+            scope = *around;
+        }
+        scope
+    }
+
+    /// The module around the current scope that the `self` and `super` at the start of a path lead to, and the rest of the
+    /// path. `None` for a path without them, and for one that leads out of the file or to the scope itself.
+    fn relative<'p>(&self, path: &'p [&'p str]) -> Option<(usize, &'p [&'p str])> {
+        let mut module = self.module_of(self.current);
+        let mut rest = path.strip_prefix(&["self"]).unwrap_or(path);
+        while let Some(after) = rest.strip_prefix(&["super"]) {
+            module = self.module_of(self.scopes.get(module)?.around?);
+            rest = after;
+        }
+        (rest.len() < path.len() && module < self.current).then_some((module, rest))
+    }
+
+    /// Reads the code inside a module or a block with `read`.
+    fn inside(&mut self, span: Span, is_block: bool, read: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.current, self.scopes.len());
+        let (named, globs) = (Vec::new(), Vec::new());
+        self.scopes.push(MemScope { from: span.start(), to: span.end(), around: Some(outer), is_block, named, globs });
+        read(self);
+        self.current = outer;
+    }
+}
+
+impl<'ast> Visit<'ast> for StdMem {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        for (path, name) in private_mode::imported(&item.tree, &[]) {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let relative = self.relative(&path);
+            let Some(scope) = self.scopes.get_mut(self.current) else { return };
+            match relative {
+                Some((module, ["*"])) => scope.globs.push(MemFrom::Module(module)),
+                None if matches!(path.as_slice(), ["std" | "core", "*"]) => scope.globs.push(MemFrom::Std),
+                Some((module, ["mem"])) if name == "mem" => scope.named.push(MemFrom::Module(module)),
+                _ if name != "mem" => {}
+                _ if matches!(path.as_slice(), ["std" | "core", "mem"]) => scope.named.push(MemFrom::Std),
+                // The module of another file, which is not read here: the name nearly always stands for the standard module.
+                None if is_mem_of_parent(&path) => scope.named.push(MemFrom::Std),
+                _ => scope.named.push(MemFrom::Other),
+            }
+        }
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.ident == "mem"
+            && let Some(scope) = self.scopes.get_mut(self.current)
+        {
+            scope.named.push(MemFrom::Other);
+        }
+        self.inside(module.span(), false, |mem| visit::visit_item_mod(mem, module));
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.inside(block.span(), true, |mem| visit::visit_block(mem, block));
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        evaluated_macro_args(mac).iter().for_each(|arg| StdMem::visit_expr(self, arg));
+    }
+}
+
+/// Whether a path is `mem` in a module around, such as `super::mem`.
+fn is_mem_of_parent(path: &[&str]) -> bool {
+    path.split_last()
+        .is_some_and(|(name, around)| *name == "mem" && around.contains(&"super") && around.iter().all(|part| matches!(*part, "self" | "super")))
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.

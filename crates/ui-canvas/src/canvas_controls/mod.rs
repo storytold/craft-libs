@@ -39,7 +39,7 @@ pub use outline::{
 };
 pub use pixel_grid::{GridSegment, PixelGrid, PixelGridStyle};
 pub use safe_margins::{SafeMargins, SafeMarginsStyle};
-pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};
+pub use task_bar::{GripBarStyle, TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};
 // End of canvas-controls-b.
 
 // Brush overlays.

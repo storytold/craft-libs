@@ -33,6 +33,8 @@ pub struct Divider {
     pub lo: f32,
     /// See `lo`.
     pub hi: f32,
+    /// The divider stays where it is ([`held`](Self::held)).
+    held: bool,
 }
 
 impl Divider {
@@ -43,7 +45,16 @@ impl Divider {
             Axis::X => Rect::from_min_max(Pos2::new(at - half, span.top()), Pos2::new(at + half, span.bottom())),
             _ => Rect::from_min_max(Pos2::new(span.left(), at - half), Pos2::new(span.right(), at + half)),
         };
-        Divider { axis, bar, at, lo, hi }
+        Divider { axis, bar, at, lo, hi, held: false }
+    }
+
+    /// The divider held where it is, for a locked layout: it keeps its line, and its accessibility node is disabled. It
+    /// takes no press, shows no resize pointer and is no Tab stop, so neither the pointer nor the keys nor an
+    /// accessibility action moves it, and a press on it reaches the pane under it.
+    #[must_use]
+    pub fn held(mut self, held: bool) -> Self {
+        self.held = held;
+        self
     }
 
     /// The divider on the inner edge of the column in `rect` on the dock edge `edge`, in reading order: the edge that
@@ -72,8 +83,9 @@ impl Divider {
         if self.axis == Axis::X { logical_x(rect, rtl, pos.x) } else { pos.y }
     }
 
-    fn has_ordered_range(&self) -> bool {
-        self.lo <= self.hi
+    /// Whether the keys can move the divider: it is not held, and its range is in order.
+    fn moves(&self) -> bool {
+        !self.held && self.lo <= self.hi
     }
 
     fn cursor(&self) -> CursorIcon {
@@ -144,6 +156,9 @@ fn declare_excluding<'a, C: Component>(
 ) -> PartBuilder<'a> {
     let bar = Flow::new(rect, cx.flow.is_rtl()).to_physical(divider.bar);
     let shape = if holes.is_empty() { HitShape::Rect(bar) } else { HitShape::excluding(HitShape::Rect(bar), holes) };
+    if divider.held {
+        return cx.part(key.at(index), shape).sense(Sense::empty()).over();
+    }
     cx.part(key.at(index), shape)
         .sense(Sense::DRAG | Sense::KEEP_FOCUS)
         .priority(HitPriority::new(HitLevel::Edge, 0))
@@ -155,7 +170,7 @@ fn declare_excluding<'a, C: Component>(
 /// [`declare`] for a value control drawn with dividers (a column bar, a margin handle) rather than a splitter between
 /// panes: a press on the divider takes key focus, so the arrow keys after a click step it.
 pub fn declare_focusing<'a, C: Component>(cx: &'a mut PartsCx<'_, C>, rect: Rect, key: PartKey, index: u64, divider: &Divider) -> PartBuilder<'a> {
-    declare(cx, rect, key, index, divider).sense(Sense::DRAG | Sense::TAKE_FOCUS)
+    declare_focusing_excluding(cx, rect, key, index, divider, Vec::new())
 }
 
 /// [`declare_focusing`] with the discs `holes` (a centre and a radius each, on screen) cut out of the bar: a divider
@@ -168,7 +183,8 @@ pub fn declare_focusing_excluding<'a, C: Component>(
     divider: &Divider,
     holes: Vec<(Pos2, f32)>,
 ) -> PartBuilder<'a> {
-    declare_excluding(cx, rect, key, index, divider, holes).sense(Sense::DRAG | Sense::TAKE_FOCUS)
+    let part = declare_excluding(cx, rect, key, index, divider, holes);
+    if divider.held { part } else { part.sense(Sense::DRAG | Sense::TAKE_FOCUS) }
 }
 
 /// What the pointer did to the divider `key.at(index)` this pass.
@@ -201,8 +217,11 @@ pub(super) fn canceled<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64) -
 /// The coordinate along `divider`'s axis that the press of its part drags it to this pass, for a container `rect` that
 /// is mirrored for right-to-left: where the drag starts, each later move, and in the pass of the release where the
 /// button went up, when the drag's last move came in that pass too. `None` for any other release and for a press that
-/// never moved past slop. A body reads the press from `BodyCx::part_press`.
+/// never moved past slop. A held divider has none. A body reads the press from `BodyCx::part_press`.
 pub fn drag_coord(press: PressState, rect: Rect, rtl: bool, divider: &Divider) -> Option<f32> {
+    if divider.held {
+        return None;
+    }
     match (drag(press.phase, rect, rtl, divider)?, press.phase) {
         (Drag::Release, PressPhase::Release { pos, .. }) => press.final_move().then(|| divider.along(rect, rtl, pos)),
         (moved, _) => moved.coord(),
@@ -211,9 +230,11 @@ pub fn drag_coord(press: PressState, rect: Rect, rtl: bool, divider: &Divider) -
 
 /// What the press phase of a divider's part says the pointer did to `divider`, for a container `rect` that is
 /// mirrored for right-to-left. A body reads the phase from `BodyCx::part_press`. A secondary press moves nothing: a
-/// divider that senses `Sense::CONTEXT_CLICK` takes it only so it does not reach the pane under it.
+/// divider that senses `Sense::CONTEXT_CLICK` takes it only so it does not reach the pane under it. A drag that runs
+/// while the divider becomes [`held`](Divider::held) moves nothing more, and its release still comes back.
 pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Option<Drag> {
     match phase {
+        PressPhase::DragStart { .. } | PressPhase::Drag { .. } if divider.held => None,
         PressPhase::DragStart { start, .. } | PressPhase::Drag { start, .. } | PressPhase::Release { start, .. }
             if start.button == PointerButton::Secondary =>
         {
@@ -227,24 +248,17 @@ pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Opti
 }
 
 /// Returns the divider's index and requested coordinate within its range. SetValue targets a divider by its part,
-/// regardless of focus. It is consumed without moving a divider if the component is disabled or read-only, or if
-/// one of these dividers is being dragged. Arrows move the focused divider by `step`, or by `jump` with Shift or Page
-/// keys. A divider whose `lo` is past its `hi` does not move.
+/// regardless of focus. It is consumed without moving a divider where `Cx::take_part_value` drops it: the component is
+/// disabled or read-only, or any of its dividers is pressed or let go in this pass. Arrows move the focused divider by
+/// `step`, or by `jump` with Shift or Page keys. A held divider and one whose `lo` is past its `hi` do not move.
 pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Divider)], step: f32, jump: f32) -> Option<(u64, f32)> {
     for (index, divider) in dividers {
-        if let Some(value) = cx.intents().take_set_value_at(key.at(*index)) {
-            if !divider.has_ordered_range()
-                || !cx.resolved.enabled
-                || cx.resolved.read_only
-                || dividers.iter().any(|(index, _)| dragged(cx, key, *index))
-            {
-                continue;
-            }
+        if let Some(value) = cx.take_part_value(key.at(*index)).filter(|_| divider.moves()) {
             return Some((*index, value.clamp(f64::from(divider.lo), f64::from(divider.hi)) as f32));
         }
     }
     let focused = cx.active_part().filter(|part| part.key == key).and_then(|part| part.index)?;
-    let (_, divider) = dividers.iter().find(|(index, divider)| *index == focused && divider.has_ordered_range())?;
+    let (_, divider) = dividers.iter().find(|(index, divider)| *index == focused && divider.moves())?;
     let (mv, mods) = cx.intents().take_move()?;
     let (axes, mv) = match divider.axis {
         Axis::X => (ValueAxes::Horizontal, mv),
@@ -262,6 +276,7 @@ pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Di
 pub fn describe<'n>(access: &'n mut Access, key: PartKey, index: u64, divider: &Divider, name: &str, step: f32) -> &'n mut SubNode {
     let node = access.node(key.at(index), Role::SPLITTER);
     node.name = Name::Text(name.to_owned());
+    node.enabled &= !divider.held;
     node.numeric = Some(Numeric::new(f64::from(divider.at), f64::from(divider.lo)..=f64::from(divider.hi)).step(f64::from(step)));
     node
 }

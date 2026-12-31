@@ -284,6 +284,14 @@ fn generate(root: &str, sets: &[Set], icons: &[Entry]) -> String {
     }
     out.push_str("    }\n}\n\n");
 
+    out.push_str("/// Whether `set` has a drawing of its own of the icon at `index` in `NAMES`, not the base set's.\n");
+    out.push_str("pub(super) const fn draws(index: usize, set: IconSet) -> bool {\n    match set {\n");
+    for set in sets {
+        let own = if set.base { "true".to_owned() } else { format!("{}[index].is_some()", set.id.to_ascii_uppercase()) };
+        let _ = writeln!(out, "        IconSet::{} => {own},", camel(&set.id));
+    }
+    out.push_str("    }\n}\n\n");
+
     out.push_str(
         "/// The own stroke width, in view-box units, of the document `svg` gives for the same icon and set; `None` for a document drawn with fills.\n",
     );

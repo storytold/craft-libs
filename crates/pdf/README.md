@@ -123,6 +123,8 @@ The Shared PDF workflow runs native and WebAssembly facade contracts, an indepen
 keeps interpreter-bearing dev-dependencies out of the shipping `read` feature graph.
 Run `bash scripts/test-pdf-backends.sh` from the repository root to test the vendored
 backends, the syntax doctest, syntax-only configuration and alternate `unsafe` codec implementation.
+Name one or more of its parts to run only those: `hayro`, `krilla`, `linesweeper`,
+`linesweeper-slow-asserts`, `linesweeper-lint` or `kurbo`. CI runs them in five jobs.
 The script uses temporary
 source copies and the complete local patch set, preserving the vendored lockfiles.
 Run `cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked` for the
@@ -313,7 +315,8 @@ serialization uses the same backend version as before extraction. It provides:
   the adapter enforces input, nesting, embedded-image, destination-area and filter budgets.
   `write::svg::usvg` is `craft_svg::tree::usvg`. krilla-svg comes from `vendor/krilla-svg`
   without an entry in your `[patch.crates-io]`. The fixes in `vendor/usvg` reach the writer with
-  the `usvg` and `simplecss` entries that `vendor/usvg/README.craft.md` describes.
+  the `usvg` entry that `vendor/usvg/README.craft.md` describes and the `simplecss` entry that
+  `vendor/simplecss/README.craft.md` describes.
 - `safe_url` (crate root, any feature): the same rule, for apps that open links themselves,
   such as a slide show.
 
