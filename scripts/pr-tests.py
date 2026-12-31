@@ -12,12 +12,14 @@ The workflow runs the copy of this file from its own commit on `main`, not the p
 `result` write their values to $GITHUB_OUTPUT.
 
 The crates to test are those that own a changed file and those whose Cargo.toml names it in `[package.metadata.craft]
-reads`. The crates that depend on them are left out, which is what keeps the run short, and so are the crates that read
-the whole repository (`reads = ["."]` or `reads-every-member`). The Workspace workflow runs all of those.
+reads`. A package that builds the tests of another crate owns that crate's files too. The crates that depend on them are
+left out, which is what keeps the run short, and so are the crates that read the whole repository (`reads = ["."]` or
+`reads-every-member`). The Workspace workflow runs all of those.
 """
 import argparse
 import fnmatch
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -121,17 +123,22 @@ def changed_files(root, compare):
 
 
 def workspace(root):
-    """{folder: (package, the paths it reads)} of the members, from their manifests alone."""
+    """{folder: (package, the paths it reads, the folders of the other members whose tests it builds)} of the members,
+    from their manifests alone."""
     members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
     if members != ["crates/*"]:
         raise SystemExit("::error::scripts/pr-tests.py knows only the workspace members crates/*")
     found = {}
     for manifest in sorted(root.glob("crates/*/Cargo.toml")):
-        package = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]
+        table = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        package = table["package"]
         if not NAME.fullmatch(package["name"]):
             raise SystemExit(f"::error::unexpected package name {clean(package['name'])}")
         reads = package.get("metadata", {}).get("craft", {}).get("reads", [])
-        found[manifest.parent.relative_to(root).as_posix()] = package["name"], [path.strip("/") for path in reads]
+        folder = manifest.parent.relative_to(root).as_posix()
+        roots = [posixpath.normpath(posixpath.join(folder, test["path"])) for test in table.get("test", []) if "path" in test]
+        tested = sorted({"/".join(path.split("/")[:2]) for path in roots} - {folder})
+        found[folder] = package["name"], [path.strip("/") for path in reads], tested
     return found
 
 
@@ -140,9 +147,11 @@ def first_match(changed, patterns):
 
 
 def owners(changed, members):
-    """The packages that own a changed file, and the changed files without one."""
+    """The packages that own a changed file, and the changed files without one. A package that builds the tests of
+    another member owns that member's files too."""
     folders = {path: "/".join(path.split("/")[:2]) for path in changed}
-    owned = {members[folder][0] for folder in folders.values() if folder in members}
+    known = {folder for folder in folders.values() if folder in members}
+    owned = {members[folder][0] for folder in known} | {name for name, _, tested in members.values() if not known.isdisjoint(tested)}
     return owned, [path for path, folder in folders.items() if folder not in members]
 
 
@@ -154,7 +163,7 @@ def select(changed, members, limit=LIMIT):
     owned, others = owners(changed, members)
     if len(owned) > limit:
         return "full", [], 0, f"Not run here, the full CI tests it: the change is in {len(owned)} crates, over the limit of {limit}"
-    readers = {name for name, reads in members.values()
+    readers = {name for name, reads, _ in members.values()
                if any(path == read or path.startswith(read + "/") for read in reads for path in changed)}
     candidates = sorted(owned) + sorted(readers - owned)
     if candidates:

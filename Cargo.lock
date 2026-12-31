@@ -5553,7 +5553,6 @@ dependencies = [
  "craft-tracked",
  "craft-ui-contract",
  "craft-ui-macros",
- "craft-ui-test-kit",
  "craft-window",
  "egui",
  "egui_kittest",
@@ -5563,10 +5562,8 @@ dependencies = [
  "fontique",
  "image",
  "inventory",
- "kurbo",
  "libtest-mimic",
  "log",
- "proc-macro2",
  "scoped-tls",
  "serde",
  "serde_json",
@@ -5574,7 +5571,6 @@ dependencies = [
  "siphasher",
  "skrifa 0.44.0",
  "smallvec",
- "syn 2.0.119",
  "toml",
  "typeid",
  "unicode-bidi",
@@ -5583,6 +5579,34 @@ dependencies = [
  "wasm-bindgen-test",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "craft-ui-contract-tests"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "craft-behavior",
+ "craft-font-os-fontconfig",
+ "craft-fonts-build",
+ "craft-host",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-platform",
+ "craft-testkit",
+ "craft-theme",
+ "craft-ui-contract",
+ "craft-ui-test-kit",
+ "craft-window",
+ "egui",
+ "epaint_default_fonts",
+ "kurbo",
+ "libtest-mimic",
+ "proc-macro2",
+ "serde_json",
+ "skrifa 0.44.0",
+ "syn 2.0.119",
+ "toml",
  "write-fonts 0.54.1",
 ]
 
