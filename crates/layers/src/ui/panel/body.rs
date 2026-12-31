@@ -24,8 +24,8 @@ use egui::Ui;
 
 use super::context::PanelContext;
 use super::drag::{
-    LayersDrag, accepted_layer_drop, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, mask_release_event, only_on_top,
-    own_mask, share_group,
+    LayersDrag, accepted_layer_drop, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, key_place, mask_release_event,
+    only_on_top, own_mask, share_group,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
@@ -83,6 +83,7 @@ pub(super) fn show_body<T: LayerTree>(
     // the same pass; its move counts positions without the dragged rows, which a copy leaves in place. Only a pointer
     // copies, so a stacking key pressed during the drag, which asks both too, leaves the copy's gap alone.
     let (asked, gap) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let needs_key_place = std::cell::Cell::new(false);
     // The move the list last asked about for a stacking key: it reports that move in the same pass, and a flattened view
     // places a key's move by the moved layers' group and a pointer's by its neighbours.
     let keyed = std::cell::RefCell::new(None::<ReorderMove<LayerRowKey<T::Id>>>);
@@ -127,13 +128,20 @@ pub(super) fn show_body<T: LayerTree>(
         .rename_draft(|key| key.is_layer().then(|| tree.info(key.layer()).rename_draft).flatten())
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| {
             asked.set(insert);
-            accepts_gap(drag, rows, order, (over, insert))
+            let accepts = accepts_gap(drag, rows, order, (over, insert));
+            // Check a flattened key's redirected gap once the list supplies the move.
+            let redirects = !accepts && relaxed && craft_ui::runtime::drag::judges_key(&ctx);
+            needs_key_place.set(redirects);
+            accepts || redirects
         })
         .accepts_move(|mv| {
             if mv.copy {
                 gap.set(asked.get());
             }
             let by_key = craft_ui::runtime::drag::judges_key(&ctx);
+            if by_key && needs_key_place.get() && key_place(tree, mv, order).is_none() {
+                return false;
+            }
             if by_key {
                 keyed.replace(Some(mv.clone()));
             }

@@ -5,7 +5,7 @@ use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
 use craft_keymap::Mods;
 use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
-use craft_layers::ui::mock::{FakeLayers, effects};
+use craft_layers::ui::mock::{FakeLayers, effects, sub_row};
 use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked};
@@ -1232,6 +1232,62 @@ fn stacking_keys_pass_the_filtered_rows_of_other_groups() {
     let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
     let (from, to) = (row(&fixture, "find a1").center(), at(&row(&fixture, "find b1"), 0.1));
     assert_eq!(marked_drop(&mut fixture, &app, from, to).1, Some((vec![a1], b1, LayerPosition::Before, false)));
+}
+
+#[trial]
+fn send_to_back_gathers_split_filtered_siblings_at_the_end_of_their_group() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let [a1, a2, a3] = ["find a1", "find a2", "find a3"].map(|name| tree.add(Some(home), LayerInfo::new(name, LayerKind::Path), false));
+    let other = tree.add(None, LayerInfo::new("Other", LayerKind::Layer), true);
+    tree.add(Some(other), LayerInfo::new("find b1", LayerKind::Path), false);
+
+    for (first, landed) in [(a1, Some((vec![a1, a3], a2, LayerPosition::After, false))), (a2, None)] {
+        tree.selection = LayerSelection::new(vec![first, a3], Some(a3), LayerPart::Pixels);
+        let (mut fixture, app) = filtered_rig(tree.clone(), FilterBy::Name, "find");
+        let lead = row(&fixture, "find a3");
+        fixture.access(AccessActionKind::Focus, &lead).settle();
+        take(&app);
+        fixture.key(Key::OpenBracket, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        assert_eq!(layer_drop(&take(&app)), landed, "selection starts at {first}");
+    }
+}
+
+#[trial]
+fn bring_forward_to_the_first_slot_of_a_listed_group_reports_into() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let group = tree.add(Some(home), LayerInfo::new("find group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("find first", LayerKind::Path), false);
+    let second = tree.add(Some(group), LayerInfo::new("find second", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    let at = row(&fixture, "find second").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), Some((vec![second], group, LayerPosition::Into, false)));
+}
+
+#[trial]
+fn bring_forward_in_a_flattened_group_passes_a_headerless_effect() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let styled = tree.add(Some(home), LayerInfo::new("find styled", LayerKind::Path), false);
+    let layer = tree.layer_mut(styled);
+    layer.info.has_effects = true;
+    layer.effects_open = true;
+    layer.effects = Some(SubRows::headless(vec![sub_row("Stroke")]));
+    let below = tree.add(Some(home), LayerInfo::new("find below", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Stroke").is_some());
+    let at = row(&fixture, "find below").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), Some((vec![below], styled, LayerPosition::Before, false)));
 }
 
 /// A layer that may lie at the top level moves beside the others there, where a row of it moves inside it only.

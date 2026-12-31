@@ -4,6 +4,7 @@
 use craft_behavior::{Cursor, DisplayOrder, DropOperation, EditEvent, IconId, Mixed, PaintedCursor};
 use craft_keymap::Mods;
 use craft_ui::contract::{DragEnd, DropAt, ListDrag, ReorderMove};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::LayersPanelCommands;
@@ -219,32 +220,49 @@ fn stays_in_group<T: LayerTree>(tree: &T, rows: &[LayerRowKey<T::Id>]) -> bool {
 /// their group ([`stays_in_group`]) go on past the rows of other groups to the next gap beside a layer of their own; past
 /// the last such gap they stop there. `None` when no gap on their way is beside one, when the moved layers are of several
 /// groups, and when the list names another group for the place than the one it lists them in.
-fn key_place<T: LayerTree>(tree: &T, mv: &ReorderMove<LayerRowKey<T::Id>>, order: &[LayerRowKey<T::Id>]) -> Option<(T::Id, LayerPosition)> {
+pub(super) fn key_place<T: LayerTree>(
+    tree: &T,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+) -> Option<(T::Id, LayerPosition)> {
     let holder = tree.parent(mv.keys.first()?.layer());
     if !mv.keys.iter().all(|key| key.is_layer() && tree.parent(key.layer()) == holder) {
         return None;
     }
     let stays = stays_in_group(tree, &mv.keys);
-    let listed = std::iter::successors(holder.clone(), |group| tree.parent(group)).map(LayerRowKey::Layer).find(|group| order.contains(group));
-    if !stays && mv.parent != listed {
+    let (remaining, to) = landing(order, mv);
+    let listed: HashSet<_> = remaining.iter().filter(|key| key.is_layer()).map(|key| key.layer()).collect();
+    let listed_holder = std::iter::successors(holder.clone(), |group| tree.parent(group)).find(|group| listed.contains(group));
+    if !stays && mv.parent != listed_holder.map(LayerRowKey::Layer) {
         return None;
     }
-    let (remaining, to) = landing(order, mv);
     let own = |id: &T::Id| tree.parent(id) == holder;
+    let up_from = |id: &T::Id| std::iter::successors(Some(id.clone()), |id| tree.parent(id));
     let place = |gap: usize| {
+        let above = gap.checked_sub(1).and_then(|row| remaining.get(row)).copied();
         let below = remaining.get(gap);
-        if let Some(LayerRowKey::Layer(next)) = below
-            && own(next)
+        let next = match below {
+            Some(LayerRowKey::Layer(id)) if own(id) => Some(id),
+            _ => None,
+        };
+        if let (Some(group), Some(above)) = (&holder, above)
+            && above.layer() == group
+            && (above.is_layer() || next.is_some())
         {
+            return Some((group.clone(), LayerPosition::Into));
+        }
+        let ends = |id: &T::Id| !below.is_some_and(|key| up_from(key.layer()).any(|held| held == *id));
+        if let Some(owner) =
+            above.filter(|row| row.sub_row().is_some()).map(LayerRowKey::layer).filter(|id| listed.contains(*id) && own(id) && ends(id))
+        {
+            return Some((owner.clone(), LayerPosition::After));
+        }
+        if let Some(next) = next {
             return Some((next.clone(), LayerPosition::Before));
         }
-        let above = remaining.get(gap.checked_sub(1)?)?.layer();
-        let up_from = |id: &T::Id| std::iter::successors(Some(id.clone()), |id| tree.parent(id));
-        // The layer of the group that ends above the gap: the row there or the listed layer that holds it. A gap among
-        // the rows in that layer, its effects and Smart Filter rows included, is in it.
-        let ends = up_from(above).find(|id| own(id)).filter(|id| remaining.contains(&&LayerRowKey::Layer(id.clone())))?;
-        let inside = below.is_some_and(|key| up_from(key.layer()).any(|id| id == ends));
-        (!inside).then_some((ends, LayerPosition::After))
+        // The previous sibling can end with rows inside it.
+        let previous = up_from(above?.layer()).find(|id| own(id)).filter(|id| listed.contains(id) && ends(id))?;
+        Some((previous, LayerPosition::After))
     };
     if let Some(at) = place(to) {
         return Some(at);
@@ -256,10 +274,12 @@ fn key_place<T: LayerTree>(tree: &T, mv: &ReorderMove<LayerRowKey<T::Id>>, order
     let left = |row: usize| order[..row].iter().filter(|key| !mv.keys.contains(key)).count();
     let first = left(order.iter().position(|key| mv.keys.contains(key))?);
     let last = left(order.iter().rposition(|key| mv.keys.contains(key))?);
+    // The edge gap changes the order if it gathers rows split by a sibling.
+    let split = remaining[first..last].iter().any(|key| key.is_layer() && own(key.layer()));
     if to > last {
-        (to + 1..=remaining.len()).find_map(&place).or_else(|| (last + 1..to).rev().find_map(&place))
+        (to + 1..=remaining.len()).find_map(&place).or_else(|| (last + usize::from(!split)..to).rev().find_map(&place))
     } else if to < first {
-        (0..to).rev().find_map(&place).or_else(|| (to + 1..first).find_map(&place))
+        (0..to).rev().find_map(&place).or_else(|| (to + 1..first + usize::from(split)).find_map(&place))
     } else {
         None
     }

@@ -6,7 +6,7 @@ use super::disc::nearest_within;
 use super::ramp::Gamut;
 use crate::AreaMode;
 use craft_behavior::nav::{NavShape, Roving};
-use craft_behavior::{HitLevel, HitPriority, HitShape, Insets, Metrics, Mixed, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{GesturePhase, HitLevel, HitPriority, HitShape, Insets, Metrics, Mixed, NavMove, PartKey, PressPhase, Sense};
 use craft_theme::{ColorModel, HsbModel, ModelValues, Srgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome,
@@ -181,7 +181,7 @@ impl WheelGeometry {
     /// The outline of what a press on the square takes: the disc of radius `disc` round the centre and the
     /// [`square`](Self::square) with its corners `reach` points further out, whichever reaches further along each
     /// direction from the centre.
-    pub fn square_reach(&self, disc: f32, reach: f32) -> Vec<Pos2> {
+    fn square_reach(&self, disc: f32, reach: f32) -> Vec<Pos2> {
         let half = (self.triangle + reach) / SQRT_2;
         self.reach_outline(disc, &[45.0, 135.0, 225.0, 315.0], |dir| half / dir.x.abs().max(dir.y.abs()))
     }
@@ -334,8 +334,8 @@ pub struct ColorWheelStyle {
 ///   inside it, or just past a corner where the corners reach into the ring's grab, sets saturation and brightness.
 /// - Two Tab stops, the ring and then the triangle; then the markers, one roving stop, when there are any.
 /// - [`WheelInner::Square`]: the largest square inside the ring is a `ColorArea` with its own stop, keys and node. It
-///   takes every press inside it or just past a corner, where the corners reach into the ring's grab; a press between
-///   the square and the ring sets the square's closest point.
+///   takes the square, its corners grown by `corner_reach`, and the disc inside the ring's grab. Just inside the
+///   ring's inner edge away from the corners, a press goes to the ring.
 /// - Markers: a click, Enter or Space on one reports [`picked`](ColorWheelOutput::picked); a press on one still drags
 ///   the ring and reports it as [`held`](ColorWheelOutput::held).
 /// - AccessKit: a `Group` named `label` holding a `Slider` for the hue (0 to 360, step 1, increment, decrement and
@@ -588,7 +588,8 @@ impl Component for ColorWheel<'_> {
             if !primary(&press) {
                 continue;
             }
-            if matches!(press.phase, PressPhase::Down { .. }) {
+            let down = matches!(press.phase, PressPhase::Down { .. });
+            if down {
                 if part == WheelPart::Ring {
                     cx.memory::<Held>().marker =
                         press.phase.start().and_then(|start| nearest_within(places.iter().map(|place| place.distance(start.origin)), marker_reach));
@@ -597,7 +598,8 @@ impl Component for ColorWheel<'_> {
                     cx.focus_part(key);
                 }
             }
-            if !matches!(press.phase, PressPhase::Cancel { .. }) {
+            let running = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
+            if down || (running && !matches!(press.phase, PressPhase::Cancel { .. })) {
                 self.used = Some(part);
             }
             let now = current(&*cx);

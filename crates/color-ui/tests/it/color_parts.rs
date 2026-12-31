@@ -17,7 +17,7 @@ use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, pos2, vec2};
 
 fn within(a: f32, b: f32) -> bool {
@@ -184,7 +184,9 @@ impl WheelRig {
         let mut fixture = Fixture::new(move |ui| {
             let out =
                 ColorWheel::new("Color wheel", Bind::given(v.get())).inner(inner).markers(&colors[..markers]).marker_names(names.clone()).show(ui);
-            if let Some(values) = out.edit.value() {
+            if let Some(EditEvent::Cancel { before: Some(Mixed::Same(before)), .. }) = out.edit.events.last() {
+                v.set(*before);
+            } else if let Some(values) = out.edit.value() {
                 v.set(*values);
             }
             if out.picked.is_some() {
@@ -441,7 +443,29 @@ fn a_wheel_names_the_part_that_made_the_edit() {
             rig.fixture.idle(2);
             assert_eq!(rig.part.take(), Some(part), "{inner:?}: a key on {name}");
         }
+        if inner == WheelInner::Square {
+            let axis = rig.fixture.by_label("Saturation and brightness X").expect("the square's saturation axis");
+            rig.fixture.access(AccessActionKind::SetValue(75.0), &axis).idle(2);
+            assert_eq!((rig.values.get().values[1], rig.part.take()), (75.0, Some(WheelPart::Triangle)));
+        }
     }
+}
+
+#[trial]
+fn a_wheel_stops_reporting_the_pressed_part_after_escape() {
+    let mut rig = WheelRig::new(WheelInner::Triangle, 0);
+    let wheel = rig.fixture.by_label("Color wheel").expect("the wheel").rect;
+    let radius = wheel.size().min_elem() / 2.0 - 8.0;
+    let from = wheel.center() + hue_direction(200.0) * radius;
+    let to = wheel.center() + hue_direction(90.0) * radius;
+    rig.fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    assert_eq!((rig.hue(), rig.part.take()), (200.0, Some(WheelPart::Ring)), "press at the current hue");
+    rig.fixture.frame(vec![pointer::moved(to)]);
+    assert_eq!((rig.hue(), rig.part.take()), (90.0, Some(WheelPart::Ring)), "drag with the press held");
+    rig.fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert_eq!((rig.hue(), rig.part.take()), (200.0, None), "Escape restores the hue while held");
+    rig.fixture.release_at(to);
+    assert_eq!((rig.hue(), rig.part.take()), (200.0, None), "release after Escape");
 }
 
 /// What a control shown with a mixed value reports for a click that `at` places in the rect of the node named `label`.
