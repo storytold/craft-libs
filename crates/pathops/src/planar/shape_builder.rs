@@ -799,6 +799,9 @@ fn snap_ends(mut sp: SubPath, to: [Point; 2], tol: f64) -> SubPath {
 /// open ([`slice`]). A part of a segment that is only rounding, before the first anchor or past the
 /// last, is left out. None when the run has no length.
 pub(super) fn span(sp: &SubPath, u0: f64, u1: f64) -> Option<SubPath> {
+    if !(u0.is_finite() && u1.is_finite()) {
+        return None;
+    }
     let u0 = if u0.ceil() - u0 <= 1e-12 { u0.ceil() } else { u0 };
     let u1 = if u1 - u1.floor() <= 1e-12 { u1.floor() } else { u1 };
     let run = slice(sp, (u0.clamp(0.0, f64::MAX), u1));

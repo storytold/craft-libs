@@ -253,6 +253,18 @@ mod tests {
     }
 
     #[test]
+    fn zero_gap_dashes_touch_at_a_nearby_anchor() {
+        let join = Point::new(3.0, 0.0);
+        let sp = SubPath::polyline(&[Point::new(0.0, 0.0), join, Point::new(6.0, 0.0)], false);
+        for dash in [3.0 - 5e-10, 3.0 + 5e-10] {
+            let pieces = divide_dashes(&sp, None, DashSpec { dash, ..EXACT }, 100).unwrap();
+            assert_eq!(pieces.len(), 2, "dash length {dash}");
+            assert_eq!(pieces[0].0.anchors.last().unwrap().p, join, "dash length {dash}");
+            assert_eq!(pieces[1].0.anchors.first().unwrap().p, join, "dash length {dash}");
+        }
+    }
+
+    #[test]
     fn only_the_picked_segments_are_divided() {
         // Three sides of 20; the middle one picked.
         let u = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(20.0, 0.0), Point::new(20.0, 20.0), Point::new(0.0, 20.0)], false);

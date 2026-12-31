@@ -2363,8 +2363,12 @@ fn cut_out_keeps_the_whole_segments_it_leaves() {
     assert_eq!((before.anchors[3].p, after.anchors[0].p), (p(70.0, 3.1), p(90.0, 3.1)));
     let ring = cut(true);
     let [round] = ring.as_slice() else { panic!("{ring:?}") };
-    let round = round.anchors.to_vec();
-    assert_eq!((&round[1..4], &round[4..7]), (&anchors[3..], &anchors[..3]));
+    // The run between two stops, round the start of the ring, is that piece too.
+    let ring = SubPath::new(anchors.clone(), true);
+    let run = run_around(&ring, &[p(70.0, 3.1), p(90.0, 3.1)], ring.segment(4).eval(0.5), 1e-3).unwrap();
+    for round in [round.anchors.to_vec(), run.anchors.to_vec()] {
+        assert_eq!((&round[1..4], &round[4..7]), (&anchors[3..], &anchors[..3]));
+    }
 }
 
 /// A run leaves out the parts of segments that are only rounding, and one without a length is none. A run
@@ -2377,7 +2381,7 @@ fn a_span_has_no_segments_of_only_rounding() {
     assert_eq!(run.anchors, [sp.anchors[1], sp.anchors[2]]);
     let long = poly(&[(0.0, 0.0), (3e12, 0.0)], false);
     assert!(span(&long, 5e-13, 1.0).unwrap().anchors[0].p.x > 0.0);
-    for (from, to) in [(1.0 - 1e-13, 1.0 + 1e-13), (2.0, 1.0), (f64::NAN, 1.0), (0.0, f64::NAN), (0.0, f64::INFINITY)] {
+    for (from, to) in [(1.0 - 1e-13, 1.0 + 1e-13), (2.0, 1.0), (f64::NAN, 1.0), (f64::NEG_INFINITY, 1.0), (0.0, f64::NAN), (0.0, f64::INFINITY)] {
         assert_eq!(span(&sp, from, to), None, "{from} {to}");
     }
 }
