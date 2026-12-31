@@ -27,6 +27,9 @@ const TOOLS: u8 = 20;
 
 const ROOM: Vec2 = Vec2::new(600.0, 300.0);
 
+/// The workspace a trial's dock shows and changes.
+type Shared = Rc<RefCell<Arc<Workspace<usize>>>>;
+
 #[derive(craft_ui::contract::PlainData)]
 struct Specs {
     tools: u8,
@@ -92,7 +95,7 @@ impl DockPanels<usize> for Panels {
 }
 
 /// Returns a dock with a one-column rail on its start edge and the dock's workspace.
-fn docked(direction: Direction, hit_target: Option<f32>) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>) {
+fn docked(direction: Direction, hit_target: Option<f32>) -> (Fixture, Shared) {
     let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1)]);
     let root = Node::split(Axis::X, SplitSize::FixedFirst(120.0), dock, Node::tabs(vec![CANVAS], 0));
     let (fixture, workspace, _) = area(root, (TOOLS, Hosted::InTree), direction, hit_target);
@@ -101,12 +104,7 @@ fn docked(direction: Direction, hit_target: Option<f32>) -> (Fixture, Rc<RefCell
 
 /// Returns the dock area of `root` with a rail of `tools` tools shown as `hosted`, its workspace and the rect its canvas
 /// shows in.
-fn area(
-    root: Node<usize>,
-    (tools, hosted): (u8, Hosted),
-    direction: Direction,
-    hit_target: Option<f32>,
-) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>, Rc<Cell<Rect>>) {
+fn area(root: Node<usize>, (tools, hosted): (u8, Hosted), direction: Direction, hit_target: Option<f32>) -> (Fixture, Shared, Rc<Cell<Rect>>) {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
     let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs { tools }));
     let slots = (0..tools).map(|id| ToolSlot::new(u32::from(id), vec![RailTool::new(id, EditCommands::Undo)])).collect();
