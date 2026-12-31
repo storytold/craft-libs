@@ -33,19 +33,22 @@ const WAITING_SHARE: f32 = 0.7;
 /// The ink of a sample.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct FontSampleStyle {
+pub struct FontSampleStyle {
+    /// The padding around the sample and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The sample in its own face (`text.normal`).
-    ink: StyleColor,
+    pub ink: StyleColor,
     /// The sample and the note on the chosen row of a listbox (`FontSample::chosen`): the chosen row's ink
     /// (`ChosenOption`), `text.on_selected` by default.
-    chosen_ink: StyleColor,
+    pub chosen_ink: StyleColor,
     /// The note on the white paper of `FontSample::on_white`: black, as the sample is there.
-    paper_note: StyleColor,
+    pub paper_note: StyleColor,
     /// The note's line: the caption role's line height, the least height of the band.
+    #[style(closed = "the note is set in the caption role, whose line height this is; a `TokenAdjust` changes both")]
     note_line: f32,
     /// The height of the block that stands for a sample whose face loads (`FontSample::shows_wait`).
+    #[style(closed = "the block in it is a control high by its own style; a `TokenAdjust` changes both")]
     waiting: f32,
 }
 

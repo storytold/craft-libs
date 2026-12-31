@@ -331,7 +331,7 @@ impl Strip<'_> {
                 true
             }
             KeyEvent::Clip { command, pasted, mods } if (self.edits)(command) && clip_is_edit(mods) => {
-                batch.clips.push((command, batch.place));
+                batch.clips.push((command, batch.place, None));
                 // A paste of text and one of an image in the same pass are one paste of both.
                 if let Some(pasted) = pasted {
                     let content = batch.paste.get_or_insert_default();
@@ -538,8 +538,8 @@ impl Strip<'_> {
             .map(|(key, _)| *key);
         if let Some((chord, egui)) = claimed {
             PressUse::Claimed { chord, egui }
-        } else if let Some((command, _)) = edit {
-            PressUse::Edit(*command)
+        } else if let Some((command, chord)) = edit {
+            PressUse::Edit(*command, chord.effective(self.os))
         } else if key == Key::Space && self.canvas_space {
             PressUse::CanvasSpace
         } else if (self.foreign && (escape || plain_enter))
@@ -598,8 +598,8 @@ impl Strip<'_> {
                 batch.claimed_places.push(batch.place);
                 egui
             }
-            PressUse::Edit(command) => {
-                batch.clips.push((command, batch.place));
+            PressUse::Edit(command, chord) => {
+                batch.clips.push((command, batch.place, Some(chord)));
                 false
             }
             PressUse::CanvasSpace => {
@@ -724,7 +724,7 @@ impl Strip<'_> {
         !batch.texts.is_empty()
             || !batch.presses.is_empty()
             || !batch.claimed.is_empty()
-            || batch.clips.iter().any(|(before, _)| *before != command && !matches!(before, EditCommand::Copy | EditCommand::SelectAll))
+            || batch.clips.iter().any(|(before, _, _)| *before != command && !matches!(before, EditCommand::Copy | EditCommand::SelectAll))
     }
 
     /// Whether `command`, an Undo or a Redo, follows the same command in `batch` in an editor that has a step for it. The
@@ -732,7 +732,8 @@ impl Strip<'_> {
     /// and then goes to the editor or on to the app. An editor with no step passes both on, and a text field looks for a
     /// step at each command, so neither waits.
     fn repeats_step(ctx: &Context, viewport: ViewportId, batch: &Batch, command: EditCommand) -> bool {
-        batch.clips.iter().any(|(before, _)| *before == command) && crate::runtime::ime::editor_has_step(ctx, viewport, command == EditCommand::Redo)
+        batch.clips.iter().any(|(before, _, _)| *before == command)
+            && crate::runtime::ime::editor_has_step(ctx, viewport, command == EditCommand::Redo)
     }
 
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
@@ -769,7 +770,7 @@ impl Strip<'_> {
                 let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty() && !focus::request_pending_in(ctx, viewport));
                 let held = match self.use_of(*key, input) {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
-                    PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo)) => {
+                    PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo), _) => {
                         edited
                             || Self::history_moves(batch, command)
                             || (!Self::repeats_key(input, *repeat, down) && Self::repeats_step(ctx, viewport, batch, command))
@@ -839,7 +840,7 @@ enum PressUse {
         egui: bool,
     },
     /// The chord of an edit command the focused component lists.
-    Edit(EditCommand),
+    Edit(EditCommand, Chord),
     /// The Space of the canvas a dialog keeps open.
     CanvasSpace,
     /// The app's own widget or popup, or the canvas with nothing focused, reads the key from egui.
@@ -1179,6 +1180,11 @@ pub(crate) fn input_hook(
             let mut read = raw_input::key_event(alt_gr.as_ref().unwrap_or(&arrived.event), os, latin, stage.alt.last.unwrap_or(Mods::NONE));
             if let KeyEvent::Access(request) = &mut read {
                 request.1.clone_from(&arrived.reported);
+                // A request for a node of a layer that already fades out reaches neither the router nor egui, whose
+                // own widget would take the focus on it.
+                if stage.nodes.get(&request.node()).or_else(|| stage.last_nodes.get(&request.node())).is_some_and(|node| node.exiting) {
+                    return false;
+                }
             }
             place_release(&mut read, &stage.down);
             // Sensing commits a release during the pass, after the key stage. Let it finish before a later Escape;

@@ -13,14 +13,17 @@ use crate::panel::specimen::{FontSample, HeldFace};
 /// The height of the well.
 const WELL_HEIGHT: f32 = 150.0;
 
-/// The style of the well.
+/// The style of the well behind the large letters at the head of a family's details.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct SampleWellStyle {
+pub struct SampleWellStyle {
+    /// The padding around the well and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    fill: StyleColor,
-    radius: CornerRadius,
+    pub metrics: Metrics,
+    /// The well behind the letters.
+    pub fill: StyleColor,
+    /// The well's corners.
+    pub radius: CornerRadius,
 }
 
 /// `text` in `face`, `points` high, in the middle of a well as wide as it is offered.
@@ -76,15 +79,15 @@ impl Component for SampleWell<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let ideal = cx.child("sample", &mut self.leaf(), Proposal::Ideal);
-        let width = lines::given_width(cx.proposal, cx.room).unwrap_or(ideal.x);
+        let ideal = cx.built_child("sample", self.leaf(), Proposal::Ideal);
+        let width = lines::given_width(cx.proposal, cx.room, cx.style.metrics.padding).unwrap_or(ideal.x);
         self.sample = Vec2::new(ideal.x.min(width), ideal.y.min(WELL_HEIGHT));
         Vec2::new(width, WELL_HEIGHT)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.draw().fill(&PaintShape::Rect(cx.rect, cx.style.radius), cx.style.fill);
-        ui.child("sample", Rect::from_center_size(cx.rect.center(), self.sample), self.leaf());
+        ui.draw().fill(&PaintShape::Rect(cx.content_rect, cx.style.radius), cx.style.fill);
+        ui.child("sample", Rect::from_center_size(cx.content_rect.center(), self.sample), self.leaf());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

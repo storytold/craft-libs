@@ -9,6 +9,10 @@ use crate::fidelity::Plan;
 use crate::image::{ChannelLayout, DecodeWarning, Image, Metadata, SampleType};
 use crate::options::{EncodeOptions, Limits, PngCompression, PngStereo};
 
+mod seek;
+
+pub use seek::{PngRestarts, PngSeekRows};
+
 const F: Format = Format::Png;
 pub(crate) const XMP_KEYWORD: &str = "XML:com.adobe.xmp";
 const METERS_PER_INCH: f32 = 0.0254;
@@ -73,10 +77,11 @@ pub(crate) fn dpi_of_ppm(ppm: u32) -> f32 {
 }
 
 /// Decodes a whole PNG, by driving a [`PngDecodeRows`] to its end.
-/// The stored size and EXIF block [`decode`] would find, from the chunks before the image data:
-/// the same header checks (limits, a file too small for its image) and the same frame (an fcTL
-/// before the IDAT overrides the header's size), without inflating text. Unusually expanded Adam7 images validate packed pass rows first.
-pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<Vec<u8>>), CodecError> {
+/// The stored size and EXIF orientation (1-8) [`decode`] would find: the same header checks (limits, a file too
+/// small for its image) and the same frame (an fcTL before the IDAT overrides the header's size), without inflating
+/// text. An `eXIf` after the image data counts too, found from the chunk headers without decompressing that data.
+/// Unusually expanded Adam7 images validate packed pass rows first.
+pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, u16), CodecError> {
     let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: limits.alloc_usize() });
     // Match the output layout used by decode.
     decoder.set_transformations(png::Transformations::EXPAND);
@@ -103,7 +108,8 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<V
     let info = reader.info();
     let (w, h) = info.frame_control.map_or_else(|| info.size(), |f| (f.width, f.height));
     limits.check_size(w, h)?;
-    Ok((w, h, info.exif_metadata.as_ref().map(|c| c.to_vec())))
+    let exif = info.exif_metadata.as_deref().or_else(|| crate::resolution_probe::png_exif(bytes));
+    Ok((w, h, exif.map_or(1, crate::orientation::exif_orientation)))
 }
 
 pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
@@ -202,6 +208,8 @@ pub struct PngDecodeRows<B: AsRef<[u8]>> {
     /// For [`PngDecodeRows::step_stream`]: the first row of the group held in `buf`.
     group_start: usize,
     interlaced: bool,
+    /// [`PngDecodeRows::streamable`] before any row was read: an `eXIf` after the image data may change that.
+    in_order: bool,
     images: u64,
     /// The chunks after the pixels: scanned from `text_at` up to `text_end`, a batch at a time,
     /// with `text` keeping what was accepted and the decompressor's state.
@@ -214,6 +222,13 @@ pub struct PngDecodeRows<B: AsRef<[u8]>> {
     /// Test-only count of the pixel finalization: metadata yields must not repeat it.
     #[cfg(test)]
     pixel_finalizations: u32,
+}
+
+/// Whether the rows of the image that `info` describes are stored in final order: it is not interlaced or
+/// animated, and the `eXIf` read so far doesn't turn it.
+fn in_order(info: &png::Info<'_>) -> bool {
+    let upright = info.exif_metadata.as_deref().is_none_or(|e| crate::orientation::exif_orientation(e) == 1);
+    !info.interlaced && info.animation_control.is_none() && upright
 }
 
 impl<B: AsRef<[u8]>> PngDecodeRows<B> {
@@ -251,6 +266,11 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             check_inflatable(stored, idat)?;
         }
         let reader = decoder.read_info().map_err(map_png_err)?;
+        // png 0.18 panics on such a palette when it expands the first row.
+        let colors = reader.info().palette.as_deref().filter(|_| reader.info().color_type == png::ColorType::Indexed);
+        if colors.is_some_and(|colors| colors.len() > 256 * 3 || !colors.len().is_multiple_of(3)) {
+            return Err(err("the palette isn't whole colors, 256 at most"));
+        }
         // APNG: the IDAT image is the first frame, or an extra default image when no fcTL precedes it.
         let images = reader.info().animation_control.map_or(1, |a| u64::from(a.num_frames) + u64::from(reader.info().frame_control.is_none()));
         let (color, depth) = reader.output_color_type();
@@ -304,6 +324,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             buf.try_reserve_exact(first).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {first} bytes for the image")))?;
         }
         let interlaced = info.interlaced;
+        let in_order = in_order(info);
         Ok(Self {
             reader,
             at,
@@ -319,6 +340,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             rows: 0,
             group_start: 0,
             interlaced,
+            in_order,
             images,
             text_at: 8,
             text_end: 0,
@@ -373,9 +395,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
     /// whose `eXIf` before the image data asks for another orientation. (An `eXIf` after the image
     /// data shows only in [`PngExtras::orientation`] at the end.)
     pub fn streamable(&self) -> bool {
-        let info = self.reader.info();
-        let upright = info.exif_metadata.as_deref().is_none_or(|e| crate::orientation::exif_orientation(e) == 1);
-        !self.interlaced && info.animation_control.is_none() && upright
+        in_order(self.reader.info())
     }
 
     /// The size and pixel format the rows of [`PngDecodeRows::step_stream`] come in.

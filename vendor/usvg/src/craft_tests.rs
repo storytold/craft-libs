@@ -330,6 +330,299 @@ fn a_subregion_in_box_units_takes_what_is_missing_from_the_filter_region() {
     }
 }
 
+/// A drawing whose filter has two floods, `a` at 20, 20, 10, 10 and `b` at 50, 40, 20, 30, and then
+/// `primitives`. The filter region is 10, 10, 80, 80, which is the box of the filtered object too.
+fn after_two_floods(units: &str, primitives: &str) -> Tree {
+    let (a, b) = if units == "userSpaceOnUse" {
+        (
+            r#"x="20" y="20" width="10" height="10""#,
+            r#"x="50" y="40" width="20" height="30""#,
+        )
+    } else {
+        (
+            r#"x="0.125" y="0.125" width="0.125" height="0.125""#,
+            r#"x="0.5" y="0.375" width="0.25" height="0.375""#,
+        )
+    };
+    let (tree, ..) = parse(&format!(
+        r#"<filter id="f" primitiveUnits="{units}" x="0" y="0" width="1" height="1">
+          <feFlood result="a" {a}/><feFlood result="b" {b}/>{primitives}
+        </filter>
+        <rect x="10" y="10" width="80" height="80" filter="url(#f)"/>"#
+    ));
+    tree
+}
+
+/// The subregions of the primitives of the first filter.
+fn subregions(tree: &Tree) -> Vec<[f32; 4]> {
+    (tree.filters()[0].primitives().iter())
+        .map(|p| p.rect())
+        .map(|r| [r.x(), r.y(), r.width(), r.height()])
+        .collect()
+}
+
+/// A primitive that reads only results covers the union of their subregions by default. One that reads
+/// a standard input or nothing, and `feTile`, cover the filter region.
+#[test]
+fn a_subregion_is_the_union_of_the_results_a_primitive_reads() {
+    let (a, b, union) = (
+        [20.0, 20.0, 10.0, 10.0],
+        [50.0, 40.0, 20.0, 30.0],
+        [20.0, 20.0, 50.0, 50.0],
+    );
+    let filter = [10.0, 10.0, 80.0, 80.0];
+    for (primitives, expected) in [
+        // The previous result is the input of a primitive without `in`, or with an unknown one.
+        ("<feGaussianBlur/>", b),
+        (r#"<feOffset in="missing"/>"#, b),
+        (r#"<feColorMatrix in="a"/>"#, a),
+        (r#"<feComponentTransfer in="a"/>"#, a),
+        (r#"<feConvolveMatrix in="a"/>"#, a),
+        (r#"<feDiffuseLighting in="a"/>"#, a),
+        (r#"<feDropShadow in="a"/>"#, a),
+        (r#"<feMorphology in="a"/>"#, a),
+        (r#"<feSpecularLighting in="a"/>"#, a),
+        (r#"<feBlend in="a"/>"#, union),
+        (r#"<feComposite in="a" in2="b"/>"#, union),
+        (r#"<feDisplacementMap in="b" in2="a"/>"#, union),
+        (
+            r#"<feMerge><feMergeNode in="a"/><feMergeNode in="b"/></feMerge>"#,
+            union,
+        ),
+        // The union is kept for the primitives that follow.
+        (r#"<feBlend in="a" in2="b"/><feOffset/>"#, union),
+        // The last result with a name is the one that is read.
+        (
+            r#"<feFlood result="a" x="20" y="20" width="50" height="50"/><feOffset in="a"/>"#,
+            union,
+        ),
+        (r#"<feGaussianBlur in="SourceGraphic"/>"#, filter),
+        (r#"<feBlend in="a" in2="SourceAlpha"/>"#, filter),
+        (
+            r#"<feMerge><feMergeNode in="a"/><feMergeNode in="SourceGraphic"/></feMerge>"#,
+            filter,
+        ),
+        ("<feMerge/>", filter),
+        ("<feFlood/>", filter),
+        ("<feTurbulence/>", filter),
+        (r#"<feImage href="data:,"/>"#, filter),
+        (r#"<feTile in="a"/>"#, filter),
+    ] {
+        let all = subregions(&after_two_floods("userSpaceOnUse", primitives));
+        assert_eq!(all.last(), Some(&expected), "{primitives}");
+    }
+
+    // Only the attributes that are missing come from the union.
+    let part = |units, attributes| {
+        let blend = format!(r#"<feBlend in="a" in2="b" {attributes}/>"#);
+        subregions(&after_two_floods(units, &blend))[2]
+    };
+    assert_eq!(
+        part("userSpaceOnUse", r#"y="30" width="5""#),
+        [20.0, 30.0, 5.0, 50.0]
+    );
+    assert_eq!(
+        part("objectBoundingBox", r#"y="0.25" width="0.5""#),
+        [20.0, 30.0, 40.0, 50.0]
+    );
+}
+
+/// A primitive with a zero or negative width or height, or with a subregion that is no rectangle, gives a
+/// transparent result, and the primitives after it are read.
+#[test]
+fn a_primitive_without_an_area_is_transparent_and_does_not_end_the_filter() {
+    use crate::filter::Kind;
+
+    let transparent =
+        |kind: &Kind| matches!(kind, Kind::Flood(flood) if flood.opacity().get() == 0.0);
+    let filter = [10.0, 10.0, 80.0, 80.0];
+    for attributes in [
+        r#"width="0""#,
+        r#"height="0""#,
+        r#"width="-5""#,
+        r#"height="-5""#,
+        r#"width="-1e39""#,
+        r#"x="3e38" width="3e38""#,
+    ] {
+        for primitive in [
+            r#"feFlood flood-color="red""#,
+            r#"feOffset in="SourceGraphic""#,
+            r##"feImage href="#r""##,
+        ] {
+            let tree = after_two_floods(
+                "userSpaceOnUse",
+                &format!(
+                    r#"<{primitive} {attributes} result="none"/>
+                    <feOffset/>
+                    <feFlood result="last"/>
+                    <feMerge><feMergeNode in="none"/><feMergeNode in="last"/></feMerge>"#
+                ),
+            );
+            let primitives = tree.filters()[0].primitives();
+            assert_eq!(primitives.len(), 6, "{primitive} {attributes}");
+            assert_eq!(primitives[2].result(), "none");
+            assert!(
+                transparent(primitives[2].kind()),
+                "{primitive} {attributes}"
+            );
+            // What reads only that result has no area either.
+            assert!(
+                transparent(primitives[3].kind()),
+                "{primitive} {attributes}"
+            );
+            assert!(
+                matches!(primitives[5].kind(), Kind::Merge(merge) if merge.inputs().len() == 2)
+            );
+        }
+    }
+
+    // A subregion without an area is a part of a union.
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        r#"<feFlood x="80" y="40" width="0" height="10"/><feBlend in2="a"/>"#,
+    );
+    assert_eq!(subregions(&tree)[3], [20.0, 20.0, 60.0, 30.0]);
+
+    // A non-finite width leaves the other subregion as the whole union.
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        r#"<feFlood x="80" y="40" width="-1e39" height="10"/><feBlend in2="a"/>"#,
+    );
+    assert_eq!(subregions(&tree)[3], subregions(&tree)[0]);
+
+    // A width and a height of its own give a primitive an area again.
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        r#"<feFlood x="60" y="60" width="0"/><feOffset width="5" height="6"/>"#,
+    );
+    assert_eq!(subregions(&tree)[3], [60.0, 60.0, 5.0, 6.0]);
+
+    // A filter whose only primitive has no area keeps it, so the object is not drawn.
+    let (tree, ..) = parse(
+        r#"<filter id="f"><feFlood width="0"/></filter><rect width="9" height="9" filter="url(#f)"/>"#,
+    );
+    assert_eq!(tree.filters()[0].primitives().len(), 1);
+
+    // An element that is no primitive is left out, with or without an area.
+    let tree = after_two_floods("userSpaceOnUse", r#"<rect width="0"/><feFlood/>"#);
+    assert_eq!(subregions(&tree)[2..], [filter]);
+}
+
+/// A tile is transparent when its input has no area inside the filter region.
+#[test]
+fn a_tile_of_an_empty_subregion_is_transparent() {
+    use crate::filter::Kind;
+
+    for attributes in [
+        r#"x="95" width="10""#,
+        r#"x="90" width="10""#,
+        r#"width="0""#,
+        r#"x="3e38" width="3e38""#,
+    ] {
+        let tree = after_two_floods(
+            "userSpaceOnUse",
+            &format!(
+                r#"<feFlood result="off" {attributes}/>
+                <feGaussianBlur stdDeviation="2"/>
+                <feTile/>
+                <feTile in="off"/>
+                <feTile in="a"/>
+                <feTile in="SourceGraphic"/>"#
+            ),
+        );
+        let primitives = tree.filters()[0].primitives();
+        for tile in &primitives[4..6] {
+            assert!(
+                matches!(tile.kind(), Kind::Flood(flood) if flood.opacity().get() == 0.0),
+                "{attributes}"
+            );
+        }
+        assert!(matches!(primitives[6].kind(), Kind::Tile(_)));
+        assert!(matches!(primitives[7].kind(), Kind::Tile(_)));
+    }
+}
+
+/// An `feConvolveMatrix` whose columns times rows do not fit in 32 bits has no matrix, so its result is
+/// transparent.
+#[test]
+fn a_convolution_with_a_huge_order_is_transparent() {
+    for matrix in ["", r#"kernelMatrix="1""#] {
+        let tree = after_two_floods(
+            "userSpaceOnUse",
+            &format!(r#"<feConvolveMatrix order="65536" {matrix}/>"#),
+        );
+        let kind = tree.filters()[0].primitives()[2].kind();
+        assert!(matches!(kind, crate::filter::Kind::Flood(_)), "{matrix}");
+    }
+}
+
+/// An `feConvolveMatrix` with as many values as its columns times rows has that matrix.
+#[test]
+fn a_convolution_keeps_a_kernel_that_matches_its_order() {
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        r#"<feConvolveMatrix order="2 1" kernelMatrix="3 4"/>"#,
+    );
+    let crate::filter::Kind::ConvolveMatrix(convolution) = tree.filters()[0].primitives()[2].kind()
+    else {
+        panic!("expected a convolution");
+    };
+    let matrix = convolution.matrix();
+    assert_eq!(matrix.data(), &[3.0, 4.0]);
+    assert_eq!((matrix.columns(), matrix.rows()), (2, 1));
+}
+
+/// A drawing that is written and read again has the same subregions, also where a primitive covers the
+/// filter region and reads a result that does not.
+#[cfg(feature = "writer")]
+#[test]
+fn a_written_filter_keeps_its_subregions() {
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        r#"<feOffset in="a" x="10" y="10" width="80" height="80"/>
+        <feBlend in="a" in2="b"/>
+        <feFlood width="0"/>
+        <feOffset/>"#,
+    );
+    let written = tree.to_string(&crate::WriteOptions::default());
+    let read = Tree::from_str(&written, &Options::default()).unwrap();
+    assert_eq!(subregions(&read), subregions(&tree), "{written}");
+}
+
+/// A light written without its input would shine on the result of the primitive before it.
+#[cfg(feature = "writer")]
+#[test]
+fn a_written_light_keeps_its_input() {
+    use crate::filter::{Input, Kind};
+
+    let light = r#"><feDistantLight azimuth="9" elevation="9"/></"#;
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        &format!(
+            r#"<feDiffuseLighting in="a"{light}feDiffuseLighting>
+            <feSpecularLighting in="a"{light}feSpecularLighting>
+            <feSpecularLighting in="SourceAlpha"{light}feSpecularLighting>
+            <feDiffuseLighting{light}feDiffuseLighting>"#
+        ),
+    );
+    let inputs = |tree: &Tree| -> Vec<Input> {
+        (tree.filters()[0].primitives().iter())
+            .filter_map(|primitive| match primitive.kind() {
+                Kind::DiffuseLighting(light) => Some(light.input().clone()),
+                Kind::SpecularLighting(light) => Some(light.input().clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let expected = inputs(&tree);
+    assert_eq!(expected.len(), 4);
+    assert_eq!(expected[0], Input::Reference("a".to_string()));
+    let written = tree.to_string(&crate::WriteOptions::default());
+    let read = Tree::from_str(&written, &Options::default()).unwrap();
+    assert_eq!(inputs(&read), expected, "{written}");
+    assert_eq!(subregions(&read), subregions(&tree), "{written}");
+}
+
 /// The options set how many elements a drawing may have, and an SVG image in it gets the same number.
 #[test]
 fn a_drawing_may_have_as_many_elements_as_its_options_say() {
@@ -391,4 +684,76 @@ fn a_drawing_keeps_as_many_styles_as_its_options_say() {
         assert_eq!(read(3, nested), ([true, false], true));
     }
     assert_eq!(Options::default().max_style_parts, 4_000_000);
+}
+
+/// Pieces of text end where both fonts end a cluster, in both directions, and a run that one font
+/// has no glyph for is a piece for each cluster of the other. The tests in
+/// `crates/svg/src/tree/font_tests.rs` read such text from a drawing.
+#[cfg(feature = "text")]
+#[test]
+fn two_fonts_are_merged_where_both_end_a_cluster() {
+    use crate::text::layout::{ByteIndex, DatabaseExt, Glyph, merge_glyphs};
+
+    let mut fontdb = fontdb::Database::new();
+    fontdb.load_font_data(
+        include_bytes!("../../../crates/font-subset/tests/data/abel/Abel-Regular.ttf").to_vec(),
+    );
+    let id = fontdb.faces().next().unwrap().id;
+    let font = std::sync::Arc::new(fontdb.load_font(id, &[]).unwrap());
+    // Each glyph as its run, the start of its cluster and its length.
+    let list = |glyphs: &[(usize, usize, usize)], id: u32| -> Vec<Glyph> {
+        glyphs
+            .iter()
+            .map(|&(run, start, cluster_len)| Glyph {
+                id: crate::GlyphId(id),
+                byte_idx: ByteIndex::new(start),
+                run,
+                cluster_len,
+                text: String::new(),
+                dx: 0,
+                dy: 0,
+                width: 0,
+                font: font.clone(),
+            })
+            .collect()
+    };
+    let pieces = |first: &[(usize, usize, usize)], second: &[(usize, usize, usize)]| {
+        let pieces = std::cell::RefCell::new(Vec::new());
+        let merged = merge_glyphs(list(first, 1), list(second, 2), |a, b| {
+            assert!(a.iter().all(|g| g.id.0 == 1) && b.iter().all(|g| g.id.0 == 2));
+            pieces.borrow_mut().push((a.len(), b.len()));
+            b.len() == 1
+        });
+        // The second font gives the pieces for which it has one glyph.
+        let pieces = pieces.into_inner();
+        let expected = pieces.iter().flat_map(|&(a, b)| {
+            let (len, id) = if b == 1 { (b, 2) } else { (a, 1) };
+            std::iter::repeat_n(id, len)
+        });
+        assert!(merged.iter().map(|g| g.id.0).eq(expected));
+        pieces
+    };
+
+    // Ligatures of the characters 0 and 1 in one font, and 1 and 2 in the other.
+    assert_eq!(
+        pieces(
+            &[(0, 0, 2), (0, 2, 1), (0, 3, 1)],
+            &[(0, 0, 1), (0, 1, 2), (0, 3, 1)]
+        ),
+        [(2, 2), (1, 1)]
+    );
+    // The same from right to left, with a cluster of two glyphs at the end.
+    assert_eq!(
+        pieces(
+            &[(0, 3, 1), (0, 1, 2), (0, 0, 1)],
+            &[(0, 3, 1), (0, 2, 1), (0, 0, 2), (0, 0, 0)]
+        ),
+        [(1, 1), (2, 3)]
+    );
+    // The second font has no glyph for the first run, and the first font none for the last.
+    assert_eq!(
+        pieces(&[(0, 0, 1), (0, 1, 1), (1, 2, 1)], &[(1, 2, 1), (2, 3, 1)]),
+        [(1, 0), (1, 0), (1, 1), (0, 1)]
+    );
+    assert_eq!(pieces(&[], &[]), []);
 }

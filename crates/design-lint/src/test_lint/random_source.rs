@@ -11,6 +11,7 @@ use syn::{Attribute, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Me
 
 use super::thread_spawn::leading_exprs;
 use super::{RANDOM_SOURCE, Words, finding, for_tests, imports, is_jump, peel};
+use crate::harness::is_quoting;
 use crate::report::Finding;
 use crate::rules::flatten_use;
 use crate::time_bounds::{item_attrs, stmt_attrs};
@@ -176,7 +177,7 @@ fn has_cfg(attrs: &[Attribute]) -> bool {
 
 /// Whether a macro gives its arguments as text or tokens, and does not run them.
 pub(super) fn quotes(mac: &Macro) -> bool {
-    mac.path.segments.last().is_some_and(|s| ["quote", "quote_spanned", "stringify"].iter().any(|name| s.ident == name))
+    mac.path.segments.last().is_some_and(|name| is_quoting(&name.ident))
 }
 
 /// Which argument of a macro is the text whose names it fills in.

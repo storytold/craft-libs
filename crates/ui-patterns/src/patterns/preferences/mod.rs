@@ -39,6 +39,8 @@ mod results;
 mod rows;
 pub(crate) mod window;
 
+pub use caption::CaptionTextStyle;
+
 pub use page::{PreferencesLayout, PreferencesPage, PreferencesPageOutput};
 
 pub use results::setting_row;
