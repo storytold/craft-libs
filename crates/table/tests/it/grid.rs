@@ -846,34 +846,51 @@ fn a_natural_height_sheet_in_a_custom_row_keeps_its_rows_and_what_follows() {
     assert!(craft_ui::testing::relations::inside(add, dialog), "the button is inside the dialog: {add:?} in {dialog:?}");
 }
 
-/// Escape first ends the edit of a cell, then removes the mark of a copied range, and it ends End mode. In a sheet at
-/// rest it closes the dialog around it, and the sheet keeps its selection.
+/// A dialog around a sheet that has the keys, with the first two rows selected.
+struct SheetDialog {
+    fixture: Fixture,
+    state: Rc<RefCell<GridState>>,
+    open: Rc<Cell<bool>>,
+    /// Whether the mark of a copied range is drawn. An edit of the grid clears it.
+    marked: Rc<Cell<bool>>,
+}
+
+impl SheetDialog {
+    fn new(marked: bool) -> Self {
+        use craft_ui::contract::{Bind, ShowContainer as _};
+        use craft_ui::dialog::Dialog;
+
+        let state = Rc::new(RefCell::new(GridState::new(a1(), 1.0)));
+        let (open, marked) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(marked)));
+        let (shown_state, shown_open, shown_marked) = (state.clone(), open.clone(), marked.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+            let copied = [CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 0))];
+            let mark: &[CellRange<u32>] = if shown_marked.get() { &copied } else { &[] };
+            let mut state = shown_state.borrow_mut();
+            let mut opened = shown_open.get();
+            let _ = Dialog::new("Data").collection_body().opened(Bind::bound(&mut opened)).show(ui, |ui, _| {
+                let out = CellGrid::new("Sheet", &model, &mut state).copy_mark(mark).default_stop().show_sheet(ui);
+                if out.edits.iter().any(|edit| matches!(edit, GridEdit::ClearCopyMark)) {
+                    shown_marked.set(false);
+                }
+            });
+            shown_open.set(opened);
+        });
+        fixture.room(Vec2::new(1000.0, 800.0)).settle();
+        fixture.key(Key::ArrowDown, Modifiers::SHIFT).idle(2);
+        let rows = state.borrow().selection.ranges().first().map(|range| range.rows());
+        assert_eq!(rows, Some(0..=1), "the sheet has the keys");
+        Self { fixture, state, open, marked }
+    }
+}
+
+/// Escape first ends the edit of a cell, then removes the mark of a copied range. In a sheet at rest it closes the dialog
+/// around it, and the sheet keeps its selection.
 #[trial]
 fn escape_in_a_sheet_at_rest_closes_the_dialog_around_it() {
-    use craft_ui::contract::{Bind, ShowContainer as _};
-    use craft_ui::dialog::Dialog;
-
-    let state = Rc::new(RefCell::new(GridState::new(a1(), 1.0)));
-    let (open, marked) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
-    let (shown_state, shown_open, shown_marked) = (state.clone(), open.clone(), marked.clone());
-    let mut fixture = Fixture::new(move |ui| {
-        let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
-        let copied = [CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 0))];
-        let mark: &[CellRange<u32>] = if shown_marked.get() { &copied } else { &[] };
-        let mut state = shown_state.borrow_mut();
-        let mut opened = shown_open.get();
-        let _ = Dialog::new("Data").collection_body().opened(Bind::bound(&mut opened)).show(ui, |ui, _| {
-            let out = CellGrid::new("Sheet", &model, &mut state).copy_mark(mark).default_stop().show_sheet(ui);
-            if out.edits.iter().any(|edit| matches!(edit, GridEdit::ClearCopyMark)) {
-                shown_marked.set(false);
-            }
-        });
-        shown_open.set(opened);
-    });
-    fixture.room(Vec2::new(1000.0, 800.0)).settle();
-    fixture.key(Key::ArrowDown, Modifiers::SHIFT).idle(2);
+    let SheetDialog { mut fixture, state, open, marked } = SheetDialog::new(true);
     let selected = state.borrow().selection.clone();
-    assert_eq!(selected.ranges().first().map(|range| range.rows()), Some(0..=1), "the sheet has the keys");
     fixture.key(Key::F2, Modifiers::NONE).idle(2);
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
     assert!(open.get() && marked.get(), "the first Escape ends the edit of the cell");
@@ -881,15 +898,28 @@ fn escape_in_a_sheet_at_rest_closes_the_dialog_around_it() {
     assert!(open.get() && marked.get(), "Shift+Escape leaves the dialog open while a copied range is marked");
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
     assert!(open.get() && !marked.get(), "the next Escape removes the mark");
-    fixture.key(Key::End, Modifiers::NONE).idle(2);
-    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
-    assert!(open.get(), "Escape ends End mode");
-    fixture.frame(vec![key_press(Key::End, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]);
-    fixture.frame(vec![key_release(Key::End, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)]).idle(2);
-    assert!(open.get(), "so does an Escape in the frame of the End");
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
     assert!(!open.get(), "Escape in the sheet at rest closes the dialog");
     assert_eq!(state.borrow().selection, selected, "the selection stays");
+}
+
+/// The Escape that ends End mode leaves the dialog around the sheet open, in a later frame than the End and in the same
+/// one. The next Escape closes the dialog.
+#[trial]
+fn escape_in_end_mode_leaves_the_dialog_open_once() {
+    for same_frame in [false, true] {
+        let SheetDialog { mut fixture, open, .. } = SheetDialog::new(false);
+        if same_frame {
+            fixture.frame(vec![key_press(Key::End, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]);
+            fixture.frame(vec![key_release(Key::End, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)]).idle(2);
+        } else {
+            fixture.key(Key::End, Modifiers::NONE).idle(2);
+            fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        }
+        assert!(open.get(), "Escape ends End mode, same frame: {same_frame}");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(!open.get(), "the next Escape closes the dialog, same frame: {same_frame}");
+    }
 }
 
 /// Alt+Enter and Ctrl+Enter open the active cell's editor, as F2 does.
