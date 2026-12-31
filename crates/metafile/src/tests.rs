@@ -2611,6 +2611,8 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
         rec[8..12].copy_from_slice(&stated.to_le_bytes());
         rec
     };
+    // A text of one character with an x and a y advance, in a record of `len` bytes. The advances end at 88.
+    let pair = |len: usize| erec_at(84, len, &[(44, 1), (48, 76), (52, 0x2000), (72, 80)], &[(76, b"a\0")]);
     let polygon = |n: usize| plus(&[prec(0x400C, 0xC000, &cat(vec![h32(0xFF00_0000), h32(n as u32), plus_points(n)]))]);
     let rects = |n: usize| plus(&[prec(0x400A, 0xC000, &cat(vec![h32(0xFF00_0000), h32(n as u32), plus_points(n * 2)]))]);
     // A solid brush, and a piece of an object of `total` bytes.
@@ -2653,6 +2655,9 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
         ("an EMF+ header without its second resolution", plus_comment(&[prec(0x4001, 1, &[0; 12])])),
         ("an EMF+ comment past its record", comment(4)),
         ("an EMF+ comment that ends inside its last record", comment(-4)),
+        ("an EMF+ comment that ends a byte before its last record does", comment(-1)),
+        ("an EMF+ comment that ends three bytes before its last record does", comment(-3)),
+        ("a text without its last y advance", pair(84)),
         ("an EMF+ polygon of too many points", polygon(most_points + 1)),
         ("too many EMF+ rectangles", rects(most_points / 2 + 1)),
         ("an EMF+ path of too many points", plus(&[plus_path(most_points + 1)])),
@@ -2680,7 +2685,8 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
         ("an EMF+ comment and a rendering hint", plus(&[prec(0x4003, 0, &[0; 8]), prec(0x401E, 0, &[])])),
         ("a rectangle in an EMF+ image", nested(emf_caption())),
         ("a rectangle in a WMF in an EMF+ image", nested_wmf(wmf_caption())),
-        ("an EMF+ comment with three bytes of padding", comment(-3)),
+        ("an EMF+ comment of as many bytes as it states", comment(0)),
+        ("a text with an x and a y advance", pair(88)),
         ("an EMF+ polygon of as many points as are read", polygon(most_points)),
         ("as many EMF+ rectangles as are read", rects(most_points / 2)),
         ("an EMF+ path of as many points as are read", plus(&[plus_path(most_points)])),

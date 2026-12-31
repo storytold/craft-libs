@@ -296,9 +296,10 @@ impl Plus {
         !self.dual || self.gdi
     }
 
-    /// Plays the EMF+ records of one EMR_COMMENT payload (after the identifier). A record that is not
-    /// read in full, or that runs past the payload, sets [`Canvas::unread`].
-    pub fn comment(&mut self, cv: &mut Canvas, data: Bytes) {
+    /// Plays the EMF+ records of one EMR_COMMENT payload (after the identifier), which the comment says
+    /// has `stated` bytes. A record that is not read in full, or that runs past the payload or the
+    /// stated bytes, sets [`Canvas::unread`].
+    pub fn comment(&mut self, cv: &mut Canvas, data: Bytes, stated: usize) {
         self.gdi = false;
         let mut pos = 0usize;
         while !cv.full() {
@@ -311,7 +312,7 @@ impl Plus {
             // Any EMF+ record ends a GetDC window; EmfPlusGetDC opens it again for its own.
             self.gdi = false;
             let read = self.record(cv, typ, flags, rec).is_some();
-            cv.unread |= !read || size > tail.0.len();
+            cv.unread |= !read || size > tail.0.len() || size > stated.saturating_sub(pos);
             let Some(next) = pos.checked_add(size) else { break };
             pos = next;
         }

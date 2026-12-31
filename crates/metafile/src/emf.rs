@@ -110,9 +110,9 @@ pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame
                 record(&mut cv, typ, Bytes(rec));
             } else if let Some(data) = Bytes(rec).tail(16) {
                 // The record holds as much data as the comment states, and up to three bytes of padding.
-                let padding = Bytes(rec).u32(8).and_then(|stated| (size - 12).checked_sub(stated as usize));
-                cv.unread |= padding.is_none_or(|bytes| bytes > 3);
-                plus.comment(&mut cv, data);
+                let stated = Bytes(rec).u32(8).map_or(0, |bytes| bytes as usize);
+                cv.unread |= (size - 12).checked_sub(stated).is_none_or(|padding| padding > 3);
+                plus.comment(&mut cv, data, stated.saturating_sub(4));
             }
         }
         parsed += 1;
@@ -541,14 +541,15 @@ fn create_font(cv: &mut Canvas, r: Bytes) -> Option<()> {
 }
 
 /// The dx array at `off` for `n` characters: i32 advances, or (dx, dy) pairs under ETO_PDY (only
-/// dx is used). Empty when absent or short; a short one sets [`Canvas::unread`].
+/// dx is used). Empty when absent or without every dx; one that ends early sets [`Canvas::unread`].
 fn dx_array(cv: &mut Canvas, r: Bytes, off: usize, n: usize, opts: u32) -> Vec<f32> {
     let step = if opts & ETO_PDY != 0 { 8 } else { 4 };
     if off == 0 {
         return Vec::new();
     }
     let dx: Vec<f32> = (0..n).map_while(|i| r.i32(off.checked_add(i.checked_mul(step)?)?)).map(|v| v as f32).collect();
-    cv.unread |= dx.len() < n;
+    let end = n.checked_mul(step).and_then(|len| len.checked_add(off));
+    cv.unread |= n > 0 && end.is_none_or(|end| end > r.0.len());
     if dx.len() == n { dx } else { Vec::new() }
 }
 
