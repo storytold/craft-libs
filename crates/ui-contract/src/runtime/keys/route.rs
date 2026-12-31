@@ -191,7 +191,10 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // it from egui's input, so no egui text widget reads it in this pass (`withdraw_taken`).
     let mut taken_texts = vec![false; batch.texts.len()];
     // The canvas's Space types nothing, and its text is no component's: the press stays the shortcut's.
-    let canvas_texts: Vec<usize> = batch.presses.iter().filter(|press| canvas_space(press)).filter_map(|press| press.text).collect();
+    // So does the Space a pressed control leaves to its command (`pressed_leaves_space`): no list reads it as type-ahead.
+    let left_space = |press: &Press| target.as_ref().is_some_and(|rec| pressed_leaves_space(ctx, rec, press));
+    let canvas_texts: Vec<usize> =
+        batch.presses.iter().filter(|press| canvas_space(press) || left_space(press)).filter_map(|press| press.text).collect();
     // A held-over repeat's text is withdrawn as a claim's is: no field types it.
     let mut withdrawn_texts: Vec<usize> = batch
         .texts
@@ -870,7 +873,7 @@ pub fn focus_holds(ctx: &Context, chord: Chord) -> bool {
     let driven = Driven::of(ctx, &rec);
     let route = press_route(ctx, crate::runtime::windows::os_of(ctx), &rec, &press, driven.or_else(|| list_of_field(ctx, &rec)));
     let taken = !matches!(route, PressRoute::Free);
-    let typed = text_of(chord).is_some_and(|text| !text_route(&rec, driven, text).is_empty());
+    let typed = !pressed_leaves_space(ctx, &rec, &press) && text_of(chord).is_some_and(|text| !text_route(&rec, driven, text).is_empty());
     let owner = owner_at(ctx, Some(&rec), &focus::scope_chain(ctx, &rec), None);
     let bare_tab = chord.key == Key::Tab && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt;
     let traverses = bare_tab && !(super::input::tab_toggles_now(ctx, chord.mods.shift) && super::input::is_chrome_chord(ctx, &chord));
@@ -1284,11 +1287,35 @@ enum PressRoute {
     Nudge(Nudge),
 }
 
+/// Whether `press` is a plain Space that the focused control `rec` leaves to the command the window's keymap runs with
+/// it now (`commands::runs_now`): a pointer press put the focus on the control, so the keyboard never went to it, and
+/// Space stays what it was before the click (a video editor's Play after a click on a clip, a toolbar button or a
+/// tool) instead of pressing the control a second time. A control the keyboard or a request moved the focus to keeps
+/// its Space, and so do a collection, whose Space is its own action (`KeyRole::space`), a text field, a recorder, the
+/// controls of a modal layer and the rows of a menu or popup with the focus in it. In a window whose keymap runs
+/// nothing with a plain Space, nothing changes.
+fn pressed_leaves_space(ctx: &Context, rec: &StopRec, press: &Press) -> bool {
+    let stop = &rec.stop;
+    press.key == Key::Space
+        && press.mods.is_none()
+        && !stop.text
+        && !stop.role.space
+        && stop.keys.owner == OwnerClass::Widget
+        && focus::origin(ctx, rec) == Some(focus::FocusOrigin::Press)
+        && !ctx.text_edit_focused()
+        && !overlay::any_open(ctx, overlay::OpenFilter::Modal)
+        && !overlay::popup_layers(ctx).into_iter().any(|layer| focus::focus_in_layer(ctx, layer) == Some(true))
+        && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
+}
+
 /// Where one key press of the focused component goes: the table's row, else the activation keys, else a nudge. The
 /// list keys of the focused stop's `Driven` collection go to it first. Reads state only, so a query can ask it.
 fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Option<Driven>) -> PressRoute {
     let stop = &rec.stop;
     let plain = press.mods.is_none();
+    if pressed_leaves_space(ctx, rec, press) {
+        return PressRoute::Free;
+    }
     if let Some(driven) = driven
         && plain
         && let Some(intent) = driven.intent(press.key)
