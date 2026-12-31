@@ -232,6 +232,15 @@ fn explicit_grayscale_wins_over_saved_cups_colour_options() {
 }
 
 #[trial]
+fn a_tab_separates_a_ppd_choice_as_a_space_does() {
+    let ppd = "*OpenUI *Quality/Print Quality: PickOne\n*DefaultQuality: Fine\n\
+         *Quality Low/300 dpi: \"\"\n*Quality\tFine/1200 dpi: \"\"\n*QualityX Other: \"\"\n*CloseUI: *Quality\n";
+    let options = spool::parse_ppd(ppd);
+    assert_eq!(options[0].choices, [("Low".into(), "300 dpi".into()), ("Fine".into(), "1200 dpi".into())]);
+    assert_eq!(options[0].default, "Fine");
+}
+
+#[trial]
 fn a_job_naming_no_tray_asks_macos_for_auto_select() {
     // storytold/pdfcraft#3752: CUPS gives a job that names no tray the PPD's default tray. A Xerox
     // queue defaulting to an empty Tray 1 kept every job waiting at the printer ("Tray 1 is

@@ -589,7 +589,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
             let Some(rest) = line.strip_prefix('*') else { continue };
             if let Some(value) = rest.strip_prefix("Default").and_then(|r| r.strip_prefix(o.key.as_str())).and_then(|r| r.strip_prefix(':')) {
                 o.default = value.trim().to_string();
-            } else if let Some(rest) = rest.strip_prefix(o.key.as_str()).and_then(|r| r.strip_prefix(' ')) {
+            } else if let Some(rest) = rest.strip_prefix(o.key.as_str()).and_then(|r| r.strip_prefix([' ', '\t'])) {
                 // `*InputSlot Tray2/Tray 2: "<< ... >>"`; the code after the colon is the driver's.
                 let head = rest.split_once(':').map_or(rest, |(h, _)| h);
                 let (choice, label) = name_label(head);
