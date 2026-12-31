@@ -2007,8 +2007,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// modifiers) and which takes it over
     /// ([`CanvasTool::takes_over`]): the selected tool's gesture ends at `pointer` as its release does, and the
     /// stand-in's begins there with a press of the same button, latched until the button comes up. A stand-in that
-    /// does not claim that press leaves the rest of the press spent.
-    fn hand_off(&mut self, pointer: ToolPointer) {
+    /// does not claim that press leaves the rest of the press spent. The selected tool's release carries `release`: the
+    /// button-up's modifiers when the button came up in this pass, else the pass's.
+    fn hand_off(&mut self, pointer: ToolPointer, release: Mods) {
         let Some(active) = self.state.gesture else { return };
         if active.stand_in.is_some() || !active.mods.is_none() || !self.stand_ins {
             return;
@@ -2022,7 +2023,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }) else {
             return;
         };
-        self.end(pointer);
+        self.end(pointer.mods(release));
         let id = next_gesture_id(self.ctx);
         self.ending = Some(id);
         self.pending_drag = None;
@@ -2330,7 +2331,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 // this pass already carry the button-up's modifiers.
                 // `release` names only the pass's last button-up, so a button no longer held counts too.
                 self.release_mods = frame.release == Some(start.button) || !frame.buttons.contains(craft_behavior::Buttons::of(start.button));
-                self.hand_off(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind).mods(self.mods));
+                let release = if self.release_mods { press.mods } else { self.mods };
+                self.hand_off(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind).mods(self.mods), release);
                 self.drag_moves(start, pos, press);
                 self.release_mods = false;
             }

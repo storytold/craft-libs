@@ -5746,6 +5746,26 @@ fn a_later_button_up_in_the_pass_keeps_the_move_on_the_gesture_modifiers() {
     assert_eq!(move_snaps_with_button_up(true), [100.0], "the secondary button came up after the gesture's button");
 }
 
+/// The stand-in's key goes down and the button comes up with Control in the pass that starts the drag: the stand-in is
+/// chosen by the held key, and the selected tool's release at the hand-off snaps with the button-up's modifiers.
+#[trial]
+fn a_hand_off_in_the_pass_of_the_button_up_releases_with_its_modifiers() {
+    let log = Log::default();
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+    let mut main = Probe::new("main", &log);
+    main.release_snap = Some(0.0);
+    let mut rig = Rig::new(main, &log, Some(Snap::new(Arc::new(targets), SnapOptions::default())));
+    rig.alt.borrow_mut().takes_over = true;
+    let at = rig.centre();
+    let to = at + Vec2::new(20.0, 0.0);
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    let up = Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::CTRL };
+    rig.fixture.hold(Modifiers::ALT).frame(vec![pointer::moved(to), up]);
+    assert!(rig.calls().iter().any(|call| call == "alt press"), "the held Alt hands the drag over: {:?}", rig.calls());
+    assert_eq!(rig.main.borrow().release_snap, Some(96.0), "the button-up carried Control, which suspends snapping");
+}
+
 /// Where the drag calls of a tool that takes every move snap x = 96, with a guide at x = 100, when a move and a
 /// button-up without Control arrive in one pass with Control held. With `secondary`, the secondary button is down during
 /// the gesture and comes up last in that pass.
