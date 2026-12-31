@@ -133,8 +133,27 @@ fn turned_ink_stays_on_its_picture() {
         assert_eq!(at(form, "<p14:xfrm"), [130, 110, 160, 60]);
         assert_eq!(value(form, "<p14:xfrm", "rot"), "5400000");
     }
-    let flipped = slide(&twice, Xfrm { flip_h: true, ..Xfrm::new(100.0, 100.0, 200.0, 100.0) });
-    assert_eq!(at(&flipped, "<p14:xfrm"), [130, 110, 160, 60]);
+    // Mirrored, and turned after that.
+    for (rot, y, turn) in [(0.0, 110, None), (90.0, 130, Some("5400000"))] {
+        let flipped = slide(&twice, Xfrm { rot, flip_h: true, ..Xfrm::new(100.0, 100.0, 200.0, 100.0) });
+        let second = &flipped[flipped.rfind("<mc:Choice").unwrap()..];
+        for form in [flipped.as_str(), second] {
+            assert_eq!(at(form, "<p14:xfrm"), [130, y, 160, 60]);
+        }
+        for (form, of) in [(flipped.as_str(), "<p14:xfrm"), (second, "<p14:xfrm"), (second, "<a:xfrm")] {
+            assert_eq!(value(form, of, "flipH"), "1");
+            assert!(turn.is_none_or(|t| value(form, of, "rot") == t), "{form}");
+        }
+    }
+
+    // Ink on its side: the picture gets twice as wide, and so the ink twice as high.
+    let on_its_side = |s: String| {
+        s.replace(
+            r#"<p14:xfrm><a:off x="1397000" y="1397000"/><a:ext cx="2286000" cy="1016000"/>"#,
+            r#"<p14:xfrm rot="5400000"><a:off x="2159000" y="889000"/><a:ext cx="762000" cy="2032000"/>"#,
+        )
+    };
+    assert_eq!(at(&slide(&on_its_side, Xfrm::new(100.0, 100.0, 400.0, 100.0)), "<p14:xfrm"), [270, -10, 60, 320]);
 
     let picture = |s: &str| s[s.find("<mc:Fallback").unwrap()..].to_string();
     for (without, to) in [(XFRM, ""), (r#"<a:off x="1270000" y="1270000"/>"#, "")] {

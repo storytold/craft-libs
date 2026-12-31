@@ -994,9 +994,11 @@ fn place_ink(root: &mut craft_xml::El, s: &Shape) {
     let was = find(picture, &["spPr", "xfrm"]).map(|x| craft_drawingml::read::xfrm(x).0);
     place(picture, s);
     let was = was.filter(|x| x.w > 0.0 && x.h > 0.0);
+    // Only what `place` writes: the kept XML in `s` can be long.
+    let mut moved = Shape { name: s.name.clone(), descr: s.descr.clone(), title: s.title.clone(), hidden: s.hidden, ..Default::default() };
     // The file may have the ink in more than one form.
     for ink in root.elements_mut().filter(|c| c.is(Local("Choice"))).filter_map(|c| find(c, &["contentPart"])) {
-        let mut moved = Shape { xfrm: None, ..s.clone() };
+        moved.xfrm = None;
         if let (Some(was), Some(now)) = (was, s.xfrm)
             && was != now
             && let Some(at) = find(ink, &["xfrm"]).map(|x| craft_drawingml::read::xfrm(x).0)
@@ -1020,7 +1022,11 @@ fn follow(at: &Xfrm, was: &Xfrm, now: &Xfrm) -> Xfrm {
     let (from, to, ink) = (middle(was), middle(now), middle(at));
     let (x, y) = flip(turn((ink.0 - from.0, ink.1 - from.1), -was.rot), was);
     let (x, y) = turn(flip((x * sx, y * sy), now), now.rot);
-    let (w, h) = (at.w * sx, at.h * sy);
+    // Each side grows as a line in its direction does: at a right angle to the picture, the width of
+    // one is along the height of the other. In between, the slant the ink would also get is left out,
+    // as a shape can't have one.
+    let (sin, cos) = (at.rot - was.rot).to_radians().sin_cos();
+    let (w, h) = (at.w * (sx * cos).hypot(sy * sin), at.h * (sx * sin).hypot(sy * cos));
     // Its own turn counts the other way round once it is seen in a mirror.
     let mirrored = [was.flip_h, was.flip_v, now.flip_h, now.flip_v].iter().filter(|f| **f).count() % 2 == 1;
     let own = if mirrored { was.rot - at.rot } else { at.rot - was.rot };
