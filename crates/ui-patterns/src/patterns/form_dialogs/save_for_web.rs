@@ -417,6 +417,20 @@ impl Live {
         Live { started: true, link: LinkedSize::new(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
     }
 
+    /// Notes that encodes with `options` are asked for, and from which revision each pane has its present format.
+    fn report(&mut self, options: &SaveForWebOptions) {
+        if let Some(asked) = &self.preview_options {
+            let formats = panes::pane_formats(asked).into_iter().zip(panes::pane_formats(options));
+            for (since, (was, is)) in self.formats_since.iter_mut().zip(formats) {
+                if was != is {
+                    *since = self.revision;
+                }
+            }
+        }
+        self.preview_options = Some(options.clone());
+        self.reported = self.revision;
+    }
+
     /// Puts back the size from when the dialog opened and asks for new encodes.
     fn reset(&mut self) {
         self.link = LinkedSize::new(self.link.original());
@@ -1005,16 +1019,7 @@ impl<'a> SaveForWebDialog<'a> {
             }
             wanted = Self::wanted(&live, options);
             if live.reported != live.revision {
-                if let Some(asked) = &live.preview_options {
-                    let formats = panes::pane_formats(asked).into_iter().zip(panes::pane_formats(options));
-                    for (since, (was, is)) in live.formats_since.iter_mut().zip(formats) {
-                        if was != is {
-                            *since = live.revision;
-                        }
-                    }
-                }
-                live.preview_options = Some(options.clone());
-                live.reported = live.revision;
+                live.report(options);
             }
             *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;
