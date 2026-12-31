@@ -30,7 +30,8 @@ pub(crate) fn cstr(b: &[u8], at: usize, max: usize) -> Option<String> {
 /// Being valid Shift_JIS is not enough: `Première` is, and so are many names in GBK. Bytes
 /// 0x81-0x9F are control codes in Latin-1, so no name that reads correctly as Latin-1 has one,
 /// while nearly every Japanese character starts with one (not half-width katakana, and not the
-/// kanji that start with 0xE0-0xFC: a name of only those stays Latin-1).
+/// kanji that start with 0xE0-0xFC: a name of only those stays Latin-1). The rarer GBK characters
+/// have one too, so a name with them can still read as Shift_JIS; as Latin-1 it is no better.
 ///
 /// When `filled` (the text runs to the end of its field, with no NUL after it), a character cut by
 /// the end of the field is dropped; a NUL-terminated text was not cut, so it keeps every byte.
@@ -136,6 +137,8 @@ mod tests {
             let (bytes, _, _) = encoding_rs::GBK.encode(name);
             assert_eq!(legacy_text(&bytes, false), bytes.iter().map(|c| char::from(*c)).collect::<String>(), "{name}");
         }
+        // A rarer GBK character (`81 40`) cannot be told from Shift_JIS.
+        assert_eq!(legacy_text(b"\x81\x40", false), "\u{3000}");
         // Half-width katakana alone has no byte that tells it from Latin-1.
         assert_eq!(legacy_text(&shift_jis("ﾊﾝｶｸ"), false), "\u{ca}\u{dd}\u{b6}\u{b8}");
     }
