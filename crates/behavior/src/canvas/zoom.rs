@@ -155,7 +155,7 @@ impl ZoomScheme {
     /// The scheme reaching `reach` device zoom, with `kept` (the greatest zoom before) a zoom to land on. A step up
     /// that starts below `kept` goes where it went before, to `kept` at most (from above the old greatest zoom it
     /// goes up to `kept`, not back down); a step down that starts at or below `kept` goes where it went before. Past
-    /// `kept` the steps go through the rungs and [`WIDENED_RUNGS`] to `reach`.
+    /// `kept` the steps go through the rungs and the wider rungs to `reach`.
     #[must_use]
     pub fn widened(self, kept: f64, reach: f64) -> Self {
         let widening = Widening { was_max: self.max, kept: kept / self.hundred };

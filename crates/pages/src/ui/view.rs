@@ -455,7 +455,7 @@ impl PageViewOutput {
 
 /// The page view, built per pass over the app's [`PageSource`] and [`PageViewState`].
 ///
-/// - Layout: [`place_pages`] at the state's zoom, or the fit's ([`fit_scale`]), with the [`PageSpacing`] of the
+/// - Layout: [`place_pages`](crate::place_pages) at the state's zoom, or the fit's ([`fit_scale`]), with the [`PageSpacing`] of the
 ///   view's style, recomputed when the viewport or the pages change; the zoom is written back so it equals what
 ///   shows. Pages draw as [`PageFrame`]s on a [`Pasteboard`], the page picture over each through `Thumbnails` at
 ///   `Priority::VISIBLE`, one row either side at `Priority::NEAR`; a page larger than the texture side adds a
