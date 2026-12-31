@@ -26,8 +26,11 @@ ROOT = Path(__file__).resolve().parent.parent
 OWN_LIMIT = {"house-rules"}
 EXPRESSION = re.compile(r"\$\{\{.*\}\}")
 CACHE = re.compile(r"\s*(?:- )?(?P<quote>[\"']?)uses(?P=quote):\s*(?:&[\w-]+\s+)?[\"']?actions/cache(?P<part>/save)?@")
-# The same in a step written as `{key: value, ..}`, whose condition is not read. An alias there can stand for any action.
-FLOW_CACHE = re.compile(r"[{,]\s*(?P<quote>[\"']?)uses(?P=quote):\s*(?:\*|(?:&[\w-]+\s+)?[\"']?actions/cache(?:/save)?@)")
+# The part of a line before a value in quotes or one written as `{..}` or `[..]`, with its dash, key and anchor.
+BEFORE_VALUE = re.compile(r"\s*(?:- +)*(?:(?:\"[^\"]*\"|'[^']*'|[\w./-]+)\s*:\s+)?(?:[&!]\S*\s+)*(?=[\[{\"'])")
+# The rest of a text in quotes with its last quote, and a word outside quotes in `{..}` or `[..]`.
+QUOTED = {'"': re.compile(r'((?:[^"\\]|\\.)*)"'), "'": re.compile(r"((?:[^']|'')*)'")}
+WORD = re.compile(r"(?:[^\s,\[\]{}:]|:(?=[^\s,\[\]{}]))+")
 SAVES_FOR = ("github.ref == 'refs/heads/main' && ", "github.event_name != 'pull_request' && ")
 
 
@@ -58,8 +61,9 @@ def jobs(text):
     lines = text.splitlines()
     anchors = SEEDS.anchors_of(lines)
     for number, job in SEEDS.jobs_of(lines):
+        job = SEEDS.with_aliases(job, anchors)
         shared = SEEDS.SHARED.search("\n".join(job))
-        yield number, SEEDS.with_aliases(job, anchors), shared[1] if shared else None
+        yield number, job, shared[1] if shared else None
 
 
 def passed(job, name):
@@ -127,17 +131,78 @@ def entry_findings(workflows):
     return found
 
 
+def flow_tokens(lines, literal):
+    """(line index, kind, text) of each part of the values written as `{..}` or `[..]` and of each value in quotes: a `mark`
+    such as `{`, a `word`, a text in quotes as `quoted`, and `inside` for a line that starts within one. `literal` holds the
+    indexes of the lines in block scalars."""
+    quote, depth = "", 0
+    for index, line in enumerate(lines):
+        if index in literal:
+            continue
+        at, follows_quote = 0, False
+        if quote:
+            yield index, "inside", ""
+        elif not depth:
+            before = BEFORE_VALUE.match(line)
+            if before is None:
+                continue
+            at = before.end()
+        while at < len(line):
+            char = line[at]
+            if quote:
+                rest = QUOTED[quote].match(line, at)
+                if rest is None:
+                    break
+                quote, at, follows_quote = "", rest.end(), True
+                yield index, "quoted", rest[1]
+            elif char in QUOTED:
+                quote, at = char, at + 1
+            elif char == "#" and (at == 0 or line[at - 1].isspace()):
+                break
+            elif char.isspace():
+                at += 1
+            elif char in "{[]}," or char == ":" and (follows_quote or WORD.match(line, at) is None):
+                depth += (char in "{[") - (char in "]}")
+                at, follows_quote = at + 1, False
+                yield index, "mark", char
+            else:
+                word = WORD.match(line, at)
+                at, follows_quote = word.end(), False
+                yield index, "word", word[0]
+            if not quote and not depth:
+                break
+
+
+def flow_caches(lines, literal):
+    """The indexes of the lines whose key `uses` in a mapping such as `{key: value, ..}` saves files, and of those that start
+    inside a text in quotes. The condition of such a step is not read, and an alias there can stand for any action."""
+    found, inside = set(), set()
+    last, after_colon = (0, ""), False
+    for index, kind, text in flow_tokens(lines, literal):
+        if kind == "inside":
+            inside.add(index)
+        elif kind == "mark":
+            after_colon = text == ":"
+        elif kind == "quoted" or text[0] not in "&!":
+            saves = kind == "word" and text[0] == "*" or re.match(r"actions/cache(?:/save)?@", text)
+            if after_colon and last[1] == "uses" and saves:
+                found.add(last[0])
+            last, after_colon = (index, text), False
+    return found, inside
+
+
 def file_findings(text):
     """(line number, problem) of each step with actions/cache that saves files for a pull request."""
     raw, found = text.splitlines(), []
     expanded = list(SEEDS.expanded(raw, SEEDS.anchors_of(raw)))
     lines = [line for _, line in expanded]
     literal = SEEDS.literal_lines(lines)
+    flows, inside_quotes = flow_caches(lines, literal)
     for index, (source, line) in enumerate(expanded):
-        if index in literal or line.lstrip().startswith("#"):
-            continue
-        if FLOW_CACHE.search(line):
+        if index in flows:
             found.append((source + 1, "write each key of this step on its own line, so that its condition can be checked"))
+            continue
+        if index in literal or index in inside_quotes or line.lstrip().startswith("#"):
             continue
         match = CACHE.match(line)
         if match is None:
@@ -149,10 +214,13 @@ def file_findings(text):
         step += itertools.takewhile(lambda line: line.startswith(" " * column) or not line.strip()
                                     or line.lstrip().startswith("#"), lines[index + 1:])
         condition = value(step, " " * column + "if:") or ""
+        at = SEEDS.key_at(step, " " * column + "if:")
+        # A condition can go on in the lines below it, where another part can change its result.
+        below = [] if at is None else [line for line in SEEDS.indented(step, at)[1:] if line.strip() and not line.lstrip().startswith("#")]
         number = source + 1
         if match["part"] is None:
             found.append((number, "saves in every run; restore with actions/cache/restore and save with actions/cache/save"))
-        elif not condition.startswith(SAVES_FOR) or "||" in condition:
+        elif not condition.startswith(SAVES_FOR) or "||" in condition or below:
             found.append((number, "this save step needs an `if` on one line, without `${{ }}`, that starts with "
                           + " or ".join(f"`{start}..`" for start in SAVES_FOR)))
     return found
@@ -201,6 +269,11 @@ class WorkflowLimits(unittest.TestCase):
         self.assertEqual(self.lines(f"{first}  b:\n{self.GATE}      timeout-minutes: *timeout\n"), [])
         self.assertEqual(self.lines(f"{first}  b:\n{self.GATE}"), [first.count("\n") + 1])
         self.assertEqual(self.lines("jobs:\n  a:\n" + self.GATE.replace("gate.yml", "house-rules.yml")), [])
+        # The workflow can have an anchor, and the next job its alias.
+        anchor, alias = self.GATE.replace("uses: ", "uses: &gate "), "    uses: *gate\n    with:\n"
+        for limit, expected in (("      timeout-minutes: 30\n", []), ("", [2, 7])):
+            self.assertEqual(self.lines(f"jobs:\n  a:\n{anchor}{limit or '      cache-name: a' + chr(10)}  b:\n{alias}{limit}"), expected)
+        self.assertEqual(len(entry_findings({"one.yml": f"jobs:\n  a:\n{anchor}  b:\n{alias}      os: '[\"ubuntu-latest\"]'\n"})), 1)
         # The text of another key is no input.
         self.assertEqual(self.lines(f"jobs:\n  a:\n    name: >-\n      timeout-minutes: 20\n{self.GATE}"), [2])
 
@@ -258,6 +331,34 @@ class WorkflowLimits(unittest.TestCase):
             with self.subTest(step):
                 self.assertEqual([number for number, _ in file_findings(f"{head}      - {step}\n")], expected)
         self.assertEqual(file_findings(f"{head}      # - {{uses: actions/cache@v6}}\n      - run: |\n          {{uses: actions/cache@v6}}\n"), [])
+
+    def test_a_cache_step_in_braces_can_go_on_in_the_next_line(self):
+        head = "jobs:\n  a:\n    steps:\n"
+        for step, expected in (("{name: Save,\n         uses: actions/cache@v6}", [5]), ("{name: 'a, }', # }\n         \"uses\":\n         *save}", [5]),
+                               ("{name: \"a \\\" b\n         c\", uses: actions/cache/save@v6}", [5]), ("{name: Save, env: {A: b}, \"uses\":actions/cache@v6}", [4]),
+                               ("{name: Save,\n         uses: actions/checkout@v7}", [])):
+            with self.subTest(step):
+                self.assertEqual([number for number, _ in file_findings(f"{head}      - {step}\n      - uses: actions/cache@v6\n")],
+                                 [*expected, 5 + step.count("\n")])
+
+    def test_text_that_names_a_cache_action_is_no_step(self):
+        head = "jobs:\n  a:\n    steps:\n"
+        for step in ("run: echo ok # {uses: actions/cache@v6}", "name: \"Example, uses: actions/cache@v6\"", "name: 'It''s {uses: actions/cache@v6}'",
+                     "name: \"Example,\n          uses: actions/cache@v6\"", "{name: \"Example, uses: actions/cache@v6\", run: make} # {uses: actions/cache@v6}",
+                     "{run: \"make\", name: [uses, actions/cache@v6]}"):
+            with self.subTest(step):
+                self.assertEqual(file_findings(f"{head}      - {step}\n"), [])
+                # The step after it is read.
+                self.assertEqual([number for number, _ in file_findings(f"{head}      - {step}\n      - uses: actions/cache@v6\n")],
+                                 [5 + step.count("\n")])
+
+    def test_a_condition_stands_on_one_line(self):
+        head = "jobs:\n  a:\n    steps:\n      - uses: actions/cache/save@v6\n"
+        guard = SAVES_FOR[0] + "true"
+        for below, expected in (("          || true\n", [4]), ("\n          || true\n", [4]), ("          && github.event_name != 'schedule'\n", [4]),
+                                ("          # Save on main\n", []), ("        with:\n          path: a\n", [])):
+            with self.subTest(below):
+                self.assertEqual([number for number, _ in file_findings(f"{head}        if: {guard}\n{below}")], expected)
 
     def test_cache_anchors_and_aliases_are_read(self):
         head = "jobs:\n  a:\n    steps:\n"

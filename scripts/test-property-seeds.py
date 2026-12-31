@@ -30,7 +30,8 @@ ALLOW = re.compile(r"allow\(.*\S.*\)")
 JOBS = re.compile(r"jobs:\s*(#.*)?$")
 JOB = re.compile(r"  [\w-]+:\s*(#.*)?$")
 JOB_KEY = re.compile(r"    (?:[\w-]+:(?:\s|$)|- )")
-SHARED = re.compile(r"^    uses:\s*[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
+# The shared workflow that a job without aliases calls.
+SHARED = re.compile(r"^    uses:\s*(?:&[\w-]+\s+)?[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
 # The shared workflows that take the variables of their job from `env`, that run tests without it, and that run none.
 GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules", "pr-lint"}
 # `key: &name value` or `- &name`, and the alias `key: *name` or `- *name`.
@@ -248,11 +249,11 @@ def findings(text, seed, scripts):
     # The lines of the jobs that run tests. Only there may a scheduled workflow not name the variable elsewhere.
     testing = set()
     for number, job in jobs_of(lines):
-        shared = SHARED.search("\n".join(job))
+        whole = with_aliases(job, anchors)
+        shared = SHARED.search("\n".join(whole))
         # The gate reads `env` in `with`, one variable to a line.
         key, sign = ("      env:", "=") if shared else ("    env:", ":")
         places |= {number + at for at in seeds(job, key, sign)}
-        whole = with_aliases(job, anchors)
         values = seeds(whole, key, sign) or ({} if shared else of_workflow)
         seeded = bool(values) and all(value == seed if fixed else value for value in values.values())
         unknown = None
@@ -395,6 +396,10 @@ class PropertySeeds(unittest.TestCase):
         self.assertEqual(self.lines(self.workflow(first + second)), [11])
         self.assertEqual(self.lines(self.workflow(first + second + "      env: *env\n")), [])
         self.assertEqual(self.lines(self.workflow(first + second + "      \"env\": *env # shared\n")), [])
+        # The second job can take the gate itself from the first one.
+        first, second = first.replace("uses: ", "uses: &gate "), second.replace(gate, "    uses: *gate\n    with:\n")
+        self.assertEqual(self.lines(self.workflow(first + second + f"      env: {NAME}=7\n")), [])
+        self.assertEqual(self.lines(self.workflow(first + second)), [11])
 
     def test_an_alias_stands_for_the_value_of_its_anchor(self):
         lines = ("a:\n  - name: &title Test\n    run: cargo test\n  - run: &block |\n      cargo build\n    shell: bash\n"
