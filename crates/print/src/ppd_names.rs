@@ -34,11 +34,17 @@ impl Encoding {
     /// The name to show for `key`: `name` with its hexadecimal parts read, or `key` as written when
     /// that is blank or the file gives no name ([`crate::name_label`] then answers the key).
     pub(crate) fn read(self, key: &str, name: &str) -> String {
+        self.read_with_fallback(key, name, key)
+    }
+
+    /// [`Self::read`] for a name whose line spells the key in another case: a blank name shows
+    /// `fallback`.
+    pub(crate) fn read_with_fallback(self, key: &str, name: &str, fallback: &str) -> String {
         if name == key {
             return key.to_owned();
         }
         let read = self.read_parts(name);
-        if read.trim().is_empty() { key.to_owned() } else { read }
+        if read.trim().is_empty() { fallback.to_owned() } else { read }
     }
 
     /// `name` with its hexadecimal parts read. A part that is not pairs of digits, or whose codes

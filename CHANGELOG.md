@@ -12,7 +12,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `parse_ppd` reads a choice that a tab separates from its keyword. Before, the option was missing or had fewer choices.
 - `parse_ppd` and `parse_ppd_media` read the letters that a name has as hexadecimal codes, in the file's
   `*LanguageEncoding` (ISO Latin-1, Windows ANSI or UTF-8). An option shows as "Papierquelle auswählen" instead of
-  `Papierquelle ausw<E4>hlen`. In other encodings only the codes of ASCII characters are read.
+  `Papierquelle ausw<E4>hlen`. In other encodings a coded part is read only when all of its codes are ASCII characters.
 - `ppd_text` reads a file that states Windows ANSI and is not valid UTF-8 as Windows ANSI, so curly quotes and dashes
   in its names are kept.
 

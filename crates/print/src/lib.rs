@@ -500,7 +500,7 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     a
 }
 
-/// One of the printer driver's job options (a PPD `OpenUI` entry), such as the paper tray.
+/// One of the printer driver's job options (a PPD `OpenUI` or `JCLOpenUI` entry), such as the paper tray.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrinterOption {
     /// The PPD keyword (`InputSlot`).

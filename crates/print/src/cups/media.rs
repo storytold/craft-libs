@@ -252,9 +252,9 @@ pub fn parse_ppd_media(ppd: &str) -> MediaCatalog {
     }
     for size in &mut catalog.sizes {
         if size.label == size.key
-            && let Some((_, label)) = labels.iter().find(|(key, _)| key.eq_ignore_ascii_case(&size.key))
+            && let Some((key, label)) = labels.iter().find(|(key, _)| key.eq_ignore_ascii_case(&size.key))
         {
-            size.label = crate::ppd_label(&names.read(&size.key, label));
+            size.label = crate::ppd_label(&names.read_with_fallback(key, label, &size.key));
         }
     }
     catalog.set_default(default);
