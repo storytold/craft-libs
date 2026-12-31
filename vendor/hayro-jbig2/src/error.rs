@@ -116,8 +116,6 @@ pub enum SymbolError {
     Invalid,
     /// Strip delta multiplication overflowed.
     InvalidStripDelta,
-    /// Too many symbol instances in a text region.
-    TooManyInstances,
 }
 
 /// Arithmetic overflow errors.
@@ -254,7 +252,6 @@ impl fmt::Display for SymbolError {
             Self::TooManySymbols => write!(f, "symbol dictionary contains too many symbols"),
             Self::Invalid => write!(f, "invalid symbol encountered"),
             Self::InvalidStripDelta => write!(f, "strip delta overflow"),
-            Self::TooManyInstances => write!(f, "too many symbol instances"),
         }
     }
 }
@@ -319,11 +316,10 @@ impl From<OverflowError> for DecodeError {
 
 impl DecodeError {
     /// PdfCraft patch: whether one of the decoder's limits refused the stream (on a bitmap's size,
-    /// a dictionary's symbols, a region's instances, the bitmaps retained, the segments or the
-    /// decoding work) rather than its data failing to decode. A file within the format can reach
-    /// these, so a caller can tell a refusal of its own from a damaged file. A size or count the
-    /// file damaged can read as past one of them, and is a limit here too: it can't be told from a
-    /// hostile one.
+    /// a dictionary's symbols, the bitmaps retained, the segments or the decoding work) rather than
+    /// its data failing to decode. A file within the format can reach these, so a caller can tell a
+    /// refusal of its own from a damaged file. A size or count the file damaged can read as past one
+    /// of them, and is a limit here too: it can't be told from a hostile one.
     pub fn is_limit(&self) -> bool {
         matches!(
             self,
@@ -334,7 +330,7 @@ impl DecodeError {
                     | OverflowError::RetainedBitmaps
                     | OverflowError::SegmentCount
                     | OverflowError::DecodingWork
-            ) | Self::Symbol(SymbolError::TooManyInstances)
+            )
         )
     }
 }
@@ -354,7 +350,6 @@ mod pdfcraft_limit_tests {
             DecodeError::Overflow(OverflowError::RetainedBitmaps),
             DecodeError::Overflow(OverflowError::SegmentCount),
             DecodeError::Overflow(OverflowError::DecodingWork),
-            DecodeError::Symbol(SymbolError::TooManyInstances),
         ];
         for limit in limits {
             assert!(limit.is_limit(), "{limit:?} is a limit");

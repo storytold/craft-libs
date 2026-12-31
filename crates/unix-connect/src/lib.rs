@@ -160,6 +160,6 @@ mod tests {
         let second = connect_unix(&path, Duration::from_millis(20));
         assert_eq!(second.unwrap_err().kind(), ErrorKind::TimedOut);
         let _accepted = listener.accept().unwrap();
-        assert!(connect_unix(&path, LONG).is_ok(), "there is room again");
+        connect_unix(&path, LONG).expect("there is room again");
     }
 }
