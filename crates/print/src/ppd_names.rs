@@ -13,6 +13,7 @@ pub(crate) enum Encoding {
     Latin1,
     /// Windows code page 1252: Latin-1 with letters and punctuation at 80 to 9F.
     WindowsAnsi,
+    /// The codes are the bytes of UTF-8 text.
     Utf8,
     /// One this module has no table for: only ASCII codes are read.
     Other,
@@ -30,9 +31,12 @@ impl Encoding {
         }
     }
 
-    /// The name to show for `key`: `name` with its hexadecimal parts read, or `key` when that is
-    /// blank.
+    /// The name to show for `key`: `name` with its hexadecimal parts read, or `key` as written when
+    /// that is blank or the file gives no name ([`crate::name_label`] then answers the key).
     pub(crate) fn read(self, key: &str, name: &str) -> String {
+        if name == key {
+            return key.to_owned();
+        }
         let read = self.read_parts(name);
         if read.trim().is_empty() { key.to_owned() } else { read }
     }
@@ -45,17 +49,7 @@ impl Encoding {
         let mut rest = name;
         while let Some((before, after)) = rest.split_once('<') {
             out.push_str(before);
-            // The bytes of one letter may be in parts of their own, `<C3><B1>`.
-            let part = hex_part(after);
-            let mut parts = part.clone();
-            while let Some((bytes, after)) = &mut parts
-                && let Some((more, next)) = after.strip_prefix('<').and_then(hex_part)
-            {
-                bytes.extend(more);
-                *after = next;
-            }
-            let read = |(bytes, after): (Vec<u8>, _)| Some((self.letters(&bytes)?, after));
-            if let Some((letters, after)) = parts.and_then(read).or_else(|| part.and_then(read)) {
+            if let Some((letters, after)) = self.leading_letters(after) {
                 out.push_str(&letters);
                 rest = after;
             } else {
@@ -66,7 +60,20 @@ impl Encoding {
         out.push_str(rest);
         // A line break written as a code would break the one line a name is shown on.
         let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-        if out.contains(breaks) { out.replace(breaks, " ").split_whitespace().collect::<Vec<_>>().join(" ") } else { out }
+        if out.contains(breaks) { out.replace(breaks, " ").split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ") } else { out }
+    }
+
+    /// Read the hex part whose `<` comes right before `text`. Return the letters and the remaining text.
+    /// Keep reading adjacent hex parts while the bytes end inside a UTF-8 letter.
+    /// Return `None` if the bytes cannot be decoded.
+    fn leading_letters(self, text: &str) -> Option<(String, &str)> {
+        let (mut bytes, mut after) = hex_part(text)?;
+        while self == Self::Utf8 && std::str::from_utf8(&bytes).is_err_and(|error| error.error_len().is_none()) {
+            let (more, next) = after.strip_prefix('<').and_then(hex_part)?;
+            bytes.extend(more);
+            after = next;
+        }
+        Some((self.letters(&bytes)?, after))
     }
 
     fn letters(self, bytes: &[u8]) -> Option<String> {

@@ -297,6 +297,8 @@ fn windows_ansi_names_keep_their_punctuation() {
     assert_eq!(label("WindowsANSI", b"L<92>\xe9t\xe9 \x96 <80>"), "L’été – €");
     assert_eq!(label("WindowsANSI", b"A <81>"), "A <81>", "a code without a letter stays as written");
     assert_eq!(label("ISOLatin1", b"\xe9 <92>"), "é <92>", "Latin-1 has no letters there");
+    assert_eq!(label("WindowsANSI", "café".as_bytes()), "café", "a file that is valid UTF-8 is read as UTF-8");
+    assert_eq!(label("WindowsANSI", b"Fach<A0>2<0A> oben"), "Fach\u{a0}2 oben", "only line breaks become spaces");
 }
 
 /// A PPD may write any part of a name as hexadecimal codes in the encoding it states.
@@ -316,7 +318,12 @@ fn codes_in_a_ppd_name_are_read() {
     assert_eq!(names(latin, "User Id<0A> (up to 8)"), "User Id (up to 8)", "a name is one line");
     assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tray<E280A8>One"), "Tray One", "whatever the line break is");
     assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tama<C3><B1>o<zz>"), "Tamaño<zz>", "one letter in two parts");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "<C3><B1C3><B1C3><B1C3><B1>"), "ññññ");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tama<C3><B1><FF>o"), "Tamañ<FF>o", "only the bad part stays");
     assert_eq!(names(latin, "<E4><80>"), "ä<80>");
+    assert_eq!(names(latin, &"é<E4>".repeat(2000)), "éä".repeat(128), "a very long name is cut");
+    let bare = spool::parse_ppd("*OpenUI *K: PickOne\n*K C<32>: \"\"\n*CloseUI: *K\n").remove(0);
+    assert_eq!(bare.choices, [("C<32>".into(), "C<32>".into())], "a keyword is not a coded name");
     let blank = spool::parse_ppd("*OpenUI *K/<0A>: PickOne\n*K C/<20>: \"\"\n*CloseUI: *K\n").remove(0);
     assert_eq!((blank.label.as_str(), blank.choices[0].1.as_str()), ("K", "C"), "a blank name shows the keyword");
     // Not codes, or codes without a letter here: as written.

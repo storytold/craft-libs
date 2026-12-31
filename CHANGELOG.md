@@ -13,7 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `parse_ppd` and `parse_ppd_media` read the letters that a name has as hexadecimal codes, in the file's
   `*LanguageEncoding` (ISO Latin-1, Windows ANSI or UTF-8). An option shows as "Papierquelle auswählen" instead of
   `Papierquelle ausw<E4>hlen`. In other encodings only the codes of ASCII characters are read.
-- `ppd_text` reads the bytes 80 to 9F of a Windows ANSI file as the punctuation and letters they stand for.
+- `ppd_text` reads a file that states Windows ANSI and is not valid UTF-8 as Windows ANSI, so curly quotes and dashes
+  in its names are kept.
 
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
