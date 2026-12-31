@@ -52,22 +52,28 @@ fn progress(a: f32, b: f32) -> bool {
     (a - b).abs() <= 0.5
 }
 
+fn shown(cell: &Cell<Rect>, what: &str) -> Rect {
+    let rect = cell.get();
+    assert!(rect.is_finite() && rect.is_positive(), "the {what} region ran: {rect:?}");
+    rect
+}
+
 #[trial]
 fn a_framed_content_sized_body_keeps_its_width_beside_an_after_body_end_region() {
-    let (body, end, footer) = (Rc::new(Cell::new(Rect::NOTHING)), Rc::new(Cell::new(Rect::NOTHING)), Rc::new(Cell::new(Rect::NOTHING)));
-    let (shown_body, shown_end, shown_footer) = (body.clone(), end.clone(), footer.clone());
+    let (body, end) = (Rc::new(Cell::new(Rect::NOTHING)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (shown_body, shown_end) = (body.clone(), end.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut props = ContainerProps::new().sizing(Sizing::Content).end(EndRegion::new().after_body(true));
         props.body_inset = 6.0;
-        let framed = Framed { common: Common::new(), props, end: shown_end.clone(), footer: shown_footer.clone() };
+        let framed = Framed { common: Common::new(), props, end: shown_end.clone(), footer: Rc::new(Cell::new(Rect::NOTHING)) };
         framed.id_salt("framed-width").show(ui, |ui, cx| {
             shown_body.set(cx.rect);
             allocate(ui, vec2(100.0, 20.0));
         });
     });
     fixture.room(vec2(300.0, 200.0)).settle();
-    let body = body.get();
-    let end = end.get();
+    let body = shown(&body, "body");
+    let end = shown(&end, "end");
     assert!(progress(body.width(), 100.0), "the body keeps its measured width inside the frame: {body:?}");
     assert!(body.right() + 6.0 <= end.left(), "the frame separates the body from the end region: {body:?}, {end:?}");
 }
@@ -85,7 +91,7 @@ fn a_framed_content_sized_body_clears_its_footer() {
         });
     });
     fixture.room(vec2(300.0, 200.0)).settle();
-    let content = content.get();
-    let footer = footer.get();
+    let content = shown(&content, "content");
+    let footer = shown(&footer, "footer");
     assert!(footer.top() >= content.bottom(), "the footer lies under the framed body content: {content:?}, {footer:?}");
 }
