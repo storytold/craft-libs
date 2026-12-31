@@ -8512,6 +8512,12 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-video: ask which HEVC or AV1 level frames need, and whether AV1 takes a size
+
+- `hevc::lowest_level` and `av1::lowest_level` (new) give the level an encoder with none set writes,
+  and `level_limits` what a level allows, so an app can grey out levels that would label a stream falsely.
+- `av1::size_fits` (new) says whether the AV1 encoder takes a picture size. The encoders' output is unchanged.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
