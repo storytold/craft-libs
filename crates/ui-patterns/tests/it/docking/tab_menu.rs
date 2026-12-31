@@ -174,6 +174,47 @@ fn a_docked_tab_right_click_shows_the_short_tab_menu() {
     }
 }
 
+/// Only `DockConfig::hide_tabs_item` puts Hide Tabs in the menu. The row hides the strip and leaves the panels in place,
+/// and a click on the corner mark shows the strip again.
+#[trial]
+fn the_hide_tabs_row_hides_the_strip_and_the_corner_mark_shows_it_again() {
+    let (mut fixture, ..) = bed(option_on(), Specs::default(), false, false);
+    let tab = fixture.by_label("Panel 0").expect("the docked group's tab");
+    right_click(&mut fixture, tab.center());
+    assert!(fixture.by_label("Hide Tabs").is_none(), "the row is off by default");
+
+    let (mut fixture, workspace, ..) = bed(option_on().hide_tabs_item(true), Specs::default(), false, false);
+    let hidden = || workspace.borrow().layout().tabs_hidden(&0);
+    right_click(&mut fixture, tab.center());
+    let row = fixture.by_label("Hide Tabs").expect("the Hide Tabs row");
+    fixture.click(&row).settle();
+    assert_eq!(hidden(), Some(true), "the row hides the strip");
+    assert!(fixture.by_label("Panel 1").is_none(), "no tab shows");
+    let mark = fixture.by_label("Show Tabs").expect("the corner mark");
+    fixture.click(&mark).settle();
+    assert_eq!(hidden(), Some(false), "the mark shows the strip again");
+    assert!(fixture.by_label("Panel 1").is_some(), "the tabs are back");
+}
+
+/// A floating window whose title row names its lone panel has no strip to hide: its group offers no Hide Tabs, and one
+/// that was hidden before shows no corner mark.
+#[trial]
+fn a_window_that_names_its_lone_panel_offers_no_hide_tabs() {
+    for (titled, offered) in [(false, true), (true, false)] {
+        let rect = Rect::from_min_size(Pos2::new(400.0, 200.0), Vec2::new(260.0, 200.0));
+        let root = Node::tabs(vec![2], 0);
+        let mut layout = Layout::new(Some(root), vec![Floating::single(1, vec![0], 0, rect)]);
+        let config = option_on().hide_tabs_item(true).titled_headers(titled);
+        let mut states = Vec::new();
+        for hidden in [false, true] {
+            layout.apply(craft_behavior::dock::Action::set_tabs_hidden(0, hidden)).expect("the window's group takes the action");
+            let (fixture, ..) = bed_over(config.clone(), Specs::default(), layout.clone(), false);
+            states.push(fixture.by_label("Show Tabs").is_some());
+        }
+        assert_eq!(states, vec![false, offered], "titled {titled}: only a strip that can show again has a mark");
+    }
+}
+
 /// A right-clicked tab's Close row closes the panel, and its group's row stays only in the panel menu.
 #[trial]
 fn a_tab_menu_close_row_closes_the_panel() {

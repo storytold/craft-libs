@@ -777,6 +777,35 @@ fn float_is_off_for_a_panel_or_group_that_floats_alone_in_its_window() {
     assert_eq!(floats_offered(&workspace), (true, false), "Library can leave its group, but the group is the whole window");
 }
 
+/// Hide Tabs is a toggle: its state is checked while the strip is hidden, and running it again shows the strip, so a
+/// shortcut brings the tabs back. An accordion section and a panel shown in a flyout have no strip to hide.
+#[trial]
+fn hide_tabs_toggles_and_is_off_where_no_strip_hides() {
+    let state = |workspace: &Workspace<usize>| {
+        let space = space();
+        let states = dock_states(&DockScene::new(workspace.layout(), &space, false, &allow), &LIBRARY);
+        let state = states.iter().find(|(command, _)| *command == DockCommands::HideTabs).map(|(_, state)| state.clone());
+        state.map(|state| (state.is_enabled(), state.is_checked())).expect("Hide Tabs has a state")
+    };
+    let mut workspace = workspace();
+    assert_eq!(state(&workspace), (true, Some(false)), "the strip shows");
+    run(&mut workspace, DockCommands::HideTabs);
+    assert_eq!(state(&workspace), (true, Some(true)), "the command hides it");
+    run(&mut workspace, DockCommands::HideTabs);
+    assert_eq!(state(&workspace), (true, Some(false)), "the command shows it again");
+
+    let mut icons = Column::new(vec![Group::new(vec![LIBRARY], 0)]);
+    icons.iconic = true;
+    let accordion = Node::stack(vec![craft_behavior::dock::StackEntry::new(LIBRARY)]);
+    for root in [accordion, Node::dock(DockEdge::End, vec![icons])] {
+        let workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        assert!(!state(&workspace).0, "no strip hides: {:?}", workspace.layout());
+        let space = space();
+        let scene = DockScene::new(workspace.layout(), &space, false, &allow);
+        assert!(actions(&scene, DockCommands::HideTabs, &LIBRARY).is_err(), "the command is refused");
+    }
+}
+
 /// Title rows six points taller, padding included.
 static TALL_TITLES: Adjust<TitleRowStyle> = Adjust::new("test.tall-titles", |style, _| {
     style.metrics.min_size.y += 4.0;

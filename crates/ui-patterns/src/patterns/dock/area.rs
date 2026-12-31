@@ -56,6 +56,8 @@ use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod trials;
 
 /// A layout the dock cannot show: the workspace failed `Workspace::validate`. The area draws nothing for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -241,7 +243,8 @@ pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// Auto-Collapse Iconic Panels: a flyout closes on a press outside it and when the focus leaves it.
     #[prop(flag)]
     auto_collapse: bool,
-    /// The workspace is locked: nothing moves, floats or closes.
+    /// The workspace is locked: nothing moves, floats or closes, and with [`DockConfig::lock_holds_sizes`] nothing
+    /// resizes.
     #[prop(flag)]
     locked: bool,
     /// The panel open in an iconic column's flyout, owned by the host. Without it the area keeps the value. A host
@@ -1137,6 +1140,26 @@ fn spec_in<'s, P: Eq + Hash>(specs: &'s HashMap<P, PanelSpec>, unnamed: &'s Pane
     specs.get(panel).unwrap_or(unnamed)
 }
 
+/// The least and the most height the docked group `node` is drawn at: its panels' limits with the strips it shows, none
+/// over a canvas or a group whose tabs are hidden.
+fn leaf_height_limits<'s, P: 's>(node: &Node<P>, sizes: &DockSizes, spec: &dyn Fn(&P) -> &'s PanelSpec) -> [f32; 2] {
+    let least = |panel: &P| spec(panel).limits.min.y.max(sizes.least_pane);
+    let most = |panel: &P| spec(panel).limits.max.map_or(f32::INFINITY, |max| max.y);
+    match node {
+        Node::Tabs { panels, tabs_hidden, .. } => {
+            let bare = matches!(&panels[..], [only] if spec(only).canvas);
+            let strip = if bare || *tabs_hidden { 0.0 } else { sizes.open_strip() };
+            let low = panels.iter().map(least).fold(0.0, f32::max);
+            [low + strip, panels.iter().map(most).fold(low, f32::max) + strip]
+        }
+        Node::Stack { entries, .. } => {
+            let low = entries.iter().map(|entry| if entry.open { sizes.open_strip() + least(&entry.panel) } else { sizes.strip }).sum();
+            [low, f32::INFINITY]
+        }
+        _ => [0.0, f32::INFINITY],
+    }
+}
+
 /// What an area derives from its workspace, its panels' specs, its lock and the least widths it measured, kept while none
 /// of them changes: whether the workspace is valid, and for each panel in its layout the spec (with its measured least
 /// width), the permissions (narrowed when locked) and the key.
@@ -1210,21 +1233,7 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
 
     /// The least and the most height the docked group `node` is drawn at: its panels' limits with the strips it shows.
     fn height_limits(&self, node: &Node<P>) -> [f32; 2] {
-        let least = |panel: &P| self.spec(panel).limits.min.y.max(self.sizes.least_pane);
-        let most = |panel: &P| self.spec(panel).limits.max.map_or(f32::INFINITY, |max| max.y);
-        match node {
-            Node::Tabs { panels, .. } => {
-                let bare = matches!(&panels[..], [only] if self.spec(only).canvas);
-                let strip = if bare { 0.0 } else { self.sizes.open_strip() };
-                let low = panels.iter().map(least).fold(0.0, f32::max);
-                [low + strip, panels.iter().map(most).fold(low, f32::max) + strip]
-            }
-            Node::Stack { entries, .. } => {
-                let low = entries.iter().map(|entry| if entry.open { self.sizes.open_strip() + least(&entry.panel) } else { self.sizes.strip }).sum();
-                [low, f32::INFINITY]
-            }
-            _ => [0.0, f32::INFINITY],
-        }
+        leaf_height_limits(node, &self.sizes, &|panel| self.spec(panel))
     }
 
     /// [`Scene::flyout_check`] as props of the views whose columns ask it.
@@ -1261,6 +1270,20 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
 
     fn permissions(&self, panel: &P) -> Permissions {
         self.permissions.get(panel).copied().unwrap_or(Permissions::ALL)
+    }
+
+    /// Whether the dividers and the window edges hold the sizes: the workspace is locked and
+    /// [`DockConfig::lock_holds_sizes`] is on.
+    fn holds_sizes(&self) -> bool {
+        self.locked && self.config.lock_holds_sizes
+    }
+
+    /// Whether the group that shows `panel` hides its tab strip, `None` for a group with no strip to hide: one with
+    /// none in the layout ([`Layout::tabs_hidden`]), and the lone panel of a floating window whose title row names it
+    /// ([`named_by_window`]).
+    fn tabs_hidden(&self, panel: &P) -> Option<bool> {
+        let named = |window: &Floating<P>| window.contains(panel) && named_by_window(self.config, &window.column);
+        self.layout.tabs_hidden(panel).filter(|_| !self.layout.floating.iter().any(named))
     }
 
     /// Whether a double-click on this docked panel's title can return it to a floating window.
@@ -1447,13 +1470,14 @@ struct Passed<P> {
     sources: Vec<DockSource<P>>,
 }
 
-/// How a group is shown: minimized, whether it is an accordion section (with its open state), and whether it is in
-/// a floating window, where nothing goes beside it.
+/// How a group is shown: minimized, its tab strip hidden, whether it is an accordion section (with its open state), and
+/// whether it is in a floating window, where nothing goes beside it.
 #[derive(Clone, Copy)]
 struct Look {
     /// A column group keeps its identity across the addition or removal of the scrolling parent.
     id: Option<Id>,
     minimized: bool,
+    tabs_hidden: bool,
     section: Option<bool>,
     in_window: bool,
     /// The group shows in the flyout of an iconic column at this edge, a popup of its own: it draws there, never apart
@@ -2357,7 +2381,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             _ => Vec::new(),
         };
         let mut next = Workspace::clone(current);
-        // A divider drag only resizes splits, which no permission or lock refuses.
+        // A divider drag only resizes splits, which no permission refuses. A lock that holds the sizes moves no divider.
         let _ = next.apply_all(resized, false, |_| Permissions::ALL);
         Arc::new(next)
     });
@@ -2722,16 +2746,27 @@ fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
         let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(runs);
         group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
     }
+    if offers_hide_tabs(scene, panels, panel) {
+        group.push(command(DockCommands::HideTabs));
+    }
     group
 }
 
+/// Whether a menu of the group that shows `panel` has the Hide Tabs row: with `DockConfig::hide_tabs_item`, in a group
+/// whose strip hides ([`Scene::tabs_hidden`]), unless the host leaves the row out.
+fn offers_hide_tabs<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, panel: &P) -> bool {
+    scene.config.hide_tabs_item && scene.tabs_hidden(panel).is_some() && panels.show_dock_menu_command(panel, DockCommands::HideTabs)
+}
+
 /// The state of each panel command in the scope of the group that shows `panel`: as the panel's permissions and place
-/// allow ([`dock_states`]), and disabled where the host's `dock_command_enabled` holds the command.
+/// allow ([`dock_states`]), and disabled where the host's `dock_command_enabled` holds the command or, for Hide Tabs,
+/// where the group shows no strip ([`Scene::tabs_hidden`]).
 fn menu_states<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
     let permissions = |panel: &P| scene.permissions(panel);
     let states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), panel);
     let held = |(command, state): (DockCommands, CommandState)| {
-        let state = if panels.dock_command_enabled(panel, command) { state } else { state.enabled(false) };
+        let stripless = command == DockCommands::HideTabs && scene.tabs_hidden(panel).is_none();
+        let state = if !stripless && panels.dock_command_enabled(panel, command) { state } else { state.enabled(false) };
         (command, state)
     };
     states.into_iter().map(held).collect()
@@ -2790,6 +2825,9 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
     if config.group_order_items {
         rows.push(command(DockCommands::ToggleMinimized));
     }
+    if offers_hide_tabs(scene, panels, panel) {
+        rows.push(command(DockCommands::HideTabs));
+    }
     if !rows.is_empty() {
         rows.push(PanelRow::Separator);
     }
@@ -2803,7 +2841,8 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
 }
 
 /// The rows of the tab menu of `panel`, whose tab is behind its group's shown one: those of [`panel_tab_menu_rows`]
-/// without the Minimize row, and in a `flyout`, whose column is collapsed already, without Collapse to Icons. The
+/// without the Minimize and Hide Tabs rows, and in a `flyout`, whose column is collapsed already, without Collapse to
+/// Icons. The
 /// group's command scope is the shown panel's, so the dock's rows are item rows, which [`Pass::pick`] runs on `panel`.
 fn behind_tab_menu_rows<P: Clone + Eq + Hash>(
     scene: &Scene<'_, P>,
@@ -2869,6 +2908,7 @@ fn dock_row_part(command: DockCommands) -> &'static str {
         DockCommands::StepGroupUp => "groupUp",
         DockCommands::StepGroupDown => "groupDown",
         DockCommands::ToggleMinimized => "minimize",
+        DockCommands::HideTabs => "hideTabs",
         DockCommands::CollapseToIcons => "collapseToIcons",
         DockCommands::ToggleMaximize => "maximize",
         DockCommands::AutoCollapse => "autoCollapse",
@@ -2900,15 +2940,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn leaf(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, node: &Node<P>, rect: Rect) {
         let scene = self.scene;
         match node {
-            Node::Tabs { panels: members, active, .. } => {
-                self.group(
-                    ui,
-                    body,
-                    members,
-                    *active,
-                    Look { id: None, minimized: false, section: None, in_window: false, flyout: None, named: false, bare: false },
-                    GroupAt::Show(rect),
-                );
+            Node::Tabs { panels: members, active, tabs_hidden, .. } => {
+                let look = Look {
+                    id: None,
+                    minimized: false,
+                    tabs_hidden: *tabs_hidden,
+                    section: None,
+                    in_window: false,
+                    flyout: None,
+                    named: false,
+                    bare: false,
+                };
+                self.group(ui, body, members, *active, look, GroupAt::Show(rect));
             }
             Node::Stack { entries, .. } => {
                 let sections: Vec<StackSection> = entries
@@ -2919,7 +2962,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     })
                     .collect();
                 let heights = scene.sizes.section_heights(&sections, rect.height());
-                let shown = StackSections::new(sections).show_at(ui, rect, |ui, inner| {
+                let shown = StackSections::new(sections).hold_sizes(scene.holds_sizes()).show_at(ui, rect, |ui, inner| {
                     let mut top = rect.top();
                     for (entry, height) in entries.iter().zip(&heights) {
                         let section = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), *height));
@@ -2927,6 +2970,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         let look = Look {
                             id: None,
                             minimized: !entry.open,
+                            tabs_hidden: false,
                             section: Some(entry.open),
                             in_window: false,
                             flyout: None,
@@ -3353,6 +3397,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
+                // A minimized group is its strip alone, which stays, a flyout's strip holds its tabs and buttons, and the
+                // window's title row names a lone panel that has no strip to show again.
+                .tabs_hidden(look.tabs_hidden && !minimized && look.flyout.is_none() && !look.named)
                 .command_states(states.clone());
             if *menu {
                 group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
@@ -3654,6 +3701,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let (Some(item), Some(target)) = (output.item, target) {
             self.pick(target, item);
         }
+        // The mark shows the tabs of the group it is on, so before a command of this pass moves the shown panel out of it.
+        self.report.actions.extend(output.show_tabs.then(|| Action::set_tabs_hidden(shown.clone(), false).into()));
         self.run_shown(shown, output.commands, Some(source), &space);
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
         if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
@@ -3723,7 +3772,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         in_window: bool,
         flyout: Option<DockEdge>,
     ) -> Option<f32> {
-        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout, named: false, bare: false };
+        let look = Look {
+            id: None,
+            minimized: group.minimized,
+            tabs_hidden: group.tabs_hidden,
+            section: None,
+            in_window,
+            flyout,
+            named: false,
+            bare: false,
+        };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
 
@@ -3856,7 +3914,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
         let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, revision.finish())
             .source_key(&source_key)
-            .source_hint(&source_hint);
+            .source_hint(&source_hint)
+            .hold_sizes(scene.holds_sizes());
         let area = if bare { area.without_dividers() } else { area };
         let area = area.show(ui, |ui, split| {
             DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
@@ -4003,7 +4062,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                 in_room(ui, rect, |ui| {
                     let area = SplitArea::new(label, Bind::given(scene.layout.clone()), rules, frames);
-                    area.source_key(&source_key).source_hint(&source_hint).show_at(ui, rect, |_, _| {})
+                    area.source_key(&source_key).source_hint(&source_hint).hold_sizes(scene.holds_sizes()).show_at(ui, rect, |_, _| {})
                 })
             })
             .inner;
@@ -4086,6 +4145,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         scene.rtl.key(&mut key);
         scene.auto_collapse.key(&mut key);
         key.feed_hash(scene.config);
+        scene.holds_sizes().key(&mut key);
         scene.focus.map(PanelKey::of).key(&mut key);
         scene.current_panel.filter(|_| scene.config.current_outline).map(PanelKey::of).key(&mut key);
         scene.rail_footer.map(PanelKey::of).key(&mut key);
@@ -4450,7 +4510,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut width = column.panels().map(|panel| scene.spec(panel).limits.min.x).fold(0.0_f32, f32::max);
         for group in &column.groups {
             let named = named_by_window(scene.config, column);
-            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: None, named, bare: false };
+            let look = Look {
+                id: None,
+                minimized: group.minimized,
+                tabs_hidden: group.tabs_hidden,
+                section: None,
+                in_window: true,
+                flyout: None,
+                named,
+                bare: false,
+            };
             width = width.max(self.group(ui, body, &group.panels, group.active, look, GroupRun::Ideal)?);
         }
         let room = scene.bounds.size() - Vec2::new(0.0, chrome);
@@ -4527,7 +4596,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut height = 0.0;
         let named = in_window && named_by_window(self.scene.config, column);
         for group in &column.groups {
-            let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout: None, named, bare };
+            let look =
+                Look { id: None, minimized: group.minimized, tabs_hidden: group.tabs_hidden, section: None, in_window, flyout: None, named, bare };
             height += self.group(ui, body, &group.panels, group.active, look, GroupAt::Measure(width)).unwrap_or(0.0);
         }
         let least = if in_window { stacked_saved_height } else { stacked_height };
@@ -4581,11 +4651,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// What the double arrow of `column` does ([`ColumnArrow::of`]): it names the arrow and decides what a click asks
-    /// for.
+    /// for. A lock that holds the sizes leaves no arrow that switches the column's steps, which are its width.
     fn arrow_of(&self, column: &Column<P>) -> ColumnArrow {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
-        ColumnArrow::of(column, &scene.sizes, &spec, column.panels().all(|panel| scene.permissions(panel).collapses))
+        match ColumnArrow::of(column, &scene.sizes, &spec, column.panels().all(|panel| scene.permissions(panel).collapses)) {
+            ColumnArrow::Steps(_) if scene.holds_sizes() => ColumnArrow::Fixed,
+            arrow => arrow,
+        }
     }
 
     /// The shape of a window's `column` kept to `edge`, with its double arrow: collapsed to its icons, as wide as its
@@ -4682,6 +4755,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window)
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
+                    .hold_sizes(scene.holds_sizes())
                     .icon_menu(&icon_rows)
                     .icon_command_enabled(&icon_runs)
                     .collapse_pressed(&collapsed);
@@ -4820,7 +4894,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .within(within)
                     .beside(beside)
                     .auto_collapse(scene.auto_collapse)
-                    .tab_look(scene.config.tab_look);
+                    .tab_look(scene.config.tab_look)
+                    .hold_sizes(scene.holds_sizes());
                 let shown = if scene.config.tab_context_menu && !in_window {
                     shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
                 } else {
@@ -4836,6 +4911,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     let look = Look {
                         id: Some(column_id.with(("group", index))),
                         minimized: group.minimized,
+                        tabs_hidden: group.tabs_hidden,
                         section: None,
                         in_window,
                         flyout: None,
@@ -5213,12 +5289,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .filter(|spec| spec.least_width_from_content && !spec.host_body)
                 .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
                 .limits;
+            let resizable =
+                !scene.holds_sizes() && specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content);
             let mut group = FloatingGroup::new(spec.label.clone(), opening.rect)
                 .keys(window_keys)
                 .limits(limits)
                 .sized(Sizing::Fill)
                 .column(shape)
-                .resizable(specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content))
+                .resizable(resizable)
                 .actions(actions)
                 .menu_key(menu_key)
                 .menu_rows_key(menu_rows_key)

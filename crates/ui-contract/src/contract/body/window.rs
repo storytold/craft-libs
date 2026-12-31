@@ -503,10 +503,18 @@ impl BodyHooks<'_> {
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
         // A layer hung from its anchor that the user cannot move keeps no moved position, so Move has nothing to do.
         let unmovable = !overlay.movable && matches!(&overlay.place, Place::Anchored { .. });
+        // Size mode moves the edges the layer resizes by, so a layer that resizes by none has nothing for it to do.
+        let unsizable = overlay.resize.edges == ResizeEdges::NONE;
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref)
             .map(|(command, _)| command)
-            .filter(|command| !(unmovable && matches!(command, WindowCommand::Move)));
+            .filter(|command| !(unmovable && matches!(command, WindowCommand::Move)))
+            .filter(|command| !(unsizable && matches!(command, WindowCommand::Size)));
         let mut mode = self.mode.clone();
+        // A window that stops resizing during the mode keeps the size it has.
+        if unsizable && mode.kind == Some(WindowModeKind::Size) {
+            self.reports.push(step(mode_rect(WindowModeKind::Size, &current), GesturePhase::Commit));
+            mode = WindowMode::default();
+        }
         if let Some(command) = started {
             let kind = match command {
                 WindowCommand::Move => WindowModeKind::Move,

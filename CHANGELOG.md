@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui-contract, craft-ui-panels, craft-ui-patterns: hidden tab strips, and a lock that holds the sizes
+
+- A tab group can hide its tab strip and give the room to the shown panel (`Action::SetTabsHidden`, saved with the
+  layout). A mark in the group's corner shows the strip again, by a click or from the keyboard. The new command
+  `DockCommands::HideTabs` is a toggle, so a shortcut or the command palette does both.
+  `DockConfig::hide_tabs_item` puts Hide Tabs in the panel menu and the tab menu; it is off by default.
+- `DockConfig::lock_holds_sizes`, off by default, makes a locked workspace hold its sizes: the dividers and the edges of
+  columns, flyouts and floating windows no longer move by the pointer, the keyboard or assistive technology. The panels
+  keep working. Without it a locked workspace still resizes, as before.
+- The Size command does nothing on a layer that resizes by no edge. Before, it started a mode that took the arrow keys.
+- For a host that shows the parts of a dock itself: `DockGroup::tabs_hidden`, `Divider::held`, `Flyout::hold_size`, and
+  `hold_sizes` of `SplitArea`, `DockColumn`, `IconicColumn` and `StackSections`.
+
 ### craft-ipc, craft-win32: a closed connection is noticed on Windows
 
 - On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,

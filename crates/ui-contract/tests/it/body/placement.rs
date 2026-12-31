@@ -507,6 +507,47 @@ fn keyboard_size_mode_moves_the_free_edges() {
     }
 }
 
+/// Keyboard Size mode does not start on a layer that resizes by no edge, so it holds none of the keys, and a layer that
+/// stops resizing during the mode ends it at the size it has.
+#[trial]
+fn keyboard_size_mode_needs_an_edge_that_resizes() {
+    let (resizes, shown) = (Cell::new(false), Cell::new(Rect::NOTHING));
+    let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(ANCHOR), Side::Above, Align::Start)).resizable(resizes.get());
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("sized").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let phases = || log.borrow().iter().map(|change: &PlacementChange| change.phase).collect::<Vec<_>>();
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    pointer::click(&mut frames, shown.get().center(), &mut show);
+    let _ = commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu);
+    frames.idle(2, &mut show);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(phases(), Vec::new(), "no mode starts on a layer without a resizing edge");
+
+    resizes.set(true);
+    frames.idle(2, &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the layer is a window instance");
+    frames.idle(2, &mut show);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let reached = phases();
+    assert!(reached.contains(&GesturePhase::Update), "the arrow resizes the layer that resizes: {reached:?}");
+    resizes.set(false);
+    frames.idle(2, &mut show);
+    assert_eq!(phases().last(), Some(&GesturePhase::Commit), "the mode ends with the size it reached");
+    let ended = phases().len();
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(phases().len(), ended, "no key resizes the layer after that");
+}
+
 /// Keyboard Size mode keeps a layer inside its window where dialogs open as OS windows too: such a layer is no
 /// window of its own.
 #[trial]
