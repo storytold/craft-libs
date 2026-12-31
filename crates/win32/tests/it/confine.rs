@@ -2,11 +2,12 @@
 //! handle has to block a rename that would move an ancestor under the walk.
 
 use std::ffi::OsStr;
-use std::fs;
-use std::fs::File;
+use std::fs::{self, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 
 use craft_win32::confine::{ChildAccess, open_child};
+use windows_sys::Win32::Storage::FileSystem::{FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
 
 /// A folder opened with `ChildAccess::Directory` can't be renamed until the handle is released.
 #[test]
@@ -14,7 +15,12 @@ fn a_held_directory_cannot_be_renamed_while_open() {
     let base = std::env::temp_dir().join(format!("craft-win32-held-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(base.join("held")).expect("folder");
-    let parent = File::open(&base).expect("parent handle");
+    // A folder opens with backup semantics; the parent is held with the same rights the walk uses.
+    let parent = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_EXECUTE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&base)
+        .expect("parent handle");
 
     let held = open_child(&parent, OsStr::new("held"), ChildAccess::Directory).expect("held directory");
     let moved: PathBuf = base.join("moved");
