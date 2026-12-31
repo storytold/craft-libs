@@ -22,14 +22,26 @@ fn linear_thumbnail_fills_below_the_curve() {
         .extent(PictureSize::FitCentred)
         .show(ui);
     });
-    fixture.room(Vec2::splat(120.0)).idle(3);
+    fixture.theme(craft_theme::Mode::Light, craft_theme::Contrast::Standard).room(Vec2::splat(120.0)).idle(3);
     let rect = area.get();
     assert!(rect.is_positive());
     let shapes = fixture.frame_clipped_shapes();
+    let above = shapes.iter().find_map(|(_, shape)| match shape {
+        Shape::Rect(fill) if fill.rect == rect => Some(fill.fill),
+        _ => None,
+    });
     let filled = shapes.iter().any(|(_, shape)| {
         let Shape::Mesh(mesh) = shape else { return false };
         let reaches = |corner| mesh.vertices.iter().any(|vertex| vertex.pos.distance(corner) < 2.0);
-        reaches(rect.left_bottom()) && reaches(rect.right_top()) && reaches(rect.right_bottom()) && !reaches(rect.left_top())
+        if reaches(rect.left_bottom()) && reaches(rect.right_top()) && reaches(rect.right_bottom()) && !reaches(rect.left_top()) {
+            let ink = |color: egui::Color32| craft_theme::Rgba(color.to_array());
+            let light = ink(above.expect("the upper fill"));
+            let dark = ink(mesh.vertices[0].color);
+            assert!(craft_theme::relative_luminance(light) > craft_theme::relative_luminance(dark));
+            assert!(craft_theme::contrast_ratio(light, dark) >= craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard));
+            return true;
+        }
+        false
     });
     assert!(filled, "the fill joins both endpoints to the lower right");
 }

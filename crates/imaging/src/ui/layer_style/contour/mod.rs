@@ -211,8 +211,10 @@ fn paint_thumbnail(painter: &ContentPainterCx<'_>, rect: Rect, curve: &Curve, sa
     }
     let cx = painter.style_cx();
     let colors = &cx.tokens.color.data;
-    // A custom theme can give both fills the same ink. Keep the framed preview legible in that case.
-    if colors.luma == colors.scope {
+    // Unlike the luma ink, this surface stays light in both light and dark themes.
+    let light = colors.key_white;
+    let dark = colors.scope;
+    if craft_theme::contrast_ratio(light, dark) < craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard) {
         let look = style_of(&cx, &CurvePreview::new(Label::default(), curve)).look.clone().with_pad(cx.tokens.stroke.medium / 2.0);
         paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Channel(DataChannel::Luma), CurveDomain::Tone);
         return;
@@ -225,8 +227,8 @@ fn paint_thumbnail(painter: &ContentPainterCx<'_>, rect: Rect, curve: &Curve, sa
     }
     below.extend([rect.right_bottom(), rect.left_bottom()]);
     painter.with_draw(|draw| {
-        draw.fill(&PaintShape::Rect(rect, Default::default()), cx.color(colors.luma));
-        draw.fill(&PaintShape::Polygon(below), cx.color(colors.scope));
+        draw.fill(&PaintShape::Rect(rect, Default::default()), cx.color(light));
+        draw.fill(&PaintShape::Polygon(below), cx.color(dark));
     });
 }
 
