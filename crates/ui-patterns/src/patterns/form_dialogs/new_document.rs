@@ -456,14 +456,14 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         {
             ExplicitPick::Preset(picked.index, preset.clone())
         } else if matches!(picked.card.source, CardSource::Preset { .. }) {
-            // Recent also lists built-in presets. Compare their defaults with the same display
-            // settings on every pick, while applying the actual card rendered for the user.
+            // Compare built-in presets in Recent without applying the current display unit or
+            // orientation. The dialog still applies the rendered card on a new pick.
             let defaults = S::default();
             let only_presets = shared.tabs == DocumentTabs::Presets;
             let mut cards = S::recent_cards(&CardCx {
                 values: &defaults,
                 setup,
-                orientation: session.orientation,
+                orientation: None,
                 recents: if only_presets { &[] } else { read.recents },
                 presets: read.categories,
                 units: read.units,

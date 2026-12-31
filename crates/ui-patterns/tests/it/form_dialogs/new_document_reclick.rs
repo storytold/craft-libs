@@ -93,6 +93,33 @@ fn a_replaced_preset_with_the_same_title_loads_its_new_dimensions() {
 }
 
 #[trial]
+fn reselecting_a_default_in_recent_keeps_the_edited_portrait_size() {
+    let options = Rc::new(RefCell::new(DocumentOptions::default()));
+    let bound = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut *bound.borrow_mut())).show(ui);
+    });
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    pick(&mut fixture, "Default Size");
+    let unit = fixture.by_label("Width Unit").expect("width units");
+    fixture.click(&unit).settle();
+    pick(&mut fixture, "Millimetres");
+    let original = options.borrow().size;
+    let width = fixture.by_label("Width").expect("the width field");
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("381").key(Key::Tab, Modifiers::NONE).settle();
+    let resized = options.borrow().size;
+    assert_ne!(resized.width, original.width);
+    assert!(resized.width > resized.height);
+    let portrait = fixture.by_label("Portrait").expect("portrait orientation");
+    fixture.click(&portrait).settle();
+    let edited = options.borrow().size;
+    assert!(edited.height > edited.width);
+    assert_ne!(edited.height, original.width);
+    pick(&mut fixture, "Default Size");
+    assert_eq!(options.borrow().size, edited);
+}
+
+#[trial]
 fn picking_the_same_card_keeps_an_edited_width() {
     let options = Rc::new(RefCell::new(DocumentOptions::default()));
     let bound = Rc::clone(&options);
