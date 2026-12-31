@@ -404,7 +404,6 @@ impl FontsCopy {
     pub(crate) fn context(&self) -> Context {
         let ctx = Context::default();
         memory::with::<Providers, _>(&ctx, |providers| providers.served = Arc::clone(&self.served));
-        ctx.set_zoom_factor(1.0);
         ctx.all_styles_mut(|style| style.visuals.text_options = self.options);
         ctx.set_fonts(self.definitions.clone());
         ctx.set_font_providers(self.providers.clone());

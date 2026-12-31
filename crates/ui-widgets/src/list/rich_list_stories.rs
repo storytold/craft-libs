@@ -24,6 +24,13 @@ const MORE: PartKey = PartKey::new("more");
 const TAG: PartKey = PartKey::new("tag");
 const SHOT: PartKey = PartKey::new("shot");
 
+/// The size of the picture in a message.
+const SHOT_SIZE: Vec2 = Vec2::new(240.0, 120.0);
+/// The most room the picture may take.
+const SHOT_MOST: Vec2 = Vec2::new(240.0, 160.0);
+/// The chips under a message.
+const TAGS: [Vec2; 3] = [Vec2::new(64.0, 22.0), Vec2::new(88.0, 22.0), Vec2::new(72.0, 22.0)];
+
 fn span(text: &str, paint: u32) -> TextSpan {
     let mut span = TextSpan::new(text);
     span.paint = paint;
@@ -57,14 +64,13 @@ fn message(at: usize) -> RowPlan {
             card(CODE, None, vec![PlanBlock::Text(TextSpec::spans(vec![mono("fn main() {\n    println!(\"measured\");\n}")]))]),
         ],
         3 => {
-            let tags = [64.0, 88.0, 72.0].into_iter().enumerate();
-            let items = tags.map(|(at, width)| FlowItem { size: Vec2::new(width, 22.0), part: TAG.at(at as u64) }).collect();
+            let items = TAGS.into_iter().enumerate().map(|(at, size)| FlowItem { size, part: TAG.at(at as u64) }).collect();
             vec![
                 card(QUOTE, None, vec![text("Until a row is measured, a bubble stands in its place.")]),
                 PlanBlock::Gap(6.0),
                 PlanBlock::Flow { items, gap: 6.0, line_gap: 6.0 },
                 PlanBlock::Gap(6.0),
-                card(PICTURE, None, vec![PlanBlock::Media { size: Vec2::new(240.0, 120.0), max: Vec2::new(240.0, 160.0), part: SHOT.into() }]),
+                card(PICTURE, None, vec![PlanBlock::Media { size: SHOT_SIZE, max: SHOT_MOST, part: SHOT.into() }]),
             ]
         }
         _ => vec![PlanBlock::Clamp {
