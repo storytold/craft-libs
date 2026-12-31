@@ -442,7 +442,14 @@ impl Type0Font {
             ),
             FontType::OpenType(t) => {
                 let ch = single_char(name)?;
-                Some(t.font_ref().charmap().map(ch).unwrap_or(GlyphId::NOTDEF))
+                // The AFL gives `Omega` as U+2126 (OHM SIGN), which some substitutes omit
+                // while mapping its canonically equivalent U+03A9 (GREEK CAPITAL OMEGA).
+                let glyph = t
+                    .font_ref()
+                    .charmap()
+                    .map(ch)
+                    .or_else(|| (ch == '\u{2126}').then(|| t.font_ref().charmap().map('\u{03A9}')).flatten());
+                Some(glyph.unwrap_or(GlyphId::NOTDEF))
             }
             _ => None,
         }
