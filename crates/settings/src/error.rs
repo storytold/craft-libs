@@ -85,7 +85,7 @@ impl fmt::Display for ReadOnlyReason {
 /// Where the loaded values came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// Parsed from `config.toml`.
+    /// Parsed from `config.toml`, or from its backup when [`LoadReport::restored_from`] is set.
     File,
     /// `config.toml` did not exist or was unusable; defaults were used.
     Defaults,
@@ -106,9 +106,13 @@ pub struct LoadReport {
     pub warning: Option<String>,
     /// Where the values came from.
     pub source: Source,
-    /// The `config.toml` that could not be parsed. Defaults were used. [`SettingsStore::open_with`](crate::SettingsStore::open_with)
-    /// moves it aside (see `broken_moved_to`); [`SettingsStore::read`](crate::SettingsStore::read) leaves it in place.
+    /// The `config.toml` that could not be parsed. Its backup was used (see `restored_from`), or defaults without a
+    /// good one. [`SettingsStore::open_with`](crate::SettingsStore::open_with) moves it aside (see `broken_moved_to`)
+    /// unless the store is read-only; [`SettingsStore::read`](crate::SettingsStore::read) leaves it in place.
     pub damaged: Option<PathBuf>,
+    /// The backup the values were read from, when `config.toml` was blank or could not be parsed. An opened store that
+    /// is not read-only has written them back to `config.toml`, or tries again with the next save.
+    pub restored_from: Option<PathBuf>,
     /// Set when a damaged `config.toml` was renamed; the new name.
     pub broken_moved_to: Option<PathBuf>,
     /// Values replaced by their defaults. A `config.toml` value is also taken out of the file, which
@@ -123,7 +127,11 @@ pub struct LoadReport {
 impl LoadReport {
     /// True when something should be shown to the user.
     pub fn has_problems(&self) -> bool {
-        self.damaged.is_some() || self.broken_moved_to.is_some() || !self.section_errors.is_empty() || self.read_only.is_some()
+        self.damaged.is_some()
+            || self.broken_moved_to.is_some()
+            || self.restored_from.is_some()
+            || !self.section_errors.is_empty()
+            || self.read_only.is_some()
     }
 }
 

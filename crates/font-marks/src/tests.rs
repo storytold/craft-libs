@@ -170,6 +170,58 @@ fn a_file_that_cannot_be_used_gives_empty_data_and_the_reason_and_stays_as_it_wa
 }
 
 #[test]
+fn a_blank_or_damaged_file_gives_the_data_of_its_backup_and_stays_as_it_was() {
+    for text in ["", "not [valid toml"] {
+        let dir = folder(text);
+        let backup = craft_settings::recovery::backup_path(&dir.path().join(CONFIG_FILE));
+        std::fs::write(backup, "[[tags]]\nid = \"00000000-0000-4000-8000-000000000001\"\nname = \"kept\"\n").unwrap();
+        let before = contents(dir.path());
+        let reader = LibraryReader::open_at(dir.path());
+        assert_eq!(reader.library().state, LibraryState::Loaded);
+        assert_eq!(reader.library().data.tags[0].name, "kept");
+        assert_eq!(contents(dir.path()), before);
+    }
+}
+
+#[test]
+fn refresh_follows_backup_changes_while_the_config_is_blank_or_damaged() {
+    let tag = |name: &str| format!("[[tags]]\nid = \"00000000-0000-4000-8000-000000000001\"\nname = \"{name}\"\n");
+    for text in ["", " \n\t", "not [valid toml"] {
+        let dir = folder(text);
+        let config = dir.path().join(CONFIG_FILE);
+        let backup = craft_settings::recovery::backup_path(&config);
+        let mut reader = LibraryReader::open_at(dir.path());
+        let without_backup = reader.library().clone();
+        let reads = reader.reads();
+        assert!(!reader.refresh());
+        assert_eq!(reader.reads(), reads);
+
+        std::fs::write(&backup, tag("first")).unwrap();
+        assert!(reader.refresh());
+        assert_eq!(reader.library().data.tags[0].name, "first");
+        std::fs::write(&backup, tag("updated")).unwrap();
+        assert!(reader.refresh());
+        assert_eq!(reader.library().data.tags[0].name, "updated");
+        let reads = reader.reads();
+        assert!(!reader.refresh());
+        assert_eq!(reader.reads(), reads);
+        std::fs::remove_file(&backup).unwrap();
+        assert!(reader.refresh());
+        assert_eq!(reader.library(), &without_backup);
+
+        std::fs::write(&backup, tag("updated")).unwrap();
+        assert!(reader.refresh());
+        std::fs::write(&config, tag("current")).unwrap();
+        assert!(reader.refresh());
+        let reads = reader.reads();
+        std::fs::write(&backup, tag("previous version")).unwrap();
+        assert!(!reader.refresh());
+        assert_eq!(reader.reads(), reads);
+        assert_eq!(reader.library().data.tags[0].name, "current");
+    }
+}
+
+#[test]
 fn a_file_over_the_limit_is_not_opened() {
     let dir = folder("");
     let file = std::fs::OpenOptions::new().write(true).open(dir.path().join(CONFIG_FILE)).unwrap();
@@ -187,6 +239,7 @@ fn a_file_that_exceeds_the_limit_during_the_read_is_too_large() {
         warning: None,
         source: craft_settings::Source::Defaults,
         damaged: None,
+        restored_from: None,
         broken_moved_to: None,
         section_errors: Vec::new(),
         migrated_from: None,
