@@ -272,6 +272,17 @@ fn a_smooth_end_whose_handles_part_turns_into_a_corner() {
     assert_eq!(na.subpaths[0].anchors[0].kind, AnchorKind::Corner);
 }
 
+/// A curve that gets no joint of the other edge stays as it is, to the bit.
+#[test]
+fn a_cut_edge_keeps_the_curves_without_a_new_joint() {
+    let chain = [
+        CubicBez::new(pt(0.1, 0.7), pt(3.3, 19.1), pt(11.9, 21.7), pt(20.3, 21.7)),
+        CubicBez::new(pt(20.3, 21.7), pt(27.7, 25.3), pt(37.3, 0.9), pt(41.9, 3.1)),
+    ];
+    let parts = cut(&chain, vec![0.25]);
+    assert_eq!((parts.len(), parts[2]), (3, chain[1]));
+}
+
 #[test]
 fn follow_names_parse() {
     assert_eq!(Follow::parse("b"), Some(Follow::Second));
