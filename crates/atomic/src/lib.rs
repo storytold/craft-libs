@@ -2199,11 +2199,18 @@ fn resolve_links(path: &Path) -> io::Result<PathBuf> {
 /// The file a write to `path` replaces, for a caller that stages a file itself: `path`, or the file
 /// at the end of the chain of symbolic links that starts there, so renaming over it keeps the link.
 /// A link to nothing is an error: the write would land wherever it points, in the empty mount point
-/// of a drive that isn't plugged in, for one.
+/// of a drive that isn't plugged in, for one. So is a link whose target can't be looked up.
 pub fn follow_links(path: &Path) -> io::Result<PathBuf> {
     let target = resolve_links(path)?;
-    if target.as_path() != path && matches!(std::fs::symlink_metadata(&target), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, format!("the symbolic link points to {}, which doesn't exist", target.display())));
+    if target.as_path() != path
+        && let Err(e) = std::fs::symlink_metadata(&target)
+    {
+        let why = if e.kind() == io::ErrorKind::NotFound {
+            format!("the symbolic link points to {}, which doesn't exist", target.display())
+        } else {
+            format!("cannot follow the symbolic link to {}: {e}", target.display())
+        };
+        return Err(io::Error::new(e.kind(), why));
     }
     Ok(target)
 }

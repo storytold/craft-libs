@@ -152,9 +152,8 @@ fn an_unreadable_file_with_listable_attributes_is_not_replaced() -> io::Result<(
 #[test]
 fn follow_links_ends_at_the_file_and_refuses_a_link_to_nothing() {
     use std::os::unix::fs::symlink;
-    let dir = std::env::temp_dir().join(format!("craft-atomic-follow-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let guard = TempDir::new("follow");
+    let dir = guard.0.clone();
     let (file, link, dangling, missing) = (dir.join("file"), dir.join("link"), dir.join("dangling"), dir.join("missing"));
     std::fs::write(&file, b"x").unwrap();
     symlink("file", &link).unwrap();
@@ -163,7 +162,10 @@ fn follow_links_ends_at_the_file_and_refuses_a_link_to_nothing() {
     assert_eq!(craft_atomic::follow_links(&file).unwrap(), file);
     assert_eq!(craft_atomic::follow_links(&missing).unwrap(), missing, "a new file");
     assert_eq!(craft_atomic::follow_links(&dangling).unwrap_err().kind(), std::io::ErrorKind::NotFound);
-    std::fs::remove_dir_all(&dir).unwrap();
+    // a link that leads through a file can't be written to either
+    let through = dir.join("through");
+    symlink("file/child", &through).unwrap();
+    assert_eq!(craft_atomic::follow_links(&through).unwrap_err().kind(), std::io::ErrorKind::NotADirectory);
 }
 
 /// The walk allows forty links, as the system does on Linux: a chain that long is written through,
@@ -172,9 +174,8 @@ fn follow_links_ends_at_the_file_and_refuses_a_link_to_nothing() {
 #[test]
 fn a_chain_of_forty_links_is_followed_and_forty_one_are_refused() {
     use std::os::unix::fs::symlink;
-    let dir = std::env::temp_dir().join(format!("craft-atomic-chain-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let guard = TempDir::new("chain");
+    let dir = guard.0.clone();
     std::fs::write(dir.join("0"), b"old").unwrap();
     for n in 1..=41 {
         symlink((n - 1).to_string(), dir.join(n.to_string())).unwrap();
@@ -183,5 +184,4 @@ fn a_chain_of_forty_links_is_followed_and_forty_one_are_refused() {
     assert_eq!(std::fs::read(dir.join("0")).unwrap(), b"new");
     assert!(std::fs::symlink_metadata(dir.join("40")).unwrap().file_type().is_symlink(), "the link stays");
     assert!(craft_atomic::atomic_write(&dir.join("41"), b"more").is_err(), "one link too many");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
