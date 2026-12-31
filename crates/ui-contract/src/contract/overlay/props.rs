@@ -84,7 +84,8 @@ pub struct Dismiss {
     pub outside: Outside,
     /// Enter pressed inside and left untaken.
     pub enter: bool,
-    /// Focus moved out of the layer's scope.
+    /// Focus moved out of the layer's scope. While a primary press on the layer's opener holds the focus, the layer stays
+    /// open for the click to answer; it closes in the pass after the release if the click left it open.
     pub focus_left: bool,
     /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
     pub opener_escape: OpenerEscape,

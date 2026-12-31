@@ -360,9 +360,9 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
-    /// Signals that a call tried the lock while it was held.
+    /// Signals that a call tried the lock while it was held, and whether it looks for a cancel before it tries again.
     #[cfg(test)]
-    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
+    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<bool>>,
     /// Runs after sharing finishes copying the files.
     #[cfg(test)]
     pub(crate) after_share: Option<fn(&Cancel)>,
