@@ -2,11 +2,12 @@
 //! lines the table draws.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 
 use craft_i18n::Folder;
 use craft_keymap::chord::{Platform, Trigger};
 use craft_keymap::command::CommandRef;
-use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
+use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, KeymapBasis, Overrides};
 
 use crate::shortcuts::words::{Say, around_chord};
 use crate::shortcuts::{Area, ClickCells, FixedRow, Layout, Options};
@@ -233,8 +234,11 @@ fn placed(keymap: &Keymap, options: &Options, area: &AreaId) -> Vec<Option<Place
     keymap.catalog().iter().map(|b| lists(area, b, options).then(|| place(b))).collect()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Key {
+    /// The commands with their names, paths and defaults, the scopes and the platform: an app that replaces its keymap
+    /// while the dialog is open can change a command in place.
+    basis: KeymapBasis,
     query: String,
     match_case: bool,
     /// The language and direction of the labels and shortcut texts.
@@ -248,7 +252,6 @@ struct Key {
     collapsed: BTreeSet<String>,
     opened: BTreeSet<String>,
     overrides: Overrides,
-    platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
     /// Each area's presentation, by id.
@@ -289,8 +292,8 @@ fn presentation(options: &Options) -> Vec<Presentation> {
         .collect()
 }
 
-/// The built lines, rebuilt only when the view, the language, the keymap's overrides or its holds, the options the
-/// lines read, or the answers of the app's rules change.
+/// The built lines, rebuilt only when the view, the language, the keymap's [`KeymapBasis`], overrides or holds, the
+/// options the lines read, or the answers of the app's rules change.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowCache {
     key: Option<Key>,
@@ -310,7 +313,6 @@ impl RowCache {
                 && k.filter == view.filter
                 && k.collapsed == *view.collapsed
                 && k.opened == *view.opened
-                && k.platform == keymap.platform()
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
                 && k.presentation == presentation(options)
@@ -318,12 +320,14 @@ impl RowCache {
                 && k.clicks == options.clicks
                 && k.sort_by_label == options.sort_by_label
                 && k.fixed == options.fixed
+                && keymap.has_basis(&k.basis)
         });
         if !fresh {
             let revision = self.built.revision.wrapping_add(1);
             self.built = build(keymap, options, text, view, &placed);
             self.built.revision = revision;
             self.key = Some(Key {
+                basis: keymap.basis(),
                 query: view.query.to_string(),
                 match_case: view.match_case,
                 language: text.language().to_owned(),
@@ -334,7 +338,6 @@ impl RowCache {
                 collapsed: view.collapsed.clone(),
                 opened: view.opened.clone(),
                 overrides: keymap.overrides().clone(),
-                platform: keymap.platform(),
                 holds: keymap.holds(),
                 presentation: presentation(options),
                 layout: options.layout,
@@ -345,6 +348,42 @@ impl RowCache {
         }
         &self.built
     }
+}
+
+/// One part of a command's menu path. A submenu the user named and one the app named are two menus, also when their
+/// names are the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PathPart<'a> {
+    /// The part as the catalog has it, not translated.
+    pub(crate) text: &'a str,
+    /// Whether the text is a name of the user's own, shown as written ([`CommandDef::own_names`]).
+    pub(crate) own: bool,
+}
+
+/// The parts of `b`'s menu path number `index`.
+pub(crate) fn path_parts(b: &CommandDef, index: usize) -> impl Iterator<Item = PathPart<'_>> {
+    let parts = b.paths.get(index).map(Vec::as_slice).unwrap_or_default();
+    parts.iter().enumerate().map(move |(part, text)| PathPart { text, own: b.is_own_name(index, part) })
+}
+
+/// The parts of `b`'s main menu path, the command's own name last; none for a command without a path.
+pub(crate) fn main_path(b: &CommandDef) -> Vec<PathPart<'_>> {
+    path_parts(b, 0).collect()
+}
+
+/// What stands between the parts of a menu path where one is shown.
+pub(crate) const PATH_SEPARATOR: &str = " \u{203a} ";
+
+/// The translated menus between a group header that stands for `depth` parts of the main path `path` and the command's
+/// own name ([`Row::prefix`]). Empty parts are left out; none for a `depth` past the last menu, such as [`group`]'s
+/// `usize::MAX`.
+pub(crate) fn submenus_below(path: &[PathPart<'_>], depth: usize, text: &Say) -> Vec<String> {
+    path.get(depth..path.len().saturating_sub(1))
+        .unwrap_or_default()
+        .iter()
+        .filter(|part| !part.text.is_empty())
+        .map(|part| text.part(*part).into_owned())
+        .collect()
 }
 
 fn top_menu(b: &CommandDef) -> Option<&str> {
@@ -407,16 +446,18 @@ pub(crate) fn area_of(areas: &[AreaEntry], b: &CommandDef, options: &Options) ->
 /// All Commands, each menu, Tools, each panel and Other over the `listed` entries, leaving out areas with no rows.
 fn built_in_areas(listed: &[&CommandDef], scopes: &craft_keymap::Scopes, text: &Say) -> Vec<AreaEntry> {
     let mut out = vec![AreaEntry { id: AreaId::All, label: text.words().all_commands.as_str().to_owned() }];
-    let mut menus: Vec<&str> = Vec::new();
+    // One area per top menu's text; the app's own menu names it where a user's shares the text.
+    let mut menus: Vec<PathPart<'_>> = Vec::new();
     // The panel scopes with rows, in catalog order.
     let mut used: Vec<&str> = Vec::new();
     let (mut tools, mut other) = (false, false);
     for b in listed {
-        let (menu, tool) = (top_menu(b), is_tool(b));
-        if let Some(m) = menu
-            && !menus.contains(&m)
-        {
-            menus.push(m);
+        let (menu, tool) = (path_parts(b, 0).next(), is_tool(b));
+        if let Some(m) = menu {
+            match menus.iter_mut().find(|known| known.text == m.text) {
+                Some(known) => known.own &= m.own,
+                None => menus.push(m),
+            }
         }
         if !b.scope.is_app() && !used.contains(&b.scope.as_str()) {
             used.push(b.scope.as_str());
@@ -425,8 +466,8 @@ fn built_in_areas(listed: &[&CommandDef], scopes: &craft_keymap::Scopes, text: &
         other |= menu.is_none() && !tool;
     }
     for m in menus {
-        let label = text.words().menu_menu.fill(&[("menu", &text.segment(m))]);
-        out.push(AreaEntry { id: AreaId::Menu(m.to_string()), label });
+        let label = text.words().menu_menu.fill(&[("menu", &text.part(m))]);
+        out.push(AreaEntry { id: AreaId::Menu(m.text.to_owned()), label });
     }
     if tools {
         out.push(AreaEntry { id: AreaId::Tools, label: text.words().tools.as_str().to_owned() });
@@ -486,8 +527,8 @@ fn id_group(id: &str) -> String {
 /// A row's group header (`None`: no header) with its rank among groups, and how many path parts
 /// the header stands for.
 pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say, scopes: &craft_keymap::Scopes) -> (u8, Option<String>, usize) {
-    let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
-    let menu = |depth| path.first().map(|m| (0, Some(text.segment(m).into_owned()), depth));
+    let path = main_path(b);
+    let menu = |depth| path.first().map(|m| (0, Some(text.part(*m).into_owned()), depth));
     match area {
         AreaId::All => menu(1).unwrap_or_else(|| {
             if let CommandKind::Tool { .. } = b.kind {
@@ -498,7 +539,7 @@ pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say, s
                 (3, Some(text.words().other.as_str().to_owned()), 0)
             }
         }),
-        AreaId::Menu(_) if submenus && path.len() >= 3 => (0, path.get(1).map(|s| text.segment(s).into_owned()), 2),
+        AreaId::Menu(_) if submenus && path.len() >= 3 => (0, path.get(1).map(|s| text.part(*s).into_owned()), 2),
         AreaId::Menu(_) => (0, None, 1),
         AreaId::Tools => match &b.kind {
             CommandKind::Tool { group: Some(g) } => (0, Some(text.segment(g).into_owned()), usize::MAX),
@@ -539,7 +580,7 @@ impl Query {
         self.exact.as_deref().map(|q| names.iter().any(|name| name.contains(q)))
     }
 
-    /// Label, aliases, path parts and id, as written and translated, and a panel command's scope as the editor shows it
+    /// Label, aliases, path parts and id, as written and translated (a name of the user's own only as written), and a panel command's scope as the editor shows it
     /// (its label, not its id); then the bindings: the same
     /// effective trigger when the query spells one, else their canonical or display text. A query
     /// that spells a chord (`cmd+s`, `⌘S`) does not also match longer chords containing its text.
@@ -553,7 +594,7 @@ impl Query {
         let named = self.hit(&b.label)
             || self.hit(&text.command(b))
             || b.aliases.iter().any(|a| self.hit(a))
-            || b.paths.iter().flatten().any(|s| self.hit(s) || self.hit(&text.segment(s)))
+            || (0..b.paths.len()).flat_map(|index| path_parts(b, index)).any(|part| self.hit(part.text) || (!part.own && self.hit(&text.part(part))))
             || self.hit(&b.command.id)
             || (!b.scope.is_app() && self.hit(&text.panel_name(scopes, b.scope.as_str())));
         named
@@ -616,7 +657,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View, places: &[
     let own = selected_area.filter(|_| options.layout == Layout::Table);
     let key_rows = own.is_some_and(|area| area.key_rows);
     // An entry listed as a tree gathers its rows with their menus and its rank first, and places them once sorted.
-    let mut tree_rows: Option<Vec<(usize, Vec<String>, Row)>> = own.is_some_and(|area| area.tree).then(Vec::new);
+    let mut tree_rows: Option<Vec<(usize, Vec<PathPart<'_>>, Row)>> = own.is_some_and(|area| area.tree).then(Vec::new);
     let submenus = matches!(view.area, AreaId::Menu(_))
         && catalog.iter().zip(places).any(|(b, place)| place.is_some() && b.paths.first().is_some_and(|p| p.len() >= 3));
 
@@ -644,13 +685,13 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View, places: &[
             rank = 0;
             header = None;
         }
-        let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
-        let prefix = path.get(depth..path.len().saturating_sub(1)).unwrap_or_default().iter().map(|s| text.segment(s).into_owned()).collect();
+        let path = main_path(b);
+        let prefix = submenus_below(&path, depth, text);
         let defaults = &b.defaults;
         let chip = |x: &Binding| {
             let mut t = text.trigger(&x.trigger, platform);
             if x.scope_or(&b.scope) != &b.scope {
-                let scope = text.panel_name(keymap.scopes(), x.scope_or(&b.scope).as_str());
+                let scope = text.scope_name(keymap.scopes(), x.scope_or(&b.scope));
                 let s = text.words().chord_scope.fill(&[("chord", &t), ("scope", &scope)]);
                 t = around_chord(text.rtl(), &s, &t);
             }
@@ -741,12 +782,14 @@ fn push_row(lines: &mut Vec<Line>, row: Row, key_rows: bool) {
     }
 }
 
-/// The key a tree's menu is opened and closed by: its path, apart from every flat group's name.
-pub(crate) fn tree_key(path: &[String]) -> String {
+/// The key a tree's menu is opened and closed by: its path, apart from every flat group's name. A name of the user's
+/// own is marked, so its menu does not share the key of the app's menu with the same name, and each part has its length
+/// before it, so no text in a name reads as two parts.
+pub(crate) fn tree_key(path: &[PathPart<'_>]) -> String {
     let mut key = String::from("\u{1f}tree");
     for part in path {
-        key.push('\u{1f}');
-        key.push_str(part);
+        let kind = if part.own { "own" } else { "app" };
+        let _ = write!(key, "\u{1f}{kind}{}:{}", part.text.len(), part.text);
     }
     key
 }
@@ -754,18 +797,18 @@ pub(crate) fn tree_key(path: &[String]) -> String {
 /// The commands of an entry listed as a tree ([`Area::tree`]): the menus and commands of one level, each where its
 /// first command comes in the catalog, as the menu bar orders them.
 #[derive(Default)]
-struct Tree {
-    entries: Vec<TreeEntry>,
+struct Tree<'a> {
+    entries: Vec<TreeEntry<'a>>,
 }
 
-enum TreeEntry {
-    Menu(String, Tree),
+enum TreeEntry<'a> {
+    Menu(PathPart<'a>, Tree<'a>),
     Row(Box<Row>),
 }
 
-impl Tree {
+impl<'a> Tree<'a> {
     /// Adds `row` under the menus `path` names, from the top level down.
-    fn insert(&mut self, path: &[String], row: Row) {
+    fn insert(&mut self, path: &[PathPart<'a>], row: Row) {
         let Some((first, rest)) = path.split_first() else {
             self.entries.push(TreeEntry::Row(Box::new(row)));
             return;
@@ -773,7 +816,7 @@ impl Tree {
         let at = match self.entries.iter().position(|entry| matches!(entry, TreeEntry::Menu(name, _) if name == first)) {
             Some(at) => at,
             None => {
-                self.entries.push(TreeEntry::Menu(first.clone(), Tree::default()));
+                self.entries.push(TreeEntry::Menu(*first, Tree::default()));
                 self.entries.len() - 1
             }
         };
@@ -782,14 +825,14 @@ impl Tree {
         }
     }
 
-    /// Puts the top-level menus in `menus`' order, a menu it leaves out after them and a command outside every menu
-    /// last, each kind keeping catalog order.
+    /// Puts the app's top-level menus in `menus`' order, a menu it leaves out or the user named after them and a command
+    /// outside every menu last, each kind keeping catalog order.
     fn order(&mut self, menus: &[&str]) {
         if menus.is_empty() {
             return;
         }
         self.entries.sort_by_key(|entry| match entry {
-            TreeEntry::Menu(name, _) => menus.iter().position(|menu| menu == name).unwrap_or(menus.len()),
+            TreeEntry::Menu(name, _) => menus.iter().position(|menu| !name.own && *menu == name.text).unwrap_or(menus.len()),
             TreeEntry::Row(_) => menus.len() + 1,
         });
     }
@@ -801,7 +844,7 @@ impl Tree {
 
     /// Pushes this level's lines at the depth `path` gives: a menu's header, and its lines while it is open. With no
     /// search a menu is open once opened; a search shows every menu over a hit open until it is closed.
-    fn emit(self, built: &mut Built, path: &mut Vec<String>, text: &Say, view: &View, searching: bool, key_rows: bool) {
+    fn emit(self, built: &mut Built, path: &mut Vec<PathPart<'a>>, text: &Say, view: &View, searching: bool, key_rows: bool) {
         let depth = path.len();
         for entry in self.entries {
             match entry {
@@ -809,9 +852,9 @@ impl Tree {
                     built.matches += 1;
                     push_row(&mut built.lines, Row { depth, ..*row }, key_rows);
                 }
-                TreeEntry::Menu(segment, menu) => {
-                    let mut name = text.segment(&segment).into_owned();
-                    path.push(segment);
+                TreeEntry::Menu(part, menu) => {
+                    let mut name = text.part(part).into_owned();
+                    path.push(part);
                     let key = tree_key(path);
                     let collapsed = if searching { view.collapsed.contains(&key) } else { !view.opened.contains(&key) };
                     // A submenu's name ends in ">", as the reference lists it; a top-level menu's does not.

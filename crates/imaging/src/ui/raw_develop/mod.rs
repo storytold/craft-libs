@@ -39,11 +39,11 @@ use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, Sam
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
+use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
 use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
-    FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, read_json, serde_fields, set_serde_field, whole_number,
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
@@ -954,21 +954,23 @@ impl RawDevelopWorkspace {
         (rect, self.view.device_zoom())
     }
 
-    /// Ends the gesture the active tool holds on the canvas, through the host that runs it.
+    /// Ends the gesture on the canvas, the active tool's or a momentary one's, through the host that runs it.
     fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) {
         let Some(canvas) = self.canvas else { return };
         let size = [self.size.width, self.size.height];
         // These tools request no URLs, so the cancel response has nothing to open.
         match self.tool {
-            RawTool::Hand => {}
+            RawTool::Hand => {
+                let _ = FullWindowCanvas::cancel(ctx, canvas, None, reason);
+            }
             RawTool::Zoom => {
                 if let Some(zoom) = self.zoom_tool.as_mut() {
-                    let _ = ToolHost::new().cancel(ctx, canvas, zoom, reason);
+                    let _ = FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason);
                 }
             }
             RawTool::Sampler => {
                 let mut pass = self.sampler_tool.pass(&self.samplers, size);
-                let _ = ToolHost::new().cancel(ctx, canvas, &mut pass, reason);
+                let _ = FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason);
             }
         }
     }
@@ -1772,7 +1774,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             "select" | "selectAll" | "show" if self.filmstrip.len() < 2 => Err(FieldRefusal::Inactive.message(field)),
             "select" => {
-                let indices: Vec<usize> = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                let indices: Vec<usize> = read_json(&value).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.select(&indices)
             }
             "selectAll" => {
@@ -1783,7 +1785,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "show" => {
-                let index = value.as_u64().and_then(|index| usize::try_from(index).ok()).filter(|index| *index < self.filmstrip.len());
+                let index = whole_number::<usize>(&value).filter(|index| *index < self.filmstrip.len());
                 let index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 if index != self.current {
                     self.queued.push(RawDevelopEvent::Show(index));
@@ -1811,7 +1813,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     .ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 let mut next = self.filmstrip.clone();
                 for (item, photo) in next.iter_mut().zip(given) {
-                    let rating = photo.get("rating").and_then(serde_json::Value::as_u64).filter(|n| *n <= 5);
+                    let rating = photo.get("rating").and_then(whole_number::<u8>).filter(|n| *n <= 5);
                     let label = match photo.get("label") {
                         None | Some(serde_json::Value::Null) => Some(None),
                         Some(label) => serde_json::from_value::<RawLabel>(label.clone()).ok().map(Some),
@@ -1821,14 +1823,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     let (Some(rating), Some(label), Some(rejected), Some(delete)) = (rating, label, rejected, delete) else {
                         return Err(FieldRefusal::Rejects(&value).message(field));
                     };
-                    (item.rating, item.label, item.rejected, item.delete) = (rating as u8, label, rejected, delete);
+                    (item.rating, item.label, item.rejected, item.delete) = (rating, label, rejected, delete);
                 }
                 self.filmstrip = next;
                 Ok(())
             }
             "rating" => {
-                let stars = value.as_u64().filter(|n| *n <= 5).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                self.set_marks(field, |item| item.rating = stars as u8)
+                let stars = whole_number::<u8>(&value).filter(|n| *n <= 5).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                self.set_marks(field, |item| item.rating = stars)
             }
             "label" => {
                 let label = match &value {
@@ -1863,7 +1865,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
                 next.grid_size = next.grid_size.clamp(*grid::GRID_ZOOM.range().start(), *grid::GRID_ZOOM.range().end());
                 if let Some(filter) = value.get("filter") {
-                    next.filter = serde_json::from_value(filter.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                    next.filter = read_json(filter).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                     next.filter.stars = next.filter.stars.min(5);
                 }
                 next.filter_bar = next.filter_bar || next.filter.is_set();
@@ -2258,7 +2260,7 @@ impl RawDevelopWorkspace {
                 for (key, change) in changes {
                     target.insert(key.clone(), change.clone());
                 }
-                let next: SaveImagesOptions = serde_json::from_value(merged).map_err(|e| format!("{field}: {e}"))?;
+                let next: SaveImagesOptions = read_json(&merged).map_err(|e| format!("{field}: {e}"))?;
                 // A preset picks its format, so the writer is checked on the options the preset gives.
                 let next = if changes.contains_key("preset") {
                     next.clone().with_preset(next.preset)

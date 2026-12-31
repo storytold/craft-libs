@@ -16,7 +16,8 @@ use egui::Id;
 use std::sync::Arc;
 
 /// What component code sees: everything in `Env` except tokens, size, enabled, read-only, arena and `ids_stable`. Of
-/// the transforms around it, it sees only their scale (`view_scale`), so it measures for the zoom it shows at.
+/// the tokens it sees only the type sizes (`type_sizes`), and of the transforms around it only their scale
+/// (`view_scale`), so it measures for the zoom it shows at.
 #[derive(Clone, Copy)]
 pub struct EnvView<'a> {
     pub(super) scoped: &'a Scoped,
@@ -44,10 +45,21 @@ impl<'a> EnvView<'a> {
         self.scoped.control(size)
     }
 
+    /// The sizes of the type roles, which `TextLook::size` and `TextLook::line_height` read: a height that follows a
+    /// text's look is worked out from the style as an app left it, not in the style function.
+    pub fn type_sizes(&self) -> &'a craft_theme::TypeTokens {
+        &self.scoped.tokens.typography
+    }
+
     /// Whether an enclosing body is measuring the smallest width its children can use.
     #[doc(hidden)]
     pub fn measuring_least_width(&self) -> bool {
         self.scoped.least
+    }
+
+    /// Whether `id` is the collection item the scope shows, whose node the collection acts on.
+    pub(crate) fn is_item(&self, id: Id) -> bool {
+        self.scoped.item == Some(id)
     }
 
     /// The facts the collection recorded for the item `id`.
@@ -64,6 +76,21 @@ impl<'a> EnvView<'a> {
     /// The innermost scrolling body around the component.
     pub(crate) fn scroll_owner(&self) -> Option<Id> {
         self.scoped.scroll_owner.map(|owner| owner.id)
+    }
+
+    /// Whether the innermost scroll owner shows the component through a view of its own (`Scoped::in_view_body`).
+    pub(crate) fn in_view_body(&self) -> bool {
+        self.scoped.in_view_body()
+    }
+
+    /// The height at the top of the scroll owner's view that covers the component (`ScrollOwner::covered`).
+    pub(crate) fn scroll_covered(&self) -> f32 {
+        self.scoped.scroll_owner.map_or(0.0, |owner| owner.covered)
+    }
+
+    /// The scrolling body that takes the component's untaken page and end moves.
+    pub(crate) fn page_keys(&self) -> Option<Id> {
+        self.scroll_owner().or(self.scoped.page_keys)
     }
 
     /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.

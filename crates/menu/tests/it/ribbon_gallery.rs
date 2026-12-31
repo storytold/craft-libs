@@ -7,10 +7,12 @@ use craft_behavior::IconId;
 use craft_menu::{Gallery, GalleryFace, GalleryItem, GroupLevel, Ribbon, RibbonGroup, RibbonTab};
 use craft_ui::buttons::{IconButton, RibbonLook};
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui::display::PictureStyle;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::tile_grid::CaptionPlace;
 use egui::Rect;
@@ -438,4 +440,21 @@ fn the_more_popup_keeps_thumb_height_and_scales_width_by_gallery_aspect() {
     assert!(square.is_positive() && wide.is_positive(), "both More tiles show: {square:?} vs {wide:?}");
     assert!((wide.height() - square.height()).abs() < 0.5, "wide More tile keeps square thumb height: {wide:?} vs {square:?}");
     assert!(wide.width() > 1.5 * square.width(), "wide More tile scales width by gallery aspect: {wide:?} vs {square:?}");
+}
+
+static HIGH_PICTURE: Adjust<PictureStyle> = Adjust::new("test.high-picture", |style, _| style.height = 80.0);
+
+/// A tile's name stands under the whole picture an app made higher.
+#[trial]
+fn a_captioned_tile_keeps_the_height_of_its_picture() {
+    let mut fixture = Fixture::new(move |ui| {
+        let paint = |_: &ContentPainterCx, _: Rect| {};
+        let items = [GalleryItem { key: 0_usize, label: Label::from("Tile 0"), face: GalleryFace::Paint(&paint) }];
+        let gallery = Gallery::new("Shapes", &items, None).tiles(1, 1).caption(CaptionPlace::Below);
+        with_env(ui, |scope| _ = scope.adjust(&HIGH_PICTURE), |ui| gallery.show(ui));
+    });
+    fixture.room(egui::vec2(800.0, 600.0)).settle();
+    let tile = fixture.by_label("Tile 0").expect("the tile").rect;
+    let name = fixture.texts().iter().find(|text| text.text == "Tile 0").expect("the tile's name").rect;
+    assert!(name.top() >= tile.top() + 80.0 && name.bottom() <= tile.bottom() + 0.5, "the name {name:?} in the tile {tile:?}");
 }

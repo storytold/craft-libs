@@ -41,6 +41,8 @@ reads = [
     "crates/menu/tests/it",
     "crates/pages/src",
     "crates/pages/tests/it",
+    "crates/plugin-ui/src",
+    "crates/plugin-ui/tests/it",
     "crates/print/src",
     "crates/print/tests/it",
     "crates/review/src",

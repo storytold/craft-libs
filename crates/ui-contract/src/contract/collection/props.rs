@@ -26,7 +26,8 @@ pub enum DragSelection {
     SelectUnselected,
 }
 
-/// Which rows a drag carries, without changing Delete or stacking targets.
+/// Which rows a drag carries. The stacking keys act on the lead row, with the selection when it is part of it, and only
+/// [`Siblings`](Self::Siblings) narrows them too. Delete takes the rows it takes without a scope.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DragScope {
@@ -35,6 +36,9 @@ pub enum DragScope {
     Selection,
     /// Carries only the grabbed row.
     Grabbed,
+    /// Carries the selected rows that share the grabbed row's parent, for a tree whose moves stay within one group. A
+    /// stacking key moves the same rows of its row's group.
+    Siblings,
 }
 
 /// What a collection lets the user select.
@@ -197,6 +201,9 @@ pub enum SpaceAction {
     /// Picks the lead row in a collection that selects, else activates it.
     #[default]
     Activate,
+    /// Picks the lead row alone as a click on it does, also in a collection that selects several rows, where `Activate`
+    /// toggles it in the selection; else activates it. Ctrl+Space still toggles the lead's pick.
+    PickLead,
     /// Activates the lead like Enter, including when it is already selected.
     ActivateLead,
     /// Flips the lead row's first enabled toggle cell; with several rows selected, the cell of every selected row.
@@ -310,7 +317,7 @@ pub struct CollectionProps {
     pub reorder: Option<ReorderRule>,
     /// Whether an initial row drag selects an unselected grabbed row.
     pub drag_selection: DragSelection,
-    /// Which rows the row drag carries; other selection actions are unaffected.
+    /// Which rows the row drag carries ([`DragScope`]).
     pub drag_scope: DragScope,
     /// An optional host keyboard lead, containing an `Option<Key>`; absent, the collection retains its own lead.
     pub keyboard_lead: Option<Arc<dyn Any + Send + Sync>>,
@@ -324,6 +331,11 @@ pub struct CollectionProps {
     /// The rename editor selects the name without its extension, the text before its last dot, as a file browser
     /// renames a file; off, it selects the whole name.
     pub rename_selects_name: bool,
+    /// The most UTF-16 units the rename editor's text grows to by typing, pasting or dictation, cut at whole characters;
+    /// `None` sets no limit. A name that is longer already opens and commits whole.
+    pub rename_max_utf16_units: Option<usize>,
+    /// The rename editor keeps the first line of entered text that has several; off, a pasted line break becomes a space.
+    pub rename_first_line: bool,
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
@@ -425,6 +437,10 @@ pub struct CollectionProps {
     /// Only a primary press picks an item: a secondary click asks for the item's menu and leaves the selection, and a
     /// middle press picks nothing. Off, every button's press picks the item under it.
     pub primary_picks: bool,
+    /// A secondary click moves the lead to the item whose menu it opens, so keys pressed afterwards act on that item. Off,
+    /// only a primary press moves the lead, so after a secondary or middle one they act from where it was. Meant for use
+    /// with `primary_picks`: without it such a press still picks its item, and the keys then act from another one.
+    pub menu_moves_lead: bool,
     /// Flip the direction of middle-button pan and auto-scroll.
     pub invert_middle: bool,
     /// The axis the rows overflow along. A collection owns the scroll along it, so it sits only in a scrolling body
@@ -442,6 +458,10 @@ pub struct CollectionProps {
     /// the current item as picked while nothing is. Tab in a rename (`Collection::rename_tab`) moves the lead without
     /// emptying the picks. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
+    /// A click with modifiers on a part that picks its item (a row's thumbnail) picks as a click on the item's own area
+    /// does: Cmd/Ctrl toggles, Shift extends. For items whose thumbnail has no command of its own. Off (the default),
+    /// a modified click on such a part is left to the part: a layer thumbnail's Cmd-click loads a selection.
+    pub thumb_modified_picks: bool,
     /// What an item drag shows by the pointer, with [`RowPreview::Item`]. `None` shows the name chip.
     pub drag_picture: Option<DragPicture>,
     /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
@@ -550,7 +570,7 @@ impl CollectionProps {
         self
     }
 
-    /// Chooses whether a drag carries the selection or just the grabbed row.
+    /// Chooses which rows a drag carries: the selection, the grabbed row, or the selected siblings of the grabbed row.
     #[must_use]
     pub const fn drag_scope(mut self, scope: DragScope) -> Self {
         self.drag_scope = scope;
@@ -576,6 +596,8 @@ impl CollectionProps {
             rename_column: None,
             slow_click_rename: false,
             rename_selects_name: false,
+            rename_max_utf16_units: None,
+            rename_first_line: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
             rename_ignores_down: false,
@@ -613,11 +635,13 @@ impl CollectionProps {
             notch: None,
             middle_button: MiddleButton::Pan,
             primary_picks: false,
+            menu_moves_lead: true,
             invert_middle: false,
             overflow: Axis::Y,
             pages: false,
             current: None,
             picks_beside_current: false,
+            thumb_modified_picks: false,
             drag_picture: None,
             copy_rows: false,
             select_all: true,
@@ -750,6 +774,20 @@ impl CollectionProps {
     #[must_use]
     pub const fn rename_selects_name(mut self, on: bool) -> Self {
         self.rename_selects_name = on;
+        self
+    }
+
+    /// The rename editor takes text up to `units` UTF-16 units, cut at whole characters. A longer name stays whole.
+    #[must_use]
+    pub const fn rename_max_utf16_units(mut self, units: usize) -> Self {
+        self.rename_max_utf16_units = Some(units);
+        self
+    }
+
+    /// The rename editor keeps only the first line of typed, pasted or dictated text (`LineBreaks::FirstLine`).
+    #[must_use]
+    pub const fn rename_first_line(mut self, on: bool) -> Self {
+        self.rename_first_line = on;
         self
     }
 
@@ -981,6 +1019,14 @@ impl CollectionProps {
         self
     }
 
+    /// Whether a secondary click moves the lead to the item whose menu it opens (see
+    /// [`CollectionProps::menu_moves_lead`]).
+    #[must_use]
+    pub const fn menu_moves_lead(mut self, on: bool) -> Self {
+        self.menu_moves_lead = on;
+        self
+    }
+
     /// Whether only a primary press picks an item (see [`CollectionProps::primary_picks`]).
     #[must_use]
     pub const fn primary_picks(mut self, on: bool) -> Self {
@@ -1057,6 +1103,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn picks_beside_current(mut self, on: bool) -> Self {
         self.picks_beside_current = on;
+        self
+    }
+
+    /// A click with modifiers on an item's thumbnail picks as on the item's own area (see
+    /// [`CollectionProps::thumb_modified_picks`]).
+    #[must_use]
+    pub const fn thumb_modified_picks(mut self, on: bool) -> Self {
+        self.thumb_modified_picks = on;
         self
     }
 

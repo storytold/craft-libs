@@ -1,15 +1,16 @@
 //! `Link`: text in the accent colour, underlined unless the app's `LinkLook` says not, that reports a click.
 
 use super::ButtonOutput;
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, PopupKind, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, InBar, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, PopupKind, Role, Styled as _};
 use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PartRef, PointerButton, PressPhase, Proposal, Sense};
 use craft_theme::States;
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// The part a link in a sentence takes the pointer on, one per row the link's characters cover, and its `Link` node
@@ -26,18 +27,21 @@ const NO_BREAK_SPACE: &str = "\u{a0}";
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinkStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The link look (`StyleCx::link_look`), or the tone's colour in its place.
+    pub focus: FocusLook,
+    /// The link look (`StyleCx::link_look`), or the tone's colour in its place. In a sentence the role is the whole
+    /// paragraph's.
     #[style(text)]
-    text: TextLook,
-    /// A link standing alone is underlined (`LinkLook::Underlined`).
-    underline: bool,
-    /// A disabled link drops its underline, wherever it stands: at high contrast, where its color alone stands only a
+    pub text: TextLook,
+    /// A link standing alone is underlined (`LinkLook::Underlined`); one in a sentence always is.
+    pub underline: bool,
+    /// Whether a disabled link shows no underline, wherever it stands: at high contrast, where its color alone stands only a
     /// small step from an enabled one's.
-    drops_underline: bool,
+    pub drops_underline: bool,
 }
 
 /// What `parts` found of a link in a sentence, for `update` and `access`.
@@ -53,6 +57,7 @@ struct Laid {
 /// One row of a link's sentence, as its access node reads it.
 #[derive(Clone, Debug)]
 struct LaidLine {
+    /// The row's text as written, whatever letter case it is painted in.
     text: String,
     /// Each character's start offset from the row's left edge, and its advance.
     positions: Vec<f32>,
@@ -74,6 +79,7 @@ pub struct Link {
     #[prop(into)]
     url: Option<String>,
     /// The type role, to match the text around it.
+    #[style_key]
     #[prop]
     role: TypeRole,
     /// How the text fits its room: cut with an ellipsis (`Wrap::Elide`, or `Wrap::ElidePath` for a path, so
@@ -107,8 +113,14 @@ pub struct Link {
     /// a line still breaks.
     #[prop(flag)]
     keep_together: bool,
+    /// The accessible name in place of the link's text, for a link whose text is the value it edits (an address): the
+    /// name says what the link does. A link in a sentence keeps its own text.
+    #[prop(into)]
+    spoken: Option<Label>,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
+    /// The look of the text the link stands beside (`set_in`).
+    host: Option<TextLook>,
     laid: Laid,
 }
 
@@ -128,7 +140,9 @@ impl Link {
             expanded: None,
             muted_sentence: false,
             keep_together: false,
+            spoken: None,
             sentence: None,
+            host: None,
             laid: Laid::default(),
         }
         .label(label)
@@ -144,9 +158,29 @@ impl Link {
         self
     }
 
+    /// The link beside a host's text in `look`: in its role, with its letter case, weight and size on top of the link's
+    /// own. The colour stays the link's.
+    // design: allow[style/instance-setter](the look of the host's text, which the host's own style holds)
+    pub(crate) fn set_in(mut self, look: &TextLook) -> Self {
+        // design: allow[style/text-role](the role is the style key, and `text_look` takes the rest)
+        self.role = look.role;
+        self.host = Some(look.clone());
+        self
+    }
+
+    /// The look the link shows in: the style's, with what the host's adds.
+    fn text_look<'s>(&self, style: &'s LinkStyle) -> Cow<'s, TextLook> {
+        self.host.as_ref().map_or(Cow::Borrowed(&style.text), |host| Cow::Owned(style.text.set_in(host)))
+    }
+
     /// The sentence's text before and after the link in the env's words.
     fn around(&self, resolve: impl Fn(&Label) -> Label) -> Option<(Label, Label)> {
         self.sentence.as_ref().map(|(before, after)| (resolve(before), resolve(after)))
+    }
+
+    /// How the run fits its room. A sentence wraps: its rows are read back as written, so none of it is cut.
+    fn fit(&self) -> Wrap {
+        if self.sentence.is_some() { Wrap::Wrap } else { self.wrap }
     }
 
     /// The run: the link span alone, underlined unless `style` says not, or the paragraph `before` + link + `after`
@@ -158,7 +192,7 @@ impl Link {
         let link = if !bare && (style.underline || self.sentence.is_some()) { link.underline() } else { link };
         let around = |text: &'a str| if self.muted_sentence { Span::new(text).muted() } else { Span::new(text) };
         let spans = [around(before), link, around(after)];
-        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(self.role).wrap(self.wrap)
+        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).look(&self.text_look(style)).wrap(self.fit())
     }
 
     /// Whether the link's spaces are drawn as no-break spaces, one character for one.
@@ -169,6 +203,52 @@ impl Link {
     /// Whether the link was activated this pass: on the node, or on one of its parts in a sentence.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.activation().is_some() || (0..self.laid.rows).any(|row| cx.part_activated(LINK.at(row)).is_some())
+    }
+}
+
+/// Reads the painted rows of a sentence back as it is written: the text look can set capitals, and one character can
+/// take several ("ß" is painted "SS").
+struct Written<'l, I> {
+    look: &'l TextLook,
+    folder: craft_i18n::Folder,
+    text: I,
+    /// The painted characters the last one read still takes.
+    more: usize,
+}
+
+impl<'l, I: Iterator<Item = char>> Written<'l, I> {
+    fn new(look: &'l TextLook, folder: craft_i18n::Folder, text: I) -> Self {
+        Written { look, folder, text, more: 0 }
+    }
+
+    /// The characters of the next row, whose `painted` characters come with their start and advance: the text as
+    /// written, and each character's start and advance over all it is painted as.
+    fn row(&mut self, painted: impl Iterator<Item = (char, (f32, f32))>) -> (String, Vec<f32>, Vec<f32>) {
+        let (mut text, mut starts, mut widths) = (String::new(), Vec::<f32>::new(), Vec::<f32>::new());
+        for (glyph, (start, width)) in painted {
+            if self.more > 0 {
+                self.more -= 1;
+                if let (Some(first), Some(whole)) = (starts.last_mut(), widths.last_mut()) {
+                    *first = first.min(start);
+                    *whole += width;
+                }
+                continue;
+            }
+            // A glyph that stands for no character of the text (an ellipsis) stays as painted.
+            let mut shown = glyph;
+            if let Some(c) = self.text.next() {
+                let mut buffer = [0; 4];
+                let cased = self.look.cased(c.encode_utf8(&mut buffer), self.folder);
+                if cased.starts_with(glyph) {
+                    shown = c;
+                    self.more = cased.chars().count().saturating_sub(1);
+                }
+            }
+            text.push(shown);
+            starts.push(start);
+            widths.push(width);
+        }
+        (text, starts, widths)
     }
 }
 
@@ -205,11 +285,12 @@ impl Component for Link {
             })),
             (None, None) => None,
         };
-        let text = match color {
-            Some(color) => TextLook::new(TypeRole::Body, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
+        let mut text = match color {
+            Some(color) => TextLook::new(key.role, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
             // PLAN: `link_look` takes the enabled state while the style is per key, so the off state is the look's own.
             None => cx.link_look(true),
         };
+        text.role = key.role;
         // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
         let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
         let drops_underline = cx.contrast() == craft_theme::Contrast::High;
@@ -222,7 +303,11 @@ impl Component for Link {
     }
 
     fn cut_first(&self) -> bool {
-        matches!(self.wrap, Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
+        matches!(self.fit(), Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
+    }
+
+    fn wraps_whole(&self) -> bool {
+        self.wrap == Wrap::Wrap
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -232,6 +317,11 @@ impl Component for Link {
         if cx.proposal == Proposal::Min && self.cut_first() {
             let least = cx.least(&run);
             return Vec2::new(least.width, painted_height(&least.whole));
+        }
+        // A bar is one line tall, and a link that wraps keeps its line there.
+        if cx.proposal == Proposal::Min && self.wraps_whole() && !cx.env.get::<InBar>().0 {
+            let widest = cx.widest_word(&run);
+            return Vec2::new(widest, painted_height(&cx.layout_at(&run, cx.least_band(widest))));
         }
         let layout = cx.layout_at(&run, cx.room.unwrap_or(f32::INFINITY));
         Vec2::new(layout.size().x, painted_height(&layout))
@@ -245,15 +335,20 @@ impl Component for Link {
         let Some((before, label)) = around.as_ref().map(|(before, _)| (before.as_str(), cx.resolved.label)) else { return };
         let run = self.run(cx.style, cx.resolved.enabled, label, stretches(&around));
         let layout = cx.layout_at(&run, cx.content_rect.width());
-        let from = before.chars().count();
-        let chars = from..from + label.chars().count();
+        // A line break has no glyph in any row.
+        let glyphs = |text: &str| text.chars().filter(|c| *c != '\n').count();
+        let from = glyphs(before);
+        let chars = from..from + glyphs(label);
+        let (_, after) = stretches(&around);
+        let look = self.text_look(cx.style);
+        let mut written = Written::new(&look, cx.env.folder(), [before, label, after].into_iter().flat_map(str::chars).filter(|c| *c != '\n'));
         let origin = origin(cx.content_rect, &cx.flow, &layout).to_vec2();
         let mut lines = Vec::new();
         let mut first = 0;
-        for (text, row, runs) in layout.row_lines() {
-            let count = text.chars().count();
-            let positions: Vec<f32> = runs.iter().flat_map(|run| run.positions.iter().copied()).collect();
-            let widths: Vec<f32> = runs.iter().flat_map(|run| run.widths.iter().copied()).collect();
+        for (painted, row, runs) in cx.painted_lines(&layout) {
+            let places = runs.iter().flat_map(|run| run.positions.iter().copied().zip(run.widths.iter().copied()));
+            let (text, positions, widths) = written.row(painted.chars().zip(places));
+            let count = positions.len();
             let (start, end) = (chars.start.max(first), chars.end.min(first + count));
             let covered = positions.iter().zip(&widths).skip(start.saturating_sub(first)).take(end.saturating_sub(start));
             let (left, right) = covered.fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), (at, width)| (left.min(*at), right.max(at + width)));
@@ -299,11 +394,18 @@ impl Component for Link {
         }
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn part_expanded(&self, _: PartRef, _: bool) -> Option<bool> {
+        self.expanded
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.sentence.is_some() {
             // The paragraph is named by its text, so the link's name is its own `Link` node's alone.
             access.role(Role::PARAGRAPH).name(Name::Text(self.laid.lines.iter().map(|line| line.text.as_str()).collect()));
         } else {
+            if let Some(spoken) = &self.spoken {
+                access.name(Name::Text(cx.env.resolve(spoken).as_str().to_owned()));
+            }
             if let Some(url) = &self.url {
                 access.url(url);
             }
@@ -332,10 +434,9 @@ impl Component for Link {
             if let Some(kind) = self.popup {
                 node.has_popup(kind);
             }
-            // Expand and Collapse act only on the row that holds the link's Tab stop, so only that row reports the
-            // open state; a click on any row opens the popup.
-            if let Some(open) = self.expanded.filter(|_| piece == 0) {
-                node.expanded(open);
+            // A click on any row opens and closes the popup, and so do Expand and Collapse there.
+            if let Some(open) = self.expanded {
+                node.expanded(open).expands_by_click();
             }
             piece += 1;
         }

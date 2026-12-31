@@ -9,7 +9,7 @@ mod shield;
 pub(crate) mod stories;
 
 use super::words::CanvasWords;
-use super::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_snap, canvas_space, context_click, readout};
+use super::{CanvasSpace, CanvasStyle, NUDGE, NUDGE_FAR, canvas_snap, canvas_space, context_click, readout};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, WordSetCx as _,
@@ -58,30 +58,34 @@ const SWAP: Chord = Chord::plain(Key::X);
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CropStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The frame line, corner brackets and edge bars: the white of the handles on the document.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The Straighten line while it is drawn.
-    straighten: StyleColor,
+    pub straighten: StyleColor,
     /// Under the line, the brackets and the Straighten line.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The composition guide lines: an opaque light grey that reads on grey, black and white alike.
-    guide: StyleColor,
+    pub guide: StyleColor,
     /// The theme's canvas colour: the shield matches it on a canvas whose pasteboard takes the theme's colour.
+    #[style(closed = "the shield takes the colour of the canvas under it: change `CanvasStyle::surface` app-wide or in a scope")]
     canvas: StyleColor,
     /// The line of a frame the binding refuses.
-    invalid: StyleColor,
+    pub invalid: StyleColor,
     /// The focus line round a picked part.
-    focus: StyleColor,
+    #[style(focus)]
+    pub focus: StyleColor,
     /// Reach of the corners and edges, in screen points.
-    reach: f32,
-    /// A corner bracket's arm, in screen points.
-    arm: f32,
+    pub reach: f32,
+    /// A corner bracket's arm and the most an edge bar takes, in screen points.
+    pub arm: f32,
     /// How far the focus line sits outside the frame.
-    focus_gap: f32,
+    pub focus_gap: f32,
     /// The side of the Grid guide's and the turn grid's square cells: 48 points.
-    grid_step: f32,
+    pub grid_step: f32,
 }
 
 /// The Grid guide's most lines per axis.
@@ -137,7 +141,8 @@ struct Live {
 ///   is cancelled. An [upright](CropOverlay::upright) frame never turns: no Straighten line, and with `Turn` a drag
 ///   outside moves the frame (in image mode the image) as a drag inside does. The canvas's snapping ([`canvas_snap`]) applies to draws, moves, resizes and the Straighten line.
 /// - Look: until a drag changes the untouched default frame in image mode, the outline is dashed and no shield or
-///   guide shows. While an image-mode turn runs, a turn grid replaces the chosen guide.
+///   guide shows; a frame [from the selection](CropOverlay::from_selection) has a solid outline and a shield of half its
+///   opacity then, and no guide. While an image-mode turn runs, a turn grid replaces the chosen guide.
 /// - Keys, on a focused part, on the focused canvas or with nothing focused (the overlay holds the canvas's session,
 ///   `KeyUse::session`, before the canvas's tool): Enter applies; Escape cancels a drag, else discards; the arrows
 ///   nudge the picked part, the whole frame when no part has focus (Shift by ten). On a focused part X swaps portrait
@@ -156,6 +161,10 @@ pub struct CropOverlay<'a> {
     /// a double click inside does not apply.
     #[prop(flag)]
     default_frame: bool,
+    /// The untouched default frame is the selection's bounds: in image mode it shows with a solid outline and a light
+    /// shield, and Escape discards it.
+    #[prop(flag)]
+    from_selection: bool,
     /// The step of a Shift turn, in degrees.
     #[prop(quantity = "degrees")]
     turn_step: f64,
@@ -261,6 +270,7 @@ impl<'a> CropOverlay<'a> {
             crop,
             ratio: None,
             default_frame: false,
+            from_selection: false,
             turn_step: TURN_STEP,
             guide: None,
             guide_show: GuideShow::Auto,
@@ -333,6 +343,12 @@ impl<'a> CropOverlay<'a> {
     /// guide show and the outline is dashed (#10930).
     fn started(&self, drag: Option<&Drag>) -> bool {
         !self.default_frame || !self.image_mode || drag.is_some_and(|drag| drag.changed || matches!(drag.kind, Kind::Turn { .. } | Kind::Line { .. }))
+    }
+
+    /// The selection's untouched frame in image mode, on screen: it shows what Enter would crop to before the crop has
+    /// [started](Self::started).
+    fn offers_selection(&self) -> bool {
+        self.from_selection && self.default_frame && self.image_mode && !self.hidden
     }
 
     /// A press inside the frame draws a new one: on the default frame, and anywhere while the overlay is hidden.
@@ -542,11 +558,11 @@ impl CropOverlay<'_> {
         if cx.intents().take(Intent::Submit) {
             self.report.apply = Some(CropApply::Enter);
         }
-        // Escape drops an armed Straighten first; else it discards a started crop. The untouched default frame has
-        // nothing to discard and leaves Escape to the window.
+        // Escape drops an armed Straighten first; else it discards a started crop or the selection's frame. Another
+        // untouched default frame has nothing to discard and leaves Escape to the window.
         if self.straighten && self.turns() && cx.intents().take(Intent::Cancel) {
             self.report.straighten_ended = true;
-        } else if self.started(None) && cx.intents().take(Intent::Cancel) {
+        } else if (self.started(None) || self.offers_selection()) && cx.intents().take(Intent::Cancel) {
             self.report.discard = true;
         }
         // A hidden frame is not shown to move.
@@ -562,7 +578,7 @@ impl CropOverlay<'_> {
             self.report.view = view;
             self.report.nudged = true;
             next = Some(moved);
-        } else if cx.take_claimed(SWAP) {
+        } else if cx.take_claimed_press(SWAP) {
             let swapped = frame.swapped();
             if self.image_mode && self.auto_center {
                 let mut view = craft_behavior::geometry::crop_view(&swapped, &space.view);
@@ -661,7 +677,7 @@ impl Component for CropOverlay<'_> {
     fn style(cx: &StyleCx<'_>, _: CropOverlayStyleKey) -> CropStyle {
         let tokens = cx.tokens;
         let overlay = &tokens.color.overlay;
-        let (canvas, line, halo) = (cx.color(tokens.color.surface.canvas), cx.color(overlay.handle_fill), cx.color(overlay.halo));
+        let (canvas, line, halo) = (CanvasStyle::ground(cx), cx.color(overlay.handle_fill), cx.color(overlay.halo));
         let reach = tokens.size.hit.target;
         CropStyle {
             metrics: Metrics::new().min_size(Vec2::splat(reach)),
@@ -718,8 +734,11 @@ impl Component for CropOverlay<'_> {
         // A small frame keeps a movable middle: the reach inside is at most a quarter of the shortest side.
         let reach = cx.style.reach.min(lu.min(lv) / 4.0);
         let body = if self.default_frame { self.draw_cursor(&space) } else { CursorIcon::Grab.into() };
+        // A drag that moves the frame may start by a long hold; one that draws a new frame may not, as a slow click would
+        // draw one the size of its drift.
+        let hold = if self.draws() { Sense::empty() } else { Sense::HOLD_DRAGS };
         cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Polygon(q.to_vec()))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | hold | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
             .cursor(body)
             .focusable()

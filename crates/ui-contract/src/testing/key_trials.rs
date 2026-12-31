@@ -654,6 +654,84 @@ fn an_unfocused_press_the_window_canvas_takes_reaches_no_app_shortcut() {
     assert_eq!(presses, [1, 1], "without a canvas both presses are the app's");
 }
 
+/// Alt with a key of the window's document canvas runs the Alt variant of the command bound to the key, focused or
+/// not, as the key itself runs the command. A command without a variant leaves the Alt press alone.
+#[trial]
+fn the_window_canvas_leaves_an_alt_press_to_the_variant_of_a_bound_command() {
+    use crate::runtime::commands::{Binding, CommandDef, Scope};
+    let keys = [
+        (Key::PageUp, "PageUp", Modifiers::NONE),
+        (Key::Home, "Home", Modifiers::NONE),
+        (Key::Enter, "Cmd+Enter", Modifiers::COMMAND),
+        (Key::ArrowUp, "Cmd+Up", Modifiers::COMMAND),
+    ];
+    for (key, chord, mods) in keys {
+        for (focused, has_variant) in [(false, true), (true, true), (false, false), (true, false)] {
+            let case = format!("{chord}, focused: {focused}, variant: {has_variant}");
+            let catalog = Binding::parse(chord).ok().and_then(|binding| {
+                let def = CommandDef::new("trialVariant.step", "Step", Scope::app()).with_default(binding);
+                AppCatalog::new(vec![if has_variant { def.with_alt_variant() } else { def }], 1).ok()
+            });
+            assert!(catalog.is_some(), "{case}: the trial's catalog is valid");
+            let mut show = with_canvas;
+            let mut frames = Frames::new();
+            if let Some(catalog) = catalog {
+                frames.commands(CommandInput::new().catalog(catalog));
+            }
+            frames.frame(Vec::new(), &mut show);
+            if focused {
+                focus_on(&mut frames, &mut show, "canvas");
+            }
+            take_output(&frames.ctx);
+            let mut fired = |mods: Modifiers| {
+                frames.frame(vec![key_press(key, mods), key_release(key, mods)], &mut show);
+                frames.frame(Vec::new(), &mut show);
+                take_output(&frames.ctx).fired.into_iter().map(|fired| fired.alt_variant).collect::<Vec<_>>()
+            };
+            assert_eq!(fired(mods), [false], "{case}: the key runs the command");
+            assert_eq!(fired(mods | Modifiers::ALT), vec![true; usize::from(has_variant)], "{case}: with Alt");
+        }
+    }
+}
+
+/// An Alt chord bound in another panel goes before the Alt variant of the application's command, so with nothing
+/// focused the window's document canvas nudges on it, as on any chord of another panel. Without that panel the variant
+/// runs.
+#[trial]
+fn the_window_canvas_nudges_on_an_alt_chord_another_panel_binds() {
+    use crate::runtime::commands::{Binding, CommandDef, Scope, WindowCommand, register_instance};
+    use crate::runtime::focus::NudgeMods;
+    let catalog = Binding::parse("Cmd+Up").ok().zip(Binding::parse("Cmd+Alt+Up").ok()).and_then(|(plain, alt)| {
+        let step = CommandDef::new("trialExact.step", "Step", Scope::app()).with_default(plain).with_alt_variant();
+        AppCatalog::new(vec![step], 1).ok().map(|catalog| catalog.replace_defaults(WindowCommand::Move.id(), vec![alt]))
+    });
+    assert!(catalog.is_some(), "the trial's catalog is valid");
+    for panel in [true, false] {
+        let nudged = Rc::new(Cell::new(0));
+        let sink = Rc::clone(&nudged);
+        let mut show = move |ui: &mut Ui| {
+            if panel {
+                register_instance(ui.ctx(), WindowCommand::SCOPE, id("panel"));
+            }
+            stop(ui, "canvas", KeyUse::CANVAS.with_nudge_mods(NudgeMods::ALL));
+            if intents_of(ui.ctx(), None, false).take_nudge().is_some() {
+                sink.set(sink.get() + 1);
+            }
+        };
+        let mut frames = Frames::new();
+        if let Some(catalog) = &catalog {
+            frames.commands(CommandInput::new().catalog(catalog.clone()));
+        }
+        frames.idle(2, &mut show);
+        take_output(&frames.ctx);
+        let mods = Modifiers::COMMAND | Modifiers::ALT;
+        frames.frame(vec![key_press(Key::ArrowUp, mods), key_release(Key::ArrowUp, mods)], &mut show);
+        frames.frame(Vec::new(), &mut show);
+        let variants: Vec<bool> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.alt_variant).collect();
+        assert_eq!((nudged.get(), variants), if panel { (1, Vec::new()) } else { (0, vec![true]) }, "the other panel is shown: {panel}");
+    }
+}
+
 /// A recorder holds every press: the app reads none from egui's input, and `focus_holds` answers so before the press.
 #[trial]
 fn a_recorder_holds_its_presses_from_the_app() {

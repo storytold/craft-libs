@@ -191,7 +191,7 @@ pub(crate) fn in_middle(ui: &mut Ui, mut content: impl FnMut(&mut Ui)) {
     let stack = || Stack::new().fill_width().gap(Gap::Section).id_salt("middle");
     let room = ui.available_rect_before_wrap();
     let shown = room.intersect(ui.clip_rect());
-    let height = stack().measure_in(ui, Proposal::Width(room.width()), |ui, _| content(ui)).y;
+    let height = stack().with_changes(ui).measure_in(ui, Proposal::Width(room.width()), |ui, _| content(ui)).y;
     let middle = if shown.is_finite() && shown.height() > 0.0 { shown.center().y } else { room.top() };
     let top = (middle - height / 2.0).max(room.top());
     let at = Rect::from_min_max(pos2(room.left(), top), room.max);
