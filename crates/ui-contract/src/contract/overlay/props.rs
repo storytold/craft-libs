@@ -980,6 +980,9 @@ pub struct PlacementChange {
     pub pointer: Option<Pos2>,
     /// What changed the rect.
     pub kind: PlacementKind,
+    /// The gesture is a resize: a grip, or the keyboard Size mode. False for a move, also where the layer's size differs
+    /// from the one the move began at because its room or its content changed.
+    pub resizes: bool,
     /// The move continues a press that went down outside the overlay and was handed to its move band
     /// ([`Overlay::continue_move`]): a drag the host began elsewhere (a panel's tab) that the layer carries on.
     pub continued: bool,

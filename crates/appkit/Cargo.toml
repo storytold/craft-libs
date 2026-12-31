@@ -1,6 +1,6 @@
 [package]
 name = "craft-appkit"
-description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls, pen tablet event monitor, accessibility settings, drag source and font change observer that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls, pen tablet event monitor, accessibility settings, drag source, font change observer and kernel values that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ repository.workspace = true
 # The active display list and an image's pixel bytes from Core Graphics. A local `NSEvent` monitor for the tablet
 # fields of mouse and tablet events (`tablet`). A dragging session, its pasteboard items and its source (`drag_out`),
 # started from the view of a `raw-window-handle` window, and Core Graphics' count of button releases. `libc`: looking up an accessibility setting by name
-# (`accessibility`). CoreText's font list and its change notice (`fonts`).
+# (`accessibility`), and the kernel's values (`sysctl`). CoreText's font list and its change notice (`fonts`).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 libc = "0.2"

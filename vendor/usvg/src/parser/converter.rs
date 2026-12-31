@@ -1,8 +1,10 @@
 // Copyright 2018 the Resvg Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -35,11 +37,42 @@ pub struct State<'a> {
     pub(crate) fe_image_link: bool,
     /// A viewBox of the parent SVG element.
     pub(crate) view_box: NonZeroRect,
+    // Craft patch (shared definitions in several viewports): how many lengths of the drawing so far
+    // were percentages of a `view_box`.
+    pub(crate) view_box_reads: Rc<Cell<usize>>,
     /// A size of the parent `use` element.
     /// Used only during nested `svg` size resolving.
     /// Width and height can be set independently.
     pub(crate) use_size: (Option<f32>, Option<f32>),
     pub(crate) opt: &'a Options<'a>,
+}
+
+// Craft patch (shared definitions in several viewports): what a paint server, clip path, mask or
+// filter element that several elements share was converted to.
+#[derive(Clone, Default)]
+struct Definition {
+    /// Whether it has percentages of the viewport it is used in.
+    reads_view_box: bool,
+    /// The id in the cache by the width and height of the `view_box` it was converted in, or by zeros
+    /// when it is the same in all of them.
+    ids: HashMap<[u32; 2], String>,
+}
+
+impl Definition {
+    fn key(&self, state: &State) -> [u32; 2] {
+        if self.reads_view_box {
+            [state.view_box.width(), state.view_box.height()].map(f32::to_bits)
+        } else {
+            [0; 2]
+        }
+    }
+}
+
+impl State<'_> {
+    // Craft patch (shared definitions in several viewports).
+    pub(crate) fn count_view_box_read(&self) {
+        self.view_box_reads.set(self.view_box_reads.get() + 1);
+    }
 }
 
 #[derive(Clone)]
@@ -64,6 +97,8 @@ pub struct Cache {
     pub masks: HashMap<String, Arc<Mask>>,
     pub filters: HashMap<String, Arc<filter::Filter>>,
     pub paint: HashMap<String, Paint>,
+    /// The definitions that elements share, by the id of their element.
+    definitions: HashMap<String, Definition>,
 
     // used for ID generation
     all_ids: HashSet<u64>,
@@ -114,6 +149,7 @@ impl Cache {
             masks: HashMap::new(),
             filters: HashMap::new(),
             paint: HashMap::new(),
+            definitions: HashMap::new(),
 
             all_ids: HashSet::new(),
             linear_gradient_index: 0,
@@ -124,6 +160,31 @@ impl Cache {
             filter_index: 0,
             image_index: 0,
         }
+    }
+
+    // Craft patch (shared definitions in several viewports): two methods.
+    /// The id that the definition `node` has in the cache for an element in the viewport of `state`, when
+    /// it was converted for one that gives it the same lengths.
+    pub(crate) fn shared_id(&self, node: SvgNode, state: &State) -> Option<&str> {
+        let definition = self.definitions.get(node.element_id())?;
+        let id = definition.ids.get(&definition.key(state))?;
+        if definition.reads_view_box {
+            // What holds the definition depends on the viewport too.
+            state.count_view_box_read();
+        }
+        Some(id)
+    }
+
+    /// Share the definition `node`, in the cache as `id`, with the elements in the viewport of `state`, or
+    /// with all when no percentage of a viewport was read since there were `reads` of them.
+    pub(crate) fn share(&mut self, node: SvgNode, state: &State, reads: usize, id: String) {
+        let definition = self
+            .definitions
+            .entry(node.element_id().to_string())
+            .or_default();
+        definition.reads_view_box |= state.view_box_reads.get() != reads;
+        let key = definition.key(state);
+        definition.ids.insert(key, id);
     }
 
     // TODO: macros?
@@ -423,6 +484,7 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         parent_markers: Vec::new(),
         fe_image_link: false,
         view_box: view_box.rect,
+        view_box_reads: Rc::default(),
         use_size: (None, None),
         opt,
     };
@@ -432,22 +494,11 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         opt.fontdb.clone(),
     );
 
+    // Craft patch (shared definitions in several viewports): the ids of all elements, because a shape,
+    // group or text keeps its id in the tree too.
     for node in svg_doc.descendants() {
-        if let Some(tag) = node.tag_name() {
-            if matches!(
-                tag,
-                EId::ClipPath
-                    | EId::Filter
-                    | EId::LinearGradient
-                    | EId::Mask
-                    | EId::Pattern
-                    | EId::RadialGradient
-                    | EId::Image
-            ) {
-                if !node.element_id().is_empty() {
-                    cache.all_ids.insert(string_hash(node.element_id()));
-                }
-            }
+        if !node.element_id().is_empty() {
+            cache.all_ids.insert(string_hash(node.element_id()));
         }
     }
 
@@ -530,6 +581,7 @@ fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool)
         parent_markers: Vec::new(),
         fe_image_link: false,
         view_box: NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0).unwrap(),
+        view_box_reads: Rc::default(),
         use_size: (None, None),
         opt,
     };
