@@ -608,6 +608,7 @@ fn a_handed_over_log_stays_when_its_lock_cannot_move() {
 #[test]
 fn both_writer_locks_stay_when_a_log_cannot_move() {
     let dir = temp_dir("locks-stay");
+    std::fs::create_dir_all(&dir).expect("create the folder");
     let [newer, older] = [1, 2].map(|n| dir.join(NAMES.writer_lock(n)));
     let hold = |path: &Path| {
         let lock = HeldFile(craft_atomic::open_lock_file(path).expect("open the lock"));
