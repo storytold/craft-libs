@@ -600,6 +600,49 @@ fn a_host_index_is_refused_whole_by_the_rules_of_a_users() {
     assert!(Index::from_host_bytes(&ok, &"x".repeat(64)).is_ok());
 }
 
+// Invariant: the shared inputs of RFC-0034's acceptance tests are what they say: `index` and every
+// case's index are valid and list their family, and every index of `refused_indexes` is refused
+// whole (breaks if: a check of a sha256, a URL or a path is dropped, or only the bad entry is left out).
+#[test]
+fn the_host_index_fixtures_are_read_or_refused_whole() {
+    use test_support::{STYLE, UNLISTED_STYLE, index, refused_indexes};
+    let good = Index::from_host_bytes(&index("Craft Fixture", "CraftFixture-Regular"), "page").unwrap();
+    assert!(good.sources()[0].warnings.is_empty());
+    let asked = good.find_face("Craft Fixture", STYLE).unwrap();
+    assert_eq!(asked.file.sha256, crate::sha256_hex(&test_support::font("Craft Fixture", "CraftFixture-Regular")));
+    let urls: std::collections::HashSet<_> = good.families().iter().flat_map(|f| f.files.iter().flat_map(|file| good.file_urls(f, file))).collect();
+    assert_eq!((good.families().len(), urls.len()), (2, 3), "more to fetch than the face type uses");
+    assert!(matches!(good.find_face("Craft Fixture", UNLISTED_STYLE), Err(Unavailable::NoStyle { .. })));
+    // Each is refused for what is wrong with it, so the rest of it is valid.
+    let reasons = ["bad sha256", "bad sha256", "bad sha256", "not an https URL", "safe relative path", "safe relative path", "safe relative path"];
+    let cases = refused_indexes();
+    assert_eq!(cases.len(), reasons.len());
+    for (case, reason) in cases.iter().zip(reasons) {
+        let refused = Index::from_host_bytes(&case.index, "page");
+        assert!(matches!(&refused, Err(IndexError::Invalid(why)) if why.contains(reason)), "{}: {:?}", case.what, refused.err());
+    }
+}
+
+// Invariant: `verify_face` accepts the shared face that is what its index says and refuses each of
+// the others for its own reason (breaks if: the size, sha256, family or PostScript check is dropped).
+#[test]
+fn the_host_face_fixtures_are_accepted_or_refused() {
+    let mut refusals = Vec::new();
+    for case in test_support::face_cases() {
+        let index = Index::from_host_bytes(&case.index, "page").unwrap();
+        let face = index.find_face(&case.family, test_support::STYLE).unwrap();
+        assert_eq!(index.file_urls(face.family, face.file), [case.url.as_str()], "{}", case.what);
+        assert!(face.family.face_by_postscript(&case.postscript).is_some(), "{}", case.what);
+        let checked = verify_face(face.family, face.file, &case.served);
+        assert_eq!(checked.is_ok(), case.accepted, "{}: {checked:?}", case.what);
+        refusals.extend(checked.err());
+    }
+    assert!(
+        matches!(&refusals[..], [VerifyError::Sha256, VerifyError::Size { .. }, VerifyError::Family { .. }, VerifyError::PostScript { .. }]),
+        "{refusals:?}"
+    );
+}
+
 /// Sets the limit on an index's files for this thread until dropped (then back to what it was), even if the test panics.
 struct FileLimit(usize);
 

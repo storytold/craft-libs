@@ -12,6 +12,9 @@ default = []
 # The pinned built-in indexes compiled in (`Index::bundled`), about 2 MB gzipped, so an app can
 # look fonts up with no request at all.
 bundled-index = []
+# `test_support`: the inputs of RFC-0034's acceptance tests 1 to 3, for the tests of an app that
+# takes a host's font indexes.
+test-support = []
 
 [dependencies]
 base64 = "0.22"
