@@ -42,6 +42,7 @@ craft_ui::words! {
         edit: "presetPicker.edit" = "Edit";
         edit_named: template "presetPicker.editNamed" = "Edit {name}";
         built_in: template "namedPresetRow.builtIn" = "{name} (built-in)";
+        name_empty: "namedPresetRow.nameEmpty" = "The preset name is empty.";
         name_taken: "namedPresetRow.nameTaken" = "A preset with this name already exists.";
         name_invalid: "namedPresetRow.nameInvalid" = "This name can't be used.";
         more: "namedPresetRow.more" = "Manage presets";
