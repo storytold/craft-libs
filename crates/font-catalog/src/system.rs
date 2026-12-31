@@ -156,10 +156,8 @@ mod imp {
                 let system_fonts = fontconfig.as_ref().is_none_or(|files| !files.is_empty()) || craft_font_os_fontconfig::has_fonts() != Some(false);
                 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                 let system_fonts = true;
-                let collection = system_fonts
-                    .then(build)
-                    .flatten()
-                    .unwrap_or_else(|| Collection::new(CollectionOptions { shared: false, system_fonts: false }));
+                let collection =
+                    system_fonts.then(build).flatten().unwrap_or_else(|| Collection::new(CollectionOptions { shared: false, system_fonts: false }));
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 let mut collection = collection;
                 // Recheck an empty list only when using system fonts. Otherwise, keep it empty so the next refresh can find a newly installed font.
