@@ -181,15 +181,7 @@ impl Reader {
     /// The value of `text` and the tag of the unit its last quantity named (`None` for a bare number, a quotient whose
     /// units cancel or an untagged unit).
     pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue> {
-        let mut chars = self.squeeze(text)?;
-        if self.accept_decimal_point
-            && self.decimal == ','
-            && !chars.contains(&',')
-            && let Some(at) = chars.iter().position(|&c| c == '.')
-            && !chars[at + 1..].contains(&'.')
-        {
-            chars[at] = ',';
-        }
+        let chars = self.squeeze(text)?;
         let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 };
         let value = match (chars.first(), start) {
             (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
@@ -205,7 +197,15 @@ impl Reader {
     /// number reads whole; any other whitespace between number characters (`1920 1080`, `1 .5`) refuses the text
     /// rather than merging two numbers.
     fn squeeze(&self, text: &str) -> Result<Vec<char>, NotAValue> {
-        let raw: Vec<char> = text.chars().collect();
+        let mut raw: Vec<char> = text.chars().collect();
+        if self.accept_decimal_point
+            && self.decimal == ','
+            && !raw.contains(&',')
+            && let Some(at) = raw.iter().position(|&c| c == '.')
+            && !raw[at + 1..].contains(&'.')
+        {
+            raw[at] = ',';
+        }
         let mut chars = Vec::with_capacity(raw.len());
         let mut at = 0;
         while let Some(&c) = raw.get(at) {
@@ -218,7 +218,7 @@ impl Reader {
             while raw.get(at).is_some_and(|c| c.is_whitespace()) {
                 at += 1;
             }
-            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal || (self.accept_decimal_point && self.decimal == ',' && *c == '.');
+            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal;
             let before = start.checked_sub(1).and_then(|i| raw.get(i));
             if before.is_some_and(number_char) && raw.get(at).is_some_and(number_char) {
                 let group = at == start + 1 && before.is_some_and(|c| digit(*c).is_some()) && three_digits_after(&raw, start);

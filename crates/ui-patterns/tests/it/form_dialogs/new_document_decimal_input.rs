@@ -44,5 +44,7 @@ fn decimal_point_and_comma_edit_the_same_document_fields() {
     for split in ["1 .5", "1. 5", "1 .567", "1. 567"] {
         assert!(input.read(split, None).is_err(), "{split}");
     }
+    assert_eq!(input.read("1. 234,5", None).unwrap(), 1234.5);
+    assert_eq!(input.read("1 234.5", None).unwrap(), 1234.5);
     assert_eq!(input.read("1.5 + 2", None).unwrap(), 3.5);
 }
