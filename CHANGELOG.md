@@ -39,6 +39,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A `TextExtent` says how far its size rests on the faces at hand (`Reliance`), and `TextMeasure::faces` names those
   (`FacesNow`). A face that comes later measures only the rows again that it can change. The heights of rows that rest on
   faces of this run alone are not saved.
+- `MemoryExtentCache` forgets the widths that a resize passes through before the width the list stood at.
 - `craft_behavior::testing` has `MonospaceMeasure`, a `TextMeasure` without fonts.
 
 ### craft-ui-contract: rows are measured with the fonts and the layout that paint them
@@ -50,7 +51,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PlanText` is the one way from a `TextSpec` to a painted text. A painter gives each stretch its look as a `SpanPaint`,
   which has no field that changes a size.
 - `fonts::OnDemandFaces` holds the faces read on demand for several contexts, given with `UiFonts::on_demand_from`. A
-  worker that only measures loads the faces its texts need, and the window shows the same ones.
+  worker that only measures loads the faces its texts need, and the window shows the same ones. An app that keeps their
+  order between its runs (`to_bytes`, `restore`) can use the saved heights of the rows that rest on them.
 - Which face draws a character depends on the character and the fonts, and not on the texts drawn before it. So a symbol
   that several fallback faces have can come from another face than before.
 - Repinned egui at `8906b7e406af0cf62f00be22641ec3f4cf47906e`, the branch `feature/order-independent-fallback` of

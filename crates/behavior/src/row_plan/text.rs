@@ -222,11 +222,16 @@ pub enum Reliance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct FacesNow {
-    /// Stands for the place that keeps the loaded faces, which a window and a worker can share. It is of this run of the app.
+    /// Stands for the place that keeps the loaded faces and for their order, which a window and a worker can share.
     pub shelf: u64,
     /// How many faces of the shelf are in use. They are used in the order they were loaded, and the later ones only for what
     /// the ones before them lack.
     pub loaded: u32,
+    /// How many faces the shelf has where that is more than are in use: the others come next, in their order. A text that
+    /// was measured with some of them is as large again when they are there.
+    pub coming: u32,
+    /// `shelf` means the same faces in the same order in every run of the app.
+    pub shelf_lasts: bool,
     /// Stands for all else that a character without a face can get one from.
     pub open: u64,
     /// `open` means the same in every run of the app, and nothing is loaded.
@@ -236,12 +241,21 @@ pub struct FacesNow {
 impl FacesNow {
     /// The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
     pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self {
-        FacesNow { shelf, loaded, open, lasting: false }
+        FacesNow { shelf, loaded, coming: loaded, shelf_lasts: false, open, lasting: false }
     }
 
     /// No faces but those that `open` stands for in every run of the app.
     pub const fn lasting(open: u64) -> Self {
-        FacesNow { shelf: 0, loaded: 0, open, lasting: true }
+        FacesNow { shelf: 0, loaded: 0, coming: 0, shelf_lasts: false, open, lasting: true }
+    }
+
+    /// These faces from a shelf that has `coming` of them, and that is the same one in every run of the app: what rests on
+    /// its faces can be saved.
+    #[must_use]
+    pub const fn from_lasting_shelf(mut self, coming: u32) -> Self {
+        self.coming = coming;
+        self.shelf_lasts = true;
+        self
     }
 
     /// Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces
@@ -249,8 +263,9 @@ impl FacesNow {
     pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool {
         match reliance {
             Reliance::Fixed => true,
-            Reliance::Loaded => self.shelf == now.shelf && self.loaded <= now.loaded,
-            Reliance::Open => self == now,
+            Reliance::Loaded => self.shelf == now.shelf && self.loaded <= now.loaded.max(now.coming),
+            // Those that are to come change it when they are there.
+            Reliance::Open => FacesNow { coming: now.coming, ..*self } == *now,
         }
     }
 }

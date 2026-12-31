@@ -131,7 +131,8 @@ impl FontSet {
             Some(shelf) => {
                 let is_loaded = |copies: &&Vec<String>| copies.iter().any(|name| self.loaded.contains(name));
                 let loaded = shelf.faces.iter().filter(is_loaded).count();
-                FacesNow::new(shelf.id, u32::try_from(loaded).unwrap_or(u32::MAX), open)
+                let faces = FacesNow::new(shelf.id, u32::try_from(loaded).unwrap_or(u32::MAX), open);
+                shelf.coming.map_or(faces, |coming| faces.from_lasting_shelf(coming))
             }
             None if lasting => FacesNow::lasting(open),
             None => FacesNow::new(0, 0, open),
