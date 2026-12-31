@@ -174,13 +174,19 @@ pub(super) fn show_body<T: LayerTree>(
     if cx.rename_tab_selects {
         list = list.rename_tab(|key| match key {
             LayerRowKey::Layer(id) => match tree.info(id) {
-                info if !info.visible => RenameTab::Skip,
+                info if !info.visible || info.dimmed => RenameTab::Skip,
                 info if info.background => RenameTab::Select,
                 info if info.renamable => RenameTab::Rename,
                 _ => RenameTab::Skip,
             },
-            sub if tree.info(sub.layer()).visible && sub_row_of(tree, sub).is_some_and(|row| row.renamable) => RenameTab::Rename,
-            _ => RenameTab::Skip,
+            sub => {
+                let info = tree.info(sub.layer());
+                if info.visible && !info.dimmed && sub_row_of(tree, sub).is_some_and(|row| row.renamable) {
+                    RenameTab::Rename
+                } else {
+                    RenameTab::Skip
+                }
+            }
         });
     }
     if let Some(drops) = cx.drops {

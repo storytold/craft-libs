@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: Tab passes a layer drawn hidden inside a hidden group
+
+- With `rename_tab_selects(true)`, Tab and Shift+Tab in a layer's name field now also pass a layer whose own eye is on
+  but which draws faint inside a hidden group (`LayerInfo::dimmed`), and that layer's sub-rows, exactly as they already
+  passed a layer whose own eye is off. Before, Tab stopped on such a renamable layer and opened its name field.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer

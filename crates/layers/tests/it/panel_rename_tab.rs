@@ -156,6 +156,74 @@ fn the_rows_of_a_hidden_layer_are_passed_with_it() {
     assert_eq!(rig.tab(Modifiers::NONE), at(TITLE, Some("Title")));
 }
 
+/// A layer whose own eye is on but which draws faint inside a hidden group is passed by Tab, like a
+/// layer whose own eye is off: `dimmed` is "hidden itself or inside a hidden group" (tree.rs).
+#[trial]
+fn a_layer_inside_a_hidden_group_is_passed_by_tab() {
+    let mut tree = tree(true);
+    tree.layer_mut(GROUP).info.visible = false;
+    tree.layer_mut(GROUP).info.dimmed = true;
+    tree.layer_mut(INNER).info.dimmed = true;
+    let mut rig = renaming(tree, GROUP, true);
+    assert_eq!(rig.state(), at(GROUP, Some("Group")));
+    assert_eq!(rig.tab(Modifiers::NONE), at(TITLE, Some("Title")), "the dimmed layer is passed");
+}
+
+#[trial]
+fn shift_tab_also_passes_a_layer_inside_a_hidden_group() {
+    let mut tree = tree(true);
+    tree.layer_mut(GROUP).info.visible = false;
+    tree.layer_mut(GROUP).info.dimmed = true;
+    tree.layer_mut(INNER).info.dimmed = true;
+    let mut rig = renaming(tree, TITLE, true);
+    assert_eq!(rig.state(), at(TITLE, Some("Title")));
+    assert_eq!(rig.tab(Modifiers::SHIFT), at(BACKGROUND, None), "the dimmed layer and its group are passed");
+}
+
+#[trial]
+fn the_rows_of_a_layer_inside_a_hidden_group_are_passed_with_it() {
+    let mut tree = tree(true);
+    tree.layer_mut(GROUP).info.visible = false;
+    tree.layer_mut(GROUP).info.dimmed = true;
+    let mut filter = SubRow::new("Filter");
+    filter.renamable = true;
+    let layer = tree.layer_mut(INNER);
+    layer.info.kind = LayerKind::SmartObject;
+    layer.info.has_smart_filters = true;
+    layer.info.dimmed = true;
+    layer.effects_open = true;
+    layer.smart_filters = Some(SubRows::new(SubRow::new("Filters"), vec![filter]));
+    let mut rig = renaming(tree, GROUP, true);
+    assert_eq!(rig.state(), at(GROUP, Some("Group")));
+    assert!(rig.fixture.by_label("Filter").is_some(), "the dimmed layer shows its Filter row");
+    assert_eq!(rig.tab(Modifiers::NONE), at(TITLE, Some("Title")));
+}
+
+#[trial]
+fn a_dimmed_background_is_passed_by_tab() {
+    let mut tree = tree(true);
+    tree.layer_mut(BACKGROUND).info.dimmed = true;
+    let mut rig = renaming(tree, LOW, true);
+    assert_eq!(rig.state(), at(LOW, Some("Low")));
+    assert_eq!(rig.tab(Modifiers::NONE), at(LOW, None), "a dimmed Background is passed, not selected");
+}
+
+/// Positive control for the sub-row arm: Tab from a visible layer lands on its renamable sub-row.
+#[trial]
+fn tab_lands_on_a_renamable_sub_row_of_a_visible_layer() {
+    let mut tree = tree(true);
+    let mut filter = SubRow::new("Filter");
+    filter.renamable = true;
+    let layer = tree.layer_mut(INNER);
+    layer.info.kind = LayerKind::SmartObject;
+    layer.info.has_smart_filters = true;
+    layer.effects_open = true;
+    layer.smart_filters = Some(SubRows::new(SubRow::new("Filters"), vec![filter]));
+    let mut rig = renaming(tree, INNER, true);
+    assert!(rig.fixture.by_label("Filter").is_some(), "the layer shows its Filter row");
+    assert_eq!(rig.tab(Modifiers::NONE), at(INNER, Some("Filter")));
+}
+
 /// The app hides the next layer as it applies the name, before the panel moves on to it.
 #[trial]
 fn a_layer_hidden_as_the_name_is_applied_is_not_selected() {

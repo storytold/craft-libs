@@ -802,8 +802,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// Tab and Shift+Tab in a layer's name field commit, select the next layer below or above and open its field. They
-    /// pass hidden layers. The Background is selected without a field, and Shift+Tab on the top layer goes to it. Off,
-    /// the default, they open the field of the next renamable row and keep the selection.
+    /// pass hidden layers and layers drawn faint inside a hidden group, with their sub-rows. A visible Background is
+    /// selected without a field, and Shift+Tab on the top layer goes to it. Off, the default, they open the field of
+    /// the next renamable row and keep the selection.
     pub fn rename_tab_selects(mut self, on: bool) -> Self {
         self.rename_tab_selects = on;
         self
