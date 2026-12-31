@@ -129,11 +129,11 @@ fn natural_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, und
 pub(crate) mod tests {
     use super::{CaptionWidth, ColumnLead, Env, LabelKind, SideLabel};
     use crate::layout::ColumnGroup;
-    use crate::testing::trial;
+    use crate::testing::{Frames, trial};
 
     #[trial]
     fn hidden_caption_skips_only_the_lead_when_the_column_does_not_fit() {
-        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        Frames::new().frame(vec![], |ui| {
             let env = Env::of(ui);
             let side = SideLabel::new().kind(LabelKind::Hidden);
             let caption = CaptionWidth { width: 60.0, own: 0.0, shared: true };
