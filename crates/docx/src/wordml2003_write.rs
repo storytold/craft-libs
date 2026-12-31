@@ -17,14 +17,14 @@
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
 //! parser's depth limit, pictures and stories are capped in number.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use craft_wordmodel::Document;
 
 use crate::flat::W2003_NS;
 use crate::package::{Package, Rels, rt};
-use crate::xml::{El, MAX_DEPTH, Node};
+use crate::xml::{self, El, MAX_DEPTH, Node};
 use crate::{DocxError, Flavor};
 
 const AUX_NS: &str = "http://schemas.microsoft.com/office/word/2003/auxHint";
@@ -43,9 +43,31 @@ const MAX_INLINED_BYTES: usize = 64 << 20;
 const MAX_PICT_PT: f64 = 31_680.0;
 
 /// Write `doc` as a Word 2003 XML Document.
+///
+/// A document over what [`crate::read_xml`] accepts is [`DocxError::Limit`]: the file could not be
+/// opened again.
 pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
-    let parts: BTreeMap<String, Vec<u8>> = crate::write::write_parts(doc, Flavor::Document, crate::WriteOptions::default())?.into_iter().collect();
-    let pkg = Package::from_parts(parts);
+    write_within(doc, xml::MAX_ELEMENTS)
+}
+
+/// [`write`] for a reader that takes `max_elements`. The whole document is one XML file here, with
+/// the room of one part of a package, so a package within the limits may still be too much.
+fn write_within(doc: &Document, max_elements: usize) -> Result<Vec<u8>, DocxError> {
+    let options = crate::WriteOptions::default();
+    let fits = |file: &[u8]| file.len() <= crate::MAX_XML_FILE && xml::within(file, xml::limits(max_elements));
+    let file = convert(doc, crate::write::write_parts(doc, Flavor::Document, options)?)?;
+    if fits(&file) {
+        return Ok(file);
+    }
+    drop(file);
+    log::warn!("docx: the Word 2003 XML file is over the reader's limits; trying without splitting runs by direction");
+    let file = convert(doc, crate::write::write_parts_unsplit(doc, Flavor::Document, options)?)?;
+    if fits(&file) { Ok(file) } else { Err(crate::write::too_large("it would have too many XML elements")) }
+}
+
+/// The package `parts` of `doc` as a Word 2003 XML Document.
+fn convert(doc: &Document, parts: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, DocxError> {
+    let pkg = Package::from_parts(parts.into_iter().collect());
     let doc_part = pkg
         .rels("_rels/.rels")
         .by_type(rt::OFFICE_DOC)
@@ -513,6 +535,9 @@ impl<'a> Conv<'a> {
                     self.over_budget = true;
                     continue;
                 }
+                // `MAX_INLINED_BYTES` bounds these reads. Within the package's element budget, a
+                // header used by many sections would spend it, and later ones would be left out.
+                self.pkg.reset_budget();
                 let Some(root) = self.pkg.xml(&path).ok().flatten() else { continue };
                 self.stories += 1;
                 self.inlined_bytes = self.inlined_bytes.saturating_add(size);
@@ -981,5 +1006,31 @@ fn switch(v: &str) -> String {
         "1" | "true" | "on" => "on".into(),
         "0" | "false" | "off" => "off".into(),
         other => other.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn elements(file: &[u8]) -> usize {
+        xml::count_within(file, xml::limits(xml::MAX_ELEMENTS)).unwrap()
+    }
+
+    /// The document is one part here, so it can be over the reader's limit where its package isn't.
+    #[test]
+    fn a_word_2003_file_over_the_readers_limit_loses_its_direction_splits_or_is_an_error() {
+        let text = "\u{5D0}a".repeat(500);
+        let doc = Document::from_text(&text);
+        let split = write(&doc).unwrap();
+        let most = elements(&split);
+        assert_eq!(write_within(&doc, most).unwrap(), split, "at the limit the splits stay");
+        let plain = write_within(&doc, most - 1).unwrap();
+        let least = elements(&plain);
+        assert!(least * 2 < most, "{least} and {most} elements");
+        let back = crate::read_xml(&plain).unwrap();
+        assert_eq!(back.body.first().and_then(|b| b.as_para()).map(|p| p.text.as_str()), Some(text.as_str()));
+        assert_eq!(write_within(&doc, least).unwrap(), plain);
+        assert!(matches!(write_within(&doc, least - 1), Err(DocxError::Limit(_))));
     }
 }

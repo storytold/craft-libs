@@ -4,14 +4,125 @@ use super::settings::{
 };
 use super::styles::{numbering_xml, styles_xml};
 use super::{
-    BTreeMap, Blocks, CT_WML, Document, DocxError, Flavor, HashMap, MAX_VBA_RELATED, PartRels, VBA_PROJECT_PART, VBA_RELATED, W, WriteOptions,
-    Writer, embed, glossary, mail_merge, rt, settings_merge, watermark, xml,
+    BTreeMap, Blocks, CT_WML, Document, DocxError, Flavor, HashMap, HashSet, MAX_VBA_RELATED, PartRels, VBA_PROJECT_PART, VBA_RELATED, W,
+    WriteOptions, Writer, embed, glossary, mail_merge, rt, settings_merge, watermark, xml,
 };
-use crate::package::FONT_TABLE_PART;
+use crate::package::{FONT_TABLE_PART, MAX_ENTRIES, MAX_PART, MAX_TOTAL};
+
+/// What the reader accepts of a package: over any of these it refuses the document, or leaves a
+/// part of it out.
+struct ReadLimits {
+    /// Zip entries.
+    entries: usize,
+    /// Bytes of one part, and of all of them.
+    part: u64,
+    total: u64,
+    /// XML elements of one part, and of all of them.
+    elements: usize,
+    elements_total: usize,
+    /// A relationships part.
+    rels: craft_xml::Limits,
+}
+
+const READ_LIMITS: ReadLimits = ReadLimits {
+    entries: MAX_ENTRIES,
+    part: MAX_PART,
+    total: MAX_TOTAL,
+    elements: xml::MAX_ELEMENTS,
+    elements_total: xml::MAX_ELEMENTS_TOTAL,
+    // `craft_opc::Rels` reads with the defaults.
+    rels: craft_xml::Limits::DEFAULT,
+};
+
+impl ReadLimits {
+    /// An error when the reader would refuse a package of `parts`, or leave out a part of the
+    /// document. `kept` names the parts written back as the file had them: what the reader leaves
+    /// out of those is kept all the same, so their elements are not counted. A document that opened
+    /// with such a part can always be saved again.
+    fn hold(&self, parts: &[(String, Vec<u8>)], kept: &HashSet<String>) -> Result<(), DocxError> {
+        if parts.len() > self.entries {
+            return Err(too_large(&format!("it would have more than {} parts", self.entries)));
+        }
+        if let Some((name, _)) = parts.iter().find(|(_, b)| b.len() as u64 > self.part) {
+            return Err(too_large(&format!("{name} would be larger than {} bytes", self.part)));
+        }
+        if parts.iter().map(|(_, b)| b.len() as u64).sum::<u64>() > self.total {
+            return Err(too_large(&format!("its parts would be larger than {} bytes in all", self.total)));
+        }
+        if let Some((name, _)) = parts.iter().find(|(name, b)| name.ends_with(".rels") && !xml::within(b, self.rels)) {
+            return Err(too_large(&format!("{name} would have too many relationships")));
+        }
+        let read = || parts.iter().filter(|(name, _)| !kept.contains(name)).map(|(name, b)| (name, b.as_slice(), times_read(name)));
+        // An element takes at least four bytes (`<a/>`), so all but huge documents need no count.
+        if read().map(|(_, b, times)| b.len() / 4 * times).sum::<usize>() <= self.elements.min(self.elements_total) {
+            return Ok(());
+        }
+        let mut left = self.elements_total;
+        for (name, b, times) in read().filter(|(.., times)| *times > 0) {
+            let rest = xml::count_within(b, xml::limits(self.elements)).and_then(|n| left.checked_sub(n * times));
+            left = rest.ok_or_else(|| too_large(&format!("{name} would have too many XML elements")))?;
+        }
+        Ok(())
+    }
+}
+
+/// How many times the reader parses the part `name`, one this writer made from the model: each time
+/// counts against its element budget for the package.
+fn times_read(name: &str) -> usize {
+    match name {
+        // The colour mapping comes first, then the settings.
+        "word/settings.xml" => 2,
+        // The bibliography, looked at again among the custom XML to keep.
+        "customXml/item1.xml" => 2,
+        "[Content_Types].xml" | "customXml/itemProps1.xml" => 0,
+        // A glossary's blocks are read with the main document's styles and lists.
+        _ if name.starts_with("word/glossaryStyles") || name.starts_with("word/glossaryNumbering") => 0,
+        _ => usize::from(name.ends_with(".xml")),
+    }
+}
+
+/// The error of a save that would write a file the reader refuses.
+pub(crate) fn too_large(why: &str) -> DocxError {
+    DocxError::Limit(format!("the document is too large to save in this format, because the file could not be opened again: {why}"))
+}
 
 /// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
 /// without the leading `/`, bytes).
+///
+/// A package the reader would refuse is written again without splitting runs by direction, and is
+/// an error when it is still over the reader's limits: the caller must not report it as saved.
 pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    write_parts_within(doc, flavor, options, &READ_LIMITS)
+}
+
+/// [`write_parts`] without splitting runs by direction, for a format with less room than a package.
+pub(crate) fn write_parts_unsplit(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    unsplit_within(doc, flavor, options, &READ_LIMITS)
+}
+
+fn write_parts_within(doc: &Document, flavor: Flavor, options: WriteOptions, limits: &ReadLimits) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    let (parts, kept) = package_parts(doc, flavor, options, true)?;
+    let Err(over) = limits.hold(&parts, &kept) else { return Ok(parts) };
+    drop((parts, kept));
+    log::warn!("docx: {over}; trying without splitting runs by direction");
+    unsplit_within(doc, flavor, options, limits)
+}
+
+fn unsplit_within(doc: &Document, flavor: Flavor, options: WriteOptions, limits: &ReadLimits) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    let (parts, kept) = package_parts(doc, flavor, options, false)?;
+    limits.hold(&parts, &kept)?;
+    Ok(parts)
+}
+
+/// The parts for [`write_parts`], and the names of those written back as the file had them. Runs are
+/// split where their direction changes when `split_directions`: that only tells other programs how
+/// to order the text, which is the same without it.
+fn package_parts(
+    doc: &Document,
+    flavor: Flavor,
+    options: WriteOptions,
+    split_directions: bool,
+) -> Result<(Vec<(String, Vec<u8>)>, HashSet<String>), DocxError> {
     // A checkbox SDT has no radio-group semantics. Never silently turn mutually exclusive
     // choices into independently editable boxes.
     if doc.has_radio_controls() && !options.flatten_radio_controls {
@@ -80,6 +191,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         used_media: Default::default(),
         boxes: craft_wordmodel::BoxBudget::default(),
         written_boxes: std::collections::HashSet::new(),
+        split_directions,
         embeds,
         txbx_links,
         box_del: None,
@@ -190,7 +302,9 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     wr.embeds.unmodelled_rels("D", &mut rels);
     wr.embeds.unmodelled_rels("P", &mut root);
     // Parts of embedded objects and custom XML stores kept from the file.
+    let mut kept: HashSet<String> = HashSet::new();
     for (name, bytes, ct, prels) in std::mem::take(&mut wr.embeds.parts) {
+        kept.insert(name.clone());
         push_part(&mut entries, &mut overrides, &name, bytes, &ct, prels);
     }
 
@@ -220,6 +334,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
                 vba_rels.add(kind, &target, false);
                 if !ours {
                     push_part(&mut entries, &mut overrides, path, bytes.to_vec(), ct, PartRels::default());
+                    kept.insert(path.to_string());
                     written.push(path.to_string());
                 }
             }
@@ -285,7 +400,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     }
     w.close("Types");
     entries.insert(0, ("[Content_Types].xml".into(), w.into_bytes()));
-    Ok(entries)
+    Ok((entries, kept))
 }
 
 fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Result<(Vec<u8>, PartRels), DocxError> {
@@ -557,5 +672,145 @@ pub(super) fn sniff(bytes: &[u8]) -> &'static str {
         "svg"
     } else {
         "bin"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::{Package, zip_entries};
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{BuildingBlock, Comment, CustomProp, Paragraph, Part, PartKind, Source, para_block};
+
+    fn para(text: &str) -> Blocks {
+        vec![para_block(Paragraph::with_text(text, CharProps::default()))]
+    }
+
+    /// Saves `doc` within `limits`.
+    fn save(doc: &Document, limits: &ReadLimits) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+        write_parts_within(doc, Flavor::Document, WriteOptions::default(), limits)
+    }
+
+    /// Opens a package of `parts` within `limits`; also gives the XML elements it took of the
+    /// budget, and what the reader said it left out.
+    fn open(parts: &[(String, Vec<u8>)], limits: &ReadLimits) -> Result<(Document, usize, Vec<String>), DocxError> {
+        let zip = zip_entries(parts).unwrap();
+        // The entry limit is the only one `Package` has no parameter for.
+        craft_opc::Package::open(&zip, &craft_opc::Limits::new(limits.entries, limits.part, limits.total))
+            .map_err(|e| DocxError::Limit(e.to_string()))?;
+        let pkg = Package::open_limited_within(&zip, limits.part, limits.total, limits.elements_total)?;
+        let (doc, warned) = crate::test_log::warnings(|| crate::read::read_opened(&pkg, None));
+        Ok((doc?, limits.elements_total - pkg.elements_left(), warned))
+    }
+
+    /// The limits with room for `n` elements, in one part and in all.
+    fn elements(n: usize) -> ReadLimits {
+        ReadLimits { elements: n, elements_total: n, ..READ_LIMITS }
+    }
+
+    fn main_part(parts: &[(String, Vec<u8>)]) -> &[u8] {
+        parts.iter().find(|(n, _)| n == "word/document.xml").map(|(_, b)| b.as_slice()).unwrap()
+    }
+
+    /// Hebrew and Latin letters by turns make a run of their own each once split by direction.
+    /// Where that takes the main part over a limit of the reader, which refuses the whole document,
+    /// it is written without the splits and opens again with its text.
+    #[test]
+    fn direction_splits_never_take_a_document_over_the_readers_limits() {
+        let text = "\u{5D0}a".repeat(500);
+        let doc = Document::from_text(&text);
+        let split = save(&doc, &READ_LIMITS).unwrap();
+        let bytes = main_part(&split).len() as u64;
+        let (_, count, _) = open(&split, &READ_LIMITS).unwrap();
+        for (what, at, under) in [
+            ("elements", elements(count), elements(count - 1)),
+            ("bytes", ReadLimits { part: bytes, ..READ_LIMITS }, ReadLimits { part: bytes - 1, ..READ_LIMITS }),
+        ] {
+            assert_eq!(main_part(&save(&doc, &at).unwrap()), main_part(&split), "{what}: at the limit the splits stay");
+            let saved = save(&doc, &under).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(main_part(&saved).len() * 5 < main_part(&split).len(), "{what}: one under it they go");
+            let (back, ..) = open(&saved, &under).unwrap_or_else(|e| panic!("{what}: the saved document opens again: {e}"));
+            assert_eq!(back.body.first().and_then(|b| b.as_para()).map(|p| p.text.as_str()), Some(text.as_str()), "{what}");
+        }
+    }
+
+    /// A document with something in every kind of part this writer makes from the model.
+    fn every_part() -> Document {
+        let mut doc = Document::from_text(&"body\n".repeat(20));
+        doc.last_section.headers.default = Some(doc.add_part(PartKind::Header, para("header")));
+        doc.last_section.footers.default = Some(doc.add_part(PartKind::Footer, para("footer")));
+        doc.footnote_separators.separator = Some(para("above footnotes"));
+        doc.endnote_separators.separator = Some(para("above endnotes"));
+        let part = 900;
+        doc.parts.insert(part, Part { kind: PartKind::Comment, blocks: para("comment"), ..Default::default() });
+        doc.comments.insert(7, Comment { author: "A".into(), part, durable_id: Some("1A2B3C4D".into()), ..Default::default() });
+        std::sync::Arc::make_mut(&mut doc.numbering).abstracts.push(Default::default());
+        doc.sources.push(Source { tag: "Doe".into(), title: "Title".into(), ..Default::default() });
+        doc.custom_props.push(CustomProp { name: "Client".into(), kind: "lpwstr".into(), value: "x".into(), ..Default::default() });
+        doc.glossary.push(BuildingBlock { name: "Block".into(), blocks: para("block"), ..Default::default() });
+        doc
+    }
+
+    /// The writer's count is the reader's: a document that takes exactly what the reader has opens
+    /// whole, and with one less, where the reader leaves a part out or refuses the file, the save is
+    /// an error instead.
+    #[test]
+    fn a_save_is_an_error_exactly_where_the_reader_leaves_something_out() {
+        let doc = every_part();
+        let parts = save(&doc, &READ_LIMITS).unwrap();
+        let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
+        for name in ["header", "footer", "footnotes", "endnotes", "comments", "commentsExtended", "numbering", "fontTable", "glossary"] {
+            assert!(names.iter().any(|n| n.starts_with(&format!("word/{name}"))), "{name}: {names:?}");
+        }
+        let (_, count, warned) = open(&parts, &READ_LIMITS).unwrap();
+        assert!(warned.is_empty(), "{warned:?}");
+
+        assert_eq!(save(&doc, &elements(count)).unwrap(), parts);
+        assert_eq!(open(&parts, &elements(count)).unwrap().1, count);
+        let short = elements(count - 1);
+        assert!(matches!(save(&doc, &short), Err(DocxError::Limit(_))));
+        assert_ne!(open(&parts, &short).unwrap().1, count, "the reader leaves the last part out");
+
+        let sizes = || parts.iter().map(|(_, b)| b.len() as u64);
+        let (largest, total) = (sizes().max().unwrap(), sizes().sum::<u64>());
+        for (what, at, over) in [
+            ("one part", ReadLimits { part: largest, ..READ_LIMITS }, ReadLimits { part: largest - 1, ..READ_LIMITS }),
+            ("all parts", ReadLimits { total, ..READ_LIMITS }, ReadLimits { total: total - 1, ..READ_LIMITS }),
+            ("entries", ReadLimits { entries: parts.len(), ..READ_LIMITS }, ReadLimits { entries: parts.len() - 1, ..READ_LIMITS }),
+        ] {
+            assert!(save(&doc, &at).is_ok() && open(&parts, &at).is_ok(), "{what}: at the limit");
+            assert!(matches!(save(&doc, &over), Err(DocxError::Limit(_))), "{what}: over it, the save fails");
+            assert!(matches!(open(&parts, &over), Err(DocxError::Limit(_))), "{what}: as opening the file would");
+        }
+    }
+
+    /// The reader takes no relationships at all from a part with too many: every link and picture
+    /// would be lost.
+    #[test]
+    fn too_many_relationships_are_an_error() {
+        let rels = craft_xml::Limits { max_nodes: 5, ..craft_xml::Limits::DEFAULT };
+        let saved = save(&every_part(), &ReadLimits { rels, ..READ_LIMITS });
+        assert!(matches!(&saved, Err(DocxError::Limit(e)) if e.contains("relationships")), "{:?}", saved.err());
+    }
+
+    /// A custom XML part over the limits opens as bytes the document keeps. It must not make the
+    /// document one that can't be saved.
+    #[test]
+    fn a_kept_part_over_the_limits_does_not_stop_a_save() {
+        let rel = |kind: &str, target: &str| {
+            let ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+            format!(r#"<Relationships xmlns="{ns}"><Relationship Id="rId1" Type="{kind}" Target="{target}"/></Relationships>"#).into_bytes()
+        };
+        let data = format!("<data>{}</data>", "<a/>".repeat(5_000)).into_bytes();
+        let file = [
+            ("_rels/.rels".to_string(), rel(rt::OFFICE_DOC, "word/document.xml")),
+            ("word/document.xml".to_string(), main_part(&save(&Document::from_text("body"), &READ_LIMITS).unwrap()).to_vec()),
+            ("word/_rels/document.xml.rels".to_string(), rel(rt::CUSTOM_XML, "../customXml/item1.xml")),
+            ("customXml/item1.xml".to_string(), data.clone()),
+        ];
+        let limits = elements(3_000);
+        let (doc, ..) = open(&file, &limits).unwrap();
+        let (again, ..) = open(&save(&doc, &limits).unwrap(), &limits).unwrap();
+        assert!(again.passthrough.values().any(|b| **b == data), "the part is still there");
     }
 }

@@ -470,8 +470,57 @@ pub(crate) fn parse_as_written_strict(bytes: &[u8]) -> Result<craft_xml::El, Doc
     craft_xml::Options::default().strict().with_limits(limits(MAX_ELEMENTS)).parse(bytes).map_err(|e| parse_error(&e, MAX_ELEMENTS))
 }
 
+/// Whether a parse within `limits` takes `bytes`, as far as size goes.
+pub(crate) fn within(bytes: &[u8], limits: craft_xml::Limits) -> bool {
+    // An element takes at least four bytes (`<a/>`), an attribute five (` a=""`), and an element
+    // with text beside it five for two nodes, so all but huge parts need no count.
+    let elements = bytes.len() / 4;
+    (elements <= limits.max_elements.min(limits.max_nodes / 2) && elements <= limits.max_attrs_total) || count_within(bytes, limits).is_some()
+}
+
+/// The number of elements of `bytes`, `None` when a parse within `limits` would refuse them for
+/// their size. Counts what the parser counts for its tree, without building one.
+pub(crate) fn count_within(bytes: &[u8], limits: craft_xml::Limits) -> Option<usize> {
+    if bytes.len() > limits.max_input {
+        return None;
+    }
+    let text = craft_xml::to_utf8(bytes);
+    let mut events = craft_xml::Options { ns_decls: false, ..craft_xml::Options::default() }.with_limits(limits).events(&text);
+    let (mut elements, mut texts, mut attributes, mut open) = (0usize, 0usize, 0usize, 0usize);
+    // Text, references and CDATA sections side by side are one node.
+    let mut in_text = false;
+    loop {
+        match events.next() {
+            Ok(Some(craft_xml::Event::Start { attrs, .. })) => {
+                elements += 1;
+                attributes += attrs.len();
+                open += 1;
+                in_text = false;
+            }
+            Ok(Some(craft_xml::Event::End { .. })) => {
+                open = open.saturating_sub(1);
+                in_text = false;
+                if open == 0 {
+                    return Some(elements);
+                }
+            }
+            Ok(Some(craft_xml::Event::Text(t) | craft_xml::Event::CData(t))) if open > 0 && !in_text && !t.is_empty() => {
+                texts += 1;
+                in_text = true;
+            }
+            Ok(Some(_)) => {}
+            Err(e) if e.is_limit() => return None,
+            // Damage is not a matter of size.
+            Ok(None) | Err(_) => return Some(elements),
+        }
+        if elements > limits.max_elements || attributes > limits.max_attrs_total || elements + texts > limits.max_nodes {
+            return None;
+        }
+    }
+}
+
 /// The parser's limits, stopping at `max` elements.
-fn limits(max: usize) -> craft_xml::Limits {
+pub(crate) fn limits(max: usize) -> craft_xml::Limits {
     craft_xml::Limits {
         // The flat (single-file) form of a package may be larger than any one part.
         max_input: 2 << 30,
@@ -625,6 +674,32 @@ pub fn body_ns() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A save trusts this count to say whether the file opens again.
+    #[test]
+    fn counting_a_part_refuses_exactly_what_parsing_it_does() {
+        let mixed = r#"<?xml version="1.0"?><!-- <c/> --><w:p xmlns:w="urn:w" xmlns="urn:d" a="1">x &amp; y<![CDATA[<z/>]]><w:r b="" c="&lt;"/> <!-- <d/> -->t<e f="">&#65;</e>
+            <g/><g><![CDATA[]]></g></w:p>"#;
+        let open_ended = "<a><b c=\"1\"><d/>text";
+        for text in [mixed, open_ended, "<a/>"] {
+            let bytes = text.as_bytes();
+            let count = parse_counted(bytes, MAX_ELEMENTS).unwrap().1;
+            assert_eq!(count_within(bytes, limits(MAX_ELEMENTS)), Some(count), "{text}");
+            // From nothing to more than enough of each: the two agree at every step.
+            for n in 0..14 {
+                for (what, tight) in [
+                    ("elements", craft_xml::Limits { max_elements: n, ..limits(MAX_ELEMENTS) }),
+                    ("nodes", craft_xml::Limits { max_nodes: n, ..limits(MAX_ELEMENTS) }),
+                    ("attributes", craft_xml::Limits { max_attrs_total: n, ..limits(MAX_ELEMENTS) }),
+                ] {
+                    let options = craft_xml::Options { ns_decls: false, ..craft_xml::Options::default() };
+                    let parsed = options.with_limits(tight).parse(bytes);
+                    assert_eq!(count_within(bytes, tight).is_some(), parsed.is_ok(), "{what} {n}: {text}");
+                    assert_eq!(within(bytes, tight), parsed.is_ok(), "{what} {n}: {text}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn strict_parsing_rejects_a_dropped_entity_and_trailing_markup() {

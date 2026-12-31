@@ -36,8 +36,8 @@ mod settings;
 mod styles;
 
 pub(crate) use bibliography::from_source_type;
-pub(crate) use parts::write_parts;
 use parts::{content_type_for, push_part, sniff};
+pub(crate) use parts::{too_large, write_parts, write_parts_unsplit};
 use settings::note_id_base;
 pub(crate) use settings::{ANONYMOUS_AUTHOR, ANONYMOUS_INITIALS, annotation_author, durable_id_ok};
 use styles::{numbering_xml, styles_xml};
@@ -517,6 +517,9 @@ pub(crate) struct Writer<'d> {
     /// Text box stories already written: a story shown by many shapes is written once, the other
     /// shapes get an empty box, so the file doesn't grow as shapes × story size.
     written_boxes: std::collections::HashSet<u32>,
+    /// Split runs where their direction changes ([`bidi::direction_spans`]); off when that would take
+    /// the package over what the reader accepts.
+    split_directions: bool,
     /// Charts, diagrams and OLE objects kept from a file: the parts they need.
     embeds: embed::EmbedWriter<'d>,
     /// Linked text boxes: part id → (`wps:txbx`/`wps:linkedTxbx` id, seq; 0 for the box holding
@@ -545,6 +548,9 @@ pub struct WriteOptions {
 }
 
 /// Write a `.docx` package.
+///
+/// A document over what [`crate::read()`] accepts is [`DocxError::Limit`]: the file could not be
+/// opened again.
 pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
     write_as(doc, Flavor::Document)
 }

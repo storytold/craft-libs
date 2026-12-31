@@ -396,6 +396,11 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
 
 /// Write Flat OPC using explicit save options.
 pub fn write_with_options(doc: &Document, options: crate::WriteOptions) -> Result<Vec<u8>, DocxError> {
+    write_within(doc, options, xml::MAX_ELEMENTS)
+}
+
+/// [`write_with_options`] for a reader that takes `max_elements` in a part.
+fn write_within(doc: &Document, options: crate::WriteOptions, max_elements: usize) -> Result<Vec<u8>, DocxError> {
     let parts = crate::write::write_parts(doc, Flavor::Document, options)?;
     let types = parts
         .iter()
@@ -410,7 +415,9 @@ pub fn write_with_options(doc: &Document, options: crate::WriteOptions) -> Resul
         }
         let ct = types.of(name).unwrap_or("application/octet-stream");
         s.push_str(&format!("<pkg:part pkg:name=\"/{}\" pkg:contentType=\"{}\"", esc(name), esc(ct)));
-        match xml_fragment(ct, bytes) {
+        // A part kept from a file may have more elements than the reader takes inline, where it
+        // refuses the whole file; as base64 it is only bytes.
+        match xml_fragment(ct, bytes).filter(|_| xml::within(bytes, xml::limits(max_elements))) {
             Some(x) => {
                 s.push_str("><pkg:xmlData>");
                 s.push_str(x);
@@ -625,6 +632,33 @@ mod tests {
         let back = read(&flat).unwrap();
         assert_eq!(back.core.title, "Real");
         assert!(back.passthrough.values().any(|b| b.as_slice() == evil.as_bytes()), "the part survives, in base64");
+    }
+
+    /// Inline, a part with more elements than the reader takes makes it refuse the whole file.
+    #[test]
+    fn a_kept_part_with_too_many_elements_is_written_in_base64() {
+        let rel = |kind: &str, target: &str| {
+            let ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+            format!(r#"<Relationships xmlns="{ns}"><Relationship Id="rId1" Type="{kind}" Target="{target}"/></Relationships>"#).into_bytes()
+        };
+        let w_ns = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        let types = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>";
+        let data = |children: usize| format!("<data>{}</data>", "<a/>".repeat(children)).into_bytes();
+        let cap = 3_000;
+        for (children, inline) in [(cap - 1, true), (cap, false)] {
+            let z = crate::package::zip_entries(&[
+                ("[Content_Types].xml".into(), types.as_bytes().to_vec()),
+                ("_rels/.rels".into(), rel(crate::package::rt::OFFICE_DOC, "word/document.xml")),
+                ("word/_rels/document.xml.rels".into(), rel(crate::package::rt::CUSTOM_XML, "../customXml/item1.xml")),
+                ("word/document.xml".into(), format!("<w:document {w_ns}><w:body><w:p/></w:body></w:document>").into_bytes()),
+                ("customXml/item1.xml".into(), data(children)),
+            ])
+            .unwrap();
+            let flat = write_within(&crate::read(&z).unwrap(), crate::WriteOptions::default(), cap).unwrap();
+            assert_eq!(String::from_utf8_lossy(&flat).contains("<data>"), inline, "{children}");
+            let pkg = unpack_within(&flat, 2 + cap).unwrap_or_else(|e| panic!("{children}: {e}"));
+            assert_eq!(pkg.get("customXml/item1.xml"), Some(data(children).as_slice()));
+        }
     }
 
     #[test]
