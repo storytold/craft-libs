@@ -532,6 +532,28 @@ fn a_cancel_that_empties_a_saved_value_reruns_its_readers_only_when_it_stays_emp
     }
 }
 
+/// Another component that reads the saved value earlier in the pass shows the restored one in the frame a cancel restores
+/// it, also when the component is read-only by then.
+#[trial]
+fn a_cancel_that_restores_a_saved_value_reruns_its_readers() {
+    for read_only in [false, true] {
+        let mut frames = Frames::new();
+        let mut last = None;
+        for (ops, read_only) in [(&[Op::Set(1)][..], false), (&[Op::Propose(5)], false), (&[], false), (&[Op::Cancel], read_only)] {
+            // A rerun pass queues no second edit.
+            let mut ops = Some(ops);
+            frames.frame(vec![], |ui| {
+                let (painted, began) = (Cell::new(None), Cell::new(None));
+                let setter = |ops| Setter { common: Common::new(), value: Bind::kept().saved(SAVED), ops, painted: &painted, began: &began };
+                setter(&[]).id_salt("reader").show(ui);
+                last = painted.take();
+                setter(ops.take().unwrap_or(&[])).id_salt("setter").read_only(read_only).show(ui);
+            });
+        }
+        assert_eq!(last, Some(Some(1)), "read_only: {read_only}");
+    }
+}
+
 /// A gesture canceled back to its start after a refused `set`, with no proposal, replaces no value, so the refusal stays.
 #[trial]
 fn a_canceled_gesture_after_a_refused_set_keeps_the_refusal() {

@@ -3,23 +3,30 @@
 
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
+use craft_host::target::ShellInfo;
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
-use craft_ui::contract::{Bind, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
+use craft_ui::contract::{Bind, Component, ContainerStyle, Looks, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
+use craft_ui::controls::disclosure::DisclosureStyle;
 use craft_ui::docking::stack::{StackSection, StackSections};
 use craft_ui::docking::tree::{FrameRules, frames};
-use craft_ui::docking::{DockColumn, IconicColumn, SplitArea, SplitFramesCx as _};
 use craft_ui::docking::{
-    DockCommands, DockConfig, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, PanelSpec, actions, dock_states, move_actions,
+    DockColumn, DockCommands, DockConfig, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, FloatingGroup, IconicColumn,
+    PanelSpec, SplitArea, SplitFramesCx as _, WindowColumn, actions, dock_states, move_actions,
 };
-use craft_ui::runtime::env::Env;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::env::{Env, Overrides, with_env};
+use craft_ui::sections::{TitleRow, TitleRowStyle};
+use craft_ui::style::{Adjust, RuleLook, RuleWidth, TypeRole};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::memory::global;
 use craft_ui::testing::style::{tokens, with_cx};
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::windows::FakeSystem;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 const EXPLORER: usize = 1;
 const LIBRARY: usize = 2;
@@ -415,6 +422,21 @@ fn set_value_reports_dock_column_group_heights_and_edge_width_to_the_host() {
     assert_eq!(width, Some(requested as f32 - rect.left()), "the host gets the width measured from the column's outer edge");
     assert!(heights.is_empty(), "the edge divider leaves the group heights unchanged");
 
+    // While a group divider is dragged the column keeps its width, and takes a request again after the drag.
+    fixture.settle();
+    fixture.drag_hold_at(groups.center(), vec2(0.0, 40.0));
+    let (dragged, _) = reported.take();
+    assert!(!dragged.is_empty(), "the group divider is dragged");
+    fixture.access(AccessActionKind::SetValue(requested), edge);
+    assert_eq!(reported.borrow().1, None, "a request on the edge is dropped during the drag of a group divider");
+    let release = pointer::release(groups.center() + vec2(0.0, 40.0));
+    fixture.frame(vec![release, access_request_on(AccessActionKind::SetValue(requested), edge)]);
+    assert_eq!(reported.borrow().1, None, "and in the frame that ends the drag");
+    fixture.settle();
+    reported.take();
+    fixture.access(AccessActionKind::SetValue(requested), edge);
+    assert!(reported.take().1.is_some(), "the edge takes a request after the drag");
+
     read_only.set(true);
     fixture.access(AccessActionKind::SetValue(requested), edge);
     assert_eq!(reported.borrow().1, None, "the column refuses a resize in the frame it becomes read-only");
@@ -753,4 +775,143 @@ fn float_is_off_for_a_panel_or_group_that_floats_alone_in_its_window() {
     };
     workspace.apply_all(joins, false, allow).expect("the workspace takes the move");
     assert_eq!(floats_offered(&workspace), (true, false), "Library can leave its group, but the group is the whole window");
+}
+
+/// Title rows six points taller, padding included.
+static TALL_TITLES: Adjust<TitleRowStyle> = Adjust::new("test.tall-titles", |style, _| {
+    style.metrics.min_size.y += 4.0;
+    style.metrics.padding.top += 2.0;
+});
+
+/// The dock sizes a floating window before it shows its title row, so the height it adds for the row follows an
+/// adjustment of the row's style.
+#[trial]
+fn a_floating_windows_chrome_follows_an_adjusted_title_row() {
+    let seen = Rc::new(Cell::new((0.0, 0.0)));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let plain = DockSizes::of_scope(ui).window_chrome(true);
+        let mut tall = plain;
+        with_env(ui, |scope| _ = scope.adjust(&TALL_TITLES), |ui| tall = DockSizes::of_scope(ui).window_chrome(true));
+        out.set((plain, tall));
+    });
+    fixture.settle();
+    let (plain, tall) = seen.get();
+    assert!((tall - plain - 6.0).abs() < 0.01, "{tall} against {plain}");
+}
+
+/// Containers whose title row has a rule with nothing round it, and with room and a width that are not finite.
+static NO_ROOM: Adjust<ContainerStyle> = Adjust::new("test.no-room", |style, _| {
+    style.header_rule = true;
+    (style.header_lead, style.header_gap) = (Some(0.0), Some(0.0));
+});
+static ENDLESS_ROOM: Adjust<ContainerStyle> = Adjust::new("test.endless-room", |style, _| {
+    style.header_rule = true;
+    (style.header_lead, style.header_gap) = (Some(f32::INFINITY), Some(f32::INFINITY));
+});
+static ENDLESS_RULE: Adjust<ContainerStyle> = Adjust::new("test.endless-rule", |style, _| {
+    style.header_rule = true;
+    style.rule = Some(RuleLook { color: egui::Color32::RED, width: RuleWidth::Points(f32::INFINITY) });
+    style.header_lead = Some(8.0);
+});
+
+/// A room or a rule width that is not finite counts as none in the height a dock keeps above a body, docked or
+/// floating, so a window and its drop place keep a size.
+#[trial]
+fn endless_room_in_a_containers_look_counts_as_none() {
+    let seen = Rc::new(Cell::new([(0.0, 0.0); 3]));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut all = [(0.0, 0.0); 3];
+        for (at, look) in all.iter_mut().zip([&NO_ROOM, &ENDLESS_ROOM, &ENDLESS_RULE]) {
+            with_env(
+                ui,
+                |scope| _ = scope.adjust(look),
+                |ui| {
+                    let sizes = DockSizes::of_scope(ui);
+                    *at = (sizes.window_chrome(true), sizes.open_strip());
+                },
+            );
+        }
+        out.set(all);
+    });
+    fixture.settle();
+    let [none, room, rule] = seen.get();
+    assert_eq!(room, none, "endless room round the rule");
+    assert!(rule.0.is_finite() && rule.0 <= none.0, "an endless rule: {} against {}", rule.0, none.0);
+}
+
+/// The dock keeps one text row for a window's title also where an app builds the row's style itself: only an adjustment
+/// changes that.
+#[trial]
+fn a_replaced_title_row_leaves_a_windows_chrome_alone() {
+    let heights = |looks: Looks| {
+        let ctx = egui::Context::default();
+        craft_ui::install(&ctx, InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::default())).looks(looks)).unwrap();
+        let mut seen = [0.0; 3];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let sizes = DockSizes::of_scope(ui);
+            (seen[0], seen[1]) = (sizes.title_row, sizes.titled_row);
+            with_env(ui, |scope| _ = scope.adjust(&TALL_TITLES), |ui| seen[2] = DockSizes::of_scope(ui).title_row);
+        });
+        output.textures_delta.clear();
+        seen
+    };
+    let mut looks = Looks::new();
+    looks.style::<TitleRow<'static>>(|cx, key| {
+        let mut style = <TitleRow<'_> as Component>::style(cx, key);
+        style.metrics.min_size.y += 10.0;
+        style.text.role = TypeRole::Heading;
+        style
+    });
+    let (shared, replaced) = (heights(Looks::new()), heights(looks));
+    assert_eq!(replaced[..2], shared[..2]);
+    assert!(replaced[2] > replaced[0], "an adjustment still makes the row higher: {replaced:?}");
+}
+
+static TALL_NAMES: Adjust<TitleRowStyle> = Adjust::new("test.tall-names", |style, _| {
+    if style.text.role == TypeRole::BodyStrong {
+        style.metrics.min_size.y += 12.0;
+    }
+});
+
+/// A window that names itself keeps the room of its own title row, whose role a plain bar's isn't: its fitted content
+/// shows whole when an app makes that row higher.
+#[trial]
+fn a_titled_windows_fitted_content_shows_whole_under_a_taller_title() {
+    let seen = Rc::new(Cell::new(0.0));
+    let out = seen.clone();
+    let size = vec2(200.0, 160.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(200.0, 200.0));
+        let group = FloatingGroup::new("Layers", rect).titled().column(WindowColumn::fitted(DockEdge::End, size));
+        with_env(ui, |scope| _ = scope.adjust(&TALL_NAMES), |ui| _ = group.show_group(ui, |ui, _| out.set(ui.max_rect().height())));
+    });
+    fixture.room(vec2(400.0, 400.0)).settle();
+    assert!((seen.get() - size.y).abs() < 0.5, "the content has {}", seen.get());
+}
+
+static PADDED_FOLD: Adjust<DisclosureStyle> = Adjust::new("test.padded-fold", |style, _| {
+    style.metrics.padding.start += 3.0;
+    style.metrics.padding.end += 5.0;
+});
+
+/// The handle of a pair that folds is as thick as its fold button, so it grows by the padding an app gives the button.
+#[trial]
+fn a_pairs_fold_handle_is_as_thick_as_the_padded_fold_button() {
+    let thickness = |change: fn(&mut Overrides)| {
+        let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+        let seen = rects.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let limits = |_: &usize| SizeLimits::default();
+            let pair = SplitArea::pair("Pair", Axis::X, (0, 1), SplitSize::Ratio(0.5), FrameRules::new(&limits), 0).fold_second(false, "Console");
+            with_env(ui, change, |ui| pair.show(ui, |_, body| *seen.borrow_mut() = body.group_frames::<usize>()));
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        let rects = rects.borrow();
+        let rect_of = |panel: usize| rects.iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect).expect("the pane is shown");
+        rect_of(1).left() - rect_of(0).right()
+    };
+    let (plain, padded) = (thickness(|_| {}), thickness(|scope| _ = scope.adjust(&PADDED_FOLD)));
+    assert!((padded - plain - 8.0).abs() < 0.01, "{padded} against {plain}");
 }

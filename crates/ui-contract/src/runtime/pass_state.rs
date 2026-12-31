@@ -139,6 +139,7 @@ pass_state! {
         pen: crate::runtime::pen::InstalledPen,
         links: crate::runtime::egui::output::InstalledLinks,
         clipboard: crate::runtime::egui::clipboard::Installed,
+        text_fields: crate::runtime::egui::text_fields::Fields,
         #[cfg(feature = "testing")]
         noted: crate::runtime::egui::widgets::noted::Noted,
         #[cfg(feature = "testing")]

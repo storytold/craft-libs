@@ -589,6 +589,40 @@ fn a_written_filter_keeps_its_subregions() {
     assert_eq!(subregions(&read), subregions(&tree), "{written}");
 }
 
+/// A light written without its input would shine on the result of the primitive before it.
+#[cfg(feature = "writer")]
+#[test]
+fn a_written_light_keeps_its_input() {
+    use crate::filter::{Input, Kind};
+
+    let light = r#"><feDistantLight azimuth="9" elevation="9"/></"#;
+    let tree = after_two_floods(
+        "userSpaceOnUse",
+        &format!(
+            r#"<feDiffuseLighting in="a"{light}feDiffuseLighting>
+            <feSpecularLighting in="a"{light}feSpecularLighting>
+            <feSpecularLighting in="SourceAlpha"{light}feSpecularLighting>
+            <feDiffuseLighting{light}feDiffuseLighting>"#
+        ),
+    );
+    let inputs = |tree: &Tree| -> Vec<Input> {
+        (tree.filters()[0].primitives().iter())
+            .filter_map(|primitive| match primitive.kind() {
+                Kind::DiffuseLighting(light) => Some(light.input().clone()),
+                Kind::SpecularLighting(light) => Some(light.input().clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let expected = inputs(&tree);
+    assert_eq!(expected.len(), 4);
+    assert_eq!(expected[0], Input::Reference("a".to_string()));
+    let written = tree.to_string(&crate::WriteOptions::default());
+    let read = Tree::from_str(&written, &Options::default()).unwrap();
+    assert_eq!(inputs(&read), expected, "{written}");
+    assert_eq!(subregions(&read), subregions(&tree), "{written}");
+}
+
 /// The options set how many elements a drawing may have, and an SVG image in it gets the same number.
 #[test]
 fn a_drawing_may_have_as_many_elements_as_its_options_say() {

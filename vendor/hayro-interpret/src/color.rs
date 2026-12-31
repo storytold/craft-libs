@@ -1999,9 +1999,9 @@ pub struct Color {
 }
 
 impl Color {
-    /// Craft patch (text operators): whether the color leaves the page as it is (see
-    /// `ColorSpace::paints_nothing`).
-    pub(crate) fn paints_nothing(&self) -> bool {
+    /// Craft patch (text operators): whether the color leaves the page as it is, as one of the `None`
+    /// colorant does (ISO 32000-2 §8.6.6.4).
+    pub fn paints_nothing(&self) -> bool {
         self.color_space.paints_nothing()
     }
 

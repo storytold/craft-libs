@@ -1,6 +1,7 @@
 //! `TextureLoader<K>`: a `TextureStore` fed by background jobs on a `craft_host::queue::JobQueue` per context.
 
-use super::store::{Revision, RevisionGuard, TextureKey, TextureLedger, TextureState, TextureStore, TextureStoreOptions};
+use super::RecordedPicture;
+use super::store::{Revision, RevisionGuard, TextureKey, TextureLedger, TextureState, TextureStore, TextureStoreOptions, keep_recorded};
 use super::words::TextureWords;
 use crate::runtime::egui::repaint::JobWake;
 use crate::runtime::egui::{memory, pass, repaint};
@@ -284,12 +285,18 @@ impl<K: TextureKey> TextureLoader<K> {
     /// What `key` shows for `revision` when that is known without a new job: `Some` of the store's `Ready`, `Empty`
     /// or `Failed`, or `Some(Loading { stand_in })` while a job for this revision is queued or running; `None` when
     /// a job is needed. Marks the key asked for in this frame at `priority`, so its job is kept.
+    ///
+    /// A memoized view that is recorded keeps the picture it is given at [`Priority::VISIBLE`] or above. Below that the
+    /// picture is out of view, asked for ahead of time: a view that draws it all the same keeps it with
+    /// [`TextureStore::keep_for_replay`]. `request` and `submit` do the same.
     pub fn ask(&self, ctx: &Context, key: &K, revision: Revision, priority: Priority) -> Option<TextureState> {
         self.run_frame_work(ctx);
-        let state = match self.store.state(ctx, key, revision) {
-            settled @ (TextureState::Ready(_) | TextureState::Empty | TextureState::Failed { .. }) => return Some(settled),
-            other => other,
-        };
+        // Only an answer the caller gets is one a recorded view draws: a stand-in that a new picture replaces now is not.
+        let (state, recorded) = self.store.peek(ctx, key, revision);
+        if let TextureState::Ready(_) | TextureState::Empty | TextureState::Failed { .. } = state {
+            keep_visible(ctx, recorded, priority);
+            return Some(state);
+        }
         let frame = pass::root_frame_nr(ctx);
         self.with(ctx, |pool| {
             let asked = pool.asked.get_mut(key).filter(|asked| asked.revision == revision)?;
@@ -297,6 +304,7 @@ impl<K: TextureKey> TextureLoader<K> {
             asked.frame = frame;
             Some(())
         })?;
+        keep_visible(ctx, recorded, priority);
         replay::note_unsettled(ctx);
         Some(TextureState::Loading { stand_in: state.shown(), waited: None })
     }
@@ -328,7 +336,9 @@ impl<K: TextureKey> TextureLoader<K> {
             return self.store.state(ctx, &key, revision);
         }
         self.run_frame_work(ctx);
-        let stand_in = self.store.state(ctx, &key, revision).shown();
+        let (state, recorded) = self.store.peek(ctx, &key, revision);
+        keep_visible(ctx, recorded, priority);
+        let stand_in = state.shown();
         let frame = pass::root_frame_nr(ctx);
         let queued = pass::now(ctx);
         let work = self.with(ctx, |pool| {
@@ -385,15 +395,20 @@ impl<K: TextureKey> TextureLoader<K> {
         self.store.retain(ctx, keep);
     }
 
+    /// The keys that the loader under `id` is asked for now, with their revisions; none while its jobs are not `work`.
+    fn asked_of(ctx: &Context, id: u64, work: &Work<K>) -> HashMap<K, Revision> {
+        memory::with(ctx, |pools: &mut Pools<K>| {
+            let pool = pools.by_salt.get(&id).filter(|pool| Arc::ptr_eq(&pool.work.queue, &work.queue));
+            pool.map(Pool::asked_revisions).unwrap_or_default()
+        })
+    }
+
     /// Drops the finished results of `work` that nobody asks for now, with no lock held. The guard of a job dropped
     /// just before can have asked for its key again, and a lane can have finished that new job already: its result
     /// stays, because the request would wait for it without end. Returns whether any result stays.
     fn discard_unasked(ctx: &Context, id: u64, work: &Work<K>) -> bool {
         let finished = work.take_finished();
-        let asked: HashMap<K, Revision> = memory::with(ctx, |pools: &mut Pools<K>| {
-            let pool = pools.by_salt.get(&id).filter(|pool| Arc::ptr_eq(&pool.work.queue, &work.queue));
-            pool.map(Pool::asked_revisions).unwrap_or_default()
-        });
+        let asked = Self::asked_of(ctx, id, work);
         let (kept, unasked): (Vec<_>, Vec<_>) = finished.into_iter().partition(|(key, revision, _, _)| asked.get(key) == Some(revision));
         let stays = !kept.is_empty();
         work.put_back(kept);
@@ -419,14 +434,18 @@ impl<K: TextureKey> TextureLoader<K> {
     pub(super) fn remove(ctx: &Context, salt: impl Hash) {
         let id = TextureStore::<K>::salt_of(&salt);
         let pool = memory::with(ctx, |pools: &mut Pools<K>| pools.by_salt.remove(&id));
+        // No later pass takes this queue's results, so a job still running must not hold the context. Before any code of
+        // the app runs: the ledger or a dropped guard can ask a kept handle again, which arms the wake for its new job.
+        if let Some(Pool { work, .. }) = &pool {
+            work.wake.disarm();
+        }
         // Both are out of the context before anything of the app is dropped: a guard's destructor can make the
         // thumbnails of this salt again, and those stay.
         let entries = TextureStore::<K>::remove(ctx, id);
         if let Some(Pool { work, .. }) = pool {
-            // No later pass takes this queue's results, so a job still running must not hold the context. Before the
-            // jobs go: a dropped guard can ask a kept handle again, which arms the wake for its new job.
-            work.wake.disarm();
-            work.queue.reprioritize(|_, _| None);
+            // The ledger heard of the removal just now, and what it asked for since stays.
+            let asked = Self::asked_of(ctx, id, &work);
+            work.queue.reprioritize(|key, priority| asked.contains_key(key).then_some(priority));
             Self::discard_unasked(ctx, id, &work);
         }
         drop(entries);
@@ -498,6 +517,14 @@ impl<K: TextureKey> TextureLoader<K> {
             }
         });
         work.put_back(deferred);
+    }
+}
+
+/// `keep_recorded` for a picture asked for at `priority`: one asked for ahead of time is not drawn, so the recording
+/// keeps nothing of it.
+pub(super) fn keep_visible(ctx: &Context, recorded: Option<RecordedPicture>, priority: Priority) {
+    if priority >= Priority::VISIBLE {
+        keep_recorded(ctx, recorded);
     }
 }
 

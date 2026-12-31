@@ -80,11 +80,17 @@ fn whole(units: &Units, name: Label, value: f64, range: RangeInclusive<f64>) -> 
 
 /// A slider row named `label` over `range`, in percent when `percent`; the whole number it reports.
 fn slider(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool) -> Option<u8> {
+    slider_when(ui, label, key, value, range, percent, true)
+}
+
+/// [`slider`], greyed and taking no input unless `enabled`.
+fn slider_when(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool, enabled: bool) -> Option<u8> {
     let mut picked = None;
     row(ui, label, key, |ui| {
         let mut slider = SliderField::new(label.clone(), Bind::given(f64::from(value)), range.clone())
             .step(1.0)
             .id_salt("slider")
+            .enabled(enabled)
             .layout(SliderFieldLayout::Inline);
         if percent {
             slider = slider.unit_kind(UnitKind::Percent);
@@ -120,6 +126,8 @@ pub(super) struct Kit<'k> {
     pub(super) optimize: bool,
     /// The table menu has Save Color Table… and Load Color Table….
     pub(super) table_files: bool,
+    /// Embed Color Profile is greyed: the document has no profile the host writes.
+    pub(super) profile_unavailable: bool,
     /// "Output Settings…" shows.
     pub(super) output_settings: bool,
     /// The document has slices: the Slices choice shows.
@@ -331,7 +339,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
                     options.colors = v.round().clamp(*COLORS.start(), *COLORS.end()) as u16;
                 }
             });
-            dither_row(ui, words, options, true);
+            dither_row(ui, words, options);
             if let Some(amount) = slider(ui, &words.amount, "amount", options.dither_amount, PERCENT, true) {
                 options.dither_amount = amount;
             }
@@ -352,6 +360,10 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             {
                 options.lossy = lossy;
             }
+            // PNG-8 has Embed Color Profile where GIF has Lossy.
+            if options.format == WebFormat::Png8 {
+                embed_profile_row(ui, kit, options);
+            }
         }
         WebFormat::Jpeg => {
             quality_row(ui, words, options);
@@ -361,9 +373,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.optimized_box, "optimized", options.optimized) {
                 options.optimized = on;
             }
-            if let Some(on) = check(ui, &words.embed_profile, "profile", options.embed_profile) {
-                options.embed_profile = on;
-            }
+            embed_profile_row(ui, kit, options);
         }
         WebFormat::WebP => {
             if let Some(on) = check(ui, &words.lossless, "lossless", options.lossless) {
@@ -375,11 +385,16 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
             }
-            if let Some(on) = check(ui, &words.embed_profile, "profile", options.embed_profile) {
-                options.embed_profile = on;
+            embed_profile_row(ui, kit, options);
+        }
+        WebFormat::Wbmp => {
+            // The same list as GIF and PNG-8, and the amount, greyed with No Dither (photocraft#26490).
+            dither_row(ui, words, options);
+            let dithered = options.dither != Dither::None;
+            if let Some(amount) = slider_when(ui, &words.amount, "amount", options.dither_amount, PERCENT, true, dithered) {
+                options.dither_amount = amount;
             }
         }
-        WebFormat::Wbmp => dither_row(ui, words, options, false),
         WebFormat::Png24 => {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
@@ -387,7 +402,21 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.interlaced, "interlaced", options.interlaced) {
                 options.interlaced = on;
             }
+            embed_profile_row(ui, kit, options);
         }
+    }
+}
+
+/// Embed Color Profile, greyed while the host has no profile to write for the document. Greyed, it shows unticked, as
+/// no profile is written, and the setting stays as it is.
+fn embed_profile_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+    let shown = Checkbox::new(Bind::given(options.embed_profile && !kit.profile_unavailable))
+        .label(kit.words.embed_profile.clone())
+        .id_salt("profile")
+        .enabled(!kit.profile_unavailable)
+        .show(ui);
+    if let Some(on) = shown.value().cloned() {
+        options.embed_profile = on;
     }
 }
 
@@ -591,16 +620,14 @@ fn output_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
     });
 }
 
-/// The Dither list; WBMP has no Noise.
-fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, noise: bool) {
-    let mut entries = vec![
+/// The Dither list of GIF, PNG-8 and WBMP.
+fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
+    let entries = [
         Entry::new(Dither::None, words.no_dither.clone()),
         Entry::new(Dither::Diffusion, words.diffusion.clone()),
         Entry::new(Dither::Pattern, words.pattern.clone()),
+        Entry::new(Dither::Noise, words.noise.clone()),
     ];
-    if noise {
-        entries.push(Entry::new(Dither::Noise, words.noise.clone()));
-    }
     row(ui, &words.dither, "dither", |ui| {
         if let Some(dither) = Select::new(words.dither.clone(), Bind::given(options.dither), &entries).show(ui).value().cloned() {
             options.dither = dither;

@@ -8,7 +8,7 @@ use std::ops::Range;
 use glam::{DVec2, DVec3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
-use crate::exact::doubled_area;
+use crate::exact::{Expansion, doubled_area};
 use crate::{GeomError, Result};
 
 mod welded_face;
@@ -60,13 +60,19 @@ fn uv_key(uv: Vec2) -> [u32; 2] {
     uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() })
 }
 
-/// The centroid of a triangle's three UVs, summed in f64: the centroid of finite UVs is finite
-/// even when their f32 sum would overflow. Where rounding to f32 carries a component up to the
+/// The centroid of a triangle's three UVs, from their exact sum rounded to f64: the centroid of
+/// finite UVs is finite even when their f32 sum would overflow, and it is the same for every
+/// corner order, also where large UVs cancel. Where rounding to f32 carries a component up to the
 /// next integer and the f32 just below it is still in the f64 centroid's tile, that value is used,
 /// so its floor (the UV tile) matches the f64 centroid's. [`Mesh::uv_tiles`] and the remapping
 /// callbacks both read this value, so they agree on each triangle's tile.
 fn uv_centroid(uvs: [Vec2; 3]) -> Vec2 {
-    let c = uvs.iter().map(Vec2::as_dvec2).sum::<DVec2>() / 3.0;
+    // An infinite term leaves NaN in an exact sum, so its plain sum is taken.
+    let sum = |[a, b, c]: [f32; 3]| {
+        let terms = [a, b, c].map(f64::from);
+        if terms.iter().all(|x| x.is_finite()) { Expansion::<3>::of(terms).value() } else { terms.iter().sum() }
+    };
+    let c = DVec2::new(sum(uvs.map(|uv| uv.x)), sum(uvs.map(|uv| uv.y))) / 3.0;
     let narrow = |x: f64| {
         let n = x as f32;
         let below = n.next_down();
@@ -1210,7 +1216,7 @@ impl Mesh {
 
     /// MikkTSpace tangents with per-corner f64 UV-gradient fallback. A mesh with
     /// an index out of range, a non-finite position or UV, a largest absolute position or UV component
-    /// outside 1e-6 to 1e6 (zero is fine), only degenerate triangles, more than
+    /// outside 1e-6 to 1e6 (zero is fine, and vertices that no triangle uses do not count), only degenerate triangles, more than
     /// [`MAX_MIKKTSPACE_VALENCE`] noncollapsed triangles around one vertex or noncollapsed corners
     /// whose welding would take more than [`MAX_MIKKTSPACE_WELD_WORK`] comparisons does not go to MikkTSpace. Missing
     /// normals are computed and missing UVs are zero. A non-finite normal counts as +Y.
@@ -1503,9 +1509,10 @@ impl Mesh {
         let mut corners = try_filled(self.indices.len(), Vec4::ZERO, CORNER_TANGENTS)?;
 
         // MikkTSpace receives noncollapsed faces with valid indices and bounded attributes.
-        let usable = in_safe_range(self.positions.iter().flat_map(|p| p.to_array()))
-            && in_safe_range(uvs.iter().flat_map(|uv| uv.to_array()))
-            && self.indices.iter().all(|&i| (i as usize) < n);
+        // It never sees a vertex that no triangle uses.
+        let usable = self.indices.iter().all(|&i| (i as usize) < n)
+            && in_safe_range(self.indices.iter().flat_map(|&i| self.positions[i as usize].to_array()))
+            && in_safe_range(self.indices.iter().flat_map(|&i| uvs[i as usize].to_array()));
         let mut g = Mikk {
             positions: &self.positions,
             normals: &normals,
@@ -4433,6 +4440,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn uv_centroids_keep_a_small_uv_where_large_ones_cancel() {
+        // The exact sum is 2.75, so the centroid lies in tile 0. An f64 sum gives 4 or 2.75 by the order.
+        let big = 2.0f32.powi(54);
+        let mut corners = [big, 2.75, -big].map(|u| Vec2::new(u, 0.5));
+        for turn in 0..3 {
+            corners.rotate_left(1);
+            assert_eq!(uv_centroid(corners).x, 2.75 / 3.0, "turned {turn} times");
+        }
+        assert_eq!(uv_centroid([f32::INFINITY, 0.0, 0.0].map(Vec2::splat)), Vec2::INFINITY);
+    }
+
+    #[test]
     fn uv_centroids_at_the_largest_uvs_stay_in_range() {
         let largest = Vec2::splat(MAX_UV);
         let mut m = quad();
@@ -4494,17 +4513,32 @@ pub(crate) mod tests {
 
     #[test]
     fn tangent_generation_ignores_unused_position_bounds() {
-        let far = f32::MAX * 0.75;
-        let mut mesh = Mesh {
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(-far, 0.0, 0.0), Vec3::new(far, 0.0, 0.0)],
-            normals: vec![Vec3::Z; 5],
-            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO, Vec2::ZERO],
-            indices: vec![0, 1, 2],
+        // Two triangles that share an edge, folded over it. At the first vertex MikkTSpace averages their
+        // gradients, and the fallback keeps that of a triangle which the average would turn away from.
+        let mut expected = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::Y, Vec3::X, Vec3::new(0.866, -0.5, 0.0)],
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::Y, Vec2::X, -Vec2::X],
+            indices: vec![0, 2, 1, 0, 1, 3],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        for tangent in &mesh.tangents[..3] {
-            assert_eq!(tangent.w, -1.0);
+        let uvs = tangent_uvs(&expected.uvs).unwrap();
+        let fallback = simple_tangents(&expected.positions, &expected.normals, &uvs, &expected.indices).unwrap();
+        let far = f32::MAX * 0.75;
+        for (position, uv) in [
+            (Vec3::new(-far, far, 0.0), Vec2::ZERO),
+            (Vec3::splat(f32::NAN), Vec2::ZERO),
+            (Vec3::ZERO, Vec2::splat(far)),
+            (Vec3::ZERO, Vec2::splat(f32::INFINITY)),
+        ] {
+            let mut mesh = expected.clone();
+            mesh.positions.push(position);
+            mesh.normals.push(Vec3::Z);
+            mesh.uvs.push(uv);
+            expected.compute_tangents();
+            assert!(expected.tangents[0].dot(fallback[0]) < 0.9, "{:?} {:?}", expected.tangents[0], fallback[0]);
+            mesh.compute_tangents();
+            assert_eq!(mesh.tangents[..4], expected.tangents[..], "{position:?} {uv:?}");
         }
     }
 

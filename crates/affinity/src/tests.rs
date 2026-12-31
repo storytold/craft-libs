@@ -173,6 +173,44 @@ mod memory {
         assert_eq!(Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat"), Err(Error::Malformed("corrupt compressed entry")));
     }
 
+    /// The samples of a 16-bit tile are put in order from a copy of the tile, which the source is asked for too.
+    #[test]
+    fn the_copy_that_orders_a_16_bit_tile_is_announced() {
+        let tile = vec![0; 0x10000];
+        let mut file = synth::container(&[("doc.dat", &tile, Method::Stored)], None);
+        let table = u64::from_le_bytes(file[16..24].try_into().unwrap()) as usize;
+        file[table + 59 + 33] = 0xA0; // stored, with the predictor of a 16-bit tile
+        for (allowed, expected) in [(1, Err(REFUSED)), (2, Ok(tile.clone()))] {
+            let mut source = Memory::new(file.clone(), usize::MAX);
+            (source.exactly, source.allow_exact_matches) = (Some(tile.len()), allowed);
+            let read = Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat").map(|data| data.to_vec());
+            assert!(read == expected, "{allowed} buffers of a tile: {:?}", read.map(|data| data.len()));
+        }
+    }
+
+    /// Without entries, the offsets of the tables are all that is kept, and only when there is more than one.
+    #[test]
+    fn the_offsets_of_the_tables_are_announced() {
+        let mut file = synth::container(&[], None);
+        let table = u64::from_le_bytes(file[16..24].try_into().unwrap()) as usize;
+        let open = |file: &[u8], most| {
+            let source = Memory::new(file.to_vec(), most);
+            let result = Archive::open_from(&source, Limits::default()).map(|archive| archive.entry_names().count());
+            (result, source.asked().contains(&MIB))
+        };
+        assert_eq!(open(&file, MIB - 1), (Ok(0), false));
+        // The table is the end of the file. It goes there once more, and the first one leads to it.
+        let second = file.len() as u64;
+        file.extend_from_within(table..);
+        file[table + 4..table + 12].copy_from_slice(&second.to_le_bytes());
+        assert_eq!(open(&file, MIB), (Ok(0), true));
+        assert_eq!(open(&file, MIB - 1).0, Err(REFUSED));
+        // One that leads back is found too.
+        let second = file.len() - (file.len() - table) / 2;
+        file[second + 4..second + 12].copy_from_slice(&(table as u64).to_le_bytes());
+        assert_eq!(open(&file, MIB).0, Err(Error::Malformed("allocation tables form a cycle")));
+    }
+
     #[test]
     fn a_full_table_replaces_a_value_without_growing() {
         let source = Memory::new(Vec::new(), usize::MAX);

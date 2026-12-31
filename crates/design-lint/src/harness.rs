@@ -120,13 +120,24 @@ impl TestTargets {
         self.taken.get(path).is_some_and(|by| by.iter().any(|(kind, folder)| *kind == sources && folder == package))
     }
 
+    /// Whether a target that a manifest names, or one of a folder of [`FOUND`], starts at the file at `path`.
+    pub(crate) fn starts_at(&self, path: &Path) -> bool {
+        self.named.contains_key(path) || self.found(path).contains(&true)
+    }
+
     /// Whether Cargo takes the file at `path` as a target of each folder of [`FOUND`] without an entry in the manifest.
     fn found(&self, path: &Path) -> [bool; FOUND.len()] {
+        // Cargo leaves out the files whose name starts with a dot.
+        if path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b".")) {
+            return [false; FOUND.len()];
+        }
         let parent = path.parent();
+        // `examples/examples/main.rs` is the example `examples`, so the name of the parent folder alone does not tell.
+        let above = parent.filter(|_| path.ends_with("main.rs")).and_then(Path::parent);
         std::array::from_fn(|kind| {
             let (sources, _) = FOUND[kind];
-            let folder = parent.filter(|parent| parent.ends_with(sources) || !path.ends_with("main.rs")).or_else(|| parent.and_then(Path::parent));
-            let searched = folder.filter(|folder| folder.ends_with(sources) && self.searched.contains(*folder));
+            let is_searched = |folder: &&Path| folder.ends_with(sources) && self.searched.contains(*folder);
+            let searched = parent.filter(is_searched).or_else(|| above.filter(is_searched));
             searched.and_then(Path::parent).is_some_and(|package| !self.takes(package, sources, path))
         })
     }
@@ -339,7 +350,7 @@ impl Tests {
 }
 
 /// Whether the macro `name` makes text or tokens of what it gets, not a test.
-fn is_quoting(name: &Ident) -> bool {
+pub(crate) fn is_quoting(name: &Ident) -> bool {
     ["stringify", "quote", "quote_spanned"].iter().any(|quoting| name == quoting)
 }
 

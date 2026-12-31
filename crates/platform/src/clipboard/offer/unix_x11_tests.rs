@@ -20,6 +20,15 @@ const PNG: Atom = 100;
 const SVG: Atom = 101;
 const OWNER: Window = 0x0060_0001;
 
+/// Ends a test whose clipboard owner does not answer. No answer here comes near it, also on a busy runner.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
+/// The CLIPBOARD selection as `target`, from an owner that has to answer. [`super::x11::read`] gives the first answer one
+/// second.
+fn read_answered(reader: &mut Reopen<super::x11::Reader>, target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    super::x11::ask_until(reader, target, limit, Instant::now() + HANG_GUARD, HANG_GUARD).map(super::x11::Content::bytes)
+}
+
 /// How the scripted owner answers each request.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {
@@ -1332,7 +1341,7 @@ fn native_picture_answers_every_request() {
         assert_eq!(super::x11::read(&mut reader, "text/uri-list", 1 << 16, Duration::from_secs(2)), Ok(None), "{behavior:?}");
         let whole = behavior != PictureOwner::SendsPieces;
         assert_eq!(reader.opened().is_some(), whole, "{behavior:?}: a reader whose answer was read whole is kept");
-        let read = super::x11::read(&mut reader, PNG, 1 << 16, Duration::from_secs(2));
+        let read = read_answered(&mut reader, PNG, 1 << 16);
         assert_eq!(read.as_ref().map(Option::as_ref), Ok(Some(&*picture)), "{behavior:?}");
         assert!(reader.opened().is_some(), "{behavior:?}");
         stop.store(true, Ordering::Release);
@@ -1366,7 +1375,7 @@ fn native_marked_read_uses_one_owner_offer() {
     }
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut reader = Reopen::new(&LOGGED);
-    assert_eq!(super::x11::read(&mut reader, PNG, 512 * 1024, Duration::from_secs(2)), Ok(Some(large)));
+    assert_eq!(read_answered(&mut reader, PNG, 512 * 1024), Ok(Some(large)));
 }
 
 /// Serve a long TARGETS property in a single MULTIPLE reply, without thousands of atom lookups.
@@ -1632,10 +1641,10 @@ fn native_concurrent_publication() {
     let older = std::thread::spawn(move || {
         super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], move || {
             paused.send(()).unwrap();
-            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            resume.recv_timeout(HANG_GUARD).unwrap();
         })
     });
-    pause.recv_timeout(Duration::from_secs(2)).unwrap();
+    pause.recv_timeout(HANG_GUARD).unwrap();
     let (started, start) = mpsc::sync_channel(1);
     let (done, finished) = mpsc::sync_channel(1);
     let newer = std::thread::spawn(move || {
@@ -1644,7 +1653,7 @@ fn native_concurrent_publication() {
         done.send(()).unwrap();
         result
     });
-    start.recv_timeout(Duration::from_secs(2)).unwrap();
+    start.recv_timeout(HANG_GUARD).unwrap();
     // This is a causal ordering check, not a speed requirement: the newer write must
     // remain pending until the older publisher is allowed to finish. Allow more than
     // the native setup deadline for a broken publisher to finish before releasing it.
@@ -1655,7 +1664,7 @@ fn native_concurrent_publication() {
     assert!(!completed_while_paused, "a newer write must wait until the older publication finishes");
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut reader = Reopen::new(&LOGGED);
-    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    let bytes = read_answered(&mut reader, "UTF8_STRING", 10).unwrap().unwrap();
     assert_eq!(bytes, b"newer", "the newer owner must remain readable after both writers return");
 }
 
@@ -1666,7 +1675,7 @@ fn native_late_answer_keeps_the_selection() {
         .expect("a copy that has asked for the selection must hold it");
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut reader = Reopen::new(&LOGGED);
-    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    let bytes = read_answered(&mut reader, "UTF8_STRING", 10).unwrap().unwrap();
     assert_eq!(bytes, b"late", "the late owner must serve its offer");
 }
 
@@ -1717,7 +1726,7 @@ fn native_manager_handoff() {
                 if mode == "save" {
                     static LOGGED: AtomicBool = AtomicBool::new(false);
                     let mut reader = Reopen::new(&LOGGED);
-                    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 300 * 1024, Duration::from_secs(2)).unwrap().unwrap();
+                    let bytes = read_answered(&mut reader, "UTF8_STRING", 300 * 1024).unwrap().unwrap();
                     saved = Some(bytes);
                     conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
                 }
@@ -1799,7 +1808,7 @@ fn native_prepared_paths_and_complete_mismatch() {
     let mut file_reader = Reopen::new(&FILE_LOGGED);
     let expected = super::x11_write::serialize(&[first.canonicalize().unwrap(), second.canonicalize().unwrap(), first.canonicalize().unwrap()]);
     assert_eq!(
-        super::x11::read(&mut file_reader, crate::clipboard::URI_LIST, expected.len() as u64, Duration::from_secs(2)),
+        read_answered(&mut file_reader, crate::clipboard::URI_LIST, expected.len() as u64),
         Ok(Some(expected)),
         "the offer must outlive the object that wrote it"
     );
@@ -1948,11 +1957,11 @@ fn native_file_preparation_survives_removal_and_incremental_reads() {
     super::x11_write::NativeOffer::publish(vec![(crate::clipboard::URI_LIST, bytes.clone())]).unwrap();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut cache = Reopen::new(&LOGGED);
-    assert_eq!(super::x11::read(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64, Duration::from_secs(2)), Ok(Some(bytes)));
+    assert_eq!(read_answered(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64), Ok(Some(bytes)));
     let paths: Vec<_> = paths.iter().cycle().take(paths.len() * 4000).cloned().collect();
     let bytes = super::x11_write::serialize(&paths);
     super::x11_write::NativeOffer::publish(vec![(crate::clipboard::URI_LIST, bytes.clone())]).unwrap();
-    assert_eq!(super::x11::read(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64, Duration::from_secs(2)), Ok(Some(bytes)));
+    assert_eq!(read_answered(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64), Ok(Some(bytes)));
     assert_eq!(super::x11::read(&mut cache, "unsupported", 100, Duration::from_secs(2)), Ok(None));
     assert!(cache.opened().is_some(), "a refusal completes the request");
 }
@@ -2314,6 +2323,47 @@ fn a_cut_x11_list_guides_reads_of_listed_targets() {
         assert_eq!(read_x11_text(&mut state, 8, &mut offered), None);
         assert_eq!(read_x11_html(&mut state, 8, &mut offered), None);
     }
+}
+
+/// arboard has its own time to wait, so it still gets text when another type of the read used up the read's time.
+#[test]
+fn text_and_html_read_after_the_end_of_the_read_are_left_to_arboard() {
+    use super::{FakeOffer, Offered, State, read_x11_html, read_x11_text};
+
+    let mut state = State::new();
+    state.set_fake(FakeOffer {
+        formats: vec![],
+        payloads: [("STRING".into(), b"words".to_vec()), ("Text/HTML".into(), b"<b>a</b>".to_vec())].into(),
+        listed: Default::default(),
+    });
+    let formats = || vec!["STRING".to_owned(), "Text/HTML".to_owned()];
+    let mut offered = Some(Offered { formats: formats(), data_device: false, wayland: false, whole: true });
+    state.read_end = Some(Instant::now());
+    assert_eq!(read_x11_text(&mut state, 8, &mut offered), None);
+    assert_eq!(read_x11_html(&mut state, 8, &mut offered), None);
+    state.read_end = None;
+    assert_eq!(read_x11_text(&mut state, 8, &mut offered), Some(Ok(Some("words".into()))));
+    assert_eq!(read_x11_html(&mut state, 8, &mut offered), Some(Ok(Some("<b>a</b>".into()))));
+}
+
+/// No X11 server is asked here, so the list of the read is the only one that can name the type. The read is over, so no
+/// compositor is asked either.
+#[test]
+fn an_app_type_is_read_by_the_list_of_the_read() {
+    use super::{FakeOffer, Offered, State, app};
+    use crate::clipboard::types::CRAFT_OBJECTS;
+
+    let mut state = State::new();
+    let payloads = [(CRAFT_OBJECTS.mime.to_owned(), b"objects".to_vec())].into();
+    state.set_fake(FakeOffer { formats: vec![], payloads, listed: Default::default() });
+    state.read_end = Some(Instant::now());
+    let mut read = |name: &str, whole| {
+        let mut offered = Some(Offered { formats: vec![name.to_owned()], data_device: false, wayland: false, whole });
+        app(&mut state, CRAFT_OBJECTS.mime, 8, &mut offered)
+    };
+    assert_eq!(read(CRAFT_OBJECTS.mime, true), Ok(Some(b"objects".to_vec())));
+    assert_eq!(read("STRING", false), Ok(Some(b"objects".to_vec())), "past the end of a cut list");
+    assert_eq!(read("STRING", true), Ok(None));
 }
 
 #[test]

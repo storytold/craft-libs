@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
@@ -10,12 +11,13 @@ use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, Item, Lit, Macro, Meta, Stmt, Token};
+use syn::{Attribute, Expr, Item, Lit, Macro, Meta, Stmt, Token, parse_quote};
 
 use super::{FREEBSD_LINT, for_tests};
 use crate::Error;
+use crate::harness::is_quoting;
 use crate::report::Finding;
-use crate::time_bounds::{expr_attrs, item_attrs, read_source, stmt_attrs};
+use crate::time_bounds::{expr_attrs, foreign_item_attrs, impl_item_attrs, item_attrs, read_source, stmt_attrs, trait_item_attrs};
 
 /// The workflow that lints the FreeBSD code.
 const WORKFLOW: &str = ".github/workflows/freebsd.yml";
@@ -28,6 +30,9 @@ const NOT_LINTED: [&str; 2] = ["craft", "craft-pkcs7"];
 
 /// The most settings of one condition, other than the system, that are tried in every combination.
 const MAX_SETTINGS: usize = 12;
+
+/// The keys of a `cfg` that have one value in each build. `target_feature` and `target_has_atomic` can have several.
+const SINGLE: [&str; 5] = ["panic", "target_abi", "target_arch", "target_endian", "target_pointer_width"];
 
 /// A condition that holds on one of Linux and FreeBSD alone.
 #[derive(Debug)]
@@ -89,16 +94,18 @@ impl Conditions {
                     else {
                         continue;
                     };
-                    if let Ok(Meta::List(list)) = syn::parse2(attr.stream())
-                        && list.path.is_ident("cfg")
-                        && list.parse_args::<Meta>().is_ok_and(|condition| builds(&condition).iter().all(|on| *on == (false, false)))
-                    {
-                        tokens.next_if(|next| matches!(next, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace));
+                    if syn::parse2::<Meta>(attr.stream()).is_ok_and(|meta| left_out(&[parse_quote!(#[#meta])])) {
+                        skip_item(&mut tokens);
                     } else {
                         self.tokens(attr.stream());
                     }
                 }
                 TokenTree::Group(group) => self.tokens(group.stream()),
+                TokenTree::Ident(name) if is_quoting(&name) => {
+                    if tokens.next_if(|next| matches!(next, TokenTree::Punct(mark) if mark.as_char() == '!')).is_some() {
+                        tokens.next_if(|next| matches!(next, TokenTree::Group(_)));
+                    }
+                }
                 TokenTree::Ident(name) if name == "cfg" || name == "cfg_attr" => {
                     tokens.next_if(|next| matches!(next, TokenTree::Punct(mark) if mark.as_char() == '!'));
                     if let Some(TokenTree::Group(group)) = tokens.next_if(|next| matches!(next, TokenTree::Group(_))) {
@@ -107,6 +114,45 @@ impl Conditions {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+/// Moves past what an attribute in the tokens of a macro belongs to: a block, or an item, a statement, a field or an arm up
+/// to its end.
+fn skip_item(tokens: &mut Peekable<proc_macro2::token_stream::IntoIter>) {
+    /// What ends it. A field or an arm ends at a comma, which an item can have in the types of its signature.
+    #[derive(PartialEq)]
+    enum End {
+        Comma,
+        Braces,
+        Semicolon,
+    }
+    let mut end = End::Comma;
+    // `const fn` is a function, and `const F: fn() = ..;` is not.
+    let mut only_words = true;
+    while let Some(token) = tokens.next() {
+        match token {
+            // The braces of a pattern come before the `=>` of its arm.
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace && end != End::Semicolon => {
+                if !matches!(tokens.peek(), Some(TokenTree::Punct(mark)) if mark.as_char() == '=') {
+                    return;
+                }
+            }
+            TokenTree::Punct(mark) if mark.as_char() == ';' || mark.as_char() == ',' && end == End::Comma => return,
+            TokenTree::Ident(word) if only_words => {
+                let word = word.to_string();
+                if ["enum", "fn", "impl", "macro_rules", "mod", "struct", "trait", "union"].contains(&word.as_str()) {
+                    end = End::Braces;
+                    only_words = false;
+                } else if ["const", "let", "static", "type", "use"].contains(&word.as_str()) {
+                    end = End::Semicolon;
+                }
+            }
+            // Another attribute, and the `(crate)` of a visibility.
+            TokenTree::Group(_) => {}
+            TokenTree::Punct(mark) if mark.as_char() == '#' => {}
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => only_words = false,
         }
     }
 }
@@ -124,7 +170,7 @@ impl<'ast> Visit<'ast> for Conditions {
         let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return };
         if name == "cfg" {
             self.judge(mac.tokens.clone(), mac.span());
-        } else if !["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+        } else if !is_quoting(name) {
             self.tokens(mac.tokens.clone());
         }
     }
@@ -135,27 +181,21 @@ impl<'ast> Visit<'ast> for Conditions {
         }
     }
 
-    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        if !left_out(&f.attrs) {
-            visit::visit_impl_item_fn(self, f);
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        if !left_out(impl_item_attrs(item)) {
+            visit::visit_impl_item(self, item);
         }
     }
 
-    fn visit_impl_item_const(&mut self, c: &'ast syn::ImplItemConst) {
-        if !left_out(&c.attrs) {
-            visit::visit_impl_item_const(self, c);
+    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        if !left_out(trait_item_attrs(item)) {
+            visit::visit_trait_item(self, item);
         }
     }
 
-    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-        if !left_out(&f.attrs) {
-            visit::visit_trait_item_fn(self, f);
-        }
-    }
-
-    fn visit_trait_item_const(&mut self, c: &'ast syn::TraitItemConst) {
-        if !left_out(&c.attrs) {
-            visit::visit_trait_item_const(self, c);
+    fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {
+        if !left_out(foreign_item_attrs(item)) {
+            visit::visit_foreign_item(self, item);
         }
     }
 
@@ -275,7 +315,12 @@ fn builds(meta: &Meta) -> Vec<(bool, bool)> {
         // Above the limit, a condition counts as differing if it includes a predicate specific to Linux or FreeBSD.
         return vec![(true, !condition.has_system_difference())];
     }
-    (0..1_u32 << settings.len()).map(|values| (condition.holds(false, values), condition.holds(true, values))).collect()
+    // No build has two values of a key that takes one: `all(target_arch = "x86_64", target_arch = "aarch64")` holds nowhere.
+    let exclude = |a: usize, b: usize| settings[a].0 == settings[b].0 && SINGLE.contains(&settings[a].0.as_str());
+    let pairs: Vec<u32> =
+        (0..settings.len()).flat_map(|b| (0..b).map(move |a| (a, b))).filter(|&(a, b)| exclude(a, b)).map(|(a, b)| (1 << a) | (1 << b)).collect();
+    let possible = (0..1_u32 << settings.len()).filter(|values| !pairs.iter().any(|both| values & both == *both));
+    possible.map(|values| (condition.holds(false, values), condition.holds(true, values))).collect()
 }
 
 /// The condition as in the source, with the spaces of the token stream taken out around its marks.
@@ -303,29 +348,71 @@ impl Linted {
         // The folders of each `paths` list that is written out. `paths: *paths` takes the entries of another one.
         let mut lists: Vec<BTreeMap<String, usize>> = Vec::new();
         let mut in_paths = false;
+        // Whether a list in brackets goes on: `paths: ['crates/a/**',` with more entries on the next lines.
+        let mut in_brackets = false;
         // The words of the command at hand, each with its line. A `\` continues a command on the next line.
         let mut words: Vec<(&str, usize)> = Vec::new();
         for (line, number) in workflow.lines().map(str::trim).zip(1..) {
+            // The line without a comment after it.
+            let line = line.split_once(" #").map_or(line, |(line, _)| line.trim_end());
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some(entry) = line.strip_prefix("- ") {
-                // The entry without a comment after it.
-                let entry = entry.split_once(" #").map_or(entry, |(entry, _)| entry).trim();
-                let folder = entry.trim_matches(['\'', '"']).strip_prefix("crates/").and_then(|entry| entry.strip_suffix("/**"));
-                if let (true, Some(folder), Some(list)) = (in_paths, folder, lists.last_mut()) {
-                    list.entry(folder.to_owned()).or_insert(number);
-                }
+            let mut entries: Vec<&str> = Vec::new();
+            if in_brackets {
+                entries.extend(line.split(']').next());
+                in_brackets = !line.contains(']');
+            } else if let Some(entry) = line.strip_prefix("- ") {
+                entries.push(entry);
             } else {
                 let list = line.strip_prefix("paths:").map(str::trim);
                 in_paths = list.is_some_and(|list| !list.starts_with('*'));
                 if in_paths {
                     lists.push(BTreeMap::new());
                 }
+                if let Some((_, written)) = list.and_then(|list| list.split_once('[')) {
+                    entries.extend(written.split(']').next());
+                    in_brackets = !written.contains(']');
+                }
             }
-            // `--package=name` and `--package name` are the same.
-            let parts = line.trim_end_matches('\\').split([' ', '=']).filter(|word| !word.is_empty());
-            words.extend(parts.take_while(|word| !word.starts_with('#')).map(|word| (word, number)));
+            if let (true, Some(list)) = (in_paths, lists.last_mut()) {
+                for entry in entries.iter().flat_map(|entries| entries.split(',')) {
+                    let folder = entry.trim().trim_matches(['\'', '"']).strip_prefix("crates/").and_then(|entry| entry.strip_suffix("/**"));
+                    if let Some(folder) = folder {
+                        list.entry(folder.to_owned()).or_insert(number);
+                    }
+                }
+            }
+            // Each of `cargo clippy -p a; cargo test -p b` is a command of its own.
+            let (mut quote, mut last, mut escaped) = (None, ' ', false);
+            let mut following = line.chars().skip(1);
+            let ends_a_command = |c: char| {
+                // `2>&1` and `&>log` send the output elsewhere.
+                let redirects = c == '&' && (std::mem::replace(&mut last, c) == '>' || following.clone().next() == Some('>'));
+                last = c;
+                following.next();
+                // A `\` is one itself between single quotes.
+                let skipped = escaped;
+                escaped = !skipped && c == '\\' && quote != Some('\'');
+                if redirects || skipped {
+                    return false;
+                }
+                match quote {
+                    Some(open) if c == open => quote = None,
+                    None if c == '\'' || c == '"' => quote = Some(c),
+                    _ => {}
+                }
+                quote.is_none() && matches!(c, ';' | '&' | '|')
+            };
+            for (at, command) in line.trim_end_matches('\\').split(ends_a_command).enumerate() {
+                if at > 0 {
+                    linted.add_command(&words);
+                    words.clear();
+                }
+                // `--package=name` and `--package name` are the same, and so is a name in quotes.
+                let parts = command.split([' ', '=']).map(|word| word.trim_matches(['\'', '"'])).filter(|word| !word.is_empty());
+                words.extend(parts.map(|word| (word, number)));
+            }
             if !line.ends_with('\\') {
                 linted.add_command(&words);
                 words.clear();

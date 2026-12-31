@@ -18,6 +18,7 @@ mod offset;
 mod pathfinder;
 mod planar;
 mod scanline;
+mod straight;
 mod sweep_axis;
 mod thickness;
 mod trap;

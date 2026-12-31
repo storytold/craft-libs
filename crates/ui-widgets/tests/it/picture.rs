@@ -1,10 +1,10 @@
 //! `Picture`: its SVG source on hostile input, and sizing in device pixels.
 
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::{MemoProps, MemoView, Props as _, Show as _};
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::list::ThumbAspect;
 use craft_ui::runtime::env::Scale;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_frame_memo_runs, trial};
 use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::{Color32, ColorImage, Rect, Shape, Vec2, pos2, vec2};
@@ -436,4 +436,107 @@ fn a_rendered_picture_with_a_higher_priority_is_made_before_the_earlier_asked() 
     jobs.run_next();
     let first = order.lock().expect("the order list").first().copied();
     assert_eq!(first, Some(URGENT), "the urgent picture, asked for last, is made first");
+}
+
+/// The pictures' textures: (size, bytes) of each texture the picture store made.
+fn picture_textures(ctx: &egui::Context) -> Vec<([usize; 2], usize)> {
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    manager.allocated().filter(|(_, meta)| meta.name.contains("picture")).map(|(_, meta)| (meta.size, meta.bytes_used())).collect()
+}
+
+/// One SVG picture holds a texture of its drawn size, not a shared page; at another scale its second size too.
+#[trial]
+fn a_lone_svg_picture_holds_a_texture_of_its_own_size() {
+    let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(132.0, 132.0));
+    let mut fixture = Fixture::new(move |ui| {
+        Picture::svg("Mark", MARK).aspect(ThumbAspect::SQUARE).show_at(ui, rect);
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    assert_eq!(picture_textures(fixture.ctx()), vec![([132, 132], 132 * 132 * 4)], "one texture of the picture's size");
+    fixture.scale(Scale::new(2.0));
+    fixture.settle();
+    let mut sizes: Vec<_> = picture_textures(fixture.ctx()).into_iter().map(|(size, _)| size).collect();
+    sizes.sort();
+    assert_eq!(sizes, vec![[132, 132], [264, 264]], "both sizes in textures of their own");
+}
+
+/// The source of the picture a memoized view keeps.
+#[derive(Clone, Copy, Debug, PartialEq, MemoProps)]
+enum Kept {
+    Image,
+    Sized,
+    Svg,
+    /// From thumbnails, at a priority below a visible picture's.
+    Rendered,
+}
+
+/// The thumbnails `Kept::Rendered` draws from.
+fn kept_thumbnails(ctx: &egui::Context) -> craft_ui::primitives::textures::Thumbnails<u32> {
+    craft_ui::primitives::textures::Thumbnails::in_context(ctx, "kept", craft_ui::primitives::textures::ThumbnailOptions::new())
+}
+
+#[derive(MemoProps)]
+struct KeptProps {
+    source: Kept,
+    /// Off, the view draws nothing, so its next record replaces the one holding the picture.
+    pictured: bool,
+}
+
+fn kept(props: &mut KeptProps, ui: &mut egui::Ui) {
+    let (thumbnails, source) = (kept_thumbnails(ui.ctx()), craft_ui::primitives::FakeThumbSource::new());
+    let picture = match props.source {
+        Kept::Rendered => Picture::rendered("", 0, &thumbnails, &source).priority(craft_ui::primitives::Priority::NEAR),
+        Kept::Image => Picture::new("", 0, image),
+        Kept::Sized => Picture::sized("", 0, |side| ColorImage::filled([side, side], Color32::WHITE)),
+        Kept::Svg => Picture::svg("", MARK),
+    };
+    if props.pictured {
+        picture.show_at(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(16.0, 16.0)));
+    }
+}
+
+/// A settled view replays a picture's shapes without running it: the picture's own texture stays until that record goes,
+/// however many other pictures fill the store, and by a clear of the thumbnails it came from. So for every source a store
+/// holds.
+#[trial]
+fn a_replayed_picture_keeps_its_texture_through_eviction() {
+    let room = Rect::from_min_size(pos2(10.0, 10.0), vec2(16.0, 16.0));
+    for source in [Kept::Image, Kept::Sized, Kept::Svg, Kept::Rendered] {
+        // The first key of the crowd, once there is one.
+        let (pictured, crowded) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(None::<u64>)));
+        let (show, crowd) = (Rc::clone(&pictured), Rc::clone(&crowded));
+        let mut fixture = Fixture::new(move |ui| {
+            MemoView::new("kept", KeptProps { source, pictured: show.get() }, kept).show(ui);
+            if let Some(first) = crowd.get() {
+                // More pictures than the store's entry budget, all in view.
+                for key in first..first + 600 {
+                    Picture::new("", key, image).show_at(ui, room.translate(vec2(40.0, 0.0)));
+                }
+                kept_thumbnails(ui.ctx()).cache().clear(ui.ctx());
+            }
+        });
+        audit_replays(fixture.ctx(), false);
+        fixture.settle();
+        let drawn = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && room.expand(0.5).contains_rect(mesh.calc_bounds()) => {
+                Some(mesh.texture_id)
+            }
+            _ => None,
+        });
+        let texture = drawn.expect("the recorded picture draws a textured mesh");
+        fixture.idle(3);
+        crowded.set(Some(1));
+        fixture.idle(3);
+        let runs = last_frame_memo_runs(fixture.ctx());
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "{source:?}: the view replays: {runs:?}");
+        let allocated = |ctx: &egui::Context| ctx.tex_manager().read().meta(texture).is_some();
+        assert!(allocated(fixture.ctx()), "{source:?}: the replayed picture's texture is still allocated");
+        pictured.set(false);
+        fixture.idle(3);
+        // Each replay marked the entry seen, so it goes with the next pictures past the budget.
+        crowded.set(Some(1000));
+        fixture.idle(3);
+        assert!(!allocated(fixture.ctx()), "{source:?}: the evicted texture is freed once the record is gone");
+    }
 }
