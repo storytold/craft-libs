@@ -83,15 +83,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `craft-guard` is a new crate. It works out how much memory a job may use before anything is loaded, and runs work in a
   process of its own, which it ends when the process uses too much memory, gives nothing for too long or takes too much
-  time. It runs on Linux, macOS and Windows.
+  time. It runs on Linux, macOS and Windows. `work` reports a success only after the function that writes the input has
+  returned, and gives its error.
 - `craft-model-store` is a new crate. It keeps a private folder for each AI model of a program, and downloads models in a
   worker process, with the size and SHA-256 of each file checked before the model takes its place. A download that was cut
-  off goes on from where it stopped.
+  off goes on from where it stopped. A new download of a model waits while an install or a removal of it is under way.
 - `craft` has them as the features `guard` and `model-store`.
 - `craft-memory` gives the installed memory with `installed` and the memory of another process with `held_by`. On Linux it
   also reads the memory of a program whose name is not UTF-8.
 - `craft-owner-only` has `create_private_dir_where_kept`, `create_private_dir_all_where_kept` and
-  `restrict_to_owner_where_kept` on Linux and other Unix systems too.
+  `restrict_to_owner_where_kept` on Linux and other Unix systems too. They only set the mode there, so an NFSv4 entry
+  for a named user can stay, as on ZFS on FreeBSD with `aclmode=passthrough`.
 - `craft-win32` has `job::MemoryJob`, which limits the memory of a child process, and `disk::free_space`. `craft-appkit` has
   `process::memory_footprint`. `craft-naming` makes `is_device_name` public.
 
@@ -108,7 +110,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A store does not move aside a good file that another process has just written in place of a damaged one.
 - `SettingsFiles::replace_damaged` keeps the damaged file in place until the new one is written, so a save that fails or is
   interrupted leaves a file that the next start restores. The default moves the file aside and then writes, as before.
-- craft-theme-editor keeps the theme drafts of a window when the settings file is found blank while the app runs.
+- craft-theme-editor keeps the theme drafts of a window when the settings file is found blank while the app runs. The last
+  draft that is discarded then does not come back from the backup at the next start.
 - craft-font-marks reads the backup of a font library file that is blank or damaged.
 
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
@@ -258,7 +261,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The crash log of a day is at most two files of 512 KiB, `crash-<day>.log` and `crash-<day>.1.log` with the entries
   before it. Cleanup runs in `logs::crash::install` and with the first entry in a day's file. It removes files more
   than a week away and cuts longer files down to their latest entries. The files of the nearest other day with an
-  entry stay at any age.
+  entry stay at any age. An entry that another process writes to a file while it is cut down stays too.
+- `logs::AppLogger::hand_over` keeps `<app>.log` when the lock that marks it as still written cannot be taken, and the new
+  instance then writes a log of its own. A start that cannot move that lock with the log leaves the log in place and
+  gives an error. Before, `log_paths` could list the log of a run that went on as an earlier one.
 - Panics that take turns are reported once a minute each, for up to 32 different panics. A panic is reported again on a
   new day.
 - The paths in a panic's message are replaced by `<path>` in the crash log, the log, `take_last` and `Panicked::message`.
