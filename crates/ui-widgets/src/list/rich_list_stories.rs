@@ -44,15 +44,12 @@ fn message(at: usize) -> RowPlan {
     let mut blocks = match at % 5 {
         0 => vec![card(OWN, Some(360.0), vec![text("Can the list hold a hundred thousand messages?")])],
         1 => vec![
-            PlanBlock::Text(TextSpec::spans(vec![
-                span("It can. See ", 0),
-                span("how rows are measured", LINK),
-                span(" for the ", 0),
-                span("details", FOUND),
-                span(".", 0),
-            ])),
+            PlanBlock::Text(TextSpec::spans(vec![span("It can, and each ", 0), span("message", FOUND), span(" has its exact height.", 0)])),
+            PlanBlock::Gap(4.0),
+            // By itself: within a line a link lies where the words of its language put it, in either direction of the interface.
+            PlanBlock::Text(TextSpec::spans(vec![span("How rows are measured", LINK)])),
             PlanBlock::Gap(8.0),
-            text(&prose.repeat(3)),
+            text(&prose.repeat(2)),
         ],
         2 => vec![
             PlanBlock::Text(TextSpec::spans(vec![span("Ran 3 commands", MUTED)]).role(TypeRole::Caption)),
@@ -152,8 +149,7 @@ fn list(ui: &mut Ui, data: &mut StoryData, count: usize, start: fn() -> RichList
         .empty("No messages")
         .select(SelectMode::Multi)
         .selection(data.bind("selection", Selection::<usize>::default()))
-        // A link lies where its words do, which is no reflection in a right-to-left interface: the rows' own story has it.
-        .show_rows(ui, &Messages::new(count), |_, row| dress(row).spans(|_| SpanPaint::new()));
+        .show_rows(ui, &Messages::new(count), |_, row| dress(row));
     *data.note("state", RichListState::new()) = state;
     out.into()
 }

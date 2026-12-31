@@ -172,10 +172,6 @@ type Slots<'r> = Box<dyn FnMut(&mut PaintUi<'_>, PlanSlot) + 'r>;
 /// by a click. Assistive technology reads the texts as the row's name, after its label if it has one, and a link
 /// as a link in the row.
 #[derive(crate::contract::Component, crate::contract::Props)]
-#[component(exempt(
-    case = "rtl",
-    reason = "A link lies where its words lie in the text. A Latin text runs left to right in a right-to-left interface too, so its links are no reflection; the cards, chips and slots are, as plan_row trials check."
-))]
 pub struct PlanRow<'r> {
     #[common]
     common: Common,

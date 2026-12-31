@@ -152,8 +152,8 @@ struct Spent {
 /// - An entry near the view has another key, or changed places with one near it.
 ///
 /// After any other change the list is brought in line, when the view comes near a row that is not the one of the source, with
-/// one pass over the keys of all entries: 0.1 s for a million. [`splice`](ListWindow::splice) on [`list_mut`](Self::list_mut)
-/// saves that pass.
+/// one pass over the keys of all entries, in that frame. [`splice`](ListWindow::splice) on [`list_mut`](Self::list_mut) saves
+/// that pass.
 ///
 /// The keys of the source must be unique: of two entries with the same key the list has only the first, and shows others at
 /// the wrong places.
