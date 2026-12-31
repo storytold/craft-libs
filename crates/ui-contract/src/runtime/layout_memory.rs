@@ -280,6 +280,9 @@ struct Draft {
 enum Undo {
     /// The record under the id, before the draft's emit replaced it.
     Record(Id, Option<Found>),
+    /// What a recalled record stands for (`recall_handed`), before the draft's emit took its place.
+    #[cfg(feature = "testing")]
+    Recalled(Id, Option<Found>),
     /// The body's kept and served transcripts, before the draft's run of the body replaced them.
     Kept(Id, Option<Kept>, Option<Arc<Transcript>>),
     /// The draft added an alias to the body's kept transcript.
@@ -383,6 +386,9 @@ pub(crate) struct Entries {
     /// By kind, the size the blocks of that kind recorded last (`typical`).
     typical: IdMap<Typical>,
     measured: IdMap<Found>,
+    /// What each record of `recall_handed` replaced, while the run that reads it goes on and has not written its own.
+    #[cfg(feature = "testing")]
+    recalled: IdMap<Option<Found>>,
     kept: IdMap<Kept>,
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
     served: IdMap<Arc<Transcript>>,
@@ -618,6 +624,8 @@ impl Entries {
                     Some(found) => drop(self.measured.insert(id, found)),
                     None => drop(self.measured.remove(&id)),
                 },
+                #[cfg(feature = "testing")]
+                Undo::Recalled(id, before) => drop(self.recalled.insert(id, before)),
                 Undo::Kept(body, kept, served) => {
                     match kept {
                         Some(kept) => drop(self.kept.insert(body, kept)),
@@ -1066,6 +1074,43 @@ pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
     }
 }
 
+/// Gives this pass the texts and widths of `handed`, what a memoized view's last sizing run handed forward, where the
+/// pass holds none under their ids: a pass that takes a kept transcript of the body around the view does not run the
+/// view's sizing run, and the run that the replay audit compares with the view's replay reads them. Returns their ids
+/// for [`forget_recalled`], since a replay gives the pass none of them.
+#[cfg(feature = "testing")]
+pub(crate) fn recall_handed(ctx: &Context, handed: &Handed) -> Vec<Id> {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        let mut recalled = Vec::new();
+        // The last record under an id stands, as it does after the sizing run.
+        for handing in handed.handings.iter().rev() {
+            if let Handing::Record(id, recorded @ (Recorded::Text(_) | Recorded::Width(_))) = handing
+                && memory.measured.get(id).is_none_or(|found| found.pass != moment.pass)
+            {
+                let last = memory.measured.insert(*id, Found { pass: moment.pass, recorded: recorded.clone(), kept: None });
+                memory.recalled.insert(*id, last);
+                recalled.push(*id);
+            }
+        }
+        recalled
+    })
+}
+
+/// Takes the records `recalled` by [`recall_handed`] back after the run that read them, except those the run wrote.
+#[cfg(feature = "testing")]
+pub(crate) fn forget_recalled(ctx: &Context, recalled: &[Id]) {
+    with(ctx, &Moment::of(ctx), |memory| {
+        for id in recalled {
+            match memory.recalled.remove(id) {
+                Some(Some(last)) => drop(memory.measured.insert(*id, last)),
+                Some(None) => drop(memory.measured.remove(id)),
+                None => {}
+            }
+        }
+    });
+}
+
 fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
     let moment = Moment::of(ctx);
     let pass = moment.pass;
@@ -1087,6 +1132,12 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
             handing.push(Handing::Record(id, recorded.clone()));
         }
         let last = memory.measured.insert(id, Found { pass, recorded: recorded.clone(), kept: None });
+        #[cfg(feature = "testing")]
+        if let Some(before) = memory.recalled.remove(&id)
+            && let Some(draft) = memory.drafts.last_mut()
+        {
+            draft.undo.push(Undo::Recalled(id, before));
+        }
         // A run of a hole (`Kept::holes`) may write a record more than once (a row's first sweep, then its second): the
         // last records of the whole run are checked against the transcript around it when it ends (`check_hole`).
         let in_hole = memory.measuring.iter().any(|open| matches!(open, Open::Body { id, .. } if memory.holes.contains_key(id)));
@@ -1955,15 +2006,15 @@ pub(crate) fn measures_afresh(ctx: &Context) -> bool {
     with(ctx, &Moment::of(ctx), |memory| memory.afresh > 0)
 }
 
-#[cfg(test)]
-#[test]
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn measuring_afresh_restores_the_outer_scope_after_unwinding() {
     let ctx = Context::default();
     let depth = || with(&ctx, &Moment::of(&ctx), |memory| memory.afresh);
     measuring_afresh(&ctx, || {
         assert_eq!(depth(), 1);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            measuring_afresh(&ctx, || panic!("measurement interrupted"));
+            measuring_afresh(&ctx, || std::panic::resume_unwind(Box::new("measurement interrupted")));
         }));
         assert!(unwound.is_err());
         assert_eq!(depth(), 1);
@@ -2587,6 +2638,7 @@ pub(crate) mod guard {
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewChildren", "view children: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
+        ("layout::body::HeldCells", "held cells: opened and closed by each measuring sweep of the grid's cells"),
         (
             "layout::body::LineBreaks",
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",

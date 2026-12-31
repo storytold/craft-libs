@@ -1358,6 +1358,22 @@ fn refused_swatches_leave_the_earlier_pick_and_its_values() {
     assert_eq!(dialog.picked_swatch(), Some(swatch));
 }
 
+/// Model values that are no numbers do not count as an edit of the color on the frames after the pick.
+#[trial]
+fn a_swatch_whose_values_are_no_numbers_stays_picked() {
+    let values = ModelValues::new("cmyk", &[f32::NAN, 20.0, 30.0, 40.0]);
+    let (dialogs, mut fixture) = swatch_picker_with(|dialog| dialog.swatch_values(move |_| Some(values)));
+    let cell = fixture.by_label("Blue B").expect("the swatch view shows Blue B");
+    fixture.click(&cell).idle(4);
+    let (picked, current) = {
+        let host = dialogs.borrow();
+        let dialog = host.get::<ColorPickerDialog>().expect("the picker");
+        (dialog.picked_swatch(), dialog.current().map(|picked| (picked.color, picked.model)))
+    };
+    assert_eq!(picked, Some(PickedSwatch::new(1, 1)));
+    assert_eq!(current, Some((SWATCH_BLUE, None)));
+}
+
 #[trial]
 fn swatch_clicks_apply_the_bounded_working_rgb_model() {
     use craft_theme::FloatRgbModel;

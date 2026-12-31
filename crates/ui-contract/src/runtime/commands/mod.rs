@@ -219,6 +219,9 @@ pub struct Fired {
     /// key or a modifier change. The release of a momentary or tool command carries what its press did. `false` for the
     /// key's other bindings, a tap that settles a wait among them, and for the other sources.
     pub from_hold: bool,
+    /// The key chord that matched the shortcut, when the dispatcher knows it. For a tap or hold settled by
+    /// a different key or by a timer, this is the chord that started the wait.
+    pub shortcut_chord: Option<Chord>,
     /// The input time, in seconds of egui's input clock, of the event that fired it: for a key, when its press or
     /// release arrived, also when the runtime held the event back to a later frame; the pass time for the other
     /// sources. A key's hold is the time between its press and its release, however late a frame runs them.
@@ -251,6 +254,7 @@ impl Fired {
             cycle: false,
             alt_variant: false,
             from_hold: false,
+            shortcut_chord: None,
             time,
             mods: craft_keymap::Mods::NONE,
             place: None,
@@ -417,6 +421,8 @@ pub struct ResolvedCommand {
     pub chord: Option<Chord>,
     /// `chord` as the platform writes it, from the table the keymap builds with its bindings.
     pub chord_text: Option<Arc<str>>,
+    /// Every chord a tooltip lists: the single-press bindings that run the command, `chord` first ([`chords`]).
+    pub chords: Arc<[Chord]>,
     /// The state ANDed with the gate, the modal rule and the instance's liveness.
     pub enabled: bool,
     /// The checked state of a toggle or radio command.
@@ -878,6 +884,12 @@ pub fn chord(ctx: &Context, command: &CommandRef) -> Option<Chord> {
     board::chord(ctx, command)
 }
 
+/// Every chord a tooltip lists for `command`: its single-press bindings in the runtime's keymap that run it, by the
+/// rule of [`chord`], which is the first of them. [`ResolvedCommand::chords`] is the same. Empty before the first frame.
+pub fn chords(ctx: &Context, command: &CommandRef) -> Arc<[Chord]> {
+    board::chords(ctx, command)
+}
+
 /// The command a key `chord` belongs to for a surface that takes it whatever has focus, such as a system menu item:
 /// the command a press runs with no panel focused, else one that binds it in a panel or context scope. `None` before
 /// the first frame.
@@ -1110,7 +1122,14 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
 }
 
 /// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3),
-/// with whether a hold binding fired it (`Fired::from_hold`).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
-    board::fall_through(ctx, command, place, from_hold);
+/// with its shortcut origin.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, origin: EditOrigin) {
+    board::fall_through(ctx, command, place, origin);
+}
+
+/// Keyboard binding information retained while an edit command is offered to the focused part.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EditOrigin {
+    pub(crate) from_hold: bool,
+    pub(crate) shortcut_chord: Option<Chord>,
 }

@@ -34,6 +34,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
 | `patches/26-free-written-chunks.patch` | Each chunk is freed once it is written to the file | `chunk_container.rs`, `pdf.rs` |
 | `patches/27-device-n-registration.patch` | DeviceN colors that hold registration | `graphics/{color,device_n,shading_function}.rs` |
+| `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -610,3 +611,12 @@ Tests: `crates/pdf/tests/print_color.rs` (`a_registration_space_has_no_nchannel_
 `registration_shows_as_its_tint_of_the_process_inks`).
 
 Dropping the patch: remove it once Krilla has DeviceN colors with registration.
+
+## 28: PNG palettes that end inside a color
+
+`png` 0.18 panics when it expands a palette that ends inside a color. `Image::from_png` returns an error for an indexed PNG with such a palette, so the
+deferred decoder and the bitmap glyphs of a font don't get to it.
+
+Test: `a_png_with_a_cut_palette_is_refused` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once the `png` release Krilla uses returns an error.

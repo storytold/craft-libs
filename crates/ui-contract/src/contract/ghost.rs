@@ -204,6 +204,8 @@ pub fn painter(ctx: &Context) -> egui::Painter {
 /// the region's over it. Otherwise its ring paints on the region's layer clipped to the region, under the panels,
 /// menus and dialogs above it, and the window takes its marks as a too large tip's.
 ///
+/// The rings round a tool's own pointer are a tip outline too, and that pointer is their mark.
+///
 /// With [`cursor::BrushTipMarks::WithRing`] the window takes no marks: both cases paint the whole tip in one place, with
 /// the marks it asks for. Only a pointer that has itself left the region (a drag onto a panel) still gives the window the
 /// marks, since the region would clip them away.
@@ -213,21 +215,34 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
     // The hand stays open while the primary button pans; it closes only for a middle-button pan.
     let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::MIDDLE);
-    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
+    // The tool's own pointer, inside the rings of its brush where it has them.
+    let (ringed, own) = match &cursor {
+        PaintedCursor::Ringed { pointer, .. } => (true, &**pointer),
+        other => (false, other),
+    };
+    let tip = ringed || matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let compact = is_compact(env, &cursor);
     // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit
     // makes an `NSImage` as many points wide as the image has pixels.
     let tool_scale = if tip || compact { cursor::WindowsToolCursorScale::Continuous } else { env.get() };
     let target = cursor::image_target(ctx, tool_scale).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
-    // follows it.
-    let factor = if tip { 1.0 } else { cursor::art_scale(ctx) };
+    // follows it, the pointer inside the rings of its brush too.
+    let factor = if tip && !ringed { 1.0 } else { cursor::art_scale(ctx) };
+    // The rings need the window's exact scale; the pointer inside them keeps the size its own tool cursor scale gives it.
+    let factor = match target.filter(|_| ringed && !compact).zip(cursor::image_target(ctx, env.get())) {
+        Some((target, alone)) => factor * alone.scale / target.scale,
+        None => factor,
+    };
     let pixels_per_point = ctx.pixels_per_point();
-    let whole = sized_art(env, &cursor, closed, factor, target.map_or(pixels_per_point, |target| target.scale));
+    let image_scale = target.map_or(pixels_per_point, |target| target.scale);
+    let whole = sized_art(env, &cursor, closed, factor, image_scale);
+    // A tip without its ring: the centre cross and badge, a small tip's arms or a tool's own pointer.
+    let marks = |scale: f32| if ringed { sized_art(env, own, closed, factor, scale) } else { pointer_art(env, &cursor, closed, true) };
     let confined = cursor::current_region(ctx).filter(|region| tip && !shows_whole(ctx, region, &whole, at));
     let ring = |painter: &egui::Painter| {
-        // The ring pass paints the rings alone: a small tip's arms, like a ring's centre cross and badge, stay with the
-        // marks.
+        // The ring pass paints the rings alone: a small tip's arms and a tool's own pointer, like a ring's centre cross and
+        // badge, stay with the marks.
         let rings = match &cursor {
             PaintedCursor::SmallTip { rings, weight, tone, .. } => PaintedCursor::outline(rings.clone()).weighted(*weight).toned(*tone),
             other => other.clone().marked(false, None),
@@ -245,27 +260,22 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
         }
-        if tip && !with_ring && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
+        if tip && !with_ring && cursor::show_image(ctx, &marks(target.scale), target) {
             ring(painter);
             return;
         }
     }
+    // Keep the compact art and the anchor badge's cutout aligned to the same device pixels as the window image.
+    let aligned = compact || matches!(own, PaintedCursor::AnchorSelection { .. });
+    let whole = if aligned && image_scale != pixels_per_point { sized_art(env, &cursor, closed, factor, pixels_per_point) } else { whole };
+    let hotspot = if aligned { pixel_center(at, pixels_per_point) } else { at };
     match confined {
-        Some(region) if with_ring => paint_in_region(ctx, region, &whole, at),
+        Some(region) if with_ring => paint_in_region(ctx, region, &whole, hotspot),
         Some(_) => {
             ring(painter);
-            pointer_art(env, &cursor, closed, true).paint(painter, at);
+            marks(pixels_per_point).paint(painter, hotspot);
         }
-        // Keep the compact art and the anchor badge's cutout aligned to the same device pixels as the window image.
-        None if compact || matches!(cursor, PaintedCursor::AnchorSelection { .. }) => {
-            let whole = if target.is_some_and(|target| target.scale != pixels_per_point) {
-                sized_art(env, &cursor, closed, factor, pixels_per_point)
-            } else {
-                whole
-            };
-            whole.paint(painter, pixel_center(at, pixels_per_point));
-        }
-        None => whole.paint(painter, at),
+        None => whole.paint(painter, hotspot),
     }
 }
 

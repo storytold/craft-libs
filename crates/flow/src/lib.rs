@@ -565,6 +565,45 @@ mod tests {
         // The next section and a list gone back to have headers of their own.
         assert_eq!(members(&[Num(0, 72.0), Last(0, 36.0), Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
         assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Item(0, 72.0), Item(0, 36.0), Num(0, 36.0)]), [None, Some(0), Some(0)]);
+        // An item further out ended the deeper list before it: the header of the next one isn't compared with it,
+        // also where that comes between another header and its list.
+        assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0)]), [Some(1)]);
+        assert_eq!(members(&[Num(0, 72.0), Num(1, 108.0), Num(0, 72.0), Table, Item(1, 36.0), Num(1, 36.0)]), [Some(1)]);
+        let nested = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 72.0), Item(2, 18.0), Num(2, 18.0), Num(0, 36.0)];
+        assert_eq!(members(&nested), [Some(0), Some(2)]);
+        // The list of the item further out goes on, and so does one before an item deeper yet.
+        assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Item(1, 18.0), Num(0, 72.0), Item(0, 36.0)]), [None, None]);
+        assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0), Item(0, 36.0)]), [Some(1), None]);
+        assert_eq!(members(&[Num(1, 72.0), Num(2, 108.0), Item(1, 18.0)]), [None]);
+        // One without a list of its own is body text, also between another header and its list.
+        let between = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 36.0), Item(2, 54.0), Num(0, 36.0)];
+        assert_eq!(members(&between), [None, None]);
+        // So is one with a paragraph further out before its list.
+        let between = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 72.0), Item(2, 18.0), Item(1, 72.0), Num(2, 18.0), Num(0, 36.0)];
+        assert_eq!(members(&between), [None, None, Some(1)]);
+        // At the text of the ended list it stays where it is, wherever the text of the next one is.
+        let between = [Num(0, 72.0), Table, Item(0, 36.0), Num(2, 108.0), Num(1, 72.0), Item(2, 108.0), Num(2, 144.0), Num(0, 36.0)];
+        assert_eq!(members(&between), [Some(0), Some(2)]);
+        // The header of one level says nothing of a deeper one.
+        let both = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0), Item(2, 54.0)];
+        assert_eq!(members(&both), [Some(1), None]);
+        // One out of a deeper list that ended is body text, also between a header and its list.
+        let between = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Item(2, 54.0), Num(1, 18.0)];
+        assert_eq!(members(&between), [None, None]);
+        assert_eq!(members(&[Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Num(1, 18.0)]), [Some(1)]);
+        // The same of a deeper list that goes on. At its text the paragraph is in it.
+        let between = |left| members(&[Num(1, 72.0), Num(0, 72.0), Num(2, 108.0), Item(1, 18.0), Item(2, left), Num(1, 18.0)]);
+        assert_eq!((between(54.0), between(108.0)), (vec![None, None], vec![Some(1), Some(2)]));
+        // A title is no header: the lists before it end, also when a list of its level follows.
+        assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Title(1), Num(1, 0.0), Item(0, 36.0)]), [Some(0)]);
+        // Paragraphs that change between two indents each look for their list, with the lists before them and past those.
+        let rows = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Item(1, 18.0), Item(1, 18.0), Item(1, 36.0), Item(1, 36.0), Num(1, 72.0)];
+        assert_eq!(members(&rows), [None; 4]);
+        // After a table nothing is left of the deeper list.
+        let after = [Num(1, 72.0), Num(2, 108.0), Num(0, 72.0), Table, Item(1, 18.0), Item(2, 54.0), Num(1, 18.0)];
+        assert_eq!(members(&after), [Some(1), Some(2)]);
+        // Without a list that follows it was moved out, also past other items further out.
+        assert_eq!(members(&[Num(1, 72.0), Num(0, 72.0), Num(0, 72.0), Item(1, 18.0)]), [None]);
         // A numbered paragraph or a title after them starts over.
         assert_eq!(members(&[Num(1, 108.0), Item(1, 0.0), Num(0, 36.0), Item(1, 72.0)]), [None, Some(1)]);
         assert_eq!(members(&[Num(0, 72.0), Title(0), Item(0, 36.0)]), [Some(0)]);

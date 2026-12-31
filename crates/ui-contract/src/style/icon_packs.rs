@@ -119,6 +119,8 @@ pub struct Icons {
     pub pack: Option<Arc<IconPack>>,
     /// The icons the app added, with the mode that picks their drawings; `None` when it added none.
     pub(crate) added: Option<(Arc<AddedIcons>, Mode)>,
+    /// The app's own icons in place of shared ones.
+    pub(crate) own: OwnLists,
 }
 
 impl Icons {
@@ -126,5 +128,21 @@ impl Icons {
     pub(crate) fn added_drawing(&self, name: &str) -> Option<&Arc<AddedDrawing>> {
         let (added, mode) = self.added.as_ref()?;
         added.drawing(name, *mode)
+    }
+}
+
+/// The lists of an app's own icons that apply in a place. For a shared icon the lists of `scopes` go before the icons the
+/// theme names, and those of `app` after them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OwnLists {
+    /// The lists for the whole app (`Looks::own_icons`), in the order it gave them. A later one goes first.
+    pub(crate) app: Arc<[&'static super::OwnIcons]>,
+    /// The lists of the scopes around the place, outermost first.
+    pub(crate) scopes: Vec<&'static super::OwnIcons>,
+}
+
+impl OwnLists {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.app.is_empty() && self.scopes.is_empty()
     }
 }

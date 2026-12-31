@@ -24,7 +24,7 @@ pub(crate) fn resolve_anchor(
     own_to_screen: egui::emath::TSTransform,
 ) -> Rect {
     if let Some(first) = &overlay.opener {
-        let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));
+        let (opener, opening) = first.active(ctx, id, stored_opening(ctx, id, overlay, exiting));
         let to_screen = areas::layer_to_screen(ctx, opener.layer);
         return match opener_anchor(opener, opening, &overlay.place) {
             Anchor::Rect(rect) | Anchor::Corner(rect, _) => to_screen * rect,
@@ -52,9 +52,9 @@ fn parent_rect(ctx: &Context) -> Option<Rect> {
 
 /// The overlay with the place's anchor that of the opener that opened it, for the anchors the host reads from the
 /// place (`Pointer`, `Corner`, `Parent`).
-pub(super) fn opened_overlay(ctx: &Context, overlay: &Overlay, stored: Option<Opening>) -> Option<(Overlay, Opening)> {
+pub(super) fn opened_overlay(ctx: &Context, id: Id, overlay: &Overlay, stored: Option<Opening>) -> Option<(Overlay, Opening)> {
     let first = overlay.opener.as_ref()?;
-    let (opener, opening) = first.active(ctx, stored);
+    let (opener, opening) = first.active(ctx, id, stored);
     let mut resolved = overlay.clone();
     if let Place::Anchored { anchor, .. } = &mut resolved.place {
         *anchor = opener_anchor(opener, opening, &overlay.place);
@@ -67,7 +67,7 @@ pub(super) fn opened_overlay(ctx: &Context, overlay: &Overlay, stored: Option<Op
 /// the control that opened it. No other overlay
 /// covers its anchor: a tooltip or a popover at the pointer stays off it, unless its place asks for it
 /// ([`Place::covering_anchor`]). `stored` is the opening the layer decided.
-pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Opening>) -> bool {
+pub(super) fn layer_covers_anchor(ctx: &Context, id: Id, overlay: &Overlay, stored: Option<Opening>) -> bool {
     if matches!(overlay.place, Place::Anchored { covers: true, .. }) {
         return true;
     }
@@ -76,7 +76,7 @@ pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Opti
     }
     let (anchor, requested) = match &overlay.opener {
         Some(first) => {
-            let (opener, opening) = first.active(ctx, stored);
+            let (opener, opening) = first.active(ctx, id, stored);
             (opener_anchor(opener, opening, &overlay.place), opener.anchor.is_none() && matches!(opening, Opening::At(_)))
         }
         None => match &overlay.place {
@@ -258,8 +258,8 @@ pub(crate) fn measuring_room(
 ) -> Option<egui::Vec2> {
     let memory = shown_memory(ctx, id, overlay, exiting).unwrap_or_default();
     let stored = memory.opening;
-    let covers = layer_covers_anchor(ctx, overlay, stored);
-    let opened = opened_overlay(ctx, overlay, stored);
+    let covers = layer_covers_anchor(ctx, id, overlay, stored);
+    let opened = opened_overlay(ctx, id, overlay, stored);
     let overlay = opened.as_ref().map_or(overlay, |(overlay, _)| overlay);
     if !matches!(overlay.place, Place::Anchored { .. }) {
         return None;

@@ -105,7 +105,8 @@ const INLINE_SAMPLE: f32 = 340.0;
 /// however little: at their usual widths the fields would stand one under another.
 const INLINE_TOOLBAR: [ColumnWidth; 3] = [ColumnWidth::fill(4.0).giving_way(), ColumnWidth::fill(3.0).giving_way(), ColumnWidth::Fixed(132.0)];
 
-pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCards};
+pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCardStyle, FamilyCards, FamilyCardsStyle};
+pub use parts::{ConsentAnswersStyle, FiltersButtonStyle};
 
 craft_ui::words! {
     /// The words of the panel's tabs, filters, toolbar, notes and family cards.

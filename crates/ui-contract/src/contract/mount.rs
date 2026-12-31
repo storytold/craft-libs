@@ -307,7 +307,7 @@ impl Host for LayerHost {
         if let Some(pos) = placement.pos {
             // A float takes the width of an anchor below which it hangs (`Overlay::least_width`). One moved off its
             // opener's panel keeps the least width it had there.
-            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, None).0.on_panel) {
+            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, id, None).0.on_panel) {
                 overlay.min_width = MinWidth::Points(overlay::anchor_floor(&ctx, id, &overlay, self.exiting));
             }
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
@@ -519,7 +519,8 @@ impl Host for ViewportHost {
             let real = !ui.is_sizing_pass();
             let scoped = focus != FocusPolicy::NONE && real;
             if scoped {
-                crate::runtime::focus::push_scope(&ctx, id, focus, None);
+                crate::runtime::focus::push_scope(&ctx, id, focus, window_rules.pane_title(&scoped_env));
+                window_rules.mark_pane(&ctx, id);
             }
             if real {
                 crate::runtime::overlay::begin_layer(&ctx, id, crate::runtime::egui::areas::Tier::Window, false, None);

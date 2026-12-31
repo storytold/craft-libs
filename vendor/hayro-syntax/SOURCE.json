@@ -128,7 +128,7 @@
       "path": "src/data.rs",
       "source_sha256": "c8dc5a157358e024d73e405333ecac01e94ba6880488d5a10b952bd3fc47fd41",
       "source_git_blob": "9d5e2030f8d6dab7167cd2c5d8da36a7e5688c34",
-      "sha256": "83b9c8823d9fe58c0bf8a24e8ce48b2a08b28e26744aa14bc1de72633e41fc5a"
+      "sha256": "f83ef08fc516e58ed3485360d52882c1bcc27b8ea6d6c2f177b3c8be51b2a721"
     },
     {
       "path": "src/filter/ascii_85.rs",
@@ -338,7 +338,7 @@
       "path": "src/xref.rs",
       "source_sha256": "51ffeeb7d4ac035bae2cd5ba9288c180088ae06cdcefe2b29dfeda560a793aa0",
       "source_git_blob": "20e33a410489d42e438a3f2b87d70c7bb8d66eae",
-      "sha256": "7fdf91b70a553eea1c081e154d901752c24f74f23acb81bcc174e48193e40e4f"
+      "sha256": "b4702f308b4588f44e6bb5ce6505dc3a0ed89f41af4d7864c236951f1a73a372"
     },
     {
       "path": "src/decode_limits_tests.rs",

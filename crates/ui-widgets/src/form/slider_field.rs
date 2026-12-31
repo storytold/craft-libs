@@ -4,8 +4,8 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
-    PaintUi, Props as _, Remember as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
+    Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, LabelStyle,
+    MeasureCx, Outcome, PaintUi, Props as _, Remember as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
@@ -15,7 +15,7 @@ use crate::runtime::frame;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
 use crate::runtime::pointer::press_state;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole, grown};
 use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -88,23 +88,59 @@ pub enum FieldDecimals {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SliderFieldStyle {
+    /// The gap between the caption line and the slider under it, the padding around the parts, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The gap between the number field and the slider on one line.
-    inline_gap: f32,
-    /// The height of the caption line.
-    row: f32,
+    pub inline_gap: f32,
+    /// The least height of the caption line, which the slider stands under: a higher number field makes it higher, and so does
+    /// a caption an adjustment of `LabelStyle` made higher.
+    pub row: f32,
     /// The width a caption icon and the gap after it take before a stacked row's caption.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
     caption_icon: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
-    width: f32,
+    pub width: f32,
     /// The width of the number cell at the end of a stacked row's caption line.
+    #[style(closed = "the caption line gives the number field its cell by the same token; a `TokenAdjust` changes both")]
     number: f32,
     /// The least room between a stacked row's caption and its number cell: the widest gap a label can keep to its
     /// control, in a bar (`space.gap.item`) or by the scope's [`LabelGap`](crate::contract::LabelGap).
+    #[style(closed = "the caption line keeps its gap by the same tokens, and this only bounds the row's least width; a `TokenAdjust` changes both")]
     caption_gap: f32,
     /// The width the reset dot and the gap before it take after a stacked row's caption.
+    #[style(closed = "the label keeps the reset dot's room from the same tokens; a `TokenAdjust` changes both")]
     reset_slot: f32,
+    /// The caption's text, which the least width of a stacked row holds.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption: TextLook,
+    /// The room the caption keeps clear at its two sides, together.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_pad: f32,
+    /// The least width of the caption, its sides included.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_least: f32,
+    /// The height of the caption where an adjustment made it higher than the tokens do, else 0.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_height: f32,
+}
+
+/// The height of a caption in `label` where an adjustment made it higher than the tokens do, a line of the label role, else 0
+/// ([`grown`]).
+pub(crate) fn grown_caption(cx: &StyleCx<'_>, label: &LabelStyle) -> f32 {
+    let sizes = &cx.tokens.typography;
+    let metrics = &label.metrics;
+    grown(
+        (label.name.line_height(sizes) + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y),
+        sizes.get(TypeRole::Label).line_height,
+    )
+}
+
+impl SliderFieldStyle {
+    /// The height of the caption line of a stacked row whose number field is `field` high.
+    fn line(&self, field: f32) -> f32 {
+        self.row.max(field).max(self.caption_height)
+    }
 }
 
 /// A caption and number field over a full-width slider, on one value. A drag on the slider, a step key, typing in the field or a
@@ -856,15 +892,20 @@ impl Component for SliderField<'_> {
 
     fn style(cx: &StyleCx<'_>, _: SliderFieldStyleKey) -> SliderFieldStyle {
         let control = cx.control();
+        let label = LabelStyle::caption(cx);
         SliderFieldStyle {
             metrics: Metrics::new().gap(control.gap),
             inline_gap: cx.tokens.space.gap.section,
             row: control.height,
-            caption_icon: control.icon + cx.tokens.space.gap.inline,
+            caption_icon: label.icon + cx.tokens.space.gap.inline,
             width: control.field,
             number: control.number,
             caption_gap: cx.tokens.space.gap.section.max(cx.tokens.space.gap.item).max(cx.tokens.space.gap.inline),
             reset_slot: cx.tokens.space.gap.inline + cx.tokens.size.handle.sm,
+            caption: label.name.clone(),
+            caption_pad: label.metrics.padding.start + label.metrics.padding.end,
+            caption_least: label.metrics.min_size.x,
+            caption_height: grown_caption(cx, &label),
         }
     }
 
@@ -890,8 +931,8 @@ impl Component for SliderField<'_> {
         let shown = shown_of(cx.value());
         let name = parts_name(cx.label(), cx.field_label());
         let look = self.look();
-        let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
-        let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
+        let slider = cx.built_child("slider", look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
+        let field = cx.built_child("field", look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
         // The field is measured at its ideal under any proposal (a label after the control measures it at its least),
         // so every measure records the size `paint` gives it.
         self.field_size = field;
@@ -903,8 +944,9 @@ impl Component for SliderField<'_> {
                 // its least, so the slider ends inside its container instead of past its edge.
                 let icon = if self.caption_icon.is_some() { cx.style.caption_icon } else { 0.0 };
                 let slot = if self.shows_reset_dot(cx.resolved.enabled, cx.resolved.read_only) { cx.style.reset_slot } else { 0.0 };
-                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label)).size().x + slot;
-                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
+                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.caption)).size().x + slot;
+                let caption = (caption + cx.style.caption_pad).max(cx.style.caption_least);
+                let least_slider = cx.built_child("least", look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 // The line gives a number field sized to its content the whole number cell.
                 let least = (caption + cx.style.caption_gap + field.x.max(cx.style.number)).max(least_slider.x);
                 let ideal = slider.x.max(cx.style.width).max(least);
@@ -913,7 +955,7 @@ impl Component for SliderField<'_> {
                     (_, Some(room)) if room.is_finite() => ideal.min(room).max(least),
                     _ => ideal,
                 };
-                Vec2::new(width, cx.style.row.max(field.y) + cx.gap() + slider.y)
+                Vec2::new(width, cx.style.line(field.y) + cx.gap() + slider.y)
             }
         }
     }
@@ -960,11 +1002,11 @@ impl Component for SliderField<'_> {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
-            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
-            SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row.max(self.field_size.y)),
+            SliderFieldLayout::Inline => arrange(cx.content_rect.size(), cx.style.inline_gap, self.field_size),
+            SliderFieldLayout::Stacked => stack(cx.content_rect.size(), cx.style.metrics.gap, cx.style.line(self.field_size.y)),
         };
-        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
-        let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         // The parts are shown in the order they are read, which is their Tab order: the field's line comes first when
         // stacked, and the slider comes before the field on the inline line.
         // The group has no stop, so its tooltip, and with it the reason it is disabled, is carried by the first stop.

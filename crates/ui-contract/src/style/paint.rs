@@ -85,6 +85,11 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     }
 }
 
+/// The one builder of the focus ring, read from `tokens`.
+pub(crate) fn focus_look(tokens: &UiTokens) -> super::FocusLook {
+    super::FocusLook::new(egui::Stroke::new(tokens.stroke.focus, style_color(tokens.color.line.focus).egui()), 0.0)
+}
+
 /// The look of the rules between the parts of a panel: the rule above a header
 /// ([`HeaderRegion::rule_above`](crate::contract::HeaderRegion::rule_above)) and a `Divider`. In bars and menus both keep
 /// `Theme`; an app gives a bar or a tool rail a look of its own with `Bar::rules` and `ToolRail::rules`. An app sets it
@@ -244,7 +249,20 @@ pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
     }
 }
 
-/// A canvas handle's fills and stroke.
+/// The outline of a handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum HandleShape {
+    /// A square.
+    #[default]
+    Square,
+    /// A circle.
+    Circle,
+    /// A square turned 45 degrees.
+    Diamond,
+}
+
+/// A canvas handle's shape, fills and stroke.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct HandleLook {
@@ -256,6 +274,10 @@ pub struct HandleLook {
     pub stroke: StyleColor,
     /// The stroke width.
     pub stroke_width: f32,
+    /// The outline of every handle drawn in this look. `None` keeps the one the component gives each point: a square
+    /// corner, a round direction end. Two marks keep their own: the round ports of a graph node, whose look is no public
+    /// field, and the cross at the start of a text on a path.
+    pub shape: Option<HandleShape>,
 }
 
 pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> HandleLook {
@@ -268,7 +290,7 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
     let fill = Stateful::new(rest)
         .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
         .when(craft_theme::Flags::SELECTED, style_color(c.accent.indicator));
-    HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
+    HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin, shape: None }
 }
 
 /// A colour marker: the mark on a colour field, wheel, disc or gradient line that shows where a colour sits. Its ring
@@ -330,7 +352,7 @@ pub struct ScrollBarLook {
     pub track: Stateful<StyleColor>,
     /// The thumb fill per state.
     pub thumb: Stateful<StyleColor>,
-    /// The bar's thickness: its track, and its thumb at its widest.
+    /// The bar's thickness: its track, the room content leaves for it, and its thumb at its widest.
     pub thickness: f32,
     /// The thumb's thickness per state: thin at rest along the track's outer edge, the bar's thickness under the
     /// pointer or while pressed.
@@ -343,17 +365,31 @@ pub struct ScrollBarLook {
 }
 
 impl ScrollBarLook {
+    /// The room the bar takes across its length: its `thickness`, or 0 where that is negative or not finite.
+    #[doc(hidden)]
+    pub fn lane(&self) -> f32 {
+        if self.thickness.is_finite() { self.thickness.max(0.0) } else { 0.0 }
+    }
+
     /// This look with a round grip at each end of a thumb whose ends zoom, under [`ZoomEnds::Grips`](super::ZoomEnds).
     pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
-        self.grips = (ends == super::ZoomEnds::Grips)
-            .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
-        // Each grip stands in a bar-thick end of the thumb, so a thumb with grips is at least two grips long and half a
-        // grip more: both ends show, with a part of the thumb between them that lights under the pointer.
-        if self.grips.is_some() {
-            self.min_thumb = self.min_thumb.max(2.5 * self.thickness);
-        }
+        self.grips = None;
+        if ends == super::ZoomEnds::Grips { self.with_grips(zoom_grips(tokens)) } else { self }
+    }
+
+    /// This look with `grips` at the thumb's ends. Each grip stands in a bar-thick end of the thumb, so a thumb with
+    /// grips is at least two grips long and half a grip more: both ends show, with a part of the thumb between them that
+    /// lights under the pointer.
+    pub(crate) fn with_grips(mut self, grips: (StyleColor, StyleColor, f32)) -> Self {
+        self.grips = Some(grips);
+        self.min_thumb = self.min_thumb.max(2.5 * self.thickness);
         self
     }
+}
+
+/// The grips of [`ZoomEnds::Grips`](super::ZoomEnds::Grips): ringed in the text ink on the chrome's fill.
+pub(crate) fn zoom_grips(tokens: &UiTokens) -> (StyleColor, StyleColor, f32) {
+    (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick)
 }
 
 /// The shortest a scroll bar's thumb gets along the bar, whatever the bar's kind.
@@ -361,7 +397,7 @@ pub(crate) fn min_thumb(tokens: &UiTokens) -> f32 {
     tokens.size.handle.md * 2.0
 }
 
-/// A scroll area's bar's thickness, the room it takes at its view's edge, at either rest.
+/// The thickness of a scroll area's bar in the theme, which the grip of a table column's edge is as wide as.
 pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
     scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
 }

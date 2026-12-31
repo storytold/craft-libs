@@ -10,7 +10,7 @@ use crate::contract::{
     WordSetCx as _,
 };
 use crate::docking::SplitFramesCx as _;
-use crate::docking::stack::{StackSection, StackSections, section_heights};
+use crate::docking::stack::{StackSection, StackSections};
 use crate::docking::tree::FrameRules;
 use crate::docking::{
     Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
@@ -384,10 +384,10 @@ struct AreaMemory<P> {
     window_floor: u64,
     /// The group that last held key focus, by the panel it showed: the current group when the host names none.
     focused: Option<P>,
-    /// How many passes ran a memoized column ([`Report::column_ran`]). A stepped column's kept height
-    /// ([`Pass::stepped_key`]) follows it, so the column is measured again after a run that may have changed what it
-    /// shows (input reached it, or its version changed).
-    column_runs: u64,
+    /// How many passes ran each memoized column, by its first panel ([`Report::columns_ran`]). A stepped column's kept
+    /// height ([`Pass::stepped_key`]) follows its own count, so the column is measured again after a run that may have
+    /// changed what it shows (input reached it, or its version changed), and not after a run of another column.
+    column_runs: HashMap<PanelKey, u64>,
     /// Whether the config laid the docks over the canvas in the last pass ([`DockConfig::docks_over_canvas`]).
     docks_over: Option<bool>,
 }
@@ -620,7 +620,7 @@ impl<P> Default for AreaMemory<P> {
             ended_drag: None,
             window_floor: 0,
             focused: None,
-            column_runs: 0,
+            column_runs: HashMap::new(),
             docks_over: None,
         }
     }
@@ -774,8 +774,8 @@ struct Report<P> {
     /// Whether the dividers of the docked tree showed over the canvas ([`Pass::over_dividers`]) this pass; `None` when none
     /// showed.
     dividers: Option<bool>,
-    /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
-    column_ran: bool,
+    /// The first panels of the memoized columns that ran this pass rather than replaying ([`column_view`]).
+    columns_ran: Vec<PanelKey>,
     /// The docks and groups that lie over the canvas ([`TreeAt::over`]), each with its frame: the tree lays them out and
     /// the area shows them after the views shown apart from the tree, so they show over the canvas.
     over: Vec<Over>,
@@ -1104,7 +1104,7 @@ struct Scene<'s, P> {
     /// The style of the `Ui` the area was shown in, which the bodies of `PanelSpec::host_body` panels lay out with.
     host_style: &'s HostStyle,
     /// [`AreaMemory::column_runs`] as the pass began.
-    column_runs: u64,
+    column_runs: HashMap<PanelKey, u64>,
     /// The workspace is locked (`DockArea::locked`).
     locked: bool,
 }
@@ -1215,12 +1215,12 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
         match node {
             Node::Tabs { panels, .. } => {
                 let bare = matches!(&panels[..], [only] if self.spec(only).canvas);
-                let strip = if bare { 0.0 } else { self.sizes.strip };
+                let strip = if bare { 0.0 } else { self.sizes.open_strip() };
                 let low = panels.iter().map(least).fold(0.0, f32::max);
                 [low + strip, panels.iter().map(most).fold(low, f32::max) + strip]
             }
             Node::Stack { entries, .. } => {
-                let low = entries.iter().map(|entry| self.sizes.strip + if entry.open { least(&entry.panel) } else { 0.0 }).sum();
+                let low = entries.iter().map(|entry| if entry.open { self.sizes.open_strip() + least(&entry.panel) } else { self.sizes.strip }).sum();
                 [low, f32::INFINITY]
             }
             _ => [0.0, f32::INFINITY],
@@ -1418,7 +1418,7 @@ fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut 
     let cell = view.at.cell;
     // A run of the replay audit stands in for a replay, which leaves the stepped heights as they are.
     if !crate::runtime::in_audit_run(ui.ctx()) {
-        view.pass.report.column_ran = true;
+        view.pass.report.columns_ran.extend(view.column.panels().next().map(PanelKey::of));
     }
     view.pass.column(ui, &view.name, view.column, view.at.clone(), view.id);
     // The column takes no room in flow; the run covers its cell, so the pointer over it runs it again.
@@ -1544,6 +1544,7 @@ struct RevealedDock {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a layer fixed at the revealed dock's rect; the dock's columns in it have their own styles")]
 struct RevealedDockStyle {
     #[style(metrics)]
     metrics: Metrics,
@@ -2223,7 +2224,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         floated: current.floated(),
         rail_footer,
         host_style,
-        column_runs: memory.column_runs,
+        column_runs: memory.column_runs.clone(),
         locked: model.locked,
     };
     let host: RefCell<&mut dyn DockPanels<P>> = RefCell::new(panels);
@@ -2251,7 +2252,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             picks: Vec::new(),
             split: EditEvents::new(),
             dividers: None,
-            column_ran: false,
+            columns_ran: Vec::new(),
             over: Vec::new(),
         },
         dock: id,
@@ -2379,8 +2380,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     pass.fit_icon_drag(ui, body);
     let mut report = pass.report;
-    if report.column_ran {
-        memory.column_runs = memory.column_runs.wrapping_add(1);
+    for first in std::mem::take(&mut report.columns_ran) {
+        let runs = memory.column_runs.entry(first).or_insert(0);
+        *runs = runs.wrapping_add(1);
     }
     let label: Arc<str> = Arc::from(body.words::<DockWords>().move_window.as_str());
     let moved = moved.map(|mut moved| {
@@ -2916,7 +2918,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         StackSection::new(entry.open).height(entry.height).limits(limits.min.y, limits.max.map_or(f32::INFINITY, |max| max.y))
                     })
                     .collect();
-                let heights = section_heights(&sections, rect.height(), scene.sizes.strip);
+                let heights = scene.sizes.section_heights(&sections, rect.height());
                 let shown = StackSections::new(sections).show_at(ui, rect, |ui, inner| {
                     let mut top = rect.top();
                     for (entry, height) in entries.iter().zip(&heights) {
@@ -3419,8 +3421,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let rect = match at {
             GroupRun::At(GroupAt::Measure(width)) => {
                 let scope = measuring.as_ref().unwrap_or(&*ui);
-                let measured =
-                    make(active, look.minimized).measure_in(scope, Proposal::Width(width), |ui, body| panel_body(scene, panels, shown, ui, body));
+                let measured = make(active, look.minimized)
+                    .with_changes(scope)
+                    .measure_in(scope, Proposal::Width(width), |ui, body| panel_body(scene, panels, shown, ui, body));
                 return Some(measured.y);
             }
             GroupRun::Ideal => {
@@ -3431,6 +3434,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let measured = in_room(scope, open, |ui| {
                     make(active, look.minimized)
                         .sizing(Sizing::Content)
+                        .with_changes(ui)
                         .measure_in(ui, Proposal::Ideal, |ui, body| panel_body(scene, panels, shown, ui, body))
                 });
                 return Some(measured.x);
@@ -3489,7 +3493,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                             let id = group.next_id(ui);
                             let open = Rect::from_min_size(rect.min, Vec2::splat(SizeLimits::BOUND));
                             let least = in_room(ui, open, |ui| {
-                                make(active, false).id(id).sizing(Sizing::Content).measure_in(ui, Proposal::Min, |ui, body| {
+                                make(active, false).id(id).sizing(Sizing::Content).with_changes(ui).measure_in(ui, Proposal::Min, |ui, body| {
                                     panel_body(scene, panels, shown, ui, body);
                                 })
                             });
@@ -3559,7 +3563,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let fitted = |ui: &Ui, panel: &P, leaves: &[P]| {
             let at = members.iter().position(|member| member == panel).unwrap_or(active);
             let room = Vec2::new(rect.width(), scene.space.clone().for_window_of(leaves).content_room());
-            let measured = make(at, false).id(output.response.id).measure_in(ui, Proposal::Size(room), |ui, body| {
+            let measured = make(at, false).id(output.response.id).with_changes(ui).measure_in(ui, Proposal::Size(room), |ui, body| {
                 panel_body(scene, panels, &members[at], ui, body);
             });
             Vec2::new(rect.width(), measured.y)
@@ -4553,7 +4557,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
-    /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the area's column runs
+    /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the column's own runs
     /// ([`AreaMemory::column_runs`]), what the scope hands down ([`Env::inherited_key`]), the column's groups and what
     /// it shows ([`Pass::feed_column`]: whether each group shows apart, and the versions of the panels it shows). `None` where one of those panels has no version ([`DockPanels::content`]), where
     /// the active panel of one of its groups is the app's own egui code (`PanelSpec::host_body`: its measure takes the style of the `Ui` the
@@ -4565,7 +4569,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         let mut key = self.area_key(None);
         scene.sizes.key(&mut key);
-        key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
+        let runs = column.panels().next().and_then(|first| scene.column_runs.get(&PanelKey::of(first)));
+        key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), runs));
         key.feed_hash(&Env::of(ui).inherited_key(ui.ctx())?);
         for group in &column.groups {
             let panels: Vec<PanelKey> = group.panels.iter().map(PanelKey::of).collect();
@@ -5132,7 +5137,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let compact = !specs.is_empty() && specs.iter().all(|spec| spec.compact_window);
             let ruled = !scene.config.floating_grip && !compact;
             let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
-            let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
+            let sizes = scene.sizes.titled(named_by_window(scene.config, &window.column) && !scene.config.floating_grip);
+            let os_chrome = os_scale.map_or(sizes, |scale| sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
             let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
             // The window's column lays out as it was measured at that width.
             let bare = self.bare_rail(ui, &window.column, width);
@@ -5140,7 +5146,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 *moving = None;
             }
             let scale = opening.spec.as_ref().and(os_scale);
-            let window_sizes = scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale));
+            let window_sizes = scale.map_or(sizes, |scale| sizes.at_scale(scale));
             let movable = rights.iter().all(|rights| rights.movable);
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.

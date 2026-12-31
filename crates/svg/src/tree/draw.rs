@@ -16,11 +16,12 @@
 //! the layers of its ancestors (which are alive while it is drawn) and nothing else, and each
 //! shared definition is walked once per size class, so the walk is linear in the file.
 //!
-//! The allocation counts were read from resvg 0.45.1 (PhotoCraft's `svg/limits.rs`, where this
-//! comes from). This crate does not depend on resvg; a caller that draws with another version
-//! should treat the byte figures as an estimate with the same shape.
+//! The allocation counts come from PhotoCraft's `svg/limits.rs`, based on resvg 0.45.1.
+//! The `draw` feature uses the version of resvg pinned in Cargo.toml.
 
 use std::collections::HashMap;
+#[cfg(feature = "draw")]
+use std::{collections::HashSet, sync::Arc};
 
 use usvg::Transform;
 
@@ -111,7 +112,8 @@ struct Cx {
 
 /// What a subtree needs, relative to what is alive where it starts. A shared definition is walked
 /// once per transform and size, and every later reference re-checks its profile against where it
-/// is used, so nothing is skipped and the walk stays linear.
+/// is used, so nothing is skipped and the walk stays linear. A mask with a filter in it is walked
+/// once per place too, since how far the filter reaches from the origin depends on that.
 #[derive(Clone, Copy, Default)]
 struct Profile {
     /// Most bytes it holds beyond the incoming live bytes.
@@ -121,6 +123,8 @@ struct Profile {
     patterns: usize,
     images: usize,
     nest: usize,
+    /// Whether it has a filter, or a layer without an area that can hold one.
+    filters: bool,
 }
 
 impl Profile {
@@ -131,6 +135,7 @@ impl Profile {
             patterns: self.patterns.max(o.patterns),
             images: self.images.max(o.images),
             nest: self.nest.max(o.nest),
+            filters: self.filters || o.filters,
         }
     }
 
@@ -143,15 +148,16 @@ impl Profile {
             patterns: self.patterns + levels[1],
             images: self.images + levels[2],
             nest: self.nest + levels[3],
+            filters: self.filters,
         }
     }
 }
 
-/// A shared definition at one linear transform, layer size and clamp.
-type Key = (usize, [u32; 4], u64, u64);
+/// A shared definition at one linear transform, layer size and clamp, and for one with a filter at one place.
+type Key = (usize, [u32; 4], u64, u64, Option<[u32; 2]>);
 
 fn key(ptr: usize, ts: Transform, cx: Cx) -> Key {
-    (ptr, [ts.sx.to_bits(), ts.kx.to_bits(), ts.ky.to_bits(), ts.sy.to_bits()], cx.layer.to_bits(), cx.cap.to_bits())
+    (ptr, [ts.sx.to_bits(), ts.kx.to_bits(), ts.ky.to_bits(), ts.sy.to_bits()], cx.layer.to_bits(), cx.cap.to_bits(), None)
 }
 
 struct Walk {
@@ -161,21 +167,34 @@ struct Walk {
     shared: HashMap<Key, Profile>,
     clips: HashMap<usize, usize>,
     masks: HashMap<usize, usize>,
+    /// Addresses of shared PNG data that passed the palette check during this walk.
+    #[cfg(feature = "draw")]
+    checked_pngs: HashSet<*const Vec<u8>>,
 }
 
 /// Check that drawing `nodes` at `ts` onto a `width × height` pixmap keeps the RGBA8 buffers alive
 /// at once inside `budget` bytes, given `held` bytes already in use (anything the caller keeps;
 /// the target itself is counted here).
+/// With `draw`, also checks the palettes of visible embedded PNGs.
 pub fn check(nodes: &[usvg::Node], ts: Transform, width: u32, height: u32, held: u64, budget: u64) -> Result<(), Refusal> {
     let target = f64::from(width) * f64::from(height);
     let cx = Cx { live: held as f64 + target * 4.0, layer: target, cap: 25.0 * target, depth: 0, patterns: 0, images: 0, nest: 0 };
-    let mut walk = Walk { budget: budget as f64, visited: 0, shared: HashMap::new(), clips: HashMap::new(), masks: HashMap::new() };
+    let mut walk = Walk {
+        budget: budget as f64,
+        visited: 0,
+        shared: HashMap::new(),
+        clips: HashMap::new(),
+        masks: HashMap::new(),
+        #[cfg(feature = "draw")]
+        checked_pngs: HashSet::new(),
+    };
     walk.nodes(nodes, ts, cx).map(|_| ())
 }
 
 /// Draws a complete tree onto a transparent pixmap after checking the peak RGBA allocation.
 /// `held` is caller-owned RGBA storage that remains live during the draw; the target itself is
-/// charged by this function.
+/// charged by this function. A panic in resvg returns an error in builds where panics unwind.
+/// Refuses visible embedded PNGs that fail the palette check.
 #[cfg(feature = "draw")]
 pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u64, budget: u64) -> Result<tiny_skia::Pixmap, Refusal> {
     check_filter_cost(tree, ts, 2_000_000_000, 10_000_000, 200)?;
@@ -191,16 +210,30 @@ pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u
         memory: true,
         message: format!("the {width}×{height} px target pixmap could not be allocated"),
     })?;
-    resvg::render(tree, ts, &mut pixmap.as_mut());
+    caught(|| resvg::render(tree, ts, &mut pixmap.as_mut()))?;
     Ok(pixmap)
 }
 
 /// Draws one node onto `target` after checking the peak RGBA allocation. The node remains in its
-/// parent's coordinate space, matching `resvg::render_node`.
+/// parent's coordinate space, matching `resvg::render_node`. A panic in resvg returns an error in
+/// builds where panics unwind, and `target` may hold a part of the drawing.
+/// Refuses visible embedded PNGs that fail the palette check.
 #[cfg(feature = "draw")]
 pub fn render_node(node: &usvg::Node, ts: Transform, target: &mut tiny_skia::Pixmap, held: u64, budget: u64) -> Result<bool, Refusal> {
     check(std::slice::from_ref(node), ts, target.width(), target.height(), held, budget)?;
-    Ok(resvg::render_node(node, ts, &mut target.as_mut()).is_some())
+    caught(|| resvg::render_node(node, ts, &mut target.as_mut()).is_some())
+}
+
+/// Runs `draw`, with a panic in it as an error. resvg 0.48.1 panics in a lighting, displacement map
+/// or arithmetic composite primitive whose input is not as large as the filter region: a layer that
+/// is rounded to one pixel more, or one that covers the regions of several filters.
+#[cfg(feature = "draw")]
+fn caught<T>(draw: impl FnOnce() -> T) -> Result<T, Refusal> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw)).map_err(|_| Refusal {
+        complex: false,
+        memory: false,
+        message: "the drawing has a part that cannot be drawn, such as a filter".into(),
+    })
 }
 
 /// Refuse a tree whose filters would exceed `max_work` pixel reads, or whose referenced roots
@@ -446,6 +479,20 @@ impl Walk {
     /// resvg draws an embedded SVG on a pixmap the size of the current one, with its own 5 × 5 clamp.
     #[inline(never)]
     fn image(&mut self, image: &usvg::Image, ts: Transform, cx: Cx) -> Result<Profile, Refusal> {
+        if !image.is_visible() {
+            return Ok(Profile::default());
+        }
+        #[cfg(feature = "draw")]
+        if let usvg::ImageKind::PNG(data) = image.kind()
+            && !self.checked_pngs.contains(&Arc::as_ptr(data))
+        {
+            craft_png::check_palette(data).map_err(|error| Refusal {
+                complex: false,
+                memory: false,
+                message: format!("an embedded PNG image failed the palette check ({error})"),
+            })?;
+            self.checked_pngs.insert(Arc::as_ptr(data));
+        }
         let usvg::ImageKind::SVG(tree) = image.kind() else { return Ok(Profile::default()) };
         if cx.images >= MAX_IMAGE_DEPTH {
             return Err(limit("embedded SVG images are nested too deeply", MAX_IMAGE_DEPTH));
@@ -491,7 +538,8 @@ impl Walk {
         if cx.nest >= MAX_NEST {
             return Err(limit("groups are nested too deeply", MAX_NEST));
         }
-        let Some(bb) = g.layer_bounding_box().transform(ts) else { return Ok(Profile::default()) };
+        // At another place, rounding can leave the layer an area, and what is in it can have a filter.
+        let Some(bb) = g.layer_bounding_box().transform(ts) else { return Ok(Profile { filters: true, ..Profile::default() }) };
         let own = px((f64::from(bb.width()).ceil() + 4.0) * (f64::from(bb.height()).ceil() + 4.0)).min(cx.cap);
         let inner = Cx { live: cx.live + own * 4.0, layer: own, depth: cx.depth + 1, nest: cx.nest + 1, ..cx };
         deeper(inner)?;
@@ -512,8 +560,11 @@ impl Walk {
             // The mask content is drawn while this and every earlier link's pixmap and mask are alive.
             let bytes = own * 4.0 + own * 5.0 * link;
             let content = Cx { live: cx.live + bytes, ..inner };
-            let inside =
-                self.shared(key(std::ptr::from_ref(mask) as usize, ts, content), content, |w| w.nodes(mask.root().children(), ts, content))?;
+            let mut key = key(std::ptr::from_ref(mask) as usize, ts, content);
+            if self.shared.get(&key).is_some_and(|known| known.filters) {
+                key.4 = Some([ts.tx.to_bits(), ts.ty.to_bits()]);
+            }
+            let inside = self.shared(key, content, |w| w.nodes(mask.root().children(), ts, content))?;
             profile = profile.max(inside.under(bytes, [1, 0, 0, 1]));
             mask_ref = mask.mask();
             link += 1.0;
@@ -594,7 +645,7 @@ impl Walk {
         if prims > MAX_PRIMITIVES {
             return Err(limit("a filter has too many primitives", MAX_PRIMITIVES));
         }
-        let Some(region) = f.rect().transform(ts) else { return Ok(Profile::default()) };
+        let Some(region) = f.rect().transform(ts) else { return Ok(Profile { filters: true, ..Profile::default() }) };
         let reaches_too_far = |r: usvg::NonZeroRect| [r.left(), r.top(), r.right(), r.bottom()].iter().any(|edge| edge.abs() > MAX_REACH as f32);
         if reaches_too_far(region) || f.primitives().iter().filter_map(|p| p.rect().transform(ts)).any(reaches_too_far) {
             return Err(limit("a filter reaches too far from the origin", MAX_REACH));
@@ -618,7 +669,7 @@ impl Walk {
         let most = f.primitives().iter().map(|p| transient(p.kind())).fold(0.0, f64::max);
         let extra = own * 4.0 + slot * (prims as f64 + most);
         self.need(cx.live + extra, || format!("a filter with {prims} primitives over a region of {} px", region.min(1e18) as u64))?;
-        let mut profile = Profile { extra, ..Profile::default() };
+        let mut profile = Profile { extra, filters: true, ..Profile::default() };
         for (i, primitive) in f.primitives().iter().enumerate() {
             if let Kind::Image(fe) = primitive.kind() {
                 // What an feImage draws sees the results kept so far.
@@ -668,6 +719,35 @@ fn deeper(cx: Cx) -> Result<(), Refusal> {
 
 #[cfg(all(test, feature = "tree-render"))]
 mod decoder_edges;
+
+#[cfg(all(test, feature = "draw"))]
+mod caught_tests {
+    use super::*;
+
+    /// A light on a filter region that is smaller than the layer of the shape.
+    #[test]
+    fn a_filter_that_resvg_cannot_draw_is_an_error() {
+        let light = |second: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="99" height="99">
+                  <filter id="small" x="0" y="0" width="1" height="1"><feDiffuseLighting><feDistantLight elevation="40"/></feDiffuseLighting></filter>
+                  <filter id="large" x="-1" y="-1" width="3" height="3"><feOffset/></filter>
+                  <rect id="r" x="30" y="30" width="30" height="30" filter="url(#small) {second}"/>
+                </svg>"#
+            );
+            usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap()
+        };
+        let mut target = tiny_skia::Pixmap::new(99, 99).unwrap();
+        for (second, drawn) in [("", true), ("url(#large)", false)] {
+            let tree = light(second);
+            let error = render(&tree, Transform::default(), 99, 99, 0, 1 << 30).err();
+            assert_eq!(error.is_none(), drawn, "{error:?}");
+            assert!(!error.is_some_and(|e| e.memory || e.complex));
+            let node = &tree.root().children()[0];
+            assert_eq!(render_node(node, Transform::default(), &mut target, 0, 1 << 30).is_ok(), drawn);
+        }
+    }
+}
 
 #[cfg(test)]
 mod filter_work_tests {
@@ -1000,6 +1080,37 @@ mod filter_region_tests {
             } else {
                 assert_eq!(result.unwrap_err().message, format!("a filter reaches too far from the origin (limit {MAX_REACH})"), "{primitives}");
             }
+        }
+    }
+
+    /// Two groups share a mask whose content has a filter, and one of them is moved too far away for it. Also a third
+    /// group, far enough from the first, is checked at its own place. At the farthest place the filter has no
+    /// area, because rounding takes its width.
+    #[test]
+    fn a_filter_in_a_shared_mask_is_checked_at_each_place() {
+        let (far, farthest) = (600_000_000_u64, 4_000_000_000);
+        for (places, drawn) in [
+            ([0, far, 0], false),
+            ([far, 0, 0], false),
+            ([0, 0, far], false),
+            ([farthest, far, 0], false),
+            ([farthest, 0, 10], true),
+            ([0, 10, 20], true),
+        ] {
+            let groups: String =
+                places.iter().map(|x| format!(r#"<g transform="translate({x} 0)"><rect width="1000" height="100" mask="url(#m)"/></g>"#)).collect();
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><feFlood/></filter>
+                  <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+                    <rect width="100" height="100" filter="url(#f)"/>
+                  </mask>{groups}
+                </svg>"#
+            );
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            let refusal = render(&tree, Transform::default(), 100, 100, 0, 1 << 30).err().map(|refusal| refusal.message);
+            let too_far = format!("a filter reaches too far from the origin (limit {MAX_REACH})");
+            assert_eq!(refusal, (!drawn).then_some(too_far), "{places:?}");
         }
     }
 

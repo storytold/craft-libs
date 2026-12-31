@@ -211,11 +211,24 @@ drawn as it is in every pen mode. Lines and frames take a pattern's average colo
 leaves the invert verbs out (`skipped_records`) and draws the other modes that need a blend opaque
 (`unplayed_raster_ops`).
 
-`CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read,
-with their transfer mode and mask region; other formats are counted in `dropped_images`. An image
-of 2 or 4 bits a pixel needs its color table in the picture, and `rle ` of 1 bit is not read.
-`UncompressedQuickTime` draws the pixel map inside it, placed by its matrix. A matte is not applied
-and is counted in `ignored_clips`.
+`CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza`, `smc `, `8BPS`
+(Planar RGB) and `cvid` (Cinepak) are read, with their transfer mode and mask region; other formats
+are counted in `dropped_images`. `rle ` of 1 bit is not read. The alpha channel of a `raw `, `rle `
+or `8BPS` image of 32 bits a pixel is not used: QuickTime's
+[alpha modes](https://developer.apple.com/documentation/quicktime-file-format/graphics_modes) are
+drawn as a copy and counted in `unplayed_raster_ops`. A `cvid` image without color parts holds
+palette indexes at 8 bits a pixel and gray levels at other depths, and one whose vectors do not code
+every block once is not read. So each of its strips ends on a whole block of four rows, except the
+last, which can end with the image. `UncompressedQuickTime` draws the pixel map inside it, placed by
+its matrix.
+
+A matte weighs the image against what is below it: black shows the image, white hides it, and the
+levels between are the item's alpha
+([CopyDeepMask](https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-168.html)). A colored pixel
+weighs by the mean of its channels, and the drawing is counted in `unplayed_raster_ops`. So is an
+`addPin` or `subPin` drawing that the matte hides in part, which is not held to `OpColor`. A matte that
+cannot be read, does not cover the image's source rectangle, has clear pixels over it, or names a
+part of another size than that rectangle is not applied and is counted in `ignored_clips`.
 
 ## CGM
 

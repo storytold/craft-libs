@@ -366,7 +366,6 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
         let mut leave = false;
         let mut restore = false;
         let layout = env.view().keyboard_layout();
-        let chord_of = |command: &ResolvedCommand| command.chord.as_ref().map(|chord| chord.display_for(os, layout));
         let key_of = |id: &T| {
             groups
                 .iter()
@@ -487,10 +486,7 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                                     let tip = if on_toolbar(toolbar, id, true) { &words.on_toolbar_tip } else { &words.on_toolbar_grouped_tip };
                                     row = row.ink(RowInk::Disabled).trailing_named(words.on_toolbar.clone(), tip.clone());
                                 }
-                                match chord_of(command) {
-                                    Some(chord) => row.trailing(chord),
-                                    None => row,
-                                }
+                                row.trailing_chords(command.chords.iter().map(|chord| (chord.display_for(os, layout), chord.spoken(os))))
                             }
                         });
                         let empty = searchable && !query.trim().is_empty() && count.get() == 0 && no_matches.is_some();
