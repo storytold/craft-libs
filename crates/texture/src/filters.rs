@@ -290,6 +290,62 @@ fn render_plane(
     Ok(Some(Image::from_data(w, h, kind, data, limits)?.with_integer_sampling(true)))
 }
 
+/// A terminal tangent-space normal from the backward height differences at each pixel.
+/// Strength is in texel units. Applications choose any resolution scaling before dispatch.
+#[derive(Clone, Copy, Debug)]
+pub struct NormalOutput {
+    /// Scale applied to the signed horizontal and vertical differences.
+    pub strength: f32,
+    /// Wrap independently at the horizontal and vertical edges.
+    pub repeat: [bool; 2],
+    /// Negate the green component before encoding.
+    pub green_down: bool,
+    /// Preserve input height in alpha. Otherwise the output is opaque.
+    pub height_in_alpha: bool,
+    /// Normalized precision of the final color plane.
+    pub precision: Precision,
+}
+impl NormalOutput {
+    /// CPU reference for an optional terminal normal pass.
+    pub fn evaluate(self, height: &Image, limits: &Limits) -> Result<Option<Image>, ImageError> {
+        self.evaluate_cancellable(height, limits, &|| false)
+    }
+
+    /// Compute the terminal normal with the same cancellation points as the gray passes.
+    pub fn evaluate_cancellable(self, height: &Image, limits: &Limits, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Option<Image>, ImageError> {
+        if !self.strength.is_finite() || !height.is_gray() {
+            return Ok(None);
+        }
+        render_plane(height.width(), height.height(), Kind::Color, limits, cancelled, |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            let h = height.get(x, y, false)[0];
+            self.stored(h, height.get_axes(x - 1, y, self.repeat)[0], height.get_axes(x, y - 1, self.repeat)[0])
+        })
+    }
+    /// Encode a normal from the center, left and upper height samples with the host's exact rounding.
+    pub fn stored(self, h: f32, left: f32, above: f32) -> [f32; 4] {
+        let nx = -(h - left) * self.strength;
+        let ny = (h - above) * self.strength;
+        let len = (nx * nx + ny * ny + 1.0).sqrt();
+        if !len.is_finite() {
+            let x = (f64::from(left) - f64::from(h)) * f64::from(self.strength);
+            let y = (f64::from(h) - f64::from(above)) * f64::from(self.strength);
+            let length = x.hypot(y).hypot(1.0);
+            let y = if self.green_down { -y } else { y };
+            return [
+                (x / length * 0.5 + 0.5) as f32,
+                (y / length * 0.5 + 0.5) as f32,
+                (0.5 / length + 0.5) as f32,
+                if self.height_in_alpha { h } else { 1.0 },
+            ]
+            .map(|v| self.precision.store(v));
+        }
+        let ny = if self.green_down { -ny } else { ny };
+        [nx / len * 0.5 + 0.5, ny / len * 0.5 + 0.5, 1.0 / len * 0.5 + 0.5, if self.height_in_alpha { h } else { 1.0 }]
+            .map(|v| self.precision.store(v))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,61 +402,5 @@ mod tests {
         assert_eq!(im.get(0, 0, false)[0], expected);
         assert_eq!(sample_gray(&a, [-0.25, 0.5], [true, false]), Some(0.0));
         assert_eq!(sample_gray(&a, [-0.25, 0.5], [false, false]), Some(1.0));
-    }
-}
-
-/// A terminal tangent-space normal from the backward height differences at each pixel.
-/// Strength is in texel units. Applications choose any resolution scaling before dispatch.
-#[derive(Clone, Copy, Debug)]
-pub struct NormalOutput {
-    /// Scale applied to the signed horizontal and vertical differences.
-    pub strength: f32,
-    /// Wrap independently at the horizontal and vertical edges.
-    pub repeat: [bool; 2],
-    /// Negate the green component before encoding.
-    pub green_down: bool,
-    /// Preserve input height in alpha. Otherwise the output is opaque.
-    pub height_in_alpha: bool,
-    /// Normalized precision of the final color plane.
-    pub precision: Precision,
-}
-impl NormalOutput {
-    /// CPU reference for an optional terminal normal pass.
-    pub fn evaluate(self, height: &Image, limits: &Limits) -> Result<Option<Image>, ImageError> {
-        self.evaluate_cancellable(height, limits, &|| false)
-    }
-
-    /// Compute the terminal normal with the same cancellation points as the gray passes.
-    pub fn evaluate_cancellable(self, height: &Image, limits: &Limits, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Option<Image>, ImageError> {
-        if !self.strength.is_finite() || !height.is_gray() {
-            return Ok(None);
-        }
-        render_plane(height.width(), height.height(), Kind::Color, limits, cancelled, |x, y| {
-            let (x, y) = (i64::from(x), i64::from(y));
-            let h = height.get(x, y, false)[0];
-            self.stored(h, height.get_axes(x - 1, y, self.repeat)[0], height.get_axes(x, y - 1, self.repeat)[0])
-        })
-    }
-    /// Encode a normal from the center, left and upper height samples with the host's exact rounding.
-    pub fn stored(self, h: f32, left: f32, above: f32) -> [f32; 4] {
-        let nx = -(h - left) * self.strength;
-        let ny = (h - above) * self.strength;
-        let len = (nx * nx + ny * ny + 1.0).sqrt();
-        if !len.is_finite() {
-            let x = (f64::from(left) - f64::from(h)) * f64::from(self.strength);
-            let y = (f64::from(h) - f64::from(above)) * f64::from(self.strength);
-            let length = x.hypot(y).hypot(1.0);
-            let y = if self.green_down { -y } else { y };
-            return [
-                (x / length * 0.5 + 0.5) as f32,
-                (y / length * 0.5 + 0.5) as f32,
-                (0.5 / length + 0.5) as f32,
-                if self.height_in_alpha { h } else { 1.0 },
-            ]
-            .map(|v| self.precision.store(v));
-        }
-        let ny = if self.green_down { -ny } else { ny };
-        [nx / len * 0.5 + 0.5, ny / len * 0.5 + 0.5, 1.0 / len * 0.5 + 0.5, if self.height_in_alpha { h } else { 1.0 }]
-            .map(|v| self.precision.store(v))
     }
 }

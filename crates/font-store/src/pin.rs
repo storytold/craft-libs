@@ -24,15 +24,20 @@ impl IndexPin {
     /// Where a file of the repository at the pinned commit is downloaded from (an index's
     /// `path` or `gz_path`): jsDelivr, then raw GitHub.
     pub fn file_urls(&self, path: &str) -> Vec<String> {
-        let (repo, commit, path) = (self.repo, self.commit, encode_path(path));
-        vec![format!("https://cdn.jsdelivr.net/gh/{repo}@{commit}/{path}"), format!("https://raw.githubusercontent.com/{repo}/{commit}/{path}")]
+        file_urls(self.repo, self.commit, path)
     }
 }
 
-/// The built-in sources of this build: storytold/craft-font-index at `995ef20` (Google Fonts at
-/// google/fonts `45e3d52`, and Noto), the copy `Index::bundled` compiles in.
+/// [`IndexPin::file_urls`] for a repository and commit that aren't compiled in (a signed record's).
+pub(crate) fn file_urls(repo: &str, commit: &str, path: &str) -> Vec<String> {
+    let path = encode_path(path);
+    vec![format!("https://cdn.jsdelivr.net/gh/{repo}@{commit}/{path}"), format!("https://raw.githubusercontent.com/{repo}/{commit}/{path}")]
+}
+
+/// The built-in sources of this build: storytold/craft-font-index at `96acbe2` (Google Fonts at
+/// google/fonts `45e3d52`, Noto, and Craft Fonts, format 1.3), the copy `Index::bundled` compiles in.
 pub const PINNED_INDEX: IndexPin = IndexPin {
     repo: "storytold/craft-font-index",
-    commit: "995ef2000a0159d70da245e22cfa0797a0756ae8",
-    sha256: "743cfb4c57176befe8190108efcba43f315de33e747b15ec8694c0625a14c24f",
+    commit: "96acbe21fe22804645b33ffeeb7e86f97a2d905a",
+    sha256: "f7639737a11e7ee509a1f2d16b2b2c8bac3b0d886060de1efb26299583426143",
 };

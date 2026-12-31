@@ -99,6 +99,12 @@ pub struct GradientFeatherValues {
 
 impl GradientFeatherValues {
     pub fn to_el(&self, id_prefix: &str) -> El {
+        self.to_el_in(id_prefix, "TransparencySetting")
+    }
+
+    /// The setting as a child of `parent` (`TransparencySetting`, `FillTransparencySetting`, ...),
+    /// whose name goes into the stops' ids so the settings of several levels keep unique ids.
+    pub fn to_el_in(&self, id_prefix: &str, parent: &str) -> El {
         let mut element =
             El::new("GradientFeatherSetting").with_attr("Applied", "true").with_attr("Type", if self.radial { "Radial" } else { "Linear" });
         if let Some(value) = self.angle {
@@ -111,7 +117,7 @@ impl GradientFeatherValues {
             element.set_attr("GradientStart", format!("{} {}", crate::value::num(x), crate::value::num(y)));
         }
         for (index, stop) in self.stops.iter().enumerate() {
-            let stop_id = format!("{id_prefix}TransparencySetting1GradientFeatherSetting1OpacityGradientStop{index}");
+            let stop_id = format!("{id_prefix}{parent}1GradientFeatherSetting1OpacityGradientStop{index}");
             element.push(stop.to_el(&stop_id, index > 0));
         }
         element
@@ -384,7 +390,14 @@ pub struct TransparencySetting {
 
 impl TransparencySetting {
     pub fn to_el(&self, id_prefix: &str) -> El {
-        let mut element = El::new("TransparencySetting");
+        self.to_el_named("TransparencySetting", id_prefix)
+    }
+
+    /// The setting written as the element `name`: `TransparencySetting` for the object, or
+    /// `FillTransparencySetting`, `StrokeTransparencySetting` or `ContentTransparencySetting` for
+    /// one part of it. All four hold the same children.
+    pub fn to_el_named(&self, name: &str, id_prefix: &str) -> El {
+        let mut element = El::new(name);
         if self.blend_mode.is_some() || self.opacity.is_some() {
             let mut blending = El::new("BlendingSetting");
             if let Some(value) = &self.blend_mode {
@@ -420,7 +433,7 @@ impl TransparencySetting {
             element.push(effect.to_el());
         }
         if let Some(effect) = &self.gradient_feather {
-            element.push(effect.to_el(id_prefix));
+            element.push(effect.to_el_in(id_prefix, name));
         }
         element
     }
@@ -491,6 +504,40 @@ impl TransparencySetting {
             inner_glow: child("InnerGlowSetting").map(|el| InnerGlowValues::from_values(&Values::of(el))),
             bevel_and_emboss: child("BevelAndEmbossSetting").map(|el| BevelAndEmbossValues::from_values(&Values::of(el))),
             satin: child("SatinSetting").map(|el| SatinValues::from_values(&Values::of(el))),
+        }
+    }
+}
+
+/// A group's Isolate Blending and Knockout Group: the `IsolateBlending` and `KnockoutGroup`
+/// attributes on the `BlendingSetting` of its `TransparencySetting`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlendingGroup {
+    pub isolate_blending: Option<bool>,
+    pub knockout_group: Option<bool>,
+}
+
+impl BlendingGroup {
+    /// The flags of a `TransparencySetting` element.
+    pub fn from_el(transparency: &El) -> Self {
+        let blending = transparency.child(Local("BlendingSetting")).map(Values::of);
+        BlendingGroup {
+            isolate_blending: blending.as_ref().and_then(|values| values.boolean("IsolateBlending")),
+            knockout_group: blending.as_ref().and_then(|values| values.boolean("KnockoutGroup")),
+        }
+    }
+
+    /// Writes the flags that are set onto the `BlendingSetting` of `transparency`, adding that
+    /// element as its first child when it has none.
+    pub fn write(&self, transparency: &mut El) {
+        if self.isolate_blending.is_none() && self.knockout_group.is_none() {
+            return;
+        }
+        if transparency.child(Local("BlendingSetting")).is_none() {
+            transparency.children.insert(0, Node::El(El::new("BlendingSetting")));
+        }
+        if let Some(blending) = transparency.child_mut(Local("BlendingSetting")) {
+            set_bool(blending, "IsolateBlending", self.isolate_blending);
+            set_bool(blending, "KnockoutGroup", self.knockout_group);
         }
     }
 }

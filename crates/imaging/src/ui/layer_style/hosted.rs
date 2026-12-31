@@ -11,7 +11,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{Alert, ButtonPlace, ChildDialog, DialogId, DialogResult, DialogStack, FieldRefusal, HostedAlert, StackDialog, dialog_id};
 use craft_ui::patterns::form_dialogs::FormDialog;
-use craft_ui::patterns::presets::PresetSource;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
@@ -21,8 +21,9 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Context, Rect, Response, Ui, Vec2};
 
 use super::contour::ContourSampler;
+use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
-use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput};
+use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput, PatternPickerFn};
 use crate::layer_style::{
     Contour, EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
@@ -47,12 +48,27 @@ pub enum LayerStyleAsk {
     /// A contour thumbnail was clicked: the app opens a [`ContourEditorDialog`](super::ContourEditorDialog) as a child
     /// of this dialog and answers with [`HostedLayerStyle::set_contour`].
     EditContour(ContourRequest),
+    /// A gradient thumbnail was clicked (with [`HostedLayerStyle::gradient_dialog`]): the app opens its Gradient Editor
+    /// as a child of this dialog and answers OK with [`HostedLayerStyle::set_gradient`]; Cancel leaves the gradient.
+    EditGradient(GradientRequest),
+    /// A gradient presets request from a gradient field's gear menu or New button.
+    Gradient(GradientAction),
 }
 
 impl LayerStyleOutput {
     /// The asks of this pass, in the order [`LayerStyleAsk`] lists them.
     fn asks(self) -> impl Iterator<Item = LayerStyleAsk> {
-        let LayerStyleOutput { pick_color, apply_style, make_default, reset_to_default, contour_action, edit_contour, .. } = self;
+        let LayerStyleOutput {
+            pick_color,
+            apply_style,
+            make_default,
+            reset_to_default,
+            contour_action,
+            edit_contour,
+            edit_gradient,
+            gradient_action,
+            ..
+        } = self;
         [
             pick_color.map(LayerStyleAsk::PickColor),
             apply_style.map(LayerStyleAsk::ApplyStyle),
@@ -60,6 +76,8 @@ impl LayerStyleOutput {
             reset_to_default.map(LayerStyleAsk::ResetToDefault),
             contour_action.map(LayerStyleAsk::Contour),
             edit_contour.map(LayerStyleAsk::EditContour),
+            edit_gradient.map(LayerStyleAsk::EditGradient),
+            gradient_action.map(LayerStyleAsk::Gradient),
         ]
         .into_iter()
         .flatten()
@@ -91,11 +109,18 @@ type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + S
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
+    /// The least size. The frame stands at the edge of the rect: a padding only makes the square larger.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The side of the framed square.
-    side: f32,
-    gap: f32,
+    pub metrics: Metrics,
+    /// The least side of the framed square: a side button with the frame and the gap round it. A wider gap makes it larger.
+    pub side: f32,
+    /// The gap between the frame and the picture.
+    pub gap: f32,
+}
+
+/// The side of a frame round a picture as large as a side button, `gap` from it.
+fn framed(tokens: &craft_ui::style::UiTokens, gap: f32) -> f32 {
+    tokens.size.dialog.side_button + 2.0 * (gap + tokens.stroke.thin)
 }
 
 /// The preview swatch: the host's painting of the draft's style, in a square. It shows a picture and takes no input.
@@ -135,14 +160,14 @@ impl Component for PreviewSwatch<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PreviewSwatchStyleKey) -> PreviewSwatchStyle {
         let gap = cx.tokens.space.gap.tight;
-        let side = cx.tokens.size.dialog.side_button + 2.0 * (gap + cx.tokens.stroke.thin);
-        PreviewSwatchStyle { metrics: Metrics::new(), side, gap }
+        PreviewSwatchStyle { metrics: Metrics::new(), side: framed(cx.tokens, gap), gap }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         // The footer measures height before the button labels settle its width. A wider label must
         // not grow the square past the height the footer reserved on its first pass.
-        cx.picture_size(cx.style.side, cx.style.side, |width| width)
+        let side = cx.style.side.max(framed(cx.tokens, cx.style.gap));
+        cx.picture_size(side, side, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -179,15 +204,21 @@ pub struct HostedLayerStyle {
     draft: LayerStyleDraft,
     channel_names: Vec<String>,
     blend_if_names: Option<Vec<String>>,
+    blend_if_entries: Option<Vec<Entry<usize>>>,
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
     blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
+    group_titles: Option<HashMap<EffectKind, Label>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
     gradient_presets: Vec<(String, GradientStops)>,
+    gradient_groups: Vec<GradientPresetGroup>,
+    gradient_dialog: bool,
+    blend_if_ramp_ends: Vec<Srgba>,
     canvas: Option<egui::Id>,
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
@@ -212,15 +243,21 @@ impl HostedLayerStyle {
             draft,
             channel_names,
             blend_if_names: None,
+            blend_if_entries: None,
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: Vec::new(),
             sampler: None,
             styles: None,
             gradient_presets: Vec::new(),
+            gradient_groups: Vec::new(),
+            gradient_dialog: false,
+            blend_if_ramp_ends: Vec::new(),
             canvas: None,
             preview_thumb: None,
             asks: Vec::new(),
@@ -236,6 +273,13 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn blend_if_names(mut self, names: Vec<String>) -> Self {
         self.blend_if_names = Some(names);
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_entries`].
+    #[must_use]
+    pub fn blend_if_entries(mut self, entries: Vec<Entry<usize>>) -> Self {
+        self.blend_if_entries = Some(entries);
         self
     }
 
@@ -273,6 +317,20 @@ impl HostedLayerStyle {
         self
     }
 
+    /// [`LayerStyleDialog::pattern_picker`].
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
+    }
+
+    /// [`LayerStyleDialog::group_titles`].
+    #[must_use]
+    pub fn group_titles(mut self, titles: HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
+        self
+    }
+
     /// [`LayerStyleDialog::user_contours`].
     #[must_use]
     pub fn user_contours(mut self, contours: Vec<Contour>) -> Self {
@@ -305,6 +363,27 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn gradient_presets(mut self, presets: Vec<(String, GradientStops)>) -> Self {
         self.gradient_presets = presets;
+        self
+    }
+
+    /// [`LayerStyleDialog::gradient_groups`].
+    #[must_use]
+    pub fn gradient_groups(mut self, groups: Vec<GradientPresetGroup>) -> Self {
+        self.gradient_groups = groups;
+        self
+    }
+
+    /// [`LayerStyleDialog::gradient_dialog`]: the app answers [`LayerStyleAsk::EditGradient`].
+    #[must_use]
+    pub fn gradient_dialog(mut self, on: bool) -> Self {
+        self.gradient_dialog = on;
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_ramp_ends`].
+    #[must_use]
+    pub fn blend_if_ramp_ends(mut self, colors: Vec<Srgba>) -> Self {
+        self.blend_if_ramp_ends = colors;
         self
     }
 
@@ -355,6 +434,11 @@ impl HostedLayerStyle {
         self.user_contours = contours;
     }
 
+    /// The gradient presets, after the app changed them for a [`LayerStyleAsk::Gradient`].
+    pub fn set_gradient_groups(&mut self, groups: Vec<GradientPresetGroup>) {
+        self.gradient_groups = groups;
+    }
+
     /// What the dialog asked of the app since the last call, in order.
     pub fn take_asks(&mut self) -> Vec<LayerStyleAsk> {
         std::mem::take(&mut self.asks)
@@ -368,6 +452,11 @@ impl HostedLayerStyle {
     /// Answers a [`LayerStyleAsk::EditContour`]: [`LayerStyleDialog::set_contour`] on the draft.
     pub fn set_contour(&mut self, key: &str, contour: Contour) -> bool {
         LayerStyleDialog::set_contour(&mut self.draft, key, contour)
+    }
+
+    /// Answers a [`LayerStyleAsk::EditGradient`]: [`LayerStyleDialog::set_gradient`] on the draft.
+    pub fn set_gradient(&mut self, key: &str, stops: GradientStops) -> bool {
+        LayerStyleDialog::set_gradient(&mut self.draft, key, stops)
     }
 }
 
@@ -386,15 +475,21 @@ impl StackDialog for HostedLayerStyle {
             draft,
             channel_names,
             blend_if_names,
+            blend_if_entries,
             specs,
             blend_keys,
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             styles,
             gradient_presets,
+            gradient_groups,
+            gradient_dialog,
+            blend_if_ramp_ends,
             canvas,
             preview_thumb,
             asks,
@@ -433,15 +528,27 @@ impl StackDialog for HostedLayerStyle {
                 let mut body = LayerStyleDialog::new(label.clone(), draft, channel_names.as_slice())
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
-                    .gradient_presets(gradient_presets.as_slice());
+                    .gradient_presets(gradient_presets.as_slice())
+                    .gradient_groups(gradient_groups.as_slice())
+                    .gradient_dialog(*gradient_dialog)
+                    .blend_if_ramp_ends(blend_if_ramp_ends.as_slice());
                 if let Some(names) = blend_if_names.as_deref() {
                     body = body.blend_if_names(names);
+                }
+                if let Some(entries) = blend_if_entries.as_deref() {
+                    body = body.blend_if_entries(entries);
                 }
                 if let Some(modes) = blending_options_modes.as_deref() {
                     body = body.blending_options_modes(modes);
                 }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    body = body.pattern_picker(adjust);
+                }
+                if let Some(titles) = group_titles.as_ref() {
+                    body = body.group_titles(titles);
                 }
                 if let Some(sampler) = *sampler {
                     body = body.sampler(sampler);
@@ -551,6 +658,7 @@ impl StackDialog for HostedLayerStyle {
                         }
                     }
                 }
+                self.draft.end_left_pattern_drag();
                 Ok(())
             }
             "preview" => {
@@ -564,11 +672,20 @@ impl StackDialog for HostedLayerStyle {
                 self.draft.name = Some(text.to_owned());
                 Ok(())
             }
-            "editContour" => {
+            "editContour" | "editGradient" => {
                 let id = value.get("effect").and_then(serde_json::Value::as_str).and_then(EffectId::from_key);
                 let key = value.get("key").and_then(serde_json::Value::as_str);
                 let (Some(id), Some(key)) = (id, key) else { return rejected() };
+                // The ask comes only with `gradient_dialog`: a host that did not opt in does not answer it.
+                if field == "editGradient" && !self.gradient_dialog {
+                    return rejected();
+                }
                 let Some(instance) = self.draft.style.effect(id) else { return rejected() };
+                let listed = self.specs.as_ref().map(|specs| specs.iter().any(|spec| spec.kind == instance.kind));
+                // The page draws no controls for a kind the app's specs leave out: its gradient has no field to edit.
+                if field == "editGradient" && listed == Some(false) {
+                    return rejected();
+                }
                 let owned;
                 let spec = match self.specs.as_ref().and_then(|specs| specs.iter().find(|spec| spec.kind == instance.kind)) {
                     Some(spec) => spec,
@@ -577,20 +694,47 @@ impl StackDialog for HostedLayerStyle {
                         &owned
                     }
                 };
-                if !spec.field(key).is_some_and(|f| matches!(f.kind, FieldKind::Contour { .. })) {
+                let gradient = field == "editGradient";
+                let kind_fits =
+                    |kind: &FieldKind| if gradient { matches!(kind, FieldKind::Gradient) } else { matches!(kind, FieldKind::Contour { .. }) };
+                if !spec.field(key).is_some_and(|f| kind_fits(&f.kind)) {
                     return rejected();
                 }
                 let shown = instance.params.over(&spec.defaults);
-                let contour = match shown.get(key) {
-                    Some(StyleValue::Contour(contour)) => contour.clone(),
-                    _ => Contour::linear(),
+                let request = format!("{}/{key}", id.key());
+                let ask = if gradient {
+                    let stops = match shown.get(key) {
+                        Some(StyleValue::Gradient(stops)) => stops.clone(),
+                        _ => GradientStops::default(),
+                    };
+                    LayerStyleAsk::EditGradient(GradientRequest::new(request, stops))
+                } else {
+                    let contour = match shown.get(key) {
+                        Some(StyleValue::Contour(contour)) => contour.clone(),
+                        _ => Contour::linear(),
+                    };
+                    LayerStyleAsk::EditContour(ContourRequest::new(request, contour))
                 };
-                self.asks.push(LayerStyleAsk::EditContour(ContourRequest::new(format!("{}/{key}", id.key()), contour)));
+                self.asks.push(ask);
                 Ok(())
             }
             "effects" => Err(FieldRefusal::ReadOnly.message(field)),
             _ => Err(FieldRefusal::Unknown.message(field)),
         }
+    }
+
+    /// Sets the fields in turn, each over the draft the ones before it left. A refusal puts back the draft as it was
+    /// before the first, without an effect a `page` of the list added, and drops what the list asked of the app.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let (draft, asked) = (self.draft.clone(), self.asks.len());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.draft = draft;
+                self.asks.truncate(asked);
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     fn cancelled(&mut self, _: &Context) {
@@ -600,5 +744,38 @@ impl StackDialog for HostedLayerStyle {
     #[cfg(feature = "screen-testing")]
     fn story_facts(&self) -> craft_ui::testing::StoryOutput {
         self.facts.clone()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::env::{Overrides, with_env};
+    use craft_ui::style::Adjust;
+    use craft_ui::testing::relations::equals_token;
+    use craft_ui::testing::{Fixture, trial};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// What `WIDE_GAP` adds to the gap on each side of the picture.
+    const WIDER: f32 = 10.0;
+    static WIDE_GAP: Adjust<PreviewSwatchStyle> = Adjust::new("test.preview-gap", |style, _| style.gap += WIDER);
+
+    #[trial]
+    fn a_wider_gap_makes_the_preview_square_larger_round_the_same_picture() {
+        let side = |change: fn(&mut Overrides)| {
+            let side = Rc::new(Cell::new(0.0));
+            let seen = Rc::clone(&side);
+            let mut fixture = Fixture::new(move |ui| {
+                craft_ui::layout_components::Stack::new().show(ui, |ui, _| {
+                    seen.set(with_env(ui, change, |ui| PreviewSwatch::sample().show(ui)).rect.height());
+                });
+            });
+            fixture.settle();
+            side.get()
+        };
+        let grown = side(|scope| _ = scope.adjust(&WIDE_GAP)) - side(|_| {});
+        assert!(equals_token(grown, WIDER + WIDER), "the square grows by {grown}");
     }
 }

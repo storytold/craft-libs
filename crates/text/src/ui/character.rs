@@ -8,14 +8,14 @@
 #[cfg(feature = "font-picker")]
 use craft_font_manager::Catalog;
 #[cfg(feature = "font-picker")]
-use craft_font_manager::axes::{AxesButton, AxisSliders};
+use craft_font_manager::axes::{AxesButton, AxisSliders, OpticalSize};
 #[cfg(feature = "font-picker")]
-use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup};
+use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup, SampleText};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ui::length::{DocUnit, fraction_decimals};
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
@@ -28,7 +28,9 @@ use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
+#[cfg(feature = "font-picker")]
+use craft_ui::runtime::memory::SaveKey;
+use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
@@ -48,9 +50,9 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed, font_height_entries,
-    hidden_side, leading_events, leading_menu, mark, mixed, number_change, number_presets, plain, refused, select_row, size_menu, string_entries,
-    toggle_row,
+    LeadingField, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed,
+    font_height_entries, hidden_side, leading_menu, mark, mixed, named_leading_row, number_change, number_presets, plain, refused, select_row,
+    size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -165,6 +167,9 @@ impl CharacterRows {
     /// The Properties panel's Character section: family, style, the axes, size, leading, kerning and tracking, with
     /// no other group on.
     pub const PROPERTIES: CharacterRows = CharacterRows(1 << 12);
+    /// Tsume alone, in a row of its own under Kerning and Tracking with a list in steps of 10 % ([`TSUME_ROW_PRESETS`]).
+    /// With [`EAST_ASIAN`](Self::EAST_ASIAN) on as well, Tsume shows only here.
+    pub const TSUME: CharacterRows = CharacterRows(1 << 13);
     /// The set `show` draws by default.
     pub const PHOTOSHOP: CharacterRows =
         CharacterRows(Self::COLOR.0 | Self::FAUX.0 | Self::SCALES.0 | Self::BASELINE.0 | Self::STYLE_TOGGLES.0 | Self::OPENTYPE.0);
@@ -376,6 +381,8 @@ pub const ROTATION_PRESETS: [f32; 9] = [-180.0, -135.0, -90.0, -45.0, 0.0, 45.0,
 pub const AKI_PRESETS: [f32; 4] = [0.0, 250.0, 500.0, 1000.0];
 /// The Tsume presets, percent.
 pub const TSUME_PRESETS: [f32; 5] = [0.0, 25.0, 50.0, 75.0, 100.0];
+/// The presets of the [`CharacterRows::TSUME`] row, percent (PhotoCraft's list, #32330).
+pub const TSUME_ROW_PRESETS: [f32; 11] = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0];
 /// The diacritic position presets, thousandths of an em.
 pub const DIACRITIC_PRESETS: [f32; 7] = [-200.0, -100.0, -50.0, 0.0, 50.0, 100.0, 200.0];
 /// The range of the rotation field, degrees.
@@ -390,7 +397,7 @@ const DIACRITIC_RANGE: RangeInclusive<f64> = -1000.0..=1000.0;
 const TWO_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 
 /// A field of the rows' flow, in the order the rows are drawn. Cells flow two to a row; a full cell takes a row of its
-/// own and ends the run of cells before it.
+/// own and ends the run of cells before it, and so does the Tsume row, which is as wide as one of two fields.
 #[derive(Clone, Copy)]
 enum Cell {
     Size,
@@ -398,6 +405,7 @@ enum Cell {
     FontHeight,
     Kerning,
     Tracking,
+    TsumeRow,
     VerticalScale,
     HorizontalScale,
     BaselineShift,
@@ -424,12 +432,13 @@ struct PlainCell {
 
 impl Cell {
     /// Every cell in drawing order.
-    const ALL: [Cell; 16] = [
+    const ALL: [Cell; 17] = [
         Cell::Size,
         Cell::Leading,
         Cell::FontHeight,
         Cell::Kerning,
         Cell::Tracking,
+        Cell::TsumeRow,
         Cell::VerticalScale,
         Cell::HorizontalScale,
         Cell::BaselineShift,
@@ -446,6 +455,11 @@ impl Cell {
     /// Whether the cell takes a row of its own.
     fn full(self) -> bool {
         matches!(self, Cell::FontHeight | Cell::AntiAlias)
+    }
+
+    /// Whether the cell shares its row with no other.
+    fn alone(self) -> bool {
+        self.full() || matches!(self, Cell::TsumeRow)
     }
 
     /// Whether a typed value the cell's field clamped to its range is reported in
@@ -465,7 +479,9 @@ impl Cell {
             Cell::Color => rows.contains(CharacterRows::COLOR),
             Cell::Rotation => rows.contains(CharacterRows::ROTATION),
             Cell::AntiAlias => rows.contains(CharacterRows::ANTI_ALIAS),
-            Cell::AkiLeft | Cell::AkiRight | Cell::Tsume => rows.contains(CharacterRows::EAST_ASIAN),
+            Cell::TsumeRow => rows.contains(CharacterRows::TSUME),
+            Cell::AkiLeft | Cell::AkiRight => rows.contains(CharacterRows::EAST_ASIAN),
+            Cell::Tsume => rows.contains(CharacterRows::EAST_ASIAN) && !rows.contains(CharacterRows::TSUME),
             Cell::DiacriticX | Cell::DiacriticY => rows.contains(CharacterRows::MIDDLE_EASTERN),
         }
     }
@@ -491,6 +507,7 @@ impl Cell {
             Cell::AkiLeft => cell(&words.aki_left, "|A", values.aki_left, AKI_RANGE, false, &AKI_PRESETS, CharacterChange::AkiLeft),
             Cell::AkiRight => cell(&words.aki_right, "A|", values.aki_right, AKI_RANGE, false, &AKI_PRESETS, CharacterChange::AkiRight),
             Cell::Tsume => cell(&words.tsume, "|A|", values.tsume, TSUME_RANGE, true, &TSUME_PRESETS, CharacterChange::Tsume),
+            Cell::TsumeRow => cell(&words.tsume, "|A|", values.tsume, TSUME_RANGE, true, &TSUME_ROW_PRESETS, CharacterChange::Tsume),
             Cell::DiacriticX => {
                 cell(&words.diacritic_x, "Á↔", values.diacritic_x, DIACRITIC_RANGE, false, &DIACRITIC_PRESETS, CharacterChange::DiacriticX)
             }
@@ -561,8 +578,12 @@ pub struct FontPickerSource<'a> {
     pub settings: Option<Bind<'a, FontPickerSettings>>,
     /// The picker's filters; `None` for a caller without them.
     pub filters: Option<Bind<'a, FontFilters>>,
-    /// The text the previews show; the family's name when `None`.
+    /// The text of the preview above the picker's list (the font picker's `preview_text`).
     pub preview_text: Option<&'a str>,
+    /// The selectable sample texts offered by the host.
+    pub sample_texts: &'a [SampleText<'a>],
+    /// Enables resizing and remembers the dropdown size under the host's key when set.
+    pub popup_size: Option<SaveKey>,
     /// The families the app serves.
     pub served: &'a [String],
     /// The host's family sets.
@@ -571,6 +592,8 @@ pub struct FontPickerSource<'a> {
     pub scripts: &'a [FontScript],
     /// The layout of the list's filter area.
     pub filter_layout: FilterLayout,
+    /// Whether the picker offers its Appearance property filters; they show only when `filters` is set.
+    pub properties: bool,
     /// The host's font rows, listed above the catalogue families.
     pub host: &'a [HostFontGroup<'a>],
     /// The key of the host row shown as the field's value.
@@ -579,6 +602,9 @@ pub struct FontPickerSource<'a> {
     pub search_styles: bool,
     /// Whether the emoji families get their own section after the recents (the picker's `emoji_section`).
     pub emoji_section: bool,
+    /// Escape leaves this focused Library family field, including when dismissing its popup.
+    /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
+    pub escape_leaves: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -590,15 +616,26 @@ impl<'a> FontPickerSource<'a> {
             settings: None,
             filters: None,
             preview_text: None,
+            sample_texts: &[],
+            popup_size: None,
             served: &[],
             sets: &[],
             scripts: &[],
             filter_layout: FilterLayout::default(),
+            properties: false,
             host: &[],
             current_host: None,
             search_styles: false,
             emoji_section: false,
+            escape_leaves: false,
         }
+    }
+
+    /// Gives up the focused Library family field's key focus on Escape, with or without its popup.
+    /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
+    pub fn escape_leaves(mut self, on: bool) -> Self {
+        self.escape_leaves = on;
+        self
     }
 
     /// The app's stars and recents.
@@ -625,9 +662,21 @@ impl<'a> FontPickerSource<'a> {
         self
     }
 
-    /// The text the previews show.
+    /// The text of the preview above the picker's list.
     pub fn preview_text(mut self, text: &'a str) -> Self {
         self.preview_text = Some(text);
+        self
+    }
+
+    /// The host's selectable sample texts, forwarded to the family field's picker.
+    pub fn sample_texts(mut self, texts: &'a [SampleText<'a>]) -> Self {
+        self.sample_texts = texts;
+        self
+    }
+
+    /// Share the remembered popup size with other family fields that use the same key.
+    pub fn remember_popup_size(mut self, key: SaveKey) -> Self {
+        self.popup_size = Some(key);
         self
     }
 
@@ -652,6 +701,13 @@ impl<'a> FontPickerSource<'a> {
     /// The layout of the picker's filter area.
     pub fn filter_layout(mut self, layout: FilterLayout) -> Self {
         self.filter_layout = layout;
+        self
+    }
+
+    /// Offer the picker's Appearance dropdowns for weight, width, height, contrast, case and figures.
+    /// The dropdowns show only when `filters` is also set; without filters, the picker hides its filter area.
+    pub fn properties(mut self, properties: bool) -> Self {
+        self.properties = properties;
         self
     }
 
@@ -738,6 +794,15 @@ impl KerningName {
     }
 }
 
+/// What a kerning field shows for `kerning`: the number, or the name of its presets row.
+fn kerning_shown(kerning: Kerning) -> NamedOr<KerningName> {
+    match kerning {
+        Kerning::Manual(value) => NamedOr::Number(f64::from(value)),
+        Kerning::Metrics => NamedOr::Named(KerningName::Metrics),
+        Kerning::Optical => NamedOr::Named(KerningName::Optical),
+    }
+}
+
 /// The kerning a kerning field's value stands for; a value that is neither a number nor one of the names is the
 /// default, Metrics.
 fn kerning_of(value: NamedOr<KerningName>) -> Kerning {
@@ -808,9 +873,12 @@ pub struct CharacterValues {
     pub underline: Option<bool>,
     /// The strikethrough.
     pub strikethrough: Option<bool>,
+    /// The standard alignment of Roman letters in vertical type: upright (`true`) or lying sideways along the column.
+    pub upright_roman: Option<bool>,
     /// The OpenType features that are on, by tag: the [`OPENTYPE_FEATURES`] and the tags of the host's
     /// [`CharacterControls::opentype_rows`], whose button is pressed while its tag is here unless the host gives
-    /// that row's state with [`OpenTypeRow::on`].
+    /// that row's state with [`OpenTypeRow::on`]. The style options' [`StyleAttribute::OpenType`] row has boxes for the
+    /// [`OPENTYPE_FEATURES`] and two more tags, `onum` (Oldstyle) and `ornm` (Ornaments).
     pub opentype: Vec<&'static str>,
     /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
     pub digits: Option<String>,
@@ -892,6 +960,7 @@ impl CharacterValues {
             position: agree(&self.position, &other.position),
             underline: agree(&self.underline, &other.underline),
             strikethrough: agree(&self.strikethrough, &other.strikethrough),
+            upright_roman: agree(&self.upright_roman, &other.upright_roman),
             opentype: self.opentype.iter().copied().filter(|tag| other.opentype.contains(tag)).collect(),
             digits: agree(&self.digits, &other.digits),
             language: agree(&self.language, &other.language),
@@ -945,6 +1014,8 @@ pub enum CharacterChange {
     Underline(bool),
     /// Strikethrough.
     Strikethrough(bool),
+    /// Roman letters stand upright in vertical type.
+    UprightRoman(bool),
     /// An OpenType feature switched on or off.
     #[non_exhaustive]
     OpenType {
@@ -1024,8 +1095,11 @@ pub struct CharacterControlsOutput {
     /// its range was clamped to the nearest limit, in the pass it committed (Enter, Tab, focus loss); never for an
     /// arrow, wheel, scrub or preset step, and never for an in-range value. The edit in [`Self::edits`] already
     /// carries the kept value; the controls show nothing for the clamp themselves, the host words this report as its
-    /// out-of-range alert (PhotoCraft #17864). Its ends, decimals and unit are the field's own, as the field shows
-    /// them. The other number fields clamp without a report.
+    /// out-of-range alert (PhotoCraft #17864). Its ends and unit are the field's own. Its decimals are the field's
+    /// own for tracking, the scales and baseline shift; a size or leading report names both ends at one fixed number of
+    /// decimals, in every unit, that writes each end as a nonzero number inside the range (so it can differ from what
+    /// the field paints: a fine points field painting "1296 pt" reports `2..=2`), and is not `whole` when an end is a
+    /// fraction. The other number fields clamp without a report.
     pub out_of_range: Option<RangeAlert>,
     /// Text committed into the size field that is not a valid number, in that pass: under a decimal-comma locale the
     /// field reads the comma only, so "12.345" and "0.004" (a dot) and "abc" (no number) are reported here instead of
@@ -1123,9 +1197,18 @@ pub struct CharacterControls<'a> {
     #[cfg(feature = "font-picker")]
     #[prop]
     axes_layout: AxesLayout,
+    /// Whether the `opsz` axis of `axes` has a slider, in either layout. Default [`OpticalSize::FontSize`], no slider:
+    /// a host whose text layout does not set the optical size from the font size passes [`OpticalSize::Slider`]. A
+    /// hidden `opsz` axis, or one with an empty or non-finite range, has none either way.
+    #[cfg(feature = "font-picker")]
+    #[prop]
+    axes_optical_size: OpticalSize,
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
+    #[prop]
+    preview_font_choices: bool,
     /// Lays the size and kerning menus out in groups (PhotoCraft's measured reference): the size menu starts with a
     /// disabled Other row and a separator before the sizes, and the kerning menu lists Metrics, Optical, then the
     /// negative values, 0 and the positive values, each group set off by a separator. The leading and tracking menus
@@ -1139,9 +1222,6 @@ pub struct CharacterControls<'a> {
     /// does not say, and every row stays enabled.
     #[prop]
     editing_text: Option<bool>,
-    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
-    #[prop]
-    preview_font_choices: bool,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -1187,10 +1267,12 @@ impl<'a> CharacterControls<'a> {
             axes: None,
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
+            #[cfg(feature = "font-picker")]
+            axes_optical_size: OpticalSize::default(),
             rows: CharacterRows::default(),
+            preview_font_choices: false,
             grouped_menus: false,
             editing_text: None,
-            preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
             opentype_rows: &[],
             color_placeholder: None,
@@ -1205,6 +1287,10 @@ impl<'a> CharacterControls<'a> {
     /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
     /// text has the same value, and the field keeps its focus.
+    ///
+    /// A host that reuses the controls across selections must set it. Without a key the controls cannot tell that
+    /// the selection moved to another text of the same value, so a size typed and not yet committed under a decimal
+    /// comma (where the size field keeps typed sizes until Enter or a focus change) would apply to the new text.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self
@@ -1223,6 +1309,8 @@ impl<'a> CharacterControls<'a> {
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
         #[cfg(feature = "font-picker")]
+        let optical_size = self.axes_optical_size;
+        #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
         let axes = self.axes;
@@ -1237,15 +1325,25 @@ impl<'a> CharacterControls<'a> {
         // With fine sizes, a field shown in points goes down to 0.01 pt and writes the decimals its range ends in, so
         // what it paints stays inside its range; every other field keeps 0.1 pt and its unit's display.
         let (size_range, size_decimals) = if self.fine_point_sizes && unit.kind == UnitKind::Points {
-            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE))
+            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE, values.size.map(f64::from)))
         } else {
             (SIZE_RANGE, None)
         };
         let (leading_range, leading_decimals) = if self.fine_point_sizes && leading_unit.kind == UnitKind::Points {
-            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE))
+            let held = match values.leading {
+                Some(Leading::Fixed(points)) => Some(points),
+                Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
+                None => None,
+            };
+            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE, held.map(f64::from)))
         } else {
             (LEADING_RANGE, None)
         };
+        // The clamp report of size and leading names its ends at the decimals that write them nonzero and inside the
+        // range, in every unit; the field itself paints at `size_decimals` / `leading_decimals` (the unit's display
+        // outside fine points).
+        let size_report_decimals = report_decimals(&units, unit, size_range.clone());
+        let leading_report_decimals = report_decimals(&units, leading_unit, leading_range.clone());
 
         let size_presets = size_menu(&units, unit);
         // The Other row heads only the size field's own menu; the leading menu below reuses the bare sizes.
@@ -1256,8 +1354,10 @@ impl<'a> CharacterControls<'a> {
             size_presets.clone()
         };
         // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
-        let leading_sizes =
-            (leading_unit.kind != unit.kind || leading_unit.pixels_per_inch != unit.pixels_per_inch).then(|| size_menu(&units, leading_unit));
+        let shares_menu = leading_unit.kind == unit.kind
+            && leading_unit.pixels_per_inch == unit.pixels_per_inch
+            && leading_unit.stored_points_per_inch == unit.stored_points_per_inch;
+        let leading_sizes = (!shares_menu).then(|| size_menu(&units, leading_unit));
         let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
         let kerning_numbers = if self.grouped_menus {
@@ -1279,12 +1379,6 @@ impl<'a> CharacterControls<'a> {
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
         let digit_entries = self.digits.map(|digits| string_entries(digits.iter().cloned()));
         let language_entries = languages.map(|languages| string_entries(languages.iter().cloned()));
-
-        let kerning_shown = values.kerning.map(|kerning| match kerning {
-            Kerning::Manual(value) => NamedOr::Number(f64::from(value)),
-            Kerning::Metrics => NamedOr::Named(KerningName::Metrics),
-            Kerning::Optical => NamedOr::Named(KerningName::Optical),
-        });
 
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
@@ -1352,6 +1446,7 @@ impl<'a> CharacterControls<'a> {
                         let mut sliders = AxisSliders::new(words.axes.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             sliders = sliders.weight(weight);
@@ -1365,6 +1460,7 @@ impl<'a> CharacterControls<'a> {
                         let mut button = AxesButton::new(words.variable_font.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             button = button.weight(weight);
@@ -1390,7 +1486,7 @@ impl<'a> CharacterControls<'a> {
                         presets: &presets,
                         disabled: None,
                     };
-                    let (event, _, alert) = lengths.plain_keyed(ui, row, None);
+                    let (event, _, alert) = lengths.plain_keyed(ui, row, None, false);
                     if cell.reports_clamp() {
                         out_of_range = out_of_range.take().or(alert);
                     }
@@ -1414,18 +1510,18 @@ impl<'a> CharacterControls<'a> {
                             Some(keys::SIZE),
                             size_decimals,
                             mode,
-                            RowLook { preview: self.preview_font_choices, auto: None },
+                            RowLook { preview: self.preview_font_choices, ..RowLook::default() },
                         ) {
                             size_picker = Some(out.edit.response.id);
+                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_report_decimals));
                             preview_size = match out.preset_preview {
                                 Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
                                 Preview::Ended => Preview::Ended,
                                 _ => Preview::Unchanged,
                             };
-                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_decimals));
                             // An invalid entry keeps the size the field had: what it committed (the number in front
                             // of the other decimal mark) is refused.
-                            let event = match at_decimals(out.invalid_entry, size_decimals) {
+                            let event = match at_decimals(out.invalid_entry, size_report_decimals) {
                                 Some(alert) => {
                                     invalid_size = Some(alert);
                                     refused(out.edit.events)
@@ -1437,49 +1533,16 @@ impl<'a> CharacterControls<'a> {
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
-                        // Auto over one size shows that size × the auto-leading. Over several sizes there is no one
-                        // number, but the leading is not mixed: the field holds the Auto name and reads "(Auto)".
-                        let shown = match values.leading {
-                            Some(Leading::Fixed(points)) => Some(NamedOr::Number(f64::from(points))),
-                            Some(Leading::Auto) => {
-                                Some(values.size.map_or(NamedOr::Named(AutoLeading), |size| NamedOr::Number(f64::from(size * AUTO_LEADING))))
-                            }
-                            None => None,
+                        let setup = LeadingField {
+                            range: leading_range.clone(),
+                            decimals: leading_decimals,
+                            report_decimals: leading_report_decimals,
+                            presets: &leading_presets,
+                            key: Some(keys::LEADING),
                         };
-                        let value = mixed(shown);
-                        // Auto leading reads "(Auto)" at rest, over one size or several; focus still starts an edit
-                        // from the worked-out number (or the name, over several sizes).
-                        let auto_word = (values.leading == Some(Leading::Auto)).then(|| words.auto.clone());
-                        let label = words.leading.clone();
-                        let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-                            let field = NumberField::named(label.clone(), Bind::given(value))
-                                .lengths(leading_unit.lengths())
-                                .range(leading_range.clone())
-                                .presets(&leading_presets)
-                                .scrub_by_label()
-                                .mixed_word(true)
-                                .sizing(Sizing::FillWidth)
-                                .doc_key(keys::LEADING);
-                            let field = match leading_decimals {
-                                Some(decimals) => field.max_decimals(decimals),
-                                None => field,
-                            };
-                            let field = match auto_word.clone() {
-                                Some(word) => field.derived(true).derived_word(word),
-                                None => field,
-                            };
-                            let field = match leading_lengths.target {
-                                Some(target) => field.edit_target(target),
-                                None => field,
-                            };
-                            let out = field.show(ui);
-                            (out.edit.events, out.out_of_range)
-                        });
-                        let (events, alert) = field.inner.unwrap_or_default();
-                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_decimals));
-                        edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
-                            Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
-                        }));
+                        let (found, alert) = named_leading_row(&leading_lengths, ui, &words, side, values.leading, values.size, setup);
+                        out_of_range = out_of_range.take().or(alert);
+                        edits.extend(found);
                     }
                     Cell::FontHeight => {
                         let entries = font_height_entries(&words);
@@ -1496,13 +1559,16 @@ impl<'a> CharacterControls<'a> {
                     Cell::Kerning => {
                         // PLAN: `NumberField::named` has no per-value display text, so the field shows the name
                         // (Metrics, Optical) and `auto_kerning` is not shown.
-                        let event = lengths.kerning(
+                        let (event, _) = lengths.kerning(
                             ui,
-                            words.kerning.clone(),
-                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
-                            kerning_shown,
+                            (
+                                words.kerning.clone(),
+                                mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
+                            ),
+                            mixed(values.kerning.map(kerning_shown)),
                             &kerning_presets,
                             Some(keys::KERNING),
+                            false,
                         );
                         edits.extend(event.map(|value| CharacterChange::Kerning(kerning_of(value))));
                     }
@@ -1516,7 +1582,7 @@ impl<'a> CharacterControls<'a> {
                             presets: &tracking_presets,
                             disabled: None,
                         };
-                        let (event, _, alert) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING));
+                        let (event, _, alert) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING), false);
                         out_of_range = out_of_range.take().or(alert);
                         edits.extend(number_change(event, CharacterChange::Tracking));
                     }
@@ -1529,7 +1595,7 @@ impl<'a> CharacterControls<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _, alerts) = lengths.panel_row(ui, shift, None, None, false);
+                        let (event, _, alerts) = lengths.panel_row(ui, shift, None, None, None, false);
                         out_of_range = out_of_range.take().or(alerts.out_of_range);
                         edits.extend(number_change(event, CharacterChange::BaselineShift));
                     }
@@ -1568,11 +1634,12 @@ impl<'a> CharacterControls<'a> {
                     | Cell::AkiLeft
                     | Cell::AkiRight
                     | Cell::Tsume
+                    | Cell::TsumeRow
                     | Cell::DiacriticX
                     | Cell::DiacriticY => {}
                 }
             };
-            for run in cells.chunk_by(|a, b| !a.full() && !b.full()) {
+            for run in cells.chunk_by(|a, b| !a.alone() && !b.alone()) {
                 match run {
                     [cell] if cell.full() => draw(ui, *cell),
                     _ => {

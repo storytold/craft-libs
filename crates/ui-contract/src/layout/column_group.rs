@@ -3,6 +3,7 @@
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
 use crate::runtime::pass_state;
+use crate::runtime::replay;
 use craft_behavior::ColumnKey;
 use egui::{Context, Id, Ui, Vec2};
 use std::collections::HashMap;
@@ -13,10 +14,11 @@ use std::sync::Arc;
 /// The column the label step puts side labels in.
 pub(crate) const LABELS: ColumnKey = ColumnKey::new("labels");
 
-/// The widest least control width beside a shared label column.
+/// The most a row needs past a shared label column: its gap and its control's least width.
 pub(crate) const LABEL_CONTROL: ColumnKey = ColumnKey::new("label_control");
 
-/// The widest least field width that requires the group's labels to stack.
+/// The most a field needs past the label column, its gap and its control's least width, of the fields that the room
+/// cannot fit beside the column. Zero while every field fits.
 pub(crate) const LABEL_STACK: ColumnKey = ColumnKey::new("label_stack");
 
 /// The lead slot before the beside labels of a group (`ContainerProps::lead`): the slot and its gap where one row of
@@ -501,12 +503,6 @@ pub(crate) fn ambient_label_room(ctx: &Context) -> Option<f32> {
     })
 }
 
-/// The width a group has already recorded for a column, without contributing another value.
-pub(crate) fn ambient_existing_width(ctx: &Context, column: &ColumnKey) -> Option<f32> {
-    let (group, _) = pass_state::with::<Open, _>(ctx, |open| open.innermost(std::slice::from_ref(column)))?;
-    Some(current_width(ctx, group, column))
-}
-
 /// Reports that a row of the innermost open frame, in a content-sized column, sits after `columns` (in order from the
 /// start edge: a label column, or a menu row's lead column) and reaches `past` beyond the last of them: for
 /// a labelled row the gap and its control. The group's extent sums the columns' widest widths before `past`. Nothing
@@ -525,6 +521,11 @@ pub fn report_beyond(ctx: &Context, columns: &[ColumnKey], past: f32) {
 fn shared_width(ctx: &Context, group: Id, column: &ColumnKey, content: f32) -> f32 {
     let (so_far, depth) = report_width(ctx, group, column, content).map_or((content, None), |(width, depth)| (width, Some(depth)));
     let width = column_width(ctx, group, column).map_or(so_far, |found| found.max(so_far));
+    // A real run's read is an input of the memoized views around it: a view whose column has another width runs.
+    // A measuring run reads widths still in flux, which its measure keys on instead.
+    if !crate::runtime::measure::active(ctx) {
+        replay::note_column(ctx, || replay::ColumnRead::new(sub(group, column), width));
+    }
     // The rows' measures depend on the width as well as on their room: a sweep that has seen only some of the labels
     // gives a narrower one.
     match depth {

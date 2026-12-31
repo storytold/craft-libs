@@ -1,5 +1,59 @@
 # Attribution
 
+## Scanner acquisition
+
+The scanner originates in [PdfCraft's network-scan crate](https://github.com/storytold/pdfcraft/tree/f5dd690224a26786bbde196d8f03739c4460efca/crates/network-scan),
+written by LevyBytes. The code is taken under MIT OR Apache-2.0, the same licence as this repository. Both licence texts are in [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE), which apply to the moved code, and the notice is retained in [NOTICE](NOTICE).
+
+## In-app agent window
+
+`crates/agent` (`craft-agent`) is copied from FigCraft's in-app agent, storytold/figcraft
+`crates/agent/src/{bridge,cli,lib,mcp_http,neutral,readonly,session,skills}.rs` and
+`crates/ui-egui/src/chat.rs` at commit `f533b99c4247a59361053dc99c989ff48f6e2281`, by BFlat
+(@bflatastic), Mochamad Aufa (@mad-af) and NetterSilver (@Silvertree2010), licensed MIT OR
+Apache-2.0 like this repository. It was made generic over the app (the `AgentTools` and
+`AgentContext` traits) and its panel rebuilt on craft-ui components.
+
+## Font library data
+
+`crates/font-marks` (`craft-font-marks`) takes the stored types, face identity and marks index from
+FontCraft's library crate, storytold/fontcraft `crates/library/src/id.rs` and
+`crates/library/src/marks/{data,ids,index}.rs` at commit
+`edb80a5e25f00508b16aca0c1eed45003dd118c2`, by @aiongg and @bornmedia, licensed MIT OR Apache-2.0
+like this repository. The reader and the matching to installed fonts are new.
+
+## Barcode symbols
+
+`crates/barcode` (`craft-barcode`) uses the unmodified
+[`qrcodegen` 1.8.0](https://crates.io/crates/qrcodegen/1.8.0) dependency by Project Nayuki, licensed MIT, to build
+QR Code symbols. Its Code 128 encoder is new code. The table of bar and space widths in
+`crates/barcode/src/code128.rs` holds the symbology's published values (ISO/IEC 15417), taken from
+Wikipedia's [Code 128 article](https://en.wikipedia.org/w/index.php?title=Code_128&oldid=1380899430).
+
+## UFO filename comparison
+
+`craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)
+dependency by Simon Sapin, licensed MIT, including its Unicode 16.0 case-folding tables
+(Unicode, Inc., Unicode-3.0). The [source and licence](https://github.com/unicode-rs/rust-caseless/tree/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea)
+and Unicode [terms of use](https://www.unicode.org/terms_of_use.html) accompany it.
+
+## Open font file paths
+
+`craft-font-catalog` uses the unmodified [`rustix` 1.1.6](https://crates.io/crates/rustix/1.1.6)
+(Unix; Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) and
+[`winx` 0.36.4](https://crates.io/crates/winx/0.36.4) (Windows; Apache-2.0 WITH LLVM-exception)
+dependencies by Dan Gohman and Jakub Konka.
+
+## PPTX aspect-lock regression input
+
+`crates/pptx/tests/fixtures/aspect-locks.pptx` is an original synthetic
+fixture prepared for [DeckCraft #2385](https://github.com/storytold/deckcraft/issues/2385)
+using DeckCraft Web 0.20.0, with two rectangles, two pictures sharing one
+generated JPEG, and test-authored lock attributes. It is licensed MIT OR
+Apache-2.0 with this repository. The fixture SHA-256 is
+`eb76b6c2c6edb741e34e5709998d1d14f7d1efadf67ca741b1124ab1d606d165`.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
@@ -30,6 +84,10 @@ author, source and license. Library code and original assets are under the repos
 
 | File | Author | Source | License |
 |---|---|---|---|
+| [XCF precision observations](crates/xcf/PROVENANCE.md) | PhotoCraft contributors | [GIMP 3.2.6 RGB and gray float fixtures in the PhotoCraft corpus](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/README.md#gimp-gimp-xcf-oracles) | MIT OR Apache-2.0 |
+| `craft-xcf` dependency `crabz2` 0.7.0 (unmodified) | John Murray | [crates.io release](https://crates.io/crates/crabz2/0.7.0), [upstream](https://github.com/jwmurray/crabz2); package `LICENSE-MIT` checked | MIT; copyright notice in `NOTICE`, terms in `LICENSE-MIT` |
+| `craft-xcf` and `craft-sbs` dependency `lzma-rust2` 0.23.0 (unmodified) | lzma-rust2 contributors | [crates.io release](https://crates.io/crates/lzma-rust2/0.23.0), [upstream](https://github.com/hasenbanck/lzma-rust2); package `LICENSE` checked | Apache-2.0; terms in `LICENSE-APACHE` |
+| `crates/sbs/tests/data/` | craft-libs contributors; `solid.sbsar` and `separate.sbsar` are packed from the hand-written files in `package/` | this repository; made by `generate.sh` with 7-Zip 26.06 | MIT OR Apache-2.0 |
 | `crates/gpu-wgpu/src/filters/*.wgsl` | MaterialCraft contributors | [MaterialCraft normalized grayscale kernels](https://github.com/storytold/materialcraft/tree/9f7f9f90359ac9ada68c570eee6f4a22ee81028f/crates/render/src/compute) | MIT OR Apache-2.0 |
 | `licenses/jpeg-encoder-0.6.1/`, `crates/image-codecs/NOTICE` | jpeg-encoder contributors and the IJG, libjpeg-turbo and SIMD authors named in the retained notices | [jpeg-encoder 0.6.1](https://crates.io/crates/jpeg-encoder/0.6.1), used unmodified; source checksums in `SOURCE.json` | (MIT OR Apache-2.0) AND IJG |
 | `crates/develop/src/sensor/spectral_table.rs` | LightCraft contributors, derived from rawtoaces-data (Academy Software Foundation): camera spectral sensitivities, training reflectances, model alias list and the CIE 1931 colour-matching functions it ships | [rawtoaces-data](https://github.com/AcademySoftwareFoundation/rawtoaces-data) v1.1.0, commit `5cfa53707b053594b2d0d48e8019fb56e6582d6c`; generated by [LightCraft](https://github.com/storytold/lightcraft/tree/61807a81bad3e06ee1cc67a71227599968e72b46/tools) `tools/spectral_camera_table.py` and moved from its `crates/raw/src/spectral_table.rs` | Apache-2.0; the colour-matching functions CC-BY-4.0 |
@@ -38,9 +96,13 @@ author, source and license. Library code and original assets are under the repos
 | `crates/cms/profiles/photocraft-coated-cmyk.icc` | PhotoCraft contributors; generated by `craft_cms::synth::coated_cmyk` | [PhotoCraft `crates/cms`](https://github.com/storytold/photocraft/tree/b3222ee8e7e6bcb4799c37f904c595f20f9baf5e/crates/cms) | CC0-1.0 |
 | `crates/cms/profiles/craft-coated-fogra39.icc` | craft-libs contributors; generated by `crates/cms/tests/fogra39.rs` from the FOGRA39 data below | this repository | CC0-1.0 |
 | `crates/ppt-binary/tests/fixtures/old-talk.pps` | DeckCraft contributors; a one-slide PowerPoint 97-2003 show built from records by `crates/ppt-binary/src/tests.rs` (`the_pps_fixture_is_a_built_presentation`, with `CRAFT_WRITE_PPT_FIXTURE=1`); no PowerPoint involved | [storytold/deckcraft#1137](https://github.com/storytold/deckcraft/pull/1137) | CC0-1.0 |
-| `crates/font-store/index/sources.json` (unmodified) | craft-font-index contributors | [storytold/craft-font-index@995ef20](https://github.com/storytold/craft-font-index/tree/995ef2000a0159d70da245e22cfa0797a0756ae8) | Apache-2.0 |
-| `crates/font-store/index/indexes/google-fonts.json.gz` (unmodified) | craft-font-index contributors; generated from the METADATA.pb files of [google/fonts](https://github.com/google/fonts) at `45e3d5269e4a17d823f6d84470bc084dc5ae46f6` | [storytold/craft-font-index@995ef20](https://github.com/storytold/craft-font-index/tree/995ef2000a0159d70da245e22cfa0797a0756ae8) | Apache-2.0 |
-| `crates/font-store/index/indexes/noto.json.gz` (unmodified) | craft-font-index contributors; generated from [notofonts/notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `93fac8abebe6c7fed0c5b7d2456d8fa484fa146c` and [noto-cjk](https://github.com/notofonts/noto-cjk) releases | [storytold/craft-font-index@995ef20](https://github.com/storytold/craft-font-index/tree/995ef2000a0159d70da245e22cfa0797a0756ae8) | Apache-2.0 |
+| `crates/font-store/index/sources.json` (unmodified) | craft-font-index contributors | [storytold/craft-font-index@96acbe2](https://github.com/storytold/craft-font-index/tree/96acbe21fe22804645b33ffeeb7e86f97a2d905a) | Apache-2.0 |
+| `crates/font-store/index/indexes/google-fonts.json.gz` (unmodified) | craft-font-index contributors; generated from the METADATA.pb files of [google/fonts](https://github.com/google/fonts) at `45e3d5269e4a17d823f6d84470bc084dc5ae46f6` | [storytold/craft-font-index@96acbe2](https://github.com/storytold/craft-font-index/tree/96acbe21fe22804645b33ffeeb7e86f97a2d905a) | Apache-2.0 |
+| `crates/font-store/index/indexes/noto.json.gz` (unmodified) | craft-font-index contributors; generated from [notofonts/notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `93fac8abebe6c7fed0c5b7d2456d8fa484fa146c` and [noto-cjk](https://github.com/notofonts/noto-cjk) releases | [storytold/craft-font-index@96acbe2](https://github.com/storytold/craft-font-index/tree/96acbe21fe22804645b33ffeeb7e86f97a2d905a) | Apache-2.0 |
+| `crates/font-store/index/indexes/artcraft-fonts.json.gz` (unmodified) | craft-font-index contributors; generated from the family manifests of [storytold/craft-font-mirror](https://github.com/storytold/craft-font-mirror) at `fbb6cdb3a8f5a3fddc55c8dacdf0ff2a343ca5dd` | [storytold/craft-font-index@96acbe2](https://github.com/storytold/craft-font-index/tree/96acbe21fe22804645b33ffeeb7e86f97a2d905a) | Apache-2.0 |
+| `crates/font-store/assets/font-index-ci-slh-dsa-sha2-128s.pub.pem`, `crates/font-store/assets/font-index-root-slh-dsa-sha2-128s.pub.pem` | craft-font-index maintainers; public keys made with OpenSSL 3.5.5 (`openssl genpkey -algorithm SLH-DSA-SHA2-128s`), the same files as `keys/` in storytold/craft-font-index | [storytold/craft-font-index#10](https://github.com/storytold/craft-font-index/pull/10) at `141666494ab32eeff6ca889c2b475e932e3f1b90` | Apache-2.0 |
+| `crates/font-store/tests/it/vectors/slh-dsa-sha2-128s/` (`index-pin.json`, `index-pin.json.sig`, `test-key.pub.pem`; unmodified) | craft-font-index maintainers; a record signed by OpenSSL 3.5.5 with a published test key, as its README there describes | [storytold/craft-font-index `tests/vectors/slh-dsa-sha2-128s`](https://github.com/storytold/craft-font-index/tree/141666494ab32eeff6ca889c2b475e932e3f1b90/tests/vectors/slh-dsa-sha2-128s) | Apache-2.0 |
+| `crates/font-store/tests/it/signed/` (records, envelopes, key list and public test keys) | craft-libs contributors; made by `make-fixtures.sh` in that folder with OpenSSL, from fresh test keys whose private halves are not kept | this repository | MIT OR Apache-2.0 |
 | `crates/font-manager/tests/data/preview-vectors.json` (sample sentences) | Google Fonts `lang/` contributors; texts from the Universal Declaration of Human Rights via Eric Muller's UDHR in Unicode (translations' own terms not checked); the Iroha poem is public domain | [google/fonts `lang/`](https://github.com/google/fonts/tree/45e3d5269e4a17d823f6d84470bc084dc5ae46f6/lang) at `45e3d52` | Apache-2.0 |
 | `crates/font-manager/src/panel/samples.rs` (the Gujarati `gu` sample sentence) | craft-libs contributors; an original sentence written for this table and chosen by a native Gujarati speaker, not taken from another text | this repository | MIT OR Apache-2.0 |
 | `crates/cms/tests/data/FOGRA39.txt` (unmodified) | Fogra | [Fogra characterisation data](https://fogra.org/en/downloads/work-tools/characterisation-data), `FOGRA39_to_FOGRA60_v2.zip` | Fogra terms: free use and redistribution, unmodified, with Fogra identified as the source; "FOGRA39" identifies the reference data only and implies no certification, approval or endorsement by Fogra (full text in [NOTICE](NOTICE)) |
@@ -285,3 +347,5 @@ their provenance in their headers.
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
 
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
+
+The Samsung SRW tests in `crates/raw/tests/it/srw_corpus.rs` use external CC0-1.0 photographs contributed to [raw.pixls.us](https://raw.pixls.us/). The test lists their repository IDs and sensor hashes. The files were downloaded from the site's repository and verified against its published SHA-256 checksums. No photographs are bundled.

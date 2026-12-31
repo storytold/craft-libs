@@ -23,7 +23,7 @@ fn def(id: &str, chord: &str) -> CommandDef {
 
 /// The hold binding of `chord`.
 fn hold_def(id: &str, chord: &str) -> CommandDef {
-    let chord = Binding::parse(chord).expect("the trial's chord parses").trigger.chord;
+    let chord = Binding::parse(chord).expect("the trial's chord parses").trigger.chord().expect("the trial's trigger is a key chord");
     CommandDef::new(id, id, Scope::app()).with_default(Binding::new(Trigger::hold(chord)))
 }
 

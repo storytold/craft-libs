@@ -156,6 +156,30 @@ fn a_slider_reads_the_decimals_its_field_shows() {
     }
 }
 
+/// `truncate_display` wins over `FieldDecimals::AtMost`: a percent cut at two decimals keeps the zeros it writes in full
+/// ("66.70%"), as it does with the default look.
+#[trial]
+fn a_cut_slider_field_keeps_its_zeros_with_a_most_of_its_own() {
+    use craft_ui::form::{FieldDecimals, SliderField};
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::UnitKind;
+    use craft_ui::testing::Fixture;
+    for decimals in [FieldDecimals::Look, FieldDecimals::AtMost(4)] {
+        let mut fixture = Fixture::new(move |ui| {
+            SliderField::new("Opacity", Bind::given(66.7), 0.0..=100.0)
+                .step(0.01)
+                .unit_kind(UnitKind::Percent)
+                .field_decimals(decimals)
+                .truncate_display(2)
+                .show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+        let read = fixture.tree().value_of(field.node).unwrap_or_default();
+        assert!(read.starts_with("66.70"), "{decimals:?} writes both decimals: {read:?}");
+    }
+}
+
 /// Where the number field does not show the typed decimals (a codec of its own, a length, exact floats), the slider
 /// reads its value as it does without them.
 #[trial]

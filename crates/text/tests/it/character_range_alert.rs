@@ -169,12 +169,22 @@ fn without_fine_sizes_size_and_leading_keep_their_tenth_point_minimum() {
     }
 }
 
-/// With `fine_point_sizes`, size and leading shown in pixels or millimetres keep today's 0.1 pt minimum (the
-/// reference was not measured in those units).
+/// `end` written at `places` decimals.
+fn written(end: f64, places: usize) -> f64 {
+    let scale = 10f64.powi(places as i32);
+    (end * scale).round() / scale
+}
+
+/// With `fine_point_sizes`, size and leading shown in another unit keep today's 0.1 pt minimum (the reference was not
+/// measured in those units), and their report writes both ends as nonzero numbers inside the range. Pixels at 150 ppi
+/// make both ends of the leading range repeating fractions (0.2083... and 10416.66... px), which one shared count of
+/// decimals has to keep inside together.
 #[trial]
 fn fine_sizes_keep_the_tenth_point_minimum_outside_points() {
-    for kind in [UnitKind::Pixels, UnitKind::Millimetres] {
-        let unit = DocUnit::new(kind, 72.0);
+    let units =
+        [(UnitKind::Pixels, 72.0), (UnitKind::Pixels, 150.0), (UnitKind::Centimetres, 72.0), (UnitKind::Inches, 72.0), (UnitKind::Millimetres, 72.0)];
+    for (kind, pixels_per_inch) in units {
+        let unit = DocUnit::new(kind, pixels_per_inch);
         for field in ["Font size", "Leading"] {
             let seen = Rc::new(RefCell::new(Seen::default()));
             let mut fixture = controls(true, unit, unit, &seen);
@@ -182,11 +192,28 @@ fn fine_sizes_keep_the_tenth_point_minimum_outside_points() {
             type_into(&mut fixture, field, "0");
             let seen = seen.borrow();
             let kept: Vec<f64> = seen.changes.iter().filter_map(points).collect();
-            let last = kept.last().copied().unwrap_or_else(|| panic!("{kind:?} {field}: a change: {:?}", seen.changes));
-            // The unit's own display may round the kept minimum up a little; it never goes below 0.1 pt.
-            assert!((0.1 - 1e-6..0.2).contains(&last), "{kind:?} {field}: 0.1 pt stays the minimum: {kept:?}");
-            assert_eq!(seen.reports.len(), 1, "{kind:?} {field}: the clamp is reported: {:?}", seen.reports);
-            assert_eq!(seen.reports[0].unit_kind, Some(kind), "{kind:?} {field}: in the unit the field shows");
+            let last = kept.last().copied().unwrap_or_else(|| panic!("{kind:?} at {pixels_per_inch} ppi, {field}: a change: {:?}", seen.changes));
+            // The kept value is the 0.1 pt minimum itself; what the unit's display writes of it is not what is kept.
+            assert!((last - 0.1).abs() < 1e-6, "{kind:?} at {pixels_per_inch} ppi, {field}: 0.1 pt stays the minimum: {kept:?}");
+            assert_eq!(seen.reports.len(), 1, "{kind:?} at {pixels_per_inch} ppi, {field}: the clamp is reported: {:?}", seen.reports);
+            let report = &seen.reports[0];
+            assert_eq!(report.unit_kind, Some(kind), "{kind:?} at {pixels_per_inch} ppi, {field}: in the unit the field shows");
+            let places = *report.decimals.end();
+            assert_eq!(report.decimals, places..=places, "{kind:?} at {pixels_per_inch} ppi, {field}: both ends are named at one count of decimals");
+            assert!(
+                !report.whole,
+                "{kind:?} at {pixels_per_inch} ppi, {field}: an end is a fraction, so the report is not whole numbers: {report:?}"
+            );
+            for (end, low) in [(*report.range.start(), true), (*report.range.end(), false)] {
+                let text = written(end, places);
+                let slack = end.abs() * 1e-9;
+                assert!(text > 0.0, "{kind:?} at {pixels_per_inch} ppi, {field}: the end {end} does not write as 0 at {places} decimals: {report:?}");
+                let inside = if low { text >= end - slack } else { text <= end + slack };
+                assert!(
+                    inside,
+                    "{kind:?} at {pixels_per_inch} ppi, {field}: the end {end} written as {text} at {places} decimals is outside the range: {report:?}"
+                );
+            }
         }
     }
 }

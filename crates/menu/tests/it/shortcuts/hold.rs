@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_keymap::{Binding, CommandRef, Platform, Policy};
+use craft_keymap::{Binding, CommandRef, Overrides, Platform, Policy, Profiles};
 use craft_menu::shortcuts::{HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -87,6 +87,29 @@ fn the_hold_column_records_a_hold_and_cancel_restores_the_setting() {
     assert!(rig.shared.borrow().km.holds(), "and the keymap's holds as the setting says");
 }
 
+/// Escape after Save keeps the shortcut in the stored set and puts the hold setting, which is no part of a set, back as
+/// it was when the dialog opened.
+#[trial]
+fn escape_after_save_keeps_the_set_and_restores_the_hold_setting() {
+    let mut profiles = Profiles::default();
+    profiles.save_as("Mine", Overrides::new(), &fixture::builtins()).expect("room for a set");
+    let mut rig = Rig::mac_with_sets_and_holds(profiles, setting(false));
+    rig.click("Hold Shortcuts");
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Save");
+    assert!(rig.shared.borrow().holds.as_ref().is_some_and(|h| h.on), "Save leaves the switch on");
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(!rig.is_open());
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)) && !rig.has_outcome(|o| matches!(o, Outcome::Cancel)));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    let shared = rig.shared.borrow();
+    let stored = shared.sets.as_ref().and_then(|(p, _)| p.sets().get("Mine")).and_then(|set| set.get("file.save"));
+    assert_eq!(stored.map(<[String]>::to_vec), Some(vec!["F2".to_owned()]), "the set keeps what Save stored");
+    assert_eq!(shared.holds, Some(setting(false)), "the hold setting goes back");
+    assert!(!shared.km.holds(), "and the keymap's holds with it");
+}
+
 /// The row cache is keyed on the overrides, which the switch does not change: the rows follow the switch all the
 /// same.
 #[trial]
@@ -111,6 +134,18 @@ fn the_hold_column_explains_why_it_refuses_backtick() {
     rig.press(Modifiers::NONE, Key::Backtick);
     assert!(holds_of(&rig, "file.save").is_empty(), "Backtick is not recorded as a hold shortcut");
     assert!(says(&rig, "except Backtick"), "the refusal names the excluded punctuation key");
+}
+
+/// A saved hold the keymap cannot bind is listed with the saved shortcuts that could not be used.
+#[trial]
+fn a_saved_hold_that_cannot_be_held_is_listed() {
+    let mut saved = Overrides::new();
+    saved.insert("file.save", vec!["Hold F1".into()]);
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac).with_overrides(saved), fixture::options(), setting(true));
+    rig.click("1 saved shortcut could not be used");
+    assert!(rig.has("file.save: “Hold F1” cannot be used as a hold shortcut for this command"), "the list names the command and the hold");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "Save keeps its default shortcut");
+    assert_eq!(holds_of(&rig, "file.save"), ["Hold F1"], "the saved hold stays in the overrides");
 }
 
 #[trial]

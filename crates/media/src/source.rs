@@ -19,6 +19,15 @@ pub trait ByteSource {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Asked before a reader that supports it (`craft-affinity`) allocates `bytes` bytes for what it
+    /// makes of the source. An error ends the read as one of [`ByteSource::read_at`] does, so a
+    /// caller can stop a read that the free memory has no room for.
+    ///
+    /// By default every allocation may go ahead. A source that wraps another one passes the call on.
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        let _ = bytes;
+        Ok(())
+    }
 }
 
 fn eof() -> io::Error {
@@ -40,7 +49,7 @@ impl ByteSource for [u8] {
 
 impl ByteSource for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        self.len() as u64
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.as_slice().read_at(offset, buf)
@@ -54,6 +63,9 @@ impl<T: ByteSource + ?Sized> ByteSource for &T {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        (**self).check_memory(bytes)
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
@@ -63,6 +75,9 @@ impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        (**self).check_memory(bytes)
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
@@ -71,6 +86,9 @@ impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
+    }
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        (**self).check_memory(bytes)
     }
 }
 
@@ -177,5 +195,33 @@ impl<R: Read + Seek> ByteSource for ReadSeekSource<R> {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_an_arc_and_a_box_pass_on_the_question_for_memory() {
+        struct Full;
+        impl ByteSource for Full {
+            fn len(&self) -> u64 {
+                0
+            }
+            fn read_at(&self, _: u64, _: &mut [u8]) -> io::Result<()> {
+                Err(eof())
+            }
+            fn check_memory(&self, bytes: usize) -> io::Result<()> {
+                if bytes > 1 { Err(io::ErrorKind::OutOfMemory.into()) } else { Ok(()) }
+            }
+        }
+        fn answers(source: impl ByteSource) -> [bool; 2] {
+            [1, 2].map(|bytes| source.check_memory(bytes).is_ok())
+        }
+        assert_eq!(answers(&Full), [true, false]);
+        assert_eq!(answers(Arc::new(Full)), [true, false]);
+        assert_eq!(answers(Box::new(Full)), [true, false]);
+        assert_eq!(answers(vec![0u8]), [true, true], "by default every allocation may go ahead");
     }
 }

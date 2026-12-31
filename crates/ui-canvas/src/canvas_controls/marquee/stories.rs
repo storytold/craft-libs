@@ -141,7 +141,7 @@ impl CanvasTool for StrokePass<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
-        let color = style.color(style.tokens.color.accent.solid);
+        let color = style.color(style.tokens.color.accent.indicator);
         for stroke in self.strokes.iter().chain(std::iter::once(&self.tool.stroke)).filter(|stroke| stroke.len() > 1) {
             draw.stroke(&PaintShape::Path(stroke.iter().map(|&p| space.view.to_screen(p)).collect()), StrokeWidth::Thick, color);
         }

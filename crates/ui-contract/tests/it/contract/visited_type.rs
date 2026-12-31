@@ -53,9 +53,9 @@ fn visitor_story() -> StoryRegistration {
     .at("a.rs", 1)
 }
 
-fn home_story() -> StoryRegistration {
+fn home_story(package: &'static str) -> StoryRegistration {
     StoryRegistration::new(
-        env!("CARGO_PKG_NAME"),
+        package,
         "craft_ui_contract",
         std::any::type_name::<Visited>,
         <Visited as craft_ui::testing::Registered>::registration,
@@ -64,13 +64,18 @@ fn home_story() -> StoryRegistration {
     .at("z.rs", 1)
 }
 
+/// Adds the stories to the registry of the binary, whose suite runs those of craft-ui-contract.
 pub(crate) fn register_fixture(registry: &mut craft_ui::testing::Registry) {
     registry.add_story(visitor_story());
-    registry.add_story(home_story());
+    registry.add_story(home_story("craft-ui-contract"));
 }
 
+/// The stories, with the home story in the package that registers [`Visited`]: the one that compiles this file.
 fn fixture_registry() -> craft_ui::testing::Registry {
-    craft_ui::testing::Registry::of(&[register_fixture])
+    craft_ui::testing::Registry::of(&[|registry| {
+        registry.add_story(visitor_story());
+        registry.add_story(home_story(env!("CARGO_PKG_NAME")));
+    }])
 }
 
 #[trial]

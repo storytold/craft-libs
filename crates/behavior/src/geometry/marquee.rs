@@ -198,4 +198,28 @@ impl MarqueeGesture {
         let (a, b) = constraint.marquee_corners(self.start, self.end, square, centre);
         MarqueeRect { a, b }
     }
+
+    /// [`size_to`](Self::size_to) for a document that covers `canvas`: a [`Constraint::Ratio`] box stays inside it at
+    /// its ratio, as the reference's marquee does (photocraft#27082). The press point and the pointer count from the
+    /// closest canvas points and the box is the largest of the ratio between them; with ⌥ it grows evenly until it
+    /// meets the closest canvas edge. Only the box is held inside: the gesture keeps the press point itself, so a
+    /// marquee moved past an edge with Space and back has its size again. Every other style is as `size_to` gives it.
+    pub fn size_to_inside(&mut self, at: Point, space: bool, constraint: Constraint, canvas: Rect) -> MarqueeRect {
+        let corners = self.size_to(at, space, constraint);
+        if !matches!(constraint, Constraint::Ratio(w, h) if w > 0.0 && h > 0.0) {
+            return corners;
+        }
+        let inside = |p: Point| Point::new(p.x.max(canvas.x0).min(canvas.x1), p.y.max(canvas.y0).min(canvas.y1));
+        let (start, mut end) = (inside(self.start), inside(self.end));
+        let (square, centre) = self.square_and_centre();
+        if centre {
+            let room = (start.x - canvas.x0).min(canvas.x1 - start.x);
+            end.x = end.x.max(start.x - room).min(start.x + room);
+            let room = (start.y - canvas.y0).min(canvas.y1 - start.y);
+            end.y = end.y.max(start.y - room).min(start.y + room);
+        }
+        let (a, b) = constraint.marquee_corners(start, end, square, centre);
+        // The ratio's arithmetic can land a hair past the edge, which would round out to one more pixel.
+        MarqueeRect { a: inside(a), b: inside(b) }
+    }
 }

@@ -1,25 +1,32 @@
 //! A transferable secret key (RFC 9580 §10.2) read for the window to import: what it
 //! is (its fingerprint and addresses, its public half for the key ring), whether every secret
 //! part of it is protected by a passphrase, whether any part is RSA, and whether it can sign.
-//! Nothing secret is used here (an rPGP advisory concerns using an RSA private key, which this
-//! never does), and the secret bytes are not kept. The one thing decrypted is a trial: each
+//! Nothing is signed or decrypted with a private key here, and the secret bytes are not kept:
+//! an unprotected secret part is only read, its numbers checked against its public half, within
+//! the caps on parts and on the size of a file. The one thing decrypted is a trial: each
 //! secret part of a key with no RSA part is tried with an empty passphrase (the passphrase's key
 //! derivation and a symmetric decryption, within caps), so that a key "protected" by an empty
 //! one is told as unprotected. The file is hostile: the caps of the Public keys' reader hold, a
 //! file holds exactly one secret key, and nothing here panics on any bytes.
 
 use pgp::composed::{Deserializable, SignedSecretKey};
-use pgp::types::{KeyDetails, Password, S2kParams, SecretParams, StringToKey};
+use pgp::packet::{Packet, PacketParser, Signature, SignatureType};
+use pgp::types::{KeyDetails, Password, S2kParams, SecretParams, StringToKey, Tag};
 
 use crate::Error;
 use crate::armour::{self, Kind};
-use crate::keys::{Budget, Fingerprint, MAX_CHECKS_PER_CALL, MAX_KEY_BYTES, PublicKey, packet_tags, packets};
+use crate::keys::{
+    Budget, Fingerprint, MARKER, MAX_CHECKS_PER_CALL, MAX_KEY_BYTES, MAX_REVOCATION_CHECKS, PADDING, PUBLIC_SUBKEY, PublicKey, SIGNATURE,
+    USER_ATTRIBUTE, USER_ID, is_self, malformed, packet_tags, packets, usable_revocation,
+};
 
 /// How many packets a secret key may be made of.
 const MAX_PACKETS: usize = 4_096;
 /// The packet tags of a secret key and a secret subkey (RFC 9580 §5.5.1.3, §5.5.1.4).
 const SECRET_KEY: u8 = 5;
 const SECRET_SUBKEY: u8 = 7;
+/// The tag of a trust packet (§5.10).
+const TRUST: u8 = 12;
 /// The most secret parts (the primary key and its subkeys) a key to import may have: each is
 /// tried with an empty passphrase, which costs a key derivation.
 pub const MAX_SECRET_PARTS: usize = 16;
@@ -77,11 +84,14 @@ impl SigningKind {
 }
 
 /// Reads the transferable secret key in `bytes`: armoured (`-----BEGIN PGP PRIVATE KEY
-/// BLOCK-----`) or binary. [`Error::Unreadable`] when there is no secret key, or its
-/// self-signatures don't check; [`Error::TooLarge`] past the size of any key or past
-/// [`MAX_SECRET_PARTS`]; [`Error::SeveralKeys`] when the file holds more than one key (two
-/// armour blocks, two secret key packets, or anything after the key's packets): the whole file
-/// is what is kept, so the key checked must be all there is in it.
+/// BLOCK-----`) or binary. [`Error::Unreadable`] when there is no secret key, its
+/// self-signatures don't check, a secret part or public subkey of it can't be read or is bound by
+/// no signature, or a signature of it can't be read or is a revocation by it that doesn't check;
+/// [`Error::TooLarge`] past the size of any key or past [`MAX_SECRET_PARTS`];
+/// [`Error::SeveralKeys`] when the file holds more than one key (two armour blocks, two secret
+/// key packets, or anything after the key's packets): the whole file is what is kept, so the
+/// key checked must be all there is in it. A revocation by another key, one the key names as its
+/// Revocation Key included, is passed over (see [`PublicKey`]).
 pub fn read(bytes: &[u8]) -> Result<SecretKeyInfo, Error> {
     if bytes.windows(15).filter(|w| *w == b"-----BEGIN PGP ").nth(1).is_some() {
         return Err(Error::SeveralKeys);
@@ -95,10 +105,11 @@ pub fn read(bytes: &[u8]) -> Result<SecretKeyInfo, Error> {
     if tags.len() > MAX_PACKETS || tags.first() != Some(&SECRET_KEY) {
         return Err(Error::Unreadable);
     }
-    if tags.iter().filter(|t| **t == SECRET_KEY).count() > 1 || end != block.len() {
+    if tags.iter().filter(|t| **t == SECRET_KEY).count() > 1 || end != block.len() || more_after_the_key(&tags) {
         return Err(Error::SeveralKeys);
     }
-    if tags.iter().filter(|t| matches!(**t, SECRET_KEY | SECRET_SUBKEY)).count() > MAX_SECRET_PARTS {
+    let parts = tags.iter().filter(|t| matches!(**t, SECRET_KEY | SECRET_SUBKEY)).count();
+    if parts > MAX_SECRET_PARTS {
         return Err(Error::TooLarge);
     }
     let parsed = crate::guard(|| SignedSecretKey::from_bytes_many(block.as_slice()).map(|mut it| (it.next(), it.next().is_some())));
@@ -107,7 +118,86 @@ pub fn read(bytes: &[u8]) -> Result<SecretKeyInfo, Error> {
         Some(Ok((Some(Ok(_)), true))) => return Err(Error::SeveralKeys),
         _ => return Err(Error::Unreadable),
     };
+    // rPGP leaves out a packet cut short or of a kind it doesn't read. A secret part left out was
+    // never examined, and the whole file is what is kept: nothing can be said of its protection.
+    // A public subkey is left out with the signatures after it, which may revoke a subkey.
+    let public_subkeys = tags.iter().filter(|t| **t == PUBLIC_SUBKEY).count();
+    if key.secret_subkeys.len().saturating_add(1) != parts || key.public_subkeys.len() != public_subkeys {
+        return Err(Error::Unreadable);
+    }
+    let signatures = tags.iter().filter(|t| **t == SIGNATURE).count();
+    if crate::guard(|| revocation_left_out(&block, signatures, &key)).unwrap_or(true) {
+        return Err(Error::Unreadable);
+    }
     crate::guard(|| info(&key)).flatten().ok_or(Error::Unreadable)
+}
+
+/// Whether one of the `signatures` signature packets of `block` may be a revocation by `key` that
+/// doesn't count in what rPGP read: one that can't be read or is malformed, or one by the key
+/// itself that doesn't check for the part it follows (RFC 9580 §10.2 gives each its place). A
+/// signature of an unknown version is passed over: a key makes signatures of its own version.
+fn revocation_left_out(block: &[u8], signatures: usize, key: &SignedSecretKey) -> bool {
+    use SignatureType::{CertRevocation, KeyRevocation, SubkeyRevocation};
+    let primary = key.primary_key.public_key();
+    let (mut read, mut revocations) = (0usize, 0usize);
+    for packet in PacketParser::new(block) {
+        let Ok(Packet::Signature(sig)) = packet else { continue };
+        if malformed(&sig) {
+            return true;
+        }
+        read = read.saturating_add(1);
+        if matches!(sig.typ(), Some(KeyRevocation | SubkeyRevocation | CertRevocation)) && is_self(&sig, primary) {
+            revocations = revocations.saturating_add(1);
+        }
+    }
+    // (A key with more revocations than are checked is refused in any case.)
+    if read != signatures || revocations > MAX_REVOCATION_CHECKS {
+        return true;
+    }
+    fn count(sigs: &[Signature], typ: SignatureType, checks: impl Fn(&Signature) -> bool) -> usize {
+        sigs.iter().filter(|s| s.typ() == Some(typ) && checks(s)).count()
+    }
+    let own = |s: &Signature| is_self(s, primary) && usable_revocation(s);
+    let details = &key.details;
+    let mut counted = count(&details.revocation_signatures, KeyRevocation, |s| own(s) && s.verify_key(primary).is_ok());
+    // One after the primary key revokes a signature on the key alone (§5.2.1.15): it says nothing
+    // of what the key can do, and isn't checked.
+    counted += count(&details.direct_signatures, CertRevocation, |s| is_self(s, primary));
+    for user in &details.users {
+        counted += count(&user.signatures, CertRevocation, |s| own(s) && s.verify_certification(primary, Tag::UserId, &user.id).is_ok());
+    }
+    for attribute in &details.user_attributes {
+        let checks = |s: &Signature| own(s) && s.verify_certification(primary, Tag::UserAttribute, &attribute.attr).is_ok();
+        counted += count(&attribute.signatures, CertRevocation, checks);
+    }
+    for sub in &key.secret_subkeys {
+        counted += count(&sub.signatures, SubkeyRevocation, |s| own(s) && s.verify_subkey_binding(primary, sub.key.public_key()).is_ok());
+    }
+    for sub in &key.public_subkeys {
+        counted += count(&sub.signatures, SubkeyRevocation, |s| own(s) && s.verify_subkey_binding(primary, &sub.key).is_ok());
+    }
+    counted != revocations
+}
+
+/// Whether the packets `tags`, a secret key's first, have anything after the point where rPGP
+/// ends the key: at a packet that is no part of one, or a User ID or attribute after a subkey
+/// (RFC 9580 §10.2). It passes over the rest, where a signature may be a revocation. Trust
+/// packets, which old key rings have, end a key too, and may be the last ones.
+fn more_after_the_key(tags: &[u8]) -> bool {
+    let (mut subkeys, mut ended) = (false, false);
+    for tag in tags {
+        match *tag {
+            // Passed over wherever it is (§4.3: an unknown one from 40 on isn't critical).
+            MARKER | PADDING | 40.. => {}
+            TRUST => ended = true,
+            _ if ended => return true,
+            SECRET_SUBKEY | PUBLIC_SUBKEY => subkeys = true,
+            SECRET_KEY | SIGNATURE => {}
+            USER_ID | USER_ATTRIBUTE if !subkeys => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 fn info(key: &SignedSecretKey) -> Option<SecretKeyInfo> {
@@ -119,7 +209,9 @@ fn info(key: &SignedSecretKey) -> Option<SecretKeyInfo> {
     let protected = encrypted && (any_rsa || !opens_without_passphrase(key));
     let mut secret: Vec<Fingerprint> = vec![Fingerprint::of(&key.primary_key.fingerprint())];
     secret.extend(key.secret_subkeys.iter().map(|s| Fingerprint::of(&s.key.fingerprint())));
-    let signer = public.signing.iter().find(|s| s.may_sign && s.revoked.is_none() && s.weak.is_none() && secret.contains(&s.fingerprint));
+    // A revoked primary key undoes its subkeys too.
+    let mut signers = public.signing.iter().filter(|s| s.may_sign && s.revoked.is_none() && s.weak.is_none() && !public.revoked());
+    let signer = signers.find(|s| secret.contains(&s.fingerprint));
     let can_sign = signer.is_some();
     let signing_kind = signer.map(|s| SigningKind::of(s.algorithm));
     Some(SecretKeyInfo {
@@ -144,7 +236,7 @@ fn opens_without_passphrase(key: &SignedSecretKey) -> bool {
 }
 
 /// Whether a passphrase's derivation is cheap enough to try.
-fn bounded(params: &S2kParams) -> bool {
+pub(crate) fn bounded(params: &S2kParams) -> bool {
     let s2k = match params {
         S2kParams::Unprotected => return false,
         S2kParams::LegacyCfb { .. } => return true,
@@ -157,8 +249,8 @@ fn bounded(params: &S2kParams) -> bool {
 }
 
 /// Whether `bytes` hold OpenPGP secret key material: an armoured `PRIVATE KEY BLOCK`, or binary
-/// packets among which is a secret key or subkey. So that a secret key is never taken for a
-/// Public key to import.
+/// packets among which is a secret key or subkey, after encrypted or other data too. So that a
+/// secret key is never taken for a Public key to import.
 pub fn holds_secret(bytes: &[u8]) -> bool {
     if bytes.windows(25).any(|w| w == b"BEGIN PGP PRIVATE KEY BLO") {
         return true;

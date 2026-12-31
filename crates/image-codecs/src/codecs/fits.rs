@@ -28,7 +28,7 @@ use crate::Format;
 use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::image::{ChannelLayout, DecodeWarning, Image, SampleType};
-use crate::options::{EncodeOptions, Limits};
+use crate::options::{EncodeOptions, Limits, alloc_zeroed};
 
 const F: Format = Format::Fits;
 const BLOCK: usize = 2880;
@@ -361,14 +361,15 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
 
     let mut img = match candidate {
         SampleType::U8 => {
-            let mut out = vec![0u8; n];
+            let mut out = alloc_zeroed::<u8>(n)?;
             for i in 0..n {
                 out[dest(i)] = physical(i).unwrap_or(0.0) as u8;
             }
             Image::from_u8(w, hgt, layout, out)?
         }
         _ => {
-            let mut out16 = if candidate == SampleType::U16 { Some(vec![0u16; n]) } else { None };
+            // Samples as their native bytes, which the image takes without a copy.
+            let mut out16 = if candidate == SampleType::U16 { Some(alloc_zeroed::<[u8; 2]>(n)?) } else { None };
             if let Some(out) = out16.as_mut() {
                 for i in 0..n {
                     let v = physical(i).unwrap_or(0.0);
@@ -377,12 +378,15 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
                         out16 = None;
                         break;
                     }
-                    out[dest(i)] = v as u16;
+                    out[dest(i)] = (v as u16).to_ne_bytes();
                 }
             }
             match out16 {
-                Some(out) => Image::from_u16(w, hgt, layout, &out)?,
+                Some(out) => Image::from_raw(w, hgt, layout, SampleType::U16, out.into_flattened())?,
                 None => {
+                    // Integers that start as 16-bit candidates were checked at two bytes a sample.
+                    // If that candidate is discarded, check again at four bytes a sample.
+                    limits.check(w, hgt, layout, SampleType::F32)?;
                     let max = (0..n).filter_map(physical).fold(0.0f64, f64::max);
                     let white = if max <= 2.0 {
                         1.0
@@ -391,11 +395,11 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
                     } else {
                         max
                     };
-                    let mut out = vec![0f32; n];
+                    let mut out = alloc_zeroed::<[u8; 4]>(n)?;
                     for i in 0..n {
-                        out[dest(i)] = (physical(i).unwrap_or(0.0) / white) as f32;
+                        out[dest(i)] = ((physical(i).unwrap_or(0.0) / white) as f32).to_ne_bytes();
                     }
-                    Image::from_f32(w, hgt, layout, &out)?
+                    Image::from_raw(w, hgt, layout, SampleType::F32, out.into_flattened())?
                 }
             }
         }
@@ -709,6 +713,20 @@ mod tests {
         }
         let img = decode(&b, &Limits::default()).unwrap();
         assert_eq!(img.to_f32_samples().unwrap(), vec![1.0, 0.0]);
+    }
+
+    /// Signed data with a negative value opens as F32, and `max_alloc` counts those four bytes a sample.
+    #[test]
+    fn signed_data_is_limited_by_its_float_size() {
+        let mut b = header(&["SIMPLE  = T", "BITPIX  = 16", "NAXIS   = 2", "NAXIS1  = 2", "NAXIS2  = 1"]);
+        b.extend([-1i16, 2].iter().flat_map(|v| v.to_be_bytes()));
+        let limits = |max_alloc| Limits { max_alloc, ..Limits::default() };
+        // Allow only the 16-bit buffer so an attempt to allocate the float buffer fails.
+        let result = crate::options::refusal::after(1, || decode(&b, &limits(7)));
+        assert!(matches!(result, Err(CodecError::LimitExceeded(message)) if message.contains("max_alloc")));
+        assert_eq!(decode(&b, &limits(8)).unwrap().sample_type(), SampleType::F32);
+        // Both the 16-bit buffer that is given up and the float buffer are checked allocations.
+        assert!(crate::options::refusal::count(|| decode(&b, &Limits::default())) > 1);
     }
 
     /// Native U16 samples keep FITS's signed bias and bottom-up planar order.

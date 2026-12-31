@@ -1,9 +1,14 @@
 //! The trials of the craft-audio widgets: every test is a registered trial.
 
 mod controls;
+mod launcher;
 mod meter;
 mod mixer;
+mod pads;
+mod piano_keys;
+mod piano_roll;
 mod response;
+mod step_lane;
 
 craft_ui::registry!();
 

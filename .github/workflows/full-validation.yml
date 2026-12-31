@@ -1,7 +1,7 @@
 name: Full validation
 
 # Add full-validation to a PR for uncapped validation of its merge ref. Keep the label across pushes.
-# Fast Workspace checks are not substitutes for these six completed native/PDF gate checks.
+# Fast Workspace checks are not substitutes for these nine completed native/PDF gate checks.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -9,6 +9,9 @@ on:
 
 permissions:
   contents: read
+
+# A manual run on main saves no cache entries: they would take space from those of the runs that restore them often.
+cache-mode: read
 
 concurrency:
   # An unrelated label event must not cancel an active full run.
@@ -21,24 +24,34 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (contains(github.event.pull_request.labels.*.name, 'full-validation') &&
        (github.event.action != 'labeled' || github.event.label.name == 'full-validation'))
-    name: Full native
+    name: Full native ${{ matrix.configuration }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job each: both target directories do not fit on one Linux runner.
+        configuration: [default, all-features]
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-latest","windows-latest","macos-latest"]'
       select-os: '[]'
-      timeout-minutes: 120
+      # Windows and macOS were still running the default configuration's tests after 120 minutes.
+      timeout-minutes: 240
       tools: ""
-      packages: mesa-vulkan-drivers libvulkan1
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       windows-env: CRAFT_PRINT_REQUIRE_QUEUE=1
+      # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
       env: |
+        GIT_HTTP_LOW_SPEED_LIMIT=10000
+        GIT_HTTP_LOW_SPEED_TIME=60
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=1
+        PROPTEST_RNG_SEED=1592629887
       setup-command: bash scripts/ci-test-inputs.sh
       command: |
         python scripts/test-full-validation.py
-        bash scripts/ci-full-validation.sh
+        bash scripts/ci-full-validation.sh ${{ matrix.configuration }}
 
   pdf-contracts:
     if: >-
@@ -54,7 +67,9 @@ jobs:
       tools: ""
       craft-fonts-ref: ""
       require-craft-fonts: false
-      env: RUSTFLAGS=--cfg craft_pdf_unicode_fixtures
+      env: |
+        RUSTFLAGS=--cfg craft_pdf_unicode_fixtures
+        PROPTEST_RNG_SEED=1592629887
       setup-command: |
         python scripts/test-fetch-pdf-test-fonts.py
         python scripts/fetch-pdf-test-fonts.py "$RUNNER_TEMP/craft-pdf-test-fonts"
@@ -62,5 +77,5 @@ jobs:
       command: |
         unset CRAFT_HOSTILE_DIVISOR PROPTEST_CASES
         cargo clippy -p craft-pdf --all-targets --all-features --locked -- -D warnings
-        cargo test -p craft-pdf --all-features --locked
+        cargo test -p craft-pdf --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
         cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked

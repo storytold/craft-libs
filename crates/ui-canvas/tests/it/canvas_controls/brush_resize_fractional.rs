@@ -5,8 +5,9 @@
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
+use craft_keymap::Mods;
 use craft_ui::canvas_controls::CanvasControlWords;
-use craft_ui::canvas_controls::brush::{BrushDimensions, BrushResize, BrushResizeOptions};
+use craft_ui::canvas_controls::brush::{BrushDimensions, BrushResize, BrushResizeOptions, ResizeAxes};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::{Frames, trial};
 use egui::{Pos2, Rect, Vec2};
@@ -30,7 +31,7 @@ const DEFAULT: bool = false;
 fn begun(zoom: f64, start: f64, fractional: bool) -> BrushResize {
     let mut resize = BrushResize::default();
     let options = BrushResizeOptions::new(MAX).fractional(fractional);
-    let step = resize.begin(&view(zoom), PRESS, BrushDimensions::new(start, 0.5), &options);
+    let step = resize.begin(&view(zoom), PRESS, ResizeAxes::DiameterLevel, BrushDimensions::new(start, 0.5), &options);
     assert!(step.is_some(), "a press at the centre of the room starts a resize");
     resize
 }
@@ -38,7 +39,7 @@ fn begun(zoom: f64, start: f64, fractional: bool) -> BrushResize {
 /// The dimensions the resize holds after the pointer moved `drag` screen points right and `down` points down at `zoom`.
 fn dragged(zoom: f64, start: f64, drag: f32, down: f32, fractional: bool) -> BrushDimensions {
     let mut resize = begun(zoom, start, fractional);
-    resize.track(&view(zoom), Pos2::new(PRESS.x + drag, PRESS.y + down)).expect("a moved pointer reports an update").dimensions
+    resize.track(&view(zoom), Pos2::new(PRESS.x + drag, PRESS.y + down), Mods::NONE).expect("a moved pointer reports an update").dimensions
 }
 
 #[trial]
@@ -66,7 +67,7 @@ fn a_resize_at_other_zooms_keeps_the_fraction_it_computes() {
 fn the_release_of_a_resize_commits_the_same_fractional_diameter() {
     let mut resize = begun(0.52, 100.0, FRACTIONAL);
     let at = Pos2::new(PRESS.x + 50.0, PRESS.y);
-    let step = resize.finish(&view(0.52), at).expect("a release commits");
+    let step = resize.finish(&view(0.52), at, Mods::NONE).expect("a release commits");
     assert!((step.dimensions.diameter - 292.307_692).abs() < 0.01, "the release keeps the fraction: {}", step.dimensions.diameter);
     assert!(step.changed, "and the release says the brush changed");
 }
@@ -107,7 +108,7 @@ fn the_one_pixel_minimum_and_the_maximum_still_clamp_at_a_zoom_other_than_100_pe
 fn escape_mid_drag_restores_the_start_diameter_exactly() {
     let mut resize = begun(0.52, 100.5, FRACTIONAL);
     let at = Pos2::new(PRESS.x + 50.0, PRESS.y);
-    resize.track(&view(0.52), at).expect("a moved pointer reports an update");
+    resize.track(&view(0.52), at, Mods::NONE).expect("a moved pointer reports an update");
     let cancelled = resize.cancel().expect("the resize was still running");
     assert_eq!(cancelled.dimensions.diameter, 100.5, "Escape puts the start size back exactly");
     assert!(!cancelled.changed, "and the run ends as it started");
@@ -118,7 +119,7 @@ fn escape_mid_drag_restores_the_start_diameter_exactly() {
 fn the_readout_still_shows_the_diameter_in_whole_pixels_at_52_percent_zoom() {
     let mut resize = begun(0.52, 100.0, FRACTIONAL);
     let at = Pos2::new(PRESS.x + 50.0, PRESS.y);
-    resize.track(&view(0.52), at).expect("a moved pointer reports an update");
+    resize.track(&view(0.52), at, Mods::NONE).expect("a moved pointer reports an update");
     let mut rows: Vec<(Label, String)> = Vec::new();
     Frames::new().frame(vec![], |ui| {
         let env = Env::of(ui);
@@ -149,10 +150,12 @@ fn the_per_movement_axis_mode_keeps_the_fraction_when_asked() {
     for (fractional, want) in [(FRACTIONAL, 292.307_692), (DEFAULT, 292.0)] {
         let mut resize = BrushResize::default();
         let options = BrushResizeOptions::new(MAX).fractional(fractional).step_by_axis(true);
-        resize.begin(&view(0.52), PRESS, BrushDimensions::new(100.0, 0.5), &options).expect("a press at the centre starts a resize");
+        resize
+            .begin(&view(0.52), PRESS, ResizeAxes::DiameterLevel, BrushDimensions::new(100.0, 0.5), &options)
+            .expect("a press at the centre starts a resize");
         // Two horizontal movements of 25 points each: 50 points right in all.
-        resize.track(&view(0.52), Pos2::new(PRESS.x + 25.0, PRESS.y)).expect("a moved pointer reports an update");
-        let step = resize.track(&view(0.52), Pos2::new(PRESS.x + 50.0, PRESS.y)).expect("a moved pointer reports an update");
+        resize.track(&view(0.52), Pos2::new(PRESS.x + 25.0, PRESS.y), Mods::NONE).expect("a moved pointer reports an update");
+        let step = resize.track(&view(0.52), Pos2::new(PRESS.x + 50.0, PRESS.y), Mods::NONE).expect("a moved pointer reports an update");
         assert!((step.dimensions.diameter - want).abs() < 0.01, "{fractional}: 52 %, +50 px from 100 px: {}", step.dimensions.diameter);
     }
 }

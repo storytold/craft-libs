@@ -72,6 +72,7 @@ impl RawFormat {
     }
 
     /// The layout of a QuickTime / MP4 video sample entry (`raw ` RGB at depth 24, `2vuy`, `v210`).
+    /// For layouts with alpha, use [`RawLayout::from_mov`].
     pub fn from_mov(fourcc: [u8; 4], depth: u16) -> Option<RawFormat> {
         match (&fourcc, depth) {
             (b"raw ", 24) => Some(RawFormat::Rgb24),
@@ -93,11 +94,58 @@ impl RawFormat {
     }
 }
 
-pub fn decode(format: RawFormat, width: u32, height: u32, bottom_up: bool, s: &[u8]) -> Result<RawPixels, Error> {
+/// Alpha-aware layouts alongside the exhaustive [`RawFormat`] API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RawLayout {
+    Opaque(RawFormat),
+    /// Top-down QuickTime `raw ` at depth 32, packed A, R, G, B.
+    Argb32,
+}
+
+impl RawLayout {
+    /// Pass the FourCC and depth of a video sample entry only.
+    pub fn from_mov(fourcc: [u8; 4], depth: u16) -> Option<Self> {
+        if fourcc == *b"raw " && depth == 32 { Some(Self::Argb32) } else { RawFormat::from_mov(fourcc, depth).map(Self::Opaque) }
+    }
+
+    pub fn has_alpha(self) -> bool {
+        matches!(self, Self::Argb32)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Opaque(format) => format.label(),
+            Self::Argb32 => "Uncompressed ARGB 32-bit",
+        }
+    }
+
+    /// Preserve stored colour values regardless of alpha. Only AVI RGB uses `bottom_up`.
+    pub fn decode(self, width: u32, height: u32, bottom_up: bool, sample: &[u8]) -> Result<RawPixels, Error> {
+        match self {
+            Self::Opaque(format) => decode(format, width, height, bottom_up, sample),
+            Self::Argb32 => {
+                let (w, h) = dimensions(width, height)?;
+                let frame = sample.get(..w * h * 4).ok_or(Error::Truncated)?;
+                let mut rgba = Vec::with_capacity(frame.len());
+                for &[a, r, g, b] in frame.as_chunks::<4>().0 {
+                    rgba.extend_from_slice(&[r, g, b, a]);
+                }
+                Ok(RawPixels::Rgba(rgba))
+            }
+        }
+    }
+}
+
+fn dimensions(width: u32, height: u32) -> Result<(usize, usize), Error> {
     if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
         return Err(Error::UnsupportedDimensions);
     }
-    let (w, h) = (width as usize, height as usize);
+    Ok((width as usize, height as usize))
+}
+
+pub fn decode(format: RawFormat, width: u32, height: u32, bottom_up: bool, s: &[u8]) -> Result<RawPixels, Error> {
+    let (w, h) = dimensions(width, height)?;
     let short = || Error::Truncated;
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     Ok(match format {
@@ -199,6 +247,29 @@ pub fn decode(format: RawFormat, width: u32, height: u32, bottom_up: bool, s: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mov_argb_preserves_top_down_colour_and_alpha() -> Result<(), Error> {
+        let layout = RawLayout::Argb32;
+        assert_eq!(RawLayout::from_mov(*b"raw ", 32), Some(layout));
+        assert!(layout.has_alpha());
+        // One pixel per row, including colour under zero alpha.
+        let sample = [0, 17, 29, 43, 127, 213, 71, 89, 255, 101, 113, 137];
+        assert_eq!(layout.decode(1, 3, false, &sample)?, RawPixels::Rgba(vec![17, 29, 43, 0, 213, 71, 89, 127, 101, 113, 137, 255]));
+        assert_eq!(layout.decode(1, 3, false, &sample[..11]), Err(Error::Truncated));
+        assert_eq!(layout.decode(u32::MAX, 3, false, &sample), Err(Error::UnsupportedDimensions));
+        assert_eq!(RawLayout::from_mov(*b"raw ", 16), None);
+        assert_eq!(RawLayout::from_mov(*b"RGBA", 32), None);
+
+        let rgb = RawLayout::Opaque(RawFormat::Rgb24);
+        assert_eq!(RawLayout::from_mov(*b"raw ", 24), Some(rgb));
+        assert_eq!(RawFormat::from_avi([0; 4], 32), Some(RawFormat::Bgrx32));
+        let avi = RawLayout::Opaque(RawFormat::Bgrx32);
+        assert!(!rgb.has_alpha() && !avi.has_alpha());
+        assert_eq!(rgb.decode(1, 1, false, &sample)?, RawPixels::Rgba(vec![0, 17, 29, 255]));
+        assert_eq!(avi.decode(1, 1, false, &sample)?, RawPixels::Rgba(vec![29, 17, 0, 255]));
+        Ok(())
+    }
 
     #[test]
     fn avi_and_mov_layouts_and_bottom_up_rows() -> Result<(), Error> {

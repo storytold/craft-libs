@@ -4,11 +4,12 @@
 #![cfg(feature = "raster")]
 
 use craft_pdf::interpret::InterpreterSettings;
-use craft_pdf::interpret::color::{CmykSimulation, Ink, Plate};
+use craft_pdf::interpret::color::{CmykSimulation, Ink, InkSinkFn, Plate};
 use craft_pdf::{
     open_slice,
     raster::{self, Options, RenderCache},
 };
+use std::sync::{Arc, Mutex};
 
 /// A 40 × 40 pt page with `content` and `resources`, and `objects` numbered from 5 (each a
 /// whole object body: a dictionary, or a dictionary and its stream).
@@ -156,6 +157,49 @@ fn a_knockout_group_separates_with_only_the_top_object_in_the_overlap() {
     assert_eq!(blended.at(20, 20), [25, 50, 0, 0], "both squares without /K");
 }
 
+/// A see-through stroke that overprints the fill of its operator leaves the fill on the plates it has no
+/// ink for where both have one opacity, and knocks it out where they have two (ISO 32000-2 §11.7.4.4),
+/// for a path and for text.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_see_through_stroke_overprints_the_fill_of_its_operator_at_one_opacity() {
+    // The left edge of the box is at 10, and that of the stem of the letter near it. The stroke covers
+    // 8 pt of the fill.
+    let path = "10 -10 40 60 re B";
+    let shading = |space: &str| {
+        format!(
+            "/Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace {space} \
+            /Coords [0 0 40 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >> \
+            /Extend [true true] >> >> >>"
+        )
+    };
+    let pattern = shading(GOLD);
+    for (paint, stroke) in [
+        (path, "/CS0 CS 1 SCN"),
+        ("BT /F1 400 Tf 2 Tr -26 -100 Td (I) Tj ET", "/CS0 CS 1 SCN"),
+        ("BT /F1 400 Tf 2 Tr -26 -100 Td [(I) 278 (I)] TJ ET", "/CS0 CS 1 SCN"),
+        (path, "/Pattern CS /P SCN"),
+    ] {
+        for (alphas, overlap) in [("/ca 0.5 /CA 0.5", [0, 0, 0, 50, 50]), ("/ca 0.5 /CA 0.25", [0, 0, 0, 0, 25])] {
+            let resources = format!(
+                "{} {pattern} /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /ExtGState << /G << /OP true /op true {alphas} >> >>",
+                gold_resource()
+            );
+            let s = separate(&page_pdf(&format!("/G gs 0 0 0 1 k {stroke} 16 w {paint}"), &resources, &[]));
+            assert_eq!(s.at(14, 20), overlap, "{alphas}: {stroke} {paint}");
+            assert_eq!(s.at(24, 20), [0, 0, 0, 50, 0], "{alphas}: {stroke} {paint}");
+        }
+    }
+
+    let none = shading(&GOLD.replace("/Gold", "/None"));
+    let resources = format!("{none} /ExtGState << /G << /ca 0.5 /CA 0.25 >> >>");
+    let pdf = page_pdf(&format!("/G gs 0 0 0 1 k /Pattern CS /P SCN 16 w {path}"), &resources, &[]);
+    assert_eq!(separate(&pdf).at(14, 20), [0, 0, 0, 50, 0]);
+    let fill = page_pdf("/G gs 0 0 0 1 k 10 -10 40 60 re f", &resources, &[]);
+    let composite = |pdf: &[u8]| render_each(pdf, &[InterpreterSettings::default()]);
+    assert!(composite(&pdf) == composite(&fill), "a None shading leaves the composite fill");
+}
+
 /// #870: in a non-isolated knockout group each element composites with the group's backdrop in
 /// its own blend mode (ISO 32000-2 §11.4.6, §11.4.8). Magenta, then cyan over it, both Multiply,
 /// over a yellow page keep the yellow under them, and the cyan replaces the magenta where they
@@ -179,4 +223,17 @@ fn a_non_isolated_knockout_group_multiplies_each_element_with_its_backdrop() {
     assert_eq!(s.at(20, 20), [100, 0, 100, 0], "cyan replaces the magenta, multiplied with the yellow");
     assert_eq!(s.at(32, 8), [100, 0, 100, 0], "cyan multiplied with the yellow");
     assert_eq!(s.at(37, 37), [0, 0, 100, 0], "the page");
+}
+
+/// Craft patch (viewport cull): the skip of what the page shows none of leaves the inks reported.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn the_ink_sink_reports_the_inks_of_an_image_off_the_page() {
+    let image = stream(&format!("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace {GOLD}"), &[255]);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    let sink: InkSinkFn = Arc::new(move |ink: &Ink, _: &dyn Fn(f32) -> [u8; 3]| log.lock().unwrap().push(ink.name().to_owned()));
+    let pdf = page_pdf("q 10 0 0 10 60 60 cm /Im1 Do Q", "/XObject << /Im1 5 0 R >>", &[image]);
+    render_each(&pdf, &[InterpreterSettings { ink_sink: Some(sink), ..Default::default() }]);
+    assert!(seen.lock().unwrap().iter().any(|name| name == "Gold"));
 }

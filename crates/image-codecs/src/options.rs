@@ -285,7 +285,7 @@ pub struct EncodeOptions {
     /// Write an `sTER` chunk marking the image as a stereo pair (PNG Extensions 1.4.0, §3.6),
     /// so a stereo PNG keeps its mark when saved again (#6063).
     pub png_stereo: Option<PngStereo>,
-    /// WebP: lossless (VP8L, via `image-webp`) or lossy (our VP8 encoder, see
+    /// WebP: lossless (our VP8L encoder, see `codecs::vp8l`) or lossy (our VP8 encoder, see
     /// `codecs::vp8`) with [`Self::webp_quality`].
     pub webp_lossless: bool,
     /// Lossy WebP quality 0..=100 (the source application's scale; 75–85 is typical for photos).
@@ -309,7 +309,12 @@ pub struct EncodeOptions {
     pub dds: DdsOptions,
     /// Embed the ICC profile when the format supports it.
     pub embed_icc: bool,
-    /// Embed EXIF/XMP/DPI/text when the format supports it.
+    /// Embed EXIF, XMP and text when the format supports it. The resolution
+    /// ([`Metadata::dpi`](crate::Metadata::dpi)) is written whenever it is `Some` and the format
+    /// has a field for it (JPEG, PNG, TIFF), whatever this says; WebP, which only holds it in
+    /// EXIF, follows this flag. Clearing `meta.dpi` leaves out only that field: with this flag on,
+    /// the source EXIF and XMP are written with any resolution they record, and a TIFF's Photoshop
+    /// image resources (which can hold one) are written either way.
     pub embed_metadata: bool,
 }
 
@@ -339,13 +344,72 @@ impl Default for EncodeOptions {
     }
 }
 
-/// A zero-filled buffer of `len` elements, allocated fallibly: an allocation failure becomes
+/// An empty buffer with room for `len` elements, allocated fallibly: an allocation failure becomes
 /// [`CodecError::LimitExceeded`] instead of aborting the process (which `catch_unwind` cannot
 /// stop).
-#[cfg(any(feature = "exr", feature = "iff", feature = "webp"))]
-pub(crate) fn alloc_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, CodecError> {
+pub(crate) fn alloc_empty<T>(len: usize) -> Result<Vec<T>, CodecError> {
     let mut v = Vec::new();
-    v.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} elements for the image")))?;
+    if !may_allocate() || v.try_reserve_exact(len).is_err() {
+        return Err(CodecError::LimitExceeded(format!("cannot allocate {len} elements for the image")));
+    }
+    Ok(v)
+}
+
+/// A zero-filled buffer of `len` elements, allocated as [`alloc_empty`] does.
+pub(crate) fn alloc_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, CodecError> {
+    let mut v = alloc_empty(len)?;
     v.resize(len, T::default());
     Ok(v)
+}
+
+/// Asked before each allocation of [`alloc_empty`] and each growth of an encoder's output; tests
+/// answer no to reach the error paths.
+#[cfg(not(test))]
+pub(crate) fn may_allocate() -> bool {
+    true
+}
+
+#[cfg(test)]
+pub(crate) use refusal::may_allocate;
+
+/// Lets a test refuse this thread's allocations after the first few.
+#[cfg(test)]
+pub(crate) mod refusal {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more allocations this thread may make; `None` refuses none.
+        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn may_allocate() -> bool {
+        match ALLOWED.get() {
+            None => true,
+            Some(left) => {
+                ALLOWED.set(Some(left.saturating_sub(1)));
+                left > 0
+            }
+        }
+    }
+
+    /// Runs `f` with this thread's checked allocations refused after the first `allowed`.
+    pub(crate) fn after<R>(allowed: usize, f: impl FnOnce() -> R) -> R {
+        ALLOWED.set(Some(allowed));
+        let result = f();
+        ALLOWED.set(None);
+        result
+    }
+
+    /// How many checked allocations `f` makes before it succeeds. Every run that is refused one
+    /// must end in the error for a failed allocation.
+    pub(crate) fn count<R>(f: impl Fn() -> Result<R, crate::CodecError>) -> usize {
+        for allowed in 0..1000 {
+            match after(allowed, &f) {
+                Ok(_) => return allowed,
+                Err(crate::CodecError::LimitExceeded(m)) if m.starts_with("cannot allocate ") => {}
+                Err(e) => panic!("allocation {allowed} refused: {e:?}"),
+            }
+        }
+        panic!("still refused after 1000 allocations");
+    }
 }
