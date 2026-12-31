@@ -615,10 +615,11 @@ impl ViewRequest {
 /// with [`FlickPan`] when Flick Panning is on, unless the drag scrolls all windows (the Scroll All Windows option, or
 /// Shift held at the press: no glide, as in the reference application, photocraft#16007); Escape during the drag puts
 /// the view back. A wheel zoom or scroll during the drag stays, and the drag pans on from it. It does not autoscroll.
+/// Its cursor is the open hand, closed during a press with [`NavigationOptions::grabbing_hand`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct HandTool {
-    /// The user's navigation choices (Flick Panning).
+    /// The user's navigation choices (Flick Panning, the closed hand).
     pub options: NavigationOptions,
     /// The view and pointer when the drag began.
     start: Option<(CanvasView, Pos2)>,
@@ -919,7 +920,9 @@ impl CanvasTool for HandTool {
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        PaintedCursor::Hand.into()
+        // The press sets `start`, for Bird's Eye View too, and its release or cancel takes it: a glide has an open hand.
+        let holds = self.options.grabbing_hand && self.start.is_some();
+        if holds { PaintedCursor::Grabbing } else { PaintedCursor::Hand }.into()
     }
 
     fn autoscrolls(&self) -> bool {

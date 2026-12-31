@@ -30,7 +30,7 @@ pub(crate) mod memo_view;
 mod mount;
 pub mod overlay;
 mod pages;
-mod paint_ui;
+pub(crate) mod paint_ui;
 mod props;
 mod registry;
 #[doc(hidden)]

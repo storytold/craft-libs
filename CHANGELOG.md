@@ -40,6 +40,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The decoder of clipboard bitmaps and PNG files checks the palette itself, and so does the decoder of a PNG app icon. A
   palette that ends inside a color still gives no picture, now without a panic inside the icon's decoder.
 
+### craft-ui-contract, craft-ui-widgets, craft-automation: narrow forms and list rows keep their columns
+
+- A form in which a label wraps in the shared label column comes to rest. Before, the form measured itself a second time
+  in every third frame, also with nothing changed.
+- Captioned `LinkedFields` in a `FieldGroup` now line up with the other fields in narrow forms. The shared label column
+  leaves room for the link toggle, and in the `Columns` layout it fits one of the two columns of fields. Before, the
+  fields started at another place in the widths where the column fit the form and not the cell. In those widths the
+  labels of the other fields now wrap in a narrower column. Linked fields whose own cell cannot hold a caption beside its
+  number box no longer narrow the column.
+- The link of `LinkedFields` keeps its width where a style or a rect makes the fields higher than their content, and it
+  stays centered. Before, it grew with the lines, and a form around the fields could measure itself again in every frame.
+- New `ColumnLead::cells(count, past)` says that a composite shows its labels in cells narrower than itself.
+  `MeasureCx::label_column_with_control_min` takes a `ColumnLead` or a number of points as its lead.
+- A `ListRow` with columns measures its wrapped lines and its label field beside the trailing items that fit its label
+  column. Before, a row could come out too high where an optional trailing item fit the whole row only.
+- New `ListRow::level_indent()` keeps the same indent for rows whose names are cut, as long as the trailing items fit
+  beside it. The Actions panel sets it so the name of the action that records starts where the other names do.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
@@ -89,6 +107,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `write_new` writes the report file and never replaces a file.
 - In `craft` the features are `problem-report` and `problem-report-diagnostics`. An app that passes a snapshot to
   `Section::computer` also enables `platform-diagnostics`, which has the snapshot.
+
+### craft-ui-canvas, craft-ui-contract: an option closes the hand while it pans the view
+
+- `NavigationOptions::grabbing_hand` closes the painted hand from the press of the Hand tool, selected or held, to its
+  release or cancel, and during a middle-button pan, which shows the system's closed hand otherwise. An app's own
+  `HandPointers` apply to both. It is off by default. Set it on the options of the canvas, the Hand tool and the
+  momentary tools.
+- A middle-button pan that began over the canvas's content keeps the closed hand while the pointer rests. It showed the
+  pointer under it in such a pass. `CanvasOutput::auto_scrolling` is now true during such a pan too.
+- A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
+  instead of the arrow.
 
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
@@ -1367,6 +1396,12 @@ Each is off, or as before, unless the app sets it.
   `resvg` still draws `feOffset` without a cut at its own attributes.
 - The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
+### craft-ui-contract: Left and Right move the caret in a single-line field that keeps Tab
+
+- A single-line field with `tab_reports` ignored Left and Right, with and without Shift: the caret did not move and
+  nothing was selected. A zoom field did the same while a zoom was being typed. Both now move the caret as any other
+  single-line field does (#3163).
 
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 
@@ -5455,6 +5490,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `craft_win32::picture_window` opens the Windows window, and its `testing` feature adds
   `screen_color`, which reads a pixel of the screen.
 
+### craft-ui-contract: the buttons in a dock group's header show their focus ring
+
+- The focus ring of a container's own part (a dock group's drag band, Float, collapse and Panel Menu buttons) is drawn
+  over the container's content. The header's band covered it, so Tab reached these buttons with no ring to see. The
+  same holds for a dock's dividers, its column arrows and the icons of a collapsed column.
+
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 
 - In a list, a table or a tile grid that renames in place, Shift+Enter commits the name and leaves the field open with
@@ -8292,6 +8333,13 @@ Breaking (migrate as shown):
   association. A display that has no association and no profile from GDI has `profile: None` and no
   `profile_error`. It runs in the process, so apps no longer need a script host to read the monitor profile
   (storytold/photocraft#20947).
+
+### craft-ui-contract: a second click on a field closes its list
+
+- A click on the preset field while its list is open now closes it. The press gave the field the focus, the list closed
+  for the focus leaving, and the release of the same click opened it again.
+- `Dismiss::focus_left` no longer closes a layer while a press on its opener holds the focus. If the click does not close
+  the layer, or the button comes up off the opener, it closes in the pass after the release.
 
 ### craft-ui-contract: inert components
 

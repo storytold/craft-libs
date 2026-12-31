@@ -327,6 +327,24 @@ fn group_rows_have_a_dialog_cell_over_the_steps_that_have_a_dialog() {
     }
 }
 
+#[trial]
+fn clicking_a_reserved_empty_dialog_cell_emits_no_toggle() {
+    let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a", "plain"])]));
+    shown.state.expanded.insert("First".into());
+    shown.host.without_dialog.insert((0, 1));
+    let (mut fixture, shared) = rig_cells(shown, StepCells::IncludeAndGroupDialog);
+    let dialog = node(&fixture, "Show dialog during playback: Run a").center();
+    let row = node(&fixture, "Run plain").rect;
+    let empty = Pos2::new(dialog.x, row.center().y);
+    assert!(row.contains(empty), "the empty cell is inside the step row");
+    assert!(fixture.by_label("Show dialog during playback: Run plain").is_none());
+
+    take(&shared);
+    click(&mut fixture, empty);
+    let events = take(&shared);
+    assert!(!events.iter().any(|event| matches!(event, ActionsEvent::Toggle(_))), "the empty cell emitted a toggle: {events:?}");
+}
+
 /// Names at each level align even when some rows lack cells, and actions start further in than their set.
 /// In both directions, sets start at the same place with Include and IncludeAndDialog.
 /// They start further in with IncludeAndGroupDialog.
@@ -369,6 +387,22 @@ fn the_names_of_one_level_start_at_the_same_place() {
         });
         assert!((include - dialog).abs() < 0.5, "set names start at the same place with Include and IncludeAndDialog in {direction:?}");
         assert!(group_dialog > include.max(dialog), "set names start further in with IncludeAndGroupDialog in {direction:?}");
+    }
+}
+
+/// The recording mark of an action takes no room from its indent, so its name starts where the other actions' names do
+/// in a narrow panel too.
+#[trial]
+fn a_recording_actions_name_lines_up_with_the_others_in_a_narrow_panel() {
+    let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a"]), action("Second", Some("Alpha"), &["other"])]));
+    shown.host.recording = Some(0);
+    let (mut fixture, _) = rig_cells(shown, StepCells::Include);
+    for width in (100..=300).step_by(8) {
+        fixture.room(Vec2::new(width as f32, 520.0)).settle();
+        let texts = fixture.texts();
+        let start = |name: &str| texts.iter().find(|text| text.text == name).unwrap_or_else(|| panic!("{name} shows")).rect.left();
+        let (recording, other) = (start("First"), start("Second"));
+        assert!((recording - other).abs() < 0.5, "in a panel {width} wide the recording action starts at {recording}, the other at {other}");
     }
 }
 
