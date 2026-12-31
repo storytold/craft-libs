@@ -17,7 +17,7 @@ use fontdb::ID;
 use svgtypes::{Length, LengthUnit as Unit, PaintOrderKind, TransformOrigin};
 use tiny_skia_path::PathBuilder;
 
-use super::svgtree::{self, AId, EId, FromValue, SvgNode};
+use super::svgtree::{self, AId, EId, FromValue, NodeId, SvgNode};
 use super::units::{self, convert_length};
 use super::{Error, Options, marker};
 #[cfg(feature = "text")]
@@ -99,6 +99,12 @@ pub struct Cache {
     pub paint: HashMap<String, Paint>,
     /// The definitions that elements share, by the id of their element.
     definitions: HashMap<String, Definition>,
+    // Craft patch (limit of a drawing): two fields.
+    /// The stops in each gradient element that a gradient was looked up in.
+    pub(crate) stops: HashMap<NodeId, Arc<[Stop]>>,
+    /// How many elements the drawing may still convert, or `None` once it converted too many. An
+    /// element counts each time it is converted, and so does each copy of what it was converted to.
+    elements_left: Option<usize>,
 
     // used for ID generation
     all_ids: HashSet<u64>,
@@ -129,7 +135,7 @@ macro_rules! font_lookup {
 }
 
 impl Cache {
-    pub(crate) fn new(#[cfg(feature = "text")] fontdb: Arc<Database>) -> Self {
+    pub(crate) fn new(max_elements: usize, #[cfg(feature = "text")] fontdb: Arc<Database>) -> Self {
         Self {
             #[cfg(feature = "text")]
             fontdb,
@@ -150,6 +156,8 @@ impl Cache {
             filters: HashMap::new(),
             paint: HashMap::new(),
             definitions: HashMap::new(),
+            stops: HashMap::new(),
+            elements_left: Some(max_elements),
 
             all_ids: HashSet::new(),
             linear_gradient_index: 0,
@@ -160,6 +168,31 @@ impl Cache {
             filter_index: 0,
             image_index: 0,
         }
+    }
+
+    // Craft patch (limit of a drawing): four methods.
+    /// Counts `count` more elements as converted. `false` when they are more than the drawing may still
+    /// convert, and for every call after that.
+    pub(crate) fn count_elements(&mut self, count: usize) -> bool {
+        self.elements_left = self.elements_left.and_then(|left| left.checked_sub(count));
+        !self.is_over_limit()
+    }
+
+    /// Counts the elements in the text or filter `node`, which is converted as a whole. `node` itself and
+    /// runs of text do not count.
+    pub(crate) fn count_in(&mut self, node: SvgNode) -> bool {
+        let inside = node.descendants().skip(1);
+        !self.is_over_limit() && self.count_elements(inside.filter(|n| n.is_element()).count())
+    }
+
+    /// Counts a copy of `group`.
+    pub(crate) fn count_group(&mut self, group: &Group) -> bool {
+        !self.is_over_limit() && self.count_elements(nodes_in(group))
+    }
+
+    /// Whether the drawing converts more elements than it may.
+    pub(crate) fn is_over_limit(&self) -> bool {
+        self.elements_left.is_none()
     }
 
     // Craft patch (shared definitions in several viewports): two methods.
@@ -313,6 +346,22 @@ impl Cache {
         self.cache_has_opsz.insert(font, has_opsz);
         has_opsz
     }
+}
+
+// Craft patch (limit of a drawing)
+/// The nodes that a copy of `group` has: `group`, all in it, the outlines of its texts and the content of
+/// its SVG images.
+fn nodes_in(group: &Group) -> usize {
+    let in_child = |node: &Node| match node {
+        Node::Group(g) => nodes_in(g),
+        Node::Text(text) => 1 + nodes_in(text.flattened()),
+        Node::Image(image) => match image.kind() {
+            ImageKind::SVG(tree) => 1 + nodes_in(tree.root()),
+            _ => 1,
+        },
+        Node::Path(_) => 1,
+    };
+    1 + group.children.iter().map(in_child).sum::<usize>()
 }
 
 // TODO: is there a simpler way?
@@ -490,6 +539,8 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
     };
 
     let mut cache = Cache::new(
+        // Craft patch (limit of a drawing): the number that the parser reads it as.
+        opt.max_elements.min(i32::MAX as usize),
         #[cfg(feature = "text")]
         opt.fontdb.clone(),
     );
@@ -521,6 +572,11 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         tree.root.children.push(Node::Group(Box::new(g)));
     }
 
+    // Craft patch (limit of a drawing)
+    if cache.is_over_limit() {
+        return Err(Error::ElementsLimitReached);
+    }
+
     // Clear cache to make sure that all `Arc<T>` objects have a single strong reference.
     cache.clip_paths.clear();
     cache.masks.clear();
@@ -534,6 +590,10 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         None,
         &mut cache,
     );
+    // Craft patch (limit of a drawing)
+    if cache.is_over_limit() {
+        return Err(Error::ElementsLimitReached);
+    }
     tree.collect_paint_servers();
     // Craft patch (lists of resources): each call returns its list.
     tree.clip_paths = tree.root.collect_clip_paths();
@@ -667,6 +727,10 @@ pub(crate) fn convert_children(
     parent: &mut Group,
 ) {
     for node in parent_node.children() {
+        // Craft patch (limit of a drawing)
+        if cache.is_over_limit() {
+            break;
+        }
         convert_element(node, state, cache, parent);
     }
 }
@@ -677,6 +741,11 @@ pub(crate) fn convert_element(node: SvgNode, state: &State, cache: &mut Cache, p
         Some(v) => v,
         None => return,
     };
+
+    // Craft patch (limit of a drawing)
+    if !cache.count_elements(1) {
+        return;
+    }
 
     if !tag_name.is_graphic() && !matches!(tag_name, EId::G | EId::Switch | EId::Svg) {
         return;
@@ -739,8 +808,9 @@ fn convert_element_impl(
             super::image::convert(node, state, cache, parent);
         }
         EId::Text => {
+            // Craft patch (limit of a drawing)
             #[cfg(feature = "text")]
-            {
+            if cache.count_in(node) {
                 super::text::convert(node, state, cache, parent);
             }
         }
@@ -773,6 +843,11 @@ pub(crate) fn convert_clip_path_elements(
             Some(v) => v,
             None => continue,
         };
+
+        // Craft patch (limit of a drawing)
+        if !cache.count_elements(1) {
+            break;
+        }
 
         if !tag_name.is_graphic() {
             continue;
@@ -810,8 +885,9 @@ fn convert_clip_path_elements_impl(
             }
         }
         EId::Text => {
+            // Craft patch (limit of a drawing)
             #[cfg(feature = "text")]
-            {
+            if cache.count_in(node) {
                 super::text::convert(node, state, cache, parent);
             }
         }
