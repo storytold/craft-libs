@@ -31,6 +31,15 @@ fn a_short_issue_is_whole() {
 }
 
 #[test]
+fn the_issue_puts_the_answers_before_the_summary_facts() {
+    let issue = report("Export hangs").answer("Does it happen again?", "Yes").finish(&Masks::new()).issue(PAGE, true).unwrap();
+    let body = issue.body.as_str();
+    let places = ["Export hangs", "Kind: It crashed", "Does it happen again?: Yes", "Fact 00:", "See the attached report file."];
+    let offsets = places.map(|text| body.find(text).unwrap());
+    assert!(offsets.is_sorted(), "{body}");
+}
+
+#[test]
 fn a_long_issue_loses_the_summary_first_and_then_the_description() {
     // Plain letters, which the escaping leaves as they are.
     let words = "y".repeat(3_000);
@@ -60,6 +69,25 @@ fn the_issue_can_point_to_a_report_file_with_a_cut_description() {
 fn a_page_without_room_gives_no_issue() {
     let page = format!("{PAGE}?labels={}", "x".repeat(LINK_LIMIT));
     assert_eq!(report("Export hangs").finish(&Masks::new()).issue(&page, true), None);
+}
+
+#[test]
+fn an_issue_page_needs_https_and_a_host_without_spaces_or_controls() {
+    let report = report("Export hangs").finish(&Masks::new());
+    for page in [
+        "http://example.org/new",
+        "/issues/new",
+        "https://",
+        "https:///issues/new",
+        "https://?labels=bug",
+        "https://:443/issues/new",
+        "https://example.org/issues/new ",
+        "https://example.org/issues/\nnew",
+        "https://example.org/#\u{007f}",
+    ] {
+        assert!(report.issue(page, false).is_none(), "{page:?}");
+    }
+    assert!(report.issue("https://[::1]:443/new", false).is_some());
 }
 
 #[test]

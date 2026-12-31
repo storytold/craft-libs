@@ -24,16 +24,22 @@ Masking a log of a few MB takes time, so call `finish` on a worker.
 | Report file | `FinishedReport::file_text`, written with `write_new` | 4 MiB |
 | GitHub issue | `FinishedReport::issue` | an address of 4,000 characters, and 6,000 for the sign-in page that escapes it again |
 
-Each text starts with a summary of at most 25 lines and 2,500 characters. When the copy or file is too long, the oldest
+The copy and report file start with a heading and summary of at most 25 lines and 2,500 characters together. The heading
+uses one line of at most 300 characters. When the copy or file is too long, the oldest
 history lines go first. Each affected history says how many lines were left out. The copy keeps only the newest entry
 in each list of crashes or freezes and shows at most 4,000 characters of it. The copy, file and issue can each cut a long
 description to fit.
 
+The issue starts with the description, then lists the kind, answers, and summary facts in that order. It takes the first
+whole fact lines that fit in 900 characters, including line breaks. If the address is too long, it drops lines from the
+end of that summary before cutting the description. It can end with a note about the report file.
+
 The report file is created with private permissions. An existing file or symbolic link takes its name, so the next
 numbered name is tried.
 
-A log gives its first 64 KiB and its last 1 MiB, or 256 KiB for an earlier run. Cuts keep whole lines, and dated logs
-keep whole records even when undated lines come first. Consecutive equal lines become one line with their count.
+`Log::read` keeps up to the first 64 KiB and last 1 MiB of a long log. `Log::read_earlier` keeps up to the first 64 KiB
+and last 256 KiB. `Log::from_text` takes the whole text. Cuts keep whole lines or dated records. When a single record
+is too large for the room in the report file, that cut keeps whole lines. Consecutive equal lines share one line and a count.
 
 ## Masks
 
@@ -45,7 +51,7 @@ keep whole records even when undated lines come first. Consecutive equal lines b
 | Account name, full name, computer name | `<user>`, `<computer>` |
 | Names that the app gives: titles, layers, presets, printers | `<name>` |
 | Text in quotes, except for known words and in what the person typed | `"…"` |
-| Every path in the log of an earlier run | `<path>` |
+| Paths in the log of an earlier run, except source locations in backtraces | `<path>` |
 | Web addresses, where a known host stays | `https://<host>/…` |
 | E-mail and network addresses | `<email>`, `<address>` |
 | Keys, passwords and tokens | `<secret>` |
@@ -55,10 +61,13 @@ keep whole records even when undated lines come first. Consecutive equal lines b
 | What the person picks with `Masks::hide` | `<hidden>` |
 
 Paths to files of the system, such as `/usr/lib/…` or `C:\Windows\…`, stay.
+In an earlier run's log, the source locations in backtraces and built-in known words in quotes stay. The app's
+`Masks::keep_quoted` list applies to current messages and logs.
 
 Words picked with `Masks::hide` are hidden along with anything the automatic rules find. Credential separators accept
-spaces and tabs on the same line. In a dated log, an unclosed double quote hides text through the end of its record.
-Without dates, an unclosed quote with no closing match hides text to the end of its line.
+spaces and tabs on the same line. A quoted credential is hidden through its value, which can span lines in one record.
+If its closing quote is missing, the credential mask hides to the end of the line. The general quote mask hides an
+unclosed double quote through the end of a dated record, or through the end of the line in undated text.
 
 A mask can miss a name. A name of several words without quotes that the app did not give is one example: in
 `opened Harbor Hotel.ai` only `Hotel` is hidden. Show the whole text to the person before it is shared.

@@ -14,6 +14,8 @@ pub const SUMMARY_LINES: usize = 25;
 pub const SUMMARY_CHARS: usize = 2_500;
 /// Characters that one line of the summary has at most.
 const SUMMARY_LINE_CHARS: usize = 300;
+/// Characters of the one-line heading.
+const HEADING_CHARS: usize = SUMMARY_LINE_CHARS;
 /// Characters of a crash or freeze entry in the text for Copy.
 pub const COPY_ENTRY_CHARS: usize = 4_000;
 /// Room for a line that says what was left out.
@@ -247,8 +249,12 @@ impl Report {
         asked.extend(self.answers.iter().map(|(question, answer)| line(question, answer, TextKind::Typed)));
         let description = masks.mask(self.description.trim(), TextKind::Typed);
         let issue_title = crate::issue::title(&description, self.kind.map(|(_, text)| text), masks);
+        let heading =
+            format!("{} problem report, {}", self.app, self.when).replace("\r\n", "\n").replace(['\r', '\u{0085}', '\u{2028}', '\u{2029}'], "\n");
+        let heading = masks.mask_picks(masks.mask_own_words(&heading).joined(" "));
+        let heading = masks.mask_picks(shortened(heading, HEADING_CHARS));
         FinishedReport {
-            heading: masks.mask_own_words(&format!("{} problem report, {}", self.app, self.when)),
+            heading: shortened(heading, HEADING_CHARS),
             issue_title,
             asked,
             description,

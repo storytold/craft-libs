@@ -45,7 +45,7 @@ pub fn write_new(folder: &Path, stem: &str, extension: &str, bytes: &[u8]) -> io
 
 #[cfg(test)]
 mod tests {
-    use super::{file_stem, io, write_new};
+    use super::{MOST, file_stem, io, write_new};
 
     #[cfg(unix)]
     #[test]
@@ -88,6 +88,22 @@ mod tests {
         for (stem, extension) in [("../report", "txt"), ("report", "x/y"), ("", "txt")] {
             let error = write_new(folder.path(), stem, extension, b"x").unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{stem}.{extension}");
+        }
+    }
+
+    #[test]
+    fn every_taken_name_leaves_all_the_files_in_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let names = std::iter::once("report.txt".to_owned()).chain((2..=MOST).map(|n| format!("report {n}.txt")));
+        let paths: Vec<_> = names.map(|name| folder.path().join(name)).collect();
+        for (n, path) in paths.iter().enumerate() {
+            std::fs::write(path, n.to_string()).unwrap();
+        }
+        let error = write_new(folder.path(), "report", "txt", b"new report").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), paths.len());
+        for (n, path) in paths.iter().enumerate() {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), n.to_string());
         }
     }
 }

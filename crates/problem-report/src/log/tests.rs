@@ -1,4 +1,4 @@
-use super::{EARLIER_LOG_END, LOG_START, Log, Masks};
+use super::{EARLIER_LOG_END, LOG_END, LOG_START, Log, Masks};
 
 fn shown(log: &Log, limit: usize) -> String {
     log.finish(&Masks::new()).within(limit).as_str().to_owned()
@@ -36,6 +36,33 @@ fn a_cut_between_two_lines_keeps_the_line_after_it() {
 }
 
 #[test]
+fn a_record_that_ends_at_the_head_cut_stays() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.log");
+    let first = "2026-12-30T10:00:00.000Z first\n";
+    let head = format!("{first}{}\n", "x".repeat(LOG_START - first.len() - 1));
+    let body = "y".repeat(EARLIER_LOG_END);
+    std::fs::write(&path, format!("{head}2026-12-30T10:01:00.000Z {body}\n2026-12-30T10:02:00.000Z last\n")).unwrap();
+    let log = Log::read_earlier(&path).unwrap();
+    assert_eq!(log.start, head);
+    assert_eq!(log.end, "2026-12-30T10:02:00.000Z last\n");
+}
+
+#[test]
+fn log_bytes_left_out_are_counted_before_utf8_replacement() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.log");
+    let mut text = b"head \xff\n".to_vec();
+    text.extend(std::iter::repeat_n(b'x', LOG_START + EARLIER_LOG_END));
+    text.extend_from_slice(b"\ntail \xff\n");
+    std::fs::write(&path, &text).unwrap();
+    let log = Log::read_earlier(&path).unwrap();
+    assert_eq!(log.start, "head \u{fffd}\n");
+    assert_eq!(log.end, "tail \u{fffd}\n");
+    assert_eq!(log.left_out as usize, LOG_START + EARLIER_LOG_END + 1);
+}
+
+#[test]
 fn a_record_that_the_cut_divides_is_left_out() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("app.log");
@@ -69,6 +96,15 @@ fn a_short_log_is_whole_and_a_missing_one_is_an_error() {
 }
 
 #[test]
+fn a_text_log_keeps_input_beyond_the_file_read_limits() {
+    let text = "x".repeat(LOG_START + LOG_END + 1);
+    let log = Log::from_text("app.log", &text);
+    assert!(log.start == text);
+    assert!(log.end.is_empty());
+    assert_eq!(log.left_out, 0);
+}
+
+#[test]
 fn equal_lines_become_one_with_their_number() {
     let text = "2026-12-30T10:00:01.000Z WARN slow\n2026-12-30T10:00:02.000Z WARN slow\n2026-12-30T10:00:03.000Z WARN slow\n\
                 2026-12-30T10:00:04.000Z INFO done\n2026-12-30T10:00:05.000Z WARN slow\n";
@@ -84,4 +120,29 @@ fn a_log_without_room_loses_its_middle() {
     let shown = shown(&Log::from_text("app.log", &text), limit);
     assert!(shown.len() <= limit);
     assert!(shown.contains(&line(0)) && shown.contains(&line(199)) && !shown.contains(&line(100)), "{shown}");
+}
+
+#[test]
+fn a_log_cut_keeps_whole_records_at_both_ends() {
+    let records: Vec<_> = (0..6).map(|n| format!("2026-12-30T10:00:0{n}.000Z row {n}\nfirst detail for {n}\nsecond detail for {n}\n")).collect();
+    let text = records.concat();
+    let limit = "\n== app.log ==\n".len() + 80 + text.len() / 2;
+    let shown = shown(&Log::from_text("app.log", &text), limit);
+    assert!(shown.len() <= limit);
+    for (n, record) in records.iter().enumerate() {
+        let kept = n == 0 || n >= 4;
+        assert_eq!(shown.contains(record), kept, "{shown}");
+        for line in record.lines() {
+            assert_eq!(shown.contains(line), kept, "{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_record_too_large_to_fit_is_cut_at_whole_lines() {
+    let text = format!("2026-12-30T10:00:00.000Z start\n{}", (0..200).map(line).collect::<String>());
+    let limit = text.len() / 2;
+    let shown = shown(&Log::from_text("app.log", &text), limit);
+    assert!(shown.len() <= limit);
+    assert!(shown.contains("2026-12-30T10:00:00.000Z start\n") && shown.contains(&line(199)) && !shown.contains(&line(100)), "{shown}");
 }

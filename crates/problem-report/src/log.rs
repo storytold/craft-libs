@@ -6,11 +6,11 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::mask::{Masks, TextKind, starts_with_date};
+use crate::mask::{DATE_PREFIX_LEN, Masks, TextKind, starts_with_date, starts_with_date_bytes};
 use crate::report::shortened;
 use crate::text::ReportText;
 
-/// Bytes at the start of a log that are always kept: the version, the adapters and the displays are there.
+/// Bytes [`Log::read`] and [`Log::read_earlier`] can keep at the start of a long log.
 pub const LOG_START: usize = 64 * 1024;
 /// Bytes at the end of this run's log that are kept.
 pub const LOG_END: usize = 1024 * 1024;
@@ -31,12 +31,13 @@ pub struct Log {
 }
 
 impl Log {
-    /// The log of this run at `path`.
+    /// The log of this run at `path`. A long log keeps up to [`LOG_START`] bytes at the start and [`LOG_END`] at the end.
     pub fn read(path: &Path) -> io::Result<Self> {
         Self::read_parts(path, TextKind::Message, LOG_END)
     }
 
-    /// The log of a run before this one. Its masks are stricter: see [`TextKind::EarlierLog`].
+    /// The log of a run before this one, masked as [`TextKind::EarlierLog`]. A long log keeps up to [`LOG_START`] bytes
+    /// at the start and [`EARLIER_LOG_END`] at the end. Backtrace source locations and built-in known words in quotes stay.
     pub fn read_earlier(path: &Path) -> io::Result<Self> {
         Self::read_parts(path, TextKind::EarlierLog, EARLIER_LOG_END)
     }
@@ -48,30 +49,32 @@ impl Log {
         let len = file.metadata()?.len();
         let whole = (LOG_START + keep) as u64;
         if len <= whole {
-            let text = read_text(&mut file, len)?;
+            let text = String::from_utf8_lossy(&read_bytes(&mut file, len)?).into_owned();
             return Ok(Self { name, kind, start: text, end: String::new(), left_out: 0 });
         }
-        let start = read_text(&mut file, LOG_START as u64)?;
+        let head = read_bytes(&mut file, LOG_START as u64)?;
+        let between_records = head.ends_with(b"\n") && starts_with_date_bytes(&read_bytes(&mut file, DATE_PREFIX_LEN as u64)?);
         // Only whole lines: half a name in a cut line would match no mask.
-        let whole_lines = start.rfind('\n').map_or(0, |i| i + 1);
-        let start = start.get(..whole_lines).unwrap_or_default();
+        let whole_lines = head.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let start = head.get(..whole_lines).unwrap_or_default();
         // One byte more tells whether the cut falls between two lines.
         file.seek(SeekFrom::Start(len - keep as u64 - 1))?;
-        let end = read_text(&mut file, keep as u64 + 1)?;
-        let end = end.split_once('\n').map(|(_, lines)| lines).unwrap_or_default();
-        let last = last_record(start);
-        let first = first_record(end);
+        let tail = read_bytes(&mut file, keep as u64 + 1)?;
+        let end = tail.iter().position(|&b| b == b'\n').and_then(|i| tail.get(i + 1..)).unwrap_or_default();
+        let last = record_starts(start).last();
+        let first = record_starts(end).next();
         // Keep whole records so quotes are masked with their opening lines.
-        let (start, end) = if last.is_some() || first < end.len() {
-            (start.get(..last.unwrap_or(start.len())).unwrap_or_default(), end.get(first..).unwrap_or_default())
+        let (start, end) = if between_records || last.is_some() || first.is_some() {
+            let head_end = if between_records { start.len() } else { last.unwrap_or(start.len()) };
+            (start.get(..head_end).unwrap_or_default(), end.get(first.unwrap_or(end.len())..).unwrap_or_default())
         } else {
             (start, end)
         };
         let left_out = len.saturating_sub((start.len() + end.len()) as u64);
-        Ok(Self { name, kind, start: start.to_owned(), end: end.to_owned(), left_out })
+        Ok(Self { name, kind, start: String::from_utf8_lossy(start).into_owned(), end: String::from_utf8_lossy(end).into_owned(), left_out })
     }
 
-    /// A log that is not in a file, such as that of a web version.
+    /// Takes the whole text of a log, such as that of a web version. The report file can still cut it to fit.
     pub fn from_text(name: &str, text: &str) -> Self {
         Self { name: name.to_owned(), kind: TextKind::Message, start: text.to_owned(), end: String::new(), left_out: 0 }
     }
@@ -83,27 +86,20 @@ impl Log {
     }
 }
 
-/// Where the last record starts, which can go on after the cut.
-fn last_record(text: &str) -> Option<usize> {
-    text.rmatch_indices('\n').map(|(i, _)| i + 1).chain(std::iter::once(0)).find(|at| text.get(*at..).is_some_and(starts_with_date))
-}
-
-/// Where the first record starts after a cut.
-fn first_record(text: &str) -> usize {
+/// The byte offsets of dated records in the original log.
+fn record_starts(text: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        if starts_with_date(line) {
-            break;
-        }
+    text.split_inclusive(|&b| b == b'\n').filter_map(move |line| {
+        let start = at;
         at += line.len();
-    }
-    at
+        starts_with_date_bytes(line).then_some(start)
+    })
 }
 
-fn read_text(file: &mut File, bytes: u64) -> io::Result<String> {
+fn read_bytes(file: &mut File, bytes: u64) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     file.take(bytes).read_to_end(&mut buffer)?;
-    Ok(String::from_utf8_lossy(&buffer).into_owned())
+    Ok(buffer)
 }
 
 /// A log with its masks.
@@ -126,11 +122,17 @@ impl FinishedLog {
         let lines: Vec<&ReportText> = self.start.iter().chain(&self.end).collect();
         let (mut before, mut after) = lines.split_at_checked(self.start.len()).unwrap_or_default();
         let mut gone = self.left_out;
-        if size(&lines) > room {
-            before = before.get(..fitting(before.iter(), room / 2)).unwrap_or_default();
-            let rest = lines.get(before.len()..).unwrap_or_default();
-            after = rest.get(rest.len() - fitting(rest.iter().rev(), room - size(before))..).unwrap_or_default();
-            gone += (size(&lines) - size(before) - size(after)) as u64;
+        let total = size(&lines);
+        if total > room {
+            let cut = fitting(before.iter(), room / 2);
+            let cut = split_record(before, cut, room).map_or(cut, |(start, _)| start);
+            before = before.get(..cut).unwrap_or_default();
+            let used = size(before);
+            let rest = lines.get(cut..).unwrap_or_default();
+            let cut = rest.len() - fitting(rest.iter().rev(), room - used);
+            let cut = split_record(rest, cut, room).map_or(cut, |(_, end)| end);
+            after = rest.get(cut..).unwrap_or_default();
+            gone += (total - used - size(after)) as u64;
         }
         push_lines(&mut out, before);
         if gone > 0 {
@@ -139,6 +141,18 @@ impl FinishedLog {
         push_lines(&mut out, after);
         out
     }
+}
+
+/// The bounds of a record split at `cut` if it could fit in the log's room.
+fn split_record(lines: &[&ReportText], cut: usize, room: usize) -> Option<(usize, usize)> {
+    let (before, after) = lines.split_at_checked(cut)?;
+    let dated = |line: &&ReportText| starts_with_date(line.as_str());
+    if after.first().is_none_or(dated) {
+        return None;
+    }
+    let start = before.iter().rposition(dated)?;
+    let end = cut + after.iter().position(dated).unwrap_or(after.len());
+    (size(lines.get(start..end)?) <= room).then_some((start, end))
 }
 
 /// The bytes of `lines` with their line breaks.

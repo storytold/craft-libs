@@ -39,9 +39,13 @@ impl FinishedReport {
     /// `https://github.com/storytold/vectorcraft/issues/new`. The text has the description, the answers and the start of the
     /// summary, and never a section or a log. `file` says whether there is a report file that the person drags into the page.
     ///
-    /// When the address is too long, the summary loses lines from its end first, and then the description is cut. There is no
-    /// issue when the address of `page` alone leaves no room.
+    /// The summary starts with the kind and answers, then up to [`LINK_SUMMARY_CHARS`] characters of whole facts. When the
+    /// address is too long, lines go from the end of the summary first, and then the description is cut.
+    /// Returns `None` if `page` leaves no room, lacks an `https://` scheme or a host, or contains spaces or control characters.
     pub fn issue(&self, page: &str, file: bool) -> Option<Issue> {
+        if !valid_page(page) {
+            return None;
+        }
         let title = &self.issue_title;
         let fits = |body: &ReportText| fits(&address(page, title.as_str(), body.as_str()));
         let mut rows = self.link_rows();
@@ -106,6 +110,26 @@ impl FinishedReport {
         }
         out
     }
+}
+
+fn valid_page(page: &str) -> bool {
+    let Some(rest) = page.strip_prefix("https://") else { return false };
+    if page.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    if let Some(bracketed) = host_port.strip_prefix('[') {
+        return bracketed.split_once(']').is_some_and(|(host, after)| {
+            host.parse::<std::net::Ipv6Addr>().is_ok() && (after.is_empty() || after.strip_prefix(':').is_some_and(valid_port))
+        });
+    }
+    let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
+    !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_')) && valid_port(port)
+}
+
+fn valid_port(port: &str) -> bool {
+    port.is_empty() || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())
 }
 
 /// The first line of the description, or the kind of problem.

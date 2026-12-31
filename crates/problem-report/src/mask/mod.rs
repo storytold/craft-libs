@@ -20,7 +20,7 @@ use std::path::Path;
 use crate::text::{Edit, ReportText};
 use home::Home;
 use names::{Names, literal_end};
-pub(crate) use quotes::starts_with_date;
+pub(crate) use quotes::{DATE_PREFIX_LEN, starts_with_date, starts_with_date_bytes};
 use scan::{before, char_at, folded, next, part, rest};
 use tables::{DOCUMENTS, HOSTS, MAKERS, OTHERS, SHARED_ACCOUNTS};
 
@@ -59,8 +59,8 @@ pub enum TextKind {
     Typed,
     /// Facts, messages, panics and the log of this run. Text in quotes goes, except for what [`Masks::keep_quoted`] names.
     Message,
-    /// The log of an earlier run. The app no longer knows which names were open then, so every path and all text in quotes
-    /// goes.
+    /// The log of an earlier run. Paths are hidden, but source locations in backtraces stay. Built-in known words in
+    /// quotes stay, but the app's [`Masks::keep_quoted`] list does not apply.
     EarlierLog,
 }
 
@@ -219,10 +219,12 @@ impl Masks {
         self
     }
 
-    /// One more extension of files whose names are hidden, with or without its dot.
+    /// One more extension of files whose names are hidden. Uses the ASCII letters and digits at the start of the part
+    /// after the last dot, such as `gz` in `tar.gz` or `my` in `my-format`. An empty part adds nothing.
     #[must_use]
     pub fn extension(mut self, extension: &str) -> Self {
-        let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+        let last = extension.rsplit('.').next().unwrap_or_default();
+        let extension = part(last, 0, scan::run(last, 0, |c| c.is_ascii_alphanumeric())).to_ascii_lowercase();
         if !extension.is_empty() {
             self.documents.insert(extension);
         }
@@ -283,7 +285,7 @@ impl Masks {
             &path::build_folders,
             &|t| home::homes(&self.homes, t),
             &|t| self.devices(t),
-            &|t| self.names.find(t),
+            &|t| self.names.find(self, t),
             &|t| path::paths(self, t, kind),
             &|t| files::file_names(self, t),
             &|t| if kind == TextKind::Typed { Vec::new() } else { quotes::quoted(self, t, kind) },

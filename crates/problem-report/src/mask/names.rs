@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use unicode_normalization::UnicodeNormalization as _;
 
-use super::mark_end;
-use super::scan::{char_at, char_before, fold, joins, next, rest};
+use super::scan::{char_at, char_before, fold, joins, next, part, rest, run};
+use super::{Masks, mark_end};
 use crate::text::{Edit, ReportText};
 
 #[derive(Clone, Debug)]
@@ -50,13 +50,17 @@ impl Names {
     }
 
     /// Every whole word or phrase of `text` that is one of the names.
-    pub(super) fn find(&self, text: &ReportText) -> Vec<Edit> {
+    pub(super) fn find(&self, masks: &Masks, text: &ReportText) -> Vec<Edit> {
         let mut edits = Vec::new();
         let t = text.as_str();
         let mut at = 0;
         while let Some(c) = char_at(t, at) {
             // A layer called `file` is not the word in `<file>`.
             if let Some(end) = text.mask_around(at).map(|m| m.end).or_else(|| mark_end(t, at)) {
+                at = end;
+                continue;
+            }
+            if let Some(end) = extension_at(masks, t, at) {
                 at = end;
                 continue;
             }
@@ -70,6 +74,17 @@ impl Names {
         }
         edits
     }
+}
+
+fn extension_at(masks: &Masks, text: &str, at: usize) -> Option<usize> {
+    let dot = at.checked_sub(1)?;
+    if char_at(text, dot) != Some('.')
+        || !char_before(text, dot).is_some_and(|c| !c.is_whitespace() && !matches!(c, '/' | '\\' | '.' | '=' | ':' | '"' | '\'' | '`'))
+    {
+        return None;
+    }
+    let end = run(text, at, |c| c.is_ascii_alphanumeric());
+    (end > at && !char_at(text, end).is_some_and(char::is_alphanumeric) && masks.is_extension(part(text, at, end))).then_some(end)
 }
 
 impl Name {

@@ -1,4 +1,4 @@
-use super::{COPY_ENTRY_CHARS, COPY_LIMIT, FILE_LIMIT, Log, Masks, Report, SUMMARY_CHARS, SUMMARY_LINES, Section, Shape, chars};
+use super::{COPY_ENTRY_CHARS, COPY_LIMIT, FILE_LIMIT, HEADING_CHARS, Log, Masks, Report, SUMMARY_CHARS, SUMMARY_LINES, Section, Shape, chars};
 
 fn report() -> Report {
     Report::new("VectorCraft", "2026-12-30 14:03")
@@ -10,6 +10,37 @@ fn report() -> Report {
 
 fn copied(report: &Report) -> String {
     report.finish(&Masks::new()).copy_text().as_str().to_owned()
+}
+
+#[test]
+fn a_long_multiline_heading_fits_with_the_summary() {
+    let when = "date\r\ntime\n".to_owned() + &"\u{00e9}".repeat(SUMMARY_CHARS);
+    let report = Report::new("Vector\nCraft", when);
+    let report = (0..SUMMARY_LINES).fold(report, |report, n| report.summary(format!("Fact {n}"), "word".repeat(100)));
+    let report = report.finish(&Masks::new());
+    for text in [report.copy_text(), report.file_text()] {
+        let heading = text.as_str().lines().next().unwrap();
+        assert!(heading.starts_with("Vector Craft problem report, date time "));
+        assert!(chars(heading) <= HEADING_CHARS);
+        assert!(text.as_str().lines().count() <= SUMMARY_LINES);
+        assert!(chars(text.as_str()) <= SUMMARY_CHARS);
+        assert!(text.as_str().contains("Fact 0:"));
+    }
+}
+
+#[test]
+fn empty_histories_and_entry_lists_write_nothing() {
+    let report = report()
+        .section(Section::new("empty", "Empty section").history("Empty history", []).entries("Empty entries", []))
+        .section(Section::new("facts", "Facts").fact("Files", "3").history("No history", []).entries("No entries", []));
+    let report = report.finish(&Masks::new());
+    for text in [report.copy_text(), report.file_text()] {
+        let text = text.as_str();
+        assert!(text.contains("== Facts ==\nFiles: 3\n"), "{text}");
+        for absent in ["Empty section", "Empty history", "Empty entries", "No history", "No entries"] {
+            assert!(!text.contains(absent), "{text}");
+        }
+    }
 }
 
 fn histories(lines: usize) -> Report {

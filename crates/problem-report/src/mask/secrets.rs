@@ -1,7 +1,8 @@
 //! Keys, passwords and tokens.
 
 use super::is_mark;
-use super::quotes::closing;
+use super::path::closing_quote;
+use super::quotes::QuoteEnds;
 use super::scan::{char_at, char_before, escaped, line_end, next, part, rest, run};
 use crate::text::{Edit, ReportText};
 
@@ -80,6 +81,7 @@ pub(super) fn secrets(text: &ReportText) -> Vec<Edit> {
     let mut blocks = t.match_indices("-----END ").peekable();
     let mut labels_end = 0;
     let mut keys = KeyRun::default();
+    let mut quotes = QuoteEnds::default();
     while let Some(c) = char_at(t, at) {
         let found = if c == '-' && rest(t, at).starts_with("-----BEGIN ") {
             while blocks.peek().is_some_and(|&(end, _)| end < at) {
@@ -90,7 +92,7 @@ pub(super) fn secrets(text: &ReportText) -> Vec<Edit> {
         } else if c.is_ascii_alphanumeric() && !char_before(t, at).is_some_and(|c| c.is_ascii_alphanumeric()) {
             shaped_key(t, at, &mut keys).or_else(|| {
                 let label = label_at(t, at, &mut labels_end);
-                after_word(t, at, label, &mut keys)
+                after_word(t, at, label, &mut keys, &mut quotes)
             })
         } else {
             None
@@ -154,7 +156,7 @@ fn matches_label(word: &str, label: &str) -> bool {
 }
 
 /// The value after a word such as `password` at `at`.
-fn after_word(t: &str, at: usize, label: Option<usize>, keys: &mut KeyRun) -> Option<(usize, usize)> {
+fn after_word(t: &str, at: usize, label: Option<usize>, keys: &mut KeyRun, quotes: &mut QuoteEnds) -> Option<(usize, usize)> {
     let end = label.unwrap_or_else(|| run(t, at, |c| c.is_ascii_alphanumeric()));
     let word = part(t, at, end);
     let ends_with = |list: &[&str]| {
@@ -175,19 +177,26 @@ fn after_word(t: &str, at: usize, label: Option<usize>, keys: &mut KeyRun) -> Op
     }
     let start = run(t, start, |c| matches!(c, ' ' | '\t'));
     let quote_at = run(t, start, |c| c == '\\');
-    let quote = char_at(t, quote_at).filter(|c| matches!(c, '"' | '\'' | '`')).map(|c| (c, escaped(t, quote_at)));
+    let quote = char_at(t, quote_at).and_then(closing_quote).map(|close| (close, escaped(t, quote_at)));
     let start = if quote.is_some() { next(t, quote_at) } else { start };
-    value_end(t, start, word, private && sign, quote, keys).map(|end| (start, end))
+    value_end(t, start, word, private && sign, quote, keys, quotes).map(|end| (start, end))
 }
 
-fn value_end(t: &str, start: usize, word: &str, certain: bool, quote: Option<(char, bool)>, keys: &mut KeyRun) -> Option<usize> {
-    if !certain {
-        return random_end(t, start, keys);
-    }
+fn value_end(
+    t: &str,
+    start: usize,
+    word: &str,
+    certain: bool,
+    quote: Option<(char, bool)>,
+    keys: &mut KeyRun,
+    quotes: &mut QuoteEnds,
+) -> Option<usize> {
+    let random = if certain { None } else { Some(random_end(t, start, keys)?) };
     let whole_line = word.eq_ignore_ascii_case("authorization") || word.eq_ignore_ascii_case("cookie");
-    let end = match quote {
-        _ if whole_line => start + part(t, start, line_end(t, start)).trim_end().len(),
-        Some((quote, nested)) => closing(t, start, quote, nested).unwrap_or_else(|| line_end(t, start)),
+    let end = match (quote, random) {
+        (Some((quote, nested)), _) => quotes.find(t, start, quote, nested).unwrap_or_else(|_| line_end(t, start)),
+        (None, Some(end)) => end,
+        (None, None) if whole_line => start + part(t, start, line_end(t, start)).trim_end().len(),
         _ => run(t, start, |c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '`' | '&')),
     };
     (end > start && !is_mark(part(t, start, end))).then_some(end)

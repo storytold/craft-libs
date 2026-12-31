@@ -169,6 +169,28 @@ fn a_credential_label_hides_even_a_short_value() {
 }
 
 #[test]
+fn quoted_credentials_keep_the_fields_after_them() {
+    let masks = Masks::new();
+    for (text, expected) in [
+        ("password=\"two\nlines\" mode=debug", "password=\"<secret>\" mode=debug"),
+        ("password=\u{201c}two\nlines\u{201d} mode=debug", "password=\u{201c}<secret>\u{201d} mode=debug"),
+        ("token=\"abcdefgh12345678\nmore\" mode=debug", "token=\"<secret>\" mode=debug"),
+        ("api_key=`two\nlines` mode=debug", "api_key=`<secret>` mode=debug"),
+        ("Authorization: \"Bearer abc def\" mode=debug", "Authorization: \"<secret>\" mode=debug"),
+        ("Cookie: 'id=123; next=456' mode=debug", "Cookie: '<secret>' mode=debug"),
+        ("password=\"one line\nmode=debug", "password=\"<secret>\nmode=debug"),
+        (
+            "2026-12-30T10:00:00.000Z password=\"one line\ncontinuation\n2026-12-30T10:01:00.000Z \"done\"",
+            "2026-12-30T10:00:00.000Z password=\"<secret>\ncontinuation\n2026-12-30T10:01:00.000Z \"done\"",
+        ),
+    ] {
+        let masked = masks.mask(text, TextKind::Typed);
+        assert_eq!(masked.as_str(), expected);
+        assert_eq!(masks.mask(masked.as_str(), TextKind::Typed).as_str(), expected);
+    }
+}
+
+#[test]
 fn quotes_in_messages() {
     check(
         unix,
@@ -197,6 +219,16 @@ fn quotes_in_messages() {
     // What a person writes keeps its quotes.
     let typed = masks("/Users/ann").mask("I clicked \"Outline\" in ~/Harbor/x.ai", TextKind::Typed);
     assert_eq!(typed.as_str(), "I clicked \"Outline\" in ~/<folder>/<file>.ai");
+}
+
+#[test]
+fn many_unclosed_curly_quotes_each_stop_at_their_line_end() {
+    let input = "name \u{201c}private\n".repeat(50_000);
+    let expected = "name \u{201c}\u{2026}\n".repeat(50_000);
+    let masks = Masks::new();
+    let masked = masks.mask(&input, TextKind::Message);
+    assert!(masked.as_str() == expected);
+    assert!(masks.mask(masked.as_str(), TextKind::Message).as_str() == expected);
 }
 
 #[test]
@@ -281,7 +313,7 @@ fn a_device_stays_only_with_its_makers_name() {
 }
 
 #[test]
-fn the_log_of_an_earlier_run_keeps_no_path_and_no_quoted_text() {
+fn the_log_of_an_earlier_run_keeps_source_locations_and_builtin_quoted_words() {
     let mask = |line: &str| masks("/Users/ann").mask(line, TextKind::EarlierLog).as_str().to_owned();
     assert_eq!(mask("saved ~/Documents/x.ai in 3 ms"), "saved <path> in 3 ms");
     assert_eq!(mask("read /opt/tool/Harbor: denied"), "read <path>: denied");
@@ -289,8 +321,29 @@ fn the_log_of_an_earlier_run_keeps_no_path_and_no_quoted_text() {
     assert_eq!(mask("read projects/harbor: denied"), "read <path>: denied");
     let kept = "at crates/ui/src/a.rs:12:3 image/png 16/9 https://<host>/\u{2026}";
     assert_eq!(mask(kept), kept);
+    assert_eq!(mask("called \"Option::unwrap()\" on \"None\""), "called \"Option::unwrap()\" on \"None\"");
     assert_eq!(mask("command \"file.save\" failed"), "command \"\u{2026}\" failed");
     assert_eq!(mask("read <path>: \"\u{2026}\""), "read <path>: \"\u{2026}\"");
+}
+
+#[test]
+fn a_registered_name_does_not_replace_a_known_file_extension() {
+    let masks = Masks::new().name("pdf");
+    let text = masks.mask("Draft.pdf Draft.PDF layer pdf", TextKind::Message);
+    assert_eq!(text.as_str(), "<file>.pdf <file>.PDF layer <name>");
+    assert_eq!(masks.mask(text.as_str(), TextKind::Message).as_str(), text.as_str());
+    let masks = masks.name("Draft.pdf");
+    let text = masks.mask("Draft.pdf", TextKind::Message);
+    assert_eq!(text.as_str(), "<name>.pdf");
+    assert_eq!(masks.mask(text.as_str(), TextKind::Message).as_str(), text.as_str());
+}
+
+#[test]
+fn extensions_use_the_readable_part_of_the_last_component() {
+    let masks = Masks::new().extension(".MY-FORMAT").extension("tar.bndl");
+    let text = masks.mask("Draft.my-format Archive.tar.bndl", TextKind::Message);
+    assert_eq!(text.as_str(), "<file>.my-format <file>.bndl");
+    assert_eq!(masks.mask(text.as_str(), TextKind::Message).as_str(), text.as_str());
 }
 
 #[test]

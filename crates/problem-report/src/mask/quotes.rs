@@ -1,5 +1,7 @@
 //! Text in quotes in log lines, messages and panics.
 
+use std::collections::HashMap;
+
 use super::path::closing_quote;
 use super::scan::{char_at, char_before, escaped, folded, line_end, next, part, rest};
 use super::tables::{FOLDERS, OTHERS, QUOTED};
@@ -7,6 +9,8 @@ use super::{Masks, TextKind, is_mark};
 use crate::text::{Edit, ReportText};
 
 const GONE: &str = "\u{2026}";
+const DATE_FORMAT: &[u8] = b"0000-00-00T00:00:00.000Z ";
+pub(crate) const DATE_PREFIX_LEN: usize = DATE_FORMAT.len();
 
 /// Text in quotes becomes `"…"`, unless it is a known word or has nothing left to hide.
 pub(super) fn quoted(masks: &Masks, text: &ReportText, kind: TextKind) -> Vec<Edit> {
@@ -14,6 +18,7 @@ pub(super) fn quoted(masks: &Masks, text: &ReportText, kind: TextKind) -> Vec<Ed
     let dated = t.lines().any(starts_with_date);
     let mut edits = Vec::new();
     let mut at = 0;
+    let mut ends = QuoteEnds::default();
     while let Some(c) = char_at(t, at) {
         let after = next(t, at);
         let opens = closing_quote(c).filter(|_| c != '\'' || !char_before(t, at).is_some_and(char::is_alphanumeric));
@@ -22,61 +27,92 @@ pub(super) fn quoted(masks: &Masks, text: &ReportText, kind: TextKind) -> Vec<Ed
             continue;
         };
         let nested = escaped(t, at);
-        if let Some(end) = closing(t, after, close, nested) {
-            if !may_stay(masks, part(t, after, end), kind) {
-                edits.push(Edit::new(after..end, GONE));
-            }
-            at = next(t, end);
-        } else if matches!(c, '\'' | '`' | '\u{2018}') {
-            // An apostrophe.
-            at = after;
-        } else {
-            let line = line_end(t, after);
-            let end = multiline_end(t, line, close, nested).unwrap_or_else(|record| if dated { record } else { line });
-            if part(t, after, end) != GONE && end > after {
-                edits.push(Edit::new(after..end, GONE));
-            }
-            at = end;
-        }
+        let found = ends.find(t, after, close, nested);
+        at = hide_quote(masks, t, (c, after), found, kind, dated, &mut edits);
     }
     edits
 }
 
-/// Where the quote closes on this line.
-pub(super) fn closing(t: &str, from: usize, close: char, nested: bool) -> Option<usize> {
-    rest(t, from).char_indices().take_while(|&(_, c)| c != '\n').find_map(|(i, c)| {
-        let at = from + i;
-        let closes = match c {
-            _ if c != close => false,
-            '"' => nested || !escaped(t, at),
-            '\'' => !char_at(t, at + 1).is_some_and(char::is_alphanumeric),
-            _ => true,
-        };
-        closes.then_some(at)
-    })
+fn hide_quote(
+    masks: &Masks,
+    t: &str,
+    (open, start): (char, usize),
+    found: Result<usize, usize>,
+    kind: TextKind,
+    dated: bool,
+    edits: &mut Vec<Edit>,
+) -> usize {
+    if let Ok(end) = found {
+        let content = part(t, start, end);
+        if !content.contains('\n') {
+            if !may_stay(masks, content, kind) {
+                edits.push(Edit::new(start..end, GONE));
+            }
+            return next(t, end);
+        }
+    }
+    if matches!(open, '\'' | '`' | '\u{2018}') {
+        return start;
+    }
+    let end = match found {
+        Ok(close) => line_end(t, close),
+        Err(record) if dated => record,
+        Err(_) => line_end(t, start),
+    };
+    if end > start && part(t, start, end) != GONE {
+        edits.push(Edit::new(start..end, GONE));
+    }
+    end
 }
 
-/// Finds the end of the closing line, or the record end if the quote is missing.
-fn multiline_end(t: &str, line: usize, close: char, nested: bool) -> Result<usize, usize> {
-    let mut end = line;
-    while end < t.len() {
-        if starts_with_date(rest(t, end + 1)) {
-            break;
+/// Remembers the next close or record end for each kind of quote.
+#[derive(Default)]
+pub(super) struct QuoteEnds {
+    ends: HashMap<(char, bool), Result<usize, usize>>,
+}
+
+impl QuoteEnds {
+    /// Finds the closing quote, or the end of its record if it is missing. Calls move forward through the text.
+    pub(super) fn find(&mut self, t: &str, from: usize, close: char, nested: bool) -> Result<usize, usize> {
+        let key = (close, nested);
+        if let Some(&end) = self.ends.get(&key)
+            && from <= end.unwrap_or_else(|record| record)
+        {
+            return end;
         }
-        if let Some(close) = closing(t, end + 1, close, nested) {
-            return Ok(line_end(t, close));
-        }
-        end = line_end(t, end + 1);
+        let end = find_end(t, from, close, nested);
+        self.ends.insert(key, end);
+        end
     }
-    Err(end)
+}
+
+fn find_end(t: &str, from: usize, close: char, nested: bool) -> Result<usize, usize> {
+    for (i, c) in rest(t, from).char_indices() {
+        let at = from + i;
+        if c == '\n' && starts_with_date(rest(t, at + 1)) {
+            return Err(at);
+        }
+        if c == close
+            && match c {
+                '"' => nested || !escaped(t, at),
+                '\'' => !char_at(t, at + 1).is_some_and(char::is_alphanumeric),
+                _ => true,
+            }
+        {
+            return Ok(at);
+        }
+    }
+    Err(t.len())
 }
 
 /// Whether a line is the first of a log record, as `craft_platform::logs` writes it.
 pub(crate) fn starts_with_date(line: &str) -> bool {
-    const FORMAT: &[u8] = b"0000-00-00T00:00:00.000Z ";
-    line.as_bytes()
-        .get(..FORMAT.len())
-        .is_some_and(|prefix| prefix.iter().zip(FORMAT).all(|(&byte, &want)| if want == b'0' { byte.is_ascii_digit() } else { byte == want }))
+    starts_with_date_bytes(line.as_bytes())
+}
+
+pub(crate) fn starts_with_date_bytes(line: &[u8]) -> bool {
+    line.get(..DATE_PREFIX_LEN)
+        .is_some_and(|prefix| prefix.iter().zip(DATE_FORMAT).all(|(&byte, &want)| if want == b'0' { byte.is_ascii_digit() } else { byte == want }))
 }
 
 fn may_stay(masks: &Masks, content: &str, kind: TextKind) -> bool {
