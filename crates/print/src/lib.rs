@@ -354,6 +354,11 @@ pub struct DriverChoices {
 pub struct DriverSheet {
     /// The width and height of the upright paper in micrometers, as the driver states them.
     pub size: Option<(u32, u32)>,
+    /// Whether [`size`](Self::size) is a custom paper's: the settings give a side or both, under no
+    /// number, the custom number or a number that the driver lists without a size. A custom sheet can
+    /// be a tenth of a millimeter off a standard paper; the size of a numbered paper can be off by
+    /// that much because the driver rounded it. `false` without a size.
+    pub custom: bool,
     /// `Some(true)`: turned to landscape; `Some(false)`: turned back upright.
     pub landscape: Option<bool>,
 }

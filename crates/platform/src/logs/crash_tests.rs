@@ -68,8 +68,8 @@ fn a_worker_panic_is_kept_and_written_to_the_crash_log() {
     });
 }
 
-// A panic that repeats the reported one is reported once in a minute and once in each day's crash log, and a different
-// one at once; the times are the test's.
+// A panic that repeats a reported one is reported once in a minute and once in each day's crash log, also when others
+// come between, and a different one at once; the times are the test's.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_panic_that_repeats_is_reported_once_a_minute() {
@@ -80,10 +80,26 @@ fn a_panic_that_repeats_is_reported_once_a_minute() {
         assert!(report_now("the frame failed", noon + 59, 59.0).is_none());
         assert!(report_now("the frame failed", noon + 60, 60.0).is_some(), "a repeat after a minute is reported");
         assert!(report_now("the job failed", noon + 60, 60.0).is_some(), "a different panic is reported");
-        assert!(report_now("the frame failed", noon + 60, 60.0).is_some(), "and so is the first one after it");
+        assert!(report_now("the frame failed", noon + 61, 61.0).is_none(), "the two take turns");
+        assert!(report_now("the job failed", noon + 62, 62.0).is_none(), "the two take turns");
+        assert!(report_now("the frame failed", noon + 120, 120.0).is_some(), "each has a minute of its own");
         let midnight = 86_400 * 101;
         assert!(report_now("the frame failed", midnight - 1, 200.0).is_some());
         assert!(report_now("the frame failed", midnight, 201.0).is_some(), "the next day's crash log has the panic too");
+    });
+}
+
+// The hook remembers a bounded number of reports: the oldest gives way, and its panic is reported again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_bounded_number_of_reports_is_remembered() {
+    alone("a_bounded_number_of_reports_is_remembered", || {
+        for item in 0..=MAX_REPORTED {
+            assert!(report_now(&format!("item {item} failed"), 0, 0.0).is_some());
+        }
+        assert_eq!(lock(&REPORTED).len(), MAX_REPORTED);
+        assert!(report_now("item 1 failed", 0, 1.0).is_none(), "it is among the last ones");
+        assert!(report_now("item 0 failed", 0, 1.0).is_some(), "it gave way");
     });
 }
 
@@ -100,20 +116,37 @@ fn a_changed_system_clock_moves_no_report_of_a_repeat() {
     });
 }
 
-// A write that fails after a later report of the same panic makes no repeat write that report again: a stalled write can
-// end after the minute of its report. The later report's own failed write does.
+// A repeat retries its failed report even after another panic is reported.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_report_can_be_retried_after_another_panic() {
+    alone("a_failed_report_can_be_retried_after_another_panic", || {
+        let noon = 86_400 * 100 + 43_200;
+        let first = report_now("the frame failed", noon, 0.0).expect("the first report");
+        retry_later(first, 1.0);
+        assert!(report_now("the job failed", noon + 2, 2.0).is_some());
+        assert!(report_now("the frame failed", noon + 3, 3.0).is_none());
+        assert_eq!(take_retry("the job failed", 3.0), None);
+        assert_eq!(take_retry("the frame failed", 3.0), Some(first));
+        assert_eq!(take_retry("the frame failed", 3.0), None);
+    });
+}
+
+// A late failure of a replaced report gives neither panic a retry.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_late_failed_write_leaves_a_later_report_alone() {
     alone("a_late_failed_write_leaves_a_later_report_alone", || {
         let noon = 86_400 * 100 + 43_200;
         let stalled = report_now("the frame failed", noon, 0.0).expect("the first report");
+        assert!(report_now("the job failed", noon + 30, 30.0).is_some());
         let later = report_now("the frame failed", noon + 60, 60.0).expect("a report a minute later");
         retry_later(stalled, 61.0);
-        assert_eq!(take_retry("the frame failed", 70.0), None, "the later report is not written twice");
-        retry_later(later, 61.0);
-        assert_eq!(take_retry("the frame failed", 61.0), None, "the retry is not due yet");
-        assert_eq!(take_retry("the frame failed", 62.0), Some(later), "the later report's own retry");
+        assert_eq!(take_retry("the frame failed", 62.0), None, "the later report is not written twice");
+        assert_eq!(take_retry("the job failed", 62.0), None, "the other report is not written twice");
+        retry_later(later, 62.0);
+        assert_eq!(take_retry("the frame failed", 62.0), None, "the retry is not due yet");
+        assert_eq!(take_retry("the frame failed", 63.0), Some(later), "the later report's own retry");
     });
 }
 
@@ -133,7 +166,7 @@ fn the_hook_keeps_a_repeat_for_take_last_alone() {
         let log = std::fs::read_to_string(&path).expect("crash log");
         assert!(log.contains(&summary), "{log}");
         // The report is dated now, so the repeat is in its minute however long the report took to write.
-        *lock(&REPORTED) = Some(Report { number: 0, summary, day: unix_secs() / 86_400, at: monotonic_secs(), retry_at: None });
+        *lock(&REPORTED) = vec![Report { number: 0, summary, day: unix_secs() / 86_400, at: monotonic_secs(), retry_at: None }];
         std::fs::remove_file(&path).expect("remove the crash log");
         fail();
         assert!(take_last().is_some_and(|last| last.starts_with("the frame failed")), "the repeat is kept for take_last");
@@ -161,7 +194,7 @@ fn a_repeat_writes_the_report_the_crash_log_could_not_take() {
         let repeat_in = |wait: f64| {
             let mut reported = lock(&REPORTED);
             // No panic here: the hook would wait for the lock this holds.
-            let Some(last) = reported.as_mut() else { return false };
+            let Some(last) = reported.last_mut() else { return false };
             (last.day, last.at) = (unix_secs() / 86_400, monotonic_secs());
             last.retry_at = last.retry_at.map(|_| monotonic_secs() + wait);
             last.retry_at.is_some()
@@ -656,6 +689,67 @@ fn a_panic_report_leaves_out_quoted_text() {
         let caught = catch(|| -> u8 { panic!("{plain}") });
         assert_eq!(caught.map_err(|p| p.message), Err(plain.to_owned()), "a message without backticks is unchanged");
         assert!(take_last().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+// The path in a panic's message reaches neither take_last, the crash log nor the Panicked that catch returns, and an
+// error that the app records has none either.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panic_report_leaves_out_paths() {
+    alone("a_panic_report_leaves_out_paths", || {
+        let dir = std::env::temp_dir().join(format!("craft-crash-path-{}", std::process::id()));
+        install("CrashTest", "1.2.3", Some(dir.clone()));
+        let fail = || panic!("cannot read /Users/ann/Client X/logo.ai: denied (os error 13)");
+        assert!(std::panic::catch_unwind(fail).is_err());
+        let last = take_last().expect("the hook kept the panic");
+        assert!(last.starts_with("cannot read <path> (os error 13) (at "), "{last}");
+        let caught = catch(fail).map_err(|p| p.message);
+        assert_eq!(caught, Err("cannot read <path> (os error 13)".to_owned()));
+        record(r"no window: C:\Users\Ann\gl.dll");
+        let log = std::fs::read_to_string(log_path().expect("crash log path")).expect("crash log");
+        assert!(log.contains("\ncannot read <path> (os error 13) (at ") && log.contains("\nno window: <path>\n"), "{log}");
+        assert!(!log.contains("Client X") && !log.contains("Ann"), "{log}");
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+// A message with line breaks takes one line of the crash log, so none of its own lines can pass for the start of an entry.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_message_with_line_breaks_starts_no_entry() {
+    alone("a_message_with_line_breaks_starts_no_entry", || {
+        let dir = std::env::temp_dir().join(format!("craft-crash-lines-{}", std::process::id()));
+        install("CrashTest", "1.2.3", Some(dir.clone()));
+        assert!(std::panic::catch_unwind(|| panic!("left\n=== Other 9.9 (unix 1)\r\u{1b}[2J")).is_err());
+        let log = std::fs::read_to_string(log_path().expect("crash log path")).expect("crash log");
+        assert_eq!(log.lines().filter(|line| line.starts_with("=== ")).count(), 1, "{log}");
+        assert!(log.contains("\nleft\\n=== Other 9.9 (unix 1)\\r\\u{1b}[2J (at "), "{log}");
+        assert!(take_last().is_some_and(|last| last.starts_with("left\n===")), "the error window has the lines");
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+// `install` removes crash logs that are too old, and `log_paths` has the others, also those of earlier runs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn installing_removes_old_crash_logs_and_lists_the_others() {
+    alone("installing_removes_old_crash_logs_and_lists_the_others", || {
+        assert!(log_paths().is_empty(), "no directory yet");
+        let dir = std::env::temp_dir().join(format!("craft-crash-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("make the directory");
+        let file = |days: u64| {
+            let path = dir.join(files::name(unix_secs() / 86_400 - days));
+            std::fs::write(&path, "=== CrashTest 1.2.2 (unix 1)\n").expect("write a crash log");
+            path
+        };
+        let (recent, old) = (file(2), file(30));
+        install("CrashTest", "1.2.3", Some(dir.clone()));
+        assert!(!old.exists(), "a month old");
+        assert_eq!(log_paths(), std::slice::from_ref(&recent));
+        record("window could not be created");
+        assert_eq!(log_paths(), [log_path().expect("crash log path"), recent]);
         let _ = std::fs::remove_dir_all(dir);
     });
 }

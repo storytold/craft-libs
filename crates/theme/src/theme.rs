@@ -156,9 +156,11 @@ fn give_way_to_accent(layer: &mut Pins, mode: Mode, scope: &[&Pins]) {
 
 /// The tokens a user's accent derives in `mode` under the pin layers `scope`: the ones whose default follows the accent
 /// ramp, and the text of each contrast pair drawn on a colour that shows the accent, counting the tokens the scope
-/// refers to one. Second, every token whose value follows the seed: those, and the ones referring to one.
+/// refers to one. The edges of panels and controls are not text: they keep their pins on a bar in the accent, and high
+/// contrast moves them as it moves any pin. Second, every token whose value follows the seed: those, and the ones referring
+/// to one.
 fn accent_derived(mode: Mode, scope: &[&Pins]) -> (BTreeSet<ColorToken>, BTreeSet<ColorToken>) {
-    use crate::values::{Bg, RULES, follows_accent};
+    use crate::values::{Bg, CONTROL_EDGE_MIN, RULES, follows_accent};
     let own: BTreeSet<ColorToken> =
         ColorToken::ALL.iter().copied().filter(|token| !PINS_OUTLAST_ACCENT.contains(token) && follows_accent(*token, mode)).collect();
     // The reference each token ends with: a later layer's pin or reference replaces an earlier one.
@@ -173,6 +175,7 @@ fn accent_derived(mode: Mode, scope: &[&Pins]) -> (BTreeSet<ColorToken>, BTreeSe
     }
     let texts = RULES
         .iter()
+        .filter(|rule| (rule.standard, rule.high) != CONTROL_EDGE_MIN)
         .filter(|rule| rule.bgs.iter().any(|bg| matches!(bg, Bg::Token(fill) if shown.contains(fill))))
         .flat_map(|rule| rule.fgs.iter().copied());
     let derived: BTreeSet<ColorToken> = own.iter().copied().chain(texts).collect();
