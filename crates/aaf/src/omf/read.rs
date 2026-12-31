@@ -1304,8 +1304,7 @@ impl R<'_, '_> {
                 // `slot_of` has just found the slot in the index
                 let sound_slots = self.slots.mobs.get(&mob).map_or(0, |slots| slots.sound);
                 let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, file_rate.0 as u32, 16));
-                let channel = (file_channels > 1 && sound_slots > 1)
-                    .then(|| self.physical_track(slot).unwrap_or(track).saturating_sub(1).min(file_channels - 1));
+                let channel = crate::channel_of_slot(file_channels, sound_slots, self.physical_track(slot), track);
                 // timecode of the physical source
                 let first = self.first_clip(seg).ok().flatten();
                 let tc = first.and_then(|clip| {

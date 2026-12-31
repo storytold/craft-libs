@@ -161,10 +161,11 @@ fn open_children(ctx: &Context, viewport: egui::ViewportId) -> Vec<egui::Viewpor
 
 /// One run of `ui` on `input`; a root pass declares the open `children` after it, as an eframe app shows each of its
 /// windows every frame: egui keeps a child viewport only while its parent's passes show it. Each child's content runs
-/// in its own frames, so the declaration shows nothing.
+/// in its own frames, so the declaration shows nothing. A fault in the frame's accessibility tree is reported before the
+/// next frame.
 fn run_ui(ctx: &Context, input: RawInput, children: &[egui::ViewportId], mut ui: impl FnMut(&mut Ui)) -> egui::FullOutput {
     let root = input.viewport_id == egui::ViewportId::ROOT;
-    ctx.run_ui(input, |top| {
+    let output = ctx.run_ui(input, |top| {
         ui(top);
         if root && !children.is_empty() {
             let embedded = ctx.embed_viewports();
@@ -174,7 +175,9 @@ fn run_ui(ctx: &Context, input: RawInput, children: &[egui::ViewportId], mut ui:
             }
             ctx.set_embed_viewports(embedded);
         }
-    })
+    });
+    super::access::report_kept_fault(ctx, None);
+    output
 }
 
 /// Closes the child window `viewport`: later frames no longer list it.
@@ -606,6 +609,46 @@ fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
         }
         _ => {}
     }
+}
+
+/// A shape in a layer's paint list, as its component drew it.
+#[cfg(feature = "suite")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    /// Its visual bounds, of a text what lies in its lines, whether or not its clip shows all of them.
+    pub rect: Rect,
+    pub clip: Rect,
+    /// Half its stroke width: how far its edge may overshoot a rect it was drawn to.
+    pub overshoot: f32,
+    /// The text of a text run and the rect of its lines.
+    pub text: Option<(String, Rect)>,
+}
+
+/// The shapes `ui`'s layer got since its paint list was `from` long. A shape with no extent or no colour and a shadow
+/// are none.
+#[cfg(feature = "suite")]
+pub(crate) fn drawn_since(ui: &Ui, from: usize) -> Vec<Drawn> {
+    ui.ctx().graphics(|layers| {
+        let mut flat = Vec::new();
+        for clipped in layers.get(ui.layer_id()).into_iter().flat_map(|list| list.all_entries().skip(from)) {
+            flatten_ref(&clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, &mut flat);
+        }
+        flat.into_iter()
+            .filter(|(shape, ..)| !is_shadow(shape))
+            .filter_map(|(shape, transform, clip, _)| {
+                let bounds = shape.visual_bounding_rect();
+                let rect = transform * bounds;
+                let text = match shape {
+                    Shape::Text(text) => Some((text.galley.job.text.clone(), transform * text.galley.rect.translate(text.pos.to_vec2()))),
+                    _ => None,
+                };
+                // A large face's ink reaches past its line, whoever draws it: the line is what a layout can hold.
+                let rect = text.as_ref().map_or(rect, |(_, lines): &(String, Rect)| rect.intersect(*lines));
+                let shown = bounds.is_finite() && rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y;
+                shown.then(|| Drawn { rect, clip, overshoot: stroke_width(shape) * transform.scaling.abs() / 2.0, text })
+            })
+            .collect()
+    })
 }
 
 /// A blurred rect: the shadow of a surface.

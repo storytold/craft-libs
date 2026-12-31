@@ -22,6 +22,7 @@
 #   audit    prints whether the selection reaches a replay-audit crate (`true` or `false`)
 #   codecs   prints whether the selection reaches craft-image-codecs (`true` or `false`)
 #   full     the nightly run: every test, at the full sweep and proptest counts nightly.yml leaves set
+#   profile  prints the hash of the profile overrides, which names the cache entry of the Linux legs
 #
 # CRAFT_TESTS (all, some, none) and CRAFT_TEST_FILTER are the platforms job's selection;
 # CRAFT_TEST_SKIP is its list of members whose tests do not run.
@@ -49,7 +50,8 @@ no_tiff=(-p craft-image-codecs --no-default-features --features dds,dicom,dpx,ex
   --locked --profile ci "${config[@]}")
 # The replay audit (craft-libs#2336): these crates' tests again, with every memoized view that would
 # replay also run for real and compared with its replay.
-audit_packages=(craft-ui-contract craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery craft-menu)
+audit_packages=(craft-ui-contract craft-ui-contract-tests craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery
+  craft-menu)
 audit_crates=$(printf ' | package(%s)' "${audit_packages[@]}")
 audit_crates=${audit_crates:3}
 filter=${CRAFT_TEST_FILTER:-all()}
@@ -209,11 +211,14 @@ case "${1:-}" in
     reaches_codecs
     ;;
   full)
-    recorded cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}"
-    recorded cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" --no-tests=warn
+    # One build, the same as that of `archive`, whose cache entry the nightly run restores.
+    recorded cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}" --example stubicc --example h264_h264enc_bench
+    ;;
+  profile)
+    cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12
     ;;
   *)
-    echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full" >&2
+    echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full|profile" >&2
     exit 2
     ;;
 esac

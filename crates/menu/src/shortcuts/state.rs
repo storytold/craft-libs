@@ -403,13 +403,18 @@ pub(crate) struct SetForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SetFormKind {
+    /// Creates a new shortcut set.
     New {
         /// `None`: based on the current shortcuts.
         based_on: Option<String>,
         /// Opened by Save on a built-in set: the new set holds its edits, and Cancel keeps it.
         saves: bool,
     },
-    Rename,
+    /// Renames an existing shortcut set.
+    Rename {
+        /// The set the form was opened for, also when the app makes another set active meanwhile.
+        from: String,
+    },
 }
 
 /// What Cancel goes back to: the dialog as it opened, or its shortcuts and sets as the last Save left them.
@@ -1857,12 +1862,21 @@ impl DialogState {
         env.custom_set_name()
     }
 
+    /// Gives a set that shares its name with a new built-in another name, as every change to the sets does, and reports
+    /// it: called before the change, so that it is reported also when the change is refused.
+    fn reconcile_sets(&mut self, env: &mut Env) {
+        if let Some((p, b)) = env.sets.as_mut() {
+            self.changed |= p.reconcile(b);
+        }
+    }
+
     /// Stores the overrides in the active set; a built-in's edits become a new set.
     fn store(&mut self, env: &mut Env) -> Result<(), ProfileError> {
         let custom = Self::custom_name(env);
         if let Some((p, b)) = env.sets.as_mut()
             && p.active_overrides(b) != env.keymap.overrides()
         {
+            self.changed |= p.reconcile(b);
             p.store(env.keymap.overrides().clone(), b, &custom)?;
             self.changed = true;
         }
@@ -1871,6 +1885,7 @@ impl DialogState {
 
     /// Makes `name` active and loads it, with a fresh undo history.
     fn load_set(&mut self, env: &mut Env, name: &str) -> Result<(), ProfileError> {
+        self.reconcile_sets(env);
         let Some((p, b)) = env.sets.as_mut() else { return Err(ProfileError::NotFound) };
         p.select(name, b)?;
         self.load_active(env);
@@ -1951,6 +1966,7 @@ impl DialogState {
         let result = match then {
             Then::Switch(name) => self.load_set(env, &name),
             Then::NewSet { name, based_on, saves } => {
+                self.reconcile_sets(env);
                 // Saving edits to a built-in first can have made a set of this name.
                 let taken = Self::name_taken(env, &name);
                 let made = match (env.sets.as_mut(), based_on) {
@@ -1979,19 +1995,21 @@ impl DialogState {
         p.taken(&name, b)
     }
 
-    /// Rename… (not for built-ins).
-    pub(crate) fn rename_set(&mut self, env: &mut Env, to: &str) {
+    /// Renames `from` to `to`. Refuses built-ins and missing sets.
+    /// If the name is unchanged, the target keeps its name. Another set that shares its name with a new built-in
+    /// can still get a new name, which is reported as a change.
+    pub(crate) fn rename_set(&mut self, env: &mut Env, from: &str, to: &str) {
+        // Reconciling can give another set the name of one that is gone.
+        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(from, b).is_some());
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) => {
-                let from = p.active_name(b).to_string();
-                p.rename(&from, to, b).map(|_| ())
-            }
-            None => Err(ProfileError::NotFound),
+            Some((p, b)) if known => p.rename(from, to, b),
+            _ => Err(ProfileError::NotFound),
         };
-        if result.is_ok() {
+        if result.as_ref().is_ok_and(|name| name != from) {
             self.changed = true;
         }
-        self.report(env, result);
+        self.report(env, result.map(|_| ()));
     }
 
     /// Delete: asks first.
@@ -2007,12 +2025,14 @@ impl DialogState {
     /// Deletes a user set. Deleting the active set loads the one that becomes active, or no
     /// overrides when no set is left.
     fn delete_set(&mut self, env: &mut Env, name: &str) {
+        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(name, b).is_some());
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) => {
+            Some((p, b)) if known => {
                 let was_active = p.active_name(b) == name;
                 p.delete(name, b).map(|()| was_active)
             }
-            None => Err(ProfileError::NotFound),
+            _ => Err(ProfileError::NotFound),
         };
         match result {
             Ok(true) => self.load_active(env),
@@ -2195,6 +2215,7 @@ impl DialogState {
     /// Import as New Set (with sets), else applies the plan to the keymap as one undo step.
     pub(crate) fn import_reviewed(&mut self, env: &mut Env) {
         let Some(mut r) = self.review.take() else { return };
+        self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
             Some((p, b)) => p.import_plan(&r.plan, env.keymap, Some(&r.name), b),
             None => {

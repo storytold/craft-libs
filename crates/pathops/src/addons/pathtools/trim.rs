@@ -108,7 +108,9 @@ pub fn slice(sp: &SubPath, (from, to): Span) -> SubPath {
         }
         let whole = sp.segment(seg);
         let c = if t0 <= 0.0 && t1 >= 1.0 { whole } else { whole.subsegment(t0..t1) };
-        let (p0, p3) = (sp.segment_point(seg, t0), sp.segment_point(seg, t1));
+        // At its ends, the formula of a curve can overflow on the way to the anchor's point.
+        let p0 = if t0 <= 0.0 { whole.p0 } else { sp.segment_point(seg, t0) };
+        let p3 = if t1 >= 1.0 { whole.p3 } else { sp.segment_point(seg, t1) };
         let (h1, h2) = if sp.segment_is_line(seg) { (p0, p3) } else { (c.p1, c.p2) };
         match anchors.last_mut() {
             Some(a) => a.h_out = h1,

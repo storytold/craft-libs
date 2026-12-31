@@ -35,6 +35,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/26-free-written-chunks.patch` | Each chunk is freed once it is written to the file | `chunk_container.rs`, `pdf.rs` |
 | `patches/27-device-n-registration.patch` | DeviceN colors that hold registration | `graphics/{color,device_n,shading_function}.rs` |
 | `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
+| `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
 | `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
@@ -621,6 +622,21 @@ deferred decoder and the bitmap glyphs of a font don't get to it.
 Test: `a_png_with_a_cut_palette_is_refused` in `crates/pdf/tests/writing.rs`.
 
 Dropping the patch: remove it once the `png` release Krilla uses returns an error.
+
+## 29: images in the tints of one spot color
+
+The tint transform of a DeviceN space (patch 06) is a PostScript calculator function, which PDF/A
+export refuses, so a PDF/A file can't have the images of patch 07. A Separation space has an
+exponential function, and its fallback color can be RGB or gray as well as CMYK.
+
+- `CustomImage::separation_space` (default `None`) gives an `ImageColorspace::DeviceN` image a
+  Separation space: one sample per pixel, 0 = no ink. `CustomImage::device_n_space` is then not
+  read. `ImageColorspace` has no new variant, so exhaustive matches still compile.
+- Images without it are written as before.
+
+Tests: `crates/pdf/tests/print_color.rs` (`a_separation_image_*`).
+
+Dropping the patch: remove it once Krilla has images in Separation spaces.
 
 ## 30: replacement text over several draws
 

@@ -210,8 +210,17 @@ pub trait GlyphSource: Send + Sync {
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell>;
     /// The glyph of a character or glyph id in the face, `px` pixels tall, as an image for a texture; `None` when
     /// the face lacks it. The panel tints the image with the text colour, so a glyph is white with its coverage in
-    /// the alpha channel.
+    /// the alpha channel, unless it has [its own colors](GlyphSource::own_colors).
     fn glyph(&self, family: &str, style: &str, cell: GlyphCell, px: u32) -> Option<ColorImage>;
+    /// Whether [`glyph`](GlyphSource::glyph) draws the cell in colors of its own, as a color emoji or a glyph of
+    /// color layers has them: its image is then painted as it is, without the tint of the text color. Asked each
+    /// time a cell is painted, so a source answers from the face's tables or a list it keeps and never by drawing the
+    /// glyph. The answer and the image come from the same state of the source: a source whose answer changes also
+    /// changes its [`revision`](GlyphSource::revision), and a host that memoizes the panel paints it again.
+    fn own_colors(&self, family: &str, style: &str, cell: GlyphCell) -> bool {
+        let _ = (family, style, cell);
+        false
+    }
     /// Whether the fonts are read. Not ready, the panel shows a spinner and muted text and no grid, and asks for a
     /// repaint after the poll interval.
     fn ready(&self) -> bool {
@@ -397,9 +406,10 @@ pub enum GlyphsCommand {
     Alternates,
 }
 
-/// Paints an app's own glyph cell as the panel's recents and popup do (thumbnail cache, inset, tint). The panel's grid
-/// also applies its [glyph scale](GlyphsPanelSettings::glyph_scale). The painter owns a clone of `ctx` and copies of
-/// `family` and `style`, so it borrows only `source`.
+/// Paints an app's own glyph cell as the panel's recents and popup do (thumbnail cache, inset, and the text color's tint
+/// unless the glyph has [its own colors](GlyphSource::own_colors)). The panel's grid also applies its
+/// [glyph scale](GlyphsPanelSettings::glyph_scale). The painter owns a clone of `ctx` and copies of `family` and
+/// `style`, so it borrows only `source`.
 pub fn glyph_painter<'s>(
     ctx: &egui::Context,
     source: &'s dyn GlyphSource,
@@ -421,13 +431,16 @@ fn scaled_glyph_painter<'s>(
     let inset = (1.0 - (1.0 - 2.0 * GLYPH_INSET_RATIO) * scale as f32) / 2.0;
     let thumbs = Thumbnails::<GlyphKey>::in_context(ctx, "craft-font-manager-glyphs", ThumbnailOptions::new());
     let ctx = ctx.clone();
-    let key = GlyphKey { family: family.to_owned(), style: style.to_owned(), cell };
+    let (family, style): (Arc<str>, Arc<str>) = (family.into(), style.into());
     move |cx: &ContentPainterCx<'_>, rect: Rect| {
+        let own_colors = source.own_colors(&family, &style, cell);
+        let key = GlyphKey { family: Arc::clone(&family), style: Arc::clone(&style), cell, own_colors };
         let rect = rect.shrink(rect.width().min(rect.height()) * inset);
         let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
         let picture = thumbs.state(&ctx, &GlyphPictures(source), &key, &request, Priority::VISIBLE);
-        let ink = DataColor::new(cx.ink());
-        thumbs.paint(cx, rect, &picture, &ThumbPaint::default().checker(false).tint(ink));
+        let paint = ThumbPaint::default().checker(false);
+        let paint = if own_colors { paint } else { paint.tint(DataColor::new(cx.ink())) };
+        thumbs.paint(cx, rect, &picture, &paint);
     }
 }
 
@@ -458,12 +471,14 @@ const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
 const ALTERNATES_ICON: &str = "more";
 
-/// A glyph picture's key: the face and the cell.
+/// A glyph picture's key: the face, the cell, and whether the picture has its own colors, so that a picture made for the
+/// tint never stands in for a colored one or the other way round.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct GlyphKey {
-    family: String,
-    style: String,
+    family: Arc<str>,
+    style: Arc<str>,
     cell: GlyphCell,
+    own_colors: bool,
 }
 
 /// The glyph pictures of a [`GlyphSource`].
@@ -883,7 +898,9 @@ fn show_font_controls(ui: &mut Ui, env: &Env, id: egui::Id, family_name: Option<
 /// - A recently used glyph keeps the font it was picked from: it is drawn and reported in that font, whatever font
 ///   the panel shows. One saved without a font takes the panel's.
 /// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size times the glyph scale, cached per face and
-///   cell. The grid shows only the current category; a cell the source returns no image for stays empty.
+///   cell. The grid shows only the current category; a cell the source returns no image for stays empty. The glyph takes
+///   the text color, except one with [its own colors](GlyphSource::own_colors), which keeps them in the grid, among the
+///   recent glyphs and in the popup.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
 ///   as [`GlyphsPanelOutput::alternate`].
 /// - Where the app cannot insert, the cells still show, Enter and double-click only make a character recent (an
