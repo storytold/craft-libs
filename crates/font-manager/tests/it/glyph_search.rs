@@ -320,11 +320,11 @@ fn switching_between_cached_faces_selects_the_new_best_match() {
 
     let field = rig.field();
     rig.fx.click(&field).settle();
+    rig.fx.key(Key::Enter, Modifiers::NONE).settle();
     rig.state.borrow_mut().family = "Two".to_owned();
     rig.fx.frame(Vec::new()).settle();
-    assert_eq!(rig.listed(), [GlyphCell::Char('a'), GlyphCell::Char('A')]);
     rig.fx.key(Key::Enter, Modifiers::NONE).settle();
-    assert_eq!(rig.state.borrow().inserted, [GlyphCell::Char('a')]);
+    assert_eq!(rig.state.borrow().inserted, [GlyphCell::Char('A'), GlyphCell::Char('a')], "the best match of each font");
     assert_eq!(asked.load(Ordering::Relaxed), 2);
 }
 
@@ -471,6 +471,17 @@ fn the_names_of_a_font_are_read_once_by_a_job_and_the_search_goes_on_meanwhile()
     }
     assert_eq!(rig.listed(), [GlyphCell::Char('α')]);
     assert_eq!((asked.load(Ordering::Relaxed), jobs.waiting()), (2, 0), "the names of the first font are still held");
+}
+
+/// A panel too short for its controls measures itself before it shows. The measuring run starts no job.
+#[trial]
+fn a_short_panel_reads_the_names_with_one_job() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut rig = rig(Letters::default(), jobs.clone());
+    // The new size has the panel measured in the frame that brings the search.
+    rig.state.borrow_mut().search = "alpha".to_owned();
+    rig.fx.room(egui::vec2(320.0, 200.0)).settle();
+    assert_eq!(jobs.waiting(), 1);
 }
 
 #[trial]

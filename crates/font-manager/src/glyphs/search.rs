@@ -322,9 +322,11 @@ pub(super) struct Found {
     names: Option<Arc<GlyphNames>>,
     /// The glyphs whose names match.
     named: Arc<HashMap<u32, Rank>>,
-    /// The list searched and what was found in it.
-    cells: Option<(Arc<Vec<GlyphCell>>, Arc<Vec<GlyphCell>>)>,
+    cells: Option<FoundCells>,
 }
+
+/// The list searched and what was found in it.
+type FoundCells = (Arc<Vec<GlyphCell>>, Arc<Vec<GlyphCell>>);
 
 impl Found {
     fn follow(&mut self, query: &Query, names: &Names) {

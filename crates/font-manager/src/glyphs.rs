@@ -542,6 +542,10 @@ struct CategoryPreview(Option<String>);
 #[derive(Clone, Copy, Default)]
 struct RecentToStart(bool);
 
+/// The ids of the search field and the grid under the panel's own.
+const SEARCH_ID: &str = "search";
+const GRID_ID: &str = "glyph-grid";
+
 /// The last search and whether it still needs to select its best match.
 #[derive(Clone, Default)]
 struct LastSearch {
@@ -550,6 +554,139 @@ struct LastSearch {
     revision: u64,
     category: String,
     best_pending: bool,
+}
+
+/// Shows the search field and returns its text after the edits of this pass. Up, Down, Page Up, Page Down and Enter go
+/// from the field to the grid.
+fn search_field(search: &mut Bind<'_, String>, words: &GlyphsWords, ids: egui::Id, ui: &mut Ui, cx: &mut BodyCx<'_>) -> String {
+    let held = read_bind(search, cx).unwrap_or_default();
+    let mut text = held.clone();
+    TextField::search(words.search.clone(), Bind::bound(&mut text))
+        .placeholder(words.search.clone())
+        .tooltip(words.search_tip.clone())
+        .drives(ids.with(GRID_ID))
+        .sizing(Sizing::FillWidth)
+        .id(ids.with(SEARCH_ID))
+        .show(ui);
+    if text == held {
+        return held;
+    }
+    write_bind(search, cx, text, "Search glyphs");
+    read_bind(search, cx).unwrap_or_default()
+}
+
+/// Shown in place of the grid when the search finds nothing: that the names are still read, or a button that empties the
+/// field.
+fn nothing_found(search: Option<&mut Bind<'_, String>>, names: &Names, words: &GlyphsWords, ids: egui::Id, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+    if matches!(names, Names::Reading) {
+        Row::new().id(ids.with("reading")).show(ui, |ui, _| {
+            Spinner::new().label(words.reading_names.clone()).show(ui);
+            Text::new(words.reading_names.clone()).shade(Shade::Muted).show(ui);
+        });
+        return;
+    }
+    Text::new(words.not_found.clone()).shade(Shade::Muted).show(ui);
+    let clear = Button::new(words.clear_search.clone()).id(ids.with("clear-search")).show(ui);
+    if clear.clicks > 0
+        && let Some(search) = search
+    {
+        write_bind(search, cx, String::new(), "Search glyphs");
+        // The button goes with the text: the field takes the focus it had.
+        focus::request(ui.ctx(), FocusTarget::Id(ids.with(SEARCH_ID)));
+        craft_ui::runtime::frame::request_repaint(ui.ctx());
+    }
+}
+
+/// The search of this pass and the names it looks in.
+struct Searched {
+    query: Option<Query>,
+    names: Names,
+    /// Whether the text asks for something else than in the last pass.
+    changed: bool,
+    best_pending: bool,
+}
+
+impl Searched {
+    /// What `typed` asks for in `category` of `face` at `revision` of `source`.
+    fn new(typed: Option<&str>, source: &dyn GlyphSource, face: (&str, &str), revision: u64, category: &str, ui: &Ui, cx: &mut BodyCx<'_>) -> Self {
+        let query = typed.and_then(Query::new);
+        let last = cx.memory::<LastSearch>();
+        let changed = last.query != query;
+        if changed || last.font.face() != face || last.revision != revision || last.category != category {
+            *last = LastSearch {
+                query: query.clone(),
+                font: GlyphFont::new(face.0, face.1),
+                revision,
+                category: category.to_owned(),
+                best_pending: query.is_some(),
+            };
+        }
+        let best_pending = last.best_pending;
+        let names = match &query {
+            Some(_) if ui.is_sizing_pass() => cx.memory::<HeldNames>().known(face, revision),
+            Some(_) => cx.memory::<HeldNames>().of(source, Env::of(ui).view().host(), face, revision, changed),
+            None => Names::None,
+        };
+        if matches!(names, Names::Reading) {
+            // The job wakes nothing: the panel looks again after the poll interval.
+            craft_ui::runtime::frame::request_repaint_after(ui.ctx(), SCAN_POLL_SECONDS);
+        }
+        Searched { query, names, changed, best_pending }
+    }
+
+    /// The glyphs of `recent` to list.
+    fn recent(&self, recent: &Arc<Vec<(GlyphCell, GlyphFont)>>, face: (&str, &str), cx: &mut BodyCx<'_>) -> Arc<Vec<(GlyphCell, GlyphFont)>> {
+        match &self.query {
+            Some(query) => Arc::new(cx.memory::<Found>().recent(query, &self.names, recent, face)),
+            None => Arc::clone(recent),
+        }
+    }
+
+    /// The cells of `all` to list.
+    fn cells(&self, all: &Arc<Vec<GlyphCell>>, cx: &mut BodyCx<'_>) -> Arc<Vec<GlyphCell>> {
+        match &self.query {
+            Some(query) => cx.memory::<Found>().cells(query, &self.names, all),
+            None => Arc::clone(all),
+        }
+    }
+
+    /// Selects the best match when it first appears or when the selection is lost. Returns whether the grid turns to
+    /// its selection.
+    fn select_best(&self, marked: &mut Marked, cells: &[GlyphCell], ctx: &Context, cx: &mut BodyCx<'_>) -> bool {
+        let nothing_selected = marked.selection.lead.is_none() && marked.recent.lead.is_none();
+        let select = self.query.is_some() && !cells.is_empty() && (self.best_pending || nothing_selected);
+        if select {
+            marked.select_best(cells, ctx);
+            cx.memory::<LastSearch>().best_pending = false;
+        }
+        self.changed || select
+    }
+
+    /// `count` with the state of the names after it.
+    fn noted(&self, words: &GlyphsWords, count: String) -> String {
+        let note = match self.names {
+            Names::Reading => &words.reading_names,
+            Names::Unread => &words.names_unread,
+            Names::None | Names::Read(_) => return count,
+        };
+        words.count_note.fill(&[("count", &count), ("note", note.as_str())])
+    }
+
+    /// Announces the result, as the focus stays in the search field while the grid changes: once the names are read, and
+    /// again for another text or another result.
+    fn announce(&self, words: &GlyphsWords, found: String, ctx: &Context, cx: &mut BodyCx<'_>) {
+        if matches!(self.names, Names::Reading) {
+            return;
+        }
+        let result = self.query.clone().map(|query| (query, self.noted(words, found)));
+        let said = cx.memory::<Said>();
+        if said.0 != result {
+            if let Some((_, text)) = &result {
+                announce(ctx, text.clone(), Politeness::Polite);
+            }
+            said.0 = result;
+        }
+    }
 }
 
 /// The search whose result was announced last, and the text of it.
@@ -1331,75 +1468,24 @@ impl<'a> GlyphsPanel<'a> {
             let revision = source.revision();
             let shows_recent = category == RECENT_CATEGORY;
 
-            // Up, Down, Page Up, Page Down and Enter go from the search field to the grid.
-            let search_id = picker_ids.with("search");
-            let grid_id = picker_ids.with("glyph-grid");
-            let typed = search.as_mut().map(|search| {
-                let held = read_bind(search, cx).unwrap_or_default();
-                let mut text = held.clone();
-                TextField::search(words.search.clone(), Bind::bound(&mut text))
-                    .placeholder(words.search.clone())
-                    .tooltip(words.search_tip.clone())
-                    .drives(grid_id)
-                    .sizing(Sizing::FillWidth)
-                    .id(search_id)
-                    .show(ui);
-                if text != held {
-                    write_bind(search, cx, text, "Search glyphs");
-                    read_bind(search, cx).unwrap_or_default()
-                } else {
-                    held
-                }
-            });
-            let query = typed.as_deref().and_then(|typed| Query::new(typed));
-            let last_search = cx.memory::<LastSearch>();
-            let query_changed = last_search.query != query;
-            if query_changed || last_search.font.face() != face || last_search.revision != revision || last_search.category != category {
-                last_search.query.clone_from(&query);
-                last_search.font.family.clone_from(&face_family);
-                last_search.font.style.clone_from(&face_style);
-                last_search.revision = revision;
-                last_search.category.clone_from(&category);
-                last_search.best_pending = query.is_some();
-            }
-            let best_pending = last_search.best_pending;
-            let names = match &query {
-                Some(_) if ui.is_sizing_pass() => cx.memory::<HeldNames>().known(face, revision),
-                Some(_) => cx.memory::<HeldNames>().of(source, env.view().host(), face, revision, query_changed),
-                None => Names::None,
-            };
-            if matches!(names, Names::Reading) {
-                // The job wakes nothing: the panel looks again after the poll interval.
-                craft_ui::runtime::frame::request_repaint_after(&ctx, SCAN_POLL_SECONDS);
-            }
+            let typed = search.as_mut().map(|search| search_field(search, &words, picker_ids, ui, cx));
+            let searched = Searched::new(typed.as_deref(), source, face, revision, &category, ui, cx);
 
             // The recents the grid lists, where it lists them.
-            let listed = match &query {
-                Some(query) if shows_recent => Arc::new(cx.memory::<Found>().recent(query, &names, &recent, face)),
-                _ => Arc::clone(&recent),
-            };
+            let mut listed = Arc::clone(&recent);
             let (cells, unsearched) = if shows_recent {
+                listed = searched.recent(&recent, face, cx);
                 marked.follow_listed(&listed, face);
                 (Arc::new(listed.iter().map(|(cell, _)| *cell).collect()), recent.len())
             } else {
                 let all = category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &category);
-                let cells = match &query {
-                    Some(query) => cx.memory::<Found>().cells(query, &names, &all),
-                    None => Arc::clone(&all),
-                };
+                let cells = searched.cells(&all, cx);
                 marked.follow_cells(&cells, face, revision);
                 (cells, all.len())
             };
-            // Select the best match when it first appears or when the selection is lost.
-            let nothing_selected = marked.selection.lead.is_none() && marked.recent.lead.is_none();
-            let select_best = query.is_some() && !cells.is_empty() && (best_pending || nothing_selected);
-            if select_best {
-                marked.select_best(&cells, &ctx);
-                cx.memory::<LastSearch>().best_pending = false;
-            }
-            let turned = query_changed || select_best;
+            let turned = searched.select_best(&mut marked, &cells, &ctx, cx);
             // A category without cells says so itself, whatever the search is.
-            let found_nothing = query.is_some() && cells.is_empty() && (unsearched > 0 || empty.is_none());
+            let found_nothing = searched.query.is_some() && cells.is_empty() && (unsearched > 0 || empty.is_none());
             // The face a grid row is shown in: a recent glyph's own, else the panel's.
             let face_at = |key: usize| listed.get(key).filter(|_| shows_recent).map_or(face, |(_, font)| font.face());
             let font_at = |key: usize| GlyphFont::new(face_at(key).0, face_at(key).1);
@@ -1413,24 +1499,7 @@ impl<'a> GlyphsPanel<'a> {
             let turned_to = turned.then(|| marked.selection.lead.unwrap_or(0));
             let selected = marked.selection.clone();
             match &empty {
-                _ if found_nothing && matches!(names, Names::Reading) => {
-                    Row::new().id(picker_ids.with("reading")).show(ui, |ui, _| {
-                        Spinner::new().label(words.reading_names.clone()).show(ui);
-                        Text::new(words.reading_names.clone()).shade(Shade::Muted).show(ui);
-                    });
-                }
-                _ if found_nothing => {
-                    Text::new(words.not_found.clone()).shade(Shade::Muted).show(ui);
-                    let clear = Button::new(words.clear_search.clone()).id(picker_ids.with("clear-search")).show(ui);
-                    if clear.clicks > 0
-                        && let Some(search) = &mut search
-                    {
-                        write_bind(search, cx, String::new(), "Search glyphs");
-                        // The button goes with the text: the field takes the focus it had.
-                        focus::request(&ctx, FocusTarget::Id(search_id));
-                        craft_ui::runtime::frame::request_repaint(&ctx);
-                    }
-                }
+                _ if found_nothing => nothing_found(search.as_mut(), &searched.names, &words, picker_ids, ui, cx),
                 Some(text) if cells.is_empty() => {
                     Text::new(text.clone()).shade(Shade::Muted).show(ui);
                 }
@@ -1454,7 +1523,7 @@ impl<'a> GlyphsPanel<'a> {
                     };
                     let grid = || {
                         TileGrid::<usize>::new(words.grid.clone())
-                            .id(grid_id)
+                            .id(picker_ids.with(GRID_ID))
                             .thumb_size(ThumbSize::Medium)
                             .zoom(GridZoom::Fixed(size))
                             .caption(CaptionPlace::None)
@@ -1563,28 +1632,9 @@ impl<'a> GlyphsPanel<'a> {
             // Footer: the selection, the count, the zoom and the glyph scale.
             let n = cells.len() as u64;
             let count = words.count.text(n, &env.format().integer(n));
-            let note = match names {
-                Names::Reading => Some(&words.reading_names),
-                Names::Unread => Some(&words.names_unread),
-                Names::None | Names::Read(_) => None,
-            };
-            let noted = |count: String| match note {
-                Some(note) => words.count_note.fill(&[("count", &count), ("note", note.as_str())]),
-                None => count,
-            };
-            // The focus stays in the search field while the grid changes, so the result is announced: once the names are
-            // read, and again for another text or another result.
-            if !matches!(names, Names::Reading) {
-                let result = query.map(|query| (query, noted(if found_nothing { words.not_found.as_str().to_owned() } else { count.clone() })));
-                let said = cx.memory::<Said>();
-                if said.0 != result {
-                    if let Some((_, text)) = &result {
-                        announce(&ctx, text.clone(), Politeness::Polite);
-                    }
-                    said.0 = result;
-                }
-            }
-            let count = noted(count);
+            let found = if found_nothing { words.not_found.as_str().to_owned() } else { count.clone() };
+            searched.announce(&words, found, &ctx, cx);
+            let count = searched.noted(&words, count);
             let in_grid = marked.selection.lead.and_then(|lead| Some((*cells.get(lead)?, face_at(lead))));
             let in_row = || marked.recent.lead.and_then(|lead| recent.get(lead)).map(|(cell, font)| (*cell, font.face()));
             let info = selection_text(&words, source, in_grid.or_else(in_row), count);
