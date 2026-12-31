@@ -578,6 +578,7 @@ impl SelectMaskWorkspace {
                             let (w, h) = (f64::from(size.width), f64::from(size.height));
                             let all = SelectMaskEdit::lasso(vec![[0., 0.], [w, 0.], [w, h], [0., h]], EditMode::Add);
                             work.absorb_edit(&ctx, all);
+                            work.settle(false);
                         }
                         SelectMaskCommands::Smaller | SelectMaskCommands::Larger if work.tool.brushes() => {
                             work.options.sizes.step(work.tool, command == SelectMaskCommands::Larger);
