@@ -97,6 +97,7 @@ pub(super) fn dismissal(
     // A layer a pointer opened beside the stop that kept the focus (`Initial::FirstUnlessPointed`) stood open with the
     // focus there: the focus coming back to that stop, as a child popover closes onto it, is not the focus leaving.
     let back_on_kept = memory.kept_on.is_some_and(|kept| focus::focused_stop(ctx) == Some(kept));
+    let pressed_before = std::mem::take(&mut memory.opener_pressed);
     if dismiss.focus_left
         && !under_modal
         && let Some(policy) = scope
@@ -107,7 +108,19 @@ pub(super) fn dismissal(
         && overlay::is_open(ctx, layer.id)
         && !(dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
     {
-        return Some(CloseReason::FocusLeft(focus::move_this_pass(ctx)));
+        let on_opener = opener_focus(ctx, layer, memory.opening);
+        if on_opener.is_none() || !(on_opener == Some(true) || pressed_before) {
+            return Some(CloseReason::FocusLeft(focus::move_this_pass(ctx)));
+        }
+        // The click of a press on the opener that took the focus is the opener's to answer: it closes the layer, and
+        // one that found the layer closed by the press already would open it again. The focus counts as inside until
+        // the pass after the release, which closes a layer the release left open (the pointer had left the opener).
+        memory.focus_inside = true;
+        memory.opener_pressed = on_opener == Some(true);
+        crate::runtime::replay::note_unsettled(ctx);
+        if !memory.opener_pressed {
+            crate::runtime::egui::repaint::request(ctx);
+        }
     }
     if let Some(timeout) = dismiss.timeout {
         let now = frame::clock(ctx);
@@ -119,6 +132,12 @@ pub(super) fn dismissal(
         crate::runtime::egui::repaint::request_after(ctx, crate::runtime::egui::pass::current_viewport(ctx), due - now);
     }
     None
+}
+
+/// Whether the opener of `layer` is pressed with the primary button, `None` when the focus is not on it.
+fn opener_focus(ctx: &Context, layer: &Layer<'_>, opening: Option<Opening>) -> Option<bool> {
+    let (opener, _) = layer.overlay.opener.as_ref()?.active(ctx, layer.id, opening);
+    focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == opener.id).then_some(opener.pressed)
 }
 
 /// Whether a press in another window closes the popup `layer`, which its own window shows. A popup that stays open under

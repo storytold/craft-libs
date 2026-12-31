@@ -48,7 +48,7 @@ fn a_client_answers_within_its_settings() {
     let mut settings = Settings::default();
     settings.request_timeout = 3 * SOON;
     let reply = client.get("/status", &settings);
-    assert!(reply.is_ok());
+    assert!(reply.is_ok(), "{reply:?}");
 }
 
 #[test]

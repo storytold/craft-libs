@@ -9,14 +9,17 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT,
-    NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT,
-    SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER,
-    WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER,
+    LOGGED_CREDENTIAL, LOST_ERROR, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED,
+    SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
+    THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 16] = [
+const RULES: [(&str, &str, &[usize]); 19] = [
+    (BUILT_PATH, "built-path.rs", &[3, 7, 9, 10, 18, 24, 31, 36, 44, 45, 52, 58]),
+    (LOST_ERROR, "lost-error.rs", &[5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 22, 26, 27]),
+    (EITHER_OUTCOME, "either-outcome.rs", &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19]),
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
@@ -124,6 +127,26 @@ fn code_outside_tests_is_not_checked() {
     let src = "pub fn pause() {\n    std::thread::sleep(WAIT);\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::thread::sleep(WAIT);\n        assert!(done());\n    }\n}\n";
     let found: Vec<_> = analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect();
     assert_eq!(found, [(SLEEP, 9)]);
+}
+
+#[test]
+fn a_built_path_outside_tests_is_not_checked() {
+    let program = "fn cli() -> &'static str {\n    env!(\"CARGO_BIN_EXE_my-cli\")\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", program), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n{program}}}\n")), [(BUILT_PATH, 4)]);
+}
+
+/// The binary has a name in the message only when the code has it in one piece.
+#[test]
+fn a_built_path_finding_names_the_replacement() {
+    let messages = |path: &str| {
+        let src = format!("fn cli() -> &'static str {{\n    env!({path})\n}}\n");
+        let found = analyze_tests(&src, Path::new("crates/x/tests/it/t.rs"), true, &|_| true);
+        found.into_iter().map(|f| (f.rule, f.message.split('`').nth(1).unwrap().to_owned())).collect::<Vec<_>>()
+    };
+    let replacement = |name: &str| [(BUILT_PATH, format!("craft_testkit::bin_path!(\"{name}\")"))];
+    assert_eq!(messages("\"CARGO_BIN_EXE_my-cli\""), replacement("my-cli"));
+    assert_eq!(messages("concat!(\"CARGO_BIN_EXE_\", \"my-cli\")"), replacement("name"));
 }
 
 /// A malformed key panics wherever it runs, and a component's own key runs in every test that shows it.

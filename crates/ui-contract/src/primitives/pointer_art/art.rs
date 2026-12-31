@@ -440,8 +440,8 @@ impl Coverage {
 fn union_path(outlines: &[Outline]) -> Option<tiny_skia::Path> {
     let mut builder = tiny_skia::PathBuilder::new();
     for outline in outlines {
-        let next = outline.iter().cycle().skip(1);
-        let area: f32 = outline.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+        let corner = |i: usize| outline[i % outline.len()] - outline[0];
+        let area: f32 = (0..outline.len()).map(|i| corner(i).x * corner(i + 1).y - corner(i + 1).x * corner(i).y).sum();
         let mut points: Vec<Vec2> = outline.clone();
         if area < 0.0 {
             points.reverse();

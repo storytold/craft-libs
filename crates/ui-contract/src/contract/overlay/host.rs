@@ -61,6 +61,8 @@ pub(super) struct LayerMemory {
     pub(super) since: Option<f64>,
     /// The focus was in the layer last time it was read: `Dismiss.focus_left` fires on a move from inside to outside.
     pub(super) focus_inside: bool,
+    /// In the last pass a press on the opener held the focus and kept the layer open (`Dismiss.focus_left`).
+    pub(super) opener_pressed: bool,
     /// The layers opened from inside this one have been asked to close.
     family_closed: bool,
     /// The layer's focus scope has run in a pass that showed it: the scope takes its initial focus once per appearance.

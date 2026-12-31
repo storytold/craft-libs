@@ -152,7 +152,7 @@ impl FontStore {
                     Err(TryLockError::WouldBlock) => {
                         #[cfg(test)]
                         if let Some(contended) = &self.lock_contended {
-                            let _ = contended.send(());
+                            let _ = contended.send(true);
                         }
                         std::thread::sleep(LOCK_POLL);
                     }
@@ -165,7 +165,7 @@ impl FontStore {
                 Err(TryLockError::WouldBlock) => {
                     #[cfg(test)]
                     if let Some(contended) = &self.lock_contended {
-                        let _ = contended.send(());
+                        let _ = contended.send(false);
                     }
                     file.lock().map_err(io("locking the font store"))?;
                 }
