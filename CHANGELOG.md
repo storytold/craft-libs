@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a scroll bar's thumb stays with the pointer past the end of its track
+
+- A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the
+  place where it held the thumb. Before, it moved back as soon as the pointer turned around. A view that the app moves
+  during the drag is kept, and the drag goes on from it.
+
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
 - `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
