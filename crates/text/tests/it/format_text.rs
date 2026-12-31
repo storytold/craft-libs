@@ -7,7 +7,7 @@ use craft_behavior::EditEvent;
 use craft_text::ui::character::{CharacterChange, CharacterValues, FormatControl, FormatText, FormatTextChange, LineSpacing, ParagraphValues};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
@@ -155,17 +155,37 @@ fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
 #[trial]
 fn the_largest_fractional_size_fits_the_compact_edit_panel() {
     let character = CharacterValues { size: Some(1295.5), ..CharacterValues::default() };
+    let expected = Rc::new(RefCell::new(String::new()));
+    let expected_sink = Rc::clone(&expected);
     let mut fixture = Fixture::new(move |ui| {
+        *expected_sink.borrow_mut() = Env::of(ui).units().number_ungrouped(1295.5, 0..=3);
         FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).show(ui);
     });
     fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Compact).idle(10);
     let field = fixture.by_label("Font size").expect("font size is shown").rect;
-    // The decimal separator is the locale's ("." or ","), so either form of the full value is accepted.
-    let value = fixture.texts().iter().find(|run| matches!(run.text.as_str(), "1295.5" | "1295,5")).expect("the full size is painted");
+    let expected = expected.borrow().clone();
+    let value = fixture.texts().iter().find(|run| run.text == expected).unwrap_or_else(|| panic!("the full size {expected:?} is painted"));
 
     let unit = fixture.texts().iter().find(|run| run.text == "pt" && field.contains(run.rect.center())).expect("the unit is in the field");
     assert!(value.clip.expand(0.5).contains_rect(value.rect) && field.contains_rect(value.rect), "the value is not clipped: {value:?} in {field:?}");
     assert!(value.rect.right() <= unit.rect.left() && !value.elided, "every digit stands before the unit: {value:?}, unit at {:?}", unit.rect);
+}
+
+/// A size far outside the range, or not a number at all, still leaves the colour well inside the compact panel.
+#[trial]
+fn oversized_sizes_keep_the_color_well_inside_the_compact_panel() {
+    for size in [1e12, f32::INFINITY] {
+        let character = CharacterValues { size: Some(size), ..CharacterValues::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).show(ui);
+        });
+        fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Compact).idle(10);
+        let field = fixture.by_label("Font size").expect("font size is shown").rect;
+        let well = fixture.by_label("Text color").expect("the colour well is shown").rect;
+        assert!(field.right() <= 187.5, "size {size}: the field stays in the panel: {field:?}");
+        assert!(well.right() <= 187.5, "size {size}: the colour well stays in the panel: {well:?}");
+        assert!(well.left() >= field.right(), "size {size}: the colour well does not overlap the field: {field:?}, {well:?}");
+    }
 }
 
 /// Both numeric fields must fit the sidebar, including the trailing button that opens the scale presets.

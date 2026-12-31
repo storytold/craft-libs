@@ -348,12 +348,14 @@ impl<'a> FormatText<'a> {
 
             // A short number, its point unit and the preset arrow. Keep the swatch beside it as the panel grows.
             // Four or more integer digits take another token step per extra digit, so the largest values in the
-            // size range (1295.5 in a compact panel) are not clipped under the unit (#8367).
+            // size range (1295.5 in a compact panel) are not clipped under the unit (#8367). The range's own
+            // largest value bounds the steps, so an out-of-range or non-finite size cannot push the swatch out.
             let widths = &env.tokens.size.length.number;
+            let max_digits = (self.size_range.end().abs().trunc() as u64).to_string().len().max(3);
             let size_width = match character.size {
                 Some(size) if (0.0..100.0).contains(&size) && size.fract() == 0.0 => widths.sm,
-                Some(size) if size.abs() >= 1_000.0 => {
-                    let digits = (size.abs().trunc() as u64).to_string().len();
+                Some(size) if size.is_finite() && size.abs() >= 1_000.0 => {
+                    let digits = (size.abs().trunc() as u64).to_string().len().min(max_digits);
                     widths.md + (digits - 3) as f32 * (widths.md - widths.sm)
                 }
                 _ => widths.md,
