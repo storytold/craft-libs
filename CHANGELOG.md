@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-proof: which of two Language packs is read first
+
+- `packs::spelling_order` gives the order in which the spelling of a language reads Language packs, whether or not they
+  are installed. `SpellingOrder::reads_before` tells whether one pack is read before another, and
+  `SpellingOrder::looks_for` tells a pack that is looked for by name from another region's pack.
+- `packs::pack_region` is public. It gives the locale a pack stands for: `es-es` for `es` and `de-de` for `de`.
+- With both `es` and `es-es` installed (or `de` and `de-de`), hyphenation uses the patterns of the second when those of
+  the first do not load. Before, another region's pack could come first.
+
 ### craft-behavior, craft-ui-contract, craft-ui-panels, craft-ui-patterns: hidden tab strips, and a lock that holds the sizes
 
 - A tab group can hide its tab strip and give the room to the shown panel (`Action::SetTabsHidden`, saved with the
