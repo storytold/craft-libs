@@ -3077,7 +3077,13 @@ impl BodyHooks<'_> {
         }
         // The surface at the final rect, then the rules.
         if let Some(kind) = props.surface {
-            plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction, props.framed_surface);
+            let rect = if props.surface_below_header {
+                let top = plan.regions.header.max.y.min(plan.rect.max.y);
+                Rect::from_min_max(Pos2::new(plan.rect.min.x, top), plan.rect.max)
+            } else {
+                plan.rect
+            };
+            plan.surface_slot.paint(&env.tokens, kind, rect, env.direction, props.framed_surface);
         }
         let look = self.container_look();
         let own = props.header.and_then(|header| header.fill);

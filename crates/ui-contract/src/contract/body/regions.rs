@@ -793,6 +793,13 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
+        let body = if props.body_inset > 0.0 && body.is_positive() {
+            let inset = props.body_inset.max(0.0);
+            let (x, y) = (inset.min(body.width() / 2.0), inset.min(body.height() / 2.0));
+            Rect::from_min_max(body.min + Vec2::new(x, y), body.max - Vec2::new(x, y))
+        } else {
+            body
+        };
         Regions {
             header,
             band: behind,
