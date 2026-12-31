@@ -1067,7 +1067,8 @@ impl Board {
             && available
             && ((from.external_modal && modal)
                 || (from.modal_open && !modal && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)))));
-        let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
+        let chords = self.keymap.as_ref().map(|cache| cache.keymap.shown_chords(command)).unwrap_or_default();
+        let chord = chords.first().copied();
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
             label: shown
@@ -1077,6 +1078,7 @@ impl Board {
             icon: shown.and_then(|s| s.icon_ref().cloned()).or_else(|| def.and_then(|def| def.icon.clone())),
             chord,
             chord_text,
+            chords,
             enabled: flags.enabled && !refused,
             refused,
             checked: flags.checked,
@@ -1533,6 +1535,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
         from_hold: hit.trigger.is_hold(),
+        shortcut_chord: hit.trigger.chord(),
         mods: hit.trigger.mods(),
         time,
         place: None,
@@ -1575,6 +1578,12 @@ pub(crate) fn bindings(ctx: &Context, command: &CommandRef) -> Vec<craft_keymap:
 pub(crate) fn chord(ctx: &Context, command: &CommandRef) -> Option<Chord> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
     with(ctx, |board| board.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command)))
+}
+
+/// The chords a tooltip lists for `command` (`Keymap::shown_chords`); none before the first frame builds a keymap.
+pub(crate) fn chords(ctx: &Context, command: &CommandRef) -> Arc<[Chord]> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
+    with(ctx, |board| board.keymap.as_ref().map(|cache| cache.keymap.shown_chords(command)).unwrap_or_default())
 }
 
 /// The window's own keymap: the registry scopes, the app catalog, the window shortcuts and the app's overrides, as the
@@ -1643,8 +1652,8 @@ fn binds_where(ctx: &Context, viewport: ViewportId, chord: &Chord, enabled: bool
 /// `canvas`, whether or not the command is enabled: a scope that applies to the focus ([`scope_applies`]), or one the canvas
 /// is itself an instance of, which it is with nothing focused too. A binding that would run only through panel fallthrough
 /// (another panel's key) does not count. A command the app runs itself ([`Dispatch::App`]) counts too: the lookup matches
-/// none of its chords, and the app reads the press. An Alt chord counts for the Alt variant it runs, as in [`runs_now`].
-/// Notes no reader.
+/// none of its chords, and the app reads the press. An Alt chord counts for the Alt variant it runs, as in [`runs_now`];
+/// it runs none while another panel's enabled command is bound to the Alt chord itself. Notes no reader.
 pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, chord: &Chord) -> bool {
     let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
     let own = with(ctx, |board| board.scopes_around(&[canvas]));
@@ -1668,7 +1677,11 @@ pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, c
             || (chord.mods.alt && {
                 let applies = |command: &CommandRef| applies_to(command, without_alt(chord));
                 let runs = |command: &CommandRef| resolve_from(ctx, command, Some(&from)).0.enabled;
-                keys.finds_variant(chord, matched_as_typing(ctx, viewport, chord, platform), false, &applies, &runs)
+                // The matcher runs an enabled command bound to the Alt chord itself before any variant. One found here
+                // is another panel's.
+                let exact = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && runs(command);
+                matches!(keymap.lookup_where(chord, false, active, outer, &exact), craft_keymap::Lookup::None)
+                    && keys.finds_variant(chord, matched_as_typing(ctx, viewport, chord, platform), false, &applies, &runs)
             })
     })
 }
@@ -2344,7 +2357,7 @@ fn queue(ctx: &Context, fired: Fired) {
     }
     if fired.phase != FirePhase::Release
         && let Some(edit) = with(ctx, |board| board.registry.edit_of(&fired.command.id))
-        && keys::queue_edit(ctx, edit, fired.from_hold)
+        && keys::queue_edit(ctx, edit, super::EditOrigin { from_hold: fired.from_hold, shortcut_chord: fired.shortcut_chord })
     {
         return;
     }
@@ -2381,8 +2394,8 @@ fn queue(ctx: &Context, fired: Fired) {
 /// with none, to the app command of the same id (11.3), when it is enabled there as its key would be: the gate and the
 /// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog. When `place` is `Some`,
 /// the fired entry keeps the originating key event's place so focused editors interleave it in event order. The entry
-/// also keeps `from_hold`: whether a hold binding fired the command at the focused component.
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
+/// also keeps the original keyboard binding when one fired the command at the focused component.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, origin: super::EditOrigin) {
     let Some(command) = EditCommands::of(command) else { return };
     let command = CommandRef::from(command);
     // The focused component already declined the command: it answers for it no more.
@@ -2397,7 +2410,13 @@ pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, 
     }
     // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of.
     let target = resolved.instance;
-    let fired = Fired { target, place, from_hold, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
+    let fired = Fired {
+        target,
+        place,
+        from_hold: origin.from_hold,
+        shortcut_chord: origin.shortcut_chord,
+        ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx))
+    };
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
     with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
@@ -2609,6 +2628,14 @@ pub(crate) fn take<S>(ctx: &Context, instance: Option<Id>, app: bool, from_ref: 
         board.delivered.push(fired.clone());
         Some((from_ref(&fired.command)?, fired))
     })
+}
+
+/// Drops the queued commands routed to `instance` that `refused` names, which the instance cannot run now. They did not
+/// run, so they are not recorded as delivered. A measuring run drops none.
+pub(crate) fn discard(ctx: &Context, instance: Id, refused: impl Fn(&CommandRef) -> bool) {
+    if !crate::runtime::measure::active(ctx) {
+        with(ctx, |board| board.queue.retain(|fired| fired.target != Some(instance) || !refused(&fired.command)));
+    }
 }
 
 /// The next command of set `S` routed to the instance of its scope at `at` (a canvas that is one itself) or, when
@@ -2894,6 +2921,7 @@ fn release_fired(held: Held, mods: craft_keymap::Mods, time: f64, place: Option<
         cycle: false,
         alt_variant: false,
         from_hold: held.from_hold,
+        shortcut_chord: Some(Chord::new(held.down.mods, held.down.bound)),
         mods,
         time,
         place,
@@ -3075,6 +3103,7 @@ pub(crate) fn begin(ctx: &Context) {
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
         from_hold: hit.trigger.is_hold(),
+        shortcut_chord: hit.trigger.chord(),
         mods: hit.trigger.mods(),
         time,
         place,
@@ -3526,6 +3555,53 @@ pub(crate) mod raw_focus_tests {
                 super::binds_on_canvas(&ctx, ViewportId::ROOT, unique("canvas"), &chord),
             );
             assert_eq!(actual, (runs, binds, binds), "{chord:?} with {disabled:?} disabled, typing: {typing}");
+        }
+        Ok(())
+    }
+
+    #[trial]
+    fn a_canvas_keeps_an_alt_chord_another_panel_binds_over_a_variant() {
+        let result = exact_binding_before_a_variant();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// Checks `runs_now` and `binds_on_canvas` for an Alt chord that a panel's command is bound to itself, while an
+    /// application command bound to the chord without Alt has a variant. The panel's command goes before the variant.
+    fn exact_binding_before_a_variant() -> Result<(), String> {
+        use crate::runtime::commands::{CommandSet as _, WindowCommand};
+        use crate::runtime::egui::memory::unique;
+        use craft_keymap::{Binding, Key, Mods, Scope};
+        use egui::Id;
+
+        const STEP: &str = "rawExact.step";
+        let ctx = Context::default();
+        install(&ctx, false).map_err(|error| format!("{error:?}"))?;
+        let chord = Chord::new(Mods { alt: true, ..Mods::CMD }, Key::Up);
+        let step =
+            CommandDef::new(STEP, "Step", Scope::app()).with_default(Binding::new(Trigger::single(super::without_alt(&chord)))).with_alt_variant();
+        let catalog = AppCatalog::new(vec![step], 1)
+            .map_err(|error| format!("{error:?}"))?
+            .replace_defaults(WindowCommand::Move.id(), vec![Binding::new(Trigger::single(chord))]);
+        let [panel, canvas] = [unique("panel"), unique("canvas")];
+        register_instance(&ctx, WindowCommand::SCOPE, panel);
+        let chain = CommandChain::default().pushed(WindowCommand::SCOPE, panel);
+        // Whether the panel's command and the application's are enabled, the canvas the press is for, whether the press
+        // runs something and whether the canvas leaves it.
+        let cases: [(bool, bool, Id, bool, bool); 5] = [
+            (true, true, canvas, true, false),
+            (true, false, canvas, true, false),
+            (false, true, canvas, true, true),
+            (false, false, canvas, false, true),
+            // The canvas is the panel itself, so the panel's binding is the canvas's own.
+            (true, true, panel, true, true),
+        ];
+        for (exact, variant, canvas, runs, binds) in cases {
+            let mut states = crate::runtime::commands::CommandStates::new();
+            states.set(STEP, CommandState::new().enabled(variant));
+            set_input(&ctx, &CommandInput::new().catalog(catalog.clone()).states(&crate::contract::Tracked::new(states)));
+            super::publish(&ctx, &chain, &CommandRef::new(WindowCommand::Move.id()), CommandState::new().enabled(exact));
+            let actual = (runs_now(&ctx, ViewportId::ROOT, &chord), super::binds_on_canvas(&ctx, ViewportId::ROOT, canvas, &chord));
+            assert_eq!(actual, (runs, binds), "panel's enabled: {exact}, app's enabled: {variant}, canvas is the panel: {}", canvas == panel);
         }
         Ok(())
     }

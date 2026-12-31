@@ -184,8 +184,17 @@ impl Offer {
         self.state.end_read();
     }
 
-    /// Whether the deferred read that runs is over while only the attached Wayland display can answer it. A type it found
-    /// nothing for may be on offer then.
+    /// When the deferred read that runs gives up; `None` in any other read, and where a deferred read has no time limit,
+    /// on Windows and macOS.
+    pub(super) fn deferred_end(&self) -> Option<std::time::Instant> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.state.deferred_end();
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        None
+    }
+
+    /// Whether the deferred read that runs is over while the attached Wayland display may still have what it reads. A type
+    /// it found nothing for may be on offer then.
     pub(super) fn attached_read_ran_out(&mut self) -> bool {
         #[cfg(all(unix, not(target_os = "macos")))]
         return platform::attached_read_ran_out(&mut self.state);
@@ -294,24 +303,26 @@ pub(super) fn write(
     Ok(plan.written(index))
 }
 
-/// Opens arboard's clipboard; on Linux and the BSDs a Wayland compositor that does not answer can't hold the caller.
-pub(super) fn open_arboard(offer: &Offer) -> Result<arboard::Clipboard, String> {
+/// Opens arboard's clipboard; on Linux and the BSDs a Wayland compositor that does not answer can't hold the caller, in a
+/// deferred read not past its `end`.
+pub(super) fn open_arboard(offer: &Offer, end: Option<std::time::Instant>) -> Result<arboard::Clipboard, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
-    return offer.state.open_arboard();
+    return offer.state.open_arboard(end);
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {
-        let _ = offer;
+        let _ = (offer, end);
         arboard::Clipboard::new().map_err(|error| error.to_string())
     }
 }
 
-/// Whether a Wayland compositor still owes an answer, so a call through an open arboard clipboard could wait for good.
-pub(super) fn compositor_silent(offer: &Offer) -> bool {
+/// Whether a Wayland compositor still owes an answer, so a call through an open arboard clipboard could wait for good. In
+/// a deferred read that ends at `end`, another thread's question is waited for until then at most.
+pub(super) fn compositor_silent(offer: &Offer, end: Option<std::time::Instant>) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
-    return platform::compositor_silent(&offer.state);
+    return platform::compositor_silent(&offer.state, end);
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {
-        let _ = offer;
+        let _ = (offer, end);
         false
     }
 }
@@ -414,6 +425,41 @@ pub(super) fn read_wayland_image(offer: &mut Offer, limit: u64) -> Option<Result
     {
         let _ = (offer, limit);
         None
+    }
+}
+
+/// Reads the text of an X11 owner whose formats lack the one arboard requests first, and `None` where arboard reads it
+/// or the platform has no X11.
+pub(super) fn read_x11_text(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_x11_text(&mut offer.state, limit, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit, offered);
+        None
+    }
+}
+
+/// Reads the HTML of an X11 owner whose formats lack the one arboard requests, and `None` where arboard reads it or the
+/// platform has no X11.
+pub(super) fn read_x11_html(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_x11_html(&mut offer.state, limit, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit, offered);
+        None
+    }
+}
+
+/// Whether an X11 owner's formats lack the bitmap arboard requests.
+pub(super) fn x11_lacks_image(offer: &mut Offer, offered: &mut Option<Offered>) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::x11_lacks_image(&mut offer.state, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, offered);
+        false
     }
 }
 

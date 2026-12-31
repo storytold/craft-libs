@@ -224,6 +224,69 @@ fn the_wheel_over_a_focused_list_wins_over_a_resize_of_the_body_around() {
     }
 }
 
+/// The view around a capped list keeps the offset the wheel gives it when a scrolling body in a row, which holds the
+/// focus, gets shorter in the same pass, as when that body keeps its height.
+#[trial]
+fn the_wheel_around_a_capped_list_wins_over_a_resize_of_a_body_in_its_row() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ColumnSpec, Scroll, Show as _, ShowContainer as _, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::Block;
+    use craft_ui::testing::pointer;
+    use egui::Rect;
+    use std::cell::Cell;
+    const CONTROLS: ColumnKey = ColumnKey::new("controls");
+
+    let offset_with = |body_height: f32| {
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let (body, control) = (Id::unique("body in a row"), Id::unique("control in the body"));
+        let height = Rc::new(Cell::new(180.0));
+        let shown = height.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 60.0)).show(ui);
+                let source = keyed(&[0_usize], |key| *key);
+                let columns = vec![ColumnSpec::new(CONTROLS, "Controls", ColumnWidth::fill(1.0))];
+                List::new("Layers").id(list).columns(columns).max_rows(1).show_items(ui, &source, &mut |_, icx| {
+                    let height = shown.clone();
+                    ListRow::new("Layer").cells(icx.cells()).cell_body(
+                        CONTROLS,
+                        Stack::new(),
+                        move |ui, _| {
+                            let view = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(200.0, height.get()));
+                            Stack::new().id(body).fill().scroll(Scroll::vertical()).show_at_taking_room(ui, view, |ui, _| {
+                                Block::new(Vec2::new(100.0, 120.0)).show(ui);
+                                Button::new("Bake").id(control).show(ui);
+                                Block::new(Vec2::new(100.0, 800.0)).show(ui);
+                            });
+                        },
+                        |_| {},
+                    )
+                });
+                Block::new(Vec2::new(100.0, 1200.0)).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        request(fixture.ctx(), FocusTarget::Id(control));
+        fixture.settle();
+        assert!(craft_ui::testing::focus::is_focused(fixture.ctx(), control), "the control in the row takes the focus");
+        assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
+        assert_eq!(scroll_position(fixture.ctx(), body).y, 0.0);
+        // Above the list, so the view around it takes the wheel.
+        let around = fixture.node_of(list).expect("the list").rect;
+        fixture.frame(vec![pointer::moved(around.center_top() - Vec2::new(0.0, 30.0))]).settle();
+        height.set(body_height);
+        fixture.frame(vec![pointer::wheel(-300.0)]).settle();
+        scroll_position(fixture.ctx(), owner).y
+    };
+    let kept = offset_with(180.0);
+    assert!(kept > 240.0, "the wheel scrolls the body in the row out of view: {kept}");
+    let resized = offset_with(100.0);
+    assert!((resized - kept).abs() <= 0.5, "the view around the list keeps its offset: {resized} against {kept}");
+}
+
 /// The leading icon adds no node of its own: the row's name says what it shows, and a screen reader meets that name
 /// once, on the row. The icon stays a pointer part of the row, at the icon's place.
 #[trial]
@@ -1314,6 +1377,31 @@ fn picks_rig(on: bool) -> (Fixture, Events) {
 /// The picks among `seen`.
 fn picks_in(seen: &Events) -> usize {
     seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Selection { .. })).count()
+}
+
+/// With `menu_moves_lead(false)` neither a secondary nor a middle press on a row moves the lead, also where they pick.
+#[trial]
+fn only_a_primary_press_moves_the_lead_where_a_menu_does_not() {
+    use craft_ui::testing::pointer;
+    for moves in [true, false] {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Brushes").menu_moves_lead(moves).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let leads = |fixture: &mut Fixture, row: usize, button: fn(egui::Pos2, bool) -> egui::Event| {
+            let at = fixture.by_label(NAMES[row]).expect("the row").rect.center();
+            seen.borrow_mut().clear();
+            fixture.frame(vec![pointer::moved(at), button(at, true)]).frame(vec![button(at, false)]).idle(1);
+            seen.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, .. } if *key == row))
+        };
+        assert_eq!(leads(&mut fixture, 1, pointer::middle), moves, "a middle press");
+        assert_eq!(leads(&mut fixture, 2, pointer::secondary), moves, "a secondary press");
+    }
 }
 
 /// A list with `primary_picks` picks a row on a primary press only: a secondary press asks for the row's menu and
@@ -4054,6 +4142,40 @@ fn document_rows_take_the_documents_size_and_alignment() {
     assert!(start.center().x < start_row.center().x, "a start-aligned label starts at the row's start: {start:?} in {start_row:?}");
     assert!(plain.center().x < plain_row.center().x, "a row of UI text keeps its label at the start: {plain:?} in {plain_row:?}");
     assert!((centred.center().x - centred_row.center().x).abs() < 1.0, "a centred label centres on the row: {centred:?} in {centred_row:?}");
+}
+
+/// A row of document text shows its further shortcuts only when its whole label fits beside them, measured at the
+/// document's size and where its alignment puts it. The first shortcut always shows.
+#[trial]
+fn a_document_row_keeps_its_whole_label_before_its_further_shortcuts() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::list::DocumentRows;
+    use craft_ui::primitives::HAlign;
+    const LABEL: &str = "Quarterly figures";
+    const KEYS: [&str; 3] = ["Ctrl+Shift+F1", "Ctrl+Shift+F2", "Ctrl+Shift+F3"];
+    for align in [HAlign::Start, HAlign::Center] {
+        // The shortcuts that show in a list `width` wide, and whether the whole label does.
+        let shown_in = |width: f32| {
+            let mut fixture = Fixture::new(move |ui| {
+                let keys = [0_usize];
+                let source = keyed(&keys, |key: &usize| *key);
+                let list = List::new("Fields").document_rows(DocumentRows::new(FontRef::proportional(), 32.0, align));
+                let chords = KEYS.map(|key| (key.to_owned(), key.to_owned()));
+                let _ = list.show_items(ui, &source, &mut |_, _| ListRow::new(LABEL).trailing_chords(chords.clone()));
+            });
+            fixture.room(Vec2::new(width, 300.0));
+            fixture.settle();
+            let shown = KEYS.iter().filter(|key| painted_at(&fixture.frame_shapes(), key).is_some()).count();
+            let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label paints");
+            (shown, !label.elided && label.clip.expand(0.5).contains_rect(label.rect))
+        };
+        let seen: Vec<(usize, bool)> = (0..60).map(|at| shown_in(200.0 + 20.0 * at as f32)).collect();
+        assert_eq!(seen.first(), Some(&(1, false)), "{align:?}: a narrow row keeps the first shortcut");
+        assert_eq!(seen.last(), Some(&(3, true)), "{align:?}: a wide row shows everything");
+        let cut: Vec<_> = seen.iter().filter(|(shown, whole)| *shown > 1 && !whole).collect();
+        assert_eq!(cut, Vec::<&(usize, bool)>::new(), "{align:?}: {seen:?}");
+        assert!(seen.is_sorted_by_key(|(shown, _)| *shown), "{align:?}: {seen:?}");
+    }
 }
 
 /// The texts among `names` the latest frame painted, top to bottom.

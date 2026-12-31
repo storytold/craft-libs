@@ -14,9 +14,11 @@ pub struct PinReach {
     pub grab: f32,
     /// The ring's radius.
     pub ring: f32,
-    /// How far from the ring's radius a press still grabs the ring.
+    /// How far from the ring's radius a press at [`grab`] still takes the ring. The overlay's ring is a hit line of the
+    /// canvas, which has its own slop.
     pub ring_band: f32,
-    /// How near a press grabs a Tilt-Shift line.
+    /// How near a press at [`grab`] takes a Tilt-Shift line. The overlay's lines are hit lines of the canvas, which has
+    /// its own slop.
     pub line_grab: f32,
 }
 

@@ -7,11 +7,13 @@ use std::rc::Rc;
 
 use craft_behavior::kurbo::{Point, Rect};
 use craft_pages::ui::fixtures::demo_placed;
-use craft_pages::ui::{PageTextSource, PageTexts, PlacedPage, TextSelectState, TextSelectTool, TextSelection, TextSpan};
+use craft_pages::ui::{PageTextSource, PageTexts, PlacedPage, TextMarksStyle, TextSelectState, TextSelectTool, TextSelection, TextSpan};
 use craft_ui::canvas::{Canvas, ToolHost, tool_pass};
 use craft_ui::contract::ShowContainer as _;
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Modifiers, Pos2, vec2};
+use egui::{CornerRadius, Modifiers, Pos2, Shape, vec2};
 
 const GLYPH_WIDTH: f64 = 10.0;
 const LINE_HEIGHT: f64 = 14.0;
@@ -173,17 +175,24 @@ struct Rig {
 
 impl Rig {
     fn new(doc: Rc<Doc>) -> Self {
+        Rig::in_scope(doc, |_| {})
+    }
+
+    /// The rig in the scope `scope` makes.
+    fn in_scope(doc: Rc<Doc>, scope: fn(&mut Overrides)) -> Self {
         let shown = Rc::new(RefCell::new(Shown { state: TextSelectState::default(), placed: Vec::new() }));
         let seen = Rc::clone(&shown);
         let mut fixture = Fixture::new(move |ui| {
             let mut guard = seen.borrow_mut();
             let Shown { state, placed } = &mut *guard;
             let texts: &dyn PageTexts = &*doc;
-            let _ = Canvas::new("Pages").show(ui, |ui, body| {
-                *placed = demo_placed(PAGES, body.rect.min + vec2(20.0, 20.0));
-                if let Some(pass) = tool_pass(&body.env) {
-                    let _ = ToolHost::new().run(ui, &pass, &mut TextSelectTool::new(placed.as_slice(), texts, &mut *state));
-                }
+            with_env(ui, scope, |ui| {
+                let _ = Canvas::new("Pages").show(ui, |ui, body| {
+                    *placed = demo_placed(PAGES, body.rect.min + vec2(20.0, 20.0));
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut TextSelectTool::new(placed.as_slice(), texts, &mut *state));
+                    }
+                });
             });
         });
         fixture.room(vec2(700.0, 1760.0));
@@ -378,4 +387,22 @@ fn shift_click_after_a_column_clears_the_selection() {
     rig.fixture.hold(Modifiers::SHIFT);
     rig.click(rig.at(0, 0, 5));
     assert!(rig.shown.borrow().state.selection.is_none());
+}
+
+/// Corners no shared mark has.
+const ROUND: CornerRadius = CornerRadius::same(11);
+static ROUND_MARKS: Adjust<TextMarksStyle> = Adjust::new("test.round-marks", |style, _| style.look.radius = ROUND);
+
+/// An app's change to the marks' look reaches the selection the tool paints.
+#[trial]
+fn the_tools_selection_takes_an_apps_look_of_the_marks() {
+    let round = |scope: fn(&mut Overrides)| {
+        let mut rig = Rig::in_scope(doc(true), scope);
+        rig.drag(rig.at(0, 0, 1), rig.at(0, 0, 8));
+        rig.fixture.frame_shapes().iter().any(|shape| matches!(shape, Shape::Rect(mark) if mark.corner_radius == ROUND))
+    };
+    assert!(!round(|_| {}), "the shared marks");
+    assert!(round(|scope| {
+        scope.adjust(&ROUND_MARKS);
+    }));
 }

@@ -6,6 +6,7 @@ pub(crate) mod current_font_in_view;
 // their faces with this binary's dev-dependencies, so they compile here and not in the library.
 #[path = "../../src/picker/emoji_section_tests.rs"]
 pub(crate) mod emoji_section_tests;
+pub(crate) mod glyph_search;
 pub(crate) mod glyphs;
 pub(crate) mod menu_size;
 pub(crate) mod missing;
@@ -16,6 +17,7 @@ pub(crate) mod properties;
 #[path = "../support/reports.rs"]
 pub(crate) mod reports;
 pub(crate) mod row_sample_word;
+pub(crate) mod sources;
 
 craft_ui::registry!();
 

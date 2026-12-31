@@ -11,8 +11,9 @@ use crate::runtime::pass_state;
 use crate::runtime::windows::{self, DesktopPoint, WindowHost, WindowPlace};
 use crate::runtime::{cursor, frame, pointer};
 use crate::style::UiTokens;
+use craft_behavior::dock::Zones;
 use craft_behavior::keys::drop_operation;
-use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, CursorPriority, DropOperation, PointerButton, PressCancel};
+use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, CursorPriority, DockSide, DropOperation, PointerButton, PressCancel};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::any::{Any, TypeId};
@@ -122,7 +123,8 @@ pub enum DropMark {
     /// still shows in the area.
     #[non_exhaustive]
     Slot {
-        /// The rect the payload takes, or the room of the target where the payload's own rect is not known before the drop.
+        /// Where the payload's name shows: the rect the payload takes, the same size at the line for a payload that goes in
+        /// between two things, or the room of the target where the payload's own rect is not known before the drop.
         area: Rect,
         /// The edge the payload goes in at, such as the side of the window a panel docks to.
         line: Option<[Pos2; 2]>,
@@ -137,9 +139,106 @@ pub enum DropMark {
         /// Where in the strip the payload's tab goes in.
         line: Option<[Pos2; 2]>,
     },
+    /// The payload goes into one of the zones a target divides into, such as the side of a frame a panel splits. The zones
+    /// show, each outlined and the one that takes the drop filled, and the payload's name at the top of the target, in the
+    /// same place for every zone.
+    #[non_exhaustive]
+    Zones {
+        /// The zones of the target under the pointer.
+        zones: DropZones,
+        /// The rect the payload takes, which is not painted: the mark's node has its bounds. `None` for a payload that
+        /// stays in its place in the target, such as a tab that moves among the tabs of its own group; its name does not
+        /// show.
+        area: Option<Rect>,
+        /// Where in the area the payload goes in, such as the tab position of a panel joining a group.
+        line: Option<[Pos2; 2]>,
+    },
     /// No mark: the target takes the drop but the ghost layer draws nothing and reports no mark node, as a window
     /// that takes OS files where the app shows no veil (L-92).
     None,
+}
+
+/// The zones of a drop target as its mark shows them ([`DropMark::Zones`]), from the value the target tests a drop with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropZones {
+    zones: Zones,
+    /// The zones that take the payload, by the order of [`ZONES`].
+    takes: [bool; ZONES.len()],
+    hit: DockSide,
+    strip: Option<Rect>,
+    view: Option<Rect>,
+}
+
+/// Every zone a target can have, the middle last.
+const ZONES: [DockSide; 5] = [DockSide::Start, DockSide::End, DockSide::Top, DockSide::Bottom, DockSide::Center];
+
+/// One shape of a [`DropZones`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ZoneShape {
+    /// The zone it belongs to.
+    pub side: DockSide,
+    /// Its corners, going around it.
+    pub corners: [Pos2; 4],
+    /// The drop goes into its zone.
+    pub hit: bool,
+}
+
+impl DropZones {
+    /// The zones of `zones` that `takes` says take the payload; the drop goes into the one at `hit`.
+    pub fn new(zones: Zones, hit: DockSide, takes: impl Fn(DockSide) -> bool) -> Self {
+        DropZones { zones, takes: ZONES.map(takes), hit, strip: None, view: None }
+    }
+
+    /// `strip`, the target's tab strip, takes what the middle does and shows as a part of it.
+    #[must_use]
+    pub fn strip(mut self, strip: Option<Rect>) -> Self {
+        self.strip = strip;
+        self
+    }
+
+    /// The zones show only inside `view`, such as the view of the column the target scrolls in.
+    #[must_use]
+    pub fn view(mut self, view: Option<Rect>) -> Self {
+        self.view = view;
+        self
+    }
+
+    /// The shapes of the zones that take the payload, which [`shown_in`](Self::shown_in) cuts.
+    pub fn shapes(&self) -> impl Iterator<Item = ZoneShape> + '_ {
+        let strip = self
+            .strip
+            .filter(|strip| strip.is_positive())
+            .map(|strip| [strip.left_top(), strip.right_top(), strip.right_bottom(), strip.left_bottom()]);
+        ZONES.into_iter().zip(self.takes).filter(|(_, takes)| *takes).flat_map(move |(side, _)| {
+            let strip = strip.filter(|_| side == DockSide::Center);
+            self.zones.shape(side).into_iter().chain(strip).map(move |corners| ZoneShape { side, corners, hit: side == self.hit })
+        })
+    }
+
+    /// The part of the target that shows: the body its zones divide, with its tab strip.
+    pub(crate) fn target(&self) -> Rect {
+        let [body, _] = self.zones.rects();
+        let whole = self.strip.filter(|strip| strip.is_positive()).map_or(body, |strip| body.union(strip));
+        self.view.map_or(whole, |view| whole.intersect(view))
+    }
+
+    /// The view the shapes show in; `None` where all of each shows.
+    pub fn shown_in(&self) -> Option<Rect> {
+        self.view
+    }
+
+    /// The zones with each of their rects passed through `map`, with the same rect of `to`.
+    fn moved(self, to: &Self, map: impl Fn(Rect, Rect) -> Rect) -> Self {
+        let ([body, inner], [to_body, to_inner]) = (self.zones.rects(), to.zones.rects());
+        let some = |rect: Option<Rect>, to: Option<Rect>| rect.map(|rect| to.map_or(rect, |to| map(rect, to)));
+        DropZones {
+            zones: self.zones.with_rects([map(body, to_body), map(inner, to_inner)]),
+            strip: some(self.strip, to.strip),
+            view: some(self.view, to.view),
+            ..self
+        }
+    }
 }
 
 crate::stays!(Arc<crate::style::UiTokens>, DropOperation, TargetReach);
@@ -170,6 +269,11 @@ impl crate::runtime::Shift for DropMark {
             (DropMark::Tabs { area, strip, line: at }, DropMark::Tabs { area: to_area, strip: to_strip, line: to_at }) => {
                 DropMark::Tabs { area: rect(*area, *to_area), strip: rect(*strip, *to_strip), line: line(*at, *to_at) }
             }
+            (DropMark::Zones { zones, area, line: at }, DropMark::Zones { zones: to_zones, area: to_area, line: to_at }) => DropMark::Zones {
+                zones: zones.moved(to_zones, rect),
+                area: area.map(|area| to_area.map_or(area, |to| rect(area, to))),
+                line: line(*at, *to_at),
+            },
             _ => *self,
         }
     }
@@ -201,6 +305,11 @@ impl DropMark {
         DropMark::Tabs { area, strip, line }
     }
 
+    /// The payload goes into one of `zones` and takes `area`, at `line`.
+    pub const fn zones(zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]>) -> Self {
+        DropMark::Zones { zones, area, line }
+    }
+
     /// The mark with every point passed through `map`.
     pub(crate) fn mapped(self, map: impl Fn(Pos2) -> Pos2) -> Self {
         let rect = |rect: Rect| Rect::from_two_pos(map(rect.min), map(rect.max));
@@ -210,6 +319,9 @@ impl DropMark {
             DropMark::Region { area, line } => DropMark::Region { area: rect(area), line: line.map(|line| line.map(&map)) },
             DropMark::Slot { area, line } => DropMark::Slot { area: rect(area), line: line.map(|line| line.map(&map)) },
             DropMark::Tabs { area, strip, line } => DropMark::Tabs { area: rect(area), strip: rect(strip), line: line.map(|line| line.map(&map)) },
+            DropMark::Zones { zones, area, line } => {
+                DropMark::Zones { zones: zones.moved(&zones, |of, _| rect(of)), area: area.map(rect), line: line.map(|line| line.map(&map)) }
+            }
             DropMark::None => DropMark::None,
         }
     }
@@ -281,18 +393,20 @@ impl std::fmt::Debug for ChipIcon {
 pub(crate) struct Marked {
     pub(crate) mark: DropMark,
     pub(crate) beside: Option<NameBeside>,
+    /// The place in the target the drop lands on ([`DropTarget::place`]).
+    pub(crate) place: Option<Id>,
 }
 
 impl Marked {
     /// What `target` shows for `drop`.
     pub(crate) fn of<P: ?Sized, T: DropTarget<P>>(target: &T, drop: &T::Drop) -> Self {
-        Marked { mark: target.mark(drop), beside: target.name_beside(drop) }
+        Marked { mark: target.mark(drop), beside: target.name_beside(drop), place: target.place(drop) }
     }
 
     /// The mark and the area the name stays off with every point passed through `map`.
     fn mapped(self, map: impl Fn(Pos2) -> Pos2) -> Self {
         let beside = self.beside.map(|beside| NameBeside { clear: Rect::from_two_pos(map(beside.clear.min), map(beside.clear.max)), ..beside });
-        Marked { mark: self.mark.mapped(map), beside }
+        Marked { mark: self.mark.mapped(map), beside, place: self.place }
     }
 }
 
@@ -308,11 +422,11 @@ impl crate::runtime::Shift for NameBeside {
 
 impl crate::runtime::Shift for Marked {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
-        Marked { mark: self.mark.shifted(by), beside: self.beside.shifted(by) }
+        Marked { mark: self.mark.shifted(by), beside: self.beside.shifted(by), place: self.place }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        Marked { mark: self.mark.snapped(&to.mark, within), beside: self.beside.snapped(&to.beside, within) }
+        Marked { mark: self.mark.snapped(&to.mark, within), beside: self.beside.snapped(&to.beside, within), place: self.place }
     }
 }
 
@@ -348,7 +462,9 @@ pub trait DropTarget<P: ?Sized> {
     type Drop;
 
     /// `None` rejects. `at` is the pointer in the component's egui layer space, so a target picks its sub-area (a port,
-    /// a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse.
+    /// a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse. It is also asked
+    /// while another window of the app covers the target, so it only answers: what it would show goes in
+    /// [`mark`](Self::mark), or shows only while `Pointer::dragging` gives the payload.
     fn accept(&self, payload: &P, at: Pos2, op: DropOperation) -> Option<Self::Drop>;
 
     /// Where `drop` would land, a value the ghost layer paints.
@@ -357,6 +473,13 @@ pub trait DropTarget<P: ?Sized> {
     /// Where the name of a [`DragPreview::Named`] payload shows for `drop`, when it must stay off what the target
     /// shows at its mark (a strip of icons). `None`, the default, shows it inside a region mark.
     fn name_beside(&self, _drop: &Self::Drop) -> Option<NameBeside> {
+        None
+    }
+
+    /// The place in the target that `drop` lands on, for a target of several places: while the target would take the drop,
+    /// [`held_place`] gives it back, so `accept` can keep that place until the pointer is clear of its border. `None`,
+    /// the default, for a target that is one place.
+    fn place(&self, _drop: &Self::Drop) -> Option<Id> {
         None
     }
 
@@ -380,8 +503,10 @@ pub trait DropTarget<P: ?Sized> {
     }
 
     /// What this target found under `at` that made [`accept`](Self::accept) refuse `payload` (a port whose direction
-    /// does not pair). When the topmost target under a release no target takes refuses, the source reads this value
-    /// as `DragEnd::refused`. By default a target names nothing.
+    /// does not pair). A target that names a value keeps the drop from every target over a whole window
+    /// ([`WindowDropTarget`]), in its own window and in the others, but not from another component's target that accepts.
+    /// When the topmost target under a release no target takes refuses, the source reads this value as `DragEnd::refused`.
+    /// It is asked in every pass in which `accept` refuses, so it only answers. By default a target names nothing.
     fn refusal(&self, _payload: &P, _at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
         None
     }
@@ -398,7 +523,8 @@ pub trait WindowDropTarget<P> {
         false
     }
 
-    /// `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse.
+    /// `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse. As with
+    /// [`DropTarget::accept`], it is also asked while another window covers the target, and only answers.
     fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>;
 
     /// Where `drop` would land, a value the ghost layer paints.
@@ -470,6 +596,9 @@ struct Session {
     foreign_release: Option<(Option<DesktopPoint>, Mods)>,
     /// The release of a drag whose button went up while it still waited for the last drop ([`Board::queued`]).
     let_go: Option<LetGo>,
+    /// The windows other than the source's that the place of the release lay in as the button went up
+    /// ([`windows_under`]). Empty until the release is kept in `foreign_release` or `let_go`.
+    under_release: Vec<UnderRelease>,
     /// A target took the drop.
     taken: bool,
 
@@ -512,6 +641,22 @@ impl Session {
     fn is_let_go(&self) -> bool {
         self.let_go.is_some() || self.released.is_some()
     }
+
+    /// The desktop point of a release kept for a target in another window. The outer `None` while no release is kept; the
+    /// inner one where the source window reported no place on the desktop.
+    fn released_at(&self) -> Option<Option<DesktopPoint>> {
+        self.foreign_release.map(|(desktop, _)| desktop).or(self.let_go.map(|up| up.desktop))
+    }
+}
+
+/// A window that the place of a release lay in as the button went up.
+#[derive(Clone)]
+struct UnderRelease {
+    window: ViewportId,
+    /// The place lay in the window's content, not on its frame.
+    inside: bool,
+    /// The windows that lay over this one there.
+    over_it: Vec<ViewportId>,
 }
 
 /// What lies in front under the pointer of a session for the front window only ([`front_window_only`]).
@@ -590,6 +735,8 @@ pub(crate) struct Board {
     /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
     /// earlier one.
     started: u64,
+    /// The modifiers of the stacking key whose move is being judged ([`with_key_modifiers`]).
+    key_mods: Option<Mods>,
 }
 
 impl Board {
@@ -627,7 +774,7 @@ impl Board {
     }
 }
 
-/// A target that accepted in one pass.
+/// A target that accepted in one pass, or refused and named what ([`TargetReach::refuses`]).
 struct Registration {
     owner: Id,
     ordinal: u32,
@@ -642,13 +789,47 @@ struct Registration {
     reach: TargetReach,
 }
 
-/// Where a drop target takes drops beyond its own mark.
+impl Registration {
+    /// What a target over a component does with the drop; `None` for one over the whole window.
+    fn holds(&self) -> Option<Holds> {
+        (!self.reach.window).then_some(if self.reach.refuses { Holds::Refuses } else { Holds::Takes })
+    }
+}
+
+/// Where a drop target takes drops beyond its own mark, or keeps them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TargetReach {
     /// The target covers the whole window: any target over a component beats it.
     pub(crate) window: bool,
     /// The target takes OS files under a modal layer (`DropTarget::under_modal`).
     pub(crate) under_modal: bool,
+    /// Another window of the app lies over the target's at the pointer ([`covered`]), so the target neither wins nor takes
+    /// the drop. It only tells the source, which cannot know yet where the button goes up, to wait
+    /// ([`waits_for_covered`]).
+    pub(crate) covered: bool,
+    /// The target takes no drop and keeps it from the window-wide targets ([`DropTarget::refusal`]).
+    pub(crate) refuses: bool,
+}
+
+impl TargetReach {
+    /// Which of the targets under the pointer has the drop: one over a component that accepts, then one that refuses, then
+    /// one over the whole window.
+    fn rank(self) -> u8 {
+        match (self.window, self.refuses) {
+            (false, false) => 2,
+            (_, true) => 1,
+            (true, false) => 0,
+        }
+    }
+}
+
+/// What a component's target does with the drop at the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Holds {
+    /// It keeps the drop from the window-wide targets ([`TargetReach::refuses`]).
+    Refuses,
+    /// It takes the drop.
+    Takes,
 }
 
 /// A viewport's registrations: this pass's, and the target that won last pass.
@@ -659,10 +840,15 @@ pub(crate) struct Targets {
     /// owner's targets, so a target that stops accepting leaves the later ones their ordinals.
     asked: egui::IdMap<u32>,
     winner: Option<(Id, u32)>,
-    /// The winner is a target over a component, not the whole window.
-    component: bool,
+    /// What a target over a component did with the drop in that pass; `None` while only a window-wide target or none had it.
+    component: Option<Holds>,
     winner_window: bool,
+    /// Whether a covered target of a component, and a covered one of the whole window, would have accepted in the pass that
+    /// found the winner ([`TargetReach::covered`]).
+    covered: CoveredTargets,
     pointer: Option<Pos2>,
+    /// The pointer of a drag from another window as the pass began, whether or not a window lies over this one there.
+    under_cover: Option<Pos2>,
     /// What this pass's targets of a drag from another window were asked for as the pass began.
     asked_at: Option<Aim>,
     /// What every target was asked for in the pass that found the winner. `None` when that changed within the pass: the
@@ -672,6 +858,24 @@ pub(crate) struct Targets {
     /// draw in and what they refused: the end hook keeps the topmost one a modal does not hold, and a later target on the
     /// same layer lies over an earlier one.
     refused: Vec<Refused>,
+}
+
+/// The kinds of covered targets that accept in a window ([`TargetReach::covered`]).
+#[derive(Clone, Copy, Default)]
+struct CoveredTargets {
+    component: bool,
+    window: bool,
+}
+
+impl CoveredTargets {
+    fn among<'a>(registrations: impl IntoIterator<Item = &'a Registration>) -> Self {
+        let mut kinds = Self::default();
+        for registration in registrations.into_iter().filter(|registration| registration.reach.covered) {
+            kinds.component |= !registration.reach.window;
+            kinds.window |= registration.reach.window;
+        }
+        kinds
+    }
 }
 
 impl Targets {
@@ -701,7 +905,7 @@ impl Aim {
         let viewport = pass::current_viewport(ctx);
         let released = board(ctx, |board| {
             let session = board.session.as_ref().filter(|session| session.viewport != viewport)?;
-            Some(session.foreign_release.map(|(desktop, _)| desktop).or(session.let_go.map(|up| up.desktop)))
+            Some(session.released_at())
         })?;
         let desktop = released.unwrap_or_else(|| WindowHost::of(ctx).drag_point());
         Some(Aim { desktop, local: session_pointer(ctx), mods: release_mods(ctx, &pointer::frame_raw(ctx)) })
@@ -732,11 +936,16 @@ struct LetGo {
 }
 
 impl LetGo {
-    /// The release of `button` in the pass of its window, which lies at `origin`.
-    fn of(ctx: &Context, raw: &pointer::PointerFrame, button: PointerButton, origin: Option<WindowPlace>) -> Self {
+    /// The release of `button` in the pass of its window, which lies at `origin`. `moved` is where the pointer let go of a
+    /// move of that window ([`windows::note_let_go`]).
+    fn of(ctx: &Context, raw: &pointer::PointerFrame, button: PointerButton, origin: Option<WindowPlace>, moved: Option<DesktopPoint>) -> Self {
         let released = raw.releases.iter().rev().find(|released| released.button == button);
+        // The primary button drags a window by its title row.
+        let moved = moved.filter(|_| button == PointerButton::Primary);
         let desktop = if released.is_some_and(|released| released.synthesized) {
-            windows::system_point(ctx)
+            windows::system_point(ctx).or(moved)
+        } else if moved.is_some() {
+            moved
         } else {
             released.map(|released| released.pos).or(raw.pos).zip(origin).map(|(at, origin)| origin.to_desktop(at))
         };
@@ -819,6 +1028,7 @@ pub fn start(
                 local_release: None,
                 foreign_release: None,
                 let_go: None,
+                under_release: Vec::new(),
                 taken: false,
                 would_take: false,
                 os: false,
@@ -972,18 +1182,20 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>, [bool; 2]);
+type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>, [bool; 3]);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
 /// the payloads of the running one, the state of any deferred delivery, the frame of the last end while
-/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does, whether the
-/// session reaches the running viewport's window-wide targets, and whether the viewport found its target for what a drag
-/// from another window asks now, so a view with that target runs again to take the drop.
+/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does, and three facts of the
+/// running viewport. The first two decide whether its window-wide targets take the drag, also under a still pointer as the
+/// windows change: whether the session reaches them, with no window over this one ([`window_covered`]), and whether a target
+/// in another window holds the pointer ([`held_elsewhere`]). The third is whether the viewport found its target for what a
+/// drag from another window asks now, so a view with that target runs again to take the drop.
 pub(crate) fn state(ctx: &Context) -> DragState {
     let frame = pass::root_frame_nr(ctx);
     let aim = Aim::foreign(ctx);
     let found = PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| aim.is_some_and(|aim| targets.won_for(aim)));
-    let reaches = [reaches_window(ctx), found];
+    let reaches = [reaches_window(ctx) && !window_covered(ctx), held_elsewhere(ctx).is_some(), found];
     board(ctx, |board| {
         let ended = board.end_read_in(frame).map(|ended| ended.frame);
         let payloads = board.session.as_ref().map(|session| {
@@ -1030,6 +1242,12 @@ fn carries_os_files(ctx: &Context) -> bool {
 /// Whether a session runs.
 pub(crate) fn running(ctx: &Context) -> bool {
     board(ctx, |board| board.session.is_some())
+}
+
+/// Whether a session runs whose drop goes to the window of the app that the desktop shows in front at the pointer. The OS
+/// itself places the files it drags ([`covered`]).
+pub(crate) fn crosses_windows(ctx: &Context) -> bool {
+    board(ctx, |board| board.session.as_ref().is_some_and(|session| !session.os))
 }
 
 /// Whether the running session's release has been seen and its drop only waits to be delivered: the drag is over for
@@ -1166,7 +1384,9 @@ pub(crate) fn begin(ctx: &Context) {
         crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
     }
     let aim = Aim::foreign(ctx);
-    PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| targets.asked_at = aim);
+    let viewport = pass::current_viewport(ctx);
+    let under_cover = pointer_whatever_covers(ctx, viewport);
+    PerViewport::<Targets>::with(ctx, viewport, |targets| (targets.asked_at, targets.under_cover) = (aim, under_cover));
     if source == Some(pass::current_viewport(ctx)) && pointer::with_pass_raw(ctx, |pointer| pointer.focus_lost) {
         cancel(ctx, CancelReason::Blur);
     }
@@ -1266,6 +1486,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         local_release: None,
         foreign_release: None,
         let_go: None,
+        under_release: Vec::new(),
         taken: false,
         would_take: false,
         os: true,
@@ -1303,17 +1524,138 @@ pub(crate) fn runs_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// The pointer in `viewport` for a drag that started in another window: the desktop pointer mapped into this
-/// window, when it lies inside. `None` without a session, in the source window, or outside this window.
+/// window, when it lies inside and, for a drag other than OS files, no other window of the app covers this one there
+/// ([`covered`]). Once the drag is let go, only a window its release reaches ([`release_reaches`]) has it. `None` without a
+/// session, in the source window, outside this window, where it is covered, or in a window that only shows the drop mark of
+/// another one.
 #[doc(hidden)]
 pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
-    runs_elsewhere(ctx, viewport).then(|| WindowHost::of(ctx).pointer_in(viewport)).flatten()
+    if !runs_elsewhere(ctx, viewport) || windows::shows_mark(ctx, viewport) {
+        return None;
+    }
+    let host = WindowHost::of(ctx);
+    let at = host.pointer_in(viewport)?;
+    let live = || host.drag_point().is_none_or(|point| !covered(ctx, viewport, point));
+    release_reaches(ctx, viewport).unwrap_or_else(live).then_some(at)
+}
+
+/// Whether another window of the app, such as a palette, lies over `viewport`'s at `point` for the running drag
+/// ([`WindowHost::covering_for_drag`]): the one the drag started in too, but not the one it moves. Every window maps
+/// the same desktop pointer and their targets have no order between windows, so a covered window would take the drop the
+/// person aimed at the window over it (a main window that floats a release no spot takes, under a palette's tab row).
+/// Never for files the OS drags: their targets find the pointer through the system pointer ([`os_files_pointer`]), which
+/// no window over them filters, and the drop must reach the window whose target showed the mark. The source's own window
+/// is asked only in a session for the front window ([`front_window_only`]).
+fn covered(ctx: &Context, viewport: ViewportId, point: DesktopPoint) -> bool {
+    crosses_windows(ctx) && !WindowHost::of(ctx).covering_for_drag(viewport, point, moving_window(ctx)).is_empty()
+}
+
+/// The pointer in `viewport` as [`cross_window_pointer`] maps it, though another window of the app may lie over this one
+/// there: where a view that shows a drop target runs, since a covered target still makes the source wait
+/// ([`waits_for_covered`]).
+pub(crate) fn pointer_whatever_covers(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
+    (runs_elsewhere(ctx, viewport) && !windows::shows_mark(ctx, viewport)).then(|| WindowHost::of(ctx).pointer_in(viewport)).flatten()
+}
+
+/// The session's pointer for the targets of a component in the running window while another window of the app keeps it from
+/// them ([`TargetReach::covered`]). `None` for files the OS drags and in the source's window.
+fn covered_pointer(ctx: &Context) -> Option<Pos2> {
+    let viewport = pass::current_viewport(ctx);
+    if !crosses_windows(ctx) || !runs_elsewhere(ctx, viewport) {
+        return None;
+    }
+    match board(ctx, |board| board.session.as_ref().and_then(Session::released_at)) {
+        Some(released) => WindowHost::of(ctx).place(viewport)?.inside(released?),
+        None => PerViewport::<Targets>::with(ctx, viewport, |targets| targets.under_cover),
+    }
+}
+
+/// The running session's payload whose type is `payload` and the pointer in screen space while another window of the app
+/// keeps it from the running window's targets ([`covered_pointer`]); `None` where [`dragging_of`] has it.
+pub(crate) fn covered_drag_of(ctx: &Context, payload: TypeId) -> Option<(Arc<dyn Any + Send + Sync>, Pos2)> {
+    let payload = active_of(ctx, payload)?;
+    Some((payload, covered_pointer(ctx).filter(|_| session_pointer(ctx).is_none())?))
+}
+
+/// The release kept for a target in another window than the source's: its point, and `viewport`'s window as it lay under it.
+/// `None` while no release is kept.
+fn kept_release(ctx: &Context, viewport: ViewportId) -> Option<(Option<DesktopPoint>, Option<UnderRelease>)> {
+    board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        Some((session.released_at()?, session.under_release.iter().find(|under| under.window == viewport).cloned()))
+    })
+}
+
+/// Whether one of the windows that lay over `under` at the release at `point` still does.
+fn still_covered(ctx: &Context, under: &UnderRelease, point: DesktopPoint) -> bool {
+    let now = || WindowHost::of(ctx).covering_for_drag(under.window, point, moving_window(ctx));
+    !under.over_it.is_empty() && now().iter().any(|window| under.over_it.contains(window))
+}
+
+/// Whether a component's target in `viewport`'s window can take the release kept for another window than the source's;
+/// `None` while no release is kept. The window must have lain under the release as the button went up, and it is covered
+/// there while a window that lay over it then still does. So a window that comes to the place later neither takes the drop
+/// nor blocks it. One that leaves no longer blocks it, if the window under it knows that by its first pass after the
+/// release: the drop waits no longer for it than for any other target.
+fn release_reaches(ctx: &Context, viewport: ViewportId) -> Option<bool> {
+    let (point, under) = kept_release(ctx, viewport)?;
+    Some(point.zip(under).is_some_and(|(point, under)| under.inside && !still_covered(ctx, &under, point)))
+}
+
+/// Whether the drag's pointer, or its release, is kept from the window-wide targets of the running window, which take a
+/// drop anywhere: another window of the app lies over this one there ([`covered`]). A release is judged as
+/// [`release_reaches`] judges it. A place beside this window is not covered. `false` in the source's window, whose
+/// window-wide targets take what is let go away from it, and for files the OS drags.
+pub(crate) fn window_covered(ctx: &Context) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    if !crosses_windows(ctx) || !runs_elsewhere(ctx, viewport) {
+        return false;
+    }
+    let host = WindowHost::of(ctx);
+    match kept_release(ctx, viewport) {
+        Some((Some(point), Some(under))) => still_covered(ctx, &under, point),
+        // The window came to the place after the release.
+        Some((Some(point), None)) => host.lies_at(viewport, point),
+        Some((None, _)) => false,
+        None => host.drag_point().is_some_and(|point| host.lies_at(viewport, point) && covered(ctx, viewport, point)),
+    }
+}
+
+/// The windows other than `source`'s that a release at `point` lies in. `moved` is the window the drag moves.
+fn windows_under(ctx: &Context, source: ViewportId, point: Option<DesktopPoint>, moved: Option<ViewportId>) -> Vec<UnderRelease> {
+    let Some(point) = point else { return Vec::new() };
+    let host = WindowHost::of(ctx);
+    let under = |window: ViewportId| {
+        let inside = host.place(window).is_some_and(|place| place.inside(point).is_some());
+        let lies_there = window != source && !windows::shows_mark(ctx, window) && (inside || host.lies_at(window, point));
+        lies_there.then(|| UnderRelease { window, inside, over_it: host.covering_for_drag(window, point, moved) })
+    };
+    pass::live_viewports(ctx).into_iter().filter_map(under).collect()
+}
+
+/// Whether the source waits for a target that another window kept from the pointer until the release, which the source sees
+/// first: the pointer may have left the covering window with the release, and the target's window looks for the target there
+/// in its next pass. `under` are the windows under the release at `point`. While a target of the source's own window has
+/// the release (`own`), only a window that nothing covers there is waited for, as the own target would take the drop else.
+fn waits_for_covered(ctx: &Context, source: ViewportId, point: Option<DesktopPoint>, under: &[UnderRelease], own: bool) -> bool {
+    pass::live_viewports(ctx).into_iter().filter(|other| *other != source).any(|other| {
+        let covered = PerViewport::<Targets>::with(ctx, other, |targets| {
+            let this = CoveredTargets::among(&targets.this);
+            CoveredTargets { component: targets.covered.component || this.component, window: targets.covered.window }
+        });
+        let open = match under.iter().find(|under| under.window == other) {
+            Some(under) => under.over_it.is_empty() && (covered.window || (covered.component && under.inside)),
+            None => covered.window && point.is_some(),
+        };
+        (covered.component || covered.window) && (!own || open)
+    })
 }
 
 /// The pointer of the running session in screen space, whatever its payload: the pointer `dragging_of` pairs with a
 /// payload, where the button went up in the pass of its release (`PointerFrame::pick_pos`); for an OS drop, where the
 /// files were dropped in the pass that takes it; for a release a target in another window holds, and for a drag let go
-/// before it ran, where the button went up, mapped into the running window (`None` when it lies outside). `None` without
-/// a session or a pointer.
+/// before it ran, where the button went up, mapped into the running window (`None` when it lies outside, or the release does
+/// not reach the window: [`release_reaches`]). `None` without a session or a pointer.
 pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
     let frame = pass::root_frame_nr(ctx);
     let viewport = pass::current_viewport(ctx);
@@ -1326,7 +1668,7 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
                     .dropped_at
                     .filter(|_| session.viewport == viewport && session.dropped.is_some_and(|drop| drop == frame || drop == frame.saturating_add(1))),
                 session.local_release.map(|(at, _)| at).or(session.let_go.map(|up| up.at)).filter(|_| session.viewport == viewport),
-                session.foreign_release.map(|(desktop, _)| desktop).or(session.let_go.map(|up| up.desktop)).filter(|_| session.viewport != viewport),
+                session.released_at().filter(|_| session.viewport != viewport),
             )
         })
     })?;
@@ -1334,7 +1676,8 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
         return at;
     }
     if let Some(desktop) = foreign_release {
-        return desktop.and_then(|desktop| WindowHost::of(ctx).place(viewport)?.inside(desktop));
+        let desktop = desktop.filter(|_| release_reaches(ctx, viewport) == Some(true))?;
+        return WindowHost::of(ctx).place(viewport)?.inside(desktop);
     }
     // An OS file drag has no button of its own.
     let own = release_of(ctx, &pointer::frame_raw(ctx), (!os).then_some(button)).0;
@@ -1388,10 +1731,41 @@ pub(crate) fn moves_viewport(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.moving.viewport == Some(viewport)))
 }
 
+/// The point `at` where the running window takes a drop of a drag that started in it, in its points of now: the window
+/// can have moved between the release, which `at` is the place of, and this pass, which delivers the drop. `at` itself for
+/// a drag from another window, whose release is placed by the desktop, and while no drop is on its way.
+#[doc(hidden)]
+pub fn since_release(ctx: &Context, at: Pos2) -> Pos2 {
+    let viewport = pass::current_viewport(ctx);
+    let then = board(ctx, |board| {
+        let session = board.session.as_ref().filter(|session| session.viewport == viewport && session.local_release.is_some())?;
+        session.last_origin
+    });
+    then.zip(WindowHost::of(ctx).place(viewport)).map_or(at, |(then, now)| now.local(then.to_desktop(at)))
+}
+
 /// Whether the running session's source is the window of `viewport`.
 #[doc(hidden)]
 pub fn moves(ctx: &Context, viewport: ViewportId) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.moving.viewport == Some(viewport)))
+}
+
+/// The window the running drag moves, if it moves one.
+pub(crate) fn moving_window(ctx: &Context) -> Option<ViewportId> {
+    board(ctx, |board| board.session.as_ref().and_then(|session| session.moving.viewport))
+}
+
+/// While the running drag moves the window `moving`: the root frame the drag began in, and the other window, if any,
+/// whose target marks where a drop would land. `None` once the drag is over, its release included.
+pub(crate) fn marked_window(ctx: &Context, moving: ViewportId) -> Option<(u64, Option<ViewportId>)> {
+    if delivering(ctx) {
+        return None;
+    }
+    board(ctx, |board| {
+        let session = board.session.as_ref().filter(|session| session.moving.viewport == Some(moving))?;
+        let mark = session.mark.as_ref().filter(|mark| mark.viewport != moving && mark.shown.mark != DropMark::None);
+        Some((session.began, mark.map(|mark| mark.viewport)))
+    })
 }
 
 /// Whether `source` started the running session, which after its release lives until a target in another window has
@@ -1414,15 +1788,19 @@ pub(crate) fn show_mark(ctx: &Context, mark: Option<DropMark>) {
     board(ctx, |board| {
         if let Some(session) = &mut board.session {
             let tokens = Env::of_root(ctx).tokens.clone();
-            session.mark =
-                mark.map(|mark| ShownMark { viewport: ViewportId::from_hash_of("testing.mark"), shown: Marked { mark, beside: None }, tokens });
+            session.mark = mark.map(|mark| ShownMark {
+                viewport: ViewportId::from_hash_of("testing.mark"),
+                shown: Marked { mark, beside: None, place: None },
+                tokens,
+            });
         }
     });
 }
 
-/// Records that `owner`'s `ordinal`th target on `layer` accepts at the pointer a drop doing `op`, with its mark and the
-/// place of the payload's name in layer space, the tokens of the target's region and its `reach`. A replay registers
-/// under the ordinal its target's replayed [`take_ordinal`] just gave it in this pass.
+/// Records that `owner`'s `ordinal`th target on `layer` accepts at the pointer a drop doing `op`, or keeps it
+/// ([`TargetReach::refuses`]), with its mark and the place of the payload's name in layer space, the tokens of the
+/// target's region and its `reach`. A replay registers under the ordinal its target's replayed [`take_ordinal`] just gave
+/// it in this pass.
 pub(crate) fn register(ctx: &Context, key: (Id, u32), layer: Layer, shown: Marked, op: DropOperation, tokens: Arc<UiTokens>, reach: TargetReach) {
     crate::runtime::replay::journal(
         ctx,
@@ -1473,9 +1851,13 @@ pub(crate) fn take_ordinal(ctx: &Context, owner: Id) -> u32 {
 }
 
 /// The release's modifiers for a drop being delivered; on a running drag, the current pick
-/// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed.
+/// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed. While a collection
+/// asks whether it takes a stacking key's move, the key's own modifiers, also in a pass that delivers a drop.
 pub fn drop_modifiers(ctx: &Context) -> Mods {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
+    if let Some(mods) = board(ctx, |board| board.key_mods) {
+        return mods;
+    }
     match held_mods(ctx) {
         Some(mods) => mods,
         None => release_mods(ctx, &pointer::frame(ctx)),
@@ -1491,10 +1873,30 @@ fn held_mods(ctx: &Context) -> Option<Mods> {
     })
 }
 
-/// [`drop_modifiers`] in the pass of `frame`, for a caller that reads it for no view.
+/// The release's modifiers in the pass of `frame`, also while a stacking key is judged, for a caller that reads them for
+/// no view.
 fn release_mods(ctx: &Context, frame: &pointer::PointerFrame) -> Mods {
     let button = board(ctx, |board| board.session.as_ref().map(|session| (!session.os).then_some(session.button)));
     held_mods(ctx).unwrap_or_else(|| button.map_or(frame.pick_mods, |button| release_of(ctx, frame, button).1))
+}
+
+/// Whether a collection is asking whether it takes a stacking key's move, not a drop: what `accepts_move` reads to rule
+/// on the two differently.
+pub fn judges_key(ctx: &Context) -> bool {
+    board(ctx, |board| board.key_mods.is_some())
+}
+
+/// Runs `judge`, the acceptance of a stacking key's move, with [`drop_modifiers`] giving the key's modifiers `mods`.
+pub(crate) fn with_key_modifiers<R>(ctx: &Context, mods: Mods, judge: impl FnOnce() -> R) -> R {
+    struct Judging<'a>(&'a Context);
+    impl Drop for Judging<'_> {
+        fn drop(&mut self) {
+            board(self.0, |board| board.key_mods = None);
+        }
+    }
+    board(ctx, |board| board.key_mods = Some(mods));
+    let _judging = Judging(ctx);
+    judge()
 }
 
 /// The operation the release's modifiers pick over a target that copies with `copy`.
@@ -1558,7 +1960,7 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
     // also takes a release beside its window's content, which only the desktop places.
     let released = board(ctx, |board| {
         let session = board.session.as_ref().filter(|session| session.viewport != viewport)?;
-        session.foreign_release.map(|(desktop, _)| desktop).or(session.let_go.map(|up| up.desktop)).flatten()
+        session.released_at().flatten()
     });
     let pointer = released.zip(origin).map(|(released, origin)| origin.local(released)).or_else(|| {
         session_pointer(ctx).map(|pos| match source {
@@ -1621,7 +2023,9 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
     target: &T,
 ) -> Option<T::Drop> {
     let ordinal = take_ordinal(ctx, owner);
-    let (payload, screen) = dragging_of(ctx, payload_type)?;
+    let dragged = dragging_of(ctx, payload_type);
+    let covered = dragged.is_none();
+    let (payload, screen) = dragged.or_else(|| covered_drag_of(ctx, payload_type))?;
     let at = areas::layer_map(ctx, zone.layer).map_or(screen, |map| map.to_layer(screen));
     let top = top_layer_for(ctx, zone.layer, screen, carries_os_files(ctx) && target.under_modal());
     // The owner's own transformed body over the zone is the zone's.
@@ -1633,19 +2037,23 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
         return None;
     }
     let op = current_operation(ctx, target.copy_keys());
+    let reach = TargetReach { window: false, under_modal: target.under_modal(), covered, refuses: false };
     let Some(drop) = target.accept(&*payload, at, op) else {
-        if released(ctx) {
+        let refused = target.refusal(&*payload, at);
+        if refused.is_some() {
+            let shown = Marked { mark: DropMark::None, beside: None, place: None };
+            register(ctx, (owner, ordinal), zone.layer, shown, op, tokens, TargetReach { refuses: true, ..reach });
+        }
+        if !covered && released(ctx) {
             let position = areas::layer_position(ctx, zone.layer);
-            let refused = target.refusal(&*payload, at);
             // Like a registration, a refusal under a modal counts only for OS files on a target that takes them there.
             let scope = (!(carries_os_files(ctx) && target.under_modal())).then(|| overlay::drawing_parent(ctx));
             PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| targets.refused.push((position, scope, refused)));
         }
         return None;
     };
-    let reach = TargetReach { window: false, under_modal: target.under_modal() };
     register(ctx, (owner, ordinal), zone.layer, Marked::of(target, &drop), op, tokens, reach);
-    take_drop(ctx, owner, ordinal, op, payload_type).then_some(drop)
+    (!covered && take_drop(ctx, owner, ordinal, op, payload_type)).then_some(drop)
 }
 
 /// `Pointer::drop_target` over a zone the caller names instead of its own visible rect: the drop of a payload of type
@@ -1682,6 +2090,10 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
     let rect = match mark {
         DropMark::Line { from, to } => Rect::from_two_pos(from, to),
         DropMark::Into(rect) | DropMark::Region { area: rect, .. } | DropMark::Slot { area: rect, .. } | DropMark::Tabs { area: rect, .. } => rect,
+        DropMark::Zones { area, line, .. } => match area.or(line.map(|[from, to]| Rect::from_two_pos(from, to))) {
+            Some(rect) => rect,
+            None => return,
+        },
         DropMark::None => return,
     };
     let mut node = SubNode::new(MARK_NODE.at(crate::runtime::memory::key_salt(&key)), Role::GRAPHICS_OBJECT);
@@ -1741,6 +2153,14 @@ impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Noted<'
     fn copy_keys(&self) -> CopyKeys {
         self.target.copy_keys()
     }
+
+    fn place(&self, drop: &T::Drop) -> Option<Id> {
+        self.target.place(drop)
+    }
+
+    fn refusal(&self, payload: &(dyn Any + Send + Sync), at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.target.refusal(payload, at)
+    }
 }
 
 /// A target of payload type `P` seen through the payload's erased type.
@@ -1777,6 +2197,10 @@ impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Typed<'
 
     fn copy_keys(&self) -> CopyKeys {
         self.0.copy_keys()
+    }
+
+    fn place(&self, drop: &T::Drop) -> Option<Id> {
+        self.0.place(drop)
     }
 
     fn refusal(&self, payload: &(dyn Any + Send + Sync), at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
@@ -1885,20 +2309,23 @@ pub(crate) fn end_pass(ctx: &Context) {
         .enumerate()
         .filter(|(_, (_, scope, _))| scope.is_none_or(|scope| overlay::key_layer_at_end(ctx, scope.as_slice()) != LayerKeys::Blocked))
         .max_by_key(|(at, (position, _, _))| (*position, *at))
-        .map(|(_, (position, _, refused))| (position, refused));
+        .map(|(_, (_, _, refused))| refused);
     let winner = PerViewport::<Targets>::with(ctx, viewport, |targets| {
-        // The topmost layer in the order the overlay host handed egui wins, then the target registered last: a target
-        // shown later lies over an enclosing one.
+        // Among targets of one rank the topmost layer in the order the overlay host handed egui wins, then the target
+        // registered last: a target shown later lies over an enclosing one.
         let best = targets
             .this
             .iter()
             .enumerate()
-            .filter(|(at, _)| open[*at])
-            .max_by_key(|(at, registration)| (!registration.reach.window, areas::layer_position(ctx, registration.layer), *at))
+            .filter(|(at, registration)| open[*at] && !registration.reach.covered)
+            .max_by_key(|(at, registration)| (registration.reach.rank(), areas::layer_position(ctx, registration.layer), *at))
             .map(|(_, registration)| registration);
-        targets.component = best.is_some_and(|registration| !registration.reach.window);
+        targets.component = best.and_then(Registration::holds);
+        // A target that keeps the drop takes none.
+        let best = best.filter(|registration| !registration.reach.refuses);
         targets.winner_window = best.is_some_and(|registration| registration.reach.window);
         targets.pointer = position;
+        targets.covered = CoveredTargets::among(targets.this.iter().zip(&open).filter(|(_, open)| **open).map(|(registration, _)| registration));
         let best = best.map(|registration| {
             ((registration.owner, registration.ordinal), (registration.shown.clone(), registration.op, registration.tokens.clone()))
         });
@@ -1923,13 +2350,25 @@ pub(crate) fn end_pass(ctx: &Context) {
     if is_source {
         windows::note_source_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
     }
-    let elsewhere = is_source && held_elsewhere(ctx);
-    let foreign_target = is_source && !held && (elsewhere || foreign_winner(ctx, viewport));
+    let elsewhere = if is_source { held_elsewhere(ctx) } else { None };
     let raw = pointer::frame_raw(ctx);
     let button = board(ctx, |board| board.session.as_ref().and_then(|session| (!session.os).then_some(session.button)));
-    note_queued_release(ctx, viewport, &raw);
+    let moved = windows::take_let_go(ctx, viewport);
+    note_queued_release(ctx, viewport, &raw, moved);
     let (release_pos, release_mods) = let_go.map_or_else(|| release_of(ctx, &raw, button), |up| (up.at, up.mods));
-    let foreign_release = button.filter(|_| foreign_target).map(|button| let_go.unwrap_or_else(|| LetGo::of(ctx, &raw, button, origin)));
+    let ended_here = is_source && !held && board(ctx, |board| board.session.as_ref().is_some_and(|session| session.released.is_none()));
+    let up = button.filter(|_| ended_here).map(|button| let_go.unwrap_or_else(|| LetGo::of(ctx, &raw, button, origin, moved)));
+    // A drag let go before it ran keeps the windows that lay under its release then.
+    let under_release = match (let_go, up) {
+        (None, Some(up)) => windows_under(ctx, viewport, up.desktop, moving_window(ctx)),
+        _ => board(ctx, |board| board.session.as_ref().map(|session| session.under_release.clone())).unwrap_or_default(),
+    };
+    let foreign_target = is_source
+        && !held
+        && (elsewhere.is_some()
+            || foreign_winner(ctx, viewport)
+            || up.is_some_and(|up| waits_for_covered(ctx, viewport, up.desktop, &under_release, winner.is_some())));
+    let foreign_release = up.filter(|_| foreign_target);
     let release = if held && let_go.is_none() { raw.pos } else { release_pos.or(raw.pos) };
     let take_local = is_source && !held && !foreign_target && !os && winner.is_some();
     let local_delivery = is_source
@@ -1945,7 +2384,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                 // A queued drag's button went up in an earlier pass: its point lies where the window lay then.
                 session.last_origin = let_go.filter(|up| up.at.is_some()).map_or(origin, |up| up.origin);
             }
-            if let Some((_, refused)) = refused {
+            if let Some(refused) = refused {
                 session.refused = refused;
             }
             // A drop a target took ends the session at the source's end hook in the frame it was taken, so a drag started
@@ -1953,7 +2392,6 @@ pub(crate) fn end_pass(ctx: &Context) {
             let expired = session.released.is_some_and(|released| {
                 frame > released + 2 || (is_source && frame > released && (session.taken || session.local_release.is_some()))
             });
-            let ended_here = is_source && !held && session.released.is_none();
             if expired || (ended_here && !foreign_target && !take_local) {
                 // A release no target took: the source reads it as a drag that ended where it was let go.
                 if !session.taken && !session.os {
@@ -1976,6 +2414,9 @@ pub(crate) fn end_pass(ctx: &Context) {
             } else if ended_here {
                 session.released = Some(frame);
                 session.foreign_release = foreign_release.map(|up| (up.desktop, up.mods));
+                if foreign_target {
+                    session.under_release = under_release;
+                }
                 if take_local {
                     session.local_release = Some((release, release_mods));
                 }
@@ -2014,7 +2455,8 @@ pub(crate) fn end_pass(ctx: &Context) {
     }
     if running && over_this_window {
         // The verdict the cursor below shows, kept for the item ghost's mark: the same two facts choose both.
-        let would_take = winner.is_some() || elsewhere;
+        let taken_elsewhere = elsewhere == Some(Holds::Takes);
+        let would_take = winner.is_some() || taken_elsewhere;
         board(ctx, |board| {
             if let Some(session) = &mut board.session {
                 session.would_take = would_take;
@@ -2027,7 +2469,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                 _ => CursorIcon::Grabbing,
             };
             cursor::request(ctx, Cursor::System(icon), CursorPriority::DropTarget);
-        } else if elsewhere {
+        } else if taken_elsewhere {
             let icon = match current_operation(ctx, CopyKeys::Alt) {
                 DropOperation::Copy => CursorIcon::Copy,
                 DropOperation::Link => CursorIcon::Alias,
@@ -2041,29 +2483,69 @@ pub(crate) fn end_pass(ctx: &Context) {
 }
 
 /// Keeps the release of the drag that waits for the last drop when its button is up at the end of a pass of its window.
-fn note_queued_release(ctx: &Context, viewport: ViewportId, raw: &pointer::PointerFrame) {
-    let waiting = board(ctx, |board| board.queued.back().filter(|drag| drag.viewport == viewport && drag.let_go.is_none()).map(|drag| drag.button));
-    if let Some(button) = waiting.filter(|button| !button_held(ctx, *button)) {
-        let up = LetGo::of(ctx, raw, button, WindowHost::of(ctx).place(viewport));
+/// `moved` is where the pointer let go of a move the app ran of that window.
+fn note_queued_release(ctx: &Context, viewport: ViewportId, raw: &pointer::PointerFrame, moved: Option<DesktopPoint>) {
+    let waiting = board(ctx, |board| {
+        let drag = board.queued.back().filter(|drag| drag.viewport == viewport && drag.let_go.is_none())?;
+        Some((drag.button, drag.moving.viewport))
+    });
+    if let Some((button, moving)) = waiting.filter(|(button, _)| !button_held(ctx, *button)) {
+        let up = LetGo::of(ctx, raw, button, WindowHost::of(ctx).place(viewport), moved);
+        let under_release = windows_under(ctx, viewport, up.desktop, moving);
         board(ctx, |board| {
             if let Some(drag) = board.queued.back_mut() {
                 drag.let_go = Some(up);
+                drag.under_release = under_release;
             }
         });
     }
 }
 
-/// Whether a component's target in another viewport than the running one lies under the pointer: one that won that
-/// viewport's last pass, or one its running pass registered. The main window's pass runs around the passes of its OS
-/// windows, so what it registered in this frame, at the pointer the source window saw last, comes before their end
-/// hooks: a release in an OS window right as the pointer reaches the main window's target still drops there.
-pub(crate) fn held_elsewhere(ctx: &Context) -> bool {
+/// Where the running drag's pointer is on the desktop: at its release once one is kept or the running pass of the source window
+/// has it, else where the windows know the pointer ([`WindowHost::drag_point`]). `None` where the desktop tells no places.
+fn desktop_pointer(ctx: &Context) -> Option<DesktopPoint> {
     let viewport = pass::current_viewport(ctx);
-    pass::live_viewports(ctx).into_iter().filter(|other| *other != viewport).any(|other| {
-        PerViewport::<Targets>::with(ctx, other, |targets| {
-            (targets.winner.is_some() && targets.component) || targets.this.iter().any(|registration| !registration.reach.window)
+    let (released, button) = board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        Some((session.released_at(), (session.viewport == viewport && !session.os).then_some(session.button)))
+    })?;
+    let host = WindowHost::of(ctx);
+    let raw = pointer::frame_raw(ctx);
+    let own = raw.releases.iter().rev().find(|released| Some(released.button) == button && !released.synthesized);
+    let own = own.zip(host.place(viewport)).map(|(released, place)| place.to_desktop(released.pos));
+    released.unwrap_or_else(|| own.or_else(|| host.drag_point()))
+}
+
+/// What a component's target in another viewport than the running one, under the pointer, does with the drop: one that had
+/// it in that viewport's last pass, or one its running pass registered. The main window's pass runs around the passes of
+/// its OS windows, so what it registered in this frame, at the pointer the source window saw last, comes before their end
+/// hooks: a release in an OS window right as the pointer reaches the main window's target still drops there. A refusal of the
+/// last pass ends as the pointer leaves that window, so a release beside it in the same frame reaches the window-wide targets.
+pub(crate) fn held_elsewhere(ctx: &Context) -> Option<Holds> {
+    let viewport = pass::current_viewport(ctx);
+    let at = desktop_pointer(ctx);
+    let left = |window: ViewportId| {
+        let host = WindowHost::of(ctx);
+        at.zip(host.place(window)).is_some_and(|(at, place)| place.inside(at).is_none() && !host.lies_at(window, at))
+    };
+    let others = pass::live_viewports(ctx).into_iter().filter(|other| *other != viewport);
+    others
+        .filter_map(|other| {
+            let (running, last) = PerViewport::<Targets>::with(ctx, other, |targets| {
+                let running = targets.this.iter().filter(|registration| !registration.reach.covered).filter_map(Registration::holds);
+                (running.max(), targets.component)
+            });
+            running.max(last.filter(|holds| *holds == Holds::Takes || !left(other)))
         })
-    })
+        .max()
+}
+
+/// The place ([`DropTarget::place`]) of the drop a target of the running window would take, as the last pass left it, for
+/// the target's `accept`: the drag keeps it, and it ends with the drag. `None` while no target of the window would take
+/// the drop.
+pub fn held_place(ctx: &Context) -> Option<Id> {
+    let viewport = pass::current_viewport(ctx);
+    board(ctx, |board| board.session.as_ref()?.mark.as_ref().filter(|mark| mark.viewport == viewport)?.shown.place)
 }
 
 /// Whether a viewport other than `viewport` has a target that took the pointer in its last pass.
@@ -2081,47 +2563,36 @@ pub(crate) struct Ghost {
     pub env: Option<Env>,
     /// What the target that would take a drop shows, and the tokens of the target's region.
     pub mark: Option<(Marked, Arc<UiTokens>)>,
-    /// The source paints the outline, while the ghost still needs the target for its preview.
+    /// Whether this window paints `mark`: not while a window above it shows the whole mark ([`windows::mark_is_lifted`]).
+    pub paints_mark: bool,
+    /// The source paints the outline of `mark`, which lies in its own window, while the ghost still needs the target for
+    /// its preview.
     pub custom_outline: bool,
     /// A drop here would be taken: the verdict the cursor shows, which the item ghost's mark shows too.
     pub would_take: bool,
 }
 
-/// The running session's ghost data for the running viewport. The mark paints in the window whose target registered
-/// it, and also in the window the session moves, mapped to the same desktop place: that window lies over the mark,
-/// which would otherwise show only through it.
+/// The running session's ghost data for the running viewport. The window the session moves lies over the mark of a
+/// target in another window, so a window above both shows the mark, which stays in place while the drag goes on
+/// ([`windows::lift_drop_mark`]). The target's own window paints it until that one is on the screen
+/// ([`windows::mark_is_lifted`]). Where that one shows only the mark's opaque lines, the target's paints the rest
+/// ([`windows::takes_lines`]).
 pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
     if delivering(ctx) {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this, would_take, source, payload) = board(ctx, |board| {
+    let (preview, env, mark, would_take, source, payload) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
-            (
-                session.preview.clone(),
-                session.env.clone(),
-                session.mark.clone(),
-                session.moving.viewport == Some(viewport),
-                session.would_take,
-                session.viewport,
-                Any::type_id(&*session.payload),
-            )
+            let payload = Any::type_id(&*session.payload);
+            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.would_take, session.viewport, payload)
         })
     })?;
-    let custom_outline = source == viewport
-        && mark.as_ref().is_some_and(|mark| mark.viewport == viewport)
+    let custom_outline = mark.as_ref().is_some_and(|mark| mark.viewport == source)
         && env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload));
     let mark = mark.and_then(|mark| {
-        let shown = if mark.viewport == viewport {
-            mark.shown
-        } else if moves_this {
-            let host = WindowHost::of(ctx);
-            let (from, here) = (host.place(mark.viewport)?, host.place(viewport)?);
-            mark.shown.mapped(|point| here.local(from.to_desktop(point)))
-        } else {
-            return None;
-        };
-        Some((shown, mark.tokens))
+        let scale = if mark.viewport == viewport { 1.0 } else { windows::shows_mark_of(ctx, viewport, mark.viewport)? };
+        Some((mark.shown.mapped(|point| point * scale), mark.tokens))
     });
-    Some(Ghost { preview, env, mark, custom_outline, would_take })
+    Some(Ghost { preview, env, mark, paints_mark: !windows::mark_is_lifted(ctx, viewport), custom_outline, would_take })
 }

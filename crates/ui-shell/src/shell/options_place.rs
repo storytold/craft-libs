@@ -282,12 +282,14 @@ fn docked_bar(cx: &MeasureCx<'_, BarGrip>) -> Option<Rect> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarGripStyle {
+    /// Padding around the grip icon of a docked bar, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The side and the ink colour of the grip icon.
+    pub metrics: Metrics,
+    /// The side and the ink colour of the grip icon of a docked bar. A floating bar's grip is a plain strip.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     /// How far past the grip a docked bar's drag strip runs: the space a bar keeps after its leading group.
+    #[style(closed = "a longer strip takes the presses of the control after the grip, which the bar places by its own gap")]
     after: f32,
 }
 
@@ -411,8 +413,9 @@ impl Component for BarGrip {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FloatingBarStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The layer a floating options bar shows in: a modeless layer over the body, as high and wide as the bar's content.

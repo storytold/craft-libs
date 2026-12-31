@@ -6,20 +6,30 @@ use craft_behavior::kurbo::Size;
 use craft_behavior::{Input, Metrics};
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _};
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Response, Vec2};
 
 /// The style of the symmetry guides: the line colour of the overlay tokens and the look of the centre and rotation
 /// handle marks.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SymmetryOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    line: StyleColor,
-    handle: HandleLook,
+    /// The symmetry axes and the line to the rotation handle: `overlay.line`.
+    pub line: StyleColor,
+    /// The square centre mark and the round rotation handle, shown while the symmetry is edited.
+    pub handle: HandleLook,
+}
+
+impl SymmetryOverlayStyle {
+    /// The style in the theme of `cx`.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        SymmetryOverlayStyle { metrics: Metrics::new(), line: cx.color(cx.tokens.color.overlay.line), handle: cx.handle() }
+    }
 }
 
 /// The guides of a painting symmetry: each axis clipped to the page, a bare line in the overlay line colour, drawn
@@ -58,7 +68,7 @@ impl Component for SymmetryOverlay<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: SymmetryOverlayStyleKey) -> SymmetryOverlayStyle {
-        SymmetryOverlayStyle { metrics: Metrics::new(), line: cx.color(cx.tokens.color.overlay.line), handle: cx.handle() }
+        SymmetryOverlayStyle::of(cx)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -81,11 +91,11 @@ impl Component for SymmetryOverlay<'_> {
             let handle = space.view.to_screen(self.symmetry.rotation_handle(self.page, HANDLE_SHARE));
             draw.stroke(&PaintShape::Path(vec![centre, handle]), StrokeWidth::Thin, style.line);
             let look = &style.handle;
-            let square = PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(look.side)), CornerRadius::ZERO);
-            let round = PaintShape::Circle(handle, look.side / 2.0);
+            let square = look.outline(HandleShape::Square, centre, look.side);
+            let round = look.outline(HandleShape::Circle, handle, look.side);
             for mark in [square, round] {
                 draw.fill(&mark, cx.resolve(&look.fill));
-                draw.stroke(&mark, StrokeWidth::Thin, look.stroke);
+                draw.stroke(&mark, look.rim(), look.stroke);
             }
         });
     }

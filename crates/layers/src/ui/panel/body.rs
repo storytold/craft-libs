@@ -9,7 +9,8 @@ pub(in crate::ui::panel) use map::{commit_typed_rename, start_rename};
 pub(in crate::ui::panel) use rows::{LayerRows, ToggleSweeps, reveal_plan, thumb_click_replaces_select};
 use rows::{RevealPlan, list_selection};
 
-use craft_behavior::{ColumnWidth, CopyKeys, IconId};
+use craft_behavior::keys::drop_operation;
+use craft_behavior::{ColumnWidth, CopyKeys, DropOperation, IconId};
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, PendingDrop, Politeness, Props as _, RenameTab, ReorderRule, RowAlign,
@@ -17,17 +18,18 @@ use craft_ui::contract::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
-use craft_ui::list::{HoverTint, List, SelectedTint};
+use craft_ui::list::{HoverTint, List, SelectedTint, TreeLeaves};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use egui::Ui;
 
-use super::Session;
 use super::context::PanelContext;
 use super::drag::{
-    LayersDrag, accepted_layer_drop, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, mask_release_event, own_mask,
+    LayersDrag, accepted_layer_drop, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, mask_release_event, only_on_top,
+    own_mask, share_group,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
+use super::{LayerRowLook, RenameOn, Session};
 use crate::ui::tree::{LayerRowKey, LayerTree, sub_row_of};
 
 /// What the rows' pass returns.
@@ -55,7 +57,8 @@ pub(super) fn show_body<T: LayerTree>(
     // Where a drop finds its place by its neighbors alone.
     let relaxed = rows.flattened();
     let order = rows.keys();
-    let mut selection = list_selection(cx, session);
+    session.settle(&cx.selection.layers);
+    let mut selection = list_selection(cx, session, order);
     // The reveal moves the lead, so a layer revealed with a sub-row of its own selected reveals that row.
     let reveal_key = reveal.target.clone().filter(|id| order.iter().any(|key| matches!(key, LayerRowKey::Layer(k) if k == id))).map(|id| {
         match &cx.selection.sub_row {
@@ -73,7 +76,7 @@ pub(super) fn show_body<T: LayerTree>(
     columns.push(ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)));
     let parent_of = |id: &T::Id| tree.parent(id);
     let ctx = ui.ctx().clone();
-    let list_id = cx.list;
+    let (list_id, drag_copies) = (cx.list, cx.drag_copies);
     let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, filtered, at);
 
     // The gap the list landed a copy in. It settles a gap, asks `accepts`, then `accepts_move`, and reports the drop in
@@ -82,19 +85,30 @@ pub(super) fn show_body<T: LayerTree>(
     let (asked, gap) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
     // neighbouring listed layers wherever their groups are.
-    let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
+    let reorder = ReorderRule::new().into_groups();
+    let reorder = if cx.drag_copies { reorder.copy_with(CopyKeys::Alt) } else { reorder };
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
+        .tree_leaves(cx.tree_leaves.unwrap_or(if cx.look == LayerRowLook::ColorBar { TreeLeaves::Aligned } else { TreeLeaves::Compact }))
         .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
-        // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
-        .select_all(false)
+        // Off, Cmd/Ctrl+A with the rows focused is the app's Select All (pixels), and letters are its keys.
+        .select_all(cx.select_all)
+        .type_ahead(cx.type_ahead)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
+        .drag_scope(cx.drag_scope)
+        // A filter lists layers without their groups, so the tree says which of them share one.
+        .siblings(|a: &LayerRowKey<T::Id>, b: &LayerRowKey<T::Id>| share_group(tree, a, b))
+        .drags_with(|grabbed: &LayerRowKey<T::Id>, row: &LayerRowKey<T::Id>| match (grabbed, row) {
+            (LayerRowKey::Layer(grabbed), LayerRowKey::Layer(row)) => tree.drags_with(grabbed, row),
+            _ => true,
+        })
+        // A right-click that leaves the selection leaves the keys on it too: Delete never takes a row it only had the menu of.
+        .primary_picks(cx.primary_picks)
+        .menu_moves_lead(!cx.primary_picks)
         .rename(true)
-        .rename_column(NAME)
-        .rename_on_name_only(cx.rename_on == super::RenameOn::Name)
         .rename_ignores_down(cx.rename_ignores_down)
         .rename_plain_enter(cx.rename_plain_enter)
         .columns(columns)
@@ -103,6 +117,7 @@ pub(super) fn show_body<T: LayerTree>(
             LayerRowKey::Layer(id) => tree.info(id).renamable,
             sub => sub_row_of(tree, sub).is_some_and(|row| row.renamable),
         })
+        .rename_draft(|key| key.is_layer().then(|| tree.info(key.layer()).rename_draft).flatten())
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| {
             asked.set(insert);
             accepts_gap(drag, rows, order, (over, insert))
@@ -111,17 +126,29 @@ pub(super) fn show_body<T: LayerTree>(
             if mv.copy {
                 gap.set(asked.get());
             }
-            accepts_drop(tree, mv, order, gap.get(), relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx))
+            let by_key = craft_ui::runtime::drag::judges_key(&ctx);
+            accepts_drop(tree, mv, order, gap.get(), (relaxed, by_key), craft_ui::runtime::drag::drop_modifiers(&ctx))
         })
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
+        .top_level_only(|drag| only_on_top(tree, &drag.keys))
         .drag_payload({
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))
         })
-        .takes_drop(DropKind::new(DropPlace::Onto, move |drag: &LayersDrag<T::Id>, at: &DropAt<LayerRowKey<T::Id>>| {
-            accepts_part_drop(tree, list_id, drag, at)
-        }))
+        .takes_drop({
+            let (ctx, os) = (ctx.clone(), Env::of(ui).os);
+            // The operation the list reports the drop with.
+            let copies = move || drop_operation(os, craft_ui::runtime::drag::drop_modifiers(&ctx), CopyKeys::Alt) == DropOperation::Copy;
+            DropKind::new(DropPlace::Onto, move |drag: &LayersDrag<T::Id>, at: &DropAt<LayerRowKey<T::Id>>| {
+                (drag_copies || !copies()) && accepts_part_drop(tree, list_id, drag, at)
+            })
+        })
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
+    list = match cx.rename_on {
+        RenameOn::Name => list.rename_column(NAME).rename_on_name_only(true),
+        RenameOn::Column => list.rename_column(NAME),
+        RenameOn::SlowClick => list.slow_click_rename(true),
+    };
     list = list.rename_first_line(cx.rename_first_line);
     if let Some(units) = cx.rename_max_utf16_units {
         list = list.rename_max_utf16_units(units);
@@ -160,11 +187,16 @@ pub(super) fn show_body<T: LayerTree>(
                 mask_rows.retain(|(shown, _): &(LayerRowKey<T::Id>, egui::Rect)| shown != key);
                 mask_rows.push((key.clone(), item.rect));
             }
-            let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
-            match rows.rows().get(item.at) {
+            let (row, info) = build_row(cx, key);
+            let row = row.cells(item.cells()).state(item.row.clone());
+            let row = match rows.rows().get(item.at) {
                 Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
                 Some(shown) => row.depth(shown.paint_depth),
                 None => row,
+            };
+            match (cx.row, &info) {
+                (Some(hook), Some(info)) => hook.change(key, info, row),
+                _ => row,
             }
         })
     };
@@ -252,8 +284,7 @@ pub(super) fn show_body<T: LayerTree>(
                 layers.push(key.layer().clone());
             }
         }
-        session.anchor = selection.anchor.as_ref().map(|key| LayerRowKey::Layer(key.layer().clone()));
-        session.produced = layers;
+        session.picked(layers, selection.anchor.as_ref().map(|key| key.layer().clone()));
     }
     BodyOutput { events, response: out.response, drop_preview, hovered }
 }

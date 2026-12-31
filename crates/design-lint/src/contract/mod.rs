@@ -6,12 +6,14 @@
 mod access;
 mod allocate;
 mod containers;
+mod dialog_id;
 mod egui_import;
 mod egui_widget;
 mod entry;
 mod facts;
 mod global_state;
 pub(crate) use global_state::FS;
+mod json_integers;
 mod keys;
 mod layers;
 mod memory;
@@ -30,6 +32,7 @@ mod sites;
 mod style;
 mod test_rules;
 mod text_edit;
+mod text_role;
 mod types;
 mod unsafe_allow;
 
@@ -43,7 +46,7 @@ use crate::report::Finding;
 use sites::Site;
 
 /// Every rule id of this module, for the marker and exemption validation in [`crate::RULES`].
-pub(crate) const IDS: [&str; 42] = [
+pub(crate) const IDS: [&str; 45] = [
     egui_import::ID,
     runtime_egui::ID,
     text_edit::ID,
@@ -52,6 +55,7 @@ pub(crate) const IDS: [&str; 42] = [
     access::ID,
     layers::ID,
     memory::ID,
+    json_integers::ID,
     keys::ID,
     pointer::ID,
     motion::ID,
@@ -59,7 +63,6 @@ pub(crate) const IDS: [&str; 42] = [
     platform::ID,
     test_rules::LAYOUT,
     test_rules::KIT,
-    test_rules::HARNESS,
     test_rules::CFG_TEST,
     test_rules::LITERAL_SIZE,
     test_rules::IGNORED,
@@ -77,6 +80,8 @@ pub(crate) const IDS: [&str; 42] = [
     style::TOKEN_READ,
     style::INSTANCE_SETTER,
     style::TO_EGUI,
+    style::OPEN,
+    text_role::ID,
     entry::ID,
     shape::SHADOW,
     shape::WIDGET,
@@ -86,12 +91,13 @@ pub(crate) const IDS: [&str; 42] = [
     registry_expansion::ID,
     global_state::ID,
     radio_row::ID,
+    dialog_id::ID,
 ];
 
 type Check = fn(&Cx<'_>, &mut Vec<Finding>);
 
 /// REGISTRY: add a rule by adding its `check` here and its ids to [`IDS`].
-const REGISTRY: [Check; 24] = [
+const REGISTRY: [Check; 27] = [
     egui_import::check,
     runtime_egui::check,
     text_edit::check,
@@ -100,6 +106,7 @@ const REGISTRY: [Check; 24] = [
     access::check,
     layers::check,
     memory::check,
+    json_integers::check,
     keys::check,
     pointer::check,
     motion::check,
@@ -110,12 +117,14 @@ const REGISTRY: [Check; 24] = [
     pipeline_only::check,
     props::check,
     style::check,
+    text_role::check,
     entry::check,
     shape::check,
     unsafe_allow::check,
     registry_expansion::check,
     global_state::check,
     radio_row::check,
+    dialog_id::check,
 ];
 
 /// One file as the rules see it.
