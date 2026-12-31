@@ -3,6 +3,7 @@
 use std::net::Ipv6Addr;
 use std::ops::Range;
 
+use super::path::closing_quote;
 use super::scan::{before, char_at, char_before, next, part, rest, run};
 use super::{Masks, is_mark, mark_end};
 use crate::text::{Edit, ReportText};
@@ -145,7 +146,8 @@ fn token_addresses(t: &str, token: Range<usize>, edits: &mut Vec<Edit>) {
     let mut first = true;
     while at < token.end {
         let mut end = at;
-        if let Some((range, with)) = address_at(t, at..token.end, first) {
+        let hidden_to = edits.last().map_or(0, |edit| edit.range.end);
+        if let Some((range, with)) = address_at(t, at..token.end, first, hidden_to) {
             end = range.end;
             edits.push(Edit::new(range, with));
         }
@@ -160,7 +162,8 @@ fn in_address(c: char) -> bool {
 }
 
 /// The address at the start of `token`, whose first part ends at a colon. `first`: nothing stands before it in its word.
-fn address_at(t: &str, token: Range<usize>, first: bool) -> Option<(Range<usize>, &'static str)> {
+/// `hidden_to`: where the address before it ends.
+fn address_at(t: &str, token: Range<usize>, first: bool, hidden_to: usize) -> Option<(Range<usize>, &'static str)> {
     let piece = part(t, token.start, token.end).split(':').next().unwrap_or_default();
     let end = token.start + piece.trim_end_matches(SIGNS).len();
     let start = token.start + (piece.len() - piece.trim_start_matches(['.', '-', '+', '*', '%']).len());
@@ -173,7 +176,8 @@ fn address_at(t: &str, token: Range<usize>, first: bool) -> Option<(Range<usize>
     if let Some(end) = mac_end(t, start..token.end).max(v6_end(t, token.clone())) {
         return Some((start..end, "<address>"));
     }
-    (v4(core, before(t, start), first) || local_name(core)).then_some((start..end, "<address>"))
+    let version = || first && follows_version_word(before(t, start), hidden_to);
+    ((is_v4(core) && !version()) || local_name(core)).then_some((start..end, "<address>"))
 }
 
 fn is_email(piece: &str) -> bool {
@@ -184,28 +188,52 @@ fn is_email(piece: &str) -> bool {
     !person.is_empty() && !site.is_empty() && !scale && top.chars().count() >= 2 && top.chars().all(char::is_alphabetic)
 }
 
-fn v4(piece: &str, before: &str, first: bool) -> bool {
+/// Whether this is an IPv4 address of another computer. A version with four numbers reads the same.
+fn is_v4(piece: &str) -> bool {
     let parts: Vec<&str> = piece.split('.').collect();
     let number = |p: &&str| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u8>().is_ok();
-    if parts.len() != 4 || !parts.iter().all(number) || matches!(piece, "127.0.0.1" | "0.0.0.0") {
+    parts.len() == 4 && parts.iter().all(number) && !matches!(piece, "127.0.0.1" | "0.0.0.0")
+}
+
+/// Words and marks after which a number is an address, even with a version word before them.
+const NO_VERSION_AFTER: &[&str] = &["address", "at", "for", "from", "host", "ip", "on", "server", "to", "via", "<address>", "<email>", "<host>"];
+
+/// Whether the words just before a number say that it is a version. Words before `hidden_to` that belong to an address say
+/// nothing, because they are gone from the masked text: `build.local 10.0.0.5` has two addresses.
+fn follows_version_word(before: &str, hidden_to: usize) -> bool {
+    let is = |word: &str, list: &[&str]| list.iter().any(|known| word.eq_ignore_ascii_case(known));
+    let named = |w: &str| is(w, &["version", "driver", "build", "release", "v", "ver", "runtime", "sdk"]);
+    let (head, last) = previous_word(before);
+    if head.len() < hidden_to {
         return false;
     }
-    !(first && follows_version_word(before))
-}
-
-/// Whether the words just before a number say that it is a version.
-fn follows_version_word(before: &str) -> bool {
-    let is = |word: &str, list: &[&str]| list.iter().any(|known| word.eq_ignore_ascii_case(known));
-    let (head, last) = previous_word(before);
-    let named = |w: &str| is(w, &["version", "driver", "build", "release", "v", "ver", "runtime", "sdk"]);
+    let (start, earlier) = previous_word(head);
     // `driver version 1.2.3.4` and `driver Example 1.2.3.4`, but not `driver at 10.0.0.5`.
-    named(last) || !is(last, &["address", "at", "for", "from", "host", "ip", "on", "server", "to", "via"]) && named(previous_word(head).1)
+    named(last) || !is(last, NO_VERSION_AFTER) && start.len() >= hidden_to && named(earlier)
 }
 
+/// The last word of `text` and the text before it. A mark is a word of its own, so that `<address>` is not the word `address`,
+/// and the word before `~` or a hidden name in quotes is not the last one.
 fn previous_word(text: &str) -> (&str, &str) {
-    let text = text.trim_end_matches(|c: char| c != '\n' && !c.is_alphanumeric());
-    let head = text.trim_end_matches(char::is_alphanumeric);
-    (head, rest(text, head.len()))
+    let word = text.trim_end_matches(|c: char| c != '\n' && !c.is_alphanumeric());
+    // A mask writes `~` alone and the ellipsis after a quote or a slash. `to\u{2026}` and `to \u{2026}` are the text's own, and
+    // `~10.0.0.5` is a sign before a number.
+    let is_sign = |at: usize| match (char_before(text, at), char_at(text, at)) {
+        (previous, Some('~')) => next(text, at) < text.len() && !previous.is_some_and(char::is_alphanumeric),
+        (previous, Some('\u{2026}')) => previous.is_some_and(|c| c == '/' || closing_quote(c).is_some()),
+        _ => false,
+    };
+    let sign = rest(text, word.len()).char_indices().rev().map(|(i, _)| word.len() + i).find(|&at| is_sign(at));
+    if let Some(at) = sign {
+        return (before(text, at), part(text, at, next(text, at)));
+    }
+    let head = word.trim_end_matches(char::is_alphanumeric);
+    if let Some(start) = head.strip_suffix('<')
+        && let Some(end) = mark_end(text, start.len()).filter(|&end| end == word.len() + 1)
+    {
+        return (start, part(text, start.len(), end));
+    }
+    (head, rest(word, head.len()))
 }
 
 /// Words before a network address. After one of them, `fade::cafe` is an address and no name in Rust code.

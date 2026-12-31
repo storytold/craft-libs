@@ -107,18 +107,60 @@ pub(super) fn secrets(text: &ReportText) -> Vec<Edit> {
     edits
 }
 
-/// The end of the key's data when its closing line is missing.
+/// The end of the key's data when its closing line is missing. Header lines and an empty line can stand before the data, and
+/// belong to the key only when data follows.
 fn block_without_end(t: &str, at: usize) -> usize {
-    let mut end = line_end(t, at);
-    while end < t.len() {
-        let line = line_end(t, end + 1);
-        let content = part(t, end + 1, line).trim();
-        if content.is_empty() || !content.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
-            break;
-        }
+    let begin = line_end(t, at);
+    let (headers, folded_data) = headers_end(t, begin);
+    let data = next_line(t, headers).filter(|(line, _)| line.trim().is_empty()).map_or(headers, |(_, end)| end);
+    let mut end = data;
+    while let Some((_, line)) = next_line(t, end).filter(|(line, _)| is_key_data(line)) {
         end = line;
     }
-    end
+    // After indented data and an indented line of the log, only an empty line can say that all of them were headers.
+    let whole = data > headers || folded_data.is_none_or(|last| last == headers);
+    if end > data && whole { end } else { folded_data.unwrap_or(begin) }
+}
+
+/// Where the header lines of a key end, such as `Proc-Type: 4,ENCRYPTED`, and where the last of them ends that can be data. A
+/// header goes on in the lines after it that start with a space, and data that is indented looks the same.
+fn headers_end(t: &str, begin: usize) -> (usize, Option<usize>) {
+    let mut end = begin;
+    let mut data = None;
+    while let Some((line, after)) = next_line(t, end) {
+        let folded = end > begin && line.starts_with([' ', '\t']) && !line.trim().is_empty();
+        // The next key starts its own block.
+        if line.contains("-----BEGIN ") || !(folded || is_header(line)) {
+            break;
+        }
+        if is_key_data(line) {
+            data = Some(after);
+        }
+        end = after;
+    }
+    (end, data)
+}
+
+/// The line after the one that ends at `end`, and where it ends.
+fn next_line(t: &str, end: usize) -> Option<(&str, usize)> {
+    if end >= t.len() {
+        return None;
+    }
+    let line = line_end(t, end + 1);
+    Some((part(t, end + 1, line), line))
+}
+
+fn is_header(line: &str) -> bool {
+    line.trim_start().split_once(':').is_some_and(|(name, value)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && (value.is_empty() || value.starts_with([' ', '\t']))
+    })
+}
+
+fn is_key_data(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && line.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
 }
 
 fn in_key(c: char) -> bool {

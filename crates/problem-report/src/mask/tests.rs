@@ -140,6 +140,42 @@ fn keys_and_tokens() {
 }
 
 #[test]
+fn a_key_without_its_last_line_is_hidden_with_its_headers() {
+    let begin = concat!("-----BEGIN ", "RSA PRIVATE KEY-----");
+    for (after, want) in [
+        ("QUJDREVGR0g=\nnext log event", "<secret>\nnext log event"),
+        ("Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123\n\nQUJD\nREVG=\nnext log event", "<secret>\nnext log event"),
+        ("Proc-Type: 4,ENCRYPTED\r\nDEK-Info: AES-256-CBC,0123\r\n\r\nQUJD\r\nnext log event", "<secret>\nnext log event"),
+        // A header that goes on in the next line, also when that line reads like data.
+        ("Comment: made by\n  a tool, twice\nDEK-Info:\n\tABCDEF\n\nQUJD\nnext log event", "<secret>\nnext log event"),
+        // Other headers, no empty line after them, and an empty line without headers.
+        ("Version: 2\nQUJD\nnext log event", "<secret>\nnext log event"),
+        ("\nQUJD\n\nnext log event", "<secret>\n\nnext log event"),
+        // A block that is indented as a whole.
+        ("  DEK-Info: AES-256-CBC,0123\n  \n  QUJD\nnext log event", "<secret>\nnext log event"),
+        ("  Version: 2\n  QUJD\nnext log event", "<secret>\nnext log event"),
+        ("  Version: 2\n  QUJD\n  next log event", "<secret>\n  next log event"),
+        ("Version: 2\n  QUJD\n  next log event\nReady", "<secret>\n  next log event\nReady"),
+        ("Version: 2\n  QUJD\nREVG\nnext log event", "<secret>\nnext log event"),
+        ("Comment: a\n  tool\n  made, twice\n\nQUJD\nnext log event", "<secret>\nnext log event"),
+        // The text ends in the data.
+        ("Version: 2\n\nQUJD", "<secret>"),
+        // No data follows: these lines are the log's own.
+        ("warning: no key\n\nnext log event", "<secret>\nwarning: no key\n\nnext log event"),
+        ("12:30: no key\nQUJD", "<secret>\n12:30: no key\nQUJD"),
+        // The next key is no header of this one.
+        (concat!("Version: 2\n  -----BEGIN ", "PRIVATE KEY-----\n\nQUJD"), "<secret>\nVersion: 2\n  <secret>"),
+    ] {
+        let line = format!("{begin}\n{after}");
+        for kind in [TextKind::Message, TextKind::EarlierLog, TextKind::Typed] {
+            let masks = masks("/Users/ann");
+            assert_eq!(masks.mask(&line, kind).as_str(), want, "{kind:?}: {after}");
+            assert_eq!(masks.mask(want, kind).as_str(), want, "{kind:?}, masked twice: {after}");
+        }
+    }
+}
+
+#[test]
 fn a_credential_label_hides_even_a_short_value() {
     let masks = Masks::new();
     for label in [
@@ -471,6 +507,32 @@ fn an_ipv6_address_of_letters_is_no_rust_name() {
         ("from f32::add, in fade::add", "from f32::add, in fade::add"),
         ("to abc::def::ghi", "to abc::def::ghi"),
     ]);
+}
+
+#[test]
+fn a_mark_is_no_label_of_the_address_after_it() {
+    check_both(&[
+        ("peers 10.0.0.2 dead::beef", "peers <address> dead::beef"),
+        ("lost https://nas.example dead::beef", "lost https://<host> dead::beef"),
+        ("peers 10.0.0.2 address dead::beef", "peers <address> address <address>"),
+        ("connecting to\u{2026} dead::beef", "connecting to\u{2026} <address>"),
+        ("connecting to \u{2026} dead::beef", "connecting to \u{2026} <address>"),
+        ("peer:\u{2026} dead::beef", "peer:\u{2026} <address>"),
+        // A word inside an address does not make the next number a version.
+        ("build.local 10.0.0.5", "<address> <address>"),
+        ("ann@studio.build Example 10.0.0.5", "<email> Example <address>"),
+        ("driver ann@studio.example 10.0.0.5", "driver <email> <address>"),
+        ("nas.local driver 10.18.10.3", "<address> driver 10.18.10.3"),
+        ("nas.local driver Example 10.18.10.3", "<address> driver Example 10.18.10.3"),
+    ]);
+    check(
+        unix,
+        &[
+            ("from \"Bar\" fade::add", "from \"\u{2026}\" fade::add"),
+            ("from /Users/ann, fade::add", "from ~, fade::add"),
+            ("driver \"Bar\" 10.18.10.3", "driver \"\u{2026}\" 10.18.10.3"),
+        ],
+    );
 }
 
 #[test]
