@@ -203,7 +203,7 @@ fn a_wmf_keeps_its_drawing_when_its_emf_gets_no_room() {
     let play = |file: &[u8], room: usize| {
         chunks(2).with_room(|_| false).run(|| {
             assert!(limits::may_hold(MAX_BYTES - room));
-            crate::parse_nested(file, 1)
+            crate::parse_nested(file, 1).map(|played| played.picture)
         })
     };
     let bounds = Some([0, 0, 100, 100]);

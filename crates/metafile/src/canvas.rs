@@ -531,6 +531,12 @@ pub(crate) struct Canvas {
     pub unplayed_raster_ops: u32,
     /// Artwork was shortened by a path limit or by a limit inside a nested picture.
     pub truncated_inside: bool,
+    /// A record of a known type was not read in full: it ends before its fields do, counts more than
+    /// it holds or than a limit allows, names an object that was not read, or has text by glyph
+    /// number that cannot be turned into characters. A file that stops before its end record sets it
+    /// too. A record that is read and draws nothing does not. Only a WMF that chooses between its own
+    /// drawing and its EMF asks for it.
+    pub unread: bool,
 }
 
 impl Canvas {
@@ -572,6 +578,7 @@ impl Canvas {
             ignored_clips: 0,
             unplayed_raster_ops: 0,
             truncated_inside: false,
+            unread: false,
         }
     }
 
@@ -1795,6 +1802,13 @@ impl Canvas {
     /// Counts a record that was not played (see [`crate::Picture::skipped_records`]).
     pub fn skip(&mut self) {
         self.skipped = self.skipped.saturating_add(1);
+    }
+
+    /// How many of the `count` characters of a string are read, at most `most`. A string that is cut
+    /// sets [`Canvas::unread`].
+    pub fn chars_read(&mut self, count: usize, most: usize) -> usize {
+        self.unread |= count > most;
+        count.min(most)
     }
 
     /// Whether a raster operation draws without a source bitmap (such as PATCOPY or BLACKNESS).

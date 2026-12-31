@@ -37,7 +37,7 @@ use crate::geom::{Op, P};
 use crate::limits;
 use crate::plusclip::{Area, Mode, STEPS_PER_POINT};
 use crate::text::{ETO_CLIPPED, Font};
-use crate::{ClipPath, Item, LineStyle, MAX_STACK, Picture, Seg, Tile};
+use crate::{ClipPath, Item, LineStyle, MAX_STACK, Picture, Played, Seg, Tile};
 
 /// "EMF+" as the comment identifier of an EMR_COMMENT holding EMF+ records.
 pub(crate) const EMF_PLUS: u32 = 0x2B46_4D45;
@@ -200,7 +200,7 @@ struct Format {
 enum ImageData {
     Bitmap(Rgba),
     /// A nested WMF or EMF (EMF+) picture.
-    Meta(Picture),
+    Meta(Played),
 }
 
 /// Metafile images inside metafile images, at most.
@@ -296,24 +296,22 @@ impl Plus {
         !self.dual || self.gdi
     }
 
-    /// Plays the EMF+ records of one EMR_COMMENT payload (after the identifier).
+    /// Plays the EMF+ records of one EMR_COMMENT payload (after the identifier). A record that is not
+    /// read in full, or that runs past the payload, sets [`Canvas::unread`].
     pub fn comment(&mut self, cv: &mut Canvas, data: Bytes) {
         self.gdi = false;
         let mut pos = 0usize;
         while !cv.full() {
-            let Some(tail) = data.0.get(pos..) else { break };
-            let tail = Bytes(tail);
-            let (Some(typ), Some(flags), Some(size), Some(dsize)) = (tail.u16(0), tail.u16(2), tail.u32(4), tail.u32(8)) else {
+            // Up to three bytes after the last record pad the comment.
+            let Some(tail) = data.tail(pos).filter(|tail| tail.0.len() > 3) else { break };
+            let Some((typ, flags, size, rec)) = record_at(tail) else {
+                cv.unread = true;
                 break;
             };
-            let (size, dsize) = (size as usize, dsize as usize);
-            if size < 12 || dsize > size - 12 {
-                break;
-            }
-            let Some(rec) = tail.slice(12, dsize) else { break };
             // Any EMF+ record ends a GetDC window; EmfPlusGetDC opens it again for its own.
             self.gdi = false;
-            let _ = self.record(cv, typ, flags, Bytes(rec));
+            let read = self.record(cv, typ, flags, rec).is_some();
+            cv.unread |= !read || size > tail.0.len();
             let Some(next) = pos.checked_add(size) else { break };
             pos = next;
         }
@@ -331,7 +329,12 @@ impl Plus {
         Painter { xf: self.xf(), clip: self.clip.clone() }
     }
 
+    /// Plays a record. None when it is not read in full; `Some` also for one that is read and draws
+    /// nothing.
     fn record(&mut self, cv: &mut Canvas, typ: u16, flags: u16, r: Bytes) -> Option<()> {
+        if IGNORED.contains(&typ) {
+            return Some(());
+        }
         if typ == 0x4001 {
             self.dual = flags & 1 != 0;
             if let Some(d) = r.u32(8).map(f64::from).filter(|d| *d > 0.0 && *d < 100_000.0) {
@@ -449,7 +452,7 @@ impl Plus {
             0x4019 => {
                 let pen = self.pen(id)?;
                 let pts = points(r, 4, r.u32(0)? as usize, compressed)?;
-                let (first, rest) = pts.split_first()?;
+                let Some((first, rest)) = pts.split_first() else { return Some(()) };
                 let mut ops = vec![Op::M(*first)];
                 ops.extend(rest.as_chunks::<3>().0.iter().map(|c| Op::C(c[0], c[1], c[2])));
                 self.painter().stroke(cv, &ops, pen);
@@ -525,13 +528,13 @@ impl Plus {
             }
             0x401A => {
                 let dst = *rects(r, 24, 1, compressed)?.first()?;
-                let img = self.image(cv, id, r)?;
+                let Some(img) = self.image(cv, id, r) else { return Some(()) };
                 self.draw_image(cv, &img, r, [dst[0], dst[1], dst[2] - dst[0], dst[3] - dst[1]])
             }
             0x401B => {
                 let pts = points(r, 28, 3, compressed)?;
                 let (p0, p1, p2) = (*pts.first()?, *pts.get(1)?, *pts.get(2)?);
-                let img = self.image(cv, id, r)?;
+                let Some(img) = self.image(cv, id, r) else { return Some(()) };
                 // The destination parallelogram's top-left, top-right and bottom-left corners; a
                 // sheared or rotated one is drawn into its bounding rectangle's axes.
                 let dst = [p0.0, p0.1, p1.0 - p0.0 + (p2.0 - p0.0), p2.1 - p0.1 + (p1.1 - p0.1)];
@@ -551,7 +554,7 @@ impl Plus {
         let shared = area.shared_box();
         if area.is_nothing() || shared.is_some_and(|[l, t, r, b]| l >= r || t >= b) {
             // Shapes beside each other have nothing in common to fill.
-            return None;
+            return Some(());
         }
         let to_device = mul(self.xf(), cv.device_affine());
         let bounded = area.paths.iter().enumerate().filter(|(_, p)| p.even_odd && !p.inverse);
@@ -807,7 +810,7 @@ impl Plus {
         match obj {
             Obj::Image(img) => match img.as_ref() {
                 ImageData::Bitmap(rgba) => rgba.px.len(),
-                ImageData::Meta(pic) => picture_cost(&pic.items),
+                ImageData::Meta(played) => picture_cost(&played.picture.items),
             },
             Obj::Brush(Fill::Texture { img, .. }) => img.px.len(),
             Obj::Path(ops) => ops.len().saturating_mul(std::mem::size_of::<Op>()),
@@ -832,14 +835,16 @@ impl Plus {
 
     /// The image object `id` for the draw record `r`. A lost one gives None and is counted as a
     /// dropped image, unless the record's source rectangle selects none of its pixels. A metafile
-    /// image adds what it left out to the canvas's counts the first time it is drawn.
+    /// image adds what it left out to the canvas's counts the first time it is drawn. A slot without
+    /// an image also gives None, and sets [`Canvas::unread`].
     fn image(&mut self, cv: &mut Canvas, id: usize, r: Bytes) -> Option<Arc<ImageData>> {
-        match self.objects.get(id)? {
+        match self.objects.get(id).and_then(Option::as_ref) {
             Some(Obj::Image(img)) => {
-                if let (ImageData::Meta(pic), Some(reported)) = (img.as_ref(), self.reported.get_mut(id))
+                if let (ImageData::Meta(played), Some(reported)) = (img.as_ref(), self.reported.get_mut(id))
                     && !*reported
                 {
-                    cv.add_losses(pic);
+                    cv.add_losses(&played.picture);
+                    cv.unread |= played.unread;
                     *reported = true;
                 }
                 Some(img.clone())
@@ -851,7 +856,10 @@ impl Plus {
                 }
                 None
             }
-            _ => None,
+            _ => {
+                cv.unread = true;
+                None
+            }
         }
     }
 
@@ -875,7 +883,7 @@ impl Plus {
         }
         let img = match img {
             ImageData::Bitmap(b) => b,
-            ImageData::Meta(pic) => {
+            ImageData::Meta(Played { picture: pic, .. }) => {
                 // A nested picture without a size draws nothing; [`Self::image`] still reports what
                 // it left out.
                 if pic.width > 0.0 && pic.height > 0.0 {
@@ -889,8 +897,10 @@ impl Plus {
             cv.drop_image();
             return Some(());
         }
-        let (part, dst) = crate::dib::clip_blit(img, src, dst)?;
-        self.painter().image(cv, dst, part);
+        // A source rectangle beside the image selects nothing to draw.
+        if let Some((part, dst)) = crate::dib::clip_blit(img, src, dst) {
+            self.painter().image(cv, dst, part);
+        }
         Some(())
     }
 
@@ -924,7 +934,7 @@ impl Plus {
             Some(Some(Obj::Format(f))) => *f,
             _ => Format::default(),
         };
-        let len = (r.u32(8)? as usize).min(MAX_CHARS);
+        let len = cv.chars_read(r.u32(8)? as usize, MAX_CHARS);
         let [x, y, w, h] = floats::<4>(r, 12)?;
         let units: Vec<u16> = (0..len).map(|i| r.u16(28 + i * 2)).collect::<Option<_>>()?;
         let lf = self.log_font(&font);
@@ -971,7 +981,10 @@ impl Plus {
         let font = self.font(usize::from(flags & 0xFF))?;
         let color = self.brush_of(flags, r.u32(0)?)?.color();
         let opts = r.u32(4)?;
-        let n = (r.u32(12)? as usize).min(MAX_CHARS);
+        let n = cv.chars_read(r.u32(12)? as usize, MAX_CHARS);
+        if n == 0 {
+            return Some(());
+        }
         let mut units: Vec<u16> = (0..n).map(|i| r.u16(16 + i * 2)).collect::<Option<_>>()?;
         if opts & 1 == 0 {
             // Glyph indices into the font. The crate knows no fonts, but the classic Windows core
@@ -993,6 +1006,20 @@ impl Plus {
         self.painter().text(cv, first, text, dx, TextStyle { color, font: lf, align: TA_BASELINE, clip: None }, m);
         Some(())
     }
+}
+
+/// Records that draw nothing and change nothing the picture keeps: the end of the file, comments,
+/// `SetRenderingOrigin` and the rendering hints, effects, and the terminal-server records.
+const IGNORED: &[u16] = &[0x4002, 0x4003, 0x401D, 0x401E, 0x401F, 0x4020, 0x4021, 0x4022, 0x4023, 0x4024, 0x4038, 0x4039, 0x403A];
+
+/// The record at the start of `tail`: its type, its flags, its size, which can run past `tail`, and
+/// its data. None when the data runs past `tail` or past the size.
+fn record_at(tail: Bytes<'_>) -> Option<(u16, u16, usize, Bytes<'_>)> {
+    let (typ, flags, size, held) = (tail.u16(0)?, tail.u16(2)?, tail.u32(4)? as usize, tail.u32(8)? as usize);
+    if held > size.checked_sub(12)? {
+        return None;
+    }
+    Some((typ, flags, size, Bytes(tail.slice(12, held)?)))
 }
 
 /// Page unit to device pixels: world, display and pixel are 1; point, inch, document, mm.
@@ -1589,7 +1616,7 @@ fn image(r: Bytes, depth: u8) -> Option<ImageData> {
 }
 
 /// A metafile image: type, size, then a WMF (placeable or not) or EMF file, parsed as a picture.
-fn metafile(r: Bytes, depth: u8) -> Option<Picture> {
+fn metafile(r: Bytes, depth: u8) -> Option<Played> {
     let size = r.u32(12)? as usize;
     let data = r.slice(16, size).or_else(|| r.tail(16).map(|t| t.0))?;
     if depth >= crate::MAX_NESTED_DEPTH {

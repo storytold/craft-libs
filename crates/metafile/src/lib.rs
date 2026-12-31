@@ -296,16 +296,24 @@ pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
 
 /// [`Limits::parse`] for a file in memory or read in parts.
 pub(crate) fn parse_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Picture, Error>> {
-    limits.run(|| play(input, 0, None))
+    limits.run(|| play(input, 0, None).map(|played| played.picture))
+}
+
+/// A picture, with what the reader of the file around it also needs to know.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Played {
+    pub picture: Picture,
+    /// See [`canvas::Canvas::unread`].
+    pub unread: bool,
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
-pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
+pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Played, Error> {
     limits::nested(|| play(Input::memory(bytes), depth, None))
 }
 
 /// Plays a file. `size` takes the place of the size an EMF states.
-fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Picture, Error> {
+fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Played, Error> {
     if depth > MAX_NESTED_DEPTH {
         return Err(Error::NoRecords);
     }
@@ -344,23 +352,25 @@ fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Picture
                     let read = || play(Input::memory(emf_bytes), depth + 1, size).ok();
                     if !nothing_drawn {
                         // Nothing of the WMF's drawing is shown, so what it left out is not reported.
-                        if let Some(pic) = limits::optional(read).filter(|pic| read_whole_with_bitmap(pic, &parsed.cv)) {
-                            return Ok(pic);
+                        if let Some(played) = limits::optional(read).filter(|played| read_whole_with_bitmap(played, &parsed.cv)) {
+                            return Ok(played);
                         }
-                    } else if let Some(mut pic) = limits::nested(read) {
+                    } else if let Some(mut played) = limits::nested(read) {
+                        let pic = &mut played.picture;
                         pic.skipped_records = pic.skipped_records.saturating_add(parsed.cv.skipped);
                         pic.truncated |= parsed.cv.full() || parsed.cv.truncated_inside;
                         pic.dropped_images = pic.dropped_images.saturating_add(parsed.cv.dropped_images);
                         pic.ignored_clips = pic.ignored_clips.saturating_add(parsed.cv.ignored_clips);
                         pic.unplayed_raster_ops = pic.unplayed_raster_ops.saturating_add(parsed.cv.unplayed_raster_ops);
-                        return Ok(pic);
+                        played.unread |= parsed.cv.unread;
+                        return Ok(played);
                     }
                 }
             }
         }
         (parsed.cv, parsed.frame)
     } else if pict::is_pict(input.head) {
-        return pict::parse_nested(input);
+        return pict::parse_nested(input).map(|picture| Played { picture, unread: false });
     } else {
         return Err(Error::NotMetafile);
     };
@@ -368,10 +378,11 @@ fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Picture
         // The file gives no picture, so none is built.
         return Err(Error::NoRecords);
     }
-    let (skipped, truncated) = (cv.skipped, cv.full() || cv.truncated_inside);
+    let (skipped, truncated, unread) = (cv.skipped, cv.full() || cv.truncated_inside, cv.unread);
     let (dropped_images, ignored_clips, unplayed_raster_ops) = (cv.dropped_images, cv.ignored_clips, cv.unplayed_raster_ops);
     let pic = build(cv.items, frame);
-    Ok(Picture { skipped_records: skipped, truncated, dropped_images, ignored_clips, unplayed_raster_ops, ..pic })
+    let picture = Picture { skipped_records: skipped, truncated, dropped_images, ignored_clips, unplayed_raster_ops, ..pic };
+    Ok(Played { picture, unread })
 }
 
 /// Whether the EMF a WMF was converted from has a picture that the WMF is missing. A WMF has no
@@ -384,10 +395,13 @@ fn lost_a_blended_picture(parsed: &wmf::ParsedWmf) -> bool {
         && parsed.embedded_emf.as_deref().is_some_and(|emf| emf::is_whole_with_alpha_blend(Bytes(emf)))
 }
 
-/// Whether the EMF shows a bitmap, is complete, and has no dropped images or skipped records.
-/// It can report no more ignored clips or unplayed raster operations than the WMF.
-fn read_whole_with_bitmap(pic: &Picture, wmf: &canvas::Canvas) -> bool {
-    !pic.truncated
+/// Whether the EMF shows a bitmap, is complete, and has no dropped images, skipped records or records
+/// that were not read in full. It can report no more ignored clips or unplayed raster operations than
+/// the WMF.
+fn read_whole_with_bitmap(played: &Played, wmf: &canvas::Canvas) -> bool {
+    let pic = &played.picture;
+    !played.unread
+        && !pic.truncated
         && pic.dropped_images == 0
         && pic.skipped_records == 0
         && pic.ignored_clips <= wmf.ignored_clips

@@ -2496,6 +2496,93 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_that_is_not_whole() {
     assert_eq!(play(&[emf_caption(), erec(14, &[0; 12]), blended_icon(&dib24_bottom_up()[..40])]), own);
 }
 
+/// An EMF record of a known type that is not read in full may be the caption the WMF still has, so
+/// the WMF's own drawing stays. A record that is read and draws nothing changes nothing.
+#[test]
+fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
+    let icon = blended_icon(&dib24_bottom_up()[..40]);
+    let play = |recs: &[Vec<u8>]| {
+        let inner = emf(&[&[icon.clone()][..], recs].concat(), [0; 4], [0, 0, 2500, 1250]);
+        parse(&wmf(&captioned(&inner), Some([0, 0, 100, 100]))).unwrap()
+    };
+    let own = parse(&wmf(&[wmf_caption()], Some([0, 0, 100, 100]))).unwrap();
+    // EMR_EXTTEXTOUTW of `count` characters, with room for two of them.
+    let text = |count: u32, options: u32| erec_at(84, 80, &[(44, count), (48, 76), (52, options)], &[(76, b"a\0b\0")]);
+    let plus = |recs: &[Vec<u8>]| plus_comment(&[&[plus_header(false)][..], recs].concat());
+    // An EMF+ image of the metafile `file`, whose metafile type is `kind`.
+    let image = |kind: u32, file: &[u8]| {
+        let object = cat(vec![h32(0xDBC0_1002), h32(2), h32(kind), h32(file.len() as u32), file.to_vec()]);
+        let draw = cat(vec![h32(0), h32(2), f32s(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 9.0, 9.0])]);
+        plus(&[prec(0x4008, 0x0500, &object), prec(0x401A, 0, &draw)])
+    };
+    let inner_emf = |rec: Vec<u8>| emf(&[emf_caption(), rec], [0; 4], [0, 0, 2500, 1250]);
+    let inner_wmf = |rec: Vec<u8>| wmf(&[wmf_caption(), rec], Some([0, 0, 100, 100]));
+    let nested = |rec: Vec<u8>| image(3, &inner_emf(rec));
+    let nested_wmf = |rec: Vec<u8>| image(2, &inner_wmf(rec));
+    // Without the end record, of 20 and of 6 bytes.
+    let endless = inner_emf(emf_caption());
+    let endless = image(3, &endless[..endless.len() - 20]);
+    let endless_wmf = inner_wmf(wmf_caption());
+    let endless_wmf = image(2, &endless_wmf[..endless_wmf.len() - 6]);
+    // EMR_EXTSELECTCLIPRGN of a region that counts `count` rectangles and holds one.
+    let clip = |count: u32| {
+        let region = [32, 1, count, 16, 0, 0, 100, 100, 0, 0, 100, 100].map(u32::to_le_bytes).concat();
+        erec(75, &cat(vec![h32(48), h32(5), region]))
+    };
+    let mut cut_plus = plus(&[prec(0x4003, 0, &[0; 8])]);
+    let size_at = cut_plus.len() - 16;
+    cut_plus[size_at..size_at + 4].copy_from_slice(&400u32.to_le_bytes());
+
+    let not_read = [
+        ("a rectangle without its fields", erec(43, &[])),
+        ("a rounded rectangle without its corners", erec(44, &[0; 16])),
+        ("a polygon of more points than it holds", erec(3, &cat(vec![e32(0), e32(0), e32(0), e32(0), e32(9)]))),
+        ("a polygon of a huge number of points", erec(3, &cat(vec![e32(0), e32(0), e32(0), e32(0), h32(u32::MAX)]))),
+        ("a text without its fields", erec(84, &[])),
+        ("a text past its record", text(3, 0)),
+        ("a text of a huge length", text(u32::MAX, 0)),
+        ("a text by glyph number", text(2, 0x10)),
+        ("a small text without its fields", erec(108, &[])),
+        ("a text with advances past its record", erec_at(84, 80, &[(44, 2), (48, 76), (72, 76)], &[(76, b"a\0b\0")])),
+        ("a pen without its fields", erec(38, &[0; 4])),
+        ("a dashed pen with fewer dashes than it counts", erec_at(95, 56, &[(48, 2)], &[])),
+        ("a brush without its hatch", erec(39, &[0; 12])),
+        ("a font without its name", erec(82, &[0; 32])),
+        ("a clip region of more rectangles than it holds", clip(2)),
+        ("a bitmap without its fields", erec(81, &[0; 64])),
+        ("an EMF+ rectangle without its fields", plus(&[prec(0x400A, 0x8000, &[])])),
+        ("an EMF+ text in a font that is not there", plus(&[prec(0x401C, 0x8000, &[0; 28])])),
+        ("an EMF+ image that is not there", plus(&[prec(0x401A, 0, &[0; 40])])),
+        ("an EMF+ record past its comment", cut_plus),
+        ("a rectangle without its fields in an EMF+ image", nested(erec(43, &[]))),
+        ("a rectangle without its fields in a WMF in an EMF+ image", nested_wmf(wrec(0x041B, &[]))),
+        ("a pattern fill without its fields in a WMF in an EMF+ image", nested_wmf(wrec(0x061D, &[0; 6]))),
+        ("a brush without its hatch in a WMF in an EMF+ image", nested_wmf(wrec(0x02FC, &[0; 6]))),
+        ("a font without its name in a WMF in an EMF+ image", nested_wmf(wrec(0x02FB, &[0; 10]))),
+        ("a text past its record in a WMF in an EMF+ image", nested_wmf(wrec(0x0A32, &cat(vec![h16(0), h16(0), h16(9), h16(0)])))),
+        ("an EMF without its end in an EMF+ image", endless),
+        ("a WMF without its end in an EMF+ image", endless_wmf),
+    ];
+    for (what, rec) in not_read {
+        assert_eq!(play(&[emf_caption(), rec]), own, "{what}");
+    }
+
+    let draws_nothing = [
+        ("a polygon without points", erec(3, &[0; 20])),
+        ("a curve without points", erec(2, &[0; 20])),
+        ("a text without characters", text(0, 0)),
+        ("a text by glyph number without characters", text(0, 0x10)),
+        ("a clip region that holds its rectangle", clip(1)),
+        ("a bitmap without pixels", erec_at(81, 80, &[(68, 0x00CC_0020)], &[])),
+        ("an EMF+ comment and a rendering hint", plus(&[prec(0x4003, 0, &[0; 8]), prec(0x401E, 0, &[])])),
+        ("a rectangle in an EMF+ image", nested(emf_caption())),
+        ("a rectangle in a WMF in an EMF+ image", nested_wmf(wmf_caption())),
+    ];
+    for (what, rec) in draws_nothing {
+        assert!(has_bitmap(&play(&[emf_caption(), rec])), "{what}");
+    }
+}
+
 /// The picture of a WMF without a placeable header is in logical units, as its unit facts say,
 /// whichever of the two drawings it shows.
 #[test]
