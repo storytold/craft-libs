@@ -1795,6 +1795,10 @@ System PDF print spooler (Unix and Windows) and the print dialog.
 | `ui` | Printer selection and job feedback | exists |
 | `ui::layout` | Print layout sheet | planned, step 4 |
 
+#### craft-problem-report
+
+The text of a problem report, without an interface: `Report` and `Section` hold the facts, `Masks` takes private names out, and `FinishedReport` gives the text for Copy, the text of the report file and a filled-in GitHub issue, each within a fixed size. It opens no page and sends nothing.
+
 #### craft-quit
 
 Quits an app the platform's way.

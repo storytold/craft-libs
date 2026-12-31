@@ -788,6 +788,189 @@ fn a_drawing_may_have_as_many_elements_as_its_options_say() {
     assert_eq!(Options::default().max_elements, 1_000_000);
 }
 
+/// Whether a drawing with `definitions` and `art` stays within `max_elements`.
+fn fits(definitions: &str, art: &str, max_elements: usize) -> bool {
+    content_fits(&format!("<defs>{definitions}</defs>{art}"), max_elements)
+}
+
+/// Whether a drawing with `content` in its `svg` stays within `max_elements`.
+fn content_fits(content: &str, max_elements: usize) -> bool {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{content}</svg>"#
+    );
+    let options = Options {
+        max_elements,
+        ..Options::default()
+    };
+    match Tree::from_str(&svg, &options) {
+        Ok(_) => true,
+        Err(crate::Error::ElementsLimitReached) => false,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// `count` viewports of different sizes with a square each that `by` applies a definition to.
+fn in_viewports(count: usize, by: &str) -> String {
+    (1..=count)
+        .map(|size| {
+            format!(r#"<svg viewBox="0 0 {size} 9"><rect width="9" height="9" {by}/></svg>"#)
+        })
+        .collect()
+}
+
+/// A drawing with as many elements as allowed is read when each is converted once: a definition that is not
+/// in a `defs` counts once, and text after the last element does not count.
+#[test]
+fn an_element_that_is_converted_once_counts_once() {
+    let units = "userSpaceOnUse";
+    let size = r#"x="0" y="0" width="9" height="9""#;
+    let square = format!("<rect {size}/>");
+    let definitions = [
+        format!(r#"<pattern id="p" patternUnits="{units}" {size}>{square}</pattern>"#),
+        format!(r#"<clipPath id="c">{square}</clipPath>"#),
+        format!(r#"<mask id="m" maskUnits="{units}" {size}>{square}</mask>"#),
+        format!(r#"<filter id="f" filterUnits="{units}" {size}><feFlood/></filter>"#),
+    ];
+    for (by, definition) in USES[2..].iter().zip(&definitions) {
+        // The `svg`, the definition, what is in it, and the `rect` that uses it.
+        let drawing = format!("{definition}<rect {size} {by}/>");
+        assert!(content_fits(&drawing, 4), "{definition}");
+    }
+    assert!(content_fits("<text>a</text>", 2));
+    let clip = r#"<clipPath id="c"><text>a</text></clipPath>"#;
+    let drawing = format!("<rect {size} {}/>{clip}", USES[3]);
+    assert!(content_fits(&drawing, 4));
+}
+
+/// The content of a definition counts for each size of viewport it is converted in. One that all the
+/// viewports share counts once.
+#[test]
+fn the_elements_of_a_definition_count_in_each_viewport() {
+    let units = "userSpaceOnUse";
+    let content = r#"<rect width="9" height="9"/>"#.repeat(50);
+    let floods = "<feFlood/>".repeat(50);
+    for (by, kind) in USES[2..]
+        .iter()
+        .zip(["pattern", "clipPath", "mask", "filter"])
+    {
+        let definition = |width: &str| {
+            let size = format!(r#"x="0" y="0" width="{width}" height="9""#);
+            match kind {
+                "pattern" => {
+                    format!(r#"<pattern id="p" patternUnits="{units}" {size}>{content}</pattern>"#)
+                }
+                "clipPath" => {
+                    format!(r#"<clipPath id="c"><rect {size}/>{content}</clipPath>"#)
+                }
+                "mask" => format!(r#"<mask id="m" maskUnits="{units}" {size}>{content}</mask>"#),
+                _ => format!(r#"<filter id="f" filterUnits="{units}" {size}>{floods}</filter>"#),
+            }
+        };
+        let art = in_viewports(10, by);
+        assert!(fits(&definition("50"), &art, 200), "{kind}");
+        assert!(!fits(&definition("50%"), &art, 200), "{kind}");
+        assert!(fits(&definition("50%"), &art, 600), "{kind}");
+    }
+}
+
+/// The content of a definition in units of the shape's box, and of a marker, counts for each use.
+#[test]
+fn the_elements_of_a_definition_count_for_each_shape_that_has_its_own() {
+    let content = r#"<rect width="9" height="9"/>"#.repeat(50);
+    let boxes = |by: &str| format!(r#"<rect width="9" height="9" {by}/>"#).repeat(10);
+    let cases = [
+        (
+            format!(r#"<pattern id="d" width="1" height="1">{content}</pattern>"#),
+            boxes(r##"fill="url(#d)""##),
+        ),
+        (
+            format!(r#"<clipPath id="d" clipPathUnits="objectBoundingBox">{content}</clipPath>"#),
+            boxes(r##"clip-path="url(#d)""##),
+        ),
+        (
+            format!(r#"<mask id="d">{content}</mask>"#),
+            boxes(r##"mask="url(#d)""##),
+        ),
+        (
+            format!(r#"<filter id="d">{}</filter>"#, "<feFlood/>".repeat(50)),
+            boxes(r##"filter="url(#d)""##),
+        ),
+        (
+            format!(r#"<marker id="d" markerWidth="9" markerHeight="9">{content}</marker>"#),
+            r##"<path d="M0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9" stroke="red" marker-mid="url(#d)"/>"##.to_string(),
+        ),
+    ];
+    for (definition, art) in &cases {
+        assert!(!fits(definition, art, 200), "{definition}");
+        assert!(fits(definition, art, 700), "{definition}");
+    }
+}
+
+/// A copied pattern counts what is in its SVG images. What is in a text that is not drawn does not count.
+#[test]
+fn a_copy_counts_the_content_of_an_svg_image_and_not_of_a_hidden_text() {
+    let art = r##"<rect width="9" height="9" fill="url(#d)"/>"##.repeat(10);
+    let pattern =
+        |content: &str| format!(r#"<pattern id="d" width="1" height="1">{content}</pattern>"#);
+    let drawing = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{}</svg>"#,
+        r#"<rect width="9" height="9"/>"#.repeat(50)
+    );
+    let image = format!(
+        r#"<image width="9" height="9" href="data:image/svg+xml,{}"/>"#,
+        drawing.replace('<', "&lt;").replace('"', "'")
+    );
+    assert!(!fits(&pattern(&image), &art, 200));
+    assert!(fits(&pattern(&image), &art, 700));
+
+    let spans = "<tspan>a</tspan>".repeat(50);
+    let hidden = format!(r#"<rect width="9" height="9"/><text display="none">{spans}</text>"#);
+    let masks = format!(r#"<mask id="d">{hidden}</mask>"#);
+    let art = r##"<rect width="9" height="9" mask="url(#d)"/>"##.repeat(10);
+    assert!(fits(&masks, &art, 200));
+}
+
+/// Definitions that use each other end at the limit, also when their copies would multiply at each level.
+#[test]
+fn nested_definitions_end_at_the_limit() {
+    let masks = |levels: usize| -> String {
+        (0..levels)
+            .map(|i| {
+                let by = format!(r##"mask="url(#m{})""##, i + 1);
+                let content = format!(r#"<rect width="9" height="9" {by}/>"#).repeat(10);
+                format!(r#"<mask id="m{i}">{content}</mask>"#)
+            })
+            .collect::<String>()
+            + &format!(r#"<mask id="m{levels}"><rect width="9" height="9"/></mask>"#)
+    };
+    let art = r##"<rect width="9" height="9" mask="url(#m0)"/>"##;
+    assert!(fits(&masks(2), art, 1_000));
+    assert!(!fits(&masks(12), art, 1_000));
+}
+
+/// The gradients that have the stops of one element share them, whatever number of elements is allowed.
+#[test]
+fn the_stops_of_a_gradient_are_not_copied() {
+    let stops = r#"<stop/><stop offset="1" stop-color="red"/>"#;
+    let boxes: String = (1..=5)
+        .map(|size| format!(r##"<rect width="{size}" height="9" fill="url(#b)"/>"##))
+        .collect();
+    let (tree, ..) = parse(&format!(
+        r##"<linearGradient id="a">{stops}</linearGradient>
+        <linearGradient id="b" href="#a"/>
+        <linearGradient id="l" gradientUnits="userSpaceOnUse" x2="50%" href="#a"/>
+        {}{boxes}"##,
+        in_viewports(3, USES[0])
+    ));
+    let gradients = tree.linear_gradients();
+    // One for each of the three viewports and one for each of the five boxes.
+    assert_eq!(gradients.len(), 8);
+    let first = gradients[0].stops();
+    assert_eq!(first.len(), 2);
+    let shared = (gradients.iter()).filter(|g| std::ptr::eq(g.stops(), first));
+    assert_eq!(shared.count(), 8);
+}
+
 /// The options set how many rules and declarations the style sheets of a drawing keep, and an SVG
 /// image in it gets the same number.
 #[test]
