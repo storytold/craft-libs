@@ -8,6 +8,7 @@ use std::io::{BufWriter, Write};
 use std::panic::AssertUnwindSafe;
 
 use super::{MTextContents, ReadProgress, TableStyleStrings, incomplete_pair, push_header_var, read_document, unwritten_header_vars};
+use crate::StreamLimits;
 
 /// How much text is collected before it is handed on.
 const CHUNK: usize = 256 << 10;
@@ -30,20 +31,20 @@ pub(crate) enum Stopped {
 }
 
 /// Reads the DWG that starts at `from` in `file` and writes its ASCII DXF to `out`, at most
-/// `max_dxf_bytes` of it. Returns the notes on what was left out. The file's bytes are freed before
-/// the DXF is written.
+/// `limits.max_dxf_bytes` of it. The caller has checked the size of the DWG. Returns the notes on
+/// what was left out. The file's bytes are freed before the DXF is written.
 pub(crate) fn dwg_to_dxf_streamed(
     file: Vec<u8>,
     from: usize,
-    max_dxf_bytes: u64,
+    limits: StreamLimits,
     out: &mut impl Write,
     progress: Option<ReadProgress>,
 ) -> Result<Vec<String>, Stopped> {
     let dwg = file.get(from..).unwrap_or_default();
     let size = dwg.len() as u64;
-    let (doc, notes) = read_document(dwg, progress).map_err(Stopped::Failed)?;
+    let (doc, notes) = read_document(dwg, limits.max_dwg_bytes, progress).map_err(Stopped::Failed)?;
     drop(file);
-    let mut capped = Capped { out, written: 0, limit: max_dxf_bytes, failed: None };
+    let mut capped = Capped { out, written: 0, limit: limits.max_dxf_bytes, failed: None };
     let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let mut groups = Groups { out: BufWriter::with_capacity(CHUNK, &mut capped), pending: Vec::new(), changes: Changes::of(&doc) };
         let written = acadrust::DxfWriter::new(&doc).write_to_writer(&mut groups).map_err(|e| e.to_string());
@@ -53,7 +54,7 @@ pub(crate) fn dwg_to_dxf_streamed(
         ended
     }));
     match capped.failed {
-        Some(Reason::Limit) => return Err(Stopped::Failed(crate::dxf_too_large(size, max_dxf_bytes))),
+        Some(Reason::Limit) => return Err(Stopped::Failed(crate::dxf_too_large(size, limits.max_dxf_bytes))),
         Some(Reason::Io(e)) => return Err(Stopped::Writer(e)),
         None => {}
     }
@@ -267,6 +268,10 @@ mod tests {
         dxf_to_dwg_as(&dxf.buf, version).unwrap()
     }
 
+    fn up_to(max_dxf_bytes: u64) -> StreamLimits {
+        StreamLimits { max_dxf_bytes, ..StreamLimits::default() }
+    }
+
     #[test]
     fn the_streamed_text_is_the_one_returned_whole() {
         for version in ["AC1018", "AC1032"] {
@@ -279,7 +284,7 @@ mod tests {
             // The file may start after other bytes, as a request to the worker does.
             let file = [b"head".as_slice(), &dwg].concat();
             let mut out = Vec::new();
-            assert_eq!(dwg_to_dxf_streamed(file, 4, u64::MAX, &mut out, None).unwrap(), notes, "{version}");
+            assert_eq!(dwg_to_dxf_streamed(file, 4, up_to(u64::MAX), &mut out, None).unwrap(), notes, "{version}");
             assert!(out == whole, "{version}: {} bytes streamed, {} returned whole", out.len(), whole.len());
         }
     }
@@ -298,12 +303,12 @@ mod tests {
         let dwg = dwg("AC1032");
         let whole = dwg_to_dxf_noted(&dwg, Limits::DEFAULT).unwrap().0.len() as u64;
         let mut out = Vec::new();
-        assert!(dwg_to_dxf_streamed(dwg.clone(), 0, whole, &mut out, None).is_ok(), "the limit itself fits");
+        assert!(dwg_to_dxf_streamed(dwg.clone(), 0, up_to(whole), &mut out, None).is_ok(), "the limit itself fits");
         out.clear();
-        let over = dwg_to_dxf_streamed(dwg.clone(), 0, whole - 1, &mut out, None).unwrap_err();
+        let over = dwg_to_dxf_streamed(dwg.clone(), 0, up_to(whole - 1), &mut out, None).unwrap_err();
         assert!(matches!(&over, Stopped::Failed(why) if why.contains("(the limit)")), "{over:?}");
         assert!((out.len() as u64) < whole);
-        let full = dwg_to_dxf_streamed(dwg, 0, whole, &mut Full, None).unwrap_err();
+        let full = dwg_to_dxf_streamed(dwg, 0, up_to(whole), &mut Full, None).unwrap_err();
         assert!(matches!(&full, Stopped::Writer(e) if e.kind() == std::io::ErrorKind::StorageFull), "{full:?}");
     }
 

@@ -3,9 +3,9 @@ name: Shared PDF
 on:
   push:
     branches: [main]
-    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
+    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "clippy.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
   pull_request:
-    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
+    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "clippy.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
   workflow_dispatch:
 
 permissions:
@@ -36,6 +36,7 @@ jobs:
     # contract, which is its own workspace.
     name: PDF Unicode fixtures and read-only contract
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       RUSTFLAGS: --cfg craft_pdf_unicode_fixtures
     steps:
@@ -59,8 +60,14 @@ jobs:
       - run: cargo test -p craft-pdf --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml --lib -- integration::unicode_writing integration::upstream_compatibility
       - run: cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked
   backends:
-    name: PDF vendored contracts
+    name: PDF vendored contracts (${{ matrix.parts }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The parts of the script, each in one job.
+        parts: [hayro, krilla, linesweeper, linesweeper-slow-asserts, kurbo linesweeper-lint]
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
@@ -70,10 +77,16 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
-      - run: bash scripts/test-pdf-backends.sh
+          components: clippy
+      - run: |
+          read -ra parts <<<"$PARTS"
+          bash scripts/test-pdf-backends.sh "${parts[@]}"
+        env:
+          PARTS: ${{ matrix.parts }}
   wasm:
     name: PDF WASM runtime
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       RUSTFLAGS: --cfg craft_pdf_unicode_fixtures
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner

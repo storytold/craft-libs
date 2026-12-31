@@ -17,7 +17,7 @@ use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{DataColor, ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{DataColor, Flags, ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::clips::{LineOwner, context_menu};
@@ -228,7 +228,7 @@ impl ValueLineLook {
             track_text_key: Stateful::new(text).off(States::new(text, hot, hot, text)),
             selection: hot,
             pad: tokens.space.gap.tight,
-            bar: cx.scroll_bar_of(ScrollBarKind::Floating).thickness,
+            bar: cx.scroll_bar_of(ScrollBarKind::Floating).lane(),
             glyph: tokens.size.icon.sm,
             bend_dot: tokens.size.handle.sm / 2.0,
             grab: tokens.size.hit.grab,
@@ -436,6 +436,7 @@ pub struct ValueLine<'a> {
     band: Rect,
     tool: ValueTool,
     hint: Option<Label>,
+    read_only: bool,
 }
 
 /// `part` with `hint` as its tooltip, when there is one.
@@ -453,7 +454,14 @@ impl<'a> ValueLine<'a> {
     // The signature carries no lane rect, so `band` must be lane-wide for the times to land; a clip's band is the
     // lane's width over the clip's line height.
     pub fn new(owner: LineOwner, info: ValueLineInfo<'a>, band: Rect) -> Self {
-        ValueLine { owner, info, band, tool: ValueTool::Edit, hint: None }
+        ValueLine { owner, info, band, tool: ValueTool::Edit, hint: None, read_only: false }
+    }
+
+    /// A read-only line offers no numeric actions and drops `SetValue` requests.
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     /// What a press off the keys and bend handles does.
@@ -715,18 +723,21 @@ impl<'a> ValueLine<'a> {
         }
         for (bend, rect) in self.shown_bends(axis, look) {
             hinted(cx.part(self.bend_part(bend.segment), rect), hint)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS | Sense::CONTEXT_CLICK)
                 .priority(BEND_PRIORITY)
                 .cursor(CursorIcon::ResizeVertical)
                 .pointer_only("the host's bend commands change a bend without the pointer");
         }
+        // Only the Select tool's click picks a key. Under the others it changes nothing, and a drag moves the key by the
+        // pointer's travel, so a long hold may start it.
+        let hold = if self.tool == ValueTool::Select { Sense::empty() } else { Sense::HOLD_DRAGS };
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
             if !self.key_shown(rect) {
                 continue;
             }
             hinted(cx.part(self.key_part(n), rect), hint)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(KEY_PRIORITY)
                 .cursor(CursorIcon::Move)
                 .focusable()
@@ -741,18 +752,17 @@ impl<'a> ValueLine<'a> {
         if !self.shown(look) {
             return;
         }
-        // Under the stroke and select tools the surface stands in the line's place, and its node with it.
-        let line = match self.surface(axis) {
-            Some(_) => Some(self.surface_part()),
-            None => (self.tool == ValueTool::Edit && self.has_screen_points(axis)).then(|| self.line_part()),
-        };
-        if let Some(part) = line {
+        if let Some(part) = self.level_part(axis) {
             let node = access.node(part, Role::SLIDER);
             node.name = Name::Text(self.name().to_owned());
-            let mut values = self.info.points.iter().map(|(_, value)| *value);
-            let first = values.next().filter(|value| value.is_finite());
-            let level = first.filter(|first| values.all(|value| value == *first));
-            node.numeric = Some(level.map_or_else(|| Numeric::empty(0.0..=1.0), |value| Numeric::new(f64::from(value.clamp(0.0, 1.0)), 0.0..=1.0)));
+            if self.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
+            // A line at several levels has no one value to set.
+            node.numeric = Some(match self.level() {
+                Some(level) => Numeric::new(f64::from(level), 0.0..=1.0),
+                None => Numeric::empty(0.0..=1.0).settable(false),
+            });
             node.full_key(self.info.key);
         }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
@@ -773,9 +783,50 @@ impl<'a> ValueLine<'a> {
         for (bend, _) in self.shown_bends(axis, look) {
             let node = access.node(self.bend_part(bend.segment), Role::SLIDER);
             node.name = Name::Text(format!("{} bend {}", self.name(), bend.segment + 1));
+            if self.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(Numeric::new(f64::from(bend.position.clamp(0.0, 1.0)), 0.0..=1.0));
             node.full_key(part_key(self.info.key, &format!("bend.{}", bend.segment)));
         }
+    }
+
+    /// The part whose node is the line's: the line itself, or under the stroke and select tools the surface that stands
+    /// in its place.
+    fn level_part(&self, axis: &TimeAxis) -> Option<PartRef> {
+        match self.surface(axis) {
+            Some(_) => Some(self.surface_part()),
+            None => (self.tool == ValueTool::Edit && self.has_screen_points(axis)).then(|| self.line_part()),
+        }
+    }
+
+    /// The one level the whole line is at, 0 to 1; `None` for a line without points and one at several levels.
+    fn level(&self) -> Option<f32> {
+        let mut values = self.info.points.iter().map(|(_, value)| *value);
+        let first = values.next().filter(|value| value.is_finite())?;
+        values.all(|value| value == first).then(|| first.clamp(0.0, 1.0))
+    }
+
+    /// The edit an assistive technology `SetValue` request on the line's node or a bend's asks for. A request during a
+    /// drag, on a read-only line, or on a read-only or disabled component is dropped.
+    fn set_value<C: Component>(&self, axis: &TimeAxis, look: &ValueLineLook, cx: &mut Cx<'_, C>) -> Option<EditEvent<ValueLineEdit>> {
+        let position = |value: f64| value.clamp(0.0, 1.0) as f32;
+        let level = self.level_part(axis).zip(self.level()).and_then(|(part, from)| {
+            let to = position(cx.intents().take_set_value_at(part)?);
+            let at = |position| ValueLineEdit::Level { between: None, position };
+            (to != from).then(|| (at(from), at(to)))
+        });
+        let (before, after) = level.or_else(|| {
+            self.shown_bends(axis, look).into_iter().find_map(|(bend, _)| {
+                let to = position(cx.intents().take_set_value_at(self.bend_part(bend.segment))?);
+                let at = |position, travel| ValueLineEdit::Bend { segment: bend.segment, position, travel };
+                // The travel a drag to that position has.
+                let travel = (bend.position - to) * self.band.height();
+                (to != bend.position.clamp(0.0, 1.0)).then(|| (at(bend.position, 0.0), at(to, travel)))
+            })
+        })?;
+        let takes = cx.resolved.enabled && !cx.resolved.read_only && !self.read_only && cx.press_slot::<LineDrag>().is_none();
+        takes.then(|| EditEvent::set(Mixed::Same(before), after, Arc::from(self.name()), None))
     }
 
     /// Turns the pass's presses on the line into the edit, the menus asked for and the selection change.
@@ -784,6 +835,7 @@ impl<'a> ValueLine<'a> {
         if !self.shown(look) {
             return events;
         }
+        events.edit = self.set_value(axis, look, cx);
         let keys = self.sorted();
         let label = || Arc::<str>::from(self.name());
         for (n, key) in keys.iter().enumerate().take(KEYS_PER_LINE as usize) {
@@ -1041,9 +1093,11 @@ impl<'a> ValueLine<'a> {
                 }
                 Some(EditEvent::update(drag.id, now))
             }
-            PressPhase::Release { click: false, .. } => {
+            // The edit where the button came up: a drag of one move is begun by it and has no update.
+            PressPhase::Release { pos, click: false, .. } => {
                 *cx.press_slot::<LineDrag>() = None;
-                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), drag.now))
+                let last = self.edit_at(drag.grab, &drag.now, pos, axis);
+                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), last))
             }
             PressPhase::Cancel { reason, .. } => {
                 *cx.press_slot::<LineDrag>() = None;
