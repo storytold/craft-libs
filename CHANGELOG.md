@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas, craft-ui-contract: an option closes the hand while it pans the view
+
+- `NavigationOptions::grabbing_hand` closes the painted hand from the press of the Hand tool, selected or held, to its
+  release or cancel, and during a middle-button pan, which shows the system's closed hand otherwise. An app's own
+  `HandPointers` apply to both. It is off by default. Set it on the options of the canvas, the Hand tool and the
+  momentary tools.
+- A middle-button pan that began over the canvas's content keeps the closed hand while the pointer rests. It showed the
+  pointer under it in such a pass.
+- A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
+  instead of the arrow.
+
 ### craft-ui-contract: a scroll bar's thumb stays with the pointer past the end of its track
 
 - A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the

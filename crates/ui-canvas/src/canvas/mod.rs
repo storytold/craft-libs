@@ -130,8 +130,8 @@ use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, S
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
     Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
-    Metrics, Mixed, MultiTap, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit,
-    ZoomScheme,
+    Metrics, Mixed, MultiTap, PaintedCursor, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource,
+    WheelUnit, ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
 use navigate::{MiddleAutoscroll, PanRest, turn_about};
@@ -1180,8 +1180,17 @@ impl<'a> Canvas<'a> {
             };
             (delta, false)
         };
-        if held_pan || held_content {
+        if self.navigation.grabbing_hand {
+            // As the Hand tool's: closed from the press on. The tool host gets no press of the middle button and shows no
+            // cursor in the pass that ends it, so the hand opens in the next one.
+            if held_content || (captured && press.phase.is_press()) {
+                cx.cursor(PaintedCursor::Grabbing, CursorPriority::Drag);
+            }
+        } else if held_pan || held_content {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+        }
+        if captured && !press.phase.button_down() {
+            frame::request_repaint(&cx.response.ctx);
         }
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
         ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan)
@@ -1255,7 +1264,8 @@ impl<'a> Canvas<'a> {
         } else {
             Vec2::ZERO
         };
-        ((released + delta) / scale, delta != Vec2::ZERO)
+        // A pan that began holds the view until the release, also in a pass in which the pointer rests.
+        ((released + delta) / scale, content.last_drag_pos.is_some())
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
