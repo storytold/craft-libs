@@ -142,8 +142,8 @@ pub trait HookProps: Component {
     }
 
     /// Asks `hook` about each edit of the control's own value before it is applied. The control's own check
-    /// (`Bind::check`) runs after it. A value the hook gives is not held to the control's range, and one that is not
-    /// finite refuses the edit.
+    /// (`Bind::check`) runs after it. A value the hook gives is not held to the control's range. In a number control one
+    /// that is not finite refuses the edit.
     ///
     /// This is how an app corrects a value. The text stays as typed until the edit ends, and then shows the corrected
     /// value; a drag runs on through the corrected values. A rule must accept its own corrections, so for a value it gave

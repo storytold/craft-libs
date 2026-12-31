@@ -2014,21 +2014,23 @@ fn giving(ctx: &Context, intent: &Intent, rtl: bool) -> Option<Event> {
         _ => return None,
     };
     let find = |wanted: &dyn Fn(Intent) -> bool| {
-        // Fewest modifiers first.
+        // Fewest modifiers first, so a move never takes a key that goes further than the plain one.
         let held = (0..8).map(|bits| Mods { shift: bits & 1 != 0, cmd: bits & 2 != 0, alt: bits & 4 != 0, ..Mods::NONE });
         held.flat_map(|mods| KEYS.iter().map(move |key| (mods, *key)))
             .find(|(mods, key)| craft_behavior::keys::intent(os, *key, *mods, ROLE).is_some_and(wanted))
     };
-    let (mods, key) = find(&|given| given == flipped).or_else(|| find(&|given| in_text(given) == in_text(flipped.clone())))?;
+    let wanted = in_text(flipped);
+    let (mods, key) = find(&|given| in_text(given) == wanted)?;
     Some(pressed(mods, key))
 }
 
-/// A move as a text takes it: a text has no lead apart from the caret, and its Start and End reach at least a line.
+/// A move as a text takes it: a text has no lead apart from the caret, and its Start and End by a unit or a word reach
+/// the line's.
 fn in_text(intent: Intent) -> Intent {
     match intent {
         Intent::Move(mv, mut mods) => {
             mods.lead = false;
-            if matches!(mv, NavMove::Start | NavMove::End) && mods.by != Granularity::Document {
+            if matches!(mv, NavMove::Start | NavMove::End) && matches!(mods.by, Granularity::Unit | Granularity::Word) {
                 mods.by = Granularity::Line;
             }
             Intent::Move(mv, mods)
