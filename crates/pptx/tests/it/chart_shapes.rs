@@ -150,4 +150,6 @@ fn the_text_drawn_over_all_the_charts_has_one_limit() {
     let texts = charts.iter().filter_map(|c| c.drawing.as_ref()).flat_map(|d| d.children()).filter_map(|c| c.text.as_ref());
     let shown: usize = texts.flat_map(|t| &t.paragraphs).map(|p| p.text().len()).sum();
     assert!((long.len()..=2 << 20).contains(&shown), "{shown}");
+    let last = charts[9].drawing.as_ref().unwrap();
+    assert_eq!(last.children().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Arrow"], "what has no text is still drawn");
 }

@@ -662,7 +662,7 @@ fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: u
     let name = imp.pkg.rels(&chart).all("chartUserShapes").find(|r| !r.external)?.target.clone();
     let bytes = imp.overlay_bytes.saturating_add(imp.pkg.get(&name)?.len());
     if bytes > MAX_OVERLAY_BYTES || imp.overlay_shapes >= MAX_SHAPES {
-        log::warn!("pptx: {name} is past the limit of what is drawn over charts and is not shown");
+        imp.warn("too much is drawn over the charts to show all of it; a save keeps it".into());
         return None;
     }
     imp.overlay_bytes = bytes;
@@ -692,10 +692,9 @@ fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: u
         }
         let mut one = a.clone();
         without_pictures(&mut one, 0);
-        // Many charts can show one part: its text counts each time.
+        // Many charts can show one part: its text counts each time. What has none still fits.
         if !one.find_all(Local("txBody")).all(|t| imp.drawn.show(t)) {
-            log::warn!("pptx: {name} has more text than is drawn over charts");
-            break;
+            continue;
         }
         for mut s in sp_tree(imp, &over, &mut sub, &one, depth + 1) {
             let turned = s.xfrm.unwrap_or_default();
