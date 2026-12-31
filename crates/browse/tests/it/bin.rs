@@ -809,8 +809,11 @@ fn freeform_still_positions_clips_on_background_or_other_clips() {
     }
 }
 
-/// One ordinary item with a line more to say.
-struct Tipped;
+/// One ordinary item with a line more to say, and a tip for its status where `status` is set.
+#[derive(Default)]
+struct Tipped {
+    status: Option<&'static str>,
+}
 
 impl BinModel<u32> for Tipped {
     fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
@@ -822,6 +825,7 @@ impl BinModel<u32> for Tipped {
     fn item(&self, _: &u32, item: &mut BinItem) {
         item.name = "Clip.mov".to_owned();
         item.tip = Some("Shot on a tripod".into());
+        item.status_tip = self.status.map(Into::into);
     }
 
     fn cell(&self, _: &u32, _: &ColumnKey) -> String {
@@ -849,7 +853,7 @@ fn an_items_tip_shows_when_the_pointer_rests_on_it() {
         let mut fixture = Fixture::new(move |ui| {
             let mut state = BinState::<u32>::default();
             state.settings.view = view;
-            let _ = MediaBin::new("Project", Bind::bound(&mut state), &Tipped).show(ui);
+            let _ = MediaBin::new("Project", Bind::bound(&mut state), &Tipped::default()).show(ui);
         });
         fixture.room(vec2(600.0, 400.0)).settle();
         let shown = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == "Shot on a tripod").count();
@@ -858,4 +862,21 @@ fn an_items_tip_shows_when_the_pointer_rests_on_it() {
         fixture.frame(vec![pointer::moved(at)]).advance(craft_ui::contract::tooltip::DELAY).settle();
         assert!(shown(&fixture) > 0, "{view:?}: {:?}", fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>());
     }
+}
+
+/// A card with a tip for its status and one of its own says the status one, wherever the pointer rests.
+#[trial]
+fn a_cards_status_tip_stands_before_its_own() {
+    use craft_ui::testing::pointer;
+    const MODEL: Tipped = Tipped { status: Some("Proxy only") };
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = BinState::<u32>::default();
+        state.settings.view = BinView::Icon;
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &MODEL).show(ui);
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let at = fixture.texts().iter().find(|run| run.text.starts_with("Clip.mov")).expect("the name").rect.center();
+    fixture.frame(vec![pointer::moved(at)]).advance(craft_ui::contract::tooltip::DELAY).settle();
+    let texts: Vec<_> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Proxy only"), "{texts:?}");
 }
