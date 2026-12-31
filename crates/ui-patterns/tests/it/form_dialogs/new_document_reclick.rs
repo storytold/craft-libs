@@ -59,6 +59,29 @@ fn reselecting_letter_after_changing_display_units_keeps_the_new_width() {
 }
 
 #[trial]
+fn a_replaced_preset_with_the_same_title_loads_its_new_dimensions() {
+    use craft_ui::patterns::form_dialogs::{DocumentPreset, DocumentTabs, PresetCategory};
+
+    let options = Rc::new(RefCell::new(DocumentOptions::default()));
+    let width = Rc::new(std::cell::Cell::new(912));
+    let (bound, current) = (Rc::clone(&options), Rc::clone(&width));
+    let mut fixture = Fixture::new(move |ui| {
+        let preset = DocumentPreset::new("custom", "Banner", current.get(), 640, 72.0).pixel_sized();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut *bound.borrow_mut()))
+            .categories(vec![PresetCategory::new("layouts", "Layouts", vec![preset])])
+            .tabs(DocumentTabs::Presets)
+            .show(ui);
+    });
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    pick(&mut fixture, "Banner");
+    assert_eq!(options.borrow().size.width, 912);
+    width.set(856);
+    fixture.idle(8);
+    pick(&mut fixture, "Banner");
+    assert_eq!(options.borrow().size.width, 856);
+}
+
+#[trial]
 fn picking_the_same_card_keeps_an_edited_width() {
     let options = Rc::new(RefCell::new(DocumentOptions::default()));
     let bound = Rc::clone(&options);

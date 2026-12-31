@@ -200,6 +200,13 @@ struct Shared<'a, S: DocumentSettings> {
     reset_saved_card: bool,
 }
 
+/// A display-unit change can change the rendered card without changing its preset.
+#[derive(Clone, PartialEq)]
+enum ExplicitPick<S: DocumentSettings> {
+    Preset(usize, S::Preset),
+    Card(usize, DocumentCard<S>),
+}
+
 /// What the dialog keeps while it is open besides the settings: the open tab and card, the orientation, the Save
 /// Document Preset pane and the settings type's own memory. It lives in the dialog's body slot.
 #[derive(Clone)]
@@ -208,7 +215,7 @@ struct Session<S: DocumentSettings> {
     /// The card the user picked in the open tab (the saved row in Saved).
     card: Option<usize>,
     /// The last explicit pick survives edits that remove the selection outline.
-    last_pick: Option<(usize, DocumentCard<S>)>,
+    last_pick: Option<ExplicitPick<S>>,
     /// The orientation picked with the control; built-in cards turn with it.
     orientation: Option<Orientation>,
     /// The Save Document Preset pane's name, while the pane stands in for the details.
@@ -444,16 +451,17 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         session.last_pick = None;
     }
     if let Some(picked) = left.picked {
-        let repeated = session.last_pick.as_ref().is_some_and(|(index, card)| {
-            // A print preset follows the current display unit. Recent and saved rows can be replaced in place.
-            *index == picked.index
-                && (card == &picked.card
-                    || (matches!(card.source, CardSource::Preset { .. }) && card.source == picked.card.source && card.title == picked.card.title))
-        });
-        if picked.activated || !repeated {
+        let source = if let TabId::Category(at) = session.tab
+            && let Some(preset) = shared.categories.get(at).and_then(|group| group.presets.get(picked.index))
+        {
+            ExplicitPick::Preset(picked.index, preset.clone())
+        } else {
+            ExplicitPick::Card(picked.index, picked.card.clone())
+        };
+        if picked.activated || session.last_pick.as_ref() != Some(&source) {
             S::apply_card(values, &picked.card, setup, &mut session.memory);
             session.card = Some(picked.index);
-            session.last_pick = Some((picked.index, picked.card));
+            session.last_pick = Some(source);
         }
         if picked.activated {
             form.request_close_as(CloseReason::Activated);
