@@ -1900,3 +1900,23 @@ fn a_panel_restored_at_a_hidden_neighbours_place_keeps_its_own_tabs_state() {
     workspace.set_visible(3, true, None, false, allow).unwrap();
     assert!(tabs_hidden(workspace.layout(), 3), "the neighbour comes back with its own");
 }
+
+#[test]
+fn a_hidden_tab_group_reopens_through_a_closed_accordion_neighbor() {
+    let right = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), Node::stack(vec![StackEntry::new(3)]));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), right);
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    let mut workspace = Workspace::new(layout);
+
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert_eq!(workspace.layout().tabs_hidden(&2), Some(true));
+
+    workspace.set_visible(3, true, None, false, allow).unwrap();
+    let layout = workspace.layout();
+    assert_eq!(layout.tabs_hidden(&2), Some(true));
+    let place = layout.place(&3).expect("the accordion entry reopened");
+    assert!(matches!(layout.node_of(&place), Some(Node::Stack { .. })));
+}

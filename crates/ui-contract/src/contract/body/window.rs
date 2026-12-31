@@ -669,11 +669,19 @@ impl BodyHooks<'_> {
         } else {
             Rect::from_min_size(rect.min, current.rect_over(rect).size())
         };
+        // A grip under a press reads that press until it ends, also when the layer stops resizing by its edges. The drag
+        // ends there, at the size it has reached.
+        let lost = grip.is_some_and(|index| !overlay.resize.edges.contains(moved_edges(GRIPS[index].0, GRIPS[index].1)));
+        if lost && matches!(phase, PressPhase::DragStart { .. }) {
+            self.mode.pressed = None;
+            return;
+        }
         let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
                 self.mode.pressed = Some(shown);
                 return;
             }
+            PressPhase::Drag { start, pos, .. } if lost => (start, Some(pos), GesturePhase::Commit),
             PressPhase::DragStart { start, pos, .. } => {
                 // The layer host shows this pass at the step's rect already (`running_move`): the drag runs from where
                 // the layer stood at the press.
@@ -696,6 +704,7 @@ impl BodyHooks<'_> {
         let (dx, dy, _) = grip.map_or((0, 0, CursorIcon::Grab), |index| GRIPS[index]);
         let kind = if grip.is_some() { PlacementKind::Size(edge_of(dx, dy)) } else { PlacementKind::Move };
         let next = match pos {
+            Some(_) if lost => shown,
             Some(pos) if grip.is_some() => limits.resized(began, dx, dy, pos - origin),
             Some(pos) => limits.moved(began, pos - origin),
             None => began,

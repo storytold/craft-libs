@@ -382,6 +382,28 @@ fn a_dock_column_edge_with_an_inverted_range_refuses_set_value_and_arrow_keys() 
 }
 
 #[trial]
+fn a_dock_column_holding_sizes_hides_its_step_arrow() {
+    use craft_ui::docking::ColumnArrow;
+
+    let held = Rc::new(Cell::new(false));
+    let hold = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![EXPLORER], 0)]);
+        let spec = |_: &usize| PanelSpec::new("Explorer");
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(260.0, 360.0));
+        DockColumn::new("Panels", global("dock", "stepped column"), &column, &spec)
+            .arrow(ColumnArrow::Steps(1))
+            .hold_sizes(hold.get())
+            .show_groups_at(ui, rect, |_, _, _, _| ());
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    assert!(fixture.by_label("Show in two columns").is_some());
+    held.set(true);
+    fixture.settle();
+    assert!(fixture.by_label("Show in two columns").is_none());
+}
+
+#[trial]
 fn set_value_reports_dock_column_group_heights_and_edge_width_to_the_host() {
     let sizes = sizes();
     let rect = Rect::from_min_size(Pos2::new(sizes.least, 0.0), vec2(sizes.column, sizes.column * 2.0));

@@ -332,17 +332,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     /// Restore an absent panel at a captured location. Missing anchors are reported without
     /// changes, allowing the app to choose an explicit default; a floating panel whose
     /// window is gone floats at its last rect instead. A tab whose next tab is not in the
-    /// anchor's group goes last. Unrelated tabs retain selection. A location with both hidden tabs and an accordion
-    /// entry returns [`DockError::InvalidPlacement`].
+    /// anchor's group goes last. Unrelated tabs retain selection. An accordion entry has no tab
+    /// strip. The saved hidden state applies only if the panel lands in a tab group of its own.
     pub fn restore(&mut self, panel: P, location: &Location<P>) -> Result<(), DockError> {
         self.validate()?;
         if self.contains(&panel) {
             return Err(DockError::DuplicatePanel);
         }
         let state = location.group.as_ref();
-        if location.stack.is_some() && state.is_some_and(|group| group.tabs_hidden) {
-            return Err(DockError::InvalidPlacement);
-        }
         if location.size.is_some_and(|s| !valid_size(s)) || location.stack.is_some_and(|(_, h)| !valid_height(h)) {
             return Err(DockError::InvalidGeometry);
         }

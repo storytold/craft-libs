@@ -672,7 +672,11 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         let used = (0..chain.len())
             .rev()
             .find_map(|i| {
-                let location = Location { group: own_state(own.as_ref(), chain[i].1.group.as_ref()), ..chain[i].1.clone() };
+                let mut location = Location { group: own_state(own.as_ref(), chain[i].1.group.as_ref()), ..chain[i].1.clone() };
+                // Borrow the place of an accordion entry without turning a hidden tab group into one.
+                if i != 0 && own.as_ref().is_some_and(|group| group.tabs_hidden) {
+                    location.stack = None;
+                }
                 match layout.restore(panel.clone(), &location) {
                     Err(DockError::MissingTarget) => None,
                     result => Some(result.map(|()| i)),

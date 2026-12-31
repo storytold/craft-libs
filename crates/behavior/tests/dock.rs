@@ -197,18 +197,21 @@ fn a_restore_gives_a_group_its_hidden_tabs_back() {
 }
 
 #[test]
-fn restoring_a_location_with_hidden_tabs_and_an_accordion_entry_is_refused() {
-    let mut layout = Layout::new(Some(Node::tabs(vec![1, 2], 0)), Vec::new());
-    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
-    let mut location = layout.location(&2).unwrap();
-    assert!(location.group.as_ref().unwrap().tabs_hidden);
-    assert!(location.stack.is_none());
-    location.stack = Some((true, None));
-    layout.apply(Action::close(2)).unwrap();
+fn restoring_a_location_with_hidden_tabs_into_an_accordion_succeeds() {
+    use craft_behavior::dock::{DockPlacement, GroupLocation, StackEntry};
 
-    let before = layout.clone();
-    assert_eq!(layout.restore(2, &location), Err(DockError::InvalidPlacement));
-    assert_eq!(layout, before);
+    let mut layout = Layout::new(Some(Node::stack(vec![StackEntry::new(1)])), Vec::new());
+    let mut location = Location::new(Some(1), DockPlacement::Tab { before: Some(1) });
+    location.group = Some(GroupLocation::new(false, None, None).with_tabs_hidden(true));
+    location.stack = Some((false, Some(80.0)));
+
+    layout.restore(2, &location).unwrap();
+    let Some(Node::Stack { entries }) = &layout.root else { panic!("the accordion stays an accordion") };
+    assert_eq!(entries[0].panel, 2);
+    assert!(!entries[0].open);
+    assert_eq!(entries[0].height, Some(80.0));
+    assert_eq!(entries[1].panel, 1);
+    assert_eq!(layout.tabs_hidden(&2), None);
 }
 
 /// `Layout::tabs_hidden` answers for the groups of a dock column, a floating window and the split tree, and gives `None`

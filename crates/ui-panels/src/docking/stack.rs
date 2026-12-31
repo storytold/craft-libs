@@ -153,7 +153,7 @@ impl Outcome for StackSectionsOutput {
 /// with a divider between its open sections. The body shows the sections at the rects it computes. A drag or an arrow
 /// key on a divider moves the boundary between its two sections and the sections beyond give way in turn; the changed
 /// body heights come back in `resized`.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct StackSections {
     #[common]
@@ -161,8 +161,10 @@ pub struct StackSections {
     #[container]
     props: ContainerProps,
     sections: Vec<StackSection>,
-    /// The dividers hold the heights ([`hold_sizes`](StackSections::hold_sizes)).
-    held: bool,
+    /// Whether the dividers hold the sections' heights, as a locked layout asks
+    /// ([`DockConfig::lock_holds_sizes`](super::DockConfig::lock_holds_sizes)). Off by default.
+    #[prop]
+    hold_sizes: bool,
     resized: Vec<(usize, f32)>,
     /// What [`StackSectionsOutput::dragging`] reports.
     dragging: bool,
@@ -185,15 +187,7 @@ impl StackSections {
     /// An accordion of `sections`, in order.
     pub fn new(sections: Vec<StackSection>) -> Self {
         let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::None);
-        StackSections { common: Common::new(), props, sections, held: false, resized: Vec::new(), dragging: false, canceled: None }
-    }
-
-    /// Whether the dividers hold the sections' heights, as a locked layout asks
-    /// ([`DockConfig::lock_holds_sizes`](super::DockConfig::lock_holds_sizes)). Off by default.
-    #[must_use]
-    pub fn hold_sizes(mut self, on: bool) -> Self {
-        self.held = on;
-        self
+        StackSections { common: Common::new(), props, sections, hold_sizes: false, resized: Vec::new(), dragging: false, canceled: None }
     }
 
     /// The dividers of the sections laid out in `rect`.
@@ -207,7 +201,7 @@ impl StackSections {
             .map(|(index, pair)| {
                 let at = rect.top() + heights.iter().take(pair[0] + 1).sum::<f32>();
                 let (lo, hi) = push::travel(&row, index, push::Give::Neighbours);
-                (pair[0] as u64, index, Divider::new(Axis::Y, at, rect, (at + lo, at + hi), sizes.reach).held(self.held))
+                (pair[0] as u64, index, Divider::new(Axis::Y, at, rect, (at + lo, at + hi), sizes.reach).held(self.hold_sizes))
             })
             .collect();
         Plan { open, row, dividers }

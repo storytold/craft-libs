@@ -12,13 +12,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `DockConfig::hide_tabs_item` puts Hide Tabs in the panel menu and the tab menu and is off by default. Minimized
   groups show their strips until restored, and headless groups have no Show Tabs mark.
 - `DockConfig::lock_holds_sizes`, off by default, makes a locked workspace hold its sizes: the dividers and the edges of
-  columns, flyouts and floating windows no longer move by the pointer, the keyboard or assistive technology. The panels
-  keep working. Locking with this option commits an in-app floating window's active pointer resize at the size reached.
+  columns, flyouts and floating windows inside the main window no longer move by the pointer, the keyboard or assistive
+  technology. The panels keep working. Locking with this option commits an active resize of a floating window inside
+  the main window at the size reached.
   Without it a locked workspace still resizes, as before.
 - The Size command is disabled in menus and the command palette for a layer without a free resize edge. A layer that
-  loses its last free edge during Size mode keeps the size it has, and the mode ends.
-- Restoring a dock location with both hidden tabs and an accordion entry returns `DockError::InvalidPlacement` and
-  leaves the layout unchanged.
+  loses its last free edge during Size mode keeps the size it has, and the mode ends. A drag of a layer's edge also ends
+  at the size it has reached when the layer stops resizing by that edge; before, it went on until the release.
 - For a host that shows the parts of a dock itself: `DockGroup::tabs_hidden`, `Divider::held`, `Flyout::hold_size`, and
   `hold_sizes` of `SplitArea`, `DockColumn`, `IconicColumn` and `StackSections`.
 

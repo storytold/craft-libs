@@ -37,6 +37,7 @@ struct Specs {
     host_hides_close: bool,
     /// The host's tab rows end with a row the user hid.
     hidden_tab_row: bool,
+    column_hide_tabs_row: bool,
 }
 
 impl PanelSpecs<usize> for Specs {
@@ -56,6 +57,7 @@ impl PanelSpecs<usize> for Specs {
 struct Panels {
     hides_close: bool,
     hidden_tab_row: bool,
+    column_hide_tabs_row: bool,
     host_draws_group: bool,
 }
 
@@ -87,6 +89,9 @@ impl DockPanels<usize> for Panels {
         let mut rows = vec![PanelRow::Submenu(Label::from(HOST_ROW), Vec::new())];
         if self.hidden_tab_row {
             rows.push(PanelRow::hidden(PanelRow::Submenu(Label::from(HIDDEN_ROW), Vec::new())));
+        }
+        if self.column_hide_tabs_row {
+            rows.push(PanelRow::Labelled(Label::from("Host Hide Tabs"), DockCommands::HideTabs.into()));
         }
         rows
     }
@@ -141,12 +146,12 @@ fn bed_with_config(
     let flyout = Rc::new(RefCell::new(None));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (held, open, taken) = (Rc::clone(&workspace), Rc::clone(&flyout), Rc::clone(&events));
-    let (hides_close, hidden_tab_row) = (specs.host_hides_close, specs.hidden_tab_row);
+    let (hides_close, hidden_tab_row, column_hide_tabs_row) = (specs.host_hides_close, specs.hidden_tab_row, specs.column_hide_tabs_row);
     let specs = Tracked::new(specs);
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
         let mut shown_flyout = *open.borrow();
-        let mut panels = Panels { hides_close, hidden_tab_row, host_draws_group: host_draws_group() };
+        let mut panels = Panels { hides_close, hidden_tab_row, column_hide_tabs_row, host_draws_group: host_draws_group() };
         let mut area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config()).flyout(Bind::bound(&mut shown_flyout));
         if auto {
             area = area.auto_collapse();
@@ -220,6 +225,82 @@ fn the_hide_tabs_row_hides_the_strip_and_the_corner_mark_shows_it_again() {
     fixture.click(&mark).settle();
     assert_eq!(hidden(), Some(false), "the mark shows the strip again");
     assert!(fixture.by_label("Panel 1").is_some(), "the tabs are back");
+}
+
+#[trial]
+fn hiding_tabs_hands_focus_to_show_tabs_only_from_that_strip() {
+    for from_strip in [true, false] {
+        let config = option_on().hide_tabs_item(true);
+        let (mut fixture, workspace, ..) = bed(config, Specs::default(), false, false);
+        let tab = fixture.by_label("Panel 0").expect("the group's tab");
+        let other = fixture.by_label("Panel 2").expect("the other group's tab");
+        let focused = if from_strip { &tab } else { &other };
+        fixture.access(AccessActionKind::Focus, focused).settle();
+        assert_eq!(fixture.tree().focused_key(), focused.node);
+        if from_strip {
+            assert!(commands::fire(fixture.ctx(), DockCommands::HideTabs, FireSource::Key));
+        } else {
+            Arc::make_mut(&mut *workspace.borrow_mut())
+                .apply(craft_behavior::dock::Action::set_tabs_hidden(0, true), false, |_| Permissions::ALL)
+                .unwrap();
+        }
+        fixture.settle();
+        assert_eq!(workspace.borrow().layout().tabs_hidden(&0), Some(true));
+        let mark = fixture.by_label("Show Tabs").expect("the corner mark");
+        if from_strip {
+            assert_eq!(fixture.tree().focused_key(), mark.node);
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(workspace.borrow().layout().tabs_hidden(&0), Some(false));
+            let tab = fixture.by_label("Panel 0").expect("the tab is back");
+            assert_eq!(fixture.tree().focused_key(), tab.node);
+        } else {
+            assert_eq!(fixture.tree().focused_key(), other.node);
+        }
+    }
+}
+
+#[trial]
+fn a_drop_on_a_hidden_tab_group_uses_its_body_zones() {
+    for (hidden, into_body) in [(false, false), (true, false), (true, true)] {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0, 1], 0), Node::tabs(vec![2, 3], 0));
+        let layout = Layout::new(Some(root), Vec::new());
+        let (mut fixture, workspace, ..) = bed_over(option_on(), Specs::default(), layout, false);
+        let header_y = fixture.by_label("Panel 0").expect("the tab before hiding").center().y;
+        if hidden {
+            Arc::make_mut(&mut *workspace.borrow_mut())
+                .apply(craft_behavior::dock::Action::set_tabs_hidden(0, true), false, |_| Permissions::ALL)
+                .unwrap();
+            fixture.settle();
+        }
+        let from = fixture.by_label("Panel 2").expect("the tab to drag").center();
+        let to = Pos2::new(300.0, if into_body { 300.0 } else { header_y });
+        fixture.drag_hold_at(from, to - from);
+        fixture.release_at(to).settle();
+
+        let held = workspace.borrow();
+        let layout = held.layout();
+        let place = layout.place(&0).expect("the destination group");
+        let Some(Node::Tabs { panels, tabs_hidden, .. }) = layout.node_of(&place) else { panic!("the destination stays a tab group") };
+        assert_eq!(panels.contains(&2), !hidden || into_body, "hidden={hidden}, body={into_body}");
+        assert_eq!(*tabs_hidden, hidden);
+    }
+}
+
+#[trial]
+fn a_column_bar_cannot_hide_the_tabs_of_a_host_drawn_group() {
+    for host_drawn in [false, true] {
+        let column = Column::new(vec![Group::new(vec![0], 0)]);
+        let root = Node::dock(DockEdge::Start, vec![column]);
+        let layout = Layout::new(Some(root), Vec::new());
+        let specs = Specs { column_hide_tabs_row: true, ..Specs::default() };
+        let (mut fixture, workspace, ..) = bed_with_config(option_on, specs, layout, false, move || host_drawn);
+        assert_eq!(fixture.by_label("Host group").is_some(), host_drawn);
+        let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
+        right_click(&mut fixture, bar);
+        let row = fixture.by_label("Host Hide Tabs").expect("the host's command row");
+        fixture.click(&row).settle();
+        assert_eq!(workspace.borrow().layout().tabs_hidden(&0), Some(!host_drawn));
+    }
 }
 
 /// A floating window whose title row names its lone panel has no strip to hide: its group offers no Hide Tabs, and one

@@ -348,6 +348,13 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         self.show_groups_in(ui, None, view)
     }
 
+    fn shown_arrow(&self) -> ColumnArrow {
+        match self.arrow {
+            ColumnArrow::Steps(_) if self.hold_sizes => ColumnArrow::Fixed,
+            arrow => arrow,
+        }
+    }
+
     /// Shows the column at `rect` with no allocation, so its paint is clipped by the dock and not by a region of its
     /// own: the accent line of its edge reaches into the gutter beside it.
     #[doc(hidden)]
@@ -363,7 +370,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     ) -> DockColumnOutput<P> {
         self = self.with_changes(ui);
         let (column, spec, auto_collapse, edge, own, arrow, card) =
-            (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.arrow, self.card);
+            (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.shown_arrow(), self.card);
         let (saved_height_floors, states, hold_sizes) = (self.saved_height_floors, self.column_menu_command_states, self.hold_sizes);
         let after = self.column_menu_after.map(|rows| HostRows { rows, states });
         let mut bar = BarRecord::default();
@@ -655,9 +662,9 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let sizes = cx.style.sizes;
         let plan =
             column_plan(self.column, self.spec, self.inner(rect, cx.flow.is_rtl(), &sizes), self.bar, &sizes, self.saved_height_floors, |_, _| None);
-        if self.bar == ColumnBar::Own && self.arrow.shown() {
+        if self.bar == ColumnBar::Own && self.shown_arrow().shown() {
             let (chevron, _) = bar_slots(plan.bar, self.edge, cx.flow.is_rtl());
-            let name = self.arrow.name(&cx.words::<DockWords>(), true);
+            let name = self.shown_arrow().name(&cx.words::<DockWords>(), true);
             let _ = cx.part(CHEVRON, chevron).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
         }
         let dividers = self.group_dividers(&plan, rect, cx.flow.is_rtl(), &sizes);
@@ -701,7 +708,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let sizes = cx.style.sizes;
         let (rect, rtl, ctx) = (cx.rect, cx.flow.is_rtl(), cx.core.ctx.clone());
         let own = self.bar == ColumnBar::Own;
-        self.collapse = own && self.arrow.shown() && cx.part_activated(CHEVRON).is_some();
+        self.collapse = own && self.shown_arrow().shown() && cx.part_activated(CHEVRON).is_some();
         let Some(base) = self.laid.take() else { return };
         let inner = self.inner(rect, rtl, &sizes);
         let dividing = std::cell::Cell::new(false);
@@ -760,8 +767,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let card = self.inner(cx.rect, cx.flow.is_rtl(), &cx.style.sizes);
         let bar = (self.bar == ColumnBar::Own).then_some(plan.bar);
         paint_card(ui, cx.rect, card, &cx.style.card, &cx.style.card_bar, bar, self.tab_look);
-        if self.bar == ColumnBar::Own && self.arrow.shown() {
-            paint_chevron(ui, self.edge, self.arrow, true, cx.flow.is_rtl(), &cx.words::<DockWords>());
+        if self.bar == ColumnBar::Own && self.shown_arrow().shown() {
+            paint_chevron(ui, self.edge, self.shown_arrow(), true, cx.flow.is_rtl(), &cx.words::<DockWords>());
         }
     }
 
@@ -806,8 +813,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             if let Some(name) = self.anchor(0).and_then(|first| host_key(DividerKind::ColumnEdge(first.clone()))) {
                 node.full_key(name);
             }
-            if self.arrow.shown() {
-                describe_chevron(access, &self.arrow.name(&words, true));
+            if self.shown_arrow().shown() {
+                describe_chevron(access, &self.shown_arrow().name(&words, true));
             }
         }
     }

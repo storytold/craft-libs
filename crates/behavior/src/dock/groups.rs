@@ -30,8 +30,8 @@ pub struct Group<P> {
     /// Only the tab strip shows. `height` is kept for when the group expands again.
     #[serde(default)]
     pub minimized: bool,
-    /// The tab strip is hidden: the shown panel's body takes the whole group, and a mark in its corner shows the strip
-    /// again ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)).
+    /// The saved tab strip state of the expanded group ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)).
+    /// A minimized group shows its strip until it expands again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tabs_hidden: bool,
     /// Preferred height in points, set when the user resizes the group; `None` shares the free

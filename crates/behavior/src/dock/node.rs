@@ -40,8 +40,7 @@ pub enum Node<P> {
         panels: Vec<P>,
         /// Index into `panels` of the selected tab.
         active: usize,
-        /// The tab strip is hidden: the shown panel's body takes the whole group, and a mark in its corner shows
-        /// the strip again ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)).
+        /// The group's saved tab strip state ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tabs_hidden: bool,
     },

@@ -11,10 +11,10 @@ use super::{PanelDrag, PanelKey, PanelTitle, Titles};
 use crate::buttons::IconButton;
 use crate::contract::overlay::Anchor;
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, LeastHeight, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Role, RowAlign, Scroll, SetPosition, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    WordSetCx as _, WrapWidth,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, Focus as _, FooterRegion, Gap, HeaderEdge,
+    HeaderParts, HeaderRegion, LeastHeight, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, Pad, PaintUi,
+    PartsCx, Pointer as _, PopupKind, Props as _, Role, RowAlign, Scroll, SetPosition, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Styled as _, WordSetCx as _, WrapWidth,
 };
 use crate::display::{Elide, Shade, Text};
 use crate::layout_components::{Row, Stack};
@@ -26,7 +26,9 @@ use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
-use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use crate::style::{
+    ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, RuleLook, RuleWidth, Stateful, States, StyleColor, StyleCx, SurfaceKind, TypeRole,
+};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::dock::DockEdge;
 use craft_behavior::{
@@ -319,6 +321,11 @@ struct RoomPress(bool);
 #[derive(Clone, Copy, Default)]
 struct RevealHeld(bool);
 
+/// The id of the tab strip in the group body `body`.
+fn strip_id(body: Id) -> Id {
+    body.with("tab strip")
+}
+
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
 pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
@@ -473,10 +480,9 @@ pub struct DockGroupStyle {
     /// The docking sizes, which the drop zones at the sides of the group's body take.
     #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
-    /// The corner mark of a group whose tab strip is hidden: `accent.indicator`.
-    pub reveal: StyleColor,
-    /// That mark under the pointer: `accent.indicator_hover`.
-    pub reveal_hover: StyleColor,
+    /// The corner mark of a group whose tab strip is hidden: `accent.indicator`, and `accent.indicator_hover` under the
+    /// pointer.
+    pub reveal: Stateful<StyleColor>,
 }
 
 #[derive(Default)]
@@ -820,7 +826,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// Registers the group on `layer`: `panel_at` answers from it, so a floating group wins over a docked one under it, and
     /// its id and panel keys let `open_panel_menu` reach it. The header registers it, and `update` where the hidden
     /// strip leaves the group no header.
-    fn register(&self, ctx: &egui::Context, layer: egui::LayerId) {
+    fn register(&self, ctx: &egui::Context, layer: crate::contract::overlay::LayerKey) {
         if let Some(dock) = self.dock
             && let Some(active) = self
                 .members
@@ -1007,6 +1013,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     fn style(cx: &StyleCx<'_>, _: DockGroupStyleKey<P>) -> DockGroupStyle {
         let sizes = DockSizes::style(cx);
         let accent = &cx.tokens.color.accent;
+        let (mark, mark_hover) = (cx.color(accent.indicator), cx.color(accent.indicator_hover));
         DockGroupStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -1014,8 +1021,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             rule: None,
             header: sizes.strip,
             sizes,
-            reveal: cx.color(accent.indicator),
-            reveal_hover: cx.color(accent.indicator_hover),
+            reveal: Stateful::new(mark).off(States::new(mark, mark_hover, mark_hover, mark)),
         }
     }
 
@@ -1297,8 +1303,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 }
             }
         }
-        if let Some(reveal) = cx.part_if_declared(REVEAL) {
-            let ink = if reveal.hovered { cx.style.reveal_hover } else { cx.style.reveal };
+        if cx.part_if_declared(REVEAL).is_some() {
+            let ink = cx.resolve_part(REVEAL, &cx.style.reveal);
             ui.draw().fill(&PaintShape::Polygon(reveal_mark(cx.rect, cx.flow.is_rtl()).to_vec()), ink);
         }
     }
@@ -1309,12 +1315,15 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.id = cx.core.id;
         focus::mark_pane_boundary(&cx.core.ctx, self.id);
         // The mark goes when the strip shows again, so the key focus it had goes to the tab row.
-        let held = self.tabs_hidden && cx.active_part().is_some_and(|part| part.key == REVEAL);
+        let held = self.tabs_hidden && cx.active_part().is_some_and(|part| REVEAL == part.key);
         let was_held = std::mem::replace(&mut cx.memory::<RevealHeld>().0, held);
         self.take_focus |= was_held && !self.tabs_hidden;
         // The header runs the group's commands. A hidden strip leaves the group none, and its keys and the palette still
         // need them.
         if self.tabs_hidden {
+            // The mark takes the key focus of the strip that this pass hides.
+            let strip = strip_id(sub(self.id, "body"));
+            self.take_focus |= focus::focused_rec(&cx.core.ctx).is_some_and(|rec| rec.stop.id == strip || rec.stop.root == strip);
             self.run_commands(cx);
         }
         if let Some(panel) = self.centered_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
@@ -2222,7 +2231,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     let documents: Vec<PanelKey> = tabs.iter().filter(|tab| tab.document).map(|tab| tab.key).collect();
     // A press on a panel tab leaves key focus where it is, as in Photoshop: the document's keys keep working.
     let mut strip = panel_strip(&env, row.look)
-        .id(row.id.with("tab strip"))
+        .id(strip_id(row.id))
         .keeps_focus()
         .shown(shown_tab(panels, active))
         .tear_off()

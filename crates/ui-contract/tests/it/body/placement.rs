@@ -510,14 +510,16 @@ fn keyboard_size_mode_moves_the_free_edges() {
 /// Size mode needs a free resize edge. Losing it commits the size and clears the mode.
 #[trial]
 fn keyboard_size_mode_needs_an_edge_that_resizes() {
-    for (unusable, movable) in [(ResizeEdges::NONE, false), (ResizeEdges::BOTTOM, false), (ResizeEdges::NONE, true)] {
+    for (unusable, movable, explicit_scope) in
+        [(ResizeEdges::NONE, false, true), (ResizeEdges::BOTTOM, false, true), (ResizeEdges::NONE, true, false), (ResizeEdges::NONE, false, false)]
+    {
         let (edges, shown) = (Cell::new(unusable), Cell::new(Rect::NOTHING));
         let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
         let mut show = |ui: &mut Ui| {
             let overlay =
                 Overlay::popover().place(Place::anchored(Anchor::Rect(ANCHOR), Side::Above, Align::Start)).movable(movable).resize_edges(edges.get());
             let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
-            let props = if movable { props } else { props.command_scope(<WindowCommand as CommandSet>::SCOPE) };
+            let props = if explicit_scope { props.command_scope(<WindowCommand as CommandSet>::SCOPE) } else { props };
             let out = Pane { common: Common::new(), props, log: &log }.id_salt("sized").show(ui, |ui, _| {
                 Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
             });
@@ -546,9 +548,12 @@ fn keyboard_size_mode_needs_an_edge_that_resizes() {
         frames.idle(2, &mut show);
         let reached = phases();
         assert!(reached.contains(&GesturePhase::Update), "the arrow resizes the layer that resizes: {reached:?}");
+        let resized = log.borrow().iter().rev().find(|change| change.phase == GesturePhase::Update).expect("the resize update").rect;
         edges.set(unusable);
         frames.idle(2, &mut show);
-        assert_eq!(phases().last(), Some(&GesturePhase::Commit), "the mode ends with the size it reached");
+        let committed = *log.borrow().last().expect("the final placement");
+        assert_eq!(committed.phase, GesturePhase::Commit, "losing the edge ends Size mode");
+        assert_eq!(committed.rect, resized, "the commit keeps the rect reached by the arrow");
         let ended = phases().len();
         frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
         frames.idle(2, &mut show);

@@ -387,7 +387,7 @@ struct AreaMemory<P> {
     window_floor: u64,
     /// The group that last held key focus, by the panel it showed: the current group when the host names none.
     focused: Option<P>,
-    /// The anchors of floating groups drawn by the host in the last pass.
+    /// The anchors of groups drawn by the host in the last pass.
     host_groups: HashSet<PanelKey>,
     /// How many passes ran each memoized column, by its first panel ([`Report::columns_ran`]). A stepped column's kept
     /// height ([`Pass::stepped_key`]) follows its own count, so the column is measured again after a run that may have
@@ -412,6 +412,8 @@ struct Moving<P> {
     id: GestureId,
     window: u64,
     rect: Rect,
+    /// The rect size reported at the start, before the first keyboard step.
+    began_size: Vec2,
     edge: Option<DockEdge>,
     /// The workspace the gesture began with.
     start: Arc<Workspace<P>>,
@@ -2404,9 +2406,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     if started.as_ref().is_some_and(|moving| !prune.floating || !layout.floating.iter().any(|window| window.id == moving.window)) {
         memory.moving = None;
     }
-    let first_window_group = pass.report.shown.len();
     let moved = if prune.floating { pass.windows(ui, body, &open, &mut memory.moving) } else { None };
-    let host_groups = pass.report.shown[first_window_group..].iter().filter(|group| group.id.is_none()).map(|group| group.anchor).collect();
+    let host_groups = pass.report.shown.iter().filter(|group| group.id.is_none()).map(|group| group.anchor).collect();
     if let Some(removed) = started.filter(|_| memory.moving.is_none()) {
         // A window the host hid or moved to an OS window goes back to where its gesture began. A closed one is gone.
         let (cancel, restores) = removed_window(edit.landed().unwrap_or(current), &removed, &shown_width);
@@ -2433,25 +2434,23 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let (ended, resized) = split_followed(&mut memory, followed, edit.landed().unwrap_or(current), judge);
     edit.extend(ended);
     geometry.extend(resized);
-    // A held window loses its grips before they can report the release.
-    let lost_grips = model.locked
-        && config.lock_holds_sizes
-        && moved.is_none()
-        && memory.moving.as_ref().and_then(|held| held.last.as_ref()).is_some_and(|last| matches!(last.change.kind, PlacementKind::Size(_)));
-    let (changes, untouched) = window_change(&mut memory, moved, followed || lost_grips, edit.landed().unwrap_or(current));
+    let (changes, untouched) = window_change(&mut memory, moved, followed, edit.landed().unwrap_or(current));
     edit.extend(untouched.map(|id| EditEvent::cancel(id, CancelReason::Unchanged, None)));
     for moved in changes.into_iter().flatten() {
         let base = Arc::clone(edit.landed().unwrap_or(current));
         // A cancel takes back the size an earlier pass of the gesture set.
         let sized = moved.size.clone().or_else(|| memory.moving.as_ref().and_then(|held| held.sized_in(&base)));
         let told = memory.moving.as_ref().and_then(|held| held.told_of(&moved.panel));
-        // A pointer resize can change the rect even when the lock forbids moving the window.
+        // A resize can change the rect even when the lock forbids moving the window.
+        let resizes = matches!(moved.change.kind, PlacementKind::Size(_))
+            || (moved.change.kind == PlacementKind::Keyboard
+                && memory.moving.as_ref().is_some_and(|held| {
+                    base.layout().floating.iter().any(|window| window.id == held.window && window.contains(&moved.panel))
+                        && ((moved.change.rect.size() - held.began_size).abs().max_elem() > 0.5
+                            || matches!(moved.size, Some(Action::ResizeIconic { .. })))
+                }));
         let policy = |panel: &P| {
-            if model.locked && matches!(moved.change.kind, PlacementKind::Size(_)) {
-                panel_specs.permissions(panel)
-            } else {
-                rights.get(panel).copied().unwrap_or(Permissions::ALL)
-            }
+            if model.locked && resizes { panel_specs.permissions(panel) } else { rights.get(panel).copied().unwrap_or(Permissions::ALL) }
         };
         let events = window_edit(ctx, &base, (&policy, model.locked), &mut memory.moving, &moved, Arc::clone(&label));
         let events: EditEvents<Arc<Workspace<P>>> = events.into_iter().filter_map(judge).collect();
@@ -3030,8 +3029,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// [`Self::run`] with floats going in `space`.
     fn run_in(&mut self, panel: &P, command: DockCommands, source: Option<Vec2>, space: &FloatSpace<P>) {
         let scene = self.scene;
-        if command == DockCommands::HideTabs && scene.tabs_hidden(panel).is_none() {
-            return;
+        if command == DockCommands::HideTabs {
+            let host_drawn =
+                scene.layout.place(panel).and_then(|place| scene.layout.group(&place)).and_then(|group| group.panels.first()).is_some_and(|anchor| {
+                    let key = PanelKey::of(anchor);
+                    self.report
+                        .shown
+                        .iter()
+                        .rev()
+                        .find(|group| group.anchor == key)
+                        .map_or_else(|| scene.host_groups.contains(&key), |group| group.id.is_none())
+                });
+            if host_drawn || scene.tabs_hidden(panel).is_none() {
+                return;
+            }
         }
         let permissions = |panel: &P| scene.permissions(panel);
         // The area's permissions are narrowed for a locked workspace already.
@@ -5829,7 +5840,9 @@ fn window_edit<P: Clone + Eq + Hash>(
     if begins {
         let id = crate::runtime::edit::next_gesture_id(ctx);
         let start = Arc::clone(current);
-        *moving = Some(Moving { id, window: window.id, rect: window.rect, edge: window.edge, start, sized: None, told: None, last: None });
+        let began_size = if phase == GesturePhase::Begin { moved.change.rect.size() } else { window.rect.size() };
+        *moving =
+            Some(Moving { id, window: window.id, rect: window.rect, began_size, edge: window.edge, start, sized: None, told: None, last: None });
         events.push(EditEvent::begin(id, Mixed::Same(Arc::clone(current)), Arc::clone(&label), None));
     }
     let Some(held) = moving.as_mut().filter(|held| held.window == window.id) else {

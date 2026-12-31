@@ -176,7 +176,7 @@ fn a_held_divider_takes_no_keys_and_no_value() {
 /// edge then holds its width.
 #[trial]
 fn the_panels_work_while_the_lock_holds_the_sizes() {
-    let widths = [false, true].map(|holds| {
+    let heights = [false, true].map(|holds| {
         let mut bed = bed(true, holds);
         let tab = bed.fixture.by_label(&format!("Panel {BEHIND}")).expect("the tab behind");
         bed.fixture.click(&tab).settle();
@@ -187,13 +187,17 @@ fn the_panels_work_while_the_lock_holds_the_sizes() {
         bed.fixture.click(&icon).settle();
         let before = bed.flyout.get();
         assert!(before.is_positive(), "holds {holds}: the icon opens the flyout");
-        // The flyout opens to the left of the end dock, so its free edge is at the left of its body.
-        bed.fixture.drag_at(Pos2::new(before.left(), before.center().y), Vec2::new(-60.0, 0.0)).settle();
-        (before.width(), bed.flyout.get().width())
+        let group = |bed: &Bed| {
+            let body = bed.flyout.get().center();
+            bed.fixture.by_role(Role::TAB_PANEL).into_iter().map(|group| group.rect).find(|rect| rect.contains(body)).expect("the flyout's group")
+        };
+        let before = group(&bed);
+        bed.fixture.drag_at(Pos2::new(before.center().x, before.bottom()), Vec2::new(0.0, 60.0)).settle();
+        (before.height(), group(&bed).height())
     });
-    let [(free, dragged), (held, kept)] = widths;
+    let [(free, dragged), (held, kept)] = heights;
     assert!(dragged > free + 20.0, "the flyout's edge resizes it without the option: {free} to {dragged}");
-    assert!((held - kept).abs() < 0.5, "the held flyout keeps its width: {held} to {kept}");
+    assert!((held - kept).abs() < 0.5, "the held flyout keeps its height: {held} to {kept}");
 }
 
 fn middle_divider(fixture: &Fixture) -> Target {
@@ -210,7 +214,7 @@ fn a_lock_in_the_middle_of_a_drag_stops_the_divider() {
     let (held, locks, specs) = (Rc::clone(&workspace), Rc::clone(&locked), Tracked::new(Numbered));
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
-        let mut bodies = Bodies { flyout: Rc::default() };
+        let mut bodies = Bodies { flyout: Rc::new(Cell::new(Rect::NOTHING)) };
         let area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut bodies, DockConfig::default().lock_holds_sizes(true));
         let area = if locks.get() { area.locked() } else { area };
         area.show(ui);
@@ -253,13 +257,14 @@ fn a_lock_that_holds_sizes_commits_a_floating_resize() {
     let further = grip + by * 2.0;
     locked.set(true);
     bed.fixture.frame(vec![pointer::moved(further)]).settle();
-    assert!(bed.grips.borrow().is_empty(), "the lock removes the grips");
     assert!(matches!(bed.edits.borrow().last(), Some(EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. })
         if *ended == id && *before == start && after.layout() == reached.layout()));
     assert_eq!(bed.workspace.borrow().layout(), reached.layout(), "the commit keeps the size reached");
     bed.edits.borrow_mut().clear();
 
+    // The grip under the press stays until the release.
     bed.fixture.release_at(further).settle();
+    assert!(bed.grips.borrow().is_empty(), "the lock removes the grips");
     assert!(bed.edits.borrow().is_empty(), "the release adds no edit");
     assert_eq!(bed.workspace.borrow().layout(), reached.layout(), "the size stays committed");
 }
@@ -280,6 +285,47 @@ fn a_window_move_released_under_a_lock_leaves_its_position() {
         assert_eq!(*bed.workspace.borrow().layout(), start, "the lock keeps the window's position with holds={holds}");
         assert!(bed.move_band.get().is_some_and(|at| at.distance(band) < 1.0), "the window shows at its saved position");
         assert!(!bed.placed.get(), "the dock reports no placement with holds={holds}");
+    }
+}
+
+#[trial]
+fn a_lock_holding_sizes_keeps_a_keyboard_resize_and_refuses_a_keyboard_move() {
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for command in [WindowCommand::Size, WindowCommand::Move] {
+        let locked = Rc::new(Cell::new(false));
+        let mut bed = bed_with_lock(Rc::clone(&locked), true, EditPolicy::OnCommit);
+        let tab = bed.fixture.by_label(&format!("Panel {FLOATING}")).expect("the floating window's tab");
+        bed.fixture.access(AccessActionKind::Focus, &tab).settle();
+        let start = bed.workspace.borrow().layout().floating[0].rect;
+        bed.edits.borrow_mut().clear();
+        assert!(fire(bed.fixture.ctx(), command, FireSource::Menu), "the window accepts {command:?}");
+        bed.fixture.idle(2).key(Key::ArrowRight, Modifiers::SHIFT).settle();
+        let reached = bed
+            .edits
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                EditEvent::Update { value, .. } => Some(value.layout().floating[0].rect),
+                _ => None,
+            })
+            .expect("the arrow changes the window's rect");
+        assert_ne!(reached, start);
+        assert_eq!(bed.workspace.borrow().layout().floating[0].rect, start, "the binding waits for the commit");
+
+        locked.set(true);
+        bed.fixture.settle();
+        if command == WindowCommand::Size {
+            assert!(reached.width() > start.width());
+            assert!(matches!(bed.edits.borrow().last(), Some(EditEvent::Commit { .. })));
+            assert_eq!(bed.workspace.borrow().layout().floating[0].rect, reached);
+        } else {
+            assert_eq!(reached.size(), start.size());
+            bed.fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(matches!(bed.edits.borrow().last(), Some(EditEvent::Cancel { .. })));
+            assert_eq!(bed.workspace.borrow().layout().floating[0].rect, start);
+        }
     }
 }
 
