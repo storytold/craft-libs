@@ -166,6 +166,16 @@ impl Component for ListRow<'_> {
                     tone => toned(tone),
                 },
             ),
+            reason: {
+                let shade = c(text.muted);
+                let mut reason = row_ink_of(cx, shade, form);
+                reason.off.disabled = shade;
+                // a chosen option keeps its paired ink on its fill, where the muted shade is not read
+                if let Some(on) = reason.on.as_mut().filter(|_| form != RowForm::Option) {
+                    on.disabled = shade;
+                }
+                reason
+            },
             cell: TextLook::new(role, text_ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 

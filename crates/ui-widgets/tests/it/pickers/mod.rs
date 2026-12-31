@@ -11,6 +11,7 @@ pub(crate) mod select_list;
 pub(crate) mod select_measure;
 pub(crate) mod select_mixed;
 pub(crate) mod select_named;
+pub(crate) mod select_reasons;
 pub(crate) mod select_recording;
 pub(crate) mod select_shortcut;
 pub(crate) mod select_steps;

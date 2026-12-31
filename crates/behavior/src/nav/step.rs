@@ -85,6 +85,10 @@ pub trait NavOutline {
     fn is_section(&self, at: usize) -> bool;
     /// Whether the position can take the lead.
     fn enabled(&self, at: usize) -> bool;
+    /// Whether a move can stop on the position: by default where it can take the lead.
+    fn stands(&self, at: usize) -> bool {
+        self.enabled(at)
+    }
 
     /// `RaggedGrid`: the number of positions in `row`; rows hold consecutive positions. `None` past the last row.
     fn row_len(&self, _row: usize) -> Option<usize> {
@@ -259,7 +263,7 @@ fn first_move(outline: &dyn NavOutline, state: &mut NavState, mv: NavMove, mods:
 }
 
 fn selectable(outline: &dyn NavOutline, at: usize) -> bool {
-    outline.enabled(at) && !outline.is_section(at)
+    outline.stands(at) && !outline.is_section(at)
 }
 
 fn first_enabled(outline: &dyn NavOutline) -> Option<usize> {

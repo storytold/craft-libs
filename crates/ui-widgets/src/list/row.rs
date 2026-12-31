@@ -565,6 +565,9 @@ pub struct ListRow<'a> {
     /// the row is no taller than with exactly that many lines. A screen reader reads all of the text.
     #[prop(quantity = "count")]
     pub(super) line_limit: Option<u8>,
+    /// `lines` keep the muted ink on a disabled row: they say why it is disabled, and are read while the label is grey.
+    #[prop(flag)]
+    pub(super) lines_readable: bool,
     /// The colour from data that inks a part of the row. It is no style key (`DataColor` has no `Eq` or `Hash`): the
     /// part's ink is resolved where the row paints it.
     pub(super) hue: Option<(crate::style::Hue, HueTarget)>,
@@ -849,6 +852,7 @@ impl<'a> ListRow<'a> {
             detail_after: false,
             lines: None,
             line_limit: None,
+            lines_readable: false,
             hue: None,
             document: None,
             progress: None,

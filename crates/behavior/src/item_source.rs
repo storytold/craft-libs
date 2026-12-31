@@ -94,6 +94,12 @@ pub trait DisplayOrder<K> {
         true
     }
 
+    /// Whether the keys can move the lead to entry `at`. An entry that takes the lead always can; a disabled one that
+    /// says so too is read out and shows why it is disabled, and still takes no press, pick or activation.
+    fn stands(&self, at: usize) -> bool {
+        self.enabled(at)
+    }
+
     /// The text type-ahead matches entry `at` against.
     fn text(&self, _at: usize) -> Option<Cow<'_, str>> {
         None
@@ -220,6 +226,10 @@ impl<K> NavOutline for Outline<'_, K> {
 
     fn enabled(&self, at: usize) -> bool {
         self.order.enabled(at) && self.layout.is_none_or(|layout| layout.shown(at))
+    }
+
+    fn stands(&self, at: usize) -> bool {
+        self.order.stands(at) && self.layout.is_none_or(|layout| layout.shown(at))
     }
 
     fn row_len(&self, row: usize) -> Option<usize> {
