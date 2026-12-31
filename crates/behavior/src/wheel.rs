@@ -1547,7 +1547,11 @@ mod tests {
             ),
             (
                 "a notch from an unknown device ends a zoom's hold on its keys",
-                vec![(0.0, Start, Unknown, point, KEY, KEY), (0.01, Move, Unknown, WheelUnit::Line, NONE, NONE)],
+                vec![
+                    (0.0, Start, Unknown, point, KEY, KEY),
+                    (0.01, Move, Unknown, WheelUnit::Line, NONE, NONE),
+                    (0.01, Move, Unknown, point, NONE, NONE),
+                ],
             ),
             (
                 "fingers laid down before they move count with the keys held as they move",
