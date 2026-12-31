@@ -306,6 +306,7 @@ craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
 craft-native-crash = { workspace = true, optional = true }
+craft-odp = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -887,6 +888,8 @@ objects = ["dep:craft-objects"]
 
 odf = ["dep:craft-odf"]
 odf-text = ["odf", "craft-odf/text"]
+
+odp = ["dep:craft-odp"]
 
 ods = ["dep:craft-ods"]
 ods-test-support = ["ods", "craft-ods/test-support"]

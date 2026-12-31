@@ -1,0 +1,26 @@
+[package]
+name = "craft-odp"
+description = "OpenDocument presentations (.odp, .otp, .fodp): slides, master pages, text, shapes, pictures, tables, charts, transitions and animations, read into and written from the craft-pptx model, on craft-odf."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-drawingml = { workspace = true }
+craft-odf = { workspace = true }
+craft-pptx = { workspace = true }
+craft-xml = { workspace = true }
+kurbo = { workspace = true }
+log = "0.4"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-media-testkit = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# The tests build packages, hostile ones included, by hand.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

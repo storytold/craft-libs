@@ -341,6 +341,8 @@ pub use craft_nightly as nightly;
 pub use craft_objects as objects;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
+#[cfg(feature = "odp")]
+pub use craft_odp as odp;
 #[cfg(feature = "ods")]
 pub use craft_ods as ods;
 #[cfg(feature = "offcrypto")]

@@ -54,6 +54,13 @@ generated JPEG, and test-authored lock attributes. It is licensed MIT OR
 Apache-2.0 with this repository. The fixture SHA-256 is
 `eb76b6c2c6edb741e34e5709998d1d14f7d1efadf67ca741b1124ab1d606d165`.
 
+## OpenDocument presentations
+
+`crates/odp` (`craft-odp`) comes from DeckCraft's `.odp` reader and writer, storytold/deckcraft
+`crates/pptx/src/{odp,odp_write,odp_chart,odp_fx}.rs`, by @NikitkaRa and @hikashop-nicolas in [DeckCraft #3308](https://github.com/storytold/deckcraft/pull/3308),
+with the inheritance rules of `crates/model/src/resolve.rs` by the DeckCraft contributors, licensed
+MIT OR Apache-2.0 like this repository. It was moved onto `craft-pptx`'s model.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
@@ -193,6 +200,7 @@ and the exact transfer revision are recorded in each vendored crate's SOURCE.jso
 | `crates/image-codecs/src/codecs/xpm/x11_colors.rs` | X.Org Foundation and X11 contributors (X11 `rgb.txt` colour names and values, normalised into a lookup table) | <https://cgit.freedesktop.org/xorg/app/rgb/tree/rgb.txt>, via [PhotoCraft `crates/codecs`](https://github.com/storytold/photocraft/tree/5000240c6/crates/codecs/src/codecs/xpm) | MIT (X.Org app/rgb) |
 | `crates/raster-codecs/src/xpm/x11_colors.rs` | X.Org Foundation and X11 contributors (X11 `rgb.txt` colour names and values, normalised into a lookup table) | <https://cgit.freedesktop.org/xorg/app/rgb/tree/rgb.txt>, via [PhotoCraft `crates/codecs`](https://github.com/storytold/photocraft/tree/63b641b55e54bf8f5c83efd977fdb16a2c255431/crates/codecs/src/codecs/xpm) | MIT (X.Org app/rgb) |
 | `crates/psd/tests/fixtures/atn/*.atn` (seven synthetic action sets, encoded field by field; `crates/psd/tests/fixtures/atn/README.md`) | PhotoCraft contributors | [PhotoCraft `crates/psd/tests/fixtures/atn`](https://github.com/storytold/photocraft/tree/63b641b55e54bf8f5c83efd977fdb16a2c255431/crates/psd/tests/fixtures/atn) | MIT OR Apache-2.0 |
+| `crates/odp/tests/fixtures/` | craft-libs contributors (original work: `source.fodp` is written by hand; `make.sh` in that folder opens it in LibreOffice 26.2.3 as a separate process and saves `harbour.odp` and `harbour.fodp`; no third-party text, pictures, fonts or templates) | this repository | MIT OR Apache-2.0 |
 | `crates/lottie/tests/fixtures/` | EffectCraft contributors (original work: four hand-written Lottie JSON documents, written from the public Lottie format description; not exported from any Adobe product or third-party file) | [EffectCraft `crates/lottie/tests/fixtures`](https://github.com/storytold/effectcraft/tree/e18f48fb/crates/lottie/tests/fixtures) | MIT OR Apache-2.0 |
 | `crates/i18n-build/tests/fixture/` | craft-libs contributors (original work: nine hand-written catalogs of a few common interface words, in craft-i18n's catalog format; not copied from craft-i18n or any app) | this repository | MIT OR Apache-2.0 |
 | `crates/pkcs7/tests/data/` | PdfCraft contributors (original work: throw-away test keys and certificates made with OpenSSL 3 for these tests, as seven PKCS #12 files with the password `test` and two PEM certificates; they protect nothing; commands in `crates/pkcs7/tests/data/README.md`) | [PdfCraft `crates/sign/tests/data`](https://github.com/storytold/pdfcraft/tree/1d7a9f9f/crates/sign/tests/data) | MIT OR Apache-2.0 |
