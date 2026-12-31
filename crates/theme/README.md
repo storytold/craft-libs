@@ -55,7 +55,7 @@ halo (3, high contrast 4.5); overlay strokes on their halo and the marquee on it
 contrast 4.5); and the channel colours a curve editor draws (`data.red`, `data.green`, `data.blue`,
 `data.cyan`, `data.magenta`, `data.yellow`) on `surface.sunken` (3, high contrast 4.5). Panel edges (`line.border`),
 dividers (`line.divider`), and the edges of fields and selects (`line.control_edge`) have a rule in High contrast only
-(3). Hover, pressed, knob faces and row selection fills have none, and
+(3), except for `line.control_edge` with distinct controls (below). Hover, pressed, knob faces and row selection fills have none, and
 neither have guide and smart-guide colours, which are the user's choice, nor `overlay.line`, the
 bare accent line of boxes, paths and meshes on the canvas. In standard contrast an unpinned colour is moved to the minimum and
 a failing pin is kept and reported, with every component pair it makes fail; in high contrast every colour is fixed, pins included.

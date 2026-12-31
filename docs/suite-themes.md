@@ -141,13 +141,13 @@ High contrast moves pinned values toward every minimum below. When no single col
 | Boundaries: `line.border` and `line.divider` (panel edges and dividers) on the background, the panel, the chrome and the bars a theme sets; `line.control_edge` (the edge of fields and selects) on the control surfaces, the chrome and the bars a theme sets | 0 (listed, never warned) | 3 |
 
 An app section with distinct controls holds `line.control_edge` to 3:1 in Standard and 4.5:1 in High on the control surfaces.
-A select with a field look uses `line.control_edge` when closed, and the open menu uses `line.border` or the bevel of a bevel theme.
+In a flat theme, `line.control_edge` is the edge of a field or a select with a field look while it has no focus, and `line.border` is the edge of the open menu.
 
 Component styles in `craft-ui` derive their state fills from these tokens. In high contrast a selected or on state is identifiable (WCAG 1.4.11): a fill, an edge or a mark reaches 4.5 on what it sits on. Where a fill carries the state alone, it moves along OKLCH lightness to the nearest step that does, with its text still readable on it (`craft_theme::Identify`, `identifiable_outline`). The hover fill of a list row stays at least 1.12:1 from the rest surface and from the selected fill (`visible_hover`), so the mouse cue always shows. Standard contrast keeps the theme's own fills and has no minimum for these cues.
 
-Hover and pressed have no rule, and panel edges, dividers, and disabled text have none in Standard.
-Control edges have no rule in Standard except with distinct controls. Without a rule, these tokens keep their derived
-or pinned values. So do the guide colors and `overlay.line`, the bare accent
+Hover and pressed have no minimum of their own: High contrast moves them only where the text on them cannot reach 7. Panel
+edges, dividers and disabled text have no rule in Standard, and control edges have one there only with distinct controls.
+Without a rule, these tokens keep their derived or pinned values. So do the guide colors and `overlay.line`, the bare accent
 line of a transform box, path outlines, a pen draft and warp boundaries, and `overlay.ghost`, the
 draft a drag shows before it commits (a shape being drawn, moved layers), which follows
 `overlay.line` unless a theme pins it: a bare line on an image can't promise a ratio. A pinned

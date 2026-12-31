@@ -76,13 +76,18 @@ fn each_header_menu_is_named_after_its_title() {
 fn a_corner_title_row_names_its_heading_and_menu_from_spoken() {
     use craft_ui::contract::Show as _;
     use craft_ui::sections::{HeaderAction, TitleActionLook, TitleRow};
-    let mut fixture = Fixture::new(|ui| {
-        TitleRow::new("").spoken("Properties").action_look(TitleActionLook::Corner).actions([HeaderAction::Menu]).show(ui);
-    });
-    fixture.settle();
-    let tree = fixture.tree();
-    assert!(fixture.by_role(Role::HEADING).iter().any(|heading| tree.name_of(heading.node) == Some("Properties")));
-    assert!(fixture.by_role(Role::BUTTON).iter().any(|button| tree.name_of(button.node) == Some("Properties menu")));
+    for key in [None, Some(std::sync::Arc::from("test.menu"))] {
+        let keyed = key.is_some();
+        let mut fixture = Fixture::new(move |ui| {
+            let row = TitleRow::new("").spoken("Properties").action_look(TitleActionLook::Corner).actions([HeaderAction::Menu]);
+            row.menu_key(key.clone()).show(ui);
+        });
+        fixture.settle();
+        let tree = fixture.tree();
+        assert!(fixture.by_role(Role::HEADING).iter().any(|heading| tree.name_of(heading.node) == Some("Properties")));
+        let named = fixture.by_role(Role::BUTTON).iter().any(|button| tree.name_of(button.node) == Some("Properties menu"));
+        assert!(named, "with a menu key: {keyed}");
+    }
 }
 
 #[trial]

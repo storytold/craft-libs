@@ -1060,14 +1060,18 @@ impl Component for TitleRow<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         access.level(self.level);
-        if let Some(spoken) = self.spoken_name(&cx.env) {
+        let spoken = self.spoken_name(&cx.env);
+        if let Some(spoken) = &spoken {
             access.name(Name::Text(spoken.as_str().to_owned()));
         }
         if let (Lead::Disclosure, Some(key)) = (self.lead(), &self.lead_key) {
             access.node(LEAD, Role::BUTTON).full_key(key.clone());
         }
         if let (Some(at), Some(key)) = (self.actions.iter().position(|action| *action == HeaderAction::Menu), &self.menu_key) {
-            access.node(ACTION.at(at as u64), Role::BUTTON).full_key(key.clone());
+            let title = spoken.as_ref().map_or(cx.resolved.label, Label::as_str);
+            let node = access.node(ACTION.at(at as u64), Role::BUTTON);
+            node.name = Name::Text(cx.words::<SectionWords>().menu_of(title));
+            node.full_key(key.clone());
         }
         if let Some(note) = &self.note {
             access.description(format!("\u{b7} {}", note.as_str()));
