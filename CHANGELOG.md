@@ -5436,6 +5436,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `craft_win32::picture_window` opens the Windows window, and its `testing` feature adds
   `screen_color`, which reads a pixel of the screen.
 
+### craft-ui-contract: the buttons in a dock group's header show their focus ring
+
+- The focus ring of a container's own part (a dock group's drag band, Float, collapse and Panel Menu buttons) is drawn
+  over the container's content. The header's band covered it, so Tab reached these buttons with no ring to see. The
+  same holds for a dock's dividers, its column arrows and the icons of a collapsed column.
+
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 
 - In a list, a table or a tile grid that renames in place, Shift+Enter commits the name and leaves the field open with
