@@ -16,6 +16,7 @@ craft_ui::words! {
         /// The field above the effect list that holds the layer's name.
         name: "layerStyle.name" = "Name";
         styles: "layerStyle.styles" = "Styles";
+        styles_tip: "layerStyle.stylesTip" = "Choose a preset style for this layer.";
         blending_options: "layerStyle.blendingOptions" = "Blending Options";
         bevel_emboss: "layerStyle.effectBevelEmboss" = "Bevel & Emboss";
         stroke: "layerStyle.effectStroke" = "Stroke";
