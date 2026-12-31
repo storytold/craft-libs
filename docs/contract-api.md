@@ -267,6 +267,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::WheelEase`: re-export of `craft_behavior::wheel::WheelEase`.
 - `craft_behavior::WheelFocus`: re-export of `craft_behavior::wheel::WheelFocus`.
 - `craft_behavior::WheelGesture`: re-export of `craft_behavior::wheel::WheelGesture`.
+- `craft_behavior::WheelMods`: re-export of `craft_behavior::wheel::WheelMods`.
 - `craft_behavior::WheelNotch`: re-export of `craft_behavior::wheel::WheelNotch`.
 - `craft_behavior::WheelPhase`: re-export of `craft_behavior::wheel::WheelPhase`.
 - `craft_behavior::WheelRoom`: re-export of `craft_behavior::wheel::WheelRoom`.
@@ -2129,6 +2130,8 @@ Wheel gesture values, as craft-behavior's copy of egui's types so the wheel spli
 - `craft_behavior::wheel::WheelGesture`: `pub struct WheelGesture<O> { pub owner: Option<O>, pub last: f64 }`. A wheel gesture: events closer than [`GESTURE_GAP`] seconds, or inside one device phase. `owner` is `None` while no taker took it. [`split`] keeps it across events; its caller calls [`WheelGesture::end`] before each split.
   - `pub fn runs(&self, now: f64) -> bool`. Whether an event at `now` continues the gesture: one is open, the device has not ended it and the gap since its last event is shorter than [`GESTURE_GAP`].
   - `pub fn end(&mut self, now: f64) -> Option<O>`. Closes the gesture once `now - last` reaches [`GESTURE_GAP`], or at once after a device end, and returns the owner it had.
+- `craft_behavior::wheel::WheelMods`: `pub struct WheelMods<M>`. The modifiers each wheel event counts with, so a key pressed or let go while a finger scroll runs neither turns the scroll into a zoom nor the zoom into a scroll.
+  - `pub fn read(&mut self, phase: WheelPhase, source: WheelSource, unit: WheelUnit, held: M, now: f64) -> M`. The modifiers a wheel event in `phase` from `source`, in `unit`, at `now` seconds counts with; `held` are the modifiers the event reports.
 - `craft_behavior::wheel::WheelNotch`: `pub enum WheelNotch { Points(f32), ViewShare(f32) }`. The distance one wheel line scrolls a taker.
   - `pub const DEFAULT: WheelNotch`. The distance of a taker that states none.
   - `pub fn points(self, extent: f32) -> f32`. The notch in points, for a taker whose view is `extent` points along the axis.
