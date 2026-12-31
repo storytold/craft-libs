@@ -147,6 +147,7 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     }
     p.extend([T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::LineFocus, bg, 3.0, 4.5)));
     p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentIndicator, bg, 3.0, 4.5)));
+    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome].map(|bg| (T::LineControlEdge, bg, 0.0, 3.0)));
     p
 }
 
@@ -380,6 +381,71 @@ fn each_bar_follows_the_chrome_until_a_theme_sets_it() {
                 }
             }
         }
+    }
+}
+
+/// The edge of a field or a pop-up menu reaches 3:1 in high contrast on the surfaces controls sit on and on a bar the theme
+/// sets, in every built-in theme and mode. Standard keeps the edge the theme pins.
+#[test]
+fn high_contrast_strengthens_the_edges_of_controls() {
+    let surfaces = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome, T::SurfaceOptionsBar];
+    let mut faint = 0;
+    for def in crate::builtins() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let high = resolve(def, app(mode, Contrast::High), None);
+            let standard = resolve(def, app(mode, Contrast::Standard), None).tokens;
+            let worst =
+                |t: &crate::Tokens| surfaces.map(|bg| contrast_ratio(t.color(T::LineControlEdge), t.color(bg))).into_iter().fold(21.0, f64::min);
+            assert!(worst(&high.tokens) >= 3.0, "{} {mode:?}: {}", def.name, worst(&high.tokens));
+            faint += usize::from(worst(&standard) < 3.0);
+            if let Some(&pin) = def.pins.get(high.variant_used).colors.get(&T::LineControlEdge) {
+                assert_eq!(standard.color(T::LineControlEdge), pin, "{} {mode:?}: Standard keeps the pin", def.name);
+            }
+        }
+    }
+    assert!(faint > 0, "a built-in theme has a fainter edge in Standard contrast");
+
+    // A bar much lighter than the panels: an edge that only fits one of them is not enough.
+    let mut def = grey_blue();
+    let black = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome, T::LineControlEdge].map(|t| (t, Rgba::BLACK));
+    def.pins.dark = black.into_iter().chain([(T::SurfaceOptionsBar, hex("#777777"))]).collect();
+    let tokens = resolve(&def, app(Mode::Dark, Contrast::High), None).tokens;
+    for bg in surfaces {
+        let ratio = contrast_ratio(tokens.color(T::LineControlEdge), tokens.color(bg));
+        assert!(ratio >= 3.0, "{} beside a light bar: {ratio}", bg.path());
+    }
+}
+
+/// An app section with distinct controls keeps its 4.5:1 edge on the control surfaces in high contrast beside a bar of another shade.
+#[test]
+fn a_bar_never_weakens_the_edges_of_distinct_controls() {
+    use crate::values::ControlDerivation;
+    let id = AppId::parse("test-app").unwrap();
+    for (surfaces, bar, edge) in [("#000000", "#d7d7d7", "#000000"), ("#888888", "#5f5f5f", "#dddddd")] {
+        let mut def = grey_blue();
+        let controls = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome].map(|t| (t, hex(surfaces)));
+        def.pins.dark = controls.into_iter().chain([(T::SurfaceOptionsBar, hex(bar)), (T::LineControlEdge, hex(edge))]).collect();
+        def.apps.insert(id.clone(), AppOverrides { controls: ControlDerivation::Distinct, ..AppOverrides::default() });
+        let tokens = resolve(&def, app(Mode::Dark, Contrast::High), Some(&id)).tokens;
+        let on = |bg: T| contrast_ratio(tokens.color(T::LineControlEdge), tokens.color(bg));
+        for bg in CONTROL_BGS {
+            assert!(on(bg) >= 4.5, "{} beside {bar}: {}", bg.path(), on(bg));
+        }
+        assert!(on(T::SurfaceOptionsBar) >= 3.0, "the bar {bar}: {}", on(T::SurfaceOptionsBar));
+    }
+}
+
+/// A user's accent leaves the pinned edges of panels and controls as they are in Standard contrast, also where a bar takes
+/// the accent.
+#[test]
+fn an_accent_on_a_bar_keeps_the_pinned_edges() {
+    let edges = [(T::LineBorder, hex("#4b4f58")), (T::LineDivider, hex("#44484f")), (T::LineControlEdge, hex("#50545e"))];
+    let mut def = grey_blue();
+    def.pins.dark = Pins::from_iter(edges);
+    def.pins.dark.refs.insert(T::SurfaceOptionsBar, T::AccentIndicator);
+    let tokens = resolve(&def.with_accent(hex("#128030")), app(Mode::Dark, Contrast::Standard), None).tokens;
+    for (edge, pin) in edges {
+        assert_eq!(tokens.color(edge), pin, "{}", edge.path());
     }
 }
 

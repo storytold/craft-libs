@@ -138,11 +138,12 @@ High contrast meets every minimum below: it moves pinned values that miss one. S
 | `line.focus` on the surfaces; `accent.indicator` on the control surfaces (panel, raised, sunken: checked and selected marks); `text.on_accent_indicator` (the check, dash and dot marks, graphics rather than text) on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`; `line.mark` (slider marks and ticks, the badge ring) on the control surfaces, `state.hover` and `state.pressed`; `overlay.stroke`, `overlay.cursor` and `overlay.caret` (the text caret of an editor on the canvas, which follows `overlay.stroke` unless a theme pins it) on `overlay.halo` over black and over white | 3 | 4.5 |
 | State cues: `accent.border` (the outline of a selected or on control) on the control surfaces; `overlay.handle_stroke` on `overlay.handle_fill` (a selected anchor against a hollow one); the data channel colours (`data.red` ... `data.yellow`) on `surface.sunken` (a curve editor's plot) | 0 (listed, never warned) | 4.5 |
 | The thumb of a canvas scroll bar (`text.faint`, `text.muted`) on its track (`surface.chrome`) | 0 (listed, never warned) | 3 |
+| Boundaries: `line.border` and `line.divider` (panel edges and dividers) on the background, the panel, the chrome and the bars a theme sets; `line.control_edge` (the edge of a field or a pop-up menu) on the control surfaces, the chrome and the bars a theme sets | 0 (listed, never warned) | 3 |
 
 Component styles in `craft-ui` derive their state fills from these tokens. In high contrast a selected or on state is identifiable (WCAG 1.4.11): a fill, an edge or a mark reaches 4.5 on what it sits on. Where a fill carries the state alone, it moves along OKLCH lightness to the nearest step that does, with its text still readable on it (`craft_theme::Identify`, `identifiable_outline`). The hover fill of a list row stays at least 1.12:1 from the rest surface and from the selected fill (`visible_hover`), so the mouse cue always shows. Standard contrast keeps the theme's own fills and has no minimum for these cues.
 
-Hover, pressed, dividers and disabled text have no rule, and control edges have none in Standard, so they take their derived
-or pinned values in Standard contrast (and in High contrast, for hover, pressed, dividers and disabled text), as do the guide colours and `overlay.line`, the bare accent
+Hover and pressed have no rule, and panel edges, dividers, control edges and disabled text have none in Standard, so they take their derived
+or pinned values in Standard contrast (and in High contrast, for hover and pressed), as do the guide colours and `overlay.line`, the bare accent
 line of a transform box, path outlines, a pen draft and warp boundaries, and `overlay.ghost`, the
 draft a drag shows before it commits (a shape being drawn, moved layers), which follows
 `overlay.line` unless a theme pins it: a bare line on an image can't promise a ratio. A pinned

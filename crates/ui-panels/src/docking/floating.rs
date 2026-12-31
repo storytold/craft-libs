@@ -343,7 +343,7 @@ pub struct FloatingGroup<'a> {
     /// double arrow and the actions, for a window whose one panel shows no header of its own (`DockGroup::headless`).
     #[prop(flag)]
     titled: bool,
-    /// The window's title, shown by a [`titled`](Self::titled) title row.
+    /// The window's title: painted by a [`titled`](Self::titled) title row, and the accessible name of any other.
     title: Label,
     /// The script name of the title row's Menu action, which a dock area asks its host's `menu_key` for; `None` leaves
     /// it unkeyed.
@@ -805,7 +805,7 @@ impl Container for FloatingGroup<'_> {
         let row = if self.titled {
             TitleRow::new(self.title.clone()).strength(HeaderStrength::TitledBar).align(TitleAlign::Centre)
         } else {
-            TitleRow::new("").strength(HeaderStrength::Bar)
+            TitleRow::new("").strength(HeaderStrength::Bar).spoken(self.title.clone())
         };
         // A compact band with room for the grip mark keeps that room before its actions and shows the mark there.
         let mut grip =

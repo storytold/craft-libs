@@ -544,6 +544,18 @@ const PANEL_EDGE_BGS: &[Bg] = &[
     Token(T::SurfaceStatusBar),
 ];
 
+/// Where a field or a pop-up menu is drawn: the control surfaces, and the chrome and bars that hold controls.
+const CONTROL_EDGE_BGS: &[Bg] = &[
+    Token(T::SurfacePanel),
+    Token(T::SurfaceRaised),
+    Token(T::SurfaceSunken),
+    Token(T::SurfaceChrome),
+    Token(T::SurfaceMenuBar),
+    Token(T::SurfaceOptionsBar),
+    Token(T::SurfaceToolBar),
+    Token(T::SurfaceStatusBar),
+];
+
 /// Every contrast pair, in the order the contrast pass fixes them: fills that serve as
 /// backgrounds later (state fills, `accent.indicator`) come before the text drawn on them.
 pub(super) const RULES: &[PairRule] = &[
@@ -556,6 +568,8 @@ pub(super) const RULES: &[PairRule] = &[
     // The edges of panels and the lines between them are boundaries a user must find: high contrast draws them at the
     // boundary minimum on the surfaces they part, so the layout reads at a glance. Standard keeps the theme's own lines.
     rule(&[T::LineBorder, T::LineDivider], PANEL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
+    // The edge of a field or a pop-up menu. Standard keeps the theme's own.
+    rule(&[T::LineControlEdge], CONTROL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // A canvas scroll bar's thumb is a boundary on its track: Standard keeps the theme's own greys.
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),

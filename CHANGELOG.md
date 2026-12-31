@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-theme, craft-ui-panels: strong field edges in High contrast, and a name for the title bar of a floating window
+
+- In High contrast, `line.control_edge` reaches 3:1 on the panel, raised and sunken surfaces, on the chrome and on each bar
+  that a theme sets. Fields, pop-up menus and slider grooves kept the faint edge of Standard contrast before. Colors in
+  Standard contrast do not change.
+- The title bar of a floating window that paints no title now has the window's name for assistive technology, and its menu
+  button starts with that name. `TitleRow::spoken` sets the accessible name of a row that paints no title.
+
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
 
 - `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
