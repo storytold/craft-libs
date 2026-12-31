@@ -1,9 +1,9 @@
 //! Integration tests, built into the library's own test executable.
 
-#[cfg(any(feature = "isobmff", feature = "matroska", feature = "mpegts", feature = "mxf", feature = "ogg"))]
-mod common;
 #[cfg(feature = "isobmff")]
 mod camera_meta;
+#[cfg(any(feature = "isobmff", feature = "matroska", feature = "mpegts", feature = "mxf", feature = "ogg"))]
+mod common;
 #[cfg(feature = "isobmff")]
 mod decoded_entry;
 #[cfg(feature = "isobmff")]
