@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: the Slice tool judges a click by its unsnapped points
+
+- Snapped points now draw the slice being drawn only. Whether a gesture is a click, and which slice a click selects,
+  are judged from the unsnapped press and release, so a click beside a snap target selects the slice it is on
+  instead of the neighbour its snapped point fell on, and a small drift across a snap boundary selects instead of
+  drawing a sliver spanning the snap reach. The preview, readout and accessibility bounds follow the same judgement.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
