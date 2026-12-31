@@ -229,11 +229,16 @@ fn char_styles(doc: &Document, named: &std::collections::BTreeSet<String>) -> St
             }
             None => String::new(),
         };
+        let mut chr = st.chr.clone();
+        // A colour of its own under the fill of a style it is based on: that fill is drawn over it.
+        if chr.color.is_some() && chr.text_effects.as_ref().is_none_or(|fx| fx.fill.is_none()) {
+            chr.text_effects = doc.styles.chain(&id).iter().rev().find_map(|s| model::solid_fill(&s.chr));
+        }
         s.push_str(&format!(
             "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"text\"{parent}><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
             x(&st.name),
-            props_text(&st.chr)
+            props_text(&chr)
         ));
     }
     s

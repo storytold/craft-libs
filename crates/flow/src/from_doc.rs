@@ -249,7 +249,7 @@ pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) ->
 }
 
 /// The solid text fill of `c`, alone: the one text effect a format of this flow has a form for (ODT's text opacity).
-pub(crate) fn solid_fill(c: &CharProps) -> Option<Box<TextEffects>> {
+pub fn solid_fill(c: &CharProps) -> Option<Box<TextEffects>> {
     let fill = c.text_effects.as_deref()?.fill.as_ref().filter(|f| matches!(f, TextFill::Solid { .. }))?.sanitized();
     Some(Box::new(TextEffects { fill, ..Default::default() }))
 }

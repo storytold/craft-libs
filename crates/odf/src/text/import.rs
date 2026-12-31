@@ -628,7 +628,14 @@ pub fn parse(bytes: &[u8]) -> Result<Flow, String> {
     // The flow comes without the document's styles, so its text is transparent only where it says so itself.
     each_para(&mut flow.blocks, 0, &mut |p| {
         for i in &mut p.inlines {
-            let (Inline::Text(_, f) | Inline::Control { fmt: f, .. }) = i else { continue };
+            let (Inline::Text(_, f)
+            | Inline::Control { fmt: f, .. }
+            | Inline::Field { fmt: f, .. }
+            | Inline::Ruby { fmt: f, .. }
+            | Inline::Note { fmt: f, .. }) = i
+            else {
+                continue;
+            };
             flow_fill(f);
             if let Some(change) = &mut f.fmt_change {
                 flow_fill(&mut change.old);

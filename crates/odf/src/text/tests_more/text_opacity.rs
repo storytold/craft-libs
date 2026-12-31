@@ -192,20 +192,31 @@ fn an_inherited_fill_saves_over_the_colour_of_its_text() {
         style("Faint", "paragraph", "", r##"fo:color="#ff0000" loext:opacity="25%""##),
         style("Child", "paragraph", "Faint", r#"fo:font-weight="bold""#),
         style("Blue", "text", "", r##"fo:color="#0000ff""##),
+        style("Glass", "text", "", r##"fo:color="#ff0000" loext:opacity="40%""##),
+        style("Strong", "text", "Glass", r#"fo:font-weight="bold""#),
     ]
     .concat();
-    let body = r#"<text:p text:style-name="Faint">styled</text:p><text:p>default</text:p><text:p text:style-name="Child">child</text:p><text:p>plain<text:span text:style-name="Blue">named</text:span></text:p>"#;
+    let body = r#"<text:p text:style-name="Faint">styled</text:p><text:p>default</text:p><text:p text:style-name="Child">child</text:p><text:p>plain<text:span text:style-name="Blue">named</text:span><text:span text:style-name="Strong">strong</text:span></text:p>"#;
     let mut d = open(&named, "", body);
     let fill = Some(TextFill::Solid { color: RED, transparency: 50.0 });
     let styles = std::sync::Arc::make_mut(&mut d.styles);
     styles.default_chr.text_effects = Some(Box::new(TextEffects { fill, ..Default::default() }));
-    styles.styles.iter_mut().find(|s| s.name == "Child").unwrap().chr.color = Some(TextColor::Rgb(BLUE));
+    for s in styles.styles.iter_mut().filter(|s| ["Child", "Strong"].contains(&s.name.as_str())) {
+        s.chr.color = Some(TextColor::Rgb(BLUE));
+    }
     for b in &mut d.body[..2] {
         craft_wordmodel::walk::each_para_mut(std::sync::Arc::make_mut(b), 0, &mut |p| {
             p.runs.iter_mut().for_each(|r| r.props.color = Some(TextColor::Rgb(BLUE)));
         });
     }
-    let expected = [run("styled", RED, 75.0), run("default", RED, 50.0), run("child", RED, 75.0), run("plain", RED, 50.0), run("named", RED, 50.0)];
+    let expected = [
+        run("styled", RED, 75.0),
+        run("default", RED, 50.0),
+        run("child", RED, 75.0),
+        run("plain", RED, 50.0),
+        run("named", RED, 50.0),
+        run("strong", RED, 60.0),
+    ];
     assert_eq!(drawn(&d), expected, "as drawn");
     assert_eq!(drawn(&import(&export_model(&d).unwrap()).unwrap()), expected, "after a save");
 }
@@ -218,12 +229,14 @@ fn a_parsed_flow_has_the_colours_of_its_text() {
         style("Half", "text", "", r##"fo:color="#0000ff" loext:opacity="50%""##),
     ]
     .concat();
-    let body = r#"<text:p><text:span text:style-name="Red">red</text:span><text:span text:style-name="Half">half</text:span></text:p>"#;
+    let body = r#"<text:p><text:span text:style-name="Red">red</text:span><text:span text:style-name="Half">half<text:page-number text:select-page="current">1</text:page-number><text:ruby><text:ruby-base>base</text:ruby-base><text:ruby-text>top</text:ruby-text></text:ruby></text:span></text:p>"#;
     let content = format!(
         "<office:document-content {NS_T} {LOEXT}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"
     );
     let flow = crate::text::parse(&package(&content, None)).unwrap();
-    assert_eq!(drawn(&craft_flow::to_doc(&flow)), [run("red", RED, 0.0), run("half", BLUE, 50.0)]);
+    let shown = drawn(&craft_flow::to_doc(&flow));
+    assert_eq!(shown.first(), Some(&run("red", RED, 0.0)));
+    assert!(shown.len() > 1 && shown.iter().skip(1).all(|(_, color, transparency)| (*color, *transparency) == (BLUE, 50.0)), "{shown:?}");
 }
 
 /// ODF doesn't say what tracked formatting replaced, so the text as it is stands in for it: with the same fill.
