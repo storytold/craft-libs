@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: the transform fields can read a number without a unit in another unit
+
+- `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each
+  field's own unit. With a rule that returns points for picas, `12` typed into a field in picas is 12 points and
+  `12 pica` is 12 picas. Without it a bare number is in the unit the field shows, as before.
+
 ### craft-behavior, craft-ui-contract, craft-ui-panels, craft-ui-patterns: hidden tab strips, and a lock that holds the sizes
 
 - A tab group can hide its tab strip and give the room to the shown panel (`Action::SetTabsHidden`, saved with the
