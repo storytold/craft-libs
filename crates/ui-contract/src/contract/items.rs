@@ -376,7 +376,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     columns: u32,
     /// The layout of the last pass, which `Collection::item_layout_in_room` may reuse.
     previous: Option<Arc<C::ItemLayout>>,
-    content: Vec2,
+    /// The extent of the rows and the body below them. It is `f64`, as offsets are: in `f32` the end of a million rows lies a
+    /// point or two off.
+    content: ScrollPos,
     room: Vec2,
     /// One level of a sub-row's indent (`Collection::sub_row_indent`).
     indent_step: f32,
@@ -531,7 +533,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             across: None,
             columns: 0,
             previous: None,
-            content: Vec2::ZERO,
+            content: ScrollPos::default(),
             room: Vec2::ZERO,
             indent_step: 0.0,
             from_content: (false, false),

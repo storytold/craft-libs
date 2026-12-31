@@ -351,7 +351,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         // widths moved it to.
         let mut done: Vec<(usize, u8)> = Vec::new();
         loop {
-            let content = Self::content_extent(comp, &ctx, id, layout).y;
+            let content = Self::content_extent(comp, &ctx, id, layout).y as f32;
             let mut high = max_rows.map_or(content, |rows| content.min(super::hooks::rows_height(&*layout, self.source.len(), rows, row)));
             if self.scrolls && room.y.is_finite() {
                 high = high.min((room.y - self.header.height).max(0.0));
@@ -453,9 +453,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// What the rows of `layout` and the body below them take.
-    pub(super) fn content_extent(comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> Vec2 {
+    pub(super) fn content_extent(comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> ScrollPos {
         let size = layout.content_size();
-        Vec2::new(size.x as f32, size.y as f32 + Self::tail_height(comp, ctx, id))
+        ScrollPos { y: size.y + f64::from(Self::tail_height(comp, ctx, id)), ..size }
     }
 
     /// The place of the row `at` in the collection's set, among `columns` columns, with its level in a tree. The set is

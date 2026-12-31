@@ -99,7 +99,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// The offset that puts the last row's end at the view's end.
     fn end_offset(&self, view: f32) -> f64 {
-        f64::from(self.content.y - view)
+        self.content.y - f64::from(view)
     }
 
     /// Places a bound distance from the end (`from_end`) as the offset that far from the end of a view `view` high, once
@@ -135,7 +135,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.
     pub(super) fn max_offset_x(&self, view: f32) -> f64 {
-        if self.in_view { 0.0 } else { f64::from((self.content.x - view).max(0.0)) }
+        if self.in_view { 0.0 } else { (self.content.x - f64::from(view)).max(0.0) }
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {

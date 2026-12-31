@@ -345,6 +345,27 @@ fn an_end_anchored_list_sits_at_its_end_and_scrolls_to_room_before_its_first_row
     assert!(first.top() - view.top() > first.height() - SAME, "the scroll range holds a row's room before the first row: {first:?} in {view:?}");
 }
 
+/// Far down a long list `f32` skips whole points: the last row still ends at the view's end, not a point off it.
+#[trial]
+fn the_last_of_very_many_rows_ends_at_the_views_end() {
+    const MANY: usize = 900_001;
+    let held = Cell::new(craft_behavior::ScrollPos { x: 0.0, y: f64::INFINITY });
+    let bottoms = Cell::new((0.0, 0.0));
+    let mut frames = Frames::new();
+    frames.idle(3, |ui: &mut Ui| {
+        let mut scroll = held.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(300.0, 201.0)), |ui| {
+            let list = List::new(SelectMode::None).scrolled(Bind::bound(&mut scroll));
+            let out = list.id_salt("list").show_items(ui, &Count(MANY), &mut |_, _| Row::new());
+            let last = out.shown.iter().find(|row| row.key == MANY - 1).map_or(0.0, |row| row.rect.bottom());
+            bottoms.set((last, out.response.rect.bottom()));
+        });
+        held.set(scroll);
+    });
+    let (row, view) = bottoms.get();
+    assert!((row - view).abs() < SAME, "the last row ends at {row}, the view at {view}");
+}
+
 /// The bound scroll of a list aligned to its end is its distance from the end: 0 shows the end, a row's height shows
 /// the row before the last at the view's end, and a wheel turn away from the end writes a greater distance.
 #[trial]

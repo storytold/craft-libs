@@ -200,7 +200,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 Revealing::Tail(span) => {
                     let start = self.tail_top(comp, &ctx, id, layout);
-                    self.aim_span(start + span.top, start + span.bottom, view.height());
+                    self.aim_span(start + f64::from(span.top), start + f64::from(span.bottom), view.height());
                     None
                 }
             };
@@ -285,8 +285,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Moves the offset so that the span `top..bottom` of the rows' content shows wholly in a view `view` high, from
     /// the nearer edge.
-    fn aim_span(&mut self, top: f32, bottom: f32, view: f32) {
-        let (top, bottom) = (f64::from(top) - self.offset, f64::from(bottom) - self.offset);
+    fn aim_span(&mut self, top: f64, bottom: f64, view: f32) {
+        let (top, bottom) = (top - self.offset, bottom - self.offset);
         if top < 0.0 {
             self.offset += top;
             self.follows_end = false;
@@ -298,8 +298,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Where the body below the rows starts in the rows' content, by `layout`: under the last row, or, in an empty
     /// collection, under the empty state, as the content step places it.
-    pub(super) fn tail_top(&self, comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> f32 {
-        let empty = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, ctx, id)).max(0.0) } else { 0.0 };
-        (layout.content_size().y as f32).max(empty)
+    pub(super) fn tail_top(&self, comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> f64 {
+        layout.content_size().y.max(self.empty_height(comp, ctx, id))
+    }
+
+    /// How high the empty state of a collection without rows is, as step 5 sized it; 0 with rows.
+    pub(super) fn empty_height(&self, comp: &C, ctx: &egui::Context, id: Id) -> f64 {
+        if self.source.is_empty() { (self.content.y - f64::from(Self::tail_height(comp, ctx, id))).max(0.0) } else { 0.0 }
     }
 }
