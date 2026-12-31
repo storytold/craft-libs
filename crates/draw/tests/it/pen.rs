@@ -4,7 +4,7 @@
 use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{CubicBez, Line, ParamCurveNearest as _, Point, Vec2 as DocVec};
 use craft_behavior::{Axis, CanvasView, EditEvent};
-use craft_draw::ui::pen::{EditSubpath, Knot, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
+use craft_draw::ui::pen::{EditSubpath, Knot, MAX_ANCHORS, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
 use craft_ui::canvas::Snap;
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
@@ -2421,4 +2421,24 @@ fn the_rubber_band_over_a_segment_of_the_draft_is_the_curve_the_click_inserts() 
         let curve = cubic(&pen, &solved.knots[i], &solved.knots[i + 1]);
         assert!(gap_along(&curve, &shown) < 6.0, "the preview runs along segment {i} of the curve the click made: {shown:?}");
     }
+}
+
+// Over MAX_ANCHORS the hit test finds segments only, also under the first anchor, where the click closes the path: the
+// preview there inserts nothing and still runs from the last anchor to the pointer.
+#[trial]
+fn the_rubber_band_that_closes_a_very_long_draft_inserts_nothing() {
+    let (first, last) = (doc(40.0, 220.0), doc(360.0, 220.0));
+    let mut knots = vec![Knot::corner(last); MAX_ANCHORS + 1];
+    knots[0] = Knot::corner(first);
+    knots[1] = Knot::corner(doc(200.0, 80.0));
+    let mut pen = pen();
+    pen.fixture.tool_mut().mode(PenMode::Curvature).path_options(options_with(true));
+    assert!(pen.fixture.tool_mut().replace(&EditSubpath::new(knots, false)));
+    pen.sync();
+    let at = pen.at(first.x, first.y);
+    pen.move_to(at, Modifiers::NONE);
+    let shown = dashes_of(&painted(&mut pen));
+    assert!(gap_along(&[pen.at(200.0, 220.0)], &shown) < 6.0, "the preview runs from the last anchor back to the pointer");
+    pen.click(at, Modifiers::NONE);
+    assert!(pen.filed().is_some_and(|path| path.closed), "the click closed the path");
 }

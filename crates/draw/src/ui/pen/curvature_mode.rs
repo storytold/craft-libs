@@ -213,11 +213,13 @@ impl PenTool {
                 // With ⇧ the preview ends where the click puts the anchor; where the click closes the path instead, it
                 // stays at the pointer.
                 let at = cx.snap(view.to_doc(pointer.pos));
-                let shift = cx.mods == Mods::SHIFT && !self.closes_at(draft, pointer.pos, view, super::tool::reach(cx));
+                let closes = !alt_corner && self.closes_at(draft, pointer.pos, view, super::tool::reach(cx));
+                let shift = cx.mods == Mods::SHIFT && !closes;
                 let at = if shift { super::tool::added_anchor(draft, at, cx.mods) } else { at };
-                // The click makes the curve `press_curve` makes: an anchor inserted on a segment, else one appended.
+                // The click makes the curve `press_curve` makes: an anchor inserted on a segment, else one appended. A closing
+                // click inserts nothing, though over MAX_ANCHORS the segment hit test finds one under the first anchor.
                 let mut next = draft.clone();
-                if self.insert_on_segment(&mut next, &pointer, view, super::tool::reach(cx), alt_corner).is_none() {
+                if closes || self.insert_on_segment(&mut next, &pointer, view, super::tool::reach(cx), alt_corner).is_none() {
                     next.knots.push(Knot { smooth: !alt_corner, ..Knot::corner(at) });
                 }
                 let line = preview_curve(next, self.kept, view);
