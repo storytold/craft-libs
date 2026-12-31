@@ -127,6 +127,9 @@ pub(crate) trait ShapeHooks<C: Component> {
     /// Where steps 6 to 16 run.
     fn host(&mut self, comp: &C, at: HostCx<'_>) -> Box<dyn Host>;
 
+    /// The component is inert in this pass, so `host` is not asked: a layer it showed before is hidden.
+    fn unhosted(&self, _comp: &C, _ctx: &Context, _id: Id) {}
+
     /// The host asked the component to close after its passes (a dismissal rule of the layer fired).
     fn dismissed(&mut self, _comp: &mut C, _cx: &mut Cx<'_, C>, _why: CloseReason) {}
 
@@ -234,6 +237,9 @@ pub(crate) trait ShapeHooks<C: Component> {
     fn pad(&self, _comp: &C, _tokens: &UiTokens) -> f32 {
         0.0
     }
+
+    /// Takes the shared looks the shape measures and draws with, right after step 2 and from the same style context.
+    fn shared_looks(&mut self, _scx: &StyleCx<'_>) {}
 
     /// What the shape adds to the content size at step 5, before padding and `min_size`. `place` is the env the parent
     /// `ui`'s children are placed under.
@@ -565,6 +571,8 @@ pub(crate) trait Erased {
     fn facts(&self) -> TypeFacts;
     fn inert(&self) -> bool;
     fn common(&self) -> &Common;
+    /// A measure outside the component's show begins in `env` ([`note_measured`](super::note_measured)).
+    fn note_measured(&mut self, env: &Env);
     /// Moves `Common` out of the component (step 1).
     fn take_common(&mut self) -> Common;
     /// The variant asked for (or the type's default in `env`, or the style's first) and the variant the type accepts
@@ -616,6 +624,7 @@ pub(crate) trait Erased {
     fn extent(&mut self, ui: &Ui, place: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2;
     fn pad(&self, tokens: &UiTokens) -> f32;
     fn host(&mut self, at: HostCx<'_>) -> Box<dyn Host>;
+    fn unhosted(&self, ctx: &Context, id: Id);
     fn record(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id);
 }
 
@@ -2546,8 +2555,15 @@ fn run_passes(
     core.pointer_group = Some(env.sweep_group.unwrap_or_else(|| ui.scope_id()));
     core.faded = begun.facts.faded && !resolved.enabled;
     // 6 to 16, in the host's `Ui`, once per call of the host.
-    let mut host: Box<dyn Host> =
-        if begun.inert { Box::new(Inline) } else { t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size }) };
+    let mut host: Box<dyn Host> = if begun.inert {
+        // The host of its shape does not run, so nothing else ends the layer it showed in the pass before.
+        if !begun.sizing {
+            t.unhosted(&begun.ctx, id);
+        }
+        Box::new(Inline)
+    } else {
+        t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size })
+    };
     let mut real = false;
     t.with_cx(&mut core, &*begun.style, &mut |e| {
         real = passes(e, &mut *host, ui, (at, tip.take()), (begun, resolved, sizes));
@@ -2652,6 +2668,7 @@ pub(super) fn measure_shape(
 ) -> Vec2 {
     // The one walk of a measure: what follows reads the place from it.
     let place = Env::of(ui);
+    t.note_measured(&place);
     let facts = t.facts();
     let env = match under {
         Some(under) => super::cx::child_env(&place, under),

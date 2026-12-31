@@ -79,7 +79,7 @@ impl Component for SampleWell<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let ideal = cx.child("sample", &mut self.leaf(), Proposal::Ideal);
+        let ideal = cx.built_child("sample", self.leaf(), Proposal::Ideal);
         let width = lines::given_width(cx.proposal, cx.room, cx.style.metrics.padding).unwrap_or(ideal.x);
         self.sample = Vec2::new(ideal.x.min(width), ideal.y.min(WELL_HEIGHT));
         Vec2::new(width, WELL_HEIGHT)

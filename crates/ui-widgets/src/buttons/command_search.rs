@@ -70,13 +70,13 @@ impl CommandSearch {
         if chord > 0.0 { Flow::new(content, rtl).take_end(chord + gap).1.rect() } else { content }
     }
 
-    fn spec<'s>(&'s self, label: &'s str, style: &CommandSearchStyle) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, text: &'s TextLook) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: Arrangement::Inline,
             label,
             detail: None,
             chord: None,
-            role: Some(style.text.role),
+            text,
             lead: Some(&self.glyph),
             picture: None,
             trail: None,
@@ -116,7 +116,7 @@ impl Component for CommandSearch {
 
     /// The chord's room is kept at the least width too: the placeholder is cut first.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let size = face::measure(cx, &self.spec(cx.resolved.label, cx.style), cx.style.icon.side);
+        let size = face::measure(cx, &self.spec(cx.resolved.label, &cx.style.text), cx.style.icon.side);
         let chord = cx.face(Kbd::command(self.chord.clone())).x;
         if chord > 0.0 { Vec2::new(size.x + cx.style.metrics.gap + chord, size.y.max(cx.style.chord)) } else { size }
     }
@@ -145,7 +145,7 @@ impl Component for CommandSearch {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let chord = cx.part_if_declared(CHORD).map_or(0.0, |part| part.rect.width());
         let area = Self::face_area(cx.content_rect, cx.flow.is_rtl(), chord, cx.style.metrics.gap);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, cx.style), area);
+        face::paint(ui, cx, &cx.style.icon, &cx.style.face, &self.spec(cx.resolved.label, &cx.style.text), area);
         if chord > 0.0 {
             ui.face(CHORD, Kbd::command(self.chord.clone()));
         }

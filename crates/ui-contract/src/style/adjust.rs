@@ -27,6 +27,14 @@ use std::sync::Arc;
 /// where nothing visible is left of it, the component has the shared focus ring, and a focus mark it draws itself, such as a
 /// caret, has its old colour.
 ///
+/// An app value (`RootEnv::values`, `Overrides::values`) that picks between looks, such as `ScrollBarRest`,
+/// `SectionRhythm` or `FloatingGroupLook`, sets what the style starts from. An `Adjust` runs on top of it and wins,
+/// wherever each of them is set.
+///
+/// The looks that components share are styles as well: `ScrollStyle` (scroll bars and the marks at scrolled edges) and
+/// `ContainerStyle` (the rules, the header's band and the room between a container's regions). They take an app's and
+/// an area's changes; for one component the area is that component.
+///
 /// ```ignore
 /// static TIGHT: Adjust<ButtonStyle> = Adjust::new("myapp.tight-button", |style, cx| {
 ///     style.metrics.gap = cx.tokens.space.gap.tight;
@@ -54,6 +62,7 @@ impl<S> std::fmt::Debug for Adjust<S> {
 /// The style field `value` where an adjustment made it larger than the `token` it copies, else 0: what a measure takes the
 /// largest of, so a component grows with a part an app enlarged and keeps its size while the field is the token, however
 /// large an app's own `sizes.json` makes that. A [`TokenAdjust`] changes both.
+#[inline]
 pub fn grown(value: f32, token: f32) -> f32 {
     if value > token { value } else { 0.0 }
 }

@@ -515,7 +515,7 @@ impl<'r> CommandRow<'r> {
         let gap = cx.style.gap;
         let mut cell = 0.0;
         for (_, chip) in shown_chips(line, kind) {
-            let width = cx.child(("chip", &chip.text), &mut ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
+            let width = cx.built_child(("chip", &chip.text), ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
             self.widths.insert((Shown::Chip, chip.text.clone()), width);
             cell += width + gap;
         }
@@ -551,6 +551,11 @@ fn shown_chips(line: &Row, kind: CellKind) -> Vec<(usize, &Chip)> {
 /// A saved text that is not a shortcut, shown in the shortcut cell under `name`.
 fn unparsed_note(text: &str, name: String) -> Text {
     Text::new(text.to_owned()).shade(Shade::Faint).elide(Elide::End).label(name)
+}
+
+/// The look of a fixed shortcut's row: dimmed once another command took its keys.
+fn fixed_look<'s>(style: &'s CommandRowStyle, fixed: &FixedLine) -> &'s TextLook {
+    if fixed.now_used_by.is_some() { &style.dim } else { &style.label }
 }
 
 /// The part of `row` that starts `at` from its leading edge and runs `length`, over the row's full height.
@@ -594,12 +599,12 @@ impl Component for CommandRow<'_> {
                 let mut cell = self.measure_chips(cx, line, CellKind::Keys);
                 if line.chips.is_empty() {
                     let none = self.env.words.none.as_str().to_owned();
-                    let width = cx.child(("chip", "none"), &mut ChordChip::new(none.clone()), Proposal::Ideal).x;
+                    let width = cx.built_child(("chip", "none"), ChordChip::new(none.clone()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Chip, none), width);
                     cell += width + gap;
                 }
                 for text in line.unparsed.iter().filter(|_| !line.continued()) {
-                    let width = cx.child(("unparsed", text), &mut unparsed_note(text, String::new()), Proposal::Ideal).x;
+                    let width = cx.built_child(("unparsed", text), unparsed_note(text, String::new()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Unparsed, text.clone()), width);
                     cell += width + gap;
                 }
@@ -621,7 +626,7 @@ impl Component for CommandRow<'_> {
                 }
             }
             Line::Fixed(fixed) => {
-                let keys = cx.layout(&TextRun::new(fixed.keys.as_str()).role(cx.style.label.role)).size().x;
+                let keys = cx.layout(&TextRun::new(fixed.keys.as_str()).look(fixed_look(cx.style, fixed))).size().x;
                 cx.cell_width(&SHORTCUT, keys + 2.0 * cx.style.pad);
             }
             Line::Header { .. } => {}
@@ -700,17 +705,16 @@ impl CommandRow<'_> {
             spans.push(Span::new(" ").muted());
             spans.push(Span::new(words.cycles.as_str()).muted());
         }
-        let run = TextRun::spans(spans).role(cx.style.label.role).color(cx.resolve(&cx.style.label.color)).elide();
+        let run = TextRun::spans(spans).look(&cx.style.label).color(cx.resolve(&cx.style.label.color)).elide();
         ui.draw().text(area, &run);
     }
 
     fn paint_fixed(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rtl: bool, area: Rect, fixed: &FixedLine) {
-        let taken = fixed.now_used_by.is_some();
-        let color = if taken { &cx.style.dim.color } else { &cx.style.label.color };
-        let run = TextRun::new(fixed.label.as_str()).role(cx.style.label.role).color(cx.resolve(color)).elide();
+        let look = fixed_look(cx.style, fixed);
+        let run = TextRun::new(fixed.label.as_str()).look(look).color(cx.resolve(&look.color)).elide();
         ui.draw().text(area, &run);
         let keys = Flow::new(self.cell(SHORTCUT), rtl).inset(Insets::horizontal(cx.style.pad));
-        let run = TextRun::new(fixed.keys.as_str()).role(cx.style.label.role).color(cx.resolve(color)).elide();
+        let run = TextRun::new(fixed.keys.as_str()).look(look).color(cx.resolve(&look.color)).elide();
         ui.draw().text(keys, &run);
         if let Some(holder) = &fixed.now_used_by {
             let tip = self.env.words.now_used_by_label.fill(&[("label", holder)]);

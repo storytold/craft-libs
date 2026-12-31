@@ -1,6 +1,6 @@
 //! `UiTokens`: the runtime's egui-ready view of one resolved token set.
 
-use super::{AddedIcons, AppIconSet, AppIconSets, IconPacks, Icons};
+use super::{AddedIcons, AppIconSet, AppIconSets, IconPacks, Icons, TextWeight};
 use crate::fonts::{SEMIBOLD, StackFacts, TAB_TITLE};
 use crate::primitives::IconSet;
 use craft_theme::{
@@ -130,6 +130,12 @@ impl UiTokens {
         Self::with_icons(Arc::new(tokens), self.mode, self.contrast, self.density, self.icons.clone(), self.app_icons.clone())
     }
 
+    /// This set drawing the app's own icons of `lists`.
+    pub(crate) fn with_own_icons(&self, lists: &super::OwnLists) -> Self {
+        let icons = Icons { own: lists.clone(), ..self.icons.clone() };
+        Self::with_icons(self.tokens.clone(), self.mode, self.contrast, self.density, icons, self.app_icons.clone())
+    }
+
     /// What SVG icons are drawn from.
     pub(crate) fn icons(&self) -> &Icons {
         &self.icons
@@ -179,15 +185,20 @@ impl UiTokens {
     /// stack of `facts` has one, and in the proportional family otherwise, so text never lands in a family with no
     /// faces. The condensed slot draws in the [`TAB_TITLE`] family when the stack has one, and as the semibold slot
     /// otherwise.
+    #[cfg(all(feature = "testing", any(test, feature = "suite")))]
     pub(crate) fn font(&self, facts: StackFacts, role: TypeRole, mono: bool) -> FontId {
-        self.font_weighted(facts, role, mono, false)
+        self.font_weighted(facts, role, mono, None)
     }
 
-    /// The font of `role` as [`Self::font`] gives it, in the semibold slot when `strong` and the run is not mono: a
-    /// strong span keeps its role's size.
-    pub(crate) fn font_weighted(&self, facts: StackFacts, role: TypeRole, mono: bool, strong: bool) -> FontId {
+    /// The font of `role` as [`Self::font`] gives it, in the slot of `weight` when there is one and the run is not mono: the
+    /// text keeps its role's size. A condensed face is semibold already.
+    pub(crate) fn font_weighted(&self, facts: StackFacts, role: TypeRole, mono: bool, weight: Option<TextWeight>) -> FontId {
         let style = if mono { self.typography.mono } else { self.typography.get(role) };
-        let slot = if strong && style.font == craft_theme::FontSlot::Ui { craft_theme::FontSlot::UiSemibold } else { style.font };
+        let slot = match (weight, style.font) {
+            (Some(TextWeight::Regular), craft_theme::FontSlot::UiSemibold | craft_theme::FontSlot::UiCondensed) => craft_theme::FontSlot::Ui,
+            (Some(TextWeight::Semibold), craft_theme::FontSlot::Ui) => craft_theme::FontSlot::UiSemibold,
+            (_, slot) => slot,
+        };
         let family = match slot {
             craft_theme::FontSlot::Mono => FontFamily::Monospace,
             craft_theme::FontSlot::Ui => FontFamily::Proportional,
@@ -237,6 +248,10 @@ fn content_key(
     app_icons.map(AppIconSet::key).hash(&mut hasher);
     if let Some((added, _)) = &icons.added {
         added.key().hash(&mut hasher);
+    }
+    for lists in [&*icons.own.app, &*icons.own.scopes] {
+        lists.len().hash(&mut hasher);
+        lists.iter().for_each(|list| list.key().hash(&mut hasher));
     }
     hasher.finish()
 }

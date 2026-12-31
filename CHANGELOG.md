@@ -4,6 +4,105 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: glyphs with their own colors in the Glyphs panel
+
+- `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color
+  layers has. The Glyphs panel and `glyph_painter` then paint the picture as it is. The default is `false`: the picture
+  takes the text color, as before.
+
+### craft-model-list: a new crate with the list of models that a runner can offer, and checks of every entry
+
+- Each entry names one exact revision, and the address, size, SHA-256 and format of every file. It also has the license
+  with the SHA-256 of the text that was read. `ModelList::read` leaves out an entry that breaks a rule, with the reason.
+- `model-list-check` (feature `check`) asks the hosts about each address, size, SHA-256 and license text, and can
+  download every file to its end without storing it. A workflow runs it every day.
+- The list has two entries. Both are candidates, so `Entry::is_offered` is `false` for them.
+
+### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
+
+- `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
+  a path is the nearest number to the true one, also for a curve with a point far away, a shape as thin as the least
+  number and a very large curve. `SubPath::area` still takes a segment for a line when both of its handles lie on their
+  anchors but for a tiny distance.
+- A union with a path that fills nothing keeps the points of the others.
+- A union with a finer precision than the default keeps a curve apart from a line close beside it.
+- A piece that a cut takes from a path keeps the exact points of the path's anchors.
+- Shape Builder no longer cuts a subpath that strays from the piece at an anchor.
+
+### craft-ui-contract, craft-ui-widgets: focus, text fields and accessibility in passes that are discarded
+
+- An accessibility tree with a fault is reported only when its pass is shown. A pass that is discarded, also by an output
+  hook of a later plugin, reports nothing.
+- A text field that leaves in a discarded pass of a frame keeps its caret when it returns in the next pass. The fields of
+  a window that was closed and opened again do not join those of the window before, and a copied place takes no field that
+  leaves in the copy.
+- The window cycle announces a pane that it goes on to only when the pane keeps the focus.
+- A list row with a document label keeps its whole label before its further shortcuts, by the size of the text that it
+  paints.
+
+### craft-agent, craft-runner, craft-pages, craft-font-manager: smaller corrections
+
+- `craft-agent` keeps a conversation that is saved while an older one gets its name back.
+- `craft-runner` tells the runner of an installation that the app canceled while the connection was lost, once the same
+  runner answers again, also when the app has dropped its `Runner` by then. Before, the installation went on. A job that
+  is canceled no longer ends with the error of its worker.
+- Renaming several pages in `craft-pages` leaves out a picked row that the app has removed.
+- The font preview of `craft-font-manager` downloads the rules for a text with the Mongolian vowel separator (U+180E),
+  which picks the form of the letters beside it. Before, it drew the text with the glyphs of the sample alone.
+
+### craft-svg, usvg: a fallback font gives the mark that a font lacks after an accented letter
+
+- When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
+  gives the mark that it has. Before, that mark stayed an empty box.
+
+### craft-design-lint: fewer wrong findings and fewer missed ones
+
+- `contract/dialog-id` follows a `Ui` that a branch gives to a local, a comparison of a constant with a value from
+  runtime, and loops with a struct pattern or quoted tokens in a macro.
+- `test/short-limit` and `test/replay-count` take `mem::drop` for that of the standard library only with its import,
+  which can be `use std::*`.
+  `test/short-limit` keeps the limit of one branch when the other has an error, and `test/replay-count` keeps a count
+  that a pattern hides for one branch.
+- `test/socket-wait` follows a copy of the reference to a scope. `test/committed-text` tells a module in braces from one
+  in another file.
+- `ci/freebsd-lint` reads quotes in commands and in path lists.
+- `file/private-mode` takes `::std` for the standard library in imports, and checks a `>` or `<=` comparison of a mode
+  that the bits of others decide.
+
+### craft-color-ui: a color wheel can follow the height of its panel
+
+- `ColorWheel::room_height` takes the height that the app's layout leaves for the wheel. The wheel is then as large as
+  both its width and that height allow, without the usual largest size. A height below the wheel's least size counts as
+  that size. A wheel that is given no height keeps its size: it follows its width up to the largest size.
+
+### craft-ui-contract, craft-behavior: a trackpad scroll keeps the modifiers it began with through its momentum
+
+- Pressing Cmd, Ctrl or Alt while a trackpad or Magic Mouse scroll still coasts no longer turns the rest of it into a
+  zoom, and Shift no longer turns it sideways. A finger scroll and its momentum count with the modifiers held as the
+  fingers began to move, or moved on after a rest; a zoom that began with the key coasts on as one. A mouse wheel's
+  notch counts with the keys held at it, as before.
+- `craft_behavior::WheelMods` holds the rule. The runtime applies it to the raw wheel events before egui reads them, so
+  `zoom_delta()` and the events' own modifiers follow it. App code that reads egui's scroll delta beside the live
+  modifier keys still zooms when a key goes down during the coast: read the wheel events' modifiers there instead.
+
+### craft-ipc, craft-win32: a closed connection is noticed on Windows
+
+- On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,
+  pictures and frame tickets until the connection had been idle for an hour, and for a client with an event subscription
+  until an event was sent. The server now ends such a connection at its next read. A client reads through the same code,
+  so it no longer waits for its time limit when the server has closed the connection.
+- `craft_win32::pipe::is_open` tells an empty pipe from one whose other end has closed.
+
+### craft-color-ui: a swatch pair can have a second small button
+
+- `SwatchPair::preset_button(label, colors)` adds a button after the Default one, for a fixed pair of colors beside the
+  document's own defaults, such as a white fill and a black stroke. Its glyph shows the colors, and
+  `SwatchPairOutput::preset` reports a press. A pair has no such button by default. In a pair with a Default or Swap
+  button the wells keep their place when it is added.
+- `ColorPanel::preset_button` shows the same button in the `FillStroke` layout.
+- Where the row over the wells is too narrow for its buttons, they share its width. Before, a Default and a Swap button
+  that an app had enlarged past half the pair's width overlapped.
+
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 
 - In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app
@@ -14,6 +113,74 @@ All crates share the workspace version. See [the versioning policy](docs/version
   opened for, had to make way for a new built-in of the same name. A refused delete reports that change too.
 - The New Set and Rename forms close when the app takes the sets away, switches to command lists, or makes the dialog
   read-only, and then no longer take Escape.
+
+### craft-ui-contract, craft-ui-patterns: inert controls, dialog heights, canceled drags and tool rails
+
+- An inert control that a side label names (`BodyCx::labelled`, `BodyCx::labelled_with`, `PaintUi::labelled` and its
+  variants) shows no label and takes no room. Before, its label stayed.
+- A dialog, or another layer in the same window, that turns inert while it is open closes the popups that were opened from
+  inside it. Before, they were open again when the layer came back.
+- A resizable dialog never opens taller in a shorter window. Before, it grew by about 40 points where the window became
+  too short for a gap above and below it.
+- A drag of a control that turns read-only while it runs puts the value back that the control had before the drag.
+  Before, the binding kept the preview, for example when `PaintChip` changed to `display_only`.
+- A floating tool rail keeps its measured height while other dock columns run. Before, the dock measured every rail again
+  after a run of any column.
+
+### craft-raster3d: a fit that shows the points from their edge is an error
+
+- `Camera::fit` and the fit of a scene return `BadCamera` where rounding turns the view edge-on to points far from the
+  origin. Before, an orthographic fit returned a camera that shows them as a line.
+
+### craft-mesh-ops: tiles, preview tangents and memory errors
+
+- The UV tile of a triangle is the same for every order of its corners, also where large UVs cancel.
+- The tangents of `preview_orb` at its poles and at the centers of its base follow U, as those of the vertices beside
+  them do.
+- The UV G-buffer reports memory that it cannot reserve as `GeomError::OutOfMemory`. Before, it was `Invalid`.
+
+### craft-media: an empty picture beyond the duration of an MXF track takes no frame
+
+- When a file with a damaged package link holds one picture with data for each frame of the track, extra elements
+  without data are skipped. Before, each one moved the later pictures by a frame.
+
+### craft-platform: long file lists, x32 libraries and opened files
+
+- On Linux and the BSDs, a clipboard file limit above the default also reads a list that long, and a list may name
+  `localhost` in each of its URIs. Before, such a list could be refused as too large.
+- The library search of an x86-64 build with 32-bit pointers looks in the x32 folders. Before, it looked in those of
+  64-bit libraries.
+- `open_file` waits for the opener on its own thread outside Windows, so no ended process stays until the app exits.
+
+### craft-design-lint: `time-bound` reads typed clock locals and patterns with fields
+
+- `let start: Instant = helper();` is read as a parameter of that type is, so `start.elapsed()` under a limit is found.
+- A `let` pattern with fields, such as `let Report { took, .. } = report();`, hides an earlier clock reading of the same
+  name. Before, a comparison of the new local was reported.
+
+### craft-font-store: fonts stay while a removal or an install can still be undone
+
+- A removal deletes its files only once the manifest that no longer lists them is flushed to the disk. When that fails,
+  they stay in `.removing/`, and the next call that locks the store tries again. Before, a power loss could bring back a
+  manifest that lists fonts which were deleted.
+- An install that fails takes its new fonts out again. When another program had just replaced one of them and the process
+  ended at that moment, the other program's file was deleted an hour later. Now the next call puts it back, or keeps it
+  in the temporary folder when something else has its place.
+- The files that a failed removal kept for the user stay, also when the removal's record can be neither deleted nor
+  emptied. Before, the next call finished the removal and deleted them.
+
+### craft-flow: the header of a new sublist is in it after an item further out
+
+- A paragraph without a number that is the header of a deeper list stays in that list when an item further out ended an
+  earlier list of the same level. Before, it was compared with the earlier list and could become body text, also in the
+  HTML, Markdown and OpenDocument files that are written.
+
+### craft-aaf: a later channel that is the only one used of a file comes back
+
+- `aaf::read` and `omf::read` give a source one channel when it is the only sound slot of its file mob and the slot's
+  physical track is the second channel of the file or a later one. Before, the source had all channels, so an edit that
+  used only channel 2 of a file, or any OMF file with separate channels that `omf::write` made, came back with the whole
+  file. The first channel alone still reads as the whole file, since other programs number the whole file 1 too.
 
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
@@ -61,8 +228,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-image-codecs, craft-affinity, craft-metafile: checks of damaged and unusual files
 
-- `PngSeekRows` reports PNG data whose compressed stream has no end, also when all rows are there. The places that it
-  keeps to continue from are at least the asked number of bytes apart.
+- `PngSeekRows` reports PNG data whose compressed stream has no end, also when all rows are there. It does not look for
+  the end of data that goes on for more than 32 KiB after the rows. The places that it keeps to continue from are at
+  least 2 MiB of decompressed data apart, and fewer when they would take more than the memory that the caller allows.
 - `craft-affinity` asks its source for the memory of the table offsets and of the copy that orders a 16-bit tile.
 - A skewed bitmap in a metafile whose corners round to a line is no longer drawn outside of its clip.
 
@@ -5491,6 +5659,50 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a backtrace per frame. `crash::take_last` has every panic as before. When the crash log could not take the report, a
   repeat tries again once a second.
 
+### craft-ui: an app sets the remaining looks of shared components, and puts its own icons in place of shared marks
+
+An app sets these with an `Adjust` of the named style, for the whole app or an area. All are unset or at today's value by
+default, and without them everything is drawn as before.
+
+- **Texts.** `TextLook` has `strike`, `align`, `font` and `line_spacing`, which every shared component draws and measures
+  with. Text the user edits is not struck, and graph annotations take no line spacing. `TextOptions` and `TextRun` have
+  `font` and `line_spacing` too: a family with no face falls back to the role's face, and a spacing that is not finite or
+  not above zero sets none. In all of them but graph annotations a line is no higher than the role's line height at the
+  text's size, times the spacing, so a component keeps the same room for every family.
+- **Marks.** `OwnIcons` lists an app's own icons in place of shared ones: any catalog icon by its name, and the marks
+  components draw themselves by the names in `style::marks` (disclosure, submenu, dropdown and scroll arrows, check,
+  dash, radio, dots, reset marks, the colour marker). `Looks::own_icons` applies a list to the app,
+  `Overrides::own_icons` to an area. A shared icon that the theme's icon pack draws itself, or its built-in set other
+  than the default one, shows over a list for the app and under one for an area.
+- **Frames.** `ListStyle`, `TableStyle`, `TileGridStyle`, `TabStripStyle`, `UndoListStyle` and `SwatchTableStyle` have a
+  `surface`: a frame or a fill round the whole component. `ClipLook` has public fields and is one style for every clip
+  lane, row and transition: a line round each clip, the width of the selected outline, where the name stands and what a
+  lock stripes.
+- **Handles.** `HandleLook::shape` sets the outline of the handles of a transform box and its rotate knob, a path, a
+  warp, a blur pin and every other component whose style has a `HandleLook`. The pen tool, the ports of a graph node and
+  the cross at the start of a text on a path keep theirs. `CurveGraphStyle::point_shape` sets that of curve points.
+  `HandleShape::outline` and `HandleLook::outline` give the shape to a component that paints its own.
+- **Rules and bands.** `ContainerStyle` holds how a container draws and spaces its regions: the colour and width of the
+  rules, the line and glow of the one above a header (`rule_above_look`, which follows the area's `PanelRules` when
+  unset), whether each is drawn where the container asks for one, a band behind the header with its corners and inset, and
+  the room around the header's rule, the footer and the end region. `ContainerStyle::is_of` tells which containers it is
+  for (`SectionStyle`, `DialogStyle`, and `DialogFrameStyle` for a `DialogFrame`). `TabStripStyle::rule` draws a rule
+  under the tabs, `DockGroupStyle::rule` one between a dock group's tabs and its body, and `RibbonRowStyle::rule` those of
+  a ribbon's group row.
+- **Scroll bars.** `ScrollStyle` is the look of every scroll bar and of the marks at scrolled edges, of scroll areas,
+  lists, tables, grids, canvases and timelines: a bar's colours, width, thumb width and shortest thumb (a bar with no
+  colour at rest shows only under the pointer), the grips of a thumb whose ends zoom, and the fade and line at an edge
+  past which content is hidden. Content leaves the room of the bar as the app sets it.
+- **Spacing and sizes.** `FloatingGroupStyle::surface` is the surface of a floating dock group, `StartScreenStyle` the
+  padding of the start screen's page and rail, `SwatchTableStyle::gap` and `row_gap` the space between the cells of a
+  table of colours, which a `SwatchRoom` follows. `ColorSamplerMarksStyle` has a dot and a gap before the ticks,
+  `OutlineStyle::rect_line` places the hover line of a rectangle, `HistogramStyle::quarter_rule` and the grid of
+  `CurveGraphStyle::look` set the quarter rules, and `ListRowStyle::sizes` holds how a row draws its stripe.
+- The app values `ScrollBarRest`, `ScrollBarSize`, `ZoomEnds`, `ScrollFades`, `SectionRhythm`, `FloatingGroupLook` and
+  `GreetingInset` choose what these styles start from; an `Adjust` runs on top and wins.
+- `PartsCx::scroll_with` declares a scroll bar whose thumb is as long as its look paints it. A timeline's zoom bar under
+  `ZoomEnds::Grips` uses it: a press takes the thumb where it is painted, also when it is at its shortest.
+
 ### craft-develop: Shadows and Highlights take about half the time
 
 - `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
@@ -5545,6 +5757,25 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `PresetPicker::reveal` scrolls a preset into view in the open popover, once, and `PresetState::open_around` opens the
   groups a row stands in.
 - `BrushPickerState::reveal` asks the open Brush Preset picker for both, for a preset the user just made.
+
+### craft-ui: an app sets a text's capitals, weight and size, and the options of inner controls
+
+- `TextLook` has `case`, `weight` and `scale`, and `TextRun::look` applies them with the role. Every component that has a
+  `TextLook` for a text in its style measures and draws the text with all of it, so an `Adjust` can set menu headings in
+  capitals or a tab's label larger. The accessible name stays as written, and text a user edits or copies keeps its
+  letters. A look that sets none of the three measures and paints as before.
+- Texts in capitals follow the interface's language: in Turkish and Azerbaijani an `i` keeps its dot (`İ`).
+  `TextRun::spans` holds the text as written also in a role in capitals, and `TextRun::full_text` gives the capitals.
+- `Change` runs an app's code on every component of one type in a `with_env` scope (`Overrides::change`), those a dialog, a
+  panel or another composite builds inside included: `Select::change("myapp.every-mode", |select, _| ..)`. The component is
+  measured with the changes it is shown with.
+- A composite of an app's own that builds a component only to measure it passes it to `MeasureCx::built_child`,
+  `built_labelled`, `built_container` or `measure_built_item`, so that an app's changes count there too. `child`,
+  `labelled`, `container` and `measure_item` work as before.
+- `MenuItemStyle::heading` is the look of a heading row.
+- `craft_ui::display::grown_look` replaces `grown_role`, which is deprecated.
+- `TextOptions` has four more public fields. An app that builds one field by field adds `..TextOptions::new()`.
+- The rule `style/text-role` of craft-design-lint flags a `TextLook` read for its role alone. It checks this workspace.
 
 ### craft-ui: five layouts that kept another size than they drew
 

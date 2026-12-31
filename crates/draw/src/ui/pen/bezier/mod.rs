@@ -37,9 +37,9 @@ use egui::{Pos2, Rect, Response};
 use kurbo::ParamCurve as _;
 
 use hit_test::{Shown, nearest_on_screen, other_handles, shown_handles};
-pub(crate) use mark::paint_mark;
 pub use mark::{AnchorsShown, HitMark, SegmentMark};
 use mark::{Fill, Halo, Mark, MarkLooks, segment_path};
+pub(crate) use mark::{halo_side, paint_mark};
 use model::SelectedAnchors;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) use model::reads;

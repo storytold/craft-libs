@@ -104,8 +104,8 @@ impl<'a> Slicer<'a> {
     /// The slicer's height at `width`: its header over every row of tiles, none scrolled. An app sizes a new slicer
     /// with it.
     pub fn height_for(&self, ui: &Ui, width: f32) -> f32 {
-        let mut card = SlicerCard::new(self.caption.clone(), self.filtered);
-        card.measure_in(ui, Proposal::Width(width), |ui, _| self.tiles(ui)).y
+        let card = SlicerCard::new(self.caption.clone(), self.filtered);
+        card.with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| self.tiles(ui)).y
     }
 
     /// Shows the slicer in `rect` and reports what the user did.
@@ -375,7 +375,7 @@ impl Component for SlicerTile {
     }
 
     fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.text.role)).size();
+        let text = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.text)).size();
         Vec2::new(text.x + 2.0 * cx.style.inset, text.y)
     }
 
@@ -390,7 +390,7 @@ impl Component for SlicerTile {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let inset = cx.style.inset;
         let area = Rect::from_min_max(pos2(cx.rect.left() + inset, cx.rect.top()), pos2(cx.rect.right() - inset, cx.rect.bottom()));
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color)).elide();
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).color(cx.resolve(&cx.style.text.color)).elide();
         ui.draw().text(area, &run);
     }
 

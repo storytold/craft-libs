@@ -52,7 +52,7 @@ pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
 #[cfg(feature = "suite")]
 pub(crate) use icon::LayerInks;
-pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, is_directional, paint_icon};
+pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, is_directional, paint_icon, paint_own_mark};
 pub(crate) use icon::{SvgIcon, draws_icon};
 pub use ime_surface::ImeSurface;
 pub use kit::{

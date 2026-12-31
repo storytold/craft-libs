@@ -27,11 +27,11 @@ use crate::contract::{
 };
 use crate::list::{DropTest, RowTest};
 use crate::menu::Menu;
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{PaintShape, RectSide, StrokeWidth};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::runtime::windows::{self, OnMoveBand, WindowHit};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, RuleLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::fit::{FitItem, TabFit, fit_each, fit_items};
 use craft_behavior::{
     CursorIcon, Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
@@ -216,8 +216,8 @@ fn equal_pitch(pitch: Pitch, natural: &[f32], room: f32) -> Option<f32> {
     }
 }
 
-/// The look of a strip: the focus ring of its end items and of the tab the keyboard is on; its row is as high as its
-/// tabs.
+/// The look of a strip: the band and the rule an app gives it, the focus ring of its end items and of the tab the
+/// keyboard is on, and a ribbon strip's underline; its row is as high as its tabs.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TabStripStyle {
@@ -227,6 +227,11 @@ pub struct TabStripStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
+    /// A surface under the whole strip: a frame round it, a fill. The `metrics` padding keeps the tabs off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
+    /// A rule along the bottom edge of the strip, under its tabs.
+    pub rule: Option<RuleLook>,
     /// The text line a wheel notch given in lines counts.
     pub line: f32,
     /// The colour of the one underline a ribbon strip slides under its shown tab.
@@ -1113,7 +1118,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     /// The width the strip takes to show every tab of `tabs` whole, side by side at its ideal width after the room
     /// before the first: a measure that runs nothing and allocates nothing, so a host that shares a line with the strip
     /// can size its neighbours before the strip runs. The tabs are dressed as the strip dresses its items; end items are
-    /// not counted.
+    /// not counted. In a scope an app may change components in (`Change`), ask the strip `with_changes(ui)`: as it is
+    /// shown.
     pub fn ideal_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>) -> f32 {
         let env = crate::runtime::env::Env::of(ui);
         let gap = tab_gap(self.kind, self.width, env.get::<super::DocumentTabLook>(), &env.tokens);
@@ -1121,7 +1127,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         let mut width = self.row_padding(ui, &env);
         let (mut count, mut sum, mut widest) = (0usize, 0.0_f32, 0.0_f32);
         for tab in tabs {
-            let each = Collection::dress(self, tab, &RowState::default()).measure_in(ui, craft_behavior::Proposal::Ideal).x;
+            let each = Collection::dress(self, tab, &RowState::default()).with_changes(ui).measure_in(ui, craft_behavior::Proposal::Ideal).x;
             sum += each;
             widest = widest.max(each);
             count += 1;
@@ -1152,7 +1158,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         let widths: Vec<(f32, f32)> = tabs
             .into_iter()
             .map(|tab| {
-                let mut tab = Collection::dress(self, tab, &RowState::default());
+                let mut tab = Collection::dress(self, tab, &RowState::default()).with_changes(ui);
                 (tab.measure_in(ui, craft_behavior::Proposal::Ideal).x, tab.measure_in(ui, craft_behavior::Proposal::Min).x)
             })
             .collect();
@@ -1437,6 +1443,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         TabStripStyle {
             metrics: Metrics::new().padding(Insets::new(lead, 0.0, 0.0, 0.0)),
             focus: cx.focus_look(),
+            surface: None,
+            rule: None,
             line: tokens.typography.body.line_height,
             underline: cx.color(tokens.color.accent.indicator),
             underline_inset: tokens.stroke.thick / 2.0,
@@ -1640,6 +1648,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             if end.opens_menu() {
                 node.has_popup(PopupKind::Menu);
             }
+        }
+    }
+
+    /// The rule of the strip, which lies over its band and under its tabs.
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(rule) = &cx.style.rule {
+            ui.draw().edge_rule_with(rule, cx.rect, RectSide::Bottom);
         }
     }
 

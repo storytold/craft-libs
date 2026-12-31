@@ -1,8 +1,8 @@
 //! The open fields of the styles a story uses, and the change the check makes to one of them.
 
 use crate::style::{
-    Adjust, AnyAdjust, ComponentStyle, FocusLook, HandleLook, IconLook, Insets, MarkerLook, Metrics, ResetMarkLook, ResizeLineLook, RuleLook,
-    RuleWidth, ScrollBarLook, StyleColor, StyleCx, SurfaceLook, SurfaceStyle, TextLook, TrackLook, TypeRole,
+    Adjust, AnyAdjust, ComponentStyle, FocusLook, HandleLook, IconLook, Insets, LetterCase, MarkerLook, Metrics, ResetMarkLook, ResizeLineLook,
+    RuleLook, RuleWidth, ScrollBarLook, ScrollFadeLook, StyleColor, StyleCx, SurfaceLook, SurfaceStyle, TextLook, TextWeight, TrackLook, TypeRole,
 };
 use craft_theme::{Stateful, TypeTokens};
 use egui::{Color32, CornerRadius, Vec2};
@@ -17,6 +17,8 @@ pub(super) enum Leaf<'a> {
     Edge(&'a mut f32),
     /// The type role of a text.
     Role(&'a mut TypeRole),
+    /// The letter case, the weight and the factor on the size of a text.
+    Setting(&'a mut TextLook),
     /// Corners.
     Corners(&'a mut CornerRadius),
     /// A colour in every state.
@@ -31,6 +33,7 @@ pub(super) enum Kind {
     Size,
     Edge,
     Role,
+    Setting,
     Corners,
     Ink,
     Switch,
@@ -42,6 +45,7 @@ impl Leaf<'_> {
             Leaf::Size(_) => Kind::Size,
             Leaf::Edge(_) => Kind::Edge,
             Leaf::Role(_) => Kind::Role,
+            Leaf::Setting(_) => Kind::Setting,
             Leaf::Corners(_) => Kind::Corners,
             Leaf::Ink(_) => Kind::Ink,
             Leaf::Switch(_) => Kind::Switch,
@@ -138,6 +142,7 @@ impl Members for Metrics {
 impl Members for TextLook {
     fn members(&mut self, visit: &mut Visit<'_>) {
         visit("role", Leaf::Role(&mut self.role));
+        visit("setting", Leaf::Setting(self));
         visit("color", Leaf::Ink(&mut |ink| each_state(&mut self.color, |color| color.0 = ink)));
     }
 }
@@ -207,8 +212,26 @@ impl Members for ScrollBarLook {
     fn members(&mut self, visit: &mut Visit<'_>) {
         visit("thickness", Leaf::Size(&mut self.thickness));
         visit("min_thumb", Leaf::Size(&mut self.min_thumb));
+        visit("thumb_width.rest", Leaf::Size(&mut self.thumb_width.off.rest));
+        visit("thumb_width.hover", Leaf::Size(&mut self.thumb_width.off.hover));
         visit("track", Leaf::Ink(&mut |ink| each_state(&mut self.track, |color| color.0 = ink)));
         visit("thumb", Leaf::Ink(&mut |ink| each_state(&mut self.thumb, |color| color.0 = ink)));
+    }
+}
+
+impl Members for ScrollFadeLook {
+    fn members(&mut self, visit: &mut Visit<'_>) {
+        visit("opacity", Leaf::Size(&mut self.opacity));
+        visit("length", Leaf::Size(&mut self.length));
+        visit("line_width", Leaf::Size(&mut self.line_width));
+    }
+}
+
+/// A dash and the gap after it.
+impl Members for (f32, f32) {
+    fn members(&mut self, visit: &mut Visit<'_>) {
+        visit("0", Leaf::Size(&mut self.0));
+        visit("1", Leaf::Size(&mut self.1));
     }
 }
 
@@ -276,6 +299,8 @@ const KNOWN: &[fn(&mut dyn Any, &mut Visit<'_>) -> bool] = &[
     visit_as::<TrackLook>,
     visit_as::<SurfaceStyle>,
     visit_as::<ScrollBarLook>,
+    visit_as::<ScrollFadeLook>,
+    visit_as::<(f32, f32)>,
     visit_as::<ResetMarkLook>,
     visit_as::<ResizeLineLook>,
     visit_as::<RuleLook>,
@@ -312,6 +337,9 @@ const TALLER: f32 = 8.0;
 const LINE: f32 = 4.0;
 const THICKER: f32 = 2.0;
 
+/// How many times larger the check sets a text that it puts in semibold capitals: about what two roles up do.
+const LOUDER: f32 = 1.15;
+
 /// What the check does to a member.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum How {
@@ -323,6 +351,10 @@ pub(super) enum How {
     Larger,
     /// Raises a padding edge by [`EDGE`].
     Wider,
+    /// Sets a text in semibold capitals and [`LOUDER`].
+    Loud,
+    /// Sets a text in the regular weight, its letters as written.
+    Plain,
     /// Takes a text role this many sizes up, at most to the largest.
     Up(usize),
     /// Changes what has no size: a colour, corners, a switch.
@@ -336,6 +368,8 @@ impl std::fmt::Display for How {
             How::Huge => write!(f, "huge"),
             How::Larger => write!(f, "enlarged"),
             How::Wider => write!(f, "+ {EDGE}"),
+            How::Loud => write!(f, "in larger capitals"),
+            How::Plain => write!(f, "in the regular weight as written"),
             How::Up(steps) => write!(f, "{steps} sizes up"),
             How::Other => write!(f, "changed"),
         }
@@ -358,6 +392,7 @@ impl Kind {
             Kind::Size => &[How::Larger],
             Kind::Edge => &[How::Wider],
             Kind::Role => &[How::Up(1), How::Up(2)],
+            Kind::Setting => &[How::Loud, How::Plain],
             Kind::Corners | Kind::Ink | Kind::Switch => &[],
         }
     }
@@ -366,7 +401,7 @@ impl Kind {
     /// a most below its least. A NaN is not tried: egui itself stops on one in a debug build.
     pub(super) fn extremes(self) -> &'static [How] {
         match self {
-            Kind::Size | Kind::Edge => &[How::To(0.0), How::To(-8.0), How::Huge],
+            Kind::Size | Kind::Edge | Kind::Setting => &[How::To(0.0), How::To(-8.0), How::Huge],
             Kind::Role | Kind::Corners | Kind::Ink | Kind::Switch => &[],
         }
     }
@@ -403,6 +438,13 @@ impl How {
             (Leaf::Size(size) | Leaf::Edge(size), _) => {
                 let least = if *size > 0.0 && *size < LINE { THICKER } else { TALLER };
                 *size = (*size * 2.0).max(*size + least);
+            }
+            (Leaf::Setting(look), How::To(value)) => look.scale = value,
+            (Leaf::Setting(look), How::Huge) => look.scale *= TIMES,
+            (Leaf::Setting(look), How::Plain) => (look.case, look.weight) = (Some(LetterCase::AsWritten), Some(TextWeight::Regular)),
+            (Leaf::Setting(look), _) => {
+                (look.case, look.weight) = (Some(LetterCase::Upper), Some(TextWeight::Semibold));
+                look.scale *= LOUDER;
             }
             (Leaf::Role(role), How::Up(steps)) => *role = role_above(types, *role, steps),
             (Leaf::Role(role), _) => *role = role_above(types, *role, 1),

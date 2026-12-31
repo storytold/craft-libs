@@ -211,7 +211,7 @@ pub fn prepare_update_with_options(
         && !version::offers_update(rel_v, cur_v)
     {
         // Compare the effective version: an explicit pretend version also exercises installation.
-        // Without that opt-in, a build from source requires a strictly higher release.
+        // Without that opt-in, this is the same rule as the update check's.
         return Err(format!("{} {} is not newer than currently running version {}", app.name, release.version_label(), cur_v));
     }
     let (asset, _) = pick_asset(release, &[app.id], platform, &[install.kind()])

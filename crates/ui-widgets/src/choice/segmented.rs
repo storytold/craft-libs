@@ -19,6 +19,7 @@ use crate::contract::{
 use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::Label;
+use crate::style::marks;
 use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, grown};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Contrast, Rgba, Stateful, States, Variant};
@@ -576,7 +577,7 @@ impl Segment {
     /// adjustment makes it higher than the tokens do, else 0 ([`grown`]).
     fn grown_height(cx: &StyleCx<'_>, look: SegmentedLook, icon_only: bool) -> f32 {
         let height = |style: &SegmentStyle| {
-            let content = if icon_only { style.icon.side } else { cx.tokens.typography.get(style.text.role).line_height };
+            let content = if icon_only { style.icon.side } else { style.text.line_height(&cx.tokens.typography) };
             let metrics = &style.metrics;
             (content + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y)
         };
@@ -590,11 +591,11 @@ impl Segment {
         if self.marked { style.mark_gap + style.mark } else { 0.0 }
     }
 
-    fn spec<'s>(&'s self, label: &'s str, style: &SegmentStyle) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, text: &'s TextLook) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: crate::buttons::Arrangement::Inline,
             label: if self.icon.is_some() { "" } else { label },
-            role: Some(style.text.role),
+            text,
             lead: self.icon.as_ref(),
             picture: None,
             trail: None,
@@ -698,27 +699,29 @@ impl Component for Segment {
 
     /// The face's measure, and for a marked segment the dot and its gap after it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label, cx.style), cx.style.icon.side) + vec2(self.mark_room(cx.style), 0.0)
+        face::measure(cx, &self.spec(cx.resolved.label, &cx.style.text), cx.style.icon.side) + vec2(self.mark_room(cx.style), 0.0)
     }
 
     /// A hued segment's word reads in its hue at rest, under the pointer and pressed while it is not picked; the picked
     /// ink and the disabled ink stay the style's.
     /// A marked segment's face keeps the end of its content for the modified dot, which takes the word's ink.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let spec = self.spec(cx.resolved.label, cx.style);
         let (dot, content) = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_end(self.mark_room(cx.style));
         let content = if self.marked { content.rect() } else { cx.content_rect };
         let paint_dot = |ui: &mut PaintUi<'_>, color: &Stateful<crate::style::StyleColor>| {
             if self.marked {
                 let side = cx.style.mark.min(dot.height());
                 let center = Flow::new(dot, cx.flow.is_rtl()).take_end(side).0.center();
-                ui.draw().fill(&PaintShape::Circle(center, side / 2.0), cx.resolve(color));
+                let draw = ui.draw();
+                if !draw.own_mark(marks::DOT, egui::Rect::from_center_size(center, Vec2::splat(side)), cx.resolve(color)) {
+                    draw.fill(&PaintShape::Circle(center, side / 2.0), cx.resolve(color));
+                }
             }
         };
         // The hue is no style key (it has no `Eq` or `Hash`), so its ink is read here, against the surface the
         // unpicked segment shows, which has no fill of its own.
         let Some(hue) = self.hue.filter(|_| cx.resolved.enabled) else {
-            face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, content);
+            face::paint(ui, cx, &cx.style.icon, &cx.style.face, &self.spec(cx.resolved.label, &cx.style.text), content);
             paint_dot(ui, &cx.style.text.color);
             return;
         };
@@ -728,7 +731,7 @@ impl Component for Segment {
         let (mut text, mut icon) = (cx.style.text.clone(), cx.style.icon.clone());
         text.color = color.clone();
         icon.color = color;
-        face::paint(ui, cx, (&text, &icon), &cx.style.face, &spec, content);
+        face::paint(ui, cx, &icon, &cx.style.face, &self.spec(cx.resolved.label, &text), content);
         paint_dot(ui, &text.color);
     }
 

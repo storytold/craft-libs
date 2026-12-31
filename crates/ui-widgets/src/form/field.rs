@@ -227,7 +227,7 @@ impl Container for Field<'_> {
     /// there is no row when no group is set.
     fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let own = match &mut self.trailing {
-            Some(group) => Row::new().measure_in(ui, Proposal::Ideal, |ui, _| group(ui, cx)).x,
+            Some(group) => Row::new().with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| group(ui, cx)).x,
             None => 0.0,
         };
         let shared = crate::layout::ambient_width(ui.ctx(), &TRAILING, own).map_or(own, |width| width.max(own));

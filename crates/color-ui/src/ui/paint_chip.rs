@@ -23,13 +23,14 @@ use craft_ui::contract::{
 use craft_ui::controls::disclosure::{ArrowForm, DisclosureGlyph, DropdownArrow};
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::presets::{DefaultOpen, PresetBrowser, PresetEvent, PresetRowMenu, PresetState};
+use craft_ui::primitives::paint_own_mark;
 use craft_ui::primitives::textures::CachedTexture;
 use craft_ui::primitives::{ContentPainterCx, FacePaint, Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::rails::RailDensity;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::style::{
-    ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens, grown,
+    ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens, grown, marks,
 };
 use egui::{Color32, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2};
 
@@ -1011,7 +1012,11 @@ impl Glyph for ChipArrow {
         // The shared arrow is `size.icon.glyph_sm` across, in a square of `size.icon.md`.
         let size = &tokens.size.icon;
         let square = egui::Vec2::splat(size.md * (self.side / size.glyph_sm));
-        let points = glyph.path(Rect::from_center_size(rect.center(), square), Direction::Ltr);
+        let square = Rect::from_center_size(rect.center(), square);
+        if paint_own_mark(painter, tokens, square, marks::DROPDOWN, color, false) {
+            return;
+        }
+        let points = glyph.path(square, Direction::Ltr);
         painter.add(match self.form {
             DropdownArrow::Chevron => Shape::line(points, Stroke::new(tokens.stroke.thin, color)),
             _ => Shape::convex_polygon(points, color, Stroke::NONE),

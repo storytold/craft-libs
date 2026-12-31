@@ -215,12 +215,13 @@ impl<'a, T: Value + 'static> SplitButton<'a, T> {
         }
     }
 
-    /// The face: a stacked face shows the chevron after its label, so the arrow part holds both.
-    fn spec<'s>(&'s self, label: &'s str, style: &SplitButtonStyle, chevron: &'s IconSpec<'s>) -> FaceSpec<'s> {
+    /// The face, its label in the look `text`: a stacked face shows the chevron after its label, so the arrow part holds
+    /// both.
+    fn spec<'s>(&'s self, label: &'s str, text: &'s TextLook, chevron: &'s IconSpec<'s>) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: self.arrangement,
             label: if self.icon_only { "" } else { label },
-            role: Some(style.text.role),
+            text,
             lead: self.icon.as_ref(),
             picture: None,
             trail: (self.arrangement == Arrangement::Stacked).then_some(chevron),
@@ -235,11 +236,10 @@ impl<'a, T: Value + 'static> SplitButton<'a, T> {
 
 /// The chevron the arrow part shows.
 fn chevron(look: &FaceLook) -> IconSpec<'static> {
-    if look.arrow.is_some() { IconSpec::glyph(&RIBBON_ARROW) } else { crate::controls::disclosure::DisclosureGlyph::menu_button() }
+    use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
+    // The ribbon's menu arrow where it sets one (`RibbonLook::arrow`) is the small filled triangle.
+    if look.arrow.is_some() { DisclosureGlyph::dropdown_of(DropdownArrow::Triangle) } else { DisclosureGlyph::menu_button() }
 }
-
-/// The ribbon's menu arrow where it sets one (`RibbonLook::arrow`): the small filled triangle, pointing down.
-const RIBBON_ARROW: crate::controls::disclosure::DisclosureGlyph = crate::controls::disclosure::DisclosureGlyph::new(1.0);
 
 impl<T: Value + 'static> Component for SplitButton<'_, T> {
     const ROLE: Role = Role::BUTTON;
@@ -299,7 +299,7 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let arrow = face::arrow_room(cx.env.get::<super::ControlPlace>(), cx.env.get::<super::RibbonLook>());
         let chevron = chevron(&FaceLook { arrow, ..cx.style.face.clone() });
-        let face = face::measure(cx, &self.spec(cx.resolved.label, cx.style, &chevron), cx.style.icon.side);
+        let face = face::measure(cx, &self.spec(cx.resolved.label, &cx.style.text, &chevron), cx.style.icon.side);
         match self.arrangement {
             Arrangement::Stacked => face,
             _ => Vec2::new(face.x + arrow.unwrap_or(cx.style.icon.side), face.y),
@@ -315,7 +315,7 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
             Arrangement::Stacked => {
                 let chevron = chevron(&cx.style.face);
                 let (look, side) = (&cx.style.face, cx.style.face.arrow.unwrap_or(cx.style.icon.side));
-                let y = face::stacked_divide(cx, &self.spec(cx.resolved.label, cx.style, &chevron), look, side, cx.content_rect);
+                let y = face::stacked_divide(cx, &self.spec(cx.resolved.label, &cx.style.text, &chevron), look, side, cx.content_rect);
                 Rect::from_min_max(egui::pos2(rect.left(), y.clamp(rect.top(), rect.bottom())), rect.max)
             }
             _ => cx.style.arrow_part(rect, cx.flow.is_rtl()).0,
@@ -419,7 +419,7 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
         let area = Flow::new(main, rtl).inset(Insets::new(padding.start, padding.end - cx.style.after_chevron(), padding.top, padding.bottom));
         let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx, &menu));
         let (text, icon) = self.face_ink(cx);
-        face::paint(ui, cx, (&text, &icon), &cx.style.face, &self.spec(cx.resolved.label, cx.style, &chevron), area);
+        face::paint(ui, cx, &icon, &cx.style.face, &self.spec(cx.resolved.label, &text, &chevron), area);
         let draw = ui.draw();
         draw.icon(Rect::from_center_size(room.center(), Vec2::splat(arrow_side)), &chevron);
         let x = if rtl { arrow.right() } else { arrow.left() };
@@ -531,7 +531,7 @@ impl<T: Value + 'static> SplitButton<'_, T> {
         Self::fill_part(ui, cx, arrow, CornerRadius { nw: 0, ne: 0, ..radius }, menu.resolve(&cx.style.part_fill));
         let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx, &menu));
         let (text, icon) = self.face_ink(cx);
-        face::paint(ui, cx, (&text, &icon), &cx.style.face, &self.spec(cx.resolved.label, cx.style, &chevron), cx.content_rect);
+        face::paint(ui, cx, &icon, &cx.style.face, &self.spec(cx.resolved.label, &text, &chevron), cx.content_rect);
         if main.height() > 0.0 {
             let inset = cx.style.divider_inset;
             let divider = RuleLook { color: cx.resolve(&cx.style.divider).egui(), width: cx.style.divider_width };

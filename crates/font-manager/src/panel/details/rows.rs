@@ -15,7 +15,7 @@ use craft_ui::contract::{
 use craft_ui::display::Progress;
 use craft_ui::primitives::{RectSide, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Insets, Metrics, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant, grown};
+use craft_ui::style::{ComponentStyle, Insets, Metrics, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant};
 use egui::{Rect, Response, Vec2};
 
 use super::{CancelFocus, DetailsWords};
@@ -386,21 +386,21 @@ impl Component for StyleRow<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let name = cx.layout(&TextRun::new(self.line.label.as_str()).role(style.name.role)).size().x;
+        let name = cx.layout(&TextRun::new(self.line.label.as_str()).look(&style.name)).size().x;
         let mut pieces: Vec<(Piece, f32)> = (self.ends().into_iter())
             .map(|piece| {
                 let id = ("end", piece as u8);
                 let size = match piece {
-                    Piece::Apply => cx.child(id, &mut self.apply_button(), Proposal::Ideal),
-                    Piece::Install => cx.child(id, &mut self.install_button(), Proposal::Ideal),
-                    Piece::Remove => cx.child(id, &mut self.remove_button(), Proposal::Ideal),
-                    Piece::Progress => cx.child(id, &mut self.progress(), Proposal::Ideal),
-                    Piece::Cancel => cx.child(id, &mut self.cancel_button(), Proposal::Ideal),
+                    Piece::Apply => cx.built_child(id, self.apply_button(), Proposal::Ideal),
+                    Piece::Install => cx.built_child(id, self.install_button(), Proposal::Ideal),
+                    Piece::Remove => cx.built_child(id, self.remove_button(), Proposal::Ideal),
+                    Piece::Progress => cx.built_child(id, self.progress(), Proposal::Ideal),
+                    Piece::Cancel => cx.built_child(id, self.cancel_button(), Proposal::Ideal),
                 };
                 (piece, size.x)
             })
             .collect();
-        let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Ideal);
+        let sample = cx.built_child("sample", self.sample_leaf(), Proposal::Ideal);
         let ideal = sample.x + style.gap + name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
         let room = lines::given_width(cx.proposal, cx.room, Insets::default()).unwrap_or(ideal);
         for (piece, width) in &mut pieces {
@@ -410,8 +410,7 @@ impl Component for StyleRow<'_> {
         }
         self.name = name.min(room * NAME_SHARE);
         self.pieces = pieces;
-        let line_height = |role: TypeRole| cx.tokens.typography.get(role).line_height;
-        let name_height = grown(line_height(style.name.role), line_height(NAME_ROLE));
+        let name_height = style.name.grown_line(NAME_ROLE, &cx.tokens.typography);
         Vec2::new(room, sample.y.max(style.height).max(name_height) + 2.0 * style.pad)
     }
 
@@ -450,7 +449,7 @@ impl Component for StyleRow<'_> {
             pressed = if *piece == Piece::Remove { answer.or(pressed) } else { pressed.or(answer) };
         }
         self.pressed = pressed;
-        let label = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
+        let label = TextRun::new(self.line.label.as_str()).look(&style.name).color(cx.resolve(&style.name.color)).elide();
         ui.draw().text(name, &label);
         ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
         ui.child("sample", sample, self.sample_leaf());

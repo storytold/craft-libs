@@ -10,8 +10,10 @@ mod focus;
 mod icon_packs;
 mod key;
 mod look;
+mod own_icons;
 mod paint;
 mod replacements;
+mod scroll;
 mod span;
 mod state;
 mod surface;
@@ -37,22 +39,26 @@ pub use cx::{GlyphRole, StyleCx, VariantParts};
 pub(crate) use focus::lacks_focus;
 #[doc(hidden)]
 pub use focus::{FocusMark, GuardFocus};
-pub(crate) use icon_packs::PackIcon;
 pub use icon_packs::{IconPack, IconPacks, Icons};
+pub(crate) use icon_packs::{OwnLists, PackIcon};
 pub use key::{EnvKey, Ink, StyleKey, TextInk};
-pub(crate) use look::StyleView;
 pub use look::{
-    ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, Hue, IconLook, InlineHover, ModalBackdrop,
-    ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
+    ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HAlign, HandleHover, Hue, IconLook, InlineHover,
+    ModalBackdrop, ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TextWeight, TrackFill, TrackLook,
+    ZoomEnds,
 };
+pub(crate) use look::{StyleView, usable_factor};
+pub use own_icons::{OwnIcons, marks};
 #[doc(hidden)]
 pub use paint::BarRules;
 pub use paint::{
-    AutoScrollMarkLook, HandleLook, MarkerLook, PanelRuleLook, PanelRules, RULE_GLOW_REACH, ResetMarkLook, ResizeLineLook, RuleGlow, RuleKind,
-    RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook, bar_rule_look, panel_rule_look, resize_line_look,
+    AutoScrollMarkLook, HandleLook, HandleShape, MarkerLook, PanelRuleLook, PanelRules, RULE_GLOW_REACH, ResetMarkLook, ResizeLineLook, RuleGlow,
+    RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook, bar_rule_look, panel_rule_look, resize_line_look,
 };
-pub(crate) use paint::{auto_scroll_mark_look, focus_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
+pub(crate) use paint::{auto_scroll_mark_look, focus_look, min_thumb, scroll_bar_thickness};
+pub(crate) use replacements::Frozen;
 pub use replacements::{DuplicateStyle, StyleReplacements};
+pub use scroll::{ScrollFadeLook, ScrollStyle};
 pub use span::Span;
 pub use state::StateSet;
 pub use surface::{BandFill, BevelRing, SurfaceEdge, SurfaceStyle};
@@ -61,7 +67,7 @@ pub use tokens::UiTokens;
 pub(crate) use tokens::log_once;
 
 #[doc(hidden)]
-pub use cache::resolve_style;
+pub use cache::{resolve_style, shared_style};
 #[doc(hidden)]
 pub use paint::color as rgba_color;
 #[doc(hidden)]

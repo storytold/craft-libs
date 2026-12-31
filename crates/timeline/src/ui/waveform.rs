@@ -298,7 +298,8 @@ pub struct WaveformStripStyle {
     pub centre: StyleColor,
     /// The room the centre line leaves on each side of a pending or silent strip's label.
     pub label_gap: f32,
-    /// The label of a pending or silent strip, and the type role of a region's caption and a grip's mark.
+    /// The label of a pending or silent strip, a region's caption and a grip's mark. The caption and the mark have inks of
+    /// their own.
     pub text: TextLook,
     /// The cursor line, a region's caption and its crossed diagonals: `text.normal`.
     pub ink: StyleColor,
@@ -788,7 +789,7 @@ impl<'a> WaveformStrip<'a> {
                     draw.faded(Opacity::TINT, |draw| draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade));
                     if let Some(caption) = &region.caption {
                         let text = cx.env.resolve(caption);
-                        let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.style.ink);
+                        let run = TextRun::new(text.as_str()).look(&cx.style.text).color(cx.style.ink);
                         let size = draw.layout(&run, rect.width()).size();
                         if size.x <= span.width() && size.y <= span.height() {
                             draw.text(Rect::from_center_size(pos2(span.center().x, span.bottom() - size.y / 2.0), size), &run);
@@ -820,7 +821,7 @@ impl<'a> WaveformStrip<'a> {
             draw.fill(&PaintShape::Rect(Rect::from_min_size(pos2(x - cap / 2.0, rect.top()), vec2(cap, cap)), CornerRadius::ZERO), ink);
             if let Some(mark) = &grip.mark {
                 let text = cx.env.resolve(mark);
-                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(ink);
+                let run = TextRun::new(text.as_str()).look(&cx.style.text).color(ink);
                 let size = draw.layout(&run, rect.width()).size();
                 let left = if grip.mark_end { x - cx.style.pad - size.x } else { x + cx.style.pad };
                 draw.text(Rect::from_min_size(pos2(left, rect.bottom() - size.y), size), &run);
@@ -1081,7 +1082,8 @@ impl Component for WaveformStrip<'_> {
         Some(Axis::Y)
     }
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.room.unwrap_or(0.0), cx.tokens.size.control.md)
+        let line = cx.style.text.grown_line(TypeRole::Caption, &cx.tokens.typography);
+        Vec2::new(cx.room.unwrap_or(0.0), cx.tokens.size.control.md.max(line))
     }
     fn bind(&mut self) -> Option<BindMut<'_, Tick>> {
         Some(self.playhead.reborrow())
@@ -1175,7 +1177,7 @@ impl Component for WaveformStrip<'_> {
         let label = match self.data {
             WaveData::Pending | WaveData::Silent => {
                 let text = if matches!(self.data, WaveData::Pending) { &words.pending } else { &words.silent };
-                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+                let run = TextRun::new(text.as_str()).look(&cx.style.text).color(cx.resolve(&cx.style.text.color));
                 let size = ui.draw().layout(&run, rect.width()).size();
                 Some((Rect::from_center_size(rect.center(), size), run))
             }

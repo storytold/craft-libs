@@ -106,6 +106,21 @@ pub struct StyleCx<'a> {
     owner: Option<(Id, MotionPolicy)>,
     /// The `Ui` a collection's layout hook measures faces in; none elsewhere.
     pub(crate) measuring: Option<&'a egui::Ui>,
+    /// The shared styles being resolved, in whose adjustments this context is; the key folds them in.
+    within: Option<&'a Within<'a>>,
+}
+
+/// A shared style that is being resolved ([`shared_style`](super::shared_style)), and those around it.
+pub(super) struct Within<'a> {
+    style: std::any::TypeId,
+    outer: Option<&'a Within<'a>>,
+}
+
+impl<'a> Within<'a> {
+    /// `S` inside what `cx` is within.
+    pub(super) fn new<S: super::ComponentStyle>(cx: &StyleCx<'a>) -> Self {
+        Within { style: std::any::TypeId::of::<S>(), outer: cx.within }
+    }
 }
 
 /// A variant's look as style parts.
@@ -213,6 +228,7 @@ impl<'a> StyleCx<'a> {
             adjust: None,
             owner: None,
             measuring: None,
+            within: None,
         }
     }
 
@@ -352,6 +368,23 @@ impl<'a> StyleCx<'a> {
         if let Some(adjust) = self.adjust {
             adjust.run(style, self);
         }
+    }
+
+    /// Whether this context is that of an adjustment of the shared style `S`, or of a style one asked for.
+    pub(super) fn is_within<S: super::ComponentStyle>(&self) -> bool {
+        std::iter::successors(self.within, |within| within.outer).any(|within| within.style == std::any::TypeId::of::<S>())
+    }
+
+    /// The same context inside `within`. The key folds in both that and the tokens, which a replaced style may have put
+    /// in place of the scope's: a style resolved here can differ from the one elsewhere.
+    pub(super) fn within<'b>(&'b self, within: &'b Within<'b>) -> StyleCx<'b> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        within.style.hash(&mut hasher);
+        let mut cx: StyleCx<'b> = *self;
+        cx.key = self.key.with_tokens(self.tokens.key()).folded(hasher.finish());
+        cx.within = Some(within);
+        cx
     }
 
     /// The same context with another variant.
@@ -526,6 +559,13 @@ impl<'a> StyleCx<'a> {
             Ink::Muted => c.muted,
             Ink::Tone(tone) => tone.ink(self.tokens),
         })
+    }
+
+    /// The colour of text on `surface`: the ink of its kind, or of the surface around the component where it has none, and
+    /// `text.disabled` when disabled.
+    pub fn text_on(&self, surface: &SurfaceLook) -> Stateful<StyleColor> {
+        let ink = self.ink(surface.kind.map_or(self.surface_ink, |kind| kind.ink()));
+        Stateful::new(ink).off(States::new(ink, ink, ink, self.color(self.tokens.color.text.disabled)))
     }
 
     /// The height, icon side, padding, gap and field widths of a control at the ambient size.
@@ -775,14 +815,18 @@ impl<'a> StyleCx<'a> {
         marker_look(self.tokens)
     }
 
-    /// The look of a scroll bar.
+    /// The look of a scroll area's bar ([`scroll_style`](Self::scroll_style)).
     pub fn scroll_bar(&self) -> ScrollBarLook {
-        super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
+        self.scroll_style().floating.clone()
     }
 
-    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`.
+    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`: a docked bar's, or that of
+    /// a canvas's floating bar, which is thin at rest whatever the app's `ScrollBarRest`.
     pub fn scroll_bar_of(&self, kind: ScrollBarKind) -> ScrollBarLook {
-        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>(), self.env::<super::ScrollBarSize>())
+        match kind {
+            ScrollBarKind::Docked => self.scroll_style().docked.clone(),
+            ScrollBarKind::Floating => self.canvas_scroll_bar(kind, false),
+        }
     }
 
     /// The state layer: the theme's hover and press fills, clear at rest and while disabled. A part declared

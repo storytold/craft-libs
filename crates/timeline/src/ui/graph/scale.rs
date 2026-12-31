@@ -6,7 +6,7 @@ use craft_theme::Stateful;
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Props as _, Role, Styled as _};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, grown};
+use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole, grown};
 use egui::{Pos2, Response, Vec2};
 
 use super::{GraphEditor, GraphLayout, GraphMode, GraphRange, VALUE_ROLE};
@@ -71,15 +71,14 @@ impl GraphScale {
         GraphScale::new("Value", GraphMode::Value, "1532.0").low("168.0").legend(["X", "Y"])
     }
 
-    /// The height the texts take in the roles `name` and `end`: an end of the range at the top and at the bottom, and
+    /// The height the texts take in lines `name` and `end` high: an end of the range at the top and at the bottom, and
     /// between them the name over the legend.
-    fn lines(tokens: &UiTokens, name: TypeRole, end: TypeRole) -> f32 {
-        let line = |role: TypeRole| tokens.typography.get(role).line_height;
-        (line(name) + line(end)).max(2.0 * line(end))
+    fn lines(name: f32, end: f32) -> f32 {
+        (name + end).max(2.0 * end)
     }
 
     fn name_run<'t>(name: &'t str, style: &GraphScaleStyle) -> TextRun<'t> {
-        TextRun::new(name).role(style.name.role)
+        TextRun::new(name).look(&style.name)
     }
 }
 
@@ -120,13 +119,15 @@ impl Component for GraphScale {
         let style = cx.style;
         let width = [
             cx.layout(&GraphScale::name_run(cx.resolved.label, style)).size().x,
-            self.legend.iter().map(|name| cx.layout(&TextRun::new(name.as_str()).role(style.end.role)).size().x + style.gap).sum::<f32>() - style.gap,
-            cx.layout(&TextRun::new(self.high.as_str()).role(style.end.role)).size().x,
-            self.low.as_deref().map_or(0.0, |low| cx.layout(&TextRun::new(low).role(style.end.role)).size().x),
+            self.legend.iter().map(|name| cx.layout(&TextRun::new(name.as_str()).look(&style.end)).size().x + style.gap).sum::<f32>() - style.gap,
+            cx.layout(&TextRun::new(self.high.as_str()).look(&style.end)).size().x,
+            self.low.as_deref().map_or(0.0, |low| cx.layout(&TextRun::new(low).look(&style.end)).size().x),
         ]
         .into_iter()
         .fold(0.0, f32::max);
-        let lines = grown(Self::lines(cx.tokens, style.name.role, style.end.role), Self::lines(cx.tokens, TypeRole::Body, VALUE_ROLE));
+        let sizes = &cx.tokens.typography;
+        let own = Self::lines(sizes.get(TypeRole::Body).line_height, sizes.get(VALUE_ROLE).line_height);
+        let lines = grown(Self::lines(style.name.line_height(sizes), style.end.line_height(sizes)), own);
         Vec2::new(width, (style.control * super::inline_plot(self.mode).controls()).max(lines))
     }
 
@@ -137,10 +138,10 @@ impl Component for GraphScale {
         let draw = ui.draw();
         let end_ink = cx.resolve(&style.end.color);
         let at_end = |size: Vec2, top: f32| Pos2::new(flow.take_end(size.x).0.left(), top);
-        let high = draw.layout(&TextRun::new(self.high.as_str()).role(style.end.role).color(end_ink), rect.width());
+        let high = draw.layout(&TextRun::new(self.high.as_str()).look(&style.end).color(end_ink), rect.width());
         draw.galley(at_end(high.size(), rect.top()), &high);
         if let Some(low) = &self.low {
-            let low = draw.layout(&TextRun::new(low.as_str()).role(style.end.role).color(end_ink), rect.width());
+            let low = draw.layout(&TextRun::new(low.as_str()).look(&style.end).color(end_ink), rect.width());
             draw.galley(at_end(low.size(), rect.bottom() - low.size().y), &low);
         }
         let name = draw.layout(&GraphScale::name_run(cx.resolved.label, style).color(cx.resolve(&style.name.color)), rect.width());
@@ -148,7 +149,7 @@ impl Component for GraphScale {
             .legend
             .iter()
             .enumerate()
-            .map(|(index, text)| draw.layout(&TextRun::new(text.as_str()).role(style.end.role).color(style.dimensions[index % 4]), rect.width()))
+            .map(|(index, text)| draw.layout(&TextRun::new(text.as_str()).look(&style.end).color(style.dimensions[index % 4]), rect.width()))
             .collect();
         let legend_h = legend.iter().map(|name| name.size().y).fold(0.0, f32::max);
         let top = rect.center().y - (name.size().y + legend_h) / 2.0;

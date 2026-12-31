@@ -64,8 +64,8 @@ impl DetailText {
             .tooltip(TooltipSpec::new(details))
     }
 
-    fn run<'a>(&self, role: TypeRole, label: &'a str) -> TextRun<'a> {
-        TextRun::new(label).role(role).wrap(if self.wraps { Wrap::Wrap } else { Wrap::Elide }).align(self.align)
+    fn run<'a>(&self, look: &TextLook, label: &'a str) -> TextRun<'a> {
+        TextRun::new(label).look(look).wrap(if self.wraps { Wrap::Wrap } else { Wrap::Elide }).align(self.align)
     }
 }
 
@@ -83,7 +83,7 @@ impl Component for DetailText {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let run = self.run(cx.style.text.role, cx.resolved.label);
+        let run = self.run(&cx.style.text, cx.resolved.label);
         if cx.proposal == Proposal::Min {
             if !self.wraps {
                 return cx.least(&run).size();
@@ -126,7 +126,7 @@ impl Component for DetailText {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let color = cx.resolve(&cx.style.text.color);
-        ui.draw().text(cx.content_rect, &self.run(cx.style.text.role, cx.resolved.label).color(color));
+        ui.draw().text(cx.content_rect, &self.run(&cx.style.text, cx.resolved.label).color(color));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

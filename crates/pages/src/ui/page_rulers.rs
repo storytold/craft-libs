@@ -92,7 +92,7 @@ pub struct VerticalRulerStyle {
     pub margin: StyleColor,
     /// The grips' outlines and lines.
     pub marker: StyleColor,
-    /// The tick numbers. A number wider than the strip is left out.
+    /// The tick numbers, a line of which widens the strip where it needs more. A number wider than the strip is left out.
     #[style(text)]
     pub label: TextLook,
     /// The strip's width.
@@ -221,7 +221,9 @@ impl Component for VerticalRuler<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.thickness, cx.style.length)
+        // As wide as a line of numbers an app made larger.
+        let line = cx.style.label.grown_line(TypeRole::Caption, &cx.tokens.typography);
+        Vec2::new(cx.style.thickness.max(line), cx.style.length)
     }
 
     fn sense(&self) -> Sense {
@@ -384,7 +386,7 @@ impl Component for VerticalRuler<'_> {
         let mut runs = Vec::new();
         for tick in ticks.iter().filter(|tick| matches!(tick.rank, TickRank::Major)) {
             let y = self.y((tick.value / per_doc) as f32);
-            let run = TextRun::new(text.tick_label(&numbers, tick.value, tick.step)).role(style.label.role).color(color);
+            let run = TextRun::new(text.tick_label(&numbers, tick.value, tick.step)).look(&style.label).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
             let boxed = match face {
                 RulerFace::Edge => Rect::from_min_size(pos2(rect.min.x, y + style.pad), vec2(rect.width(), size.y)),

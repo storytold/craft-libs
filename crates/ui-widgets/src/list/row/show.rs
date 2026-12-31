@@ -17,14 +17,14 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, HAlign, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, HAlign, PaintShape, RectSide, RuleKind, TextRun, Wrap};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
-use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
+use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens, grown};
 use craft_behavior::{ColumnKey, Metrics, NavShape, PartKey, PartRef, PointerButton, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Rgba, Stateful, States, TypeRole, TypeTokens, Variant, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
@@ -182,16 +182,16 @@ impl Component for ListRow<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.adopt_facts(&cx.env, cx.resolved.id);
-        let sizes = cx.style.laid_out(|role| cx.tokens.typography.get(role).line_height);
-        let sizes: &Sizes = &sizes;
+        let sizes = &cx.style.slotted();
         if self.separator {
             return Vec2::new(0.0, cx.style.separator.height(cx.ui.ctx().pixels_per_point()));
         }
         if self.spacer {
             return Vec2::ZERO;
         }
+        let lines = self.text_lines(cx.style, &cx.tokens.typography);
         let above = self.room_above(sizes);
-        let height = self.height(sizes);
+        let height = self.height(sizes, lines);
         let rtl = cx.env.direction().is_rtl();
         // A collection measures a row's height at the row's width (`Proposal::Width`), which offers no room of its own.
         let offered = match cx.proposal {
@@ -207,7 +207,13 @@ impl Component for ListRow<'_> {
             .chain(self.statuses.iter().map(|status| &status.column));
         let toggles: f32 = columns.filter_map(|key| self.cells.iter().find(|(column, _)| column == key)).map(|(_, cell)| cell.width()).sum();
         self.measure_hosted(cx);
-        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+        // A document label is laid out as it paints, at the document's size; its colour does not change its size.
+        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
+            let runs = [run];
+            DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size()
+        });
+        let widths =
+            self.widths_for_label(cx.style, sizes, cx.resolved.label, document.map(|size| size.x), &|run| cx.layout_at(run, f32::INFINITY).size().x);
         if self.thumbnails_only {
             let extent = self.thumbs_extent(sizes, &widths);
             return Vec2::new(extent.x + toggles, extent.y + above);
@@ -221,39 +227,37 @@ impl Component for ListRow<'_> {
         {
             size.ideal.y = item.measure(cx, label_key(), Proposal::Size(Vec2::new(band, f32::INFINITY))).y;
         }
-        let wrapped = self.lines.as_ref().map_or(0.0, |lines| {
-            let run = lines.run().role(cx.style.detail.role).wrap(self.lines_wrap());
+        let wrapped = self.lines.as_ref().map_or(0.0, |text| {
+            let run = text.run().look(&cx.style.detail).wrap(self.lines_wrap());
             sizes.gap + cx.layout_at(&run, band).size().y
         });
-        // A document label is laid out as it paints, at the document's size; its colour does not change its size.
-        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
-            let runs = [run];
-            DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size()
-        });
-        let detail = if self.detail_line() { sizes.detail_line } else { 0.0 };
-        let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
-        let text = label_height + detail + self.progress_line(sizes) + wrapped + self.below_height(sizes);
+        let detail = if self.detail_line() { lines.detail } else { 0.0 };
+        let text = self.label_height(lines) + detail + self.progress_line(sizes) + wrapped + self.below_height(sizes);
         let lead_height = self.lead.as_ref().map_or(0.0, |column| {
-            let line = cx.layout(&lead_run(&column.widest, column.widest_role(self.lead_role))).size().y;
+            let line = cx.layout(&column.widest_run(&cx.style.detail, self.lead_role)).size().y;
             column.line_heights(line).sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32
         });
         let height = if self.lines.is_some() || self.progress.is_some() || !self.below.is_empty() || self.label_field.is_some() {
             height.max(text + sizes.gap)
         } else {
-            height.max(sizes.label_line)
+            height.max(lines.label)
         }
-        .max(self.cell_line(cx.style, cx.tokens).filter(|line| *line > sizes.label_line).unwrap_or(0.0))
+        .max(self.grown_cell_line(cx.style, &cx.tokens.typography, lines.label))
         .max(lead_height + sizes.gap);
+        // A detail on the label's line needs its own line's height there.
+        let detail_line = self.detail.as_ref().map_or(0.0, |_| cx.style.detail.grown_line(TypeRole::Caption, &cx.tokens.typography));
+        let height = height.max(detail_line);
         // A document label taller than the row's line makes the row its line's height with the room a row keeps around
         // a line of its own text.
         let height = document.map_or(height, |size| height.max(size.y + sizes.gap));
         let height = self
             .texts
             .iter()
-            .filter(|cell| cell.wrap)
-            .filter_map(|cell| self.cells.iter().find(|(column, _)| *column == cell.column).map(|(_, rect)| (cell, rect)))
-            .fold(height, |height, (cell, rect)| {
-                let run = TextRun::new(cell.text.as_str()).role(self.cell_look(cx.style, &cell.column).role).wrap(Wrap::Wrap);
+            .enumerate()
+            .filter(|(_, cell)| cell.wrap)
+            .filter_map(|(at, cell)| self.cells.iter().find(|(column, _)| *column == cell.column).map(|(_, rect)| (at, cell, rect)))
+            .fold(height, |height, (at, cell, rect)| {
+                let run = TextRun::new(cell.text.as_str()).look(&self.cell_text_look(cx.style, at)).wrap(Wrap::Wrap);
                 height.max(cx.layout_at(&run, sizes.cell_room(rect.width())).size().y + sizes.cell_pad)
             });
         // A cell holding a container and its body is as tall as the body measures, with the room a wrapped cell keeps.
@@ -267,12 +271,12 @@ impl Component for ListRow<'_> {
         if cx.proposal == Proposal::Min {
             return Vec2::new(probe_min, height);
         }
-        let label = document.map_or_else(|| cx.layout(&self.label_run(cx.resolved.label).role(cx.style.text.role)).size().x, |size| size.x);
+        let label = document.map_or_else(|| cx.layout(&self.label_run(cx.resolved.label).look(self.label_look(cx.style))).size().x, |size| size.x);
         // The label band holds the detail line under the label, so it is as wide as the wider of the two.
         // A detail after the label adds its width and the gap before it.
         let label = match (self.detail.as_ref().filter(|_| self.detail_line()), self.detail_after_label()) {
-            (Some(detail), _) => label.max(cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x),
-            (None, Some(detail)) => label + sizes.gap + cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x,
+            (Some(detail), _) => label.max(cx.layout(&self.detail_run(detail).look(&cx.style.detail)).size().x),
+            (None, Some(detail)) => label + sizes.gap + cx.layout(&self.detail_run(detail).look(&cx.style.detail)).size().x,
             (None, None) => label,
         };
         // A component beside the bar leaves the bar a label's least width.
@@ -302,10 +306,14 @@ impl Component for ListRow<'_> {
         }
         self.adopt_facts(&cx.env, cx.resolved.id);
         self.measure_hosted(cx);
-        let sizes = cx.style.laid_out(|role| cx.tokens.typography.get(role).line_height);
-        let sizes: &Sizes = &sizes;
-        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).filter(|_| self.fits_label()).map(|run| {
+            let runs = [run];
+            DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size().x
+        });
+        let sizes = &cx.style.slotted();
+        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, document, &|run| cx.layout_at(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, cx.flow.is_rtl());
+        let lines = self.text_lines(cx.style, &cx.tokens.typography);
         let badge = self.badge_slot(&placed, sizes, cx.flow.is_rtl());
         self.record_cell_bounds(&placed, sizes.icon, badge);
         self.toggle_parts(&placed, sizes.icon, cx);
@@ -321,22 +329,22 @@ impl Component for ListRow<'_> {
         }
         if self.progress.is_some() {
             let wrapped = self.lines.as_ref().map_or(0.0, |text| {
-                let run = text.run().role(cx.style.detail.role).wrap(self.lines_wrap());
-                sizes.gap + cx.layout_at(&run, self.text_block(placed.label, sizes, 0.0).0.width()).size().y
+                let run = text.run().look(&cx.style.detail).wrap(self.lines_wrap());
+                sizes.gap + cx.layout_at(&run, self.text_block(placed.label, sizes, lines, 0.0).0.width()).size().y
             });
-            let lines = wrapped + self.below_height(sizes);
-            cx.part(PROGRESS, self.progress_band(placed.label, sizes, lines, cx.flow.is_rtl()));
-            self.progress_field_at = self.progress_field_rect(placed.label, sizes, lines, cx.flow.is_rtl());
+            let wrapped = wrapped + self.below_height(sizes);
+            cx.part(PROGRESS, self.progress_band(placed.label, sizes, lines, wrapped, cx.flow.is_rtl()));
+            self.progress_field_at = self.progress_field_rect(placed.label, sizes, lines, wrapped, cx.flow.is_rtl());
         }
         // Clamped lines that the clamp cuts show whole in a tooltip of their own, which a cut label's tooltip on the
         // row does not hide.
         if let Some(text) = self.lines.as_ref().filter(|_| self.line_limit.is_some()) {
-            let run = text.run().role(cx.style.detail.role).wrap(self.lines_wrap());
-            let layout = cx.layout_at(&run, self.text_block(placed.label, sizes, 0.0).0.width());
+            let run = text.run().look(&cx.style.detail).wrap(self.lines_wrap());
+            let layout = cx.layout_at(&run, self.text_block(placed.label, sizes, lines, 0.0).0.width());
             if layout.elided {
-                let (band, top) = self.text_block(placed.label, sizes, sizes.gap + layout.size().y);
-                let detail = if self.detail_line() { sizes.detail_line } else { 0.0 };
-                let lines_top = top + sizes.label_line + detail + sizes.gap;
+                let (band, top) = self.text_block(placed.label, sizes, lines, sizes.gap + layout.size().y);
+                let detail = if self.detail_line() { lines.detail } else { 0.0 };
+                let lines_top = top + lines.label + detail + sizes.gap;
                 let rect = Rect::from_x_y_ranges(band.x_range(), lines_top..=lines_top + layout.size().y);
                 cx.part(LINES, rect).tooltip(Label::from(text.text().into_owned()));
             }
@@ -359,7 +367,8 @@ impl Component for ListRow<'_> {
                 let _ = part.tooltip(tip.clone());
             }
         }
-        let role = cx.style.cell.role;
+        let style = cx.style;
+        let look = &style.cell;
         for (at, position, cell) in &placed.statuses {
             let cell = Rect::from_x_y_ranges(cell.x_range(), rect.y_range());
             let slots = self.status_slots(
@@ -367,10 +376,10 @@ impl Component for ListRow<'_> {
                 cell,
                 sizes,
                 cx.flow.is_rtl(),
-                role,
+                look,
                 StatusMeasure {
                     text_width: &|run| cx.layout_at(run, f32::INFINITY).size().x,
-                    action_width: &|action| cx.face(action_link(action, role)).x,
+                    action_width: &|action| cx.face(action_link(action, look)).x,
                 },
             );
             let status = &self.statuses[*at].status;
@@ -696,8 +705,7 @@ impl Component for ListRow<'_> {
             return;
         }
         let style = cx.style;
-        let sizes = style.laid_out(|role| ui.with_style(cx.resolved.variant, |scx| scx.tokens.typography.get(role).line_height));
-        let sizes: &Sizes = &sizes;
+        let sizes = &style.slotted();
         let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         self.paint_status_tone(ui, cx);
@@ -711,7 +719,13 @@ impl Component for ListRow<'_> {
             let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
             ui.draw().fill(&PaintShape::Rect(body, style.surface.radius), cx.resolve(card));
         }
-        let widths = self.widths_for_label(style, sizes, cx.resolved.label, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
+        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
+            let runs = [run];
+            ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size())
+        });
+        let widths =
+            self.widths_for_label(style, sizes, cx.resolved.label, document.map(|size| size.x), &|run| ui.draw().layout(run, f32::INFINITY).size().x);
+        let document = document.map(|size| size.y);
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;
         {
@@ -737,10 +751,6 @@ impl Component for ListRow<'_> {
         let label_hue = self.hued(ui, cx, HueTarget::Label);
         // The row's icon ink: a data hue aimed at the icon, else the style's icon ink. An inked thumbnail takes it too.
         let icon_ink = self.hued(ui, cx, HueTarget::Icon).unwrap_or_else(|| cx.resolve(&style.icon.color));
-        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
-            let runs = [run];
-            ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size().y)
-        });
         self.paint_lead(ui, cx, &placed);
         if let Some(open) = self.group
             && placed.disclosure.is_some()
@@ -759,15 +769,13 @@ impl Component for ListRow<'_> {
             }
             if let (Some(slot), Some(on)) = (placed.check, self.check) {
                 let square = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
-                // A radio list (`ChosenOption::Radio`) marks every option, the chosen one's ring filled, as a menu's
-                // radio rows do; else the chosen option alone shows the check.
-                if cx.env.get::<super::ChosenOption>() == super::ChosenOption::Radio {
-                    if on {
-                        draw.fill(&glyph::ring(square.center(), sizes.icon), ink);
-                    }
-                    draw.stroke(&glyph::ring(square.center(), sizes.icon), StrokeWidth::Thin, ink);
-                } else if on {
-                    draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink);
+                // A radio list (`ChosenOption::Radio`) marks every option, as a menu's radio rows do; else the chosen
+                // option alone shows the check.
+                match (cx.env.get::<super::ChosenOption>() == super::ChosenOption::Radio, on) {
+                    (true, true) => draw.filled_radio_mark(square.center(), sizes.icon, ink),
+                    (true, false) => draw.empty_radio_mark(square.center(), sizes.icon, ink),
+                    (false, true) => draw.check_mark(square, ink),
+                    (false, false) => {}
                 }
             }
             if let Some(slot) = placed.icon
@@ -782,7 +790,8 @@ impl Component for ListRow<'_> {
         let (text_end, label_rect, name) = if self.thumbnails_only {
             (placed.label.top(), placed.label, placed.label)
         } else {
-            self.paint_text(&ui.draw(), cx, (placed.label, sizes), label_hue, document)
+            let lines = self.text_lines(style, cx.env.type_sizes());
+            self.paint_text(&ui.draw(), cx, (placed.label, sizes), lines, label_hue, document)
         };
         self.name_rect = name;
         if let Some(field) = &mut self.label_field
@@ -837,11 +846,24 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// Whether the width of the label's text decides where the trailing items go.
+    fn fits_label(&self) -> bool {
+        self.trailing_after_label || self.has_further_chords()
+    }
+
     /// The widths a row in `sizes`, those `style` lays out by, places its parts by, with the label's own where the row needs it.
-    fn widths_for_label(&self, style: &ListRowStyle, sizes: &Sizes, label: &str, text_width: &dyn Fn(&TextRun<'_>) -> f32) -> Widths {
-        let mut widths = self.widths(sizes, text_width);
-        if self.trailing_after_label || self.has_further_chords() {
-            widths.label_text = Some(text_width(&self.label_run(label).role(style.text.role)));
+    /// `document` is the width of the label as document text, in a row that paints it so.
+    fn widths_for_label(
+        &self,
+        style: &ListRowStyle,
+        sizes: &Sizes,
+        label: &str,
+        document: Option<f32>,
+        text_width: &dyn Fn(&TextRun<'_>) -> f32,
+    ) -> Widths {
+        let mut widths = self.widths(sizes, &style.detail, text_width);
+        if self.fits_label() {
+            widths.label_text = Some(document.unwrap_or_else(|| text_width(&self.label_run(label).look(self.label_look(style)))));
         }
         widths
     }
@@ -932,7 +954,7 @@ impl ListRow<'_> {
         };
         let gap = sizes.gap;
         let width = |run: &TextRun<'_>, room: f32| cx.layout_at(run, room).size().x;
-        let detail = self.detail.as_ref().map(|detail| width(&self.detail_run(detail).role(cx.style.detail.role), f32::INFINITY));
+        let detail = self.detail.as_ref().map(|detail| width(&self.detail_run(detail).look(&cx.style.detail), f32::INFINITY));
         // A heading's detail sits at the end of the label's line and leaves the title the rest of it.
         let beside = detail.filter(|_| self.heading).map_or(0.0, |detail| detail.min(placed.label.width()) + gap);
         let title = (placed.label.width() - beside).max(0.0);
@@ -949,7 +971,7 @@ impl ListRow<'_> {
                 };
                 shown + (title - shown) * before
             }
-            _ => width(&self.label_run(cx.resolved.label).role(cx.style.text.role), f32::INFINITY),
+            _ => width(&self.label_run(cx.resolved.label).look(self.label_look(cx.style)), f32::INFINITY),
         };
         let line = match detail.filter(|_| !self.heading) {
             Some(detail) if self.detail_line() => label.max(detail),
@@ -958,7 +980,7 @@ impl ListRow<'_> {
         };
         // The wrapped lines and the components under the text.
         let wrapped =
-            self.lines.as_ref().map_or(0.0, |lines| width(&lines.run().role(cx.style.detail.role).wrap(self.lines_wrap()), placed.label.width()));
+            self.lines.as_ref().map_or(0.0, |lines| width(&lines.run().look(&cx.style.detail).wrap(self.lines_wrap()), placed.label.width()));
         let under = wrapped.max(self.below_width(sizes));
         let (from, to) = if cx.env.text_direction().is_rtl() {
             (x, (x + title - line).min(placed.label.right() - under) - gap)
@@ -1011,7 +1033,8 @@ impl ListRow<'_> {
             }
             return;
         };
-        let text_height = ui.draw().layout(&lead_run(&column.widest, column.widest_role(self.lead_role)), f32::INFINITY).size().y;
+        let detail = &cx.style.detail;
+        let text_height = ui.draw().layout(&column.widest_run(detail, self.lead_role), f32::INFINITY).size().y;
         let heights: Vec<_> = column.line_heights(text_height).collect();
         let height = heights.iter().sum::<f32>() + gap_row * column.lines.len().saturating_sub(1) as f32;
         let mut top = column.top(body, height, cx.style.sizes.gap / 2.0);
@@ -1024,9 +1047,9 @@ impl ListRow<'_> {
                 LeadLine::Text(text) | LeadLine::Time(text) => {
                     let draw = ui.draw();
                     let run = if time {
-                        lead_run(text, TypeRole::Mono).color(cx.style.accent_text)
+                        lead_run(text, detail, TypeRole::Mono).color(cx.style.accent_text)
                     } else {
-                        lead_run(text, self.lead_role).color(cx.resolve(&cx.style.detail.color))
+                        lead_run(text, detail, self.lead_role).color(cx.resolve(&detail.color))
                     };
                     let shown = draw.layout(&run, slot.width());
                     let x = if at_left { slot.left() } else { slot.right() - shown.size().x };
@@ -1042,17 +1065,17 @@ impl ListRow<'_> {
         }
     }
 
-    /// The height of the line of the row's shown text and status cells: the taller of their two roles; `None` without such cells
-    /// and where they are in the label's role.
-    fn cell_line(&self, style: &ListRowStyle, tokens: &UiTokens) -> Option<f32> {
-        if style.cell.role == style.text.role && style.cell_muted.role == style.text.role {
-            return None;
+    /// The height of the tallest line of the row's shown text and status cells where it is higher than the label's line
+    /// `label`, else 0.
+    fn grown_cell_line(&self, style: &ListRowStyle, sizes: &TypeTokens, label: f32) -> f32 {
+        // Neither look is higher unless an app changed one, and the cells of every row pass here.
+        if [&style.cell, &style.cell_muted].iter().all(|look| look.line_height(sizes) <= label) {
+            return 0.0;
         }
-        let line = |role| tokens.typography.get(role).line_height;
         let shown = |column: &ColumnKey| self.cells.iter().any(|(key, _)| key == column);
-        let texts = self.texts.iter().filter(|text| shown(&text.column)).map(|text| line(self.cell_look(style, &text.column).role));
-        let status = self.statuses.iter().any(|cell| shown(&cell.column)).then(|| line(style.cell.role));
-        texts.chain(status).reduce(f32::max)
+        let texts = self.texts.iter().filter(|text| shown(&text.column)).map(|text| self.cell_look(style, &text.column));
+        let status = self.statuses.iter().any(|cell| shown(&cell.column)).then_some(&style.cell);
+        grown(texts.chain(status).map(|look| look.line_height(sizes)).fold(0.0, f32::max), label)
     }
 
     /// Reports the width of the row's content in each of its columns (`MeasureCx::cell_width`): `own` for the label
@@ -1077,21 +1100,20 @@ impl ListRow<'_> {
                 && self.cells.iter().any(|(key, _)| key == column)
             {
                 let suffix = self.texts.iter().find(|text| text.column == *column && self.field_suffixes.contains(column)).map_or(0.0, |text| {
-                    let run = TextRun::new(text.text.as_str()).role(self.cell_look(cx.style, &text.column).role);
-                    cx.layout_at(&run, f32::INFINITY).size().x + sizes.gap
+                    cx.layout_at(&TextRun::new(text.text.as_str()).look(self.cell_look(cx.style, column)), f32::INFINITY).size().x + sizes.gap
                 });
                 cx.cell_width(column, size.ideal.x + suffix + inset);
             }
         }
         // A status cell holds its icon, text and action whole, with the gaps the slots keep between them.
-        let role = cx.style.cell.role;
+        let look = &cx.style.cell;
         for cell in &self.statuses {
             if self.cells.iter().any(|(column, _)| *column == cell.column) {
                 let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
                 let status = &cell.status;
                 let icon = if crate::notices::tone_icon(status.tone).is_some() { sizes.icon + sizes.gap } else { 0.0 };
-                let action = status.action.as_ref().map_or(0.0, |action| sizes.gap + cx.face(action_link(action, role)).x);
-                cx.cell_width(&cell.column, icon + width(&TextRun::new(status.text.as_str()).role(role)) + action + inset);
+                let action = status.action.as_ref().map_or(0.0, |action| sizes.gap + cx.face(action_link(action, look)).x);
+                cx.cell_width(&cell.column, icon + width(&TextRun::new(status.text.as_str()).look(look)) + action + inset);
             }
         }
     }
@@ -1271,7 +1293,7 @@ impl ListRow<'_> {
     fn declare_lead_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
             let sizes = cx.style.sizes;
-            let line_height = cx.layout_at(&lead_run(&column.widest, column.widest_role(self.lead_role)), f32::INFINITY).size().y;
+            let line_height = cx.layout_at(&column.widest_run(&cx.style.detail, self.lead_role), f32::INFINITY).size().y;
             let heights: Vec<_> = column.line_heights(line_height).collect();
             let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
             // The lines stand where `paint_lead` draws them.

@@ -1,6 +1,6 @@
 //! The style cache and variant acceptance.
 
-use super::cx::StyleCx;
+use super::cx::{StyleCx, Within};
 use super::key::{EnvKey, StyleKey};
 use super::look::ComponentStyle;
 use super::replacements::Frozen;
@@ -90,6 +90,18 @@ impl StyleCache {
     }
 }
 
+/// The style `S` of a look that components share, for the method of `StyleCx` (or the look's `of`) that style functions and
+/// adjustments ask for it. Inside an adjustment of `S`, however many other styles lie between, it is the style before the
+/// adjustments, so no adjustment can ask for itself without end. It follows the tokens `cx` has, those a replaced style put
+/// in it included.
+#[doc(hidden)]
+pub fn shared_style<K: StyleKey, S: ComponentStyle>(cx: &StyleCx<'_>, key: K, default: for<'a> fn(&StyleCx<'a>, K) -> S) -> Arc<S> {
+    if cx.is_within::<S>() {
+        return Arc::new(unadjusted_style(cx, key, default));
+    }
+    cached(cx, key, cx.key.with_tokens(cx.tokens.key()), cx.ctx, |cx| adjusted(&cx.within(&Within::new::<S>(cx)), key, cx.ctx, default))
+}
+
 /// The style of a component before the adjustments: what the app's replacement or `default` builds, which no cache keeps.
 pub(crate) fn unadjusted_style<K: StyleKey, S: ComponentStyle>(cx: &StyleCx<'_>, key: K, default: for<'a> fn(&StyleCx<'a>, K) -> S) -> S {
     let build = Frozen::of::<K, S>(cx.ctx).unwrap_or(default);
@@ -107,17 +119,32 @@ pub fn resolve_style<K: StyleKey, S: ComponentStyle>(
     ctx: &egui::Context,
     default: for<'a> fn(&StyleCx<'a>, K) -> S,
 ) -> Arc<S> {
+    cached(cx, key, cx.key, ctx, |cx| adjusted(cx, key, ctx, default))
+}
+
+/// The app's replacement or `default`, with every adjustment that reaches `cx`.
+fn adjusted<K: StyleKey, S: ComponentStyle>(cx: &StyleCx<'_>, key: K, ctx: &egui::Context, default: for<'a> fn(&StyleCx<'a>, K) -> S) -> S {
+    let build = Frozen::of::<K, S>(ctx).unwrap_or(default);
+    let mut style = cx.adjusted_style(build(cx, key));
+    cx.adjust_instance(&mut style);
+    style
+}
+
+/// The style the cache has for `key` under `env`, else what `make` gives for `cx` in the variant the component accepts.
+fn cached<K: StyleKey, S: ComponentStyle>(
+    cx: &StyleCx<'_>,
+    key: K,
+    env: EnvKey,
+    ctx: &egui::Context,
+    make: impl FnOnce(&StyleCx<'_>) -> S,
+) -> Arc<S> {
     let accepted = accepted_variant::<K, S>(cx.variant);
-    let (env, size) = (cx.key, cx.size);
+    let size = cx.size;
     let hash = hash_of::<K, S>(&key, env, accepted.variant, size);
     if let Some(hit) = pass_state::with::<StyleCache, _>(ctx, |cache| cache.get::<K, S>(hash, &key, env, accepted.variant, size)) {
         return hit;
     }
-    let build = Frozen::of::<K, S>(ctx).unwrap_or(default);
-    let cx_of = cx.with_variant(accepted.variant);
-    let mut style = cx_of.adjusted_style(build(&cx_of, key));
-    cx_of.adjust_instance(&mut style);
-    let style = Arc::new(style);
+    let style = Arc::new(make(&cx.with_variant(accepted.variant)));
     let entry =
         Entry { ty: TypeId::of::<K>(), style_ty: TypeId::of::<S>(), key: Box::new(key), env, variant: accepted.variant, size, style: style.clone() };
     pass_state::with::<StyleCache, _>(ctx, |cache| {

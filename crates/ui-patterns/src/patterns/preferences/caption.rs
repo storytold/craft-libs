@@ -65,7 +65,7 @@ impl Component for CaptionText {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).wrap(Wrap::Wrap);
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).wrap(Wrap::Wrap);
         cx.layout_at(&run, cx.content_room().unwrap_or(f32::INFINITY)).size()
     }
 
@@ -83,7 +83,7 @@ impl Component for CaptionText {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).wrap(Wrap::Wrap);
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).wrap(Wrap::Wrap);
         ui.draw().text(cx.content_rect, &run.color(cx.resolve(&cx.style.text.color)));
     }
 

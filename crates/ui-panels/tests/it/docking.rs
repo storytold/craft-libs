@@ -5,7 +5,7 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_host::target::ShellInfo;
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
-use craft_ui::contract::{Bind, Component, Looks, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
+use craft_ui::contract::{Bind, Component, ContainerStyle, Looks, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
 use craft_ui::controls::disclosure::DisclosureStyle;
 use craft_ui::docking::stack::{StackSection, StackSections};
 use craft_ui::docking::tree::{FrameRules, frames};
@@ -16,7 +16,7 @@ use craft_ui::docking::{
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{Env, Overrides, with_env};
 use craft_ui::sections::{TitleRow, TitleRowStyle};
-use craft_ui::style::{Adjust, TypeRole};
+use craft_ui::style::{Adjust, RuleLook, RuleWidth, TypeRole};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::memory::global;
@@ -798,6 +798,47 @@ fn a_floating_windows_chrome_follows_an_adjusted_title_row() {
     fixture.settle();
     let (plain, tall) = seen.get();
     assert!((tall - plain - 6.0).abs() < 0.01, "{tall} against {plain}");
+}
+
+/// Containers whose title row has a rule with nothing round it, and with room and a width that are not finite.
+static NO_ROOM: Adjust<ContainerStyle> = Adjust::new("test.no-room", |style, _| {
+    style.header_rule = true;
+    (style.header_lead, style.header_gap) = (Some(0.0), Some(0.0));
+});
+static ENDLESS_ROOM: Adjust<ContainerStyle> = Adjust::new("test.endless-room", |style, _| {
+    style.header_rule = true;
+    (style.header_lead, style.header_gap) = (Some(f32::INFINITY), Some(f32::INFINITY));
+});
+static ENDLESS_RULE: Adjust<ContainerStyle> = Adjust::new("test.endless-rule", |style, _| {
+    style.header_rule = true;
+    style.rule = Some(RuleLook { color: egui::Color32::RED, width: RuleWidth::Points(f32::INFINITY) });
+    style.header_lead = Some(8.0);
+});
+
+/// A room or a rule width that is not finite counts as none in the height a dock keeps above a body, docked or
+/// floating, so a window and its drop place keep a size.
+#[trial]
+fn endless_room_in_a_containers_look_counts_as_none() {
+    let seen = Rc::new(Cell::new([(0.0, 0.0); 3]));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut all = [(0.0, 0.0); 3];
+        for (at, look) in all.iter_mut().zip([&NO_ROOM, &ENDLESS_ROOM, &ENDLESS_RULE]) {
+            with_env(
+                ui,
+                |scope| _ = scope.adjust(look),
+                |ui| {
+                    let sizes = DockSizes::of_scope(ui);
+                    *at = (sizes.window_chrome(true), sizes.open_strip());
+                },
+            );
+        }
+        out.set(all);
+    });
+    fixture.settle();
+    let [none, room, rule] = seen.get();
+    assert_eq!(room, none, "endless room round the rule");
+    assert!(rule.0.is_finite() && rule.0 <= none.0, "an endless rule: {} against {}", rule.0, none.0);
 }
 
 /// The dock keeps one text row for a window's title also where an app builds the row's style itself: only an adjustment
