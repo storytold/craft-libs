@@ -63,6 +63,7 @@ const BUILT_IN_ART: &[&str] = &[
     "doubleDiamonds",
     "earth1",
     "earth2",
+    "earth3",
     "eclipsingSquares1",
     "eclipsingSquares2",
     "eggsBlack",
