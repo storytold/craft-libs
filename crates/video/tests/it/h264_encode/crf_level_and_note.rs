@@ -90,3 +90,36 @@ fn a_stream_busier_than_the_estimate_can_raise_its_level() {
     assert_eq!(enc.sps_pps().0[3], raised);
     assert!(raised >= needed, "level {raised}, the stream needs {needed}");
 }
+
+#[test]
+fn the_raised_level_covers_a_second_at_a_fractional_rate() {
+    // a picture every four seconds: any one second holds one picture, with all its bits
+    let (w, h) = (320usize, 240usize);
+    let mut config = EncoderConfig::new(w as u32, h as u32, 1, 4);
+    config.rate = RateControl::Crf(0.0);
+    config.format = PacketFormat::LengthPrefixed;
+    let mut enc = Encoder::new(config).unwrap();
+    let mut seed = 1u32;
+    let mut noise = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect()
+    };
+    let mut packets = Vec::new();
+    for t in 0..3 {
+        let (y, u, v) = (noise(w * h), noise(w * h / 4), noise(w * h / 4));
+        let frame = YuvFrame { y: &y, u: &u, v: &v, y_stride: w, uv_stride: w / 2 };
+        packets.extend(enc.encode(&frame, t).unwrap());
+    }
+    packets.extend(enc.flush());
+    let busiest = packets.iter().map(|p| p.data.len()).max().unwrap();
+    let mut same = EncoderConfig::new(w as u32, h as u32, 1, 4);
+    same.rate = RateControl::Cbr { kbps: (busiest * 8 / 1000) as u32 };
+    let needed = same.level_idc().unwrap();
+
+    let raised = enc.raise_level_to_stream();
+    assert!(raised >= needed, "level {raised}, the stream needs {needed}");
+}

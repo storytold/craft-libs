@@ -783,8 +783,9 @@ impl<P: Pixel> Core<P> {
             return self.sps.level_idc;
         }
         let fps = f64::from(self.cfg.fps_num) / f64::from(self.cfg.fps_den);
-        let seconds = fps.ceil().max(1.0) / fps;
-        let kbps = (self.busiest.most as f64 / seconds / 1000.0).ceil() as u32;
+        // no second holds more pictures than the window, so its sum is the bits of a second as it
+        // stands: at a fractional rate, dividing by the window's duration would give an average
+        let kbps = (self.busiest.most as f64 / 1000.0).ceil() as u32;
         // a float-to-int `as` saturates; a stream past the last level keeps the last level's number
         let needed = nal::pick_level(self.sps.width_mbs, self.sps.height_mbs, fps, self.max_refs as u32, Some(kbps), br_factor(self.cfg.profile))
             .unwrap_or(62);
