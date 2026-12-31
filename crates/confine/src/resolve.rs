@@ -27,7 +27,7 @@ mod unix {
     use std::ffi::OsString;
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStringExt as _;
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
 
     use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, readlinkat, statat};
     use rustix::io::Errno;
@@ -121,6 +121,11 @@ mod unix {
                 }
                 let mut next = parent.join(target);
                 next.extend(components);
+                // The kernel resolves a `..` after a link against the link's target, not against the text, so a
+                // lexical collapse can name a different file. A link with a parent step is refused, not guessed at.
+                if next.components().any(|part| part == Component::ParentDir) {
+                    return Err(Reason::Link);
+                }
                 return Ok(Walk::Link(collapse(&next).ok_or(Reason::OutsideRoots)?));
             }
             parent.push(name);

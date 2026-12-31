@@ -35,6 +35,22 @@ fn a_symlink_to_outside_is_refused_for_read_write_and_create_and_the_target_is_u
     assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
 }
 
+/// A link whose target goes up a directory is refused rather than collapsed, because a lexical collapse of
+/// `..` after a link can name a different file than the kernel would reach. The target is not read.
+#[test]
+fn a_symlink_with_a_parent_step_is_refused_rather_than_collapsed() {
+    let layout = Layout::new();
+    let real = layout.write.join("real.txt");
+    fs::write(&real, "inside").expect("real file");
+    let link = layout.write.join("link.txt");
+    symlink("../write/real.txt", &link).expect("relative link with a parent step");
+    let confinement = layout.confinement();
+
+    let read = refusal(confinement.open_read(&link));
+    assert!(matches!(read.reason(), Reason::Link), "a link with a parent step was not refused: {:?}", read.reason());
+    assert_eq!(fs::read_to_string(&real).expect("real file"), "inside");
+}
+
 /// A link in a read root cannot extend read access.
 #[test]
 fn a_symlink_in_the_read_root_to_outside_is_refused() {
