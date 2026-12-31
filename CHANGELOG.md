@@ -11,7 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Layers panel: while a filter lists rows without their groups, a stacking key moves a row past the next listed row of
   its own group. The key did nothing, or moved the row into the next group, when a row of another group came after that
   place. A row that stays in its group goes past listed rows of the groups in between, and Cmd/Ctrl+Shift takes it to
-  the top or the bottom of the listed rows of its own group.
+  the top or the bottom of the listed rows of its own group. A row that may lie at the top level still goes into the
+  next group from the last listed row of its own group.
 
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 

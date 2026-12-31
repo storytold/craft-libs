@@ -237,6 +237,14 @@ pub(super) fn key_place<T: LayerTree>(
         return None;
     }
     let own = |id: &T::Id| tree.parent(id) == holder;
+    // The gaps the first and last moved rows leave.
+    let left = |row: usize| order[..row].iter().filter(|key| !mv.keys.contains(key)).count();
+    let first = left(order.iter().position(|key| mv.keys.contains(key))?);
+    let last = left(order.iter().rposition(|key| mv.keys.contains(key))?);
+    let split = remaining[first..last].iter().any(|key| key.is_layer() && own(key.layer()));
+    if !split && (first..=last).contains(&to) {
+        return None;
+    }
     let up_from = |id: &T::Id| std::iter::successors(Some(id.clone()), |id| tree.parent(id));
     let place = |gap: usize| {
         let above = gap.checked_sub(1).and_then(|row| remaining.get(row)).copied();
@@ -270,16 +278,12 @@ pub(super) fn key_place<T: LayerTree>(
     if !stays {
         return None;
     }
-    // The gaps the first and the last moved row leave.
-    let left = |row: usize| order[..row].iter().filter(|key| !mv.keys.contains(key)).count();
-    let first = left(order.iter().position(|key| mv.keys.contains(key))?);
-    let last = left(order.iter().rposition(|key| mv.keys.contains(key))?);
-    // The edge gap changes the order if it gathers rows split by a sibling.
-    let split = remaining[first..last].iter().any(|key| key.is_layer() && own(key.layer()));
-    if to > last {
-        (to + 1..=remaining.len()).find_map(&place).or_else(|| (last + usize::from(!split)..to).rev().find_map(&place))
-    } else if to < first {
-        (0..to).rev().find_map(&place).or_else(|| (to + 1..first + usize::from(split)).find_map(&place))
+    if to >= last {
+        let start = if split { first } else { last };
+        (to + 1..=remaining.len()).find_map(&place).or_else(|| (start + 1..to).rev().find_map(&place))
+    } else if to <= first {
+        let end = if split { last } else { first };
+        (0..to).rev().find_map(&place).or_else(|| (to + 1..end).find_map(&place))
     } else {
         None
     }

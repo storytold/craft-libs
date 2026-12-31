@@ -89,8 +89,8 @@ pub struct ColorWheelOutput {
     pub picked: Option<usize>,
     /// The marker a press is holding.
     pub held: Option<usize>,
-    /// The part that a held press, a key or an assistive action edits in this pass. The ring also reports a press or an
-    /// assistive action that sets the hue it already shows, which [`edit`](Self::edit) can leave out.
+    /// The part a press, key or assistive action works on in this pass, even if the app refuses the value or it is
+    /// already shown. A press held still can report `None`.
     pub part: Option<WheelPart>,
 }
 

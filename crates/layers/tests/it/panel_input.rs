@@ -1235,23 +1235,50 @@ fn stacking_keys_pass_the_filtered_rows_of_other_groups() {
 }
 
 #[trial]
-fn send_to_back_gathers_split_filtered_siblings_at_the_end_of_their_group() {
+fn stacking_keys_gather_split_filtered_siblings_at_either_end_of_their_group() {
+    for (key, toward_back) in [(Key::OpenBracket, true), (Key::CloseBracket, false)] {
+        let mut tree = FakeLayers::default();
+        tree.layers_on_top = true;
+        let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+        let middle = if toward_back { ["find B", "Between"] } else { ["Between", "find B"] };
+        let [a, first, second, c] = ["find A", middle[0], middle[1], "find C"].map(|name| {
+            let kind = if name == "Between" { LayerKind::Group } else { LayerKind::Path };
+            tree.add(Some(home), LayerInfo::new(name, kind), kind == LayerKind::Group)
+        });
+        let (b, between) = if toward_back { (first, second) } else { (second, first) };
+        tree.add(Some(between), LayerInfo::new("find X", LayerKind::Path), false);
+
+        let position = if toward_back { LayerPosition::After } else { LayerPosition::Before };
+        let (at_end, end_lead) = if toward_back { ([b, c], "find C") } else { ([a, b], "find B") };
+        for (selected, lead, landed) in [([a, c], "find C", Some((vec![a, c], b, position, false))), (at_end, end_lead, None)] {
+            tree.selection = LayerSelection::new(selected.to_vec(), Some(selected[1]), LayerPart::Pixels);
+            let (mut fixture, app) = filtered_rig(tree.clone(), FilterBy::Name, "find");
+            assert!(fixture.by_label("Between").is_none());
+            let lead = row(&fixture, lead);
+            fixture.access(AccessActionKind::Focus, &lead).settle();
+            take(&app);
+            fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+            assert_eq!(layer_drop(&take(&app)), landed, "{key:?} with {selected:?}");
+        }
+    }
+}
+
+#[trial]
+fn send_backward_on_the_last_listed_child_leaves_it_before_a_hidden_sibling() {
     let mut tree = FakeLayers::default();
     tree.layers_on_top = true;
     let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
-    let [a1, a2, a3] = ["find a1", "find a2", "find a3"].map(|name| tree.add(Some(home), LayerInfo::new(name, LayerKind::Path), false));
-    let other = tree.add(None, LayerInfo::new("Other", LayerKind::Layer), true);
-    tree.add(Some(other), LayerInfo::new("find b1", LayerKind::Path), false);
-
-    for (first, landed) in [(a1, Some((vec![a1, a3], a2, LayerPosition::After, false))), (a2, None)] {
-        tree.selection = LayerSelection::new(vec![first, a3], Some(a3), LayerPart::Pixels);
-        let (mut fixture, app) = filtered_rig(tree.clone(), FilterBy::Name, "find");
-        let lead = row(&fixture, "find a3");
-        fixture.access(AccessActionKind::Focus, &lead).settle();
-        take(&app);
-        fixture.key(Key::OpenBracket, Modifiers::COMMAND | Modifiers::SHIFT).settle();
-        assert_eq!(layer_drop(&take(&app)), landed, "selection starts at {first}");
-    }
+    let group = tree.add(Some(home), LayerInfo::new("find group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("find child", LayerKind::Path), false);
+    tree.add(Some(group), LayerInfo::new("Hidden sibling", LayerKind::Path), false);
+    tree.add(Some(home), LayerInfo::new("find next", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Hidden sibling").is_none());
+    let at = row(&fixture, "find child").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), None);
 }
 
 #[trial]
@@ -1385,6 +1412,26 @@ fn bring_forward_below_a_pixel_layers_empty_effects_header_moves_nothing() {
     assert!(fixture.by_label("Effects").is_some(), "the empty effects header is shown");
     let below_row = row(&fixture, "Below").center();
     fixture.click_at(below_row).settle();
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), None);
+}
+
+#[trial]
+fn bring_forward_in_a_flattened_list_refuses_the_gap_above_an_effects_header() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    let styled = tree.add(Some(group), LayerInfo::new("find styled", LayerKind::Pixel), false);
+    let layer = tree.layer_mut(styled);
+    layer.info.has_effects = true;
+    layer.effects_open = true;
+    layer.effects = Some(effects(&[]));
+    tree.add(Some(group), LayerInfo::new("find below", LayerKind::Pixel), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Group").is_none());
+    assert!(fixture.by_label("Effects").is_some());
+    let at = row(&fixture, "find below").center();
+    fixture.click_at(at).settle();
     take(&app);
     fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
     assert_eq!(layer_drop(&take(&app)), None);
