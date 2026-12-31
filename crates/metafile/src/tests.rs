@@ -2,7 +2,7 @@
 
 use crate::canvas::Canvas;
 use crate::dib::Rgba;
-use crate::{Item, MAX_BYTES, PartReader, Picture, Seg, is_metafile, parse};
+use crate::{Item, MAX_BYTES, PartReader, Seg, is_metafile, parse};
 
 mod chunks;
 mod clips;
