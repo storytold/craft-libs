@@ -15,13 +15,15 @@ const LEAST: usize = 1074;
 pub(crate) struct ExactSum {
     /// The digits, the lowest first, in base 2^32. Each has a sign of its own until the sum is read.
     limbs: [i64; LIMBS],
+    /// The first limb that a product was added to, and the one after the last. The others are zero.
+    used: (usize, usize),
     /// Whether a factor was infinite or no number.
     is_undefined: bool,
 }
 
 impl Default for ExactSum {
     fn default() -> Self {
-        Self { limbs: [0; LIMBS], is_undefined: false }
+        Self { limbs: [0; LIMBS], used: (LIMBS, 0), is_undefined: false }
     }
 }
 
@@ -39,7 +41,7 @@ fn parts(value: f64) -> Option<(u64, usize)> {
 
 /// Moves what each limb holds beyond its digit to the next one, and gives what the last one carries: -1 for a sum below
 /// zero, whose digits are then those of its complement.
-fn carry(limbs: &mut [i64; LIMBS]) -> i64 {
+fn carry(limbs: &mut [i64]) -> i64 {
     limbs.iter_mut().fold(0, |carried, limb| {
         let value = *limb + carried;
         *limb = value & 0xffff_ffff;
@@ -62,14 +64,21 @@ impl ExactSum {
         };
         let sign = if a.is_sign_negative() == b.is_sign_negative() { sign } else { -sign };
         let product = u128::from(a_whole) * u128::from(b_whole) * u128::from(times);
+        if product == 0 {
+            return;
+        }
         let power = a_power + b_power;
         let (first, shift) = (power / BITS, power % BITS);
+        self.used = (self.used.0.min(first), self.used.1.max(first + 5));
         // The product has up to 114 bits, so each half of it stays within three limbs when it is shifted.
-        for (first, half) in [(first, product & u128::from(u64::MAX)), (first + 2, product >> 64)] {
-            let shifted = half << shift;
-            for (at, limb) in self.limbs.iter_mut().skip(first).take(3).enumerate() {
-                *limb += sign * ((shifted >> (at * BITS)) & 0xffff_ffff) as i64;
-            }
+        let [low, high] = [product & u128::from(u64::MAX), product >> 64].map(|half| half << shift);
+        let digit = |of: u128, at: usize| sign * ((of >> (at * BITS)) & 0xffff_ffff) as i64;
+        if let Some([a, b, c, d, e]) = self.limbs.get_mut(first..first + 5) {
+            *a += digit(low, 0);
+            *b += digit(low, 1);
+            *c += digit(low, 2) + digit(high, 0);
+            *d += digit(high, 1);
+            *e += digit(high, 2);
         }
     }
 
@@ -79,31 +88,40 @@ impl ExactSum {
         if self.is_undefined {
             return f64::NAN;
         }
+        // The quotient can start one limb below the sum, and `rounded` reads two more. What the products carry stays
+        // within two limbs above them.
+        let (from, to) = (self.used.0.saturating_sub(3), (self.used.1 + 2).min(LIMBS));
+        if from >= to {
+            return 0.0;
+        }
         let mut limbs = self.limbs;
-        let is_negative = carry(&mut limbs) < 0;
+        let used = &mut limbs[from..to];
+        let is_negative = carry(used) < 0;
         if is_negative {
-            for limb in &mut limbs {
+            for limb in used.iter_mut() {
                 *limb = -*limb;
             }
-            carry(&mut limbs);
+            carry(used);
         }
         let mut rest = 0;
-        for limb in limbs.iter_mut().rev() {
+        for limb in used.iter_mut().rev() {
             let value = rest << BITS | *limb;
             *limb = value / i64::from(divisor);
             rest = value % i64::from(divisor);
         }
-        let size = rounded(&limbs, rest != 0);
+        let size = rounded(&limbs, (from, to), rest != 0);
         if is_negative { -size } else { size }
     }
 }
 
-/// The `f64` nearest to the number with the digits `limbs`, in units of [`ExactSum`]. `is_more` tells that the number is
-/// larger than these by less than one unit.
-fn rounded(limbs: &[i64; LIMBS], is_more: bool) -> f64 {
+/// The `f64` nearest to the number with the digits `limbs`, in units of [`ExactSum`]. Only those from `from` to before `to`
+/// can be other than zero. `is_more` tells that the number is larger than these by less than one of the lowest of them.
+fn rounded(limbs: &[i64; LIMBS], (from, to): (usize, usize), is_more: bool) -> f64 {
     // A number without a digit from this one on is below half of the least `f64` above zero.
-    let Some(last) = limbs.iter().rposition(|limb| *limb != 0).filter(|last| *last >= LEAST / BITS) else { return 0.0 };
-    let (below, top) = limbs.split_at(last - 2);
+    let last = limbs[from..to].iter().rposition(|limb| *limb != 0).map(|last| from + last);
+    let Some(last) = last.filter(|last| *last >= LEAST / BITS) else { return 0.0 };
+    let (below, top) = limbs[..to].split_at(last - 2);
+    let below = below.get(from..).unwrap_or_default();
     let digits = top.iter().take(3).rev().fold(0, |digits, limb| digits << BITS | u128::from(limb.unsigned_abs()));
     let is_more = is_more || below.iter().any(|limb| *limb != 0);
     // Where the last bit of the result is: 53 bits are kept, and fewer of a number near the least one.
