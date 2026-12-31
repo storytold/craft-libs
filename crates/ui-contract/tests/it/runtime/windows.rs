@@ -28,7 +28,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
 use craft_ui::testing::style::os_activation_count;
-use craft_ui::testing::windows::{FakeSystem, NoWindows, own_windows_on_x11};
+use craft_ui::testing::windows::{FakeSystem, NoWindows, corrected_window_order, own_windows_on_x11, set_native_window};
 use craft_ui::testing::{Fixture, Frames, MemoRun, forget_measurements, last_frame_memo_runs, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
@@ -1592,6 +1592,11 @@ fn focus(on: bool) -> ViewportInfo {
 /// The shell of a native Linux window on `backend`, on whatever platform the trials run.
 fn linux_on(backend: Backend) -> ShellInfo {
     ShellInfo::default().os(Os::Linux).backend(backend).caps(Caps::native(Os::Linux))
+}
+
+fn on_mac() -> Windows {
+    let shell = ShellInfo::default().os(Os::Mac).runtime(Runtime::Native).caps(Caps::native(Os::Mac));
+    Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())))
 }
 
 fn on_x11() -> Windows {
@@ -3364,6 +3369,31 @@ fn a_windows_palette_owns_the_popups_that_stay_open_while_the_app_is_inactive() 
     }
 }
 
+/// On X11 each persistent child popup keeps its immediate owner while another app has focus.
+#[trial]
+fn x11_persistent_popups_stay_above_their_immediate_palette_or_popup_owner() {
+    let mut bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.windows.child_info(x11_info(300.0, false));
+    bed.windows.own_info(bed.popup, x11_info(300.0, true));
+    own_windows_on_x11(&bed.windows.ctx);
+    bed.frames(PAST_THE_WAIT);
+    bed.inner = layer_at_the_menu(Overlay::popover());
+    let inner = bed.open_inner();
+    let placement = |out: &Out, id| out.builders.iter().find(|(window, _)| *window == id).map(|(_, builder)| (builder.owner, builder.window_level));
+    let active = bed.frames(PAST_THE_WAIT);
+    let top = Some(egui::WindowLevel::AlwaysOnTop);
+    assert_eq!(placement(&active, bed.popup), Some((Some(bed.palette), top)));
+    assert_eq!(placement(&active, inner), Some((Some(bed.popup), top)));
+
+    bed.leave_the_app();
+    let away = bed.frames(PAST_THE_WAIT);
+    let normal = Some(egui::WindowLevel::Normal);
+    assert_eq!(placement(&away, bed.palette), Some((Some(ViewportId::ROOT), normal)));
+    assert_eq!(placement(&away, bed.popup), Some((Some(bed.palette), normal)));
+    assert_eq!(placement(&away, inner), Some((Some(bed.popup), normal)));
+    assert!(bed.closed.borrow().is_empty() && bed.inner_closed.borrow().is_empty());
+}
+
 /// On Windows a tooltip of an owned palette has no owner, and neither has the popover of a palette without one: the
 /// palette changes its level with the app's focus, and its popover follows a frame later.
 #[trial]
@@ -3414,11 +3444,15 @@ fn a_layer_comes_in_front_of_a_palette_that_takes_the_focus_after_it_opened() {
             bed.popup = popup_window(&bed.frames(2), bed.palette).expect("the layer opened in the palette shows in a popup window");
             bed.focus(bed.palette);
             assert!(bed.windows.in_front(bed.palette, bed.popup), "{os:?} {keys:?}: the focus brings the palette forward");
-            let sent = bed.levels_sent(PAST_THE_WAIT);
+            let frames: Vec<Out> = (0..PAST_THE_WAIT).map(|_| bed.frame(vec![])).collect();
             assert_eq!(*bed.closed.borrow(), [], "{os:?} {keys:?}: the layer stays open");
             assert!(bed.windows.in_front(bed.popup, bed.palette), "{os:?} {keys:?}: the layer is in front again");
-            assert!(sent.iter().all(|(_, window, _)| *window == bed.popup), "{os:?} {keys:?}: only the layer's window moves: {sent:?}");
-            assert_eq!(sent.len(), 2, "{os:?} {keys:?}: it leaves its level and comes back to it once: {sent:?}");
+            // On macOS AppKit puts it there; elsewhere it leaves its level and comes back to it.
+            let levels = frames.iter().flat_map(|out| &out.commands).filter(|(_, command)| matches!(command, ViewportCommand::WindowLevel(_)));
+            let sent: Vec<ViewportId> = levels.map(|(window, _)| *window).collect();
+            assert_eq!(sent, vec![bed.popup; if os == Os::Mac { 0 } else { 2 }], "{os:?} {keys:?}: only the layer's window changes its level");
+            let raises = |window| frames.iter().map(|out| out.raises(window)).sum::<usize>();
+            assert_eq!((raises(bed.popup), raises(bed.palette)), (1, 0), "{os:?} {keys:?}: only the layer's window comes in front, once");
         }
     }
 }
@@ -4138,6 +4172,15 @@ impl Palette {
     fn floating(title: &'static str) -> Self {
         Palette { common: Common::new(), props: ContainerProps::new().mount(Mount::Layer(Overlay::floating())) }.label(title).id_salt(title)
     }
+
+    /// A tool window the app moves by its title row, as a dock window is.
+    fn moved_by_title_row(title: &'static str) -> Self {
+        let spec = WindowSpec::tool().chrome(WindowChrome::Integrated);
+        let mount = Mount::viewport_with(Overlay::floating().movable(true).moved_by_app(), spec);
+        Palette { common: Common::new(), props: ContainerProps::new().mount(mount).header(craft_ui::contract::HeaderRegion::new()) }
+            .label(title)
+            .id_salt(title)
+    }
 }
 
 impl Component for Palette {
@@ -4154,7 +4197,11 @@ impl Component for Palette {
     }
 }
 
-impl Container for Palette {}
+impl Container for Palette {
+    fn header(&mut self, ui: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        craft_ui::testing::layout::allocate(ui, Vec2::new(100.0, 24.0));
+    }
+}
 
 fn builder_titled<'a>(out: &'a craft_ui_test_kit::windows::Out, title: &str) -> (ViewportId, &'a ViewportBuilder) {
     let (id, builder) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some(title)).expect("the window asked to open");
@@ -5272,10 +5319,7 @@ impl DialogUnderDocument {
         let document = builder_titled(last, "document").0;
         let [lower, upper] =
             Self::TITLES.map(|title| Self::lifted(last, title).unwrap_or_else(|| panic!("{when}: {title} shows in a window of its own")));
-        let raised = |window: ViewportId| {
-            let raises = |out: &Out| out.commands.iter().any(|(id, command)| *id == window && matches!(command, ViewportCommand::WindowLevel(_)));
-            frames.iter().rposition(raises)
-        };
+        let raised = |window: ViewportId| frames.iter().rposition(|out| out.raises(window) > 0);
         assert!(raised(upper) > raised(lower), "{when}: the lower dialog comes in frame {:?}, the upper in {:?}", raised(lower), raised(upper));
         assert!(self.windows.in_front(lower, document) && self.windows.in_front(upper, lower), "{when}: they stand in the dialogs' order");
     }
@@ -11251,14 +11295,17 @@ impl DocumentsOnX11 {
     }
 
     fn frame(&self) -> Out {
-        self.windows.frame(vec![], vec![], |ui| {
-            let ordinary = self.documents.iter().map(|title| (*title, WindowSpec::document()));
-            for (title, spec) in ordinary.chain([("floating", floating_document())]) {
-                Palette::new(title, Some(spec)).show(ui, |ui, _| {
-                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
-                });
-            }
-        })
+        self.windows.frame(vec![], vec![], |ui| self.show(ui))
+    }
+
+    /// The windows beside the main one.
+    fn show(&self, ui: &mut egui::Ui) {
+        let ordinary = self.documents.iter().map(|title| (*title, WindowSpec::document()));
+        for (title, spec) in ordinary.chain([("floating", floating_document())]) {
+            Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+            });
+        }
     }
 
     fn window(&self, title: &str) -> ViewportId {
@@ -11331,6 +11378,69 @@ fn a_raise_over_a_window_marked_on_x11_leaves_its_owner_where_it_is() {
     assert!(WindowHost::of(&bed.windows.ctx).act(bed.window("other"), WindowAction::Raise), "the window is raised");
     after_frames(3, || bed.frame());
     assert_eq!(bed.under(), ["other", "floating", "document", "main"], "only the raised window moved");
+}
+
+/// On X11 a window that comes forward behind the focused one, which was marked as belonging to the main window while it
+/// had the focus, does not bring the main window in front of the windows between the two: a palette that opens, and an
+/// ordinary document window that is pressed.
+#[trial]
+fn a_window_that_comes_behind_one_marked_on_x11_leaves_its_owner_where_it_is() {
+    let bed = DocumentsOnX11::open(&["document", "other"]);
+    bed.focus(&["main", "other", "document", "floating"]);
+    bed.mark();
+    let palette = Cell::new(false);
+    let frame = || {
+        bed.windows.frame(vec![], vec![], |ui| {
+            bed.show(ui);
+            if palette.get() {
+                Palette::new("palette", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+                });
+            }
+        })
+    };
+    let under = |palette: ViewportId| {
+        let shared = Pos2::new(100.0, 100.0);
+        let under = WindowHost::of(&bed.windows.ctx).viewports_under(ViewportId::ROOT, shared).into_iter().filter(|window| *window != palette);
+        under.map(|window| bed.titled.iter().find(|(_, held)| *held == window).expect("a window of the bed").0).collect::<Vec<_>>()
+    };
+    assert_eq!(bed.under(), ["floating", "document", "other", "main"], "before");
+    // An X server lists a window only once it is open, so the palette is marked as belonging to the main window later.
+    bed.windows.child_info(ViewportInfo { native_pixels_per_point: None, ..x11_info(300.0, false) });
+    palette.set(true);
+    let id = builder_titled(&frame(), "palette").0;
+    assert_eq!(under(id), ["floating", "document", "other", "main"], "as the palette opens");
+    bed.windows.child_info(x11_info(300.0, false));
+    after_frames(2, frame);
+    assert_eq!(under(id), ["floating", "document", "other", "main"], "once the palette belongs to the main window");
+    let at = Pos2::new(100.0, 100.0);
+    bed.windows.send(bed.window("other"), vec![moved(at), press(at), release(at)]);
+    after_frames(3, frame);
+    assert_eq!(under(id), ["floating", "other", "document", "main"], "once the document window was pressed");
+}
+
+/// On X11 a focused document window and one raised over it, which belongs to the main window, stay in front with the main
+/// window between them as another window opens behind them.
+#[trial]
+fn a_raised_window_on_x11_keeps_its_owner_over_the_focused_one_as_another_opens() {
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.mark();
+    bed.focus(&["document"]);
+    assert!(WindowHost::of(&bed.windows.ctx).act(bed.window("floating"), WindowAction::Raise), "the window is raised");
+    after_frames(3, || bed.frame());
+    assert_eq!(bed.under(), ["floating", "main", "document"], "the raise brings the main window along");
+    let open = || {
+        bed.windows.frame(vec![], vec![], |ui| {
+            bed.show(ui);
+            Palette::new("another", Some(WindowSpec::document())).show(ui, |ui, _| {
+                ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+            });
+        })
+    };
+    let another = builder_titled(&open(), "another").0;
+    after_frames(2, open);
+    let under = WindowHost::of(&bed.windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [bed.window("floating"), ViewportId::ROOT, bed.window("document"), another], "the opened one lies behind the others");
 }
 
 /// A window kept above the main window lies over it before either had the focus, also where it is the larger one.
@@ -13558,6 +13668,10 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
     };
     assert_eq!(asked(Cursor::System(CursorIcon::PointingHand)), Some(egui::CursorIcon::PointingHand), "the system cursor reaches the menu window");
     assert_eq!(asked(Cursor::Painted(PaintedCursor::IBeam)), Some(egui::CursorIcon::Text), "the painted I-beam uses the text cursor");
+    assert_eq!(asked(Cursor::Painted(PaintedCursor::Grabbing)), Some(egui::CursorIcon::Grabbing), "the painted fist uses the closed hand");
+    let ring = craft_behavior::CursorRing::new(vec![egui::pos2(9.0, 0.0), egui::pos2(0.0, 9.0), egui::pos2(-9.0, 0.0)]);
+    let ringed = Cursor::Painted(PaintedCursor::IBeam.ringed(vec![ring]));
+    assert_eq!(asked(ringed), Some(egui::CursorIcon::Text), "and so does one with a ring round it");
     assert_eq!(
         asked(Cursor::Painted(PaintedCursor::badged(CursorIcon::PointingHand, CursorBadge::Add))),
         Some(egui::CursorIcon::PointingHand),
@@ -13643,6 +13757,10 @@ struct MenuUnderPalette {
     events: RefCell<Vec<Event>>,
     /// Records the key window the palette sees.
     key_window: Cell<Option<ViewportId>>,
+    /// Whether the palette's body starts a drag of its own when the pointer drags on it.
+    drag_source: Cell<bool>,
+    /// The pointer the main window gets for a drag that started in another window.
+    foreign: Cell<Option<Pos2>>,
 }
 
 impl MenuUnderPalette {
@@ -13681,6 +13799,8 @@ impl MenuUnderPalette {
             files: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             key_window: Cell::new(None),
+            drag_source: Cell::new(false),
+            foreign: Cell::new(None),
         };
         bed.windows.root_info(ViewportInfo {
             focused: Some(true),
@@ -13720,7 +13840,16 @@ impl MenuUnderPalette {
             });
             Palette::new("tool", Some(self.tool.clone())).show(ui, |ui, _| {
                 self.key_window.set(Some(WindowHost::of(ui.ctx()).key_window()));
+                if self.drag_source.get() {
+                    let source = ui.interact(ui.max_rect(), egui::Id::unique("palette drag source"), egui::Sense::drag());
+                    if source.drag_started() {
+                        let env = craft_ui::runtime::env::Env::of(ui);
+                        let preview = craft_ui::runtime::drag::DragPreview::None;
+                        craft_ui::runtime::drag::start(ui.ctx(), source.id, &env.view(), Arc::new(7_u32), Vec::new(), preview);
+                    }
+                }
             });
+            self.foreign.set(craft_ui::runtime::drag::cross_window_pointer(ui.ctx(), ViewportId::ROOT));
             if self.open.get() {
                 let mut props = menu_layer();
                 if let Mount::Layer(overlay) = &mut props.mount {
@@ -14143,6 +14272,1211 @@ fn a_click_on_a_root_menu_above_a_palette_runs_its_row() {
     bed.frame(vec![]);
     bed.frame(vec![]);
     assert_eq!(bed.closed.borrow().first(), Some(&CloseReason::Outside), "a press in the palette closes the menu");
+}
+
+/// A drag from the palette over the main window's menu, which shows in a window above the palette, reaches the main
+/// window there; once the menu's window is minimized, the palette covers the main window at that point again.
+#[trial]
+fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimized() {
+    let bed = MenuUnderPalette::in_windows(on_x11());
+    bed.drag_source.set(true);
+    let Some(palette) = bed.frame(vec![]).builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("tool")).map(|(id, _)| *id) else {
+        panic!("the palette shows")
+    };
+    // The palette lies at the main window's content origin, so a point has the same coordinates in both windows.
+    let from = Pos2::new(250.0, 250.0);
+    for events in [vec![moved(from)], vec![press(from)], vec![moved(from - Vec2::splat(20.0))], vec![moved(from - Vec2::splat(40.0))]] {
+        bed.windows.send(palette, events);
+        bed.frame(vec![]);
+    }
+    bed.open.set(true);
+    bed.frame(vec![]);
+    let window = bed.window();
+    let row = bed.row.borrow().rect.center();
+    bed.windows.send(palette, vec![moved(row)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert!(bed.foreign.get().is_some(), "the menu's window shows the main window over the palette at the row");
+    // The menu's window reports the same place in points of another scale.
+    let facts = bed.windows.facts(window);
+    let halved = |rect: Option<Rect>| rect.map(|rect| Rect::from_min_max(rect.min * 0.5, rect.max * 0.5));
+    let scaled = ViewportInfo {
+        inner_rect: halved(facts.inner_rect),
+        outer_rect: halved(facts.outer_rect),
+        native_pixels_per_point: Some(2.0),
+        ..facts.clone()
+    };
+    bed.windows.own_info(window, scaled);
+    bed.frame(vec![]);
+    assert!(bed.foreign.get().is_some(), "at another scale the menu's window still lies over the palette at the row");
+    bed.windows.own_info(window, ViewportInfo { minimized: Some(true), ..facts });
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert_eq!(bed.foreign.get(), None, "with the menu's window minimized, the palette covers the main window at the row");
+    bed.windows.send(palette, vec![release(row)]);
+    bed.frame(vec![]);
+}
+
+/// Which of two overlapping windows gets the pointer of a drag from a third: a window at the top native level covers one
+/// that is not there, whatever level put it there and whether the app opened it or it is the main window. Of two windows
+/// at the same native level the one with the focus, here the main window, covers the other. On Windows the main window owns
+/// its palettes, which stand above it at any level of its own. One of the two always gets the pointer, and never both.
+#[trial]
+fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
+    let levels = [WindowLevel::Normal, WindowLevel::Palette, WindowLevel::AlwaysOnTop];
+    let top = |level| level != WindowLevel::Normal;
+    for os in [Os::Linux, Os::Mac, Os::Windows] {
+        for (main, tool) in levels.into_iter().flat_map(|main| levels.map(|tool| (main, tool))) {
+            // The main window follows the last level sent, not the other one sent before; raising it keeps its level.
+            let before = if top(main) { WindowLevel::Normal } else { WindowLevel::Palette };
+            for raise in [false, true] {
+                let mut actions = vec![WindowAction::SetLevel(before), WindowAction::SetLevel(main)];
+                actions.extend(raise.then_some(WindowAction::Raise));
+                let ForeignDrag { over_main, over_tool, .. } = ForeignDrag::run(&Desks { os, ..Desks::default() }, actions, tool);
+                let owned = os == Os::Windows && tool == WindowLevel::Palette;
+                let case = format!("{os:?}, main window {before:?} then {main:?}, raised: {raise}, tool window {tool:?}");
+                assert_eq!(over_main.is_some(), !owned && (top(main) || !top(tool)), "the main window gets the pointer: {case}");
+                assert_eq!(over_tool, over_main.is_none(), "the tool window gets the pointer: {case}");
+            }
+        }
+    }
+}
+
+/// Of four windows, without owners, with one or two palettes of one and with a palette of a palette, from every order and
+/// for every order the system may tell of some of them: the told windows are in the order told, no window is lost, none is
+/// behind its owner, one without owners and palettes keeps its place among the told ones, and two of one owner or none keep
+/// their order.
+#[trial]
+fn windows_the_system_does_not_tell_of_never_change_the_order_it_tells() {
+    let [main, palette, other, document] = ["main", "palette", "other", "document"].map(ViewportId::from_hash_of);
+    let windows = [main, palette, other, document];
+    let orders = |of: &[ViewportId]| {
+        let mut orders = vec![Vec::new()];
+        for window in of {
+            orders = orders
+                .iter()
+                .flat_map(|order: &Vec<ViewportId>| (0..=order.len()).map(|at| [&order[..at], &[*window], &order[at..]].concat()))
+                .collect();
+        }
+        orders
+    };
+    // Each with the windows it is kept above, as Windows keeps them: an owner's owners too.
+    let ownerships = [
+        vec![],
+        vec![(palette, vec![main])],
+        vec![(palette, vec![main]), (other, vec![main])],
+        vec![(palette, vec![main]), (other, vec![palette, main])],
+    ];
+    for owned in ownerships {
+        let owners = |window: ViewportId| owned.iter().find(|(known, _)| *known == window).map(|(_, owners)| owners.clone()).unwrap_or_default();
+        let group = |window: ViewportId| owners(window).last().copied().unwrap_or(window);
+        let place = |order: &[ViewportId], window: ViewportId| order.iter().position(|placed| *placed == window);
+        let in_groups = |order: &[ViewportId]| {
+            owned.iter().all(|(window, owners)| {
+                owners.iter().all(|owner| place(order, *window).zip(place(order, *owner)).is_none_or(|(window, owner)| window > owner))
+            })
+        };
+        for part in 0..16 {
+            let part: Vec<ViewportId> = windows.iter().enumerate().filter(|(at, _)| part >> at & 1 == 1).map(|(_, window)| *window).collect();
+            for told in orders(&part).into_iter().filter(|told| in_groups(told)) {
+                for order in orders(&windows) {
+                    let result = corrected_window_order(&order, &told, owners);
+                    let kept: Vec<ViewportId> = result.iter().copied().filter(|window| told.contains(window)).collect();
+                    assert_eq!(kept, told, "from {order:?}");
+                    assert!(result.len() == 4 && windows.iter().all(|window| result.contains(window)), "{result:?} from {order:?} and {told:?}");
+                    assert!(in_groups(&result), "{result:?} from {order:?} and {told:?}");
+                    let untold = |window: &ViewportId| !told.contains(window) && !owned.iter().any(|(_, owners)| owners.contains(window));
+                    for (a, b) in windows.iter().flat_map(|a| windows.iter().map(move |b| (a, b))) {
+                        if a != b && untold(a) && untold(b) && owners(*a) == owners(*b) {
+                            let in_front = |order: &[ViewportId]| place(order, *a) > place(order, *b);
+                            assert_eq!(in_front(&result), in_front(&order), "{a:?} and {b:?} in {result:?} from {order:?} and {told:?}");
+                        }
+                    }
+                    for alone in windows.iter().filter(|window| {
+                        !told.contains(window) && group(**window) == **window && !owned.iter().any(|(_, owners)| owners.contains(window))
+                    }) {
+                        let behind =
+                            |order: &[ViewportId]| order.iter().take_while(|window| *window != alone).filter(|window| told.contains(window)).count();
+                        assert_eq!(behind(&result), behind(&order), "{alone:?} in {result:?} from {order:?} and {told:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two palettes over the main window, all three at one level and place, with a drag that can cross from one to another.
+struct DragOverWindows {
+    system: Arc<FakeSystem>,
+    desk: Windows,
+    /// The main window and the palettes.
+    windows: [ViewportId; 3],
+    /// The titles the palettes' builders carry.
+    titles: Cell<[&'static str; 2]>,
+    /// Whether the palettes are in the taskbar. The window system gets a new window when that changes.
+    in_taskbar: Cell<bool>,
+}
+
+impl DragOverWindows {
+    const PLACE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(400.0, 300.0) };
+
+    fn new(backend: Backend, titles: [&'static str; 2]) -> Self {
+        let system = Arc::new(FakeSystem::new());
+        let desk = Windows::with(InstallSpec::new(linux_on(backend), Arc::clone(&system) as _));
+        let info = |focused| ViewportInfo {
+            focused: Some(focused),
+            inner_rect: Some(Self::PLACE),
+            outer_rect: Some(Self::PLACE),
+            ..ViewportInfo::default()
+        };
+        desk.root_info(info(true));
+        desk.child_info(info(false));
+        let mut trial = DragOverWindows { system, desk, windows: [ViewportId::ROOT; 3], titles: Cell::new(titles), in_taskbar: Cell::new(true) };
+        let out = trial.frame(vec![], None);
+        trial.windows = [ViewportId::ROOT, builder_titled(&out, titles[0]).0, builder_titled(&out, titles[1]).0];
+        trial
+    }
+
+    fn frame(&self, events: Vec<Event>, drag_from: Option<egui::Id>) -> Out {
+        self.desk.frame(events, vec![], |ui| {
+            for (key, title) in ["first", "second"].into_iter().zip(self.titles.get()) {
+                let spec = WindowSpec::document().level(WindowLevel::Normal).taskbar(self.in_taskbar.get());
+                Palette::new(key, Some(spec)).label(title).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Self::PLACE.size(), egui::Sense::hover());
+                });
+            }
+            if let Some(source) = drag_from {
+                use craft_ui::runtime::drag::DragPreview;
+                let env = craft_ui::runtime::env::Env::of(ui);
+                craft_ui::runtime::drag::start(ui.ctx(), source, &env.view(), Arc::new(7_u32), Vec::new(), DragPreview::None);
+            }
+        })
+    }
+
+    fn drag(&self) {
+        let at = Self::PLACE.center();
+        self.frame(vec![moved(at), press(at)], None);
+        self.frame(vec![moved(at + Vec2::splat(20.0))], Some(egui::Id::unique("dragged")));
+        self.frame(vec![], None);
+        assert!(craft_ui::runtime::drag::active::<u32>(&self.desk.ctx).is_some(), "the drag runs");
+    }
+}
+
+/// On X11 the palettes are found in the window manager's order by the titles they have now, whether a builder or the app's
+/// action gave them: winit reports none of them back. The main window is found by its id once the host has it, whatever its
+/// title, and one title is then enough for a palette that shares it.
+#[cfg(target_os = "linux")]
+#[trial]
+fn on_x11_a_drag_finds_the_windows_in_the_told_order_by_their_titles_and_the_main_one_by_its_id() {
+    use craft_window::native::{NativeWindow, X11Window};
+    let trial = DragOverWindows::new(Backend::X11, ["Layers", "Swatches"]);
+    let [main, layers, swatches] = trial.windows;
+    let host = WindowHost::of(&trial.desk.ctx);
+    let retitle = |window, title: &str| assert!(host.act(window, WindowAction::SetTitle(title.to_owned())));
+    let titled = |title: &str| NativeWindow::on_x11(title).expect("a title");
+    let told = |order: [NativeWindow; 3]| {
+        trial.system.set_window_order(Some(order.to_vec()));
+        trial.frame(vec![], None);
+        trial.frame(vec![], None);
+        host.viewports_at(DragOverWindows::PLACE.center())
+    };
+    let root = NativeWindow::of_x11_id(7).expect("an X11 window");
+    craft_ui::runtime::windows::note_x11_root(&trial.desk.ctx, || None);
+    craft_ui::runtime::windows::note_x11_root(&trial.desk.ctx, || X11Window::stand_in(7));
+    trial.drag();
+    assert_eq!(told([titled("Swatches"), root.clone(), titled("Layers")]), [swatches, main, layers]);
+    assert_eq!(told([titled("Layers"), root.clone(), titled("Swatches")]), [layers, main, swatches]);
+    trial.titles.set(["Layers", "Brushes"]);
+    trial.frame(vec![], None);
+    assert_eq!(told([titled("Brushes"), root.clone(), titled("Layers")]), [swatches, main, layers], "a new builder title");
+    retitle(layers, "Channels");
+    assert_eq!(told([titled("Channels"), root.clone(), titled("Brushes")]), [layers, main, swatches], "a palette the app gave a title");
+    retitle(main, "Brushes");
+    assert_eq!(told([titled("Brushes"), root.clone(), titled("Channels")]), [swatches, main, layers], "the main window has a palette's title");
+}
+
+/// A window has the title of its builder once that title changes or the window system gets a new window for it, so a title
+/// the app gave it before is sent again.
+#[trial]
+fn a_title_the_app_gave_a_window_is_sent_again_after_its_builder_replaced_it() {
+    let trial = DragOverWindows::new(Backend::X11, ["Layers", "Swatches"]);
+    let [_, layers, _] = trial.windows;
+    let sends = || {
+        assert!(WindowHost::of(&trial.desk.ctx).act(layers, WindowAction::SetTitle("Channels".to_owned())));
+        trial.frame(vec![], None).commands.contains(&(layers, ViewportCommand::Title("Channels".to_owned())))
+    };
+    assert_eq!([sends(), sends()], [true, false], "once");
+    trial.titles.set(["Layers (2)", "Swatches"]);
+    trial.frame(vec![], None);
+    assert_eq!([sends(), sends()], [true, false], "after a new builder title");
+    trial.in_taskbar.set(false);
+    trial.frame(vec![], None);
+    assert_eq!([sends(), sends()], [true, false], "after a new window");
+}
+
+/// The window system tells its order only while a drag can cross windows, and a Wayland app does not ask: it would connect
+/// to the X server that runs beside the compositor.
+#[trial]
+fn a_wayland_app_never_asks_for_the_order_of_its_windows() {
+    for (backend, asks) in [(Backend::X11, true), (Backend::Wayland, false)] {
+        let trial = DragOverWindows::new(backend, ["Layers", "Swatches"]);
+        for (window, number) in trial.windows.into_iter().zip(1..) {
+            set_native_window(&trial.desk.ctx, window, Some(craft_window::native::NativeWindow::stand_in(number)));
+        }
+        trial.frame(vec![], None);
+        assert_eq!(trial.system.order_asked(), 0, "{backend:?}: no drag");
+        trial.drag();
+        assert_eq!(trial.system.order_asked() > 0, asks, "{backend:?}");
+    }
+}
+
+/// The windows under a point, from the one in front: by their level, then the one that has the focus, then by which came in
+/// front last. A window does as it opens, is pressed, gets the focus, is shown again or takes its level back, the palettes
+/// that did not leave theirs staying behind it. A window the app raised comes before the one that has the focus as long as
+/// that one is not pressed and no other gets it, also one raised in the frame in which another gets the focus. Raising one
+/// that stands above every window changes nothing, and neither does a main window that left its level and came back on X11,
+/// where the window system does not tell what that does. A press counts when it arrives, also one that waits for a later
+/// frame behind another or only dismisses a menu. While the app is away on X11 its palettes stand under every ordinary
+/// window. On Windows the main window's palette is above it at one level and comes along with it.
+#[trial]
+fn overlapping_windows_are_listed_in_the_order_they_came_in_front() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Open,
+        Focus(&'static str),
+        Press(&'static str),
+        Raise(&'static str),
+        /// The first gets the focus, and in the same frame the app raises the second.
+        FocusAndRaise(&'static str, &'static str),
+        /// In one frame, a double click in the first and then a click in the second, which gets the focus.
+        DoubleClickAndPress(&'static str, &'static str),
+        /// A click in the main window that only dismisses its menu.
+        DismissMenuInMain,
+        /// The app puts the main window above every window and back.
+        MainOnTopAndBack,
+        Away,
+        Back,
+        MainMinimizedAndRestored,
+    }
+    use Step::{
+        Away, Back, DismissMenuInMain, DoubleClickAndPress, Focus, FocusAndRaise, MainMinimizedAndRestored, MainOnTopAndBack, Open, Press, Raise,
+    };
+    const PLACE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(400.0, 300.0) };
+    let x11 = [
+        (Open, ["palette", "top", "main", "document"]),
+        (Focus("top"), ["top", "palette", "main", "document"]),
+        (Away, ["top", "main", "document", "palette"]),
+        (Back, ["top", "palette", "main", "document"]),
+        (Press("top"), ["top", "palette", "main", "document"]),
+        (Focus("document"), ["top", "palette", "document", "main"]),
+        (Raise("palette"), ["top", "palette", "document", "main"]),
+        (Raise("main"), ["top", "palette", "main", "document"]),
+        (MainMinimizedAndRestored, ["palette", "top", "main", "document"]),
+        (Focus("top"), ["top", "palette", "main", "document"]),
+        (FocusAndRaise("document", "main"), ["top", "palette", "main", "document"]),
+        (DoubleClickAndPress("top", "palette"), ["palette", "top", "main", "document"]),
+        (Raise("document"), ["palette", "top", "document", "main"]),
+        (MainOnTopAndBack, ["palette", "top", "document", "main"]),
+        (Focus("main"), ["palette", "top", "main", "document"]),
+        (Raise("document"), ["palette", "top", "document", "main"]),
+        (DismissMenuInMain, ["palette", "top", "main", "document"]),
+    ];
+    let windows = [
+        (Open, ["top", "palette", "main", "document"]),
+        (Focus("document"), ["top", "document", "palette", "main"]),
+        (Raise("main"), ["top", "palette", "main", "document"]),
+        (Raise("document"), ["top", "document", "palette", "main"]),
+        (Focus("palette"), ["top", "palette", "main", "document"]),
+    ];
+    let mut wrong = Vec::new();
+    for (os, steps) in [(Os::Linux, x11.as_slice()), (Os::Windows, windows.as_slice())] {
+        let system = Arc::new(FakeSystem::new());
+        let desk = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::clone(&system) as _));
+        let info =
+            |focused: bool| ViewportInfo { focused: Some(focused), inner_rect: Some(PLACE), outer_rect: Some(PLACE), ..ViewportInfo::default() };
+        let (menu, in_main) = (Cell::new(false), RefCell::new(Vec::new()));
+        let frame = || {
+            desk.frame(in_main.take(), vec![], |ui| {
+                if menu.get() {
+                    let overlay = Overlay::menu().dismiss(Dismiss::new().outside(Outside::Absorb).modal(false));
+                    let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(overlay)));
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Menu");
+                    });
+                }
+                let specs = [
+                    ("document", WindowSpec::document()),
+                    ("top", WindowSpec::tool().level(WindowLevel::AlwaysOnTop)),
+                    ("palette", WindowSpec::tool()),
+                ];
+                for (title, spec) in specs {
+                    Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                        ui.allocate_exact_size(PLACE.size(), egui::Sense::hover());
+                    });
+                }
+            })
+        };
+        desk.root_info(info(true));
+        desk.child_info(info(false));
+        let out = frame();
+        let named = ["document", "top", "palette"].map(|title| (title, builder_titled(&out, title).0));
+        let named = [named[0], named[1], named[2], ("main", ViewportId::ROOT)];
+        let window = |name: &str| named.iter().find(|(known, _)| *known == name).expect("a window of the trial").1;
+        let host = WindowHost::of(&desk.ctx);
+        let click = || vec![moved(PLACE.center()), press(PLACE.center()), release(PLACE.center())];
+        let focus = |name: &str| {
+            for (known, id) in named {
+                if id == ViewportId::ROOT { desk.root_info(info(known == name)) } else { desk.own_info(id, info(known == name)) }
+            }
+        };
+        for (step, expected) in steps {
+            match *step {
+                Open => {}
+                Focus(name) => focus(name),
+                Press(name) => desk.send(window(name), click()),
+                DoubleClickAndPress(name, pressed) => {
+                    desk.send(window(name), [click(), click()].concat());
+                    desk.send(window(pressed), click());
+                    focus(pressed);
+                }
+                DismissMenuInMain => {
+                    menu.set(true);
+                    for _ in 0..3 {
+                        frame();
+                    }
+                    in_main.replace(click());
+                    frame();
+                    menu.set(false);
+                }
+                MainOnTopAndBack => {
+                    assert!(host.act(ViewportId::ROOT, WindowAction::SetLevel(WindowLevel::AlwaysOnTop)));
+                    frame();
+                    assert!(host.act(ViewportId::ROOT, WindowAction::SetLevel(WindowLevel::Normal)));
+                }
+                FocusAndRaise(name, raised) => {
+                    focus(name);
+                    assert!(host.act(window(raised), WindowAction::Raise));
+                }
+                Raise(name) => assert!(host.act(window(name), WindowAction::Raise)),
+                Away => system.set_app_active(Some(false)),
+                Back => system.set_app_active(Some(true)),
+                MainMinimizedAndRestored => {
+                    desk.root_info(ViewportInfo { minimized: Some(true), ..info(false) });
+                    for _ in 0..3 {
+                        frame();
+                    }
+                    desk.root_info(info(false));
+                }
+            }
+            for _ in 0..3 {
+                frame();
+            }
+            let under = host.viewports_at(PLACE.center());
+            let under: Vec<&str> = under.iter().filter_map(|id| named.iter().find(|(_, known)| known == id)).map(|(name, _)| *name).collect();
+            if under != *expected {
+                wrong.push(format!("{os:?}, {step:?}: {under:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A palette covers the main window exactly where it lies on the desktop, whatever the scales of the monitors the
+/// palette, the main window and the window the drag started in are on, and whether the system tells the pointer or the
+/// drag's own window does: under the pointer it keeps the drag and the drop from the main window, and elsewhere the main
+/// window gets both. The palette lies near the desktop's origin or far from it, so that a point or a rect read at the
+/// scale of another window falls on it or beside it.
+#[trial]
+fn a_palette_covers_the_main_window_where_it_lies_at_every_scale() {
+    let near = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(100.0));
+    let far = Rect::from_min_size(Pos2::new(500.0, 500.0), Vec2::splat(200.0));
+    // The scales of the drag's own window, the main window and the palette.
+    let scales =
+        [[1.0, 1.0, 1.0], [1.0, 1.0, 2.0], [1.0, 2.0, 1.0], [1.0, 2.0, 2.0], [2.0, 1.0, 1.0], [2.0, 1.0, 2.0], [2.0, 2.0, 1.0], [2.0, 2.0, 2.0]];
+    // Windows and macOS tell the pointer; on Linux the drag's own window does. On macOS the scales change nothing.
+    let cases = scales.iter().flat_map(|scales| [(Os::Windows, true, *scales), (Os::Linux, false, *scales)]);
+    let mac = [[1.0, 2.0, 1.0], [2.0, 1.0, 2.0]].map(|scales| (Os::Mac, true, scales));
+    for (os, system, [source, main, tool]) in cases.chain(mac) {
+        for tool_px in [near, far] {
+            for (pointer_px, covered) in [(tool_px.center(), true), (Pos2::new(300.0, 300.0), false)] {
+                let desks = Desks { os, source, main, tool, tool_px, pointer_px, system, ..Desks::default() };
+                let ForeignDrag { over_main, dropped, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+                assert_eq!((over_main.is_some(), dropped.len()), (!covered, usize::from(!covered)), "the main window's hover and drops: {desks:?}");
+            }
+        }
+    }
+}
+
+/// A drag reaches another window at the pointer in that window's own points, whatever the scales of the two windows'
+/// monitors and whether the system tells the pointer or the drag's own window does: over a narrow target far from the
+/// desktop's origin the hover and the drop are at the pointer, a release beside the target drops nothing, and the drag's
+/// own window reads the end where its button went up.
+#[trial]
+fn a_drop_in_another_window_lands_at_the_pointer_at_every_scale() {
+    let main_px = Rect::from_min_size(Pos2::new(3000.0, 500.0), Vec2::new(800.0, 600.0));
+    let target = Rect::from_min_size(Pos2::new(100.0, 60.0), Vec2::splat(40.0));
+    // Off the target's centre, so that a drop placed there differs from one at the pointer.
+    let (inside, beside) = (Pos2::new(110.0, 75.0), Pos2::new(143.0, 75.0));
+    for (source, main) in [(1.0, 2.0), (1.5, 1.0), (2.0, 1.5)] {
+        let px = |at: Pos2| main_px.min + at.to_vec2() * main;
+        for (os, system, release) in [(Os::Windows, true, inside), (Os::Linux, false, inside), (Os::Linux, false, beside)] {
+            let (pointer_px, release_px) = (px(inside), Some(px(release)));
+            let desks = Desks { os, source, main, main_px, target, pointer_px, release_px, system, ..Desks::default() };
+            let ForeignDrag { over_main, dropped, released, ended, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+            assert!(near(over_main, inside), "the hover is at the pointer: {over_main:?}, {desks:?}");
+            let taken = release == inside;
+            assert_eq!(dropped.len(), usize::from(taken), "only a release on the target drops: {desks:?}");
+            assert!(dropped.iter().all(|at| near(Some(*at), inside)), "the drop is at the pointer: {dropped:?}, {desks:?}");
+            let (took, at) = ended.expect("the drag's own window reads the end");
+            assert_eq!(took, taken, "the end tells whether the drop was taken: {desks:?}");
+            assert!(near(Some(at), released), "the end is where the button went up, {released:?}: {at:?}, {desks:?}");
+        }
+    }
+}
+
+/// A button let go over a palette drops nothing in the main window under it, though the drag's last move was over the
+/// main window's own target, which then still stands as the one a drop would go to.
+#[trial]
+fn a_release_over_a_palette_does_not_reach_the_target_hovered_before_it() {
+    let desks = Desks { source: 2.0, tool: 1.5, pointer_px: Pos2::new(600.0, 600.0), ..Desks::default() };
+    let desks = Desks { release_px: Some(desks.tool_px.center()), ..desks };
+    let ForeignDrag { over_main, dropped, released, ended, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+    assert!(near(over_main, desks.pointer_px), "the drag is over the main window before the release: {over_main:?}");
+    assert_eq!(dropped, [], "the main window takes no drop aimed at the palette over it");
+    let (took, at) = ended.expect("the drag's own window reads the end");
+    assert!(!took && near(Some(at), released), "no target took the release at {released:?}: {at:?}");
+}
+
+/// A window the app moves by its title row takes the scale of the monitor it reaches while the pointer rests, where only
+/// that window tells the pointer (X11): the pointer stays at its place on the desktop, so the window under it keeps the
+/// drag and takes the drop there, though the release repeats the pointer's place in the window from before its last step.
+/// A pointer move in the release's own pass moves the drop, and the main window then needs a frame more to find its target
+/// there. A step of the window that comes after the release changes nothing.
+#[trial]
+fn a_moved_window_that_changes_its_scale_keeps_the_pointer_where_it_is() {
+    let main_px = Rect::from_min_size(Pos2::new(3000.0, 500.0), Vec2::new(800.0, 600.0));
+    let target = Rect::from_min_size(Pos2::new(100.0, 60.0), Vec2::splat(40.0));
+    let inside = Pos2::new(110.0, 75.0);
+    for (source, reached) in [(1.0, 2.0), (2.0, 1.0)] {
+        let pointer_px = main_px.min + inside.to_vec2() * reached;
+        for (to, then) in [None, Some(Pos2::new(125.0, 80.0))].into_iter().flat_map(|to| [None, Some(Then::SourceMoves)].map(|then| (to, then))) {
+            let release_px = to.map(|to| main_px.min + to.to_vec2() * reached);
+            let desks = Desks { source, main: reached, main_px, target, pointer_px, release_px, reaches: Some(reached), then, ..Desks::default() };
+            let ForeignDrag { over_main, dropped, released, ended, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+            assert!(near(over_main, inside), "the hover stays at the pointer: {over_main:?}, {desks:?}");
+            let at = to.unwrap_or(inside);
+            assert!(dropped.len() == 1 && near(dropped.first().copied(), at), "one drop, at the pointer: {dropped:?}, {desks:?}");
+            let (took, at) = ended.expect("the moved window reads the end");
+            // In the points of the window where it lies as the drop is delivered.
+            let released = released - then.map_or(Vec2::ZERO, |_| ForeignDrag::STEP / reached);
+            assert!(took && near(Some(at), released), "the end is where the button went up, {released:?}: {at:?}, {desks:?}");
+        }
+    }
+}
+
+/// Once the button went up over a target, the drag is over and nothing that happens before the drop is delivered takes it
+/// away: a palette that comes over the target or opens there, the drag's window losing the focus, an Escape, a move of the
+/// target's window or of the drag's, a second press. That holds for a target in another window and in the drag's own, also
+/// in a drag for the front window only, and the target takes the drop where the button went up.
+#[trial]
+fn nothing_that_happens_between_the_release_and_the_delivery_takes_a_drop_away() {
+    let events = [Then::Covers, Then::Opens, Then::LosesFocus, Then::Escapes, Then::TargetMoves, Then::SourceMoves, Then::PressesAgain];
+    let target = Rect::from_min_size(Pos2::new(300.0, 300.0), Vec2::splat(200.0));
+    let mut wrong = Vec::new();
+    for (os, system) in [(Os::Linux, false), (Os::Windows, true), (Os::Mac, true)] {
+        for (front_window, within) in [(false, false), (false, true), (true, false), (true, true)] {
+            for then in events {
+                // The drag's own window lies at x 2000.
+                let pointer_px = target.center() + if within { Vec2::new(2000.0, 0.0) } else { Vec2::ZERO };
+                let desks = Desks { os, system, target, pointer_px, front_window, within, then: Some(then), ..Desks::default() };
+                let ForeignDrag { dropped, delivered_at, ended, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+                // A target in a window that moved is asked at the same place on the desktop.
+                let moved_by = if then == Then::TargetMoves && !within { ForeignDrag::STEP } else { Vec2::ZERO };
+                let expected = target.center() - moved_by;
+                // Where the system tells no pointer, the drag's own window tells it, from the place it has now.
+                let told_anew = then == Then::SourceMoves && !system;
+                let pointer_there = within || if told_anew { delivered_at.is_some() } else { near(delivered_at, expected) };
+                if dropped != [expected] || !pointer_there || !ended.is_some_and(|(took, _)| took) {
+                    let place = if within { "its own" } else { "another" };
+                    wrong.push(format!(
+                        "{os:?}, {then:?}, a target in {place} window, front window only: {front_window}: dropped {dropped:?}, ended {ended:?}, pointer {delivered_at:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the target takes the drop where the button went up:\n{}", wrong.join("\n"));
+}
+
+/// Whether `at` is `place`, but for the rounding between points and pixels.
+fn near(at: Option<Pos2>, place: Pos2) -> bool {
+    at.is_some_and(|at| at.distance(place) < 0.1)
+}
+
+/// Three windows on the desktop, in the space they share, and the scales of the monitors they are on.
+#[derive(Debug)]
+struct Desks {
+    os: Os,
+    /// The scales of the window the drag starts in, the main window and the tool window.
+    source: f32,
+    main: f32,
+    tool: f32,
+    /// Where the main window lies, and its target in its own points.
+    main_px: Rect,
+    target: Rect,
+    /// Where the tool window lies.
+    tool_px: Rect,
+    /// Where the drag's pointer goes.
+    pointer_px: Pos2,
+    /// Where its button is let go, with no pointer move there before, except one in the release's own pass for a moved
+    /// window; `None` for where the pointer went.
+    release_px: Option<Pos2>,
+    /// The drag moves its own window by the title row, and once the pointer rests the window reports itself there at
+    /// this scale. `None`: the drag starts in the window's body and the window stays.
+    reaches: Option<f32>,
+    /// Whether the system tells the pointer, as Windows and macOS do; otherwise the drag's own window tells it.
+    system: bool,
+    /// Whether the drag is for the front window only.
+    front_window: bool,
+    /// Whether the target is in the drag's own window instead of the main one.
+    within: bool,
+    /// What happens between the release and the delivery of the drop.
+    then: Option<Then>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    /// The tool window moves over the place of the release.
+    Covers,
+    /// Another palette opens there.
+    Opens,
+    /// The drag's own window loses the focus.
+    LosesFocus,
+    Escapes,
+    /// The window with the target moves.
+    TargetMoves,
+    /// The drag's own window moves.
+    SourceMoves,
+    /// The button goes down again in the drag's own window.
+    PressesAgain,
+}
+
+impl Default for Desks {
+    fn default() -> Self {
+        let tool_px = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(200.0));
+        let whole = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        Desks {
+            os: Os::Linux,
+            source: 1.0,
+            main: 1.0,
+            tool: 1.0,
+            main_px: whole,
+            target: whole,
+            tool_px,
+            pointer_px: tool_px.center(),
+            release_px: None,
+            reaches: None,
+            system: false,
+            front_window: false,
+            within: false,
+            then: None,
+        }
+    }
+}
+
+/// What a drag from one window did over the two others.
+struct ForeignDrag {
+    /// Where the main window had the pointer while the button was down, in its own points; `None` when it had none.
+    over_main: Option<Pos2>,
+    /// Whether the tool window got the pointer then.
+    over_tool: bool,
+    /// The drops the main window's target took, each where the target accepted it.
+    dropped: Vec<Pos2>,
+    /// Where the main window had the pointer in the frame after the release, in which a target in it takes the drop.
+    delivered_at: Option<Pos2>,
+    /// Where the button went up in the drag's own window.
+    released: Pos2,
+    /// The end the drag's own window read: whether a target took the drop, and where it ended.
+    ended: Option<(bool, Pos2)>,
+}
+
+/// Takes a number let go in its rect, and tells where.
+struct TakesNumber(Rect);
+
+impl craft_ui::contract::DropTarget<u32> for TakesNumber {
+    type Drop = Pos2;
+
+    fn accept(&self, _: &u32, at: Pos2, _: craft_behavior::DropOperation) -> Option<Pos2> {
+        self.0.contains(at).then_some(at)
+    }
+
+    fn mark(&self, _: &Pos2) -> craft_ui::contract::DropMark {
+        craft_ui::contract::DropMark::Into(self.0)
+    }
+}
+
+impl ForeignDrag {
+    /// How far a window moves between the release and the delivery.
+    const STEP: Vec2 = Vec2::new(60.0, 40.0);
+
+    /// Runs `actions` on the main window, opens the tool window at the level `level` and drags from the third window.
+    fn run(desks: &Desks, actions: Vec<WindowAction>, level: WindowLevel) -> Self {
+        use craft_ui::runtime::drag;
+
+        // A window reports its place in points of its own scale, except on macOS.
+        let points = |scale: f32| if desks.os == Os::Mac { 1.0 } else { scale };
+        let shell = ShellInfo::default().os(desks.os).backend(Backend::X11).caps(Caps::native(desks.os));
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+        let info = |px: Rect, scale: f32, focused| {
+            let rect = Rect::from_min_max(px.min / points(scale), px.max / points(scale));
+            ViewportInfo {
+                focused: Some(focused),
+                inner_rect: Some(rect),
+                outer_rect: Some(rect),
+                native_pixels_per_point: Some(scale),
+                ..ViewportInfo::default()
+            }
+        };
+        // Where the drag's own window lies, and its scale.
+        let own = Cell::new((Rect::from_min_size(Pos2::new(2000.0, 0.0), Vec2::splat(800.0)), desks.source));
+        let in_own = |px: Pos2| {
+            let (rect, scale) = own.get();
+            px / points(scale) - (rect.min / points(scale)).to_vec2()
+        };
+        windows.root_info(info(desks.main_px, desks.main, true));
+        let got = Cell::new((None, false));
+        let dropped = RefCell::new(Vec::new());
+        let ended = Cell::new(None);
+        // The title row's drag starts here, as a dock window starts one when its move begins.
+        let start = Cell::new(false);
+        let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
+        let (tool_px, opened) = (Cell::new(desks.tool_px), Cell::new(false));
+        let take_drop = |ui: &egui::Ui| {
+            let zone = craft_ui::contract::DropZone::new(ui.layer_id(), desks.target);
+            drag::zone_target(ui, egui::Id::unique("the target"), zone, &TakesNumber(desks.target))
+        };
+        let frame = |action: Option<WindowAction>| {
+            // The windows keep their places: an empty one would shrink to its content.
+            let (tool, source) = ids.get();
+            if tool != source {
+                let (rect, scale) = own.get();
+                windows.own_info(tool, info(tool_px.get(), desks.tool, false));
+                windows.own_info(source, info(rect, scale, false));
+            }
+            let action = RefCell::new(action);
+            let out = windows.frame(vec![], vec![], |ui| {
+                if let Some(action) = action.borrow_mut().take() {
+                    assert!(WindowHost::of(ui.ctx()).act(ViewportId::ROOT, action), "the platform takes the action");
+                }
+                Palette::new("tool", Some(WindowSpec::tool().level(level))).show(ui, |_, _| {});
+                let drag_from = |ui: &egui::Ui, id| {
+                    let env = craft_ui::runtime::env::Env::of(ui);
+                    drag::start(ui.ctx(), id, &env.view(), Arc::new(7_u32), Vec::new(), drag::DragPreview::None);
+                    if desks.front_window {
+                        drag::front_window_only(ui.ctx());
+                    }
+                };
+                let source = match desks.reaches {
+                    Some(_) => Palette::moved_by_title_row("source"),
+                    None => Palette::new("source", Some(WindowSpec::tool())),
+                };
+                let window = source.show(ui, |ui, _| {
+                    let source = ui.interact(ui.max_rect(), egui::Id::unique("drag source"), egui::Sense::drag());
+                    if source.drag_started() {
+                        drag_from(ui, source.id);
+                    }
+                    if let Some(end) = drag::ended_with::<u32>(ui.ctx(), ui.layer_id()) {
+                        ended.set(Some((end.op.is_some(), end.at)));
+                    }
+                    if desks.within {
+                        dropped.borrow_mut().extend(take_drop(ui));
+                    }
+                });
+                if start.take() {
+                    drag_from(ui, window.id);
+                }
+                if !desks.within {
+                    dropped.borrow_mut().extend(take_drop(ui));
+                }
+                let pointer = |window| drag::cross_window_pointer(ui.ctx(), window);
+                got.set((pointer(ViewportId::ROOT), pointer(ids.get().0).is_some()));
+                if opened.get() {
+                    Palette::new("opened", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                }
+            });
+            ids.set((builder_titled(&out, "tool").0, builder_titled(&out, "source").0));
+        };
+        frame(None);
+        frame(None);
+        let (_, source) = ids.get();
+        for action in actions {
+            frame(Some(action));
+            frame(None);
+        }
+        // The title row lies along the window's top edge.
+        let from = Pos2::new(100.0, if desks.reaches.is_some() { 12.0 } else { 100.0 });
+        for event in [moved(from), press(from)] {
+            windows.send(source, vec![event]);
+            frame(None);
+        }
+        windows.send(source, vec![moved(from - Vec2::splat(20.0))]);
+        start.set(desks.reaches.is_some());
+        frame(None);
+        let tell_system = |px: Pos2| {
+            if desks.system {
+                // The system tells points at the scale of the window under the pointer, and on Windows also the pixels.
+                let under = if desks.tool_px.contains(px) { desks.tool } else { desks.main };
+                let at = px / points(under);
+                let pixels = (desks.os != Os::Mac).then_some([px.x, px.y]);
+                system.set_pointer_sample(craft_window::system::DesktopPointer { points: Some([at.x, at.y]), pixels });
+            }
+        };
+        tell_system(desks.pointer_px);
+        let last_move = in_own(desks.pointer_px);
+        windows.send(source, vec![moved(last_move)]);
+        for _ in 0..3 {
+            frame(None);
+        }
+        if let Some(scale) = desks.reaches {
+            // The pressed point of the window lies under the pointer.
+            let min = desks.pointer_px - from.to_vec2() * points(scale);
+            own.set((Rect::from_min_size(min, own.get().0.size()), scale));
+            for _ in 0..3 {
+                frame(None);
+            }
+        }
+        let (over_main, over_tool) = got.get();
+        let release_px = desks.release_px.unwrap_or(desks.pointer_px);
+        let released = in_own(release_px);
+        tell_system(release_px);
+        let events = match (desks.reaches, desks.release_px) {
+            // The window moved under the resting pointer, which sent no move since.
+            (Some(_), None) => vec![release(last_move)],
+            (Some(_), Some(_)) => vec![moved(released), release(released)],
+            (None, _) => vec![release(released)],
+        };
+        windows.send(source, events);
+        let over = Rect::from_center_size(release_px, Vec2::splat(200.0));
+        if desks.then == Some(Then::Opens) {
+            // It reports its place first in the frame after the one it opens in.
+            windows.child_info(info(over, desks.tool, false));
+            opened.set(true);
+        }
+        frame(None);
+        let by = Self::STEP;
+        match desks.then {
+            Some(Then::Covers) => tool_px.set(over),
+            Some(Then::LosesFocus) => windows.send(source, vec![Event::WindowFocused(false)]),
+            Some(Then::Escapes) => windows.send(source, vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)]),
+            Some(Then::TargetMoves) if !desks.within => windows.root_info(info(desks.main_px.translate(by), desks.main, true)),
+            Some(Then::TargetMoves | Then::SourceMoves) => own.set((own.get().0.translate(by), own.get().1)),
+            Some(Then::PressesAgain) => windows.send(source, vec![press(released)]),
+            Some(Then::Opens) | None => {}
+        }
+        frame(None);
+        let delivered_at = got.get().0;
+        // A drop no target takes waits two frames for one, and the window reads its end in the next.
+        for _ in 0..3 {
+            frame(None);
+        }
+        ForeignDrag { over_main, over_tool, dropped: dropped.take(), delivered_at, released, ended: ended.get() }
+    }
+}
+
+/// What the windows do between the release of a drag and the delivery of its drop decides which one takes it. A window that
+/// comes over the place takes nothing and blocks nothing, and one that leaves no longer blocks the window it lay over. The
+/// drag moves a window by its title row, which takes its last steps after the pointer let go, and it runs at once or was let
+/// go before the drop of an earlier drag found its target.
+#[trial]
+fn only_a_window_that_lay_over_the_place_at_the_release_and_still_does_keeps_a_drop_from_another() {
+    use craft_ui::runtime::drag;
+
+    let place = |x: f32, y: f32, size: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size));
+    let (here, gone) = (place(300.0, 300.0, 200.0), place(1200.0, 300.0, 200.0));
+    let (over, away) = (place(330.0, 320.0, 100.0), place(1500.0, 1500.0, 100.0));
+    // Where the target's palette and a third one lie at the release and after it, and the window that takes the drop.
+    let cases = [
+        ("the target stays", [here, away], [here, away], "target"),
+        ("the target moves away", [here, away], [gone, away], "main"),
+        ("a third window comes over it", [here, away], [here, over], "target"),
+        ("a third window that lay over it leaves", [here, over], [here, away], "target"),
+        ("a third window that lay over it stays", [here, over], [here, over], "third"),
+        ("the target moves under the place", [gone, away], [here, away], "main"),
+    ];
+    let mut wrong = Vec::new();
+    for (queued, (case, at_release, later, takes)) in [false, true].into_iter().flat_map(|queued| cases.map(|case| (queued, case))) {
+        let windows = on_x11();
+        windows.root_info(at_rect(place(0.0, 0.0, 1000.0), true));
+        windows.child_info(at_rect(away, false));
+        let ids = Cell::new(None::<[ViewportId; 3]>);
+        let own = Cell::new(place(2000.0, 0.0, 800.0));
+        let palettes = Cell::new([here, away]);
+        // The drag that starts in the next frame: one with a number, or the window's own by its title row.
+        let (first_target, start) = (Cell::new(queued), Cell::new(None));
+        let (dropped, ends) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let take = |ui: &egui::Ui, name: &'static str, rect: Rect| {
+            let zone = craft_ui::contract::DropZone::new(ui.layer_id(), rect);
+            let taken = drag::zone_target(ui, egui::Id::unique(("takes", name)), zone, &TakesNumber(rect));
+            dropped.borrow_mut().extend(taken.map(|at| (name, at)));
+        };
+        let whole = Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0));
+        let frames = Cell::new(0);
+        let far = place(620.0, 60.0, 150.0);
+        let frame = || {
+            if let Some([target, third, source]) = ids.get() {
+                for (window, rect) in [target, third].into_iter().zip(palettes.get()) {
+                    windows.own_info(window, at_rect(rect, false));
+                }
+                windows.own_info(source, at_rect(own.get(), false));
+            }
+            let out = windows.frame(vec![], vec![], |ui| {
+                let drag_from = |ui: &egui::Ui, id, number: u32| {
+                    let env = craft_ui::runtime::env::Env::of(ui);
+                    drag::start(ui.ctx(), id, &env.view(), Arc::new(number), Vec::new(), drag::DragPreview::None);
+                };
+                let window = Palette::moved_by_title_row("source").show(ui, |ui, _| {
+                    if start.get() == Some(1) {
+                        start.set(None);
+                        drag_from(ui, egui::Id::unique("in the body"), 1);
+                    }
+                    ends.borrow_mut().extend(drag::ended_with::<u32>(ui.ctx(), ui.layer_id()).map(|end| (end.payload, end.op.is_some())));
+                });
+                if let Some(number) = start.take() {
+                    drag_from(ui, window.id, number);
+                }
+                // The third palette opens once the other one shows, so it lies in front of it. It runs first: the other
+                // one then reads the place it has in this frame, and finds its target in time once the third one left.
+                let shown: &[&'static str] = if frames.get() > 2 { &["third", "target"] } else { &["target"] };
+                for title in shown.iter().copied() {
+                    Palette::new(title, Some(WindowSpec::tool())).show(ui, |ui, _| take(ui, title, whole));
+                }
+                // The first drag's target leaves after its release, so its drop waits as long as one can.
+                if first_target.get() {
+                    take(ui, "first", far);
+                } else {
+                    take(ui, "main", whole);
+                }
+            });
+            if frames.replace(frames.get() + 1) > 2 {
+                ids.set(Some(["target", "third", "source"].map(|title| builder_titled(&out, title).0)));
+            }
+        };
+        let send = |events: Vec<Event>| {
+            windows.send(ids.get().expect("the windows opened")[2], events);
+            frame();
+        };
+        for _ in 0..6 {
+            frame();
+        }
+        if queued {
+            let (body, to) = (Pos2::new(100.0, 300.0), far.center() - own.get().min.to_vec2());
+            send(vec![moved(body), press(body)]);
+            start.set(Some(1));
+            for events in [vec![moved(body + Vec2::splat(20.0))], vec![moved(to)], vec![], vec![release(to)]] {
+                send(events);
+            }
+            first_target.set(false);
+        }
+        let (title_row, pointer) = (Pos2::new(100.0, 12.0), Pos2::new(380.0, 370.0));
+        let last_move = pointer - own.get().min.to_vec2();
+        send(vec![moved(title_row), press(title_row)]);
+        start.set(Some(2));
+        // The release goes by the places the windows reported before it.
+        palettes.set(at_release);
+        send(vec![moved(last_move)]);
+        let running = drag::active::<u32>(&windows.ctx).map(|number| *number);
+        assert_eq!(running, Some(if queued { 1 } else { 2 }), "{case}, queued: {queued}: the drag that runs before the release");
+        for _ in 0..if queued { 0 } else { 3 } {
+            frame();
+        }
+        // The window reports a step in the frame of the release, which repeats the pointer's place from before it.
+        own.set(own.get().translate(pointer - (own.get().min + title_row.to_vec2())));
+        // The pointer moves on in the same batch of events.
+        send(vec![release(last_move), moved(last_move + Vec2::splat(150.0))]);
+        palettes.set(later);
+        own.set(own.get().translate(Vec2::new(40.0, 30.0)));
+        for _ in 0..6 {
+            frame();
+        }
+        let corner = match takes {
+            "target" => later[0].min,
+            "third" => later[1].min,
+            _ => Pos2::ZERO,
+        };
+        let expected = [(takes, Pos2::ZERO + (pointer - corner))];
+        let read: Vec<(u32, bool)> = if queued { vec![(1, false), (2, true)] } else { vec![(2, true)] };
+        if *dropped.borrow() != expected || *ends.borrow() != read {
+            wrong.push(format!("{case}, queued: {queued}: dropped {:?}, not {expected:?}; ends {:?}, not {read:?}", dropped.borrow(), ends.borrow()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a drag that leaves a covering window drags, and where its pointer rests before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LeavesFrom {
+    /// An item in the source palette's body; the pointer rests over that palette.
+    Body,
+    /// An item, with the pointer resting over a palette without a target.
+    BodyOverThird,
+    /// The source palette by its title row, with the pointer resting over a palette without a target.
+    TitleRow,
+}
+
+/// A memoized view of the main window with a target over most of it.
+#[derive(craft_ui::contract::MemoProps)]
+struct TargetView {}
+
+const TARGET_VIEW: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(600.0, 600.0) };
+
+thread_local! {
+    static TAKEN_IN_VIEW: Cell<Option<Pos2>> = const { Cell::new(None) };
+}
+
+fn target_view(_: &mut TargetView, ui: &mut egui::Ui) {
+    let zone = craft_ui::contract::DropZone::new(ui.layer_id(), TARGET_VIEW);
+    if let Some(at) = craft_ui::runtime::drag::zone_target(ui, egui::Id::unique("in the view"), zone, &TakesNumber(TARGET_VIEW)) {
+        TAKEN_IN_VIEW.set(Some(at));
+    }
+    ui.allocate_exact_size(TARGET_VIEW.size(), egui::Sense::hover());
+}
+
+/// Takes every number let go for its window.
+struct TakesAnyNumber;
+
+impl craft_ui::contract::WindowDropTarget<u32> for TakesAnyNumber {
+    type Drop = ();
+
+    fn accept(&self, _: &u32, _: craft_behavior::DropOperation) -> Option<()> {
+        Some(())
+    }
+
+    fn mark(&self, _: &()) -> craft_ui::contract::DropMark {
+        craft_ui::contract::DropMark::Into(Rect::ZERO)
+    }
+}
+
+/// A component whose target is its whole window.
+#[derive(craft_ui::contract::Component)]
+struct CatchesNumbers<'a> {
+    #[common]
+    common: Common,
+    caught: &'a Cell<u32>,
+}
+
+impl Component for CatchesNumbers<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: CatchesNumbersStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(10.0)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        use craft_ui::contract::Pointer as _;
+        if cx.window_drop_target(&TakesAnyNumber).is_some() {
+            self.caught.set(self.caught.get() + 1);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A drag that rests over a window that covers the target and is let go on that target in the frame in which it leaves the
+/// covering window lands there, also when the target's window runs its pass after the drag's own or shows the target in a
+/// settled memoized view. One that is let go over the covering window reaches nothing under it, neither a component's
+/// target nor the window-wide one, and ends when it would without a cover. A window-wide target still takes a release in
+/// the open part of its window and one beside every window.
+#[trial]
+fn a_drop_lands_on_the_target_the_pointer_reached_as_it_left_a_window_over_it() {
+    use crate::collection::kit::{List, Row, Words};
+    use craft_ui::contract::{CollectionEvent, DropAt, DropKind, DropPlace, SelectMode, ShowCollection as _};
+    use craft_ui::runtime::drag;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum In {
+        Main,
+        View,
+        /// The gaps between the rows of a list in the main window.
+        List,
+        /// The main window, under another target in the drag's own window.
+        UnderOwn,
+        /// The target's palette, which runs after the drag's own window.
+        Palette,
+        /// The main window's window-wide target, beside a component's target in the upper part of the window.
+        Whole,
+    }
+    use LeavesFrom::{Body, BodyOverThird, TitleRow};
+    let place = |x: f32, y: f32, size: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size));
+    let (in_source, in_third) = (Pos2::new(120.0, 120.0), Pos2::new(380.0, 120.0));
+    let (open, over_palette) = (Pos2::new(100.0, 450.0), Pos2::new(390.0, 390.0));
+    let beside = Pos2::new(1250.0, 700.0);
+    // The system, the drag, the target, where the pointer rests, where the button goes up, and whether that lands.
+    let cases = [
+        (Os::Linux, Body, In::Main, in_source, open, true),
+        (Os::Linux, BodyOverThird, In::Main, in_third, open, true),
+        (Os::Linux, TitleRow, In::Main, in_third, open, true),
+        (Os::Linux, Body, In::View, in_source, open, true),
+        (Os::Windows, BodyOverThird, In::Palette, over_palette, Pos2::new(520.0, 520.0), true),
+        (Os::Mac, BodyOverThird, In::Palette, over_palette, Pos2::new(520.0, 520.0), true),
+        (Os::Linux, Body, In::List, in_source, open, true),
+        (Os::Linux, BodyOverThird, In::List, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Linux, Body, In::UnderOwn, in_source, open, true),
+        (Os::Linux, Body, In::UnderOwn, in_source, in_source + Vec2::splat(20.0), true),
+        (Os::Linux, BodyOverThird, In::Whole, in_third, open, true),
+        (Os::Linux, Body, In::Whole, in_source, beside, true),
+        (Os::Linux, BodyOverThird, In::Main, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Linux, TitleRow, In::Main, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Windows, BodyOverThird, In::Palette, over_palette, over_palette + Vec2::splat(15.0), false),
+        (Os::Linux, BodyOverThird, In::Whole, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Linux, Body, In::Whole, in_source, in_source + Vec2::splat(20.0), false),
+    ];
+    let mut wrong = Vec::new();
+    for (os, from, target, rests, released, lands) in cases {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::clone(&system) as _));
+        let away = place(1500.0, 1500.0, 100.0);
+        windows.root_info(at_rect(place(0.0, 0.0, 1000.0), true));
+        windows.child_info(at_rect(away, false));
+        let own = if from == Body { place(50.0, 50.0, 200.0) } else { place(1300.0, 0.0, 200.0) };
+        let rects = [own, if target == In::Palette { place(300.0, 300.0, 250.0) } else { away }, Rect::from_center_size(rests, Vec2::splat(100.0))];
+        let third = if from == Body { away } else { rects[2] };
+        let ids = Cell::new(None::<[ViewportId; 3]>);
+        let (start, frames, caught) = (Cell::new(false), Cell::new(0), Cell::new(0));
+        let (taken, ends) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        TAKEN_IN_VIEW.set(None);
+        let take = |ui: &egui::Ui, rect: Rect| {
+            let zone = craft_ui::contract::DropZone::new(ui.layer_id(), rect);
+            taken.borrow_mut().extend(drag::zone_target(ui, egui::Id::unique("takes a number"), zone, &TakesNumber(rect)));
+        };
+        let frame = || {
+            if let Some(ids) = ids.get() {
+                for (window, rect) in ids.into_iter().zip([rects[0], rects[1], third]) {
+                    windows.own_info(window, at_rect(rect, false));
+                }
+            }
+            let out = windows.frame(vec![], vec![], |ui| {
+                let drag_from = |ui: &egui::Ui, id| {
+                    let env = craft_ui::runtime::env::Env::of(ui);
+                    drag::start(ui.ctx(), id, &env.view(), Arc::new(7_u32), Vec::new(), drag::DragPreview::None);
+                };
+                let window = Palette::moved_by_title_row("source").show(ui, |ui, _| {
+                    if from != TitleRow && start.take() {
+                        drag_from(ui, egui::Id::unique("an item"));
+                    }
+                    if target == In::UnderOwn {
+                        take(ui, TARGET_VIEW);
+                    }
+                    ends.borrow_mut().extend(drag::ended_with::<u32>(ui.ctx(), ui.layer_id()).map(|end| (frames.get(), end.op.is_some())));
+                });
+                if start.take() {
+                    drag_from(ui, window.id);
+                }
+                Palette::new("target", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    if target == In::Palette {
+                        take(ui, TARGET_VIEW);
+                    }
+                });
+                // It opens once the other palettes show, so it lies in front of them.
+                if frames.get() > 2 {
+                    Palette::new("third", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                }
+                match target {
+                    In::Main | In::UnderOwn => take(ui, TARGET_VIEW),
+                    In::View => {
+                        let _ = MemoView::new("target view", TargetView {}, target_view).show(ui);
+                    }
+                    In::List => craft_ui::testing::layout::in_region(ui, TARGET_VIEW, |ui| {
+                        let between = DropKind::new(DropPlace::Between, |_: &u32, _: &DropAt<usize>| true);
+                        let list = List::new(SelectMode::Single).takes_drop(between).id_salt("list");
+                        let out = list.show_items(ui, &Words::flat(&["row"; 60]), &mut |_, _| Row::new());
+                        let dropped = out.events.iter().filter(|event| matches!(event, CollectionEvent::Dropped { .. }));
+                        taken.borrow_mut().extend(dropped.map(|_| released));
+                    }),
+                    In::Whole => {
+                        take(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 250.0)));
+                        CatchesNumbers { common: Common::new(), caught: &caught }.id_salt("whole").show(ui);
+                    }
+                    In::Palette => {}
+                }
+            });
+            if frames.replace(frames.get() + 1) > 2 {
+                ids.set(Some(["source", "target", "third"].map(|title| builder_titled(&out, title).0)));
+            }
+        };
+        let tell_system = |at: Pos2| {
+            if os != Os::Linux {
+                system.set_pointer(Some([at.x, at.y]));
+            }
+        };
+        let send = |events: Vec<Event>| {
+            windows.send(ids.get().expect("the windows opened")[0], events);
+            frame();
+        };
+        for _ in 0..6 {
+            frame();
+        }
+        let local = |at: Pos2| at - own.min.to_vec2();
+        let pressed = Pos2::new(100.0, if from == TitleRow { 12.0 } else { 100.0 });
+        tell_system(own.min + pressed.to_vec2());
+        send(vec![moved(pressed)]);
+        send(vec![press(pressed)]);
+        start.set(true);
+        tell_system(rests);
+        send(vec![moved(local(rests))]);
+        for _ in 0..4 {
+            frame();
+        }
+        assert!(drag::active::<u32>(&windows.ctx).is_some(), "the drag runs");
+        tell_system(released);
+        let last = frames.get();
+        send(vec![moved(local(released)), release(local(released))]);
+        for _ in 0..6 {
+            frame();
+        }
+        taken.borrow_mut().extend(TAKEN_IN_VIEW.take());
+        let corner = match target {
+            In::Palette => rects[1].min,
+            In::UnderOwn if own.contains(released) => own.min,
+            _ => Pos2::ZERO,
+        };
+        let (expected, catches) = match (lands, target) {
+            (true, In::Whole) => (vec![], 1),
+            (true, _) => (vec![Pos2::ZERO + (released - corner)], 0),
+            (false, _) => (vec![], 0),
+        };
+        let ends = ends.borrow();
+        // A release that no target takes is read at the latest one frame after the two the source waits.
+        let ended = matches!(ends[..], [(at, took)] if took == lands && at <= last + 4);
+        if *taken.borrow() != expected || caught.get() != catches || !ended {
+            wrong.push(format!(
+                "{os:?}, {from:?}, a target in {target:?}, let go at {released:?}: taken {:?}, not {expected:?}; caught {}, not {catches}; released in frame {last}, ends {ends:?}",
+                taken.borrow(),
+                caught.get()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A window that reports its whole place, `rect`.
+fn at_rect(rect: Rect, focused: bool) -> ViewportInfo {
+    ViewportInfo {
+        focused: Some(focused),
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    }
 }
 
 /// The first wheel event in a lifted menu can arrive before the lift reports mouse movement.
@@ -15527,7 +16861,12 @@ fn a_menu_opened_from_a_menu_stays_above_it_when_the_outer_one_is_lifted_later()
 
 #[trial]
 fn an_open_submenu_is_raised_after_its_menu_is_restacked() {
-    let windows = on_x11();
+    for windows in [on_x11(), on_mac()] {
+        submenu_is_raised_after_its_menu_is_restacked(&windows);
+    }
+}
+
+fn submenu_is_raised_after_its_menu_is_restacked(windows: &Windows) {
     let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
     let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
@@ -15565,12 +16904,13 @@ fn an_open_submenu_is_raised_after_its_menu_is_restacked() {
     let inner = inner.into_iter().find(|window| *window != outer).expect("the inner menu must be lifted too");
     assert!(windows.in_front(inner, outer), "the submenu is initially above the outer menu");
     let raises: Vec<Out> = (0..7).map(|_| frame(true, true)).collect();
-    let raised = |out: &Out, window| out.commands.contains(&(window, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)));
+    let raised = |out: &Out, window| out.raises(window) > 0;
     let outer_frame = raises.iter().rposition(|out| raised(out, outer)).expect("the second palette restacks the outer menu");
     assert!(
         raises[outer_frame + 1..].iter().any(|out| raised(out, inner)),
         "the submenu is raised in a later frame so native output order cannot leave it below the outer menu"
     );
+    assert!(windows.in_front(inner, outer), "the submenu ends above the outer menu");
 }
 
 #[trial]
@@ -16110,6 +17450,44 @@ fn a_press_that_a_modal_blocks_closes_the_menu_inside_the_modal() {
         let expected = (!picks).then_some(CloseReason::Outside);
         assert_eq!(closed.borrow().first(), expected.as_ref(), "{case}: what the blocked press closes the menu for");
         assert!(!received.get(), "{case}: the press reaches no window");
+    }
+}
+
+/// The press that a modal's window blocks still closes the menu inside the modal when only a discarded pass, the one that
+/// got the press, leaves that window out, also when a plugin that runs after the runtime asks for the discard.
+#[trial]
+fn a_press_blocked_in_a_discarded_pass_without_the_modal_closes_the_menu_inside_it() {
+    for late in [false, true] {
+        let windows = on_x11();
+        let discards = Discards::on(&windows, late);
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        let (open, leaves_out, closed) = (Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = |blocked: Vec<Event>| {
+            windows.frame(blocked, vec![], |ui| {
+                if leaves_out.take() {
+                    discards.ask(ui.ctx());
+                    return;
+                }
+                let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            })
+        };
+        let at = Pos2::new(250.0, 250.0);
+        after_frames(4, || frame(vec![]));
+        open.set(true);
+        after_frames(4, || frame(vec![]));
+        frame(vec![moved(at)]);
+        assert_eq!(*closed.borrow(), [], "late {late}: the menu stays open without a press");
+        leaves_out.set(true);
+        frame(vec![press(at), release(at)]);
+        assert!(!leaves_out.get(), "late {late}: the pass that left the dialog out ran");
+        frame(vec![]);
+        assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "late {late}: the blocked press closes the menu");
     }
 }
 

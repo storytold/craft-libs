@@ -150,7 +150,7 @@ pub(super) fn record_folder(record: &Path) -> std::io::Result<PathBuf> {
 
 /// Flushes the folder of `record`, as the atomic write of it does. A file system that cannot flush folders counts as
 /// flushed there and here.
-fn flush_record(record: &Path) -> std::io::Result<()> {
+pub(crate) fn flush_record(record: &Path) -> std::io::Result<()> {
     let dir = &record_folder(record)?;
     #[cfg(test)]
     let flushed = tests::fail_io(tests::IoFailure::FolderFlush)

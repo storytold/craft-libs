@@ -57,6 +57,15 @@ pub trait Device<'a> {
     fn pop_fill_stroke_group(&mut self) {
         self.pop_transparency_group();
     }
+    /// Craft patch (text operators): whether the device gets the fill and the stroke of text that one
+    /// operator paints in rendering mode 2 or 6 in an implicit knockout group
+    /// ([`Device::push_fill_stroke_group`]), as it does for a path (ISO 32000-2 §11.7.4.4). A
+    /// device that draws what it is told returns `true`. One that returns `false`, the default,
+    /// gets no group for text: a device that keeps text as text can composite the two itself, from
+    /// [`Device::begin_text_show`]. Asked before the glyphs of each such operator.
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        false
+    }
     /// Whether this device collects uncolored Type 3 glyph fills and stroke outlines into text
     /// runs. Such a device receives the shapes directly, without the glyph's implicit
     /// fill-and-stroke group.
@@ -132,9 +141,12 @@ pub trait Device<'a> {
     fn end_text_object(&mut self) {}
     /// Craft patch (text operators): one text-showing operator (`Tj`, `TJ`, `'` or `"`) begins.
     /// The glyphs drawn up to the matching `end_text_show` are its own: all of its fills, then
-    /// all of its strokes, when it does both. Called for every such operator, also for one that
-    /// draws no glyph. Calls nest where a glyph drawn in between has text in its own content
-    /// (a Type 3 glyph procedure) or is painted with a tiling pattern whose cell has text.
+    /// all of its strokes, when it does both. With text knockout off, a device that
+    /// `groups_text_fill_and_stroke` gets the fill and the stroke of each glyph in turn instead,
+    /// where they are in a group or in a knockout group of the file. Called for every such
+    /// operator, also for one that draws no glyph. Calls nest where a glyph drawn in between has
+    /// text in its own content (a Type 3 glyph procedure) or is painted with a tiling pattern
+    /// whose cell has text.
     fn begin_text_show(&mut self, _show: TextShow) {}
     /// Craft patch (text operators): the text-showing operator that began last ends.
     fn end_text_show(&mut self) {}

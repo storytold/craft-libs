@@ -99,6 +99,47 @@ fn cancelling_a_parent_cancels_its_children() {
     assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
 }
 
+/// A dialog that keeps an answer when it is canceled.
+struct Kept(&'static str);
+
+impl StackDialog for Kept {
+    type Result = u32;
+
+    fn id(&self) -> DialogId {
+        dialog_id(self.0)
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<u32>> {
+        None
+    }
+
+    fn answer_on_cancel(&self) -> Option<u32> {
+        Some(7)
+    }
+}
+
+/// A dialog with an answer for a cancel gives it whichever way the host closes it: by its type, by its id, with its
+/// parent, or for another dialog of its type.
+#[trial]
+fn a_dialog_closed_from_outside_gives_its_answer_on_cancel() {
+    let mut frames = Frames::new();
+    for way in 0..4 {
+        let mut host = DialogHost::new();
+        let parent = host.open(Probe::<1>::new("parent"));
+        let id = host.open_child(Kept("kept"), parent);
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.cancel::<Kept>(&frames.ctx)),
+            1 => assert!(host.cancel_by_id(&frames.ctx, id)),
+            2 => assert!(host.cancel::<Probe<1>>(&frames.ctx)),
+            _ => {
+                host.open(Kept("next"));
+            }
+        }
+        assert_eq!(host.take::<Kept>(), Some(DialogResult::Ok(7)), "way {way}");
+    }
+}
+
 /// OK on a dialog waits for the child open over it: the host refuses the parent's confirm until the child closes.
 #[trial]
 fn a_parent_with_an_open_child_refuses_confirm() {

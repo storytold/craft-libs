@@ -15,12 +15,14 @@
 //!   short slices and gives up when the flag is set. An `Assets` or `Activate` call runs on a helper
 //!   thread that the server detaches when it gives up, so a provider that never returns leaves one
 //!   idle thread behind and delays nothing. See [`Limits::provider_deadline`].
-//! - [`Frames`] calls run on the connection thread. The flag is checked before each request, but a
-//!   call that is already running is waited for. A `Frames` method that never returns blocks shutdown.
+//! - [`Frames`] and [`Pictures`] calls run on the connection thread. The flag is checked before each request, but a
+//!   call that is already running is waited for. A `Frames` or `Pictures` method that never returns
+//!   blocks shutdown.
 
 mod dispatch;
 mod events;
 mod listener;
+mod pictures;
 mod provider;
 mod tcp;
 
@@ -37,6 +39,7 @@ use crate::asset::{Described, Refreshed, Resolved};
 use crate::discovery::{Discovery, InstanceRecord, RuntimeDir};
 use crate::error::LinkError;
 use crate::moniker::Moniker;
+use crate::picture::Pictures;
 
 /// App request channel.
 ///
@@ -182,6 +185,7 @@ pub(super) struct Hub {
     pub(super) activate: Arc<dyn Activate>,
     pub(super) frames: Arc<dyn Frames>,
     pub(super) assets: Option<Arc<dyn Assets>>,
+    pub(in crate::server) pictures: Option<pictures::PictureDesk>,
     pub(super) stop: AtomicBool,
     /// Live `Assets` and `Activate` helper threads, stuck ones included. See `provider`.
     pub(super) providers: Arc<AtomicUsize>,
@@ -209,20 +213,27 @@ impl Server {
     /// record also carries the bound port (`record.tcp_port()`), and the TCP listener requires the
     /// same `auth` token line as the socket.
     pub fn start(config: ServerConfig) -> Result<Self, LinkError> {
-        Self::start_inner(config, Extensions::default(), Limits::default())
+        Self::start_inner(config, Extensions::default(), Limits::default(), None)
     }
 
     /// Like [`Server::start`], plus the optional parts in [`Extensions`].
     pub fn start_with(config: ServerConfig, extensions: Extensions) -> Result<Self, LinkError> {
-        Self::start_inner(config, extensions, Limits::default())
+        Self::start_inner(config, extensions, Limits::default(), None)
     }
 
     /// Like [`Server::start_with`], with connection limits other than the defaults.
     pub fn start_with_limits(config: ServerConfig, extensions: Extensions, limits: Limits) -> Result<Self, LinkError> {
-        Self::start_inner(config, extensions, limits)
+        Self::start_inner(config, extensions, limits, None)
     }
 
-    fn start_inner(config: ServerConfig, extensions: Extensions, limits: Limits) -> Result<Self, LinkError> {
+    /// Like [`Server::start_with_limits`], for an app that takes pictures from its clients. The
+    /// server answers `picture.open` and `picture.close` and adds the `pictures` cap. A server that
+    /// starts without `pictures` forwards both methods to the [`ControlSink`].
+    pub fn start_with_pictures(config: ServerConfig, extensions: Extensions, limits: Limits, pictures: Arc<dyn Pictures>) -> Result<Self, LinkError> {
+        Self::start_inner(config, extensions, limits, Some(pictures))
+    }
+
+    fn start_inner(config: ServerConfig, extensions: Extensions, limits: Limits, pictures: Option<Arc<dyn Pictures>>) -> Result<Self, LinkError> {
         let runtime = match config.runtime {
             Some(dir) => dir,
             None => RuntimeDir::resolve()?,
@@ -254,6 +265,9 @@ impl Server {
         let mut wanted = caps;
         if assets.is_some() {
             wanted.push("assets".to_string());
+        }
+        if pictures.is_some() {
+            wanted.push(crate::picture::PICTURES_CAP.to_string());
         }
         for cap in &wanted {
             if let Err(err) = record.add_cap(cap) {
@@ -304,6 +318,7 @@ impl Server {
             activate: config.activate,
             frames: config.frames,
             assets,
+            pictures: pictures.map(pictures::PictureDesk::new),
             stop: AtomicBool::new(false),
             providers: Arc::new(AtomicUsize::new(0)),
             next_id: AtomicU64::new(1),
@@ -340,7 +355,7 @@ impl Server {
     }
 
     /// Stop accept, join connection threads, and delete the instance record. A stuck `Assets` or
-    /// `Activate` call does not delay this. A running `Frames` call does.
+    /// `Activate` call does not delay this. A running `Frames` or `Pictures` call does.
     pub fn shutdown(mut self) -> Result<(), LinkError> {
         self.stop_threads();
         match self.discovery.take() {

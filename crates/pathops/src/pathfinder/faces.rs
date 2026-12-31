@@ -17,8 +17,6 @@ pub(super) struct Faces {
     of_cover: Vec<Range<usize>>,
     /// The coverages with a face that is a sliver.
     thin: Vec<Thin>,
-    /// The sides of the edges at the slivers' corners.
-    rims: Vec<Rim>,
     /// How the faces' contours share their edges, when [`Seams::new`] can tell.
     seams: Option<Seams>,
 }
@@ -39,23 +37,12 @@ struct Thin {
     beside: Vec<(usize, usize)>,
 }
 
-/// One side of an edge that ends at a corner of a sliver.
-struct Rim {
-    /// The coverages on this side and on the other.
-    cover: usize,
-    other: usize,
-    /// The edge's two ends ([`vertex_key`]).
-    ends: [(u64, u64); 2],
-}
-
 /// The faces of an arrangement that a merge takes.
 pub(super) struct Picked {
     /// Whether one of the merged regions has each coverage.
     covers: Vec<bool>,
     /// The faces, in the order the regions' coverages first come in.
     pub(super) faces: Vec<usize>,
-    /// The inputs over the regions whose coverage no face of the arrangement has.
-    apart: HashSet<usize>,
 }
 
 /// The faces merged on their own while the rest of input `shape` merges ([`FaceMerger::merge_rest`]).
@@ -64,27 +51,31 @@ pub(super) struct Rest<'a> {
     pub(super) shape: usize,
     /// The faces that merge on their own, which are not in the remainder.
     pub(super) merged: Vec<&'a Region>,
-    /// The arrangement faces they match by coverage and inside point. Regions with no match are
-    /// left out. `None` if a region has a source past the shapes or no inside point.
+    /// The matched faces, skipping gaps. `None` if any region has no inside point or any non-gap
+    /// region fails [`Faces::pick`].
     pub(super) picked: Option<Picked>,
 }
 
 impl Faces {
     /// Gathers the contours of every face of `arr`, a contour pass for each batch of coverages, finds
-    /// which are slivers and what lies beside them, and pairs up the edges that faces share.
+    /// which are slivers and what lies beside them, and pairs up the edges that faces share. A
+    /// coverage whose contour pass fails has no faces, and [`Self::pick`] finds none for its regions.
     pub(super) fn new(arr: &Arrangement) -> Self {
         let (lists, sides) = coverages(arr);
         let mut by_cover: Vec<Vec<Face>> = lists.iter().map(|_| Vec::new()).collect();
-        Self::gather(arr, lists.len(), &sides, |m, face| {
+        // The coverages that a failed pass leaves without faces are told by their empty lists.
+        let _ = each_classified_face(arr, lists.len(), &sides, |m, c, group| {
+            #[cfg(test)]
+            FACE_CONTOURS.with(|n| n.set(n.get() + 1));
+            let mut path = BezPath::new();
+            for &i in group {
+                path.extend(c[i].path.iter());
+            }
+            let sliver = contours_to_path(c, group.iter().copied(), &arr.tidy).is_empty();
             if let Some(faces) = by_cover.get_mut(m) {
-                faces.push(face);
+                faces.push(Face { bounds: path.bounding_box(), path, sliver });
             }
         });
-        // A contour pass that fails gives no contours for any coverage in its batch: each of them
-        // gets a pass of its own.
-        for (m, faces) in by_cover.iter_mut().enumerate().filter(|(_, f)| f.is_empty()) {
-            *faces = Self::of_one_cover(arr, &sides, m, lists.len());
-        }
         let (mut faces, mut of_cover) = (Vec::new(), Vec::with_capacity(lists.len()));
         for found in by_cover {
             let start = faces.len();
@@ -93,34 +84,8 @@ impl Faces {
         }
         let covers = CoverIds::new(lists);
         let thin = Self::thin(arr, &sides, &faces, &of_cover);
-        let rims = Self::rims(arr, &sides, &faces);
         let seams = Seams::new(&faces, &arr.tidy);
-        Self { covers, faces, of_cover, thin, rims, seams }
-    }
-
-    /// Calls `f` with each face that `sides` puts in one of the classes `0..classes`, and its class.
-    fn gather(arr: &Arrangement, classes: usize, sides: &Sides, mut f: impl FnMut(usize, Face)) {
-        each_classified_face(arr, classes, sides, |m, c, group| {
-            #[cfg(test)]
-            FACE_CONTOURS.with(|n| n.set(n.get() + 1));
-            let mut path = BezPath::new();
-            for &i in group {
-                path.extend(c[i].path.iter());
-            }
-            let sliver = contours_to_path(c, group.iter().copied(), &arr.tidy).is_empty();
-            f(m, Face { bounds: path.bounding_box(), path, sliver });
-        });
-    }
-
-    /// The faces of coverage `cover`, one of the `covers` in `sides`, from a contour pass without the
-    /// other coverages.
-    fn of_one_cover(arr: &Arrangement, sides: &Sides, cover: usize, covers: usize) -> Vec<Face> {
-        let classes: Vec<Option<usize>> = (0..covers).map(|m| (m == cover).then_some(0)).collect();
-        let mut alone = sides.clone();
-        renumber(arr, &mut alone, &classes);
-        let mut found = Vec::new();
-        Self::gather(arr, 1, &alone, |_, face| found.push(face));
-        found
+        Self { covers, faces, of_cover, thin, seams }
     }
 
     fn thin(arr: &Arrangement, sides: &Sides, faces: &[Face], of_cover: &[Range<usize>]) -> Vec<Thin> {
@@ -150,37 +115,14 @@ impl Faces {
         thin
     }
 
-    /// The edges of `arr` that end at a corner of one of the slivers among `faces`.
-    fn rims(arr: &Arrangement, sides: &Sides, faces: &[Face]) -> Vec<Rim> {
-        let slivers = faces.iter().filter(|f| f.sliver);
-        let corners: HashSet<(u64, u64)> = slivers.flat_map(|f| f.path.elements()).filter_map(|el| el.end_point()).map(vertex_key).collect();
-        let mut rims = Vec::new();
-        if corners.is_empty() {
-            return rims;
-        }
-        for s in arr.top.segment_indices() {
-            let (a, b) = (s.first_half(), s.second_half());
-            let ends = [a, b].map(|e| vertex_key(arr.top.point(e).to_kurbo()));
-            if ends.iter().any(|k| corners.contains(k)) {
-                for (cover, other) in [(sides[a], sides[b]), (sides[b], sides[a])] {
-                    if let (Some(cover), Some(other)) = (cover, other) {
-                        rims.push(Rim { cover, other, ends });
-                    }
-                }
-            }
-        }
-        rims
-    }
-
-    /// The faces `regions` are, each found by its coverage and a point inside it. `places` are their
-    /// places in `known` ([`Known::find_all`]). `None` when a region has a source past `inputs` or no
-    /// point inside it.
+    /// Finds each region's faces by coverage and an inside point. `places` are their indices in
+    /// `known` ([`Known::find_all`]). Returns `None` if any region has an out-of-range source, no
+    /// inside point, or no matching face.
     pub(super) fn pick(&self, regions: &[&Region], places: &[usize], inputs: usize, known: &mut Known) -> Option<Picked> {
         let mut covers = vec![false; self.of_cover.len()];
         // The coverages in the order they first come in, and the faces found with their place in it.
         let mut order = vec![usize::MAX; self.of_cover.len()];
         let mut met = 0;
-        let mut apart = HashSet::new();
         let mut found: Vec<(usize, usize)> = Vec::with_capacity(regions.len());
         for (r, &at) in regions.iter().zip(places) {
             if r.sources.iter().any(|&s| s >= inputs) {
@@ -191,10 +133,10 @@ impl Faces {
             if place.faces.as_ref().is_none_or(|(cover, _)| self.covers.lists.get(*cover) != Some(&r.sources)) {
                 place.faces = self.at(&r.sources, point);
             }
-            let Some((cover, faces)) = &place.faces else {
-                apart.extend(&r.sources);
-                continue;
-            };
+            let (cover, faces) = place.faces.as_ref()?;
+            if faces.is_empty() {
+                return None;
+            }
             if let (Some(c), Some(o)) = (covers.get_mut(*cover), order.get_mut(*cover)) {
                 *c = true;
                 if *o == usize::MAX {
@@ -206,7 +148,7 @@ impl Faces {
         }
         found.sort_unstable();
         found.dedup();
-        Some(Picked { covers, faces: found.into_iter().map(|(_, f)| f).collect(), apart })
+        Some(Picked { covers, faces: found.into_iter().map(|(_, f)| f).collect() })
     }
 
     /// The coverage by exactly `sources`, and its faces around `point`.
@@ -229,27 +171,25 @@ impl Faces {
         raw
     }
 
-    /// The faces that [`regions`] drops as slivers ([`is_sliver`]) when they lie next to a face with
-    /// the coverage of one of the regions that are `picked`, and only shapes that cover those cover
-    /// them, such as the overlap of two shapes that overlap by less than the precision. Without them,
-    /// merging the faces on both sides of a sliver leaves a hairline gap between them. A sliver that
-    /// touches none of `picked` stays a contour of its own in the merge, which drops it.
+    /// The faces that [`regions`] drops as slivers ([`is_sliver`]) when they share an edge with one of
+    /// the `picked` faces ([`beside`]), and only shapes that cover those cover them, such as the
+    /// overlap of two shapes that overlap by less than the precision. Without them, merging the faces
+    /// on both sides of a sliver leaves a hairline gap between them. A sliver that is one of the
+    /// `picked` faces is not given again. Also returns the area of the slivers.
     ///
     /// With `rest`, the merge is what is left of an input when other faces merge on their own: a
-    /// sliver goes in only when that input covers it, and not when it has a corner on an edge between
-    /// one of those faces and a face that only shapes that cover them cover, as it goes to their merge.
-    ///
-    /// Also returns the area of the slivers that share an edge with one of `picked` ([`area_beside`]).
+    /// sliver goes in only when that input covers it, and not when it is one of those faces or goes to
+    /// their merge by the same rule.
     ///
     /// [`is_sliver`]: crate::boolean::is_sliver
     pub(super) fn slivers(&self, arr: &Arrangement, picked: &Picked, rest: Option<&Rest>) -> (Vec<usize>, f64) {
-        let is_picked = |c: usize| picked.covers.get(c) == Some(&true);
-        let mut next_to: Vec<(usize, usize)> = self
-            .thin
-            .iter()
-            .filter(|t| !is_picked(t.cover))
-            .filter_map(|t| t.beside.iter().find(|(_, other)| is_picked(*other)).map(|(at, _)| (*at, t.cover)))
-            .collect();
+        // The coverages with slivers that have an edge with one of the coverages of `by` across it,
+        // each with the place of that edge.
+        let thin_beside = |by: &Picked| -> Vec<(usize, usize)> {
+            let is_picked = |c: usize| by.covers.get(c) == Some(&true);
+            self.thin.iter().filter_map(|t| t.beside.iter().find(|(_, other)| is_picked(*other)).map(|(at, _)| (*at, t.cover))).collect()
+        };
+        let mut next_to = thin_beside(picked);
         if next_to.is_empty() {
             return (Vec::new(), 0.0);
         }
@@ -261,7 +201,6 @@ impl Faces {
         let mut missing: Vec<usize> = next_to.iter().flat_map(|&(_, c)| list(c)).copied().collect();
         missing.sort_unstable();
         missing.dedup();
-        missing.retain(|i| !picked.apart.contains(i));
         let mut lists: Vec<&[usize]> = picked.covers.iter().enumerate().filter(|(_, p)| **p).map(|(c, _)| list(c)).collect();
         lists.sort_unstable_by_key(|l| std::cmp::Reverse(l.len()));
         for l in lists {
@@ -275,26 +214,40 @@ impl Faces {
             return (Vec::new(), 0.0);
         }
         next_to.sort_unstable();
-        // The ends of the edges along faces of `rest` whose slivers would go to their merge.
-        let mut taken: HashSet<(u64, u64)> = HashSet::new();
-        if let Some((merged, theirs)) = rest.and_then(|r| Some((&r.merged, r.picked.as_ref()?))) {
-            let by = cover(merged, arr.rules.len());
-            let corners: HashSet<(u64, u64)> =
-                self.contours(&theirs.faces).elements().iter().filter_map(|el| el.end_point()).map(vertex_key).collect();
-            for Rim { cover: c, other, ends } in &self.rims {
-                if theirs.covers.get(*other) == Some(&true) && ends.iter().all(|k| corners.contains(k)) && within(*c, &by) {
-                    taken.extend(ends);
-                }
+        let sliver = |i: &usize| self.faces.get(*i).is_some_and(|f| f.sliver);
+        let mut found: Vec<usize> = next_to.iter().filter_map(|(_, c)| self.of_cover.get(*c).cloned()).flatten().filter(sliver).collect();
+        // A picked region can be one of the slivers itself.
+        for faces in [Some(picked), rest.and_then(|r| r.picked.as_ref())].into_iter().flatten().map(|p| &p.faces) {
+            if found.is_empty() {
+                break;
             }
+            let regions: HashSet<usize> = faces.iter().copied().collect();
+            found.retain(|i| !regions.contains(i));
         }
-        let along_merged = |path: &BezPath| path.elements().iter().any(|el| el.end_point().is_some_and(|p| taken.contains(&vertex_key(p))));
-        let ours = |i: &usize| self.faces.get(*i).is_some_and(|f| f.sliver && !along_merged(&f.path));
-        let found: Vec<usize> = next_to.iter().filter_map(|(_, c)| self.of_cover.get(*c).cloned()).flatten().filter(ours).collect();
         if found.is_empty() {
             return (found, 0.0);
         }
-        let paths: Vec<BezPath> = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.clone()).collect();
-        let area = area_beside(&self.contours(&picked.faces), &paths);
+        let keep = |found: &mut Vec<usize>, kept: Vec<bool>| {
+            let mut kept = kept.into_iter();
+            found.retain(|_| kept.next() == Some(true));
+        };
+        let touch = |found: &[usize], faces: &[usize]| {
+            let paths: Vec<BezPath> = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.clone()).collect();
+            beside(&self.contours(faces), &paths)
+        };
+        let ours = touch(&found, &picked.faces);
+        keep(&mut found, ours);
+        // The slivers that go to the merge of the faces of `rest`.
+        if let Some((merged, theirs)) = rest.and_then(|r| Some((&r.merged, r.picked.as_ref()?))) {
+            let by = cover(merged, arr.rules.len());
+            let cover_of = |i: usize| self.of_cover.partition_point(|range| range.end <= i);
+            let edged: HashSet<usize> = thin_beside(theirs).into_iter().map(|(_, c)| c).collect();
+            let taken = touch(&found, &theirs.faces);
+            let goes = |c: usize| edged.contains(&c) && within(c, &by);
+            let left = found.iter().zip(taken).map(|(&i, taken)| !(taken && goes(cover_of(i)))).collect();
+            keep(&mut found, left);
+        }
+        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| signed_area(&f.path).abs()).sum();
         (found, area)
     }
 
@@ -534,24 +487,57 @@ impl Known {
 mod tests {
     use super::*;
 
-    /// A pass for one coverage finds the faces that the pass for its batch finds, so it can stand in
-    /// for a batch that failed.
-    #[test]
-    fn a_pass_for_one_coverage_finds_its_faces() {
-        let shapes = [(0.0, 0.0), (15.0, 5.0), (60.0, 0.0), (70.0, 10.0)].map(|(x, y)| {
+    /// Two pairs of squares that overlap, which make six coverages.
+    fn pairs_of_squares() -> [Shape; 4] {
+        [(0.0, 0.0), (15.0, 5.0), (60.0, 0.0), (70.0, 10.0)].map(|(x, y)| {
             let path = craft_geom::shapes::rectangle(craft_geom::Rect::new(x, y, x + 20.0, y + 20.0));
             Shape::new(path, FillRule::NonZero, 1)
-        });
-        let arr = arrangement(&shapes, DEFAULT_PRECISION).unwrap();
-        let all = Faces::new(&arr);
-        let (lists, sides) = coverages(&arr);
-        assert_eq!(lists.len(), 6);
-        for (cover, range) in all.of_cover.iter().enumerate() {
-            let alone: Vec<BezPath> = Faces::of_one_cover(&arr, &sides, cover, lists.len()).into_iter().map(|f| f.path).collect();
-            let batch: Vec<BezPath> = all.faces[range.clone()].iter().map(|f| f.path.clone()).collect();
-            assert!(!alone.is_empty(), "{:?}", lists[cover]);
-            assert_eq!(alone, batch, "{:?}", lists[cover]);
+        })
+    }
+
+    /// Every coverage of a batch whose contour pass fails gets its faces from the passes of its halves.
+    #[test]
+    fn a_batch_that_fails_leaves_no_coverage_without_faces() {
+        use crate::boolean::{CONTOUR_PASSES, with_failing_passes};
+        let arr = arrangement(&pairs_of_squares(), DEFAULT_PRECISION).unwrap();
+        let found = |failing: Range<usize>| {
+            CONTOUR_PASSES.with(|n| n.set(0));
+            let all = with_failing_passes(failing, || Faces::new(&arr));
+            let paths: Vec<BezPath> = all.faces.into_iter().map(|f| f.path).collect();
+            (all.of_cover, paths, CONTOUR_PASSES.with(std::cell::Cell::get))
+        };
+        let (of_cover, paths, passes) = found(0..0);
+        assert!(of_cover.len() == 6 && of_cover.iter().all(|r| !r.is_empty()), "{of_cover:?}");
+        for batch in 0..passes {
+            let again = found(batch..batch + 1);
+            assert_eq!((&again.0, &again.1), (&of_cover, &paths), "batch {batch}");
+            assert!(again.2 > passes + 1, "batch {batch} has more than one coverage: {} passes", again.2);
         }
+    }
+
+    /// When a coverage has no faces because its own pass fails too, a merge keeps its region.
+    #[test]
+    fn a_merge_keeps_a_region_whose_contour_passes_all_failed() {
+        use crate::boolean::with_failing_passes;
+        let shapes = pairs_of_squares();
+        let faces = regions(&shapes);
+        let picked: Vec<&Region> = faces.iter().filter(|r| r.sources.contains(&0)).collect();
+        assert_eq!(picked.len(), 2);
+        let merger = FaceMerger::new(&shapes);
+        let arr = merger.arr.as_ref().unwrap();
+        assert!(with_failing_passes(0..usize::MAX, || Faces::new(arr)).faces.is_empty());
+        // Only the coverage of the first square alone keeps its faces.
+        let mut lost = Faces::new(arr);
+        let alone = lost.covers.find(&[0]).unwrap();
+        lost.faces = lost.faces.drain(lost.of_cover[alone].clone()).collect();
+        assert_eq!(lost.faces.len(), 1);
+        for (cover, range) in lost.of_cover.iter_mut().enumerate() {
+            *range = if cover < alone { 0..0 } else { usize::from(cover > alone)..1 };
+        }
+        lost.seams = None;
+        assert!(merger.faces.set(lost).is_ok());
+        let area = crate::area(&merger.merge(&picked), FillRule::NonZero);
+        assert!((area - 400.0).abs() < 1e-3, "{area}");
     }
 
     #[test]
@@ -606,7 +592,7 @@ mod tests {
         for left in [x, x + side] {
             assert_ne!(outline.winding(Point::new(left + side / 2.0, side / 2.0)), 0);
         }
-        assert!((outline.area().abs() - 2.0 * side * side).abs() < 1.0);
+        assert!((signed_area(&outline).abs() - 2.0 * side * side).abs() < 1.0);
     }
 
     /// A point is crowded when any point lies within the tolerance, also one that shares its cell of

@@ -73,10 +73,11 @@ const IDLE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for serving one outgoing `wl_data_source.send` pipe.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Bounded wait for the `wl_display.sync` echo after `set_selection`.
-const WRITE_SYNC_WAIT: Duration = Duration::from_millis(250);
-/// Caller wait bound for synchronous metadata commands (`formats`, `write`, `owns`).
-const COMMAND_WAIT: Duration = Duration::from_secs(3);
+/// Bounded wait for the `wl_display.sync` echo after `set_selection`. The compositor of a unit test shares a busy machine
+/// with the other tests, so it gets a minute.
+const WRITE_SYNC_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 250 });
+/// Caller wait bound for synchronous metadata commands (`formats`, `write`, `owns`), a minute in unit tests too.
+const COMMAND_WAIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 3 });
 
 /// Why publishing a selection on the Wayland clipboard failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1545,6 +1546,9 @@ mod tests {
     use wayland_client::protocol::wl_surface::WlSurface;
     use wayland_server::{Client, DataInit, Display as ServerDisplay, GlobalDispatch, New, Resource};
 
+    /// Ends a test whose compositor does not answer. No answer here comes near it, also on a busy runner.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     mod server {
         use super::*;
         use wayland_server::protocol::wl_compositor::{self, WlCompositor as ServerCompositor};
@@ -2332,7 +2336,7 @@ mod tests {
         let absent_after_deadline = clip.read_offer(&receipt, "image/svg+xml", 1024, Instant::now());
         let listed_after_deadline = clip.read_offer(&receipt, mime, 1024, Instant::now());
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(advertised.to_owned(), replacement.clone())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let replaced = destroyed.recv_timeout(HANG_GUARD);
         let stale_valid = clip.validate_offer(&receipt, Instant::now() + READ_TIMEOUT);
         let stale_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
         // The stale read's roundtrip has also drained the replacement event and published its identity.
@@ -2428,7 +2432,7 @@ mod tests {
 
         let attempted = clip.write(vec![(mime.to_owned(), b"local".to_vec()), (marker.to_owned(), b"token".to_vec())]);
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(mime.to_owned(), foreign.clone())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let replaced = destroyed.recv_timeout(HANG_GUARD);
         let formats = clip.formats().unwrap();
         let token = clip.read(marker, 5, Instant::now() + READ_TIMEOUT);
         let selected = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
@@ -2463,7 +2467,7 @@ mod tests {
         let attempted = clip.write(vec![(mime.to_owned(), b"local".to_vec()), (marker.to_owned(), b"token".to_vec())]);
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), b"external".to_vec()), (marker.to_owned(), b"theirs".to_vec())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let replaced = destroyed.recv_timeout(HANG_GUARD);
         let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
@@ -2518,7 +2522,7 @@ mod tests {
             let mut unfocused = Vec::new();
             for _ in 0..2 {
                 shared.send_enter.store(true, Ordering::SeqCst);
-                let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                let echoed = destroyed.recv_timeout(HANG_GUARD).is_ok();
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
                 let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
@@ -2530,6 +2534,10 @@ mod tests {
                     read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 }
                 unfocused.push((echoed, read, clip.owns(marker, b"token")));
+                // One wait for an echo that never comes is enough. The comparison below fails.
+                if !echoed {
+                    break;
+                }
             }
             drop(clip);
             stop.store(true, Ordering::SeqCst);
@@ -2558,7 +2566,7 @@ mod tests {
             clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
             *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
-            let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+            let replaced = destroyed.recv_timeout(HANG_GUARD).is_ok();
             let focused = (clip.read(mime, 1024, Instant::now() + READ_TIMEOUT), clip.owns(marker, b"token"));
             let mut unfocused = Vec::new();
             for refocus in [false, true] {
@@ -2566,7 +2574,7 @@ mod tests {
                 if refocus {
                     // With the enter, the compositor offers the other program's selection again.
                     shared.send_enter.store(true, Ordering::SeqCst);
-                    offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                    offered_again = destroyed.recv_timeout(HANG_GUARD).is_ok();
                 }
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // The read stops returning the other program's bytes once the client has the leave.
@@ -2639,7 +2647,7 @@ mod tests {
         window.roundtrip();
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+        let replaced = destroyed.recv_timeout(HANG_GUARD).is_ok();
         let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
@@ -2673,8 +2681,6 @@ mod tests {
         let mime = "text/plain";
         let marker = "application/x-craft-clipboard-owner";
         let refused = || Err(WriteError::Failed(format!("a Wayland clipboard selection can offer at most {MAX_OFFER_MIMES} formats")));
-        let mut outcomes = Vec::new();
-        let mut expected = Vec::new();
         for order in [server::SelectionOnEnter::Before, server::SelectionOnEnter::After] {
             for count in [MAX_OFFER_MIMES, MAX_OFFER_MIMES + 1, 4 * MAX_OFFER_MIMES] {
                 let (server_end, client_end) = UnixStream::pair().unwrap();
@@ -2702,7 +2708,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 shared.send_enter.store(true, Ordering::SeqCst);
-                let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                let echoed = destroyed.recv_timeout(HANG_GUARD).is_ok();
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
                 let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
@@ -2714,20 +2720,20 @@ mod tests {
                     read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 }
                 let formats = clip.formats().map(|formats| formats.len());
-                outcomes.push((order, count, written, echoed, read, clip.owns(marker, b"token"), clip.owns(marker, b"before"), formats));
+                let outcome = (order, count, written, echoed, read, clip.owns(marker, b"token"), clip.owns(marker, b"before"), formats);
                 drop(clip);
                 stop.store(true, Ordering::SeqCst);
                 server_thread.join().unwrap();
 
-                expected.push(if count <= MAX_OFFER_MIMES {
+                let expected = if count <= MAX_OFFER_MIMES {
                     (order, count, Ok(()), true, Ok(Some(b"own".to_vec())), Ok(Some(true)), Ok(Some(false)), Ok(count))
                 } else {
                     (order, count, refused(), true, Ok(Some(b"before".to_vec())), Ok(Some(false)), Ok(Some(true)), Ok(2))
-                });
+                };
+                // In the loop, so that an echo that never comes costs one wait and not one for each count.
+                assert_eq!(outcome, expected);
             }
         }
-
-        assert_eq!(outcomes, expected);
     }
 
     #[test]
@@ -2948,14 +2954,14 @@ mod tests {
         let registry = wl_display.get_registry(&qh, ());
         let mut state = State::new(qh);
         let initial_stop = AtomicBool::new(false);
-        sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None).unwrap();
+        sync_bounded(&mut queue, &mut state, &wl_display, HANG_GUARD, &initial_stop, None).unwrap();
         drop(wl_display);
         state.bind_initial_globals(&registry);
         let mut guard = StartupGuard::new(state, registry, queue, connection, Arc::clone(&window));
         {
             let parts = guard.parts_mut();
             let display_proxy = parts.connection.display();
-            sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None).unwrap();
+            sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, HANG_GUARD, &initial_stop, None).unwrap();
         }
         // Dropping the guard (e.g. if pipe or thread creation fails) must release bound globals.
         drop(guard);

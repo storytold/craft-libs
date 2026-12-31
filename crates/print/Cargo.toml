@@ -26,6 +26,8 @@ screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
 craft-behavior = { workspace = true, optional = true }
+# The Windows ANSI letters in a PPD's names (src/ppd_names.rs).
+craft-codepage = { workspace = true }
 craft-host = { workspace = true }
 # `Tone` for the dialog's refusal notice; craft-ui does not re-export it.
 craft-theme = { workspace = true, optional = true }
@@ -94,6 +96,8 @@ miniz_oxide = "0.9"
 [target.'cfg(unix)'.dependencies]
 # Structured CUPS ipptool output, including IPP media collections.
 craft-plist = { workspace = true }
+# The time limit of a connection to the scheduler's socket.
+craft-unix-connect = { workspace = true }
 # A private request file for the optional CUPS ipptool client.
 tempfile = "3"
 

@@ -1,6 +1,6 @@
 //! Small synthetic cases for document-local ordinary stream expansion limits.
 use super::*;
-use crate::Pdf;
+use crate::{LoadPdfError, Pdf};
 use crate::content::UntypedIter;
 use crate::content::ops::TypedInstruction;
 use crate::filter::MAX_DECODED_STREAM;
@@ -124,6 +124,273 @@ fn decode_limits_default_and_lowering_are_bounded() {
     let limits = DecodeLimits::default().with_max_decoded_stream(32);
     assert_eq!(limits.with_max_decoded_stream(usize::MAX), limits);
     assert_eq!(limits.with_max_decoded_stream(0).max_decoded_stream(), 0);
+}
+
+#[test]
+fn structure_limits_have_their_defaults_and_go_both_ways() {
+    let figures = |limits: DecodeLimits| (limits.max_xref_entries(), limits.max_xref_sections(), limits.max_page_tree_entries());
+    assert_eq!(figures(DecodeLimits::default()), (8_388_607, 256, 100_000));
+    for n in [0, usize::MAX] {
+        let limits = DecodeLimits::default().with_max_xref_entries(n).with_max_xref_sections(n).with_max_page_tree_entries(n);
+        assert_eq!(figures(limits), (n, n, n));
+        // The limits of one image keep them.
+        assert_eq!(figures(limits.for_image_data(10)), (n, n, n));
+    }
+}
+
+/// Appends object `n` as `<< /Marker value >>` and returns its offset.
+fn marker_object(out: &mut Vec<u8>, n: u32, value: usize) -> usize {
+    let at = out.len();
+    out.extend_from_slice(format!("{n} 0 obj << /Marker {value} >> endobj\n").as_bytes());
+    at
+}
+
+/// Appends a cross-reference section with one row for each of `rows` and returns its offset.
+fn section(out: &mut Vec<u8>, rows: &[(u32, usize)], extra: &str) -> usize {
+    let start = out.len();
+    out.extend_from_slice(b"xref\n");
+    for (n, at) in rows {
+        out.extend_from_slice(format!("{n} 1\n{at:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Root 1 0 R /Size 20 {extra} >>\n").as_bytes());
+    start
+}
+
+/// A document of `sections` cross-reference sections. Object 4 is in every one, with the number of
+/// its section as the marker, and object 5 is only in the oldest.
+fn updated_pdf(sections: usize) -> Vec<u8> {
+    let (mut out, offsets) = base();
+    let mut rows: Vec<_> = offsets.into_iter().collect();
+    rows.push((5, marker_object(&mut out, 5, 0)));
+    let mut newest = None;
+    for revision in 1..=sections {
+        rows.push((4, marker_object(&mut out, 4, revision)));
+        let prev = newest.map_or_else(String::new, |at| format!("/Prev {at}"));
+        newest = Some(section(&mut out, &rows, &prev));
+        rows.clear();
+    }
+    out.extend_from_slice(format!("startxref\n{}\n%%EOF\n", newest.unwrap()).as_bytes());
+    out
+}
+
+#[test]
+fn the_xref_section_limit_comes_from_the_caller() {
+    let default = DecodeLimits::default();
+    let read = |sections, limits| root_xref(updated_pdf(sections).into(), b"", limits).is_ok();
+    assert!(read(256, default));
+    assert!(!read(257, default));
+    assert!(read(257, default.with_max_xref_sections(257)));
+    assert!(!read(3, default.with_max_xref_sections(2)));
+}
+
+#[test]
+fn a_long_xref_chain_is_read_without_deep_recursion() {
+    // Far more sections than a call for each has room for on a test thread's stack.
+    let sections = 20_000;
+    let limits = DecodeLimits::default().with_max_xref_sections(sections);
+    let bytes = updated_pdf(sections);
+    assert!(root_xref(bytes.clone().into(), b"", limits).is_ok());
+    let pdf = Pdf::new_with_limits(bytes, limits).unwrap();
+    assert_eq!(marker(&pdf, 4), Some(20_000), "the newest section wins");
+    assert_eq!(marker(&pdf, 5), Some(0), "the oldest section is read");
+}
+
+#[test]
+fn the_xref_entry_limit_comes_from_the_caller_in_the_table_and_its_rebuild() {
+    // Objects 1 to 5. Object 4 is in both sections and counts once.
+    let bytes = updated_pdf(2);
+    let limits = |max| DecodeLimits::default().with_max_xref_entries(max);
+    assert!(root_xref(bytes.clone().into(), b"", limits(5)).is_ok());
+    assert!(root_xref(bytes.clone().into(), b"", limits(4)).is_err());
+    let rebuilt = |max| fallback_controlled(bytes.clone().into(), b"", limits(max), None).unwrap().len();
+    assert_eq!((rebuilt(5), rebuilt(4)), (5, 4));
+    // The document tells that its fifth object is missing.
+    let left_out = |max| Pdf::new_with_limits(bytes.clone(), limits(max)).unwrap().objects_left_out_at_limit();
+    assert_eq!((left_out(5), left_out(4)), (false, true));
+}
+
+#[test]
+fn the_xref_stream_entry_limit_counts_normal_and_compressed_rows() {
+    let (bytes, _, offsets) = object_stream_pdf(false);
+    let non_free_rows = offsets.len() + 2; // Objects 40 and 41 are compressed.
+    let limits = |max| DecodeLimits::default().with_max_xref_entries(max);
+    assert!(root_xref(bytes.clone().into(), b"", limits(non_free_rows)).is_ok());
+    assert!(root_xref(bytes.into(), b"", limits(non_free_rows - 1)).is_err());
+}
+
+#[test]
+fn a_rebuilt_generation_zero_alias_needs_room_for_its_own_entry() {
+    let (mut out, _) = base();
+    out.extend_from_slice(b"4 1 obj << /Marker 7 >> endobj\n");
+    let open = |max| {
+        Pdf::new_with_limits(out.clone(), DecodeLimits::default().with_max_xref_entries(max)).unwrap()
+    };
+    let exact_marker = |pdf: &Pdf| {
+        pdf.xref().get::<Dict<'_>>(ObjectIdentifier::new(4, 1))?.get::<i32>(b"Marker")
+    };
+    let full = open(4);
+    assert_eq!((exact_marker(&full), marker(&full, 4)), (Some(7), None));
+    assert!(full.objects_left_out_at_limit());
+    let with_room = open(5);
+    assert_eq!((exact_marker(&with_room), marker(&with_room, 4)), (Some(7), Some(7)));
+    assert!(!with_room.objects_left_out_at_limit());
+}
+
+#[test]
+fn a_rebuild_rejects_an_encryption_dictionary_left_out_at_the_entry_limit() {
+    let (mut out, mut offsets) = base();
+    let trailer = b"trailer\n<< /Root 1 0 R /Encrypt 4 0 R >>\n%%EOF\n";
+    let mut missing = out.clone();
+    missing.extend_from_slice(trailer);
+    assert!(Pdf::new(missing).is_ok());
+
+    object(&mut out, &mut offsets, 4, b"<< /Filter /Unsupported >>");
+    out.extend_from_slice(trailer);
+
+    let open = |max| Pdf::new_with_limits(out.clone(), DecodeLimits::default().with_max_xref_entries(max));
+    assert!(matches!(open(3), Err(LoadPdfError::Invalid)));
+    assert!(matches!(open(4), Err(LoadPdfError::Decryption(..))));
+}
+
+#[test]
+fn a_lazy_rebuild_rejects_an_encryption_dictionary_left_out_at_the_entry_limit() {
+    let (mut out, mut offsets) = base();
+    // Object 5 is absent from the table but fills the fourth slot during the rebuild.
+    marker_object(&mut out, 5, 0);
+    object(&mut out, &mut offsets, 4, b"<< /Filter /Unsupported >>");
+    let wrong_offset = offsets[&3];
+    offsets.insert(4, wrong_offset);
+    let start = table(&mut out, &offsets, "/Encrypt 4 0 R");
+
+    let limits = |max| DecodeLimits::default().with_max_xref_entries(max);
+    assert!(populate_xref_impl(&out, start, &mut XrefMap::default(), limits(4)).is_some());
+    let open = |max| Pdf::new_with_limits(out.clone(), limits(max));
+    assert!(matches!(open(4), Err(LoadPdfError::Invalid)));
+    assert!(matches!(open(5), Err(LoadPdfError::Decryption(..))));
+}
+
+#[test]
+fn a_cut_off_update_past_the_page_tree_limit_rejects_the_load() {
+    let (mut out, mut offsets) = base();
+    table(&mut out, &offsets, "");
+    let limits = DecodeLimits::default().with_max_page_tree_entries(2);
+    assert_eq!(Pdf::new_with_limits(out.clone(), limits).unwrap().pages().len(), 1);
+
+    object(&mut out, &mut offsets, 2, b"<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>");
+    for n in 4..=5 {
+        object(&mut out, &mut offsets, n, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>");
+    }
+    // The update puts the older `startxref` outside the last 4096 bytes.
+    out.resize(out.len() + 4096, b' ');
+
+    assert!(matches!(Pdf::new_with_limits(out.clone(), limits), Err(LoadPdfError::Invalid)));
+    assert_eq!(Pdf::new(out).unwrap().pages().len(), 3);
+}
+
+/// Appends object stream `n` with a `<< /Marker value >>` for each of `members`.
+fn marker_stream(out: &mut Vec<u8>, n: u32, members: &[(u32, usize)]) {
+    let (mut header, mut body) = (String::new(), String::new());
+    for (id, value) in members {
+        header.push_str(&format!("{id} {} ", body.len()));
+        body.push_str(&format!("<< /Marker {value} >> "));
+    }
+    let extra = format!("/Type /ObjStm /N {} /First {}", members.len(), header.len());
+    object(out, &mut BTreeMap::new(), n, &stream(format!("{header}{body}").as_bytes(), &extra));
+}
+
+/// Opens a file without cross-reference data, which holds objects 1 to 3, object 40 in object
+/// stream 10 and then `last`, with room for these five objects.
+fn rebuilt_with_five_objects(last: impl FnOnce(&mut Vec<u8>)) -> Pdf {
+    let (mut out, _) = base();
+    marker_stream(&mut out, 10, &[(40, 1)]);
+    last(&mut out);
+    out.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Pdf::new_with_limits(out, DecodeLimits::default().with_max_xref_entries(5)).unwrap()
+}
+
+#[test]
+fn an_object_stream_past_the_entry_limit_does_not_change_the_others() {
+    let pdf = rebuilt_with_five_objects(|out| marker_stream(out, 11, &[(41, 2), (40, 3)]));
+    assert_eq!((marker(&pdf, 40), marker(&pdf, 41)), (Some(1), None));
+    assert!(pdf.objects_left_out_at_limit());
+}
+
+#[test]
+fn a_full_table_still_takes_the_later_copy_of_an_object_in_an_object_stream() {
+    let pdf = rebuilt_with_five_objects(|out| marker_stream(out, 10, &[(41, 2), (40, 3)]));
+    assert_eq!((marker(&pdf, 40), marker(&pdf, 41)), (Some(3), None));
+    assert!(pdf.objects_left_out_at_limit());
+}
+
+#[test]
+fn a_rebuilt_stream_index_does_not_read_a_different_object() {
+    let pdf = rebuilt_with_five_objects(|out| marker_stream(out, 10, &[(41, 2)]));
+    assert_eq!((marker(&pdf, 40), marker(&pdf, 41)), (None, None));
+}
+
+#[test]
+fn cancellation_interrupts_recovered_object_stream_insertions() {
+    use core::fmt::Write as _;
+    use core::sync::atomic::Ordering::Relaxed;
+
+    const MEMBERS: usize = 512;
+    let mut header = String::new();
+    for index in 0..MEMBERS {
+        write!(header, "{} {} ", 40 + index, 2 * index).unwrap();
+    }
+    // Hex keeps the encoded payload a single token for the recovery scanner.
+    let mut hex = String::new();
+    for byte in header.bytes().chain("7 ".bytes().cycle().take(2 * MEMBERS)) {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex.push('>');
+    let fixture = |count| {
+        let (mut out, mut offsets) = base();
+        let body = format!(
+            "<< /Type /ObjStm /N {count:03} /First {} /Length {} /Filter /ASCIIHexDecode >>\nstream\n{hex}\nendstream",
+            header.len(),
+            hex.len(),
+        );
+        object(&mut out, &mut offsets, 10, body.as_bytes());
+        out
+    };
+    let rebuild = |count, control| {
+        fallback_controlled(fixture(count).into(), b"", DecodeLimits::default(), Some(control))
+    };
+    let (control, polls) = crate::cancel::stop_at(usize::MAX);
+    assert_eq!(rebuild(0, control).unwrap().len(), 4);
+    let outside = polls.load(Relaxed);
+    assert!(outside < MEMBERS);
+    let (control, _) = crate::cancel::stop_at(usize::MAX);
+    assert_eq!(rebuild(MEMBERS, control).unwrap().len(), 4 + MEMBERS);
+
+    // Without insertion polls, the full stream adds only one poll per index pair and the
+    // index reader's initial checkpoint. The next poll falls within the MEMBERS insertion
+    // polls because fewer than MEMBERS baseline polls can follow the loop.
+    let stop = outside + MEMBERS + 2;
+    let (control, polls) = crate::cancel::stop_at(stop);
+    assert!(matches!(rebuild(MEMBERS, control), Err(XRefError::Unknown)));
+    assert_eq!(polls.load(Relaxed), stop);
+}
+
+#[test]
+fn a_hybrid_files_stream_comes_after_its_table_and_before_older_sections() {
+    let (mut out, offsets) = base();
+    let mut rows: Vec<_> = offsets.into_iter().collect();
+    // Objects 5 to 7 are in the oldest section, 5 and 6 in the stream, and 5 in the newest table.
+    rows.extend((5..8).map(|n| (n, marker_object(&mut out, n, 1))));
+    let oldest = section(&mut out, &rows, "");
+    let in_stream = [5, 6].map(|n| marker_object(&mut out, n, 2));
+    let data: Vec<u8> = in_stream.iter().flat_map(|at| [&[1][..], &u32::try_from(*at).unwrap().to_be_bytes()].concat()).collect();
+    let stream_at = out.len();
+    object(&mut out, &mut BTreeMap::new(), 9, &stream(&data, "/Type /XRef /Size 20 /Index [5 2] /W [1 4 0]"));
+    let own = marker_object(&mut out, 5, 3);
+    let newest = section(&mut out, &[(5, own)], &format!("/Prev {oldest} /XRefStm {stream_at}"));
+    out.extend_from_slice(format!("startxref\n{newest}\n%%EOF\n").as_bytes());
+
+    assert!(root_xref(out.clone().into(), b"", DecodeLimits::default()).is_ok());
+    let pdf = Pdf::new(out).unwrap();
+    assert_eq!([5, 6, 7].map(|n| marker(&pdf, n)), [Some(3), Some(2), Some(1)]);
 }
 
 #[test]

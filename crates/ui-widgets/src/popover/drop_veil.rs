@@ -20,8 +20,9 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropVeilStyle {
+    /// The padding around the content the veil covers, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop veil reports: its response and the files dropped on it in this pass.
@@ -199,7 +200,7 @@ impl Component for DropVeil {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let held = drag::active::<OsFiles>(cx.ui.ctx()).is_some_and(|files| !files.files.is_empty());
         self.card = held.then(|| {
-            let size = cx.child("card", &mut StatusCard::new(cx.label()), Proposal::Width(rect.width()));
+            let size = cx.built_child("card", StatusCard::new(cx.label()), Proposal::Width(rect.width()));
             Rect::from_center_size(rect.center(), size)
         });
     }

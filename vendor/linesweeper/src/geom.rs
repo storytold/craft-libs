@@ -7,6 +7,63 @@ use polycool::Quadratic;
 use crate::curve::{quadratic_signs, solve_t_for_y, solve_x_for_y};
 use crate::num::CheapOrderedFloat;
 
+/// Craft patch (area from the path): the signed area of `path`, positive clockwise with y down.
+///
+/// Each subpath is measured from its own start. `kurbo::Shape::area` measures from the origin, so
+/// the area of a small path far from it rounds to 0.
+#[cfg(test)]
+pub(crate) fn signed_area(path: &kurbo::BezPath) -> f64 {
+    use kurbo::ParamCurveArea as _;
+
+    let mut start = kurbo::Vec2::ZERO;
+    let near = path.iter().map(|el| {
+        if let kurbo::PathEl::MoveTo(p) = el {
+            start = p.to_vec2();
+        }
+        kurbo::Affine::translate(-start) * el
+    });
+    kurbo::segments(near).map(|seg| seg.signed_area()).sum()
+}
+
+/// Checks that the points inside `contours` are the points inside `path`, for a set that `filled`
+/// gives by winding number. It compares 40 rows of 40 points of the bounding box and leaves out
+/// those within 1e-3 of an edge.
+///
+/// Both are compared as polylines: kurbo 0.13.0's `winding` misses crossings of some cubics.
+#[cfg(test)]
+pub(crate) fn assert_same_fill(contours: &crate::topology::Contours, path: &kurbo::BezPath, filled: fn(i32) -> bool) {
+    use kurbo::{BezPath, ParamCurveNearest as _, Shape as _};
+
+    let flattened = |path: &BezPath| {
+        let mut flat = BezPath::new();
+        kurbo::flatten(path, 1e-5, |el| flat.push(el));
+        flat
+    };
+    let input = flattened(path);
+    let output: BezPath = contours.contours().flat_map(|c| flattened(&c.path)).collect();
+    let bbox = path.bounding_box();
+    let (mut inside, mut outside) = (0, 0);
+    for i in 0..40 {
+        for j in 0..40 {
+            let p = kurbo::Point::new(
+                bbox.x0 + bbox.width() * (f64::from(i) + 0.513) / 40.0,
+                bbox.y0 + bbox.height() * (f64::from(j) + 0.529) / 40.0,
+            );
+            if path.segments().any(|seg| seg.nearest(p, 1e-9).distance_sq < 1e-6) {
+                continue;
+            }
+            let expected = filled(input.winding(p));
+            assert_eq!(output.winding(p) != 0, expected, "{p:?}");
+            if expected {
+                inside += 1;
+            } else {
+                outside += 1;
+            }
+        }
+    }
+    assert!(inside > 50 && outside > 50, "{inside} points inside, {outside} outside");
+}
+
 /// A two-dimensional point.
 ///
 /// Points are sorted by `y` and then by `x`, for the convenience of our sweep-line
@@ -645,6 +702,14 @@ mod tests {
             assert!((p.x - expected).abs() <= 1e-15 * s, "{p:?}");
             assert!((p.y - expected).abs() <= 1e-15 * s, "{p:?}");
         }
+    }
+
+    // Craft patch (area from the path) test.
+    #[test]
+    fn signed_area_measures_each_subpath_from_its_start() {
+        let svg = "M1e9,1e9 h2 v3 h-2 Z M-1e9,5e8 v1 h1 v-1 Z";
+        let path = kurbo::BezPath::from_svg(svg).unwrap();
+        assert_eq!(signed_area(&path), 5.0);
     }
 
     #[test]

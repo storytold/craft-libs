@@ -48,20 +48,21 @@ fn change_window(bytes: &mut [u8], width: i32, height: i32) {
     bytes[at + 12..at + 16].copy_from_slice(&(height - 1).to_le_bytes());
 }
 
-fn cropped_exr(display_size: usize, origin: (i32, i32), alpha: bool) -> Vec<u8> {
+/// A 2 x 2 half-float picture at `origin` in a square display window of side `display_size`, with
+/// an alpha channel when `alpha` is set.
+pub(crate) fn cropped_exr(display_size: usize, origin: (i32, i32), alpha: bool) -> Vec<u8> {
+    let channels = [("R", 0.25), ("G", 0.5), ("B", 0.75), ("A", 1.0)];
+    cropped_channels(display_size, origin, &channels[..if alpha { 4 } else { 3 }])
+}
+
+/// As [`cropped_exr`], with the half-float channels `channels`, each of one value.
+fn cropped_channels(display_size: usize, origin: (i32, i32), channels: &[(&str, f32)]) -> Vec<u8> {
     use exr::prelude::{
         AnyChannel, AnyChannels, Blocks, Compression, Encoding, FlatSamples, ImageAttributes, IntegerBounds, Layer, LayerAttributes, LineOrder,
         WritableImage,
     };
-    let mut channels = vec![
-        AnyChannel::new("R", FlatSamples::F16(vec![f16::from_f32(0.25); 4])),
-        AnyChannel::new("G", FlatSamples::F16(vec![f16::from_f32(0.5); 4])),
-        AnyChannel::new("B", FlatSamples::F16(vec![f16::from_f32(0.75); 4])),
-    ];
-    if alpha {
-        channels.push(AnyChannel::new("A", FlatSamples::F16(vec![f16::ONE; 4])));
-    }
-    let channels = AnyChannels::sort(channels.into_iter().collect());
+    let channels = channels.iter().map(|(name, value)| AnyChannel::new(*name, FlatSamples::F16(vec![f16::from_f32(*value); 4])));
+    let channels = AnyChannels::sort(channels.collect());
     let layer = Layer::new(
         (2, 2),
         LayerAttributes { layer_position: exr::math::Vec2(origin.0, origin.1), ..Default::default() },
@@ -72,6 +73,60 @@ fn cropped_exr(display_size: usize, origin: (i32, i32), alpha: bool) -> Vec<u8> 
     let mut out = Cursor::new(Vec::new());
     image.write().to_buffered(&mut out).unwrap();
     out.into_inner()
+}
+
+/// Tiles, three sample types, a channel that is not shown and a display window larger than the data:
+/// every sample is written to its own place, and the rest of the window stays 0.
+#[test]
+fn a_tiled_part_with_mixed_samples_lands_at_its_offset_on_the_display_window() {
+    use exr::prelude::{
+        AnyChannel, AnyChannels, Blocks, Compression, Encoding, FlatSamples, ImageAttributes, IntegerBounds, Layer, LayerAttributes, LineOrder,
+        WritableImage,
+    };
+    const W: usize = 5;
+    const H: usize = 3;
+    let channels = vec![
+        AnyChannel::new("R", FlatSamples::F16((0..W * H).map(|i| f16::from_f32(i as f32)).collect())),
+        AnyChannel::new("G", FlatSamples::F32((0..W * H).map(|i| i as f32 + 0.5).collect())),
+        AnyChannel::new("B", FlatSamples::U32((0..W * H).map(|i| i as u32 + 100).collect())),
+        AnyChannel::new("Y", FlatSamples::F16((0..W * H).map(|i| f16::from_f32(-(i as f32))).collect())),
+    ];
+    let pixel = |i: usize| [i as f32, i as f32 + 0.5, i as f32 + 100.0];
+    let layer = Layer::new(
+        (W, H),
+        LayerAttributes { layer_position: exr::math::Vec2(1, 3), ..Default::default() },
+        Encoding { compression: Compression::ZIP1, blocks: Blocks::Tiles(exr::math::Vec2(2, 2)), line_order: LineOrder::Increasing },
+        AnyChannels::sort(channels.into_iter().collect()),
+    );
+    let image = exr::image::Image::from_layers(ImageAttributes::new(IntegerBounds::new((-1, 2), (8, 6))), vec![layer]);
+    let mut out = Cursor::new(Vec::new());
+    image.write().to_buffered(&mut out).unwrap();
+    let file = out.into_inner();
+
+    let mut expected = vec![0.0; 8 * 6 * 3];
+    for i in 0..W * H {
+        let at = ((i / W + 1) * 8 + i % W + 2) * 3;
+        expected[at..at + 3].copy_from_slice(&pixel(i));
+    }
+    let staged = Image::from_f32(8, 6, ChannelLayout::Rgb, &expected).unwrap();
+    for image in [decode(&file).unwrap(), decode_exr_part(&file, 0, &DecodeOptions::default()).unwrap()] {
+        assert_eq!((image.dimensions(), image.layout(), image.sample_type()), ((8, 6), ChannelLayout::Rgb, SampleType::F32));
+        assert_eq!(image.data(), staged.data());
+        assert_eq!(image.warnings, [DecodeWarning::DisplayWindowStage { stage: (8, 6), origin: (2, 1) }]);
+    }
+    // Named channels keep the data window's size, whatever the order of the names.
+    let named = decode_exr_channels(&file, 0, &["B", "R", "G"], &DecodeOptions::default()).unwrap();
+    let samples: Vec<f32> = (0..W * H).flat_map(pixel).collect();
+    assert_eq!((named.dimensions(), named.layout(), named.sample_type()), ((5, 3), ChannelLayout::Rgb, SampleType::F32));
+    assert_eq!(named.data(), Image::from_f32(5, 3, ChannelLayout::Rgb, &samples).unwrap().data());
+    // One half-float channel stays half, unless a wider one is named with it.
+    let luminance: Vec<f32> = (0..W * H).map(|i| -(i as f32)).collect();
+    let gray = Image::from_f32(5, 3, ChannelLayout::Gray, &luminance).unwrap();
+    for (names, sample) in [(&["Y"][..], SampleType::F16), (&["Y", "G"][..], SampleType::F32)] {
+        let named = decode_exr_channels(&file, 0, names, &DecodeOptions::default()).unwrap();
+        assert_eq!((named.layout(), named.sample_type()), (ChannelLayout::Gray, sample), "{names:?}");
+        assert_eq!(named.data(), gray.convert(ChannelLayout::Gray, sample).data(), "{names:?}");
+    }
 }
 
 #[test]
@@ -101,6 +156,16 @@ fn oversized_contained_display_stage_is_rejected_by_both_decoders() {
     let bytes = cropped_exr(262_145, (0, 0), true);
     assert!(matches!(decode(&bytes), Err(CodecError::LimitExceeded(_))));
     assert!(matches!(Decoder::new(Cursor::new(bytes), &|| false), Err(CodecError::LimitExceeded(_))));
+}
+
+/// The default `max_alloc` has room for 12 bytes a pixel of this stage: enough for the 8 of gray and
+/// alpha, and too little for the 16 of RGBA.
+#[test]
+fn a_streamed_display_stage_is_limited_by_the_size_of_its_bands() {
+    let stream = |bytes: Vec<u8>| Decoder::new(Cursor::new(bytes), &|| false).map(|decoder| decoder.info().width as usize);
+    let side = (Limits::default().max_alloc / 12).isqrt() as usize;
+    assert_eq!(stream(cropped_channels(side, (1, 1), &[("Y", 0.5)])).unwrap(), side);
+    assert!(matches!(stream(cropped_exr(side, (1, 1), true)), Err(CodecError::LimitExceeded(_))));
 }
 
 #[test]

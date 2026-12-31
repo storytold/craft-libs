@@ -660,3 +660,41 @@ fn a_padded_header_keeps_its_upper_rule_above_its_content() {
     let upper = rules.iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("the upper rule");
     assert!(upper.0 + upper.1 / 2.0 <= header.top() + EDGE_SLACK, "the upper rule {upper:?} stays above the header {header:?}");
 }
+
+/// A header whose rule the container's look leaves out stands, and sizes its container, as one that asks for no rule.
+#[trial]
+fn a_rule_the_look_leaves_out_keeps_no_room_round_the_header() {
+    use craft_ui::contract::{ContainerStyle, HeaderRoom, Pad};
+    use craft_ui::runtime::env::{Overrides, with_env};
+    use craft_ui::style::Adjust;
+    static NO_RULE: Adjust<ContainerStyle> = Adjust::new("test.no-header-rule", |style, _| style.header_rule = false);
+    let shown = |room: HeaderRoom, ruled: bool, placed: bool| {
+        let (took, rect) = (RefCell::new(HeaderTook::default()), RefCell::new(Rect::NOTHING));
+        let props = ContainerProps::new().pad(Pad::Regular).header(HeaderRegion::new().rule(ruled).room(room));
+        let props = if placed { props.sizing(Sizing::Fill) } else { props };
+        let set = |scope: &mut Overrides| {
+            if ruled {
+                scope.adjust(&NO_RULE);
+            }
+        };
+        Frames::new().idle(3, &mut |ui: &mut Ui| {
+            with_env(ui, set, |ui| {
+                let header =
+                    RuledHeader { common: Common::new(), props: props.clone(), header: Vec2::new(100.0, 20.0), controls: Vec2::ZERO, took: &took };
+                let shown = if placed { header.show_at(ui, AREA, |_, _| ()) } else { header.show(ui, |_, _| ()) };
+                *rect.borrow_mut() = shown.output.rect;
+            });
+        });
+        let header = took.borrow().header.expect("the header took its block");
+        (header, rect.into_inner())
+    };
+    for room in [HeaderRoom::Half, HeaderRoom::Full] {
+        for placed in [true, false] {
+            let ((header, container), (plain_header, plain)) = (shown(room, true, placed), shown(room, false, placed));
+            assert!(
+                (header.top() - plain_header.top()).abs() <= EDGE_SLACK && (container.height() - plain.height()).abs() <= EDGE_SLACK,
+                "{room:?}, placed {placed}: the header {header:?} in {container:?}, without a rule of its own {plain_header:?} in {plain:?}"
+            );
+        }
+    }
+}

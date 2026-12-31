@@ -8,6 +8,7 @@ use super::view::ContainerPass;
 use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll, WrapWidth};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::env::{AppValues, ArenaId, Scoped, ScrollOwner};
+use crate::runtime::memory::sub;
 use crate::style::SurfaceKind;
 use craft_i18n::Direction;
 use egui::{Context, Id, Vec2};
@@ -106,6 +107,7 @@ impl BodyHooks<'_> {
             _ => None,
         };
         scoped.start_room();
+        scoped.region_of = Some(sub(id, "layout"));
         scoped.shrink_unit_of = unit_of;
         // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
         if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
@@ -171,6 +173,7 @@ impl BodyHooks<'_> {
         scoped.after_rule = props.header.is_some_and(|header| (header.rule || (header.heads && heads)) && !header.inline)
             || (props.header.is_none() && props.surface.is_none() && props.mount == Mount::Inline && self.after_rule);
         scoped.flow_body = None;
+        scoped.region_of = None;
         scoped.view_flow = None;
         scoped.column_row =
             self.in_column && matches!(props.layout, crate::layout::BodyLayout::Row { wrap: false, align: crate::layout::RowAlign::Start });
@@ -200,8 +203,9 @@ impl BodyHooks<'_> {
         // column shows across the width the column settles on, so it offers the room, and so does a container that
         // passes its column's width on: its measuring run offered the room too.
         // The regions beside the body on its line and a side label's column are not the body's: the children are
-        // offered what is left beside them.
-        scoped.offered = (!self.given.0 && room.x.is_finite()).then(|| {
+        // offered what is left beside them. A container laid out across a grid column (`lay_across_cell`) offers the width
+        // it measured at: its cell can reach past the room the grid has left.
+        scoped.offered = ((!self.given.0 || self.cell.is_some()) && room.x.is_finite()).then(|| {
             let offered =
                 if real && !self.held && !self.passes { self.wanted_width(props).map_or(room.x, |wanted| wanted.min(room.x)) } else { room.x };
             (offered - beside - label_width).max(0.0)

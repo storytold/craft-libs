@@ -16,7 +16,7 @@ use crate::style::AppIconArt;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
-use craft_window::native::NativeWindow;
+use craft_window::native::{Corners, NativeWindow};
 use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
 use craft_window::system::{HeldButtons, WindowSystem};
@@ -31,10 +31,12 @@ mod band;
 mod hit;
 mod host;
 pub(crate) mod lift;
+mod mark_window;
 mod native;
 mod placement;
 mod shell;
 mod spec;
+mod stacking;
 mod viewport;
 
 pub use band::{OnMoveBand, band_keeps_arrow, band_stands, follow_band};
@@ -44,13 +46,17 @@ pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub(crate) use host::{
-    DesktopPoint, WindowPlace, clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_point, system_pointer,
-    system_primary_held,
+    DesktopPoint, WindowPlace, clear_source_pointer, end_tracked_move, note_let_go, note_moved_pointer, note_source_pointer, note_tracked_pointer,
+    system_point, system_pointer, system_primary_held, take_let_go,
 };
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
-pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_paint, lift_layer, lifted_input};
+pub(crate) use lift::{
+    LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_paint, lift_drop_mark, lift_layer, lifted_input, mark_is_lifted,
+    shows_mark, shows_mark_of,
+};
+pub(crate) use mark_window::takes_lines;
 #[doc(hidden)]
 pub use native::note_x11_root;
 #[cfg(windows)]
@@ -71,6 +77,8 @@ pub(crate) use shell::{has_machine_shell, set_chrome, set_machine_shell, set_os}
 use shell::{refresh, window_info};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
+#[cfg(feature = "testing")]
+pub(crate) use stacking::corrected as corrected_order;
 pub(crate) use viewport::{PopupOpen, SizeOwner, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 #[cfg(feature = "suite")]
 pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
@@ -117,6 +125,9 @@ pub(crate) struct Shared {
     /// The opacity requests since the last [`take_sent`], for trials: the platform applies them out of reach.
     #[cfg(feature = "testing")]
     sent: Vec<(ViewportId, WindowAction)>,
+    /// The windows put in front on macOS since the last [`take_fronted`], for trials: AppKit does it, by no command.
+    #[cfg(feature = "testing")]
+    fronted: Vec<ViewportId>,
     shell: Option<ShellInfo>,
     /// The shell is the machine's own, as the testing fixtures install it, and no trial set an OS on it since.
     #[cfg(feature = "testing")]
@@ -236,11 +247,17 @@ pub(crate) struct Shared {
     modal_places: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
+    /// The window that shows the drop mark above the palettes on Windows and X11 ([`mark_window::settle`]).
+    mark_window: mark_window::MarkWindow,
     /// The popup windows of the palettes and the windows shown from inside them, back to front, each with the root frame
     /// it last came forward in ([`viewport::stack_popups`]).
     popup_stack: Vec<(ViewportId, u64)>,
+    /// While a drag can cross windows and the window system tells its own order: the app's windows from the one at the back
+    /// to the one in front, in that order ([`stacking::read_system`]). It counts over the app's own order below.
+    told_order: Option<Vec<ViewportId>>,
     /// The app's windows from the one that came to the front longest ago to the one that came last ([`restacked`]): the
-    /// stacking order of overlapping windows.
+    /// stacking order of overlapping windows. A window comes to the front with a press or the focus, and as it opens, is
+    /// shown again or takes a level.
     stacking: Vec<ViewportId>,
     /// The windows [`WindowAction::Raise`] or a change of their level brought in front of the others at their level since a
     /// window last took the focus, the last one raised at the end ([`note_raised`]). While there are any, `stacking` places
@@ -323,6 +340,7 @@ struct BeforeEnd {
     modal_focus: Option<f64>,
     modal_restore: Option<(ViewportId, u64)>,
     modal_opened: Option<u64>,
+    blocked_presses: Vec<Press>,
 }
 
 /// A window raised without the focus.
@@ -804,8 +822,9 @@ pub(crate) struct Record {
     owned: bool,
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,
-    /// The window's X11 window, once it is marked as belonging to the root window ([`native::own_on_x11`]).
+    /// The window's X11 window and its immediate owner once marked ([`native::own_on_x11`]).
     x11_owned: Option<native::OnX11>,
+    x11_owner: Option<native::OnX11>,
     /// The search for the X11 window while it is not marked.
     x11_search: craft_window::native::X11Search,
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
@@ -833,6 +852,9 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
+    /// The title last given to the window, by its builder or a [`WindowAction`], which winit does not report back on X11. One
+    /// the app sends through egui itself does not show here.
+    told_title: Option<String>,
     /// The level a command last gave a window no mount opened (the root), unless its builder changed the level since.
     sent_level: Option<egui::WindowLevel>,
     /// The level the window had before [`WindowAction::SetLevel`] put the one in `sent_level` on its way, until
@@ -917,6 +939,9 @@ pub(crate) struct Record {
     passes_pointer: bool,
     #[cfg(feature = "testing")]
     first_route_while_hidden: Option<bool>,
+    /// The OS window a test gave this one for the system's window order. It serves for nothing else, unlike `native`.
+    #[cfg(feature = "testing")]
+    in_order: Option<NativeWindow>,
     /// The root frame in which the dialog started waiting for the palettes to lower.
     awaits_palettes_since: Option<u64>,
     /// The last OS move or resize the window was handed.
@@ -935,6 +960,8 @@ pub(crate) struct Record {
     native: Option<NativeWindow>,
     /// The pass of the last failed search for the OS window, so the search repeats only every `SEARCH_EVERY` passes.
     searched: Option<u64>,
+    /// The last corner preference accepted by Windows.
+    rounded: Option<Corners>,
     /// The opacity the window was last set to; 1 is opaque.
     opacity: Option<f32>,
     /// Windows keeps an existing palette in place with zero opacity while an inline popup covers it.
@@ -944,8 +971,10 @@ pub(crate) struct Record {
     /// the mount's `ViewportOpen::moved_by_app` before each of the window's passes, its first included.
     moved_by_app: bool,
     /// While the app moves the window: the desktop pointer, at the pressed point of the window where the move last put
-    /// it. The window's reported place lags the move.
+    /// it. The window's reported place lags the move. While the OS moves it: the system's pointer.
     moved_pointer: Option<host::DesktopPoint>,
+    /// Where the pointer let go of a move of the window, in the pass that ends the move ([`note_let_go`]).
+    let_go: Option<host::DesktopPoint>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
     /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,
@@ -982,16 +1011,18 @@ pub(crate) struct Record {
     /// The largest inner size its caller asks for, as the window's builder carries it.
     max_size: Option<Vec2>,
     /// For a popup window ([`show_popup`]) or a lifted layer's ([`lift_layer`]): the window its layer was opened from,
-    /// while the layer shows.
+    /// while the layer shows. For a drop mark's window ([`lift_drop_mark`]): the window the keys belong to.
     opener: Option<ViewportId>,
     /// The opener has a modal layer above the layer this window shows or an app-reported modal that opened after it.
     under_modal: bool,
-    /// The window shows a layer of its opener above the palettes ([`lift_layer`]).
+    /// The window shows a layer of its opener ([`lift_layer`]) or a drop mark ([`lift_drop_mark`]) above the palettes.
     lifted: bool,
     /// A lifted layer's window had the focus in the last frame, and its opener was asked to take it back. A window that
     /// got the focus while a native dialog is open or the system reports the app inactive does not count until its
     /// opener is asked.
     lift_focused: bool,
+    /// The window shows only the drop mark of a target in another window ([`lift_drop_mark`]).
+    marks: Option<lift::MarkOf>,
     /// The lifted window was covered while a native dialog was open or the system reported the app inactive, and still needs to come in front again.
     lift_restack_owed: bool,
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
@@ -1005,9 +1036,9 @@ impl Record {
         self.has_os_owner && (os == Os::Windows || self.x11_owned.is_some())
     }
 
-    /// X11 tool palettes keep their usual level while the app has focus so they stay above other document windows too.
+    /// X11 palettes and their owned popovers stay above other documents while the app has focus.
     fn stands_at_owner_level(&self, os: Os, away: bool) -> bool {
-        let active_x11_tool = !away && self.x11_owned.is_some() && self.kind == Some(WindowKind::Tool) && self.opener.is_none();
+        let active_x11_tool = !away && self.x11_owned.is_some() && self.kind == Some(WindowKind::Tool) && !self.lifted;
         self.kept_above_owner(os) && !active_x11_tool
     }
 }
@@ -1298,13 +1329,25 @@ pub(crate) fn take_sent(ctx: &Context) -> Vec<(ViewportId, WindowAction)> {
     shared(ctx, |shared| std::mem::take(&mut shared.sent))
 }
 
+/// The windows put in front on macOS since the last call, in order.
+#[cfg(feature = "testing")]
+pub(crate) fn take_fronted(ctx: &Context) -> Vec<ViewportId> {
+    shared(ctx, |shared| std::mem::take(&mut shared.fronted))
+}
+
+/// Gives `viewport`'s window an OS window for the window order, or none.
+#[cfg(feature = "testing")]
+pub(crate) fn set_native(ctx: &Context, viewport: ViewportId, native: Option<NativeWindow>) {
+    PerViewport::<Record>::with(ctx, viewport, |record| record.in_order = native);
+}
+
 /// Whether the first hit-test routing attempt preceded the viewport's first reveal.
 #[cfg(feature = "testing")]
 pub(crate) fn first_route_while_hidden(ctx: &Context, viewport: ViewportId) -> Option<bool> {
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.first_route_while_hidden).flatten()
 }
 
-/// Whether the viewport shows a lifted layer of its opener.
+/// Whether the viewport shows a lifted layer of its opener or a drop mark.
 #[cfg(feature = "testing")]
 pub(crate) fn is_lifted(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.lifted).unwrap_or(false)
@@ -1456,6 +1499,7 @@ pub(crate) fn set_input(ctx: &Context) {
         shared.activity_reports += 1;
         shared.input_zoom = Some(zoom);
     });
+    stacking::read_system(ctx);
     if discard && let Some(system) = &system {
         system.discard_marked_text();
     }
@@ -2058,7 +2102,7 @@ fn stack_in_front(ctx: &Context, fronts: &[ViewportId]) {
             windows.push(window);
         }
     }
-    let stacking = restacked(ctx, &windows, fronts, true);
+    let stacking = restacked(ctx, &windows, fronts, fronts);
     shared(ctx, |shared| shared.set_stacking(stacking));
 }
 
@@ -2620,6 +2664,7 @@ pub(crate) fn end(ctx: &Context) {
     keep_left_out(ctx);
     follow_documents(ctx);
     let app_focused = follow_app(ctx);
+    mark_window::settle(ctx);
     follow_overlays(ctx);
     if follow_modal_places(ctx, ViewportId::ROOT) {
         ctx.request_repaint();
@@ -2673,6 +2718,7 @@ fn keep_left_out(ctx: &Context) {
                 modal_focus: shared.modal_focus,
                 modal_restore: shared.modal_restore,
                 modal_opened: shared.modal_opened,
+                blocked_presses: shared.blocked_presses.clone(),
             });
         }
         shared.kept = (shared.shown.clone(), shared.immediate.clone());
@@ -2694,6 +2740,8 @@ pub(crate) fn take_back_left_out(ctx: &Context, discarded: bool) {
             shared.modal_focus = before.modal_focus;
             shared.modal_restore = before.modal_restore;
             shared.modal_opened = before.modal_opened;
+            // The end dropped them with the modal, whose menus they still close.
+            shared.blocked_presses = before.blocked_presses;
         }
         shared.app = before.app;
         // A focus the app gained in a window that did show has activated the system reader.
@@ -3082,24 +3130,31 @@ pub fn finish_placement_writes(_ctx: &Context) {}
 #[cfg(target_arch = "wasm32")]
 fn flush_store(_ctx: &Context) {}
 
-/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, once the `focused` ones came to the front. A
+/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, with `fronts` in front, the last one foremost. A
 /// window that comes to the front brings the owners it is kept above ([`viewport::owners_below`]) and every window kept
 /// above them with it. Each stays above its owner, also one that got its owner while neither came to the front. `came`
-/// tells whether one of the `focused` ones may have come to the front since the last order: marking a window that lies in
-/// front as belonging to another on X11 moves neither.
-fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId], came: bool) -> Vec<ViewportId> {
+/// are those of the `fronts` that came to the front since the last order. Except on Windows, another one only stays in
+/// front: of the windows it would bring, those that stood over the front before it stay with it and the others stay where
+/// they are. Marking a window that lies in front as belonging to another on X11 moves neither, and a window that comes to
+/// the front does not bring the owner of another one along.
+fn restacked(ctx: &Context, windows: &[ViewportId], fronts: &[ViewportId], came: &[ViewportId]) -> Vec<ViewportId> {
     let mut stacking = shared(ctx, |shared| shared.stacking.clone());
     stacking.retain(|viewport| windows.contains(viewport));
     let owners = |viewport: ViewportId| viewport::owners_below(ctx, viewport);
-    let in_place = !came && os_of(ctx) != Os::Windows && stacking.ends_with(focused);
-    for front in focused.iter().filter(|_| !in_place) {
+    let before = stacking.clone();
+    let stood = |viewport: &ViewportId| before.iter().position(|stacked| stacked == viewport);
+    let brings_all = |front: &ViewportId| came.contains(front) || os_of(ctx) == Os::Windows;
+    for (at, front) in fronts.iter().enumerate() {
+        let under = fronts.iter().take(at).filter(|front| !brings_all(front)).filter_map(stood).max();
+        let brings = |viewport: &ViewportId| brings_all(front) || under.is_some_and(|under| stood(viewport) > Some(under));
         let top = owners(*front).last().copied().unwrap_or(*front);
         // The windows that never had the focus stand behind the ones that had it.
         let known = windows.iter().filter(|viewport| !stacking.contains(viewport)).chain(&stacking);
         let mut group: Vec<(usize, ViewportId)> = known
             .filter_map(|viewport| {
                 let owners = owners(*viewport);
-                (*viewport == *front || *viewport == top || owners.contains(&top)).then_some((owners.len(), *viewport))
+                let belongs = *viewport == top || owners.contains(&top);
+                (*viewport == *front || (belongs && brings(viewport))).then_some((owners.len(), *viewport))
             })
             .collect();
         group.sort_by_key(|(depth, viewport)| (*depth, viewport == front));
@@ -3251,9 +3306,33 @@ fn follow_activity(ctx: &Context) -> bool {
     let own = live.iter().copied().filter(|viewport| *viewport != ViewportId::ROOT && !mounted(ctx, *viewport));
     let stacked: Vec<ViewportId> = windows.iter().copied().chain(own.clone()).collect();
     let in_front: Vec<ViewportId> = focused.iter().copied().chain(own.filter(has_focus)).collect();
+    // So does a window that got a press, and then one that opened, was shown again or took its level: over the others, but
+    // for the one that has the focus.
+    let came_in = |since: fn(&Record) -> Option<u64>| {
+        let came = |viewport: &ViewportId| PerViewport::<Record>::with_existing(ctx, *viewport, |record| since(record)).flatten() == Some(frame);
+        let order = shared(ctx, |shared| shared.stacking.clone());
+        let place = |viewport: &ViewportId| order.iter().position(|stacked| stacked == viewport);
+        let mut coming: Vec<ViewportId> = windows.iter().copied().filter(|viewport| came(viewport) && !in_front.contains(viewport)).collect();
+        // Those of one frame keep their order: the window system tells nothing of theirs. Of the ones that opened in it the
+        // smaller comes in front, as among the windows that never came to the front.
+        let host = WindowHost::of(ctx);
+        let area = |viewport: &ViewportId| if place(viewport).is_none() { host.area(*viewport).unwrap_or_default() } else { 0.0 };
+        coming.sort_by(|a, b| {
+            let [a_place, b_place] = [a, b].map(|viewport| place(viewport).unwrap_or(usize::MAX));
+            a_place.cmp(&b_place).then_with(|| area(b).total_cmp(&area(a)))
+        });
+        coming
+    };
+    let mut coming = came_in(|record| record.pressed_in);
+    let appeared = came_in(|record| record.in_front_since);
+    coming.retain(|viewport| !appeared.contains(viewport));
+    coming.extend(appeared);
     // A window that takes the focus comes in front of the ones raised before it, and so does the focused one when the user
     // presses, moves or resizes it: the app sees no press on a frame the system draws.
     let has_focus: Vec<(ViewportId, u64)> = in_front.iter().map(|viewport| (*viewport, user_moves(ctx, *viewport))).collect();
+    // A press counts as it arrives, also one the app holds back for a later frame.
+    let has_press = |viewport: &ViewportId| PerViewport::<Record>::with_existing(ctx, *viewport, |record| record.pressed_in).flatten() == Some(frame);
+    let arrived: Vec<ViewportId> = in_front.iter().copied().filter(has_press).collect();
     // The root's input can still list a deferred window without the focus that its own pass reported. That focus and its
     // moves have counted, so they do not count again once the listing shows it. A window that has the focus in its own
     // pass of this frame, or by a listing that is newer than that pass, has taken it since: the deferred one's next focus
@@ -3272,20 +3351,23 @@ fn follow_activity(ctx: &Context) -> bool {
     let (raised, sunk, came) = shared(ctx, |shared| {
         let took_or_moved = has_focus.iter().filter(|window| !shared.had_focus.contains(window)).map(|(window, _)| *window);
         let pressed = shared.presses.iter().filter(|(window, _, (at, _))| *at == frame && in_front.contains(window)).map(|(window, ..)| *window);
-        let coming: Vec<ViewportId> = took_or_moved.chain(pressed).collect();
+        let coming: Vec<ViewportId> = took_or_moved.chain(pressed).chain(arrived).collect();
         shared.had_focus = has_focus;
         shared.had_focus.extend(counted);
         shared.raised.retain(|raised| raised.at.fresh || (coming.is_empty() && stacked.contains(&raised.window)));
         // The focus a window kept does not bring it back in front of the ones it was sent behind.
         shared.sunk.retain(|(window, at)| at.fresh || (stacked.contains(window) && !coming.contains(window)));
-        (std::mem::take(&mut shared.raised), shared.sunk.clone(), !coming.is_empty())
+        (std::mem::take(&mut shared.raised), shared.sunk.clone(), coming)
     });
     let raised: Vec<Raised> =
         raised.into_iter().filter(|raised| raised.at.fresh || viewport::applied_level(ctx, raised.window) == raised.level).collect();
     let in_front = in_front.into_iter().filter(|viewport| sunk.iter().all(|(window, _)| window != viewport));
-    let fronts: Vec<ViewportId> = in_front.chain(raised.iter().map(|raised| raised.window)).collect();
+    let raised_now = raised.iter().filter(|raised| raised.at.fresh).map(|raised| raised.window);
+    let came: Vec<ViewportId> = came.into_iter().chain(coming.iter().copied()).chain(raised_now).collect();
+    let coming = coming.into_iter().filter(|viewport| sunk.iter().all(|(window, _)| window != viewport));
+    let fronts: Vec<ViewportId> = coming.chain(in_front).chain(raised.iter().map(|raised| raised.window)).collect();
     shared(ctx, |shared| shared.raised = raised);
-    let stacking = restacked(ctx, &stacked, &fronts, came);
+    let stacking = restacked(ctx, &stacked, &fronts, &came);
     let documents_yield = modal.is_some_and(|modal| !lift::lifts_modal_of(ctx, modal));
     let native_dialog = crate::runtime::frame::external_modal_open(ctx);
     let (repaint, raise) = shared(ctx, |shared| {

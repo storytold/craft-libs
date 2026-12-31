@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use craft_font_store::{is_source_address, same_source_address};
+
 use super::{
     AtomicBool, Cancel, Condvar, Conflict, Downloaded, Family, HashMap, Index, Installer, MadeAvailable, Mutex, Ordering, Path, PathBuf, Progress,
     RemoveRequest, StoreError, StoreFamily, UserSource, err,
@@ -37,7 +39,7 @@ pub enum Call {
 /// and installs write them into a folder as the real store does: `<dir>/<family>/<file>` for
 /// Google Fonts, `<dir>/<family's folder>/<file>` for other sources. It records the source of each
 /// family it installed, and refuses to download while downloads are off, like the real one.
-/// For source addresses it checks the HTTPS scheme and a nonempty host.
+/// It takes and refuses the same source addresses as the real one.
 pub struct FakeStore {
     dir: PathBuf,
     files: HashMap<String, Vec<u8>>,
@@ -181,12 +183,15 @@ impl FakeStore {
     }
 
     /// Has the index at `url` "download" as `bytes` once added as a source.
+    /// A registration replaces any earlier one that matches by [`same_source_address`],
+    /// so lookup has one match.
     pub fn serving_index(mut self, url: &str, bytes: Vec<u8>) -> FakeStore {
+        self.served_indexes.retain(|address, _| !same_source_address(address, url));
         self.served_indexes.insert(url.to_owned(), bytes);
         self
     }
 
-    /// The index at `url` now differs from the one first downloaded.
+    /// The index at `url` now differs from the one first downloaded. A source matches by [`same_source_address`].
     pub fn change_index(&self, url: &str) {
         if let Ok(mut changed) = self.changed.lock() {
             changed.push(url.to_owned());
@@ -228,8 +233,8 @@ impl FakeStore {
     fn forget_source(&self, url: &str) -> Result<(), StoreError> {
         let mut fetched = self.fetched.lock().map_err(err)?;
         let mut changed = self.changed.lock().map_err(err)?;
-        fetched.retain(|address| address != url);
-        changed.retain(|address| address != url);
+        fetched.retain(|address| !same_source_address(address, url));
+        changed.retain(|address| !same_source_address(address, url));
         Ok(())
     }
 
@@ -413,16 +418,15 @@ impl FakeStore {
     }
 }
 
-/// Checks the scheme, that there is a host, and that no other source has the address.
+/// Checks the scheme, that the font store takes the address, and that no source but the one at `replacing` has it.
 fn check_new_address(user: &[UserSource], url: &str, replacing: Option<&str>) -> Result<(), StoreError> {
-    let Some(rest) = url.strip_prefix("https://") else {
+    if !url.starts_with("https://") {
         return Err(StoreError("an index address starts with https://".into()));
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if host.is_empty() || host.starts_with(':') || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+    }
+    if !is_source_address(url) {
         return Err(StoreError(format!("{url} is not a valid HTTPS address")));
     }
-    if replacing != Some(url) && user.iter().any(|s| s.url == url) {
+    if replacing != Some(url) && user.iter().any(|s| replacing != Some(s.url.as_str()) && same_source_address(&s.url, url)) {
         return Err(StoreError(format!("{url} is already in the list")));
     }
     Ok(())
@@ -569,9 +573,10 @@ impl Installer for FakeStore {
                 problems.push(problem("not downloaded yet".into()));
                 continue;
             }
-            match self.served_indexes.get(&source.url).map(|bytes| Index::from_user_bytes(bytes, &source.url)) {
+            let served = self.served_indexes.iter().find(|(url, _)| same_source_address(url, &source.url));
+            match served.map(|(_, bytes)| Index::from_user_bytes(bytes, &source.url)) {
                 Some(Ok(mut index)) => {
-                    if changed.contains(&source.url) {
+                    if changed.iter().any(|address| same_source_address(address, &source.url)) {
                         index.mark_changed();
                     }
                     users.push(index);
@@ -636,8 +641,11 @@ impl Installer for FakeStore {
             return Err(error);
         }
         let mut user = self.user.lock().map_err(err)?;
-        self.forget_source(url)?;
-        user.retain(|s| s.url != url);
+        // Another spelling of a listed address is not in the list, and that source keeps its download.
+        if user.iter().any(|s| s.url == url) {
+            self.forget_source(url)?;
+            user.retain(|s| s.url != url);
+        }
         Ok(())
     }
 

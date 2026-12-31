@@ -450,13 +450,14 @@ impl Placement {
 /// The style of the preview: the room it asks for, the stand-in of a page with no picture and the text it shows.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct PrintPreviewStyle {
+pub struct PrintPreviewStyle {
+    /// The least size. The paper fits the preview's rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The fill of a page with no picture.
-    stand_in: StyleColor,
+    pub stand_in: StyleColor,
     /// A stand-in's number and the message shown instead of a sheet.
-    ink: StyleColor,
+    pub ink: StyleColor,
 }
 
 /// What a grayscale job's pictures are multiplied by: the light grey of production's preview. The vertex colour only
