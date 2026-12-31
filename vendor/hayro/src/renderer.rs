@@ -844,6 +844,41 @@ fn paints_canvas(device: Rect, width: u16, height: u16) -> bool {
             && device.y1 > 0.0)
 }
 
+/// Craft patch (text baselines): baselines snap up to this many device pixels per point
+/// (144 dpi), the screen sizes where Adobe Reader, `MuPDF`, pdfium and poppler were measured doing
+/// it. Above it (print, OCR rasters, high zoom) half a pixel is too small to see, and positions
+/// stay exact.
+pub(crate) const SNAP_BASELINES_UP_TO: f32 = 2.0;
+
+/// Craft patch (text baselines): how far to move an upright glyph so its baseline sits on a whole
+/// pixel row. Adobe Reader, `MuPDF`, pdfium and poppler all draw text that way: measured against the
+/// exact position, they are up to half a pixel off it, in step with each other, while hayro drew
+/// every glyph at its exact position, so a line of text sat up to half a pixel away from theirs and
+/// its horizontal strokes were spread over two rows. `device` maps glyph space to device pixels. A
+/// rotated or skewed glyph (any off-diagonal term) keeps its exact position, as does a transform
+/// that is not finite.
+fn baseline_shift(device: Affine) -> f64 {
+    let [a, b, c, d, _, f] = device.as_coeffs();
+    let scale = a.abs().max(d.abs());
+    if scale.is_nan()
+        || scale <= 0.0
+        || !f.is_finite()
+        || b.abs() > scale * 1e-9
+        || c.abs() > scale * 1e-9
+    {
+        return 0.0;
+    }
+    // Halves round up, not away from zero, as in `snap_minified_image`: a tile's origin moves the
+    // baseline by whole pixels, and only then does it land on the row the whole page puts it on
+    // (-0.5 must go to 0 as 24.5 goes to 25).
+    (f + 0.5).floor() - f
+}
+
+/// `device` with its baseline on a whole pixel row (`baseline_shift`).
+fn baseline_snapped(device: Affine) -> Affine {
+    Affine::translate((0.0, baseline_shift(device))) * device
+}
+
 /// PdfCraft patch: whether a path drawn with `transform` can paint a pixel of a `width` ×
 /// `height` canvas. `reach` is how far its paint extends beyond the path, in user space: 0 for a
 /// fill; for a stroke, half its width times the larger of its miter limit (kurbo draws a miter
@@ -1029,6 +1064,12 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (27): set while this renderer draws one ink pass of a group blending
     /// in `DeviceCMYK` (see [`Renderer::draw_isolated_cmyk_group`]).
     ink: InkState,
+    /// Craft patch (text baselines): put upright glyphs' baselines on whole pixel rows
+    /// (`baseline_shift`); set by `render_into` for screen sizes only (`SNAP_BASELINES_UP_TO`).
+    pub(crate) snap_baselines: bool,
+    /// Craft patch (text baselines): the glyphs drawn now also become part of the clip, which has
+    /// their exact position (`Device::set_text_clips`).
+    text_clips: bool,
     /// Craft patch (hard edges): how vector edges are drawn (see [`Edges`]).
     edges: Edges,
     /// Craft patch (skipped images): the page's warning sink, shared with every renderer nested in
@@ -1260,6 +1301,8 @@ impl Renderer {
             preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
+            snap_baselines: false,
+            text_clips: false,
             edges,
             warning_sink,
         }
@@ -1420,6 +1463,8 @@ impl Renderer {
                 preview: self.preview,
                 image_transparency_stack: Vec::new(),
                 ink: InkState::default(),
+                snap_baselines: self.snap_baselines,
+            text_clips: false,
                 // Craft patch (hard edges): an image's alpha mask is drawn as an image, which keeps
                 // anti-aliased edges (and draws no strokes).
                 edges: Edges::ANTIALIASED,
@@ -2004,6 +2049,8 @@ impl Renderer {
             preview: self.preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
+            snap_baselines: self.snap_baselines,
+            text_clips: false,
             edges: self.edges,
             warning_sink: self.warning_sink.clone(),
         };
@@ -2113,6 +2160,8 @@ impl Renderer {
                 pass: Some(pass),
                 unsupported: false,
             },
+            snap_baselines: self.snap_baselines,
+            text_clips: false,
             edges: self.edges,
             warning_sink: self.warning_sink.clone(),
             knockout: Vec::new(),
@@ -2685,7 +2734,12 @@ impl Renderer {
 
                 self.fill_path(
                     base_outline.as_ref(),
-                    transform * glyph_transform,
+                    // Craft patch (text baselines): the baseline on a whole pixel row.
+                    if self.snap_baselines && !self.text_clips {
+                        baseline_snapped(transform * glyph_transform)
+                    } else {
+                        transform * glyph_transform
+                    },
                     paint,
                     FillRule::NonZero,
                     // PdfCraft patch: glyph outlines are text for the reading-colours mapping.
@@ -2720,7 +2774,13 @@ impl Renderer {
 
                 self.stroke_path(
                     &(glyph_transform * base_outline.as_ref().clone()),
-                    transform,
+                    // Craft patch (text baselines): the baseline on a whole pixel row.
+                    if self.snap_baselines && !self.text_clips {
+                        Affine::translate((0.0, baseline_shift(transform * glyph_transform)))
+                            * transform
+                    } else {
+                        transform
+                    },
                     paint,
                     stroke_props,
                     true,
@@ -3137,6 +3197,10 @@ impl<'a> Device<'a> for Renderer {
         self.ctx.set_alpha_is_shape(alpha_is_shape);
     }
 
+    fn set_text_clips(&mut self, clips: bool) {
+        self.text_clips = clips;
+    }
+
     fn in_knockout_group(&mut self) -> bool {
         self.in_knockout()
     }
@@ -3347,6 +3411,9 @@ fn soft_mask_renderer(
         preview,
         image_transparency_stack: Vec::new(),
         ink: InkState::default(),
+        // Craft patch (text baselines): a soft mask keeps exact positions.
+        snap_baselines: false,
+        text_clips: false,
         // Craft patch (hard edges): a soft mask keeps anti-aliased edges, and the page's
         // thinnest-stroke floor (see `Edges::soft_mask`).
         edges,
