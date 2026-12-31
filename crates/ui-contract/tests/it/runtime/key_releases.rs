@@ -2,11 +2,13 @@
 //! arrives once, in order with the presses of its pass, with where the pointer was when the key went up.
 
 use craft_behavior::{Input, Intent, NavMove};
+use craft_host::target::{Caps, Os, Runtime, ShellInfo};
 use craft_keymap::Key as KeymapKey;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse};
+use craft_ui::runtime::keys;
 use craft_ui::testing::focus::{Stop, intents_of, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, key_repeat};
-use craft_ui::testing::{Frames, pointer, trial};
+use craft_ui::testing::{Frames, install_spec, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Ui};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -218,6 +220,73 @@ fn a_release_with_only_its_typed_key_ends_the_press_at_another_physical_key() {
     frames.frame(vec![release], &mut show);
     frames.idle(1, &mut show);
     assert_eq!(*log.borrow(), vec![Seen::Up(KeymapKey::Q, Some(at))], "the release reports the key the press went down at");
+}
+
+/// A release that carries only its typed key lets go of the key at the press's physical position, so the next press of
+/// that key is no repeat of the first.
+#[trial]
+fn a_press_after_a_release_with_only_its_typed_key_is_no_repeat() {
+    let (mut frames, mut show, _) = focused_reader();
+    let press = egui::Event::Key { key: Key::A, physical_key: Some(Key::Q), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let release = egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    let (held, repeats) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let mut show = |ui: &mut Ui| {
+        show(ui);
+        *held.borrow_mut() = keys::held(ui.ctx());
+        repeats.borrow_mut().extend(keys::pass_events(ui.ctx()).iter().filter_map(|(place, _)| keys::key_repeat_at(ui.ctx(), *place)));
+    };
+    frames.frame(vec![press.clone()], &mut show);
+    assert_eq!((held.take(), repeats.take()), (vec![KeymapKey::Q], vec![false]), "the first press puts its physical key down");
+    frames.frame(vec![press.clone()], &mut show);
+    assert_eq!((held.take(), repeats.take()), (vec![KeymapKey::Q], vec![true]), "a press with no release before it repeats the first");
+    frames.frame(vec![release], &mut show);
+    assert_eq!((held.take(), repeats.take()), (Vec::new(), Vec::new()), "the release lets go of the physical key");
+    frames.frame(vec![press], &mut show);
+    assert_eq!((held.take(), repeats.take()), (vec![KeymapKey::Q], vec![false]), "the press after the release is a new one");
+}
+
+/// A browser on a Mac sends no release of a key while Cmd is held, so there a second unmarked press with Cmd is a press of
+/// its own. In a native Mac window and in a browser on another system it repeats the first.
+#[trial]
+fn a_second_cmd_press_is_no_repeat_only_in_a_browser_on_a_mac() {
+    let web = ShellInfo::default().runtime(Runtime::Web).caps(Caps::web());
+    let native = ShellInfo::default().runtime(Runtime::Native).caps(Caps::native(Os::Mac));
+    for (shell, repeats_first) in [(web.clone().os(Os::Mac), false), (native.os(Os::Mac), true), (web.os(Os::Linux), true)] {
+        let place = format!("{:?} on {:?}", shell.runtime, shell.os);
+        let mut frames = Frames::uninstalled();
+        let mut spec = install_spec();
+        spec.shell_info = shell;
+        craft_ui::install(&frames.ctx, spec).expect("the runtime installs once");
+        let repeats = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            repeats.borrow_mut().extend(keys::pass_events(ui.ctx()).iter().filter_map(|(at, _)| keys::key_repeat_at(ui.ctx(), *at)));
+        };
+        for _ in 0..2 {
+            frames.frame(vec![key_press(Key::J, Modifiers::COMMAND)], &mut show);
+        }
+        assert_eq!(repeats.take(), [false, repeats_first], "{place}: whether each press repeats a held key");
+    }
+}
+
+/// A release that carries only its typed key ends the press that carried only that key, not an earlier one that typed the
+/// same key at another physical position.
+#[trial]
+fn a_release_with_only_its_typed_key_ends_the_press_with_only_that_key() {
+    let (mut frames, mut show, log) = focused_reader();
+    let at = Pos2::new(50.0, 20.0);
+    let key = |physical_key, pressed| egui::Event::Key { key: Key::A, physical_key, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let held = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        show(ui);
+        *held.borrow_mut() = keys::held(ui.ctx());
+    };
+    frames.frame(vec![pointer::moved(at), key(Some(Key::Q), true), key(None, true)], &mut show);
+    assert_eq!(held.take(), vec![KeymapKey::Q, KeymapKey::A], "each press holds its own key");
+    log.borrow_mut().clear();
+    frames.frame(vec![key(None, false)], &mut show);
+    assert_eq!(held.take(), vec![KeymapKey::Q], "the press with a physical key is still held");
+    frames.idle(1, &mut show);
+    assert_eq!(*log.borrow(), vec![Seen::Up(KeymapKey::A, Some(at))], "the release reports the press it ends");
 }
 
 #[trial]

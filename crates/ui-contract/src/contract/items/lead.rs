@@ -15,15 +15,26 @@ use std::collections::HashSet;
 /// searches the selected keys.
 const RANGE_SET_ABOVE: usize = 8;
 
-/// What made a selection change, reported with it (`CollectionEvent::Selection`): a key, or a pointer pick with the
-/// modifiers it was made with.
+/// What made a pick, reported with it (`CollectionEvent::Selection`, `CollectionEvent::Picked`): a key or an access
+/// action, or a pointer pick with the modifiers it was made with.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PickBy {
     Keys,
     Pointer(Mods),
 }
 
-/// What the rest timer of `drag_select` last saw: the drag's pointer and the row it is timing.
+impl PickBy {
+    /// The source and the modifiers an event reports.
+    fn reported(self) -> (LeadSource, Mods) {
+        match self {
+            PickBy::Keys => (LeadSource::Keys, Mods::NONE),
+            PickBy::Pointer(mods) => (LeadSource::Pointer, mods),
+        }
+    }
+}
+
+/// What the rest timer of `drag_select` last saw: the drag's pointer and the row that came under it by a move, which
+/// it times while the drag reaches it.
 #[derive(Clone, Copy, Default)]
 struct DragRest {
     pointer: Option<Pos2>,
@@ -36,7 +47,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// [`change_by`](Self::change_by) for a pointer change with no modifiers.
-    // PLAN: plan error: marquee.rs and access.rs still report selection changes without their source.
+    // PLAN: plan error: marquee.rs still reports selection changes without their source.
     pub(super) fn change(&mut self, change: SelectionChange<C::Key>) {
         self.change_by(change, PickBy::Pointer(Mods::NONE));
     }
@@ -47,10 +58,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let before = self.selection.clone();
         self.selection.apply(change.clone());
         if self.selection != before {
-            let (by, mods) = match by {
-                PickBy::Keys => (LeadSource::Keys, Mods::NONE),
-                PickBy::Pointer(mods) => (LeadSource::Pointer, mods),
-            };
+            let (by, mods) = by.reported();
             self.events.push(CollectionEvent::Selection { change, by, mods });
         }
     }
@@ -60,8 +68,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.source.enabled(at) && (!self.source.is_section(at) || self.source.selectable_section(at))
     }
 
-    pub(super) fn range(&self, from: usize, to: usize) -> Vec<C::Key> {
-        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at)).map(|at| self.source.key(at));
+    /// The keys from row `from` to row `to`, in that order. As with Select All, a row that `layout` does not show (past
+    /// the row cap, in a closed group) is left out.
+    pub(super) fn range(&self, layout: Option<&C::ItemLayout>, from: usize, to: usize) -> Vec<C::Key> {
+        let shown = |at: usize| layout.is_none_or(|layout| layout.shown(at));
+        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at) && shown(at)).map(|at| self.source.key(at));
         if from <= to { keys.collect() } else { keys.rev().collect() }
     }
 
@@ -126,10 +137,21 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// A primary click with `mods` held that selects row `at` as `pick_by` does. A plain pick that leaves the selection
     /// as it was reports `CollectionEvent::Picked`.
     pub(super) fn click_pick(&mut self, comp: &C, at: usize, extend: bool, toggle: bool, mods: Mods) {
+        if extend || toggle {
+            self.pick_by(comp, at, extend, toggle, PickBy::Pointer(mods));
+        } else {
+            self.plain_pick(comp, at, PickBy::Pointer(mods));
+        }
+    }
+
+    /// Selects row `at` alone as `pick_by` does; a pick that leaves the selection as it was reports
+    /// `CollectionEvent::Picked` with what made it.
+    pub(super) fn plain_pick(&mut self, comp: &C, at: usize, by: PickBy) {
         let before = self.selection.clone();
-        self.pick_by(comp, at, extend, toggle, PickBy::Pointer(mods));
-        if !(extend || toggle) && self.selection == before && self.holds(at) {
-            self.events.push(CollectionEvent::Picked { key: self.source.key(at), mods });
+        self.pick_by(comp, at, false, false, by);
+        if self.selection == before && self.holds(at) {
+            let (by, mods) = by.reported();
+            self.events.push(CollectionEvent::Picked { key: self.source.key(at), by, mods });
         }
     }
 
@@ -164,7 +186,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                     self.add_range(at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
-                    self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
+                    self.change_by(SelectionChange::Set(self.range(self.layout.as_deref(), anchor, at)), by);
                 } else if toggle {
                     match seed.filter(|&current| current != at) {
                         Some(current) => self.change_by(SelectionChange::Set(vec![self.source.key(current), key]), by),
@@ -188,7 +210,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if let Some(held) = keys.iter().position(|key| *key == anchor_key) {
             keys[..=held].rotate_right(1);
         }
-        let range = self.range(anchor, at);
+        let range = self.range(self.layout.as_deref(), anchor, at);
         let added: Vec<C::Key> = if range.len() > RANGE_SET_ABOVE {
             let held: HashSet<&C::Key> = keys.iter().collect();
             range.into_iter().filter(|key| !held.contains(key)).collect()
@@ -301,7 +323,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// pointer has rested on it for the tooltip delay. The drag holds the pointer, so the row comes from the session's
     /// pointer, not the collection's hover. Leaving the row restarts the wait; so does a part of the row that presses
     /// (a tab's close button) under the pointer. A row that comes under a still pointer because the rows scrolled
-    /// starts no wait until the pointer moves.
+    /// starts no wait until the pointer moves. A drag for the front window only selects no row behind another window.
     pub(super) fn drag_select(&mut self, comp: &C, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement) {
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
         let foreign = drag::running(&ctx)
@@ -310,14 +332,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let pos = drag::session_pointer(&ctx).filter(|_| foreign);
         let slot = sub(id, "drag rest row");
         let before = *cx.core.memory.shown::<DragRest>(slot);
-        let target = pos
+        let under = pos
             .and_then(|pos| self.row_under(layout, at, pos).map(|row| (pos, row)))
             .filter(|&(pos, row)| !self.holds(row) && !self.over_pressing_part(&ctx, id, row, pos))
             .map(|(_, row)| row)
             .filter(|row| before.pointer != pos || before.row == Some(*row));
-        *cx.core.memory.shown::<DragRest>(slot) = DragRest { pointer: pos, row: target };
+        // The pointer and the row are kept behind another window too, so a row that scrolled there under a still
+        // pointer starts no wait when that window goes.
+        *cx.core.memory.shown::<DragRest>(slot) = DragRest { pointer: pos, row: under };
+        let target = under.filter(|_| pos.is_some_and(|pos| drag::reaches(&ctx, pos)));
         // Another row restarts the wait.
-        if target != before.row {
+        if under != before.row {
             crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "drag rest", false, crate::contract::tooltip::DELAY);
         }
         if crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "drag rest", target.is_some(), crate::contract::tooltip::DELAY)

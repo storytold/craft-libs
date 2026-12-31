@@ -11,11 +11,11 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, Marker, PaintShape, StrokeWidth};
+use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, HandleShape, Marker, PaintShape, StrokeWidth, outline_with, steps};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::StyleCx;
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use craft_ui::style::{Flags, StyleCx};
+use egui::{CornerRadius, Pos2, Rect, Response, Stroke, Vec2};
 
 use super::grab::{AXIS_HANDLES, BlurGrab, PinReach, drag, feather_handles, iris_point, round_handle, tilt_point, turn_handle};
 use super::model::{BlurKind, BlurPin, BlurPins};
@@ -101,6 +101,10 @@ struct Held {
 
 #[derive(Clone, Default)]
 struct HeldSlot(Option<Held>);
+
+/// The frame of the last assistive technology `SetValue` request: the focus that request brings selects no pin.
+#[derive(Clone, Default)]
+struct SetValueFrame(Option<u64>);
 
 /// One mark of the pins that takes the pointer.
 struct Mark {
@@ -291,11 +295,36 @@ impl<'a> BlurPinsOverlay<'a> {
         cx.memory::<HeldSlot>().0 = held;
     }
 
+    /// An assistive technology `SetValue` request on a pin sets its amount and selects it. One during a drag is dropped.
+    /// Returns whether a request was taken.
+    fn run_set_value(cx: &mut Cx<'_, Self>, pins: &BlurPins) -> bool {
+        let asked = (0..pins.pins.len()).find_map(|index| {
+            let part = PIN.at(index as u64);
+            cx.part_if_declared(part)?;
+            Some((index, cx.intents().take_set_value_at(part)?))
+        });
+        let Some((index, amount)) = asked.filter(|_| cx.resolved.enabled && !cx.resolved.read_only) else { return false };
+        let frame = cx.ctx.cumulative_frame_nr();
+        cx.memory::<SetValueFrame>().0 = Some(frame);
+        let current = pins.pins[index].amount;
+        let clamped = amount.clamp(0.0, pins.kind.max());
+        if amount != current && clamped != current && cx.gesture().is_none() {
+            let mut next = pins.clone();
+            next.pins[index].amount = clamped;
+            next.selected = Some(index);
+            cx.set(next);
+        }
+        true
+    }
+
     /// The keys of the focused pin: selection follows the focus, the arrows move it, Delete removes it.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, view: &CanvasView, pins: &BlurPins) {
         let focused = cx.active_part().filter(|part| part.key == PIN).and_then(|part| part.index);
         // Focus arriving on a pin by a key or a request selects it; a press selects by its own rule.
-        let arrived = cx.focus_arrived_by_key().is_some_and(|part| part.key == PIN && part.index.is_some());
+        // A value request can focus a pin, and that arrival is still visible if the frame runs again.
+        let frame = cx.ctx.cumulative_frame_nr();
+        let arrived =
+            cx.memory::<SetValueFrame>().0 != Some(frame) && cx.focus_arrived_by_key().is_some_and(|part| part.key == PIN && part.index.is_some());
         let Some(index) = focused.and_then(|index| usize::try_from(index).ok()).filter(|index| *index < pins.pins.len()) else { return };
         let mut next = pins.clone();
         if arrived {
@@ -420,8 +449,11 @@ impl Component for BlurPinsOverlay<'_> {
                         .pointer_only("BlurPinsCommand::AddPin adds a pin at the middle of the bounds");
                 }
                 _ => {
+                    // A click on the ring or a handle changes nothing. The ring turns by the pointer's travel, so a long
+                    // hold may start its drag; a handle goes to the pointer, so a slow click off its middle would move it.
+                    let hold = if matches!(mark.grab, BlurGrab::Ring { .. }) { Sense::HOLD_DRAGS } else { Sense::empty() };
                     cx.part(mark.part, mark.shape)
-                        .sense(sense)
+                        .sense(sense | hold)
                         .priority(mark.priority)
                         .cursor(cursor)
                         .drag_cursor(cursor)
@@ -441,7 +473,9 @@ impl Component for BlurPinsOverlay<'_> {
         }
         self.run_pointer(cx, &space.view, &pins);
         let pins = cx.value().cloned().unwrap_or(pins);
-        self.run_keys(cx, &space.view, &pins);
+        if !Self::run_set_value(cx, &pins) {
+            self.run_keys(cx, &space.view, &pins);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -451,7 +485,7 @@ impl Component for BlurPinsOverlay<'_> {
         }
         let painter = ui.content_painter(cx);
         let draw = ui.draw();
-        let (style, view, ppp) = (&cx.style, space.view, painter.pixels_per_point());
+        let (style, reach, view, ppp) = (&cx.style, cx.style.reach, space.view, painter.pixels_per_point());
         let focused = cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == PIN).and_then(|part| part.index);
         let scene = Scene { painter: &painter, draw: &draw, view: &view, pins, style, dot: style.handle.side / 2.0 };
         for (index, pin) in pins.pins.iter().enumerate() {
@@ -462,8 +496,7 @@ impl Component for BlurPinsOverlay<'_> {
                 draw.marker(&style.marker, &Marker::hollow(centre));
             }
             if focused == Some(index as u64) {
-                let footprint =
-                    PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(2.0 * style.reach.grab)), CornerRadius::from(style.reach.grab));
+                let footprint = PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(2.0 * reach.grab)), CornerRadius::from(reach.grab));
                 painter.painter.extend(FocusRing::shapes(&style.focus, FocusKind::Halo, &footprint, ppp));
             }
         }
@@ -475,6 +508,9 @@ impl Component for BlurPinsOverlay<'_> {
         for (index, pin) in pins.pins.iter().enumerate() {
             let node = access.node(PIN.at(index as u64), Role::SLIDER);
             node.name = Name::Text(Self::name_of(cx, pins, index, pin));
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(Numeric::new(pin.amount, 0.0..=pins.kind.max()));
         }
     }
@@ -504,21 +540,30 @@ impl Scene<'_> {
         self.draw.stroke(shape, StrokeWidth::Thin, self.style.marker.halo);
     }
 
-    /// A line or outline along `shape`: the marker's ring colour over the kit's halo.
+    /// A handle reaching `radius` from `at`: round, or of the shape the look sets.
+    fn round_handle(&self, at: Pos2, radius: f32) {
+        self.handle(&self.style.handle.outline(HandleShape::Circle, at, 2.0 * radius));
+    }
+
+    /// A line or outline along `shape`: the marker's ring colour over its halo.
     fn line(&self, shape: PaintShape) {
-        self.painter.outline_in(&[shape], self.style.marker.ring.egui());
+        let marker = &self.style.marker;
+        let halo = Stroke::new(self.draw.width(StrokeWidth::Thick), marker.halo.egui());
+        let line = Stroke::new(self.draw.width(StrokeWidth::Medium), marker.ring.egui());
+        self.painter.painter.extend(outline_with(halo, line, &[shape]));
     }
 
     /// `from` to `to` as dashes of [`line`](Self::line).
     fn dashed(&self, from: Pos2, to: Pos2) {
         let length = (to - from).length();
-        let (dash, period) = (self.style.dash.max(f32::EPSILON), (self.style.dash + self.style.dash_gap).max(f32::EPSILON));
+        let dash = self.style.dash;
+        if dash.is_nan() || dash <= 0.0 {
+            return;
+        }
         let along = (to - from) / length.max(f32::EPSILON);
-        let mut start = 0.0;
-        while start < length {
+        for start in steps(0.0, length, dash + self.style.dash_gap.max(0.0)) {
             let end = (start + dash).min(length);
             self.line(PaintShape::Path(vec![from + along * start, from + along * end]));
-            start += period;
         }
     }
 }
@@ -557,14 +602,20 @@ fn selected(scene: &Scene<'_>, pin: &BlurPin, centre: Pos2) {
             .collect();
         scene.line(PaintShape::Path(outline));
         for (u, v) in AXIS_HANDLES {
-            scene.handle(&PaintShape::Circle(screen(iris_point(pins, pin, shape, u, v)), dot));
+            scene.round_handle(screen(iris_point(pins, pin, shape, u, v)), dot);
         }
         if pins.kind == BlurKind::Iris {
             let (u, v) = round_handle(shape);
-            let square = Rect::from_center_size(screen(iris_point(pins, pin, shape, u, v)), Vec2::splat(2.0 * dot));
-            scene.handle(&PaintShape::Rect(square, CornerRadius::from(style.round_corner)));
+            let at = screen(iris_point(pins, pin, shape, u, v));
+            let outline = match style.handle.shape {
+                None | Some(HandleShape::Square) => {
+                    PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(2.0 * dot)), CornerRadius::from(style.round_corner))
+                }
+                Some(own) => own.outline(at, 2.0 * dot),
+            };
+            scene.handle(&outline);
             for (u, v) in feather_handles(shape) {
-                scene.handle(&PaintShape::Circle(screen(iris_point(pins, pin, shape, u, v)), dot + style.feather_extra));
+                scene.round_handle(screen(iris_point(pins, pin, shape, u, v)), dot + style.feather_extra);
             }
         }
     }
@@ -586,7 +637,7 @@ fn selected(scene: &Scene<'_>, pin: &BlurPin, centre: Pos2) {
             }
         }
         for sign in [1.0, -1.0] {
-            scene.handle(&PaintShape::Circle(screen(turn_handle(pins, pin, band, view, &style.reach, sign)), dot + style.turn_extra));
+            scene.round_handle(screen(turn_handle(pins, pin, band, view, &style.reach, sign)), dot + style.turn_extra);
         }
     }
     let ring = style.reach.ring;

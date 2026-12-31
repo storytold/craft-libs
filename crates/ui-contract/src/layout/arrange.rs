@@ -1,6 +1,6 @@
 //! `Arrangement` and `arrange`: a custom placement of keyed children measured with `measure_in` and shown once.
 
-use crate::contract::{BodyCx, Outcome, Props, Show, ShowContainer, measure_under};
+use crate::contract::{BodyCx, Outcome, Props, Show, ShowContainer, change_kept, measure_under};
 use crate::runtime::egui::{alloc, response};
 use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
@@ -13,6 +13,9 @@ use std::hash::Hash;
 /// `Show` is not object safe, so each child sits behind this.
 trait Arranged {
     fn measure_in(&mut self, ui: &mut Ui, id: Id, proposal: Proposal) -> Vec2;
+
+    /// The child takes the changes of `env` (`Change`), before it is measured.
+    fn change(&mut self, env: &Env);
 
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response;
 }
@@ -29,6 +32,10 @@ impl<C: Show> Arranged for Child<'_, C> {
             Some(child) => measure_under(child, ui, Some(id), proposal, None),
             None => Vec2::ZERO,
         }
+    }
+
+    fn change(&mut self, env: &Env) {
+        change_kept(&mut self.child, env);
     }
 
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response {
@@ -60,6 +67,10 @@ where
         let Some(container) = self.container.take() else { return Vec2::ZERO };
         let container = self.container.insert(Props::id(container, id));
         container.measure_in(ui, proposal, &mut self.body)
+    }
+
+    fn change(&mut self, env: &Env) {
+        change_kept(&mut self.container, env);
     }
 
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response {
@@ -137,9 +148,14 @@ impl<'c> Placed<'c> {
 pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>]) -> Rect {
     let env = Env::of(ui);
     let rtl = env.direction.is_rtl();
-    let room = ui.available_rect_before_wrap();
+    let rest = ui.available_rect_before_wrap();
+    // A right-to-left probe's room is open to the left (`GridCursor::region`): the layout places from its right edge on,
+    // and the placement is mirrored about that edge.
+    let open_left = !rest.min.x.is_finite();
+    let room = if open_left { Rect::from_x_y_ranges(rest.max.x..=f32::INFINITY, rest.y_range()) } else { rest };
     let base = ui.scope_id();
     let ids: Vec<Id> = children.iter().map(|placed| (placed.id)(base)).collect();
+    children.iter_mut().for_each(|placed| placed.child.change(&env));
     let sizes: Vec<Vec2> = children.iter_mut().zip(&ids).map(|(placed, id)| placed.child.measure_in(ui, *id, Proposal::Ideal)).collect();
     let mut rects = Vec::with_capacity(sizes.len());
     // A child the layout offers less room than it measured is measured again as shown in that room.
@@ -148,7 +164,8 @@ pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>
         _ => Vec2::ZERO,
     };
     let taken = layout.place_fitting(room, &sizes, &mut fit, &mut rects);
-    let flow = if layout.mirrors() { Flow::new(room, rtl) } else { Flow::new(room, false) };
+    let about = if open_left { Rect::from_x_y_ranges(rest.max.x..=rest.max.x, rest.y_range()) } else { rest };
+    let flow = Flow::new(about, layout.mirrors() && rtl);
     for ((placed, id), rect) in children.iter_mut().zip(&ids).zip(&rects) {
         placed.response = Some(placed.child.show_at(ui, *id, flow.to_physical(*rect)));
     }

@@ -22,7 +22,7 @@ fn spread(ui: &mut Ui, group: RadioGroup<'_, u8>) -> (StoryOutput, Option<Respon
     let shown = group.show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
             Radio::new(1u8).label("Small").show(ui);
-            Row::new().show(ui, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 second = Some(Radio::new(2u8).label("Medium").show(ui));
                 Radio::new(3u8).label("Large").show(ui);
             });

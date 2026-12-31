@@ -34,6 +34,8 @@ pub struct PaintUi<'a> {
     pub(crate) id: Id,
     pub(crate) rect: Rect,
     pub(crate) record: &'a RefCell<PaintRecord>,
+    /// Button faces share their group's motion and lifetime without opening a stage of their own.
+    pub(crate) button_stage: Option<&'a crate::runtime::memory::MemoryStage>,
     /// The part results of this pass; faces read their part's state from here.
     pub(crate) results: &'a PartResults,
     pub(crate) response: &'a Response,
@@ -86,11 +88,12 @@ impl PaintUi<'_> {
     /// click only while the component is enabled and writable.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
+        let run = &*run.as_written();
         if !self.selections.contains(&part) {
             self.draw().text(rect, run);
             return;
         }
-        let (layout, at) = self.draw().place_text(rect, run);
+        let (mut layout, at, _) = self.draw().place_text(rect, run, false);
         {
             let mut record = self.record.borrow_mut();
             record.baseline.get_or_insert(at.y + layout.first_baseline);
@@ -98,7 +101,7 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
+        layout.galley = crate::primitives::text::note_painted(self.ui.ctx(), std::sync::Arc::clone(&layout.galley), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         let can_activate = self.enabled && !self.read_only;
@@ -244,9 +247,13 @@ impl PaintUi<'_> {
     /// The label step of `labelled`, with the label column `column` says.
     fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
-        self.note_shown(rect);
         let env = Env::of(self.ui);
-        let mut child = child;
+        // A change can make the child inert, so it runs before the check. It runs once: `child_with` finds it done.
+        let mut child = super::changed(child, &env);
+        if label::drops_inert(&env, id, &child) {
+            return self.child_with(id, rect, child, None, None);
+        }
+        self.note_shown(rect);
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
         let beside = side.layout == label::FieldLayout::Beside;
         // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
@@ -264,7 +271,7 @@ impl PaintUi<'_> {
                 // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
                 // the group caps narrower would put the caption over the lead.
                 let holds = !matches!(column, Column::After(_)) || side.kind == label::LabelKind::Hidden || width + 0.5 >= lead + own;
-                let fits = holds && width + gap + least <= rect.width();
+                let fits = holds && width + gap + least <= label::with_tolerance(self.ui.ctx(), rect.width());
                 match column {
                     Column::After(_) => {
                         // The label at its natural width against the child, past the lead and the column's free room.
@@ -280,6 +287,14 @@ impl PaintUi<'_> {
                             row.max.x -= skip;
                         } else {
                             row.min.x += skip;
+                        }
+                        // A child under a hidden label keeps its least width in a rect a rounding narrower.
+                        if fits && side.kind == label::LabelKind::Hidden {
+                            if env.direction.is_rtl() {
+                                row.min.x = row.min.x.min(row.max.x - least);
+                            } else {
+                                row.max.x = row.max.x.max(row.min.x + least);
+                            }
                         }
                         (false, row)
                     }
@@ -361,6 +376,7 @@ impl PaintUi<'_> {
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
         self.note_shown(rect);
+        let child = super::changed(child, self.env);
         self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 
@@ -377,7 +393,7 @@ impl PaintUi<'_> {
             alloc::child(parent, if self.node { access::with_parent(builder, self.id) } else { builder })
         });
         let ctx = kids.ctx().clone();
-        let env = super::cx::child_env(&outer, &super::cx::Under { enabled: self.enabled, size: self.size, inside });
+        let env = super::cx::child_env(&outer, &super::cx::Under { inside, ..super::cx::Under::new(self.enabled, self.size) });
         // A child shown while the owner's fade runs lies under the owner's veil, so a faded child adds none of its own.
         let env = match self.fade {
             Some(_) => {
@@ -406,13 +422,20 @@ impl PaintUi<'_> {
     /// colour through `StyleCx::host_ink` and its muted colour through `StyleCx::host_muted_ink`. It registers no id, senses nothing, opens no memory stage and
     /// fires nothing.
     pub fn face<C: Show>(&mut self, part: impl Into<PartRef>, face: C) {
-        self.face_with(part.into(), face, self.text, true);
+        self.face_with(part.into(), face, (self.text, false), true);
     }
 
     /// `face`, for a face on a fill the composite draws for that part alone (a plate over a picture): the face reads
     /// `ink` through `StyleCx::host_ink` instead of the composite's text colour.
     pub fn face_in<C: Show>(&mut self, part: impl Into<PartRef>, face: C, ink: &Stateful<StyleColor>) {
-        self.face_with(part.into(), face, Some(ink), true);
+        self.face_with(part.into(), face, (Some(ink), false), true);
+    }
+
+    /// `face_in`, for a face on a fill that replaces the panel under the whole composite (a selected row), `ink` being
+    /// the ink the composite pairs with that fill: a neutral ghost button and a disclosure draw their glyph in `ink`,
+    /// and the button's hover and pressed fills are translucent tints of it (`StyleCx::on_fill`).
+    pub fn face_on_fill<C: Show>(&mut self, part: impl Into<PartRef>, face: C, ink: &Stateful<StyleColor>) {
+        self.face_with(part.into(), face, (Some(ink), true), true);
     }
 
     /// [`face`](Self::face) painted `share` as opaque as it would be (1 paints as `face` does, 0 paints nothing): a
@@ -424,15 +447,16 @@ impl PaintUi<'_> {
         if share.is_finite() {
             self.ui.set_opacity(kept * share.clamp(0.0, 1.0));
         }
-        self.face_with(part.into(), face, self.text, false);
+        self.face_with(part.into(), face, (self.text, false), false);
         self.ui.set_opacity(kept);
     }
 
     /// Paints `face` for `part`; a `reported` face gives the part's sub-node its facts (`steps::report_parts`).
+    /// `(ink, on_fill)` is the ink the face reads and whether it is the ink of a fill under the face.
     /// The face paints under the composite's resolved size, the size `MeasureCx::face` measured it at: a composite
     /// sized apart from its scope (`ControlSize::Sm` in an `Md` scope) lays its parts out at its own size, and a face
     /// painted at the scope's size would not fit them.
-    fn face_with<C: Show>(&mut self, part: PartRef, face: C, ink: Option<&Stateful<StyleColor>>, reported: bool) {
+    fn face_with<C: Show>(&mut self, part: PartRef, face: C, (ink, on_fill): (Option<&Stateful<StyleColor>>, bool), reported: bool) {
         let Some(result) = self.results.get(&(part.key, part.index)) else {
             debug_assert!(false, "face for a part `parts` did not declare");
             return;
@@ -445,14 +469,17 @@ impl PaintUi<'_> {
             sized = self.env.derive_local(|scoped| scoped.size = size);
             &sized
         };
+        let face = super::changed(face, env);
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
             id: self.id,
+            button_stage: self.button_stage,
             result,
             focus,
             response: self.response,
             ink,
             muted: self.muted,
+            on_fill,
             flags: self.flags,
             on_look: self.on_look,
             enabled: self.enabled,

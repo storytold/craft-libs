@@ -1,6 +1,9 @@
-//! A primary press on a standalone toggle can set the other toggles of its layout as it sweeps.
+//! A primary press on a standalone toggle can set the other toggles of its group as it sweeps.
+//! The group is the toggles of one layout and its labeled rows, or those under a container with `toggle_sweep`,
+//! with nested containers with headers or their own `toggle_sweep`, collection rows and a popup, dialog or window
+//! opened inside keeping their own.
 //!
-//! A drag from a toggle that crosses no other toggle of its layout and does not end on the toggle itself is not a sweep:
+//! A drag from a toggle that crosses no other toggle of its group and does not end on the toggle itself is not a sweep:
 //! it cancels, as a press released outside a control does, and the pressed toggle keeps its value. Only a toggle that
 //! takes the sweep in the pass the drag reaches it counts as crossed: one that pass disables, hides, moves or leaves out
 //! takes nothing, so the press stays one released outside the control.
@@ -8,7 +11,7 @@
 use std::sync::Arc;
 
 use craft_behavior::{PointerButton, PointerEvent, PressPhase, PressStart};
-use egui::{Context, Id, IdSet, Pos2, Rect};
+use egui::{Context, Id, IdSet, Pos2, Rect, Vec2};
 
 use crate::runtime::egui::{areas, pass, sizing};
 use crate::runtime::frame::{PerViewport, Stored};
@@ -243,6 +246,48 @@ pub(crate) struct ToggleTarget {
     pub visible: Rect,
     pub enabled: bool,
     pub press: PressPhase,
+}
+
+/// A standalone toggle a memoized view's run showed, and where: what tells whether a sweep needs the view to run.
+#[derive(Clone, Copy)]
+pub(crate) struct SweptToggle {
+    pub id: Id,
+    pub group: Id,
+    pub layer: areas::Layer,
+    /// Its whole rect grown by its paint outset, which `ToggleTarget::visible` is a part of: the clip can show more of
+    /// it when the view replays than when it ran. A path that crosses only a hidden part runs the view, which takes
+    /// nothing then.
+    pub rect: Rect,
+}
+
+/// Whether a drag of this pass sweeps one of `toggles`, shown `offset` away from their kept places, so it must run to
+/// take the sweep: the toggle the drag began on, or one of its group that the pointer's path in this pass crosses and
+/// that has not taken it. A pass without motion crosses none.
+pub(crate) fn reaches(ctx: &Context, toggles: &[SweptToggle], offset: Vec2) -> bool {
+    if toggles.is_empty() {
+        return false;
+    }
+    let viewport = pass::current_viewport(ctx);
+    let pass = pointer::pass_of(ctx);
+    let input = pointer::pass_pointer(ctx);
+    let cancelled = pointer::cancel_of_pass(ctx).is_some();
+    let mut owned = false;
+    let mut waiting = Vec::new();
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        record.advance(pass, &input, cancelled);
+        let running = record.sweep.as_ref().map(|sweep| (sweep, &record.path));
+        let finished = record.completed.as_ref().map(|finished| (&finished.sweep, &finished.path));
+        for (sweep, path) in running.into_iter().chain(finished).filter(|(sweep, _)| sweep.travel.dragging) {
+            for toggle in toggles.iter().filter(|toggle| toggle.group == sweep.group) {
+                owned |= toggle.id == sweep.owner;
+                if !path.is_empty() && !sweep.visited.contains(&toggle.id) {
+                    waiting.push((*toggle, Arc::clone(path)));
+                }
+            }
+        }
+    });
+    // Read outside the record, as `value` does.
+    owned || waiting.iter().any(|(toggle, path)| crosses_visible(ctx, toggle.layer, toggle.rect.translate(offset), path))
 }
 
 pub(crate) fn value(ctx: &Context, target: ToggleTarget, group: Id, on: Option<bool>) -> Option<bool> {

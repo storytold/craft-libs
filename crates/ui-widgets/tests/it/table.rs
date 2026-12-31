@@ -372,6 +372,92 @@ fn a_header_menu_too_tall_for_either_side_of_its_point_covers_it_and_shows_every
     }
 }
 
+/// A body that gets shorter around a table scrolls the focused header cell back into view, also where it showed only
+/// the top of the table before. Regression: the table took the request and the cell stayed out of view.
+#[trial]
+fn a_shorter_scrolling_body_reveals_the_focused_header_cell() {
+    use craft_ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::testing::layout::Block;
+    use egui::{Id, Vec2};
+
+    for partly in [false, true] {
+        let (owner, table) = (Id::unique("scrolling body"), Id::unique("table"));
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 240.0)).show(ui);
+                let columns = vec![
+                    ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)).sortable(),
+                    ColumnSpec::new(SIZE, "Size", ColumnWidth::fill(1.0)).sortable(),
+                ];
+                let source = keyed(&[0_usize, 1, 2], |key: &usize| *key);
+                Table::new("Files", columns)
+                    .id(table)
+                    .natural_height(true)
+                    .show_items(ui, &source, &mut |key, icx| ListRow::new(format!("File {key}")).cells(icx.cells()));
+                Block::new(Vec2::new(100.0, 450.0)).show(ui);
+            });
+        });
+        let tall = 450.0;
+        fixture.room(Vec2::new(400.0, tall)).settle();
+        // Tab enters the rows; Shift+Tab goes back to the header row.
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::SHIFT).settle();
+        let focused = fixture.focused_stop();
+        assert!(focused.is_some_and(|(id, part)| id == table && part.is_some()), "a header cell has the focus: {focused:?}");
+        let cell = fixture.by_label("Name").expect("the header cell").rect;
+        let last = fixture.by_label("File 2").expect("the last row").rect;
+        assert!(last.bottom() <= tall, "the table starts wholly in view");
+        if partly {
+            fixture.room(Vec2::new(400.0, cell.bottom() + 4.0)).settle();
+        }
+        assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0, "partly {partly}: the cell is in view");
+
+        let short = cell.top() - 40.0;
+        fixture.room(Vec2::new(400.0, short)).settle();
+        let (offset, expected) = (scroll_position(fixture.ctx(), owner).y, f64::from(cell.bottom() - short));
+        assert!((offset - expected).abs() <= 1.0, "partly {partly}: the body scrolls {offset}, not {expected}");
+        assert_eq!(fixture.focused_stop(), focused);
+    }
+}
+
+/// A body that gets shorter and narrower scrolls to no header cell that the narrower table cannot show: a table as tall
+/// as its rows does not scroll its columns sideways.
+#[trial]
+fn a_narrower_body_scrolls_to_no_header_cell_the_table_cuts_off() {
+    use craft_ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::testing::layout::Block;
+    use egui::{Id, Vec2};
+
+    for (width, scrolls) in [(500.0, true), (200.0, false)] {
+        let (owner, table) = (Id::unique("scrolling body"), Id::unique("table"));
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 240.0)).show(ui);
+                let column = |key, header| ColumnSpec::new(key, header, ColumnWidth::Fixed(200.0)).sortable();
+                let source = keyed(&[0_usize, 1, 2], |key: &usize| *key);
+                let files = Table::new("Files", vec![column(NAME, "Name"), column(SIZE, "Size")]).id(table).natural_height(true);
+                files.show_items(ui, &source, &mut |key, icx| ListRow::new(format!("File {key}")).cells(icx.cells()));
+                Block::new(Vec2::new(100.0, 450.0)).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(500.0, 450.0)).settle();
+        // Tab enters the rows; Shift+Tab goes back to the header row, on its first column.
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::SHIFT).key(Key::ArrowRight, Modifiers::NONE).settle();
+        let focused = fixture.focused_stop();
+        assert!(focused.is_some_and(|(id, part)| id == table && part.is_some()), "a header cell has the focus: {focused:?}");
+        let cell = fixture.by_label("Size").expect("the header cell").rect;
+        assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
+
+        let short = cell.top() - 40.0;
+        fixture.room(Vec2::new(width, short)).settle();
+        let offset = scroll_position(fixture.ctx(), owner).y;
+        let expected = if scrolls { f64::from(cell.bottom() - short) } else { 0.0 };
+        assert!((offset - expected).abs() <= 1.0, "{width} wide: the body scrolls {offset}, not {expected}");
+        assert_eq!(fixture.focused_stop(), focused);
+    }
+}
+
 /// Ctrl or Cmd with Right on a focused movable header moves its column one place on; Right alone moves the focus.
 /// macOS makes Cmd+Right a move to the line's end, which the header reads the same.
 #[trial]
@@ -1010,4 +1096,23 @@ fn a_saved_column_width_round_trips_with_a_chip_strip() {
     assert!((width - dragged.width()).abs() < 0.5, "the saved width is the width the column shows: {width} {dragged:?}");
     let reopened = chip_table(LabelChips::Strip, saved.clone());
     assert!((column_rect(&reopened, "Name").width() - width).abs() < 0.5, "a table opened with the saved layout shows the same width");
+}
+
+/// A column header given a tip is hinted with it, as every other tipped control is, so an agent reading the tree
+/// finds the header explained (the Plugins window's columns).
+#[trial]
+fn a_tipped_column_header_is_hinted() {
+    const TIP: &str = "The plugin's maker";
+    let mut fixture = Fixture::new(|ui| {
+        let columns =
+            vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)).tip(TIP), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0))];
+        let source = keyed(&[0_usize, 1], |key: &usize| *key);
+        Table::new("Plugins", columns).show_items(ui, &source, &mut |key, icx| ListRow::new(format!("Plugin {key}")).cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let tree = fixture.tree();
+    let name = fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| tree.name_of(cell.node) == Some("Name")).expect("the Name header").node;
+    assert!(tree.hinted(name), "the tipped header is hinted");
+    let described = tree.description_of(name).map(str::to_owned);
+    assert!(described.as_deref().is_some_and(|text| text.contains(TIP)), "its hint is the column's tip: {described:?}");
 }

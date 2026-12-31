@@ -532,6 +532,28 @@ fn a_cancel_that_empties_a_saved_value_reruns_its_readers_only_when_it_stays_emp
     }
 }
 
+/// Another component that reads the saved value earlier in the pass shows the restored one in the frame a cancel restores
+/// it, also when the component is read-only by then.
+#[trial]
+fn a_cancel_that_restores_a_saved_value_reruns_its_readers() {
+    for read_only in [false, true] {
+        let mut frames = Frames::new();
+        let mut last = None;
+        for (ops, read_only) in [(&[Op::Set(1)][..], false), (&[Op::Propose(5)], false), (&[], false), (&[Op::Cancel], read_only)] {
+            // A rerun pass queues no second edit.
+            let mut ops = Some(ops);
+            frames.frame(vec![], |ui| {
+                let (painted, began) = (Cell::new(None), Cell::new(None));
+                let setter = |ops| Setter { common: Common::new(), value: Bind::kept().saved(SAVED), ops, painted: &painted, began: &began };
+                setter(&[]).id_salt("reader").show(ui);
+                last = painted.take();
+                setter(ops.take().unwrap_or(&[])).id_salt("setter").read_only(read_only).show(ui);
+            });
+        }
+        assert_eq!(last, Some(Some(1)), "read_only: {read_only}");
+    }
+}
+
 /// A gesture canceled back to its start after a refused `set`, with no proposal, replaces no value, so the refusal stays.
 #[trial]
 fn a_canceled_gesture_after_a_refused_set_keeps_the_refusal() {
@@ -644,6 +666,34 @@ fn an_adopted_commit_over_a_value_the_update_set_clears_the_refusal() {
         assert_eq!(out.events.committed(), Some(&1), "the adopted commit lands the gesture's start");
         assert_eq!(out.shown, Some(Mixed::Same(Arc::new(1))), "the response shows the committed value");
         assert_eq!(matches!(out.validity, Validity::Refuse(_)), refused, "only a commit that changed the value replaces the refusal");
+    }
+}
+
+/// A child's `set` ends the gesture the component adopted from it. The child's later proposals run in a new gesture, which
+/// starts from what the `set` left, also when the component's binding refused it, and the child's commit ends that one.
+#[trial]
+fn a_childs_proposal_after_its_set_runs_in_a_new_gesture() {
+    // A refused `set` leaves the last proposal.
+    for (set, left) in [(3, 3), (REFUSED, 2)] {
+        let mut frames = Frames::new();
+        let pass = |frames: &mut Frames, ops: &[Op]| -> Vec<EditEvent<u8>> { adopting_pass(frames, &[], ops).events.iter().cloned().collect() };
+        let events = pass(&mut frames, &[Op::Begin, Op::Propose(2)]);
+        let [EditEvent::Begin { id: first, .. }, EditEvent::Update { .. }] = events.as_slice() else { panic!("the adopted gesture: {events:?}") };
+        let mut events = pass(&mut frames, &[Op::Set(set), Op::Propose(5)]);
+        if set != REFUSED {
+            let sent = events.remove(0);
+            assert!(matches!(sent, EditEvent::Set { after: 3, .. }), "the set reaches the app: {sent:?}");
+        }
+        let [EditEvent::Begin { id, before, .. }, EditEvent::Update { id: updated, value: 5, .. }] = events.as_slice() else {
+            panic!("set {set}: a gesture opens for the proposal: {events:?}")
+        };
+        assert_ne!(id, first, "set {set}: the ended gesture does not go on");
+        assert_eq!((updated, before), (id, &Mixed::Same(left)), "set {set}: the proposal is the new gesture's");
+        let events = pass(&mut frames, &[Op::Propose(2)]);
+        assert!(matches!(events.as_slice(), [EditEvent::Update { id: at, value: 2, .. }] if at == id), "set {set}: it goes on: {events:?}");
+        let events = pass(&mut frames, &[Op::Commit]);
+        let [EditEvent::Commit { id: ended, before, after: 2, .. }] = events.as_slice() else { panic!("set {set}: one commit: {events:?}") };
+        assert_eq!((ended, before), (id, &Mixed::Same(left)), "set {set}: the commit ends the new gesture");
     }
 }
 

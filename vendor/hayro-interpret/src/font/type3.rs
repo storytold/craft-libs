@@ -2,7 +2,7 @@ use crate::CMapResolverFn;
 use crate::context::{
     Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, hold_content,
 };
-use crate::device::Device;
+use crate::device::{Device, TextShow};
 use crate::font::glyph_simulator::GlyphSimulator;
 use crate::font::true_type::{Width, read_encoding, read_widths};
 use crate::font::{
@@ -265,6 +265,12 @@ impl<'a> Type3<'a> {
             return None;
         }
         let mut state = glyph.state.clone();
+        let text = TextLook {
+            soft_mask: state.graphics_state.soft_mask.clone(),
+            blend_mode: state.graphics_state.blend_mode,
+            alpha_is_shape: state.graphics_state.alpha_is_shape,
+            is_clear: state.graphics_state.non_stroke_alpha == 0.0,
+        };
         let root_transform =
             transform * glyph_transform * self.matrix * Affine::scale(UNITS_PER_EM as f64);
         state.ctm = root_transform;
@@ -317,7 +323,8 @@ impl<'a> Type3<'a> {
         );
 
         if is_shape_glyph {
-            let mut device = Type3ShapeGlyphDevice::new(device, paint.clone());
+            context.inherits_type3_soft_mask = true;
+            let mut device = Type3ShapeGlyphDevice::new(device, paint.clone(), text);
             interpret(iter, &resources, &mut context, &mut device);
         } else {
             interpret(iter, &resources, &mut context, device);
@@ -333,24 +340,66 @@ impl CacheKey for Type3<'_> {
     }
 }
 
+/// Craft patch (image masks and the soft mask): what an uncolored glyph takes from the graphics state
+/// of the text, besides its paint.
+struct TextLook<'a> {
+    soft_mask: Option<SoftMask<'a>>,
+    blend_mode: BlendMode,
+    alpha_is_shape: bool,
+    /// Whether the fill opacity (`ca`) is 0.
+    is_clear: bool,
+}
+
 struct Type3ShapeGlyphDevice<'a, 'b, T: Device<'a>> {
     inner: &'b mut T,
     paint: Paint<'a>,
+    text: TextLook<'a>,
+    group_fill_stroke: bool,
+    /// Whether a fill-and-stroke group, which has the soft mask, is open.
+    in_fill_stroke_group: bool,
+    /// For each transparency group of the glyph that is open, whether the device has it.
+    groups: Vec<bool>,
+    /// Inside the group that has the opacity of the text: the paint without it.
+    group_paint: Option<Paint<'a>>,
 }
 
 impl<'a, 'b, T: Device<'a>> Type3ShapeGlyphDevice<'a, 'b, T> {
-    pub(crate) fn new(device: &'b mut T, paint: Paint<'a>) -> Self {
+    fn new(device: &'b mut T, paint: Paint<'a>, text: TextLook<'a>) -> Self {
+        let group_fill_stroke = !text.alpha_is_shape
+            && !device.collects_type3_glyph_shapes()
+            && !device.in_knockout_group();
         Self {
             inner: device,
             paint,
+            text,
+            group_fill_stroke,
+            in_fill_stroke_group: false,
+            groups: vec![],
+            group_paint: None,
+        }
+    }
+
+    /// The paint at full opacity, and its opacity.
+    fn paint_and_opacity(&self) -> (Paint<'a>, f32) {
+        match &self.paint {
+            // A color can also be transparent because there is nothing to paint (see `Color::opaque`).
+            Paint::Color(color) if self.text.is_clear => (Paint::Color(color.clone().with_opacity(1.0)), color.opacity()),
+            Paint::Color(color) => (Paint::Color(color.clone().opaque()), color.opacity()),
+            Paint::Pattern(pattern) => {
+                (Paint::Pattern(Box::new(pattern.as_ref().clone().without_opacity())), pattern.opacity())
+            }
         }
     }
 }
 
 // Only filling, stroking of paths and stencil masks are allowed.
 impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
-    fn set_soft_mask(&mut self, m: Option<SoftMask<'a>>) {
-        self.inner.set_soft_mask(m);
+    /// Craft patch (image masks and the soft mask): the soft mask of the text stays in effect, except in
+    /// a group that has it.
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {
+        let grouped = self.in_fill_stroke_group || self.group_paint.is_some();
+        let mask = if grouped { None } else { self.text.soft_mask.clone() };
+        self.inner.set_soft_mask(mask);
     }
 
     fn draw_path(
@@ -360,15 +409,55 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
         _: &Paint<'_>,
         draw_mode: &PathDrawMode,
     ) {
-        self.inner
-            .draw_path(path, transform, &self.paint, draw_mode);
+        let paint = self.group_paint.as_ref().unwrap_or(&self.paint);
+        self.inner.draw_path(path, transform, paint, draw_mode);
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
         self.inner.push_clip_path(clip_path);
     }
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    /// Craft patch (image masks and the soft mask): the group of a form or a stencil has the opacity,
+    /// the soft mask and the blend mode of the text, whatever the procedure sets. What is drawn in it
+    /// has none of them, so that they apply once where its parts overlap, and are part of the shape of a
+    /// stencil only with `AIS`. A group in which they have no effect is left out.
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {
+        let (paint, opacity) = self.paint_and_opacity();
+        let is_plain = opacity >= 1.0
+            && self.text.soft_mask.is_none()
+            && self.text.blend_mode == BlendMode::Normal
+            && !self.inner.in_knockout_group();
+        let has_group = !is_plain && self.group_paint.is_none() && !self.inner.collects_type3_glyph_shapes();
+        self.groups.push(has_group);
+        if has_group {
+            self.group_paint = Some(paint);
+            self.inner.set_alpha_is_shape(self.text.alpha_is_shape);
+            self.inner.push_transparency_group(opacity, self.text.soft_mask.clone(), self.text.blend_mode);
+            self.inner.set_soft_mask(None);
+            self.inner.set_blend_mode(BlendMode::Normal);
+        }
+    }
+
+    /// Craft patch (text operators): text in the procedure is grouped where a path in it is.
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        self.group_fill_stroke && self.group_paint.is_none() && self.inner.groups_text_fill_and_stroke()
+    }
+
+    fn push_fill_stroke_group(&mut self, _: Option<SoftMask<'a>>, _: BlendMode) {
+        // Keep the glyph's inherited paint atomic when one operator paints it twice.
+        // When alpha is coverage, preserve the partial replacement of the fill by the stroke.
+        if self.group_fill_stroke && self.group_paint.is_none() {
+            self.in_fill_stroke_group = true;
+            self.inner.set_soft_mask(None);
+            self.inner.push_fill_stroke_group(self.text.soft_mask.clone(), self.text.blend_mode);
+        }
+    }
+
+    fn pop_fill_stroke_group(&mut self) {
+        if std::mem::take(&mut self.in_fill_stroke_group) {
+            self.inner.pop_fill_stroke_group();
+        }
+    }
 
     fn draw_glyph(
         &mut self,
@@ -382,15 +471,39 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
             .draw_glyph(g, transform, glyph_transform, p, draw_mode);
     }
 
+    // Craft patch (text operators): text in the procedure is the inner device's to group too.
+    fn begin_text_object(&mut self) {
+        self.inner.begin_text_object();
+    }
+
+    fn end_text_object(&mut self) {
+        self.inner.end_text_object();
+    }
+
+    fn begin_text_show(&mut self, show: TextShow) {
+        self.inner.begin_text_show(show);
+    }
+
+    fn end_text_show(&mut self) {
+        self.inner.end_text_show();
+    }
+
     fn pop_clip_path(&mut self) {
         self.inner.pop_clip_path();
     }
 
-    fn pop_transparency_group(&mut self) {}
+    fn pop_transparency_group(&mut self) {
+        if self.groups.pop() == Some(true) {
+            self.group_paint = None;
+            self.inner.pop_transparency_group();
+            self.inner.set_soft_mask(self.text.soft_mask.clone());
+            self.inner.set_blend_mode(self.text.blend_mode);
+        }
+    }
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
         if let Image::Stencil(mut s) = image {
-            s.paint = self.paint.clone();
+            s.paint = self.group_paint.as_ref().unwrap_or(&self.paint).clone();
             self.inner.draw_image(Image::Stencil(s), transform);
         }
     }
