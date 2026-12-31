@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressCancel,
-    PressPhase, PressState, SelectionChange, Sense,
+    Cursor, CursorBadge, CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef,
+    PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Rgba, ensure_contrast, non_text_contrast_min, over};
@@ -20,7 +20,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{DataColor, Flags, ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2, pos2, vec2};
 
-use super::clips::{LineOwner, context_menu};
+use super::clips::{LineOwner, context_menu, pen_pointer};
 use super::keyframes::{KeyframeInterpolation, keyframe_icon};
 use super::view::TimeAxis;
 use crate::model::{ClipId, TrackId, ValueBend, ValueKey, ValueLineInfo};
@@ -697,7 +697,7 @@ impl<'a> ValueLine<'a> {
             hinted(cx.part(band, self.band), hint)
                 .sense(Sense::CLICK)
                 .priority(LINE_PRIORITY)
-                .cursor(CursorIcon::Crosshair)
+                .cursor(pen_pointer(Some(CursorBadge::Add)))
                 .pointer_only("the host's keyframe commands add a key without the pointer");
         }
         if let Some(surface) = self.surface(axis) {
@@ -710,7 +710,8 @@ impl<'a> ValueLine<'a> {
         } else if self.tool == ValueTool::Edit {
             let points = self.screen_points(axis);
             if !points.is_empty() {
-                let cursor = if adding { CursorIcon::Crosshair } else { CursorIcon::ResizeVertical };
+                // where a click adds a key, the pen with a plus
+                let cursor = if adding { pen_pointer(Some(CursorBadge::Add)) } else { Cursor::System(CursorIcon::ResizeVertical) };
                 // No context click: a secondary click on the line reaches the clip body under it. The line stacks over
                 // its own band, which shares its rank: a press on the line drags the level, one off it adds a key.
                 hinted(cx.part(self.line_part(), HitShape::polyline(points, false)), hint)

@@ -8512,6 +8512,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-timeline: the Pen tool has its own pointer
+
+- With the Pen tool the timeline shows the pen pointer over clips, and the pen with a plus where a click on a value
+  line adds a key, in place of no pointer or a plain crosshair.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

@@ -13,8 +13,8 @@ use std::sync::Arc;
 pub(crate) mod stories;
 
 use craft_behavior::{
-    Axis, Cursor, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey,
-    PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
+    Axis, Cursor, CursorBadge, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed,
+    PaintedCursor, PartKey, PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_theme::{Mode, Opacity, Rgba, Variant};
 use craft_ui::contract::{
@@ -22,7 +22,7 @@ use craft_ui::contract::{
     Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
-use craft_ui::primitives::{ContentPainterCx, DataWidth, Draw, PaintShape, StrokeWidth, TextRun, steps};
+use craft_ui::primitives::{ContentPainterCx, DataWidth, Draw, PaintShape, StrokeWidth, TextRun, ToolIcon, steps};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
@@ -205,17 +205,25 @@ impl TimelineTool {
         }
     }
 
-    /// The cursor over a clip body; on a locked track the Selection tool shows it refuses.
-    fn body_cursor(self, locked: bool) -> Option<CursorIcon> {
+    /// The cursor over a clip body; on a locked track the Selection tool shows it refuses, and the Pen, which adds
+    /// nothing there, shows none.
+    fn body_cursor(self, locked: bool) -> Option<Cursor> {
         match self {
-            TimelineTool::Selection if locked => Some(CursorIcon::NotAllowed),
-            TimelineTool::Razor => Some(CursorIcon::Crosshair),
-            TimelineTool::Slip | TimelineTool::Slide => Some(CursorIcon::ResizeHorizontal),
-            TimelineTool::Hand => Some(CursorIcon::Grab),
-            TimelineTool::Zoom => Some(CursorIcon::ZoomIn),
+            TimelineTool::Selection if locked => Some(CursorIcon::NotAllowed.into()),
+            TimelineTool::Razor => Some(CursorIcon::Crosshair.into()),
+            TimelineTool::Slip | TimelineTool::Slide => Some(CursorIcon::ResizeHorizontal.into()),
+            TimelineTool::Hand => Some(CursorIcon::Grab.into()),
+            TimelineTool::Zoom => Some(CursorIcon::ZoomIn.into()),
+            TimelineTool::Pen if !locked => Some(pen_pointer(None)),
             _ => None,
         }
     }
+}
+
+/// The pen's pointer, as the drawing tools' Pen shows it: its nib's tip on the pointer, with `badge` beside it.
+pub(super) fn pen_pointer(badge: Option<CursorBadge>) -> Cursor {
+    // The nib's tip is the bottom left of the icon's 24-unit box.
+    PaintedCursor::tool(ToolIcon::Pen.icon(), egui::vec2(0.0, 24.0), badge).into()
 }
 
 /// What a secondary click asked about, resolved transition, key, edge, body, then gap. The lane builds it, and the
@@ -1587,7 +1595,9 @@ impl<'a> ClipLane<'a> {
                 .sense(Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK)
                 .priority(BACKDROP_PRIORITY)
                 .pointer_only("the clips' own keys and the selection commands pick without the pointer");
-            if let Some(cursor) = self.tool.body_cursor(false).filter(|_| matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom)) {
+            if let Some(cursor) =
+                self.tool.body_cursor(false).filter(|_| matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom | TimelineTool::Pen))
+            {
                 backdrop.cursor(cursor);
             } else if let Some(cursor) = &self.backdrop_cursor {
                 backdrop.cursor(cursor.clone());
