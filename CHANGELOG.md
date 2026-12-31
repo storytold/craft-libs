@@ -13,6 +13,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A repository with a `design/test-lint.toml` records the sites it has with
   `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
 
+### craft-problem-report: the text of a problem report
+
+- The new crate `craft-problem-report` makes one text of a summary, sections, histories, crash entries and logs, for each
+  app's Help menu. `FinishedReport::copy_text` has at most 60,000 characters and `file_text` at most 4 MiB. The text says
+  what was left out.
+- `Masks` replaces the home folder, folder and file names, the names of the user and the computer, names that the app
+  gives, web, e-mail and network addresses, keys, text in quotes and the names of devices. Earlier logs keep source
+  locations in backtraces and built-in known words in quotes. `ReportText::masked` tells where a mask was written.
+- `Log::read` and `Log::read_earlier` keep up to the first 64 KiB of a long log and the last 1 MiB or 256 KiB, respectively.
+  `Log::from_text` takes the whole text.
+- `FinishedReport::issue` fills in a new GitHub issue for signed-in and signed-out readers. It puts the description first,
+  followed by the kind, answers and up to 900 characters of whole summary fact lines. To fit the address, it drops summary
+  lines from the end before cutting the description.
+- `write_new` writes the report file and never replaces a file.
+- In `craft` the features are `problem-report` and `problem-report-diagnostics`. An app that passes a snapshot to
+  `Section::computer` also enables `platform-diagnostics`, which has the snapshot.
+
+### craft-pathops: segments that a cut leaves whole keep their points and handles
+
+- `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut
+  from the path as it is, and an anchor between two such segments keeps its kind. Before, the handles were calculated
+  again and could differ in their last digits, or overflow when they were extremely far away, and a corner anchor whose
+  handles are in line became smooth. An end of the result still moves onto the cut point or stop beside it.
+- The Pathfinder's Outline, `divide_dashes`, slicing a parametric shape, and the step that cuts the two edges for a
+  shared-edge merge all keep the original handles on uncut segments.
+
 ### craft-ui, craft-ipc, craft-platform, craft-control: the `ui-snapshot` feature builds alone, and process names on Linux need not be UTF-8
 
 - `ui-snapshot` of `craft`, and `snapshot` of `craft-ui`, compile without `suite` of `craft-ui`. Before, the build failed.
@@ -29,6 +55,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A thumb, or an end of a zoom bar's thumb, that is dragged past a limit waits there until the pointer is back at the
   place where it held the thumb. Before, it moved back as soon as the pointer turned around. A view that the app moves
   during the drag is kept, and the drag goes on from it.
+
+### craft-image-codecs: JPEG XL export writes readable files for grain beside blank areas
+
+- A picture with film grain, a photo or a hatch beside a large blank area could be exported to a JPEG XL file that did
+  not open, and the export reported success. New exports open with the pixels that were exported. A damaged file from an
+  earlier version stays damaged: export the picture again.
+- The crate pins `zune-jpegxl` 0.5.3, which needs `zune-core` 0.5.4. An app that takes this version updates both in its
+  `Cargo.lock`. No public item changes.
 
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
