@@ -8,9 +8,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `SwatchPair::preset_button(label, colors)` adds a button after the Default one, for a fixed pair of colors beside the
   document's own defaults, such as a white fill and a black stroke. Its glyph shows the colors, and
-  `SwatchPairOutput::preset` reports a press. A pair has no such button by default, and the wells keep their place with
-  it. Where the row is too narrow for all the buttons, they share its width.
+  `SwatchPairOutput::preset` reports a press. A pair has no such button by default. In a pair with a Default or Swap
+  button the wells keep their place when it is added.
 - `ColorPanel::preset_button` shows the same button in the `FillStroke` layout.
+- Where the row over the wells is too narrow for its buttons, they share its width. Before, a Default and a Swap button
+  that an app had enlarged past half the pair's width overlapped.
 
 ### craft-ipc, craft-win32: a closed connection is noticed on Windows
 

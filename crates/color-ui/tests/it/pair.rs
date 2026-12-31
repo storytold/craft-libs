@@ -188,13 +188,20 @@ fn the_default_button_shows_the_hosts_colors_and_still_activates() {
     assert!(activated.get(), "the default button still reports its command");
 }
 
-/// A pair with a preset button, in a room `width` wide. `clicked` gets the default and preset presses reported.
-fn preset_pair(width: f32, with_default: bool, with_preset: bool, clicked: &Rc<Cell<[bool; 2]>>) -> Fixture {
+/// The presses of the default, preset and swap buttons that a pair reported.
+type Presses = Rc<Cell<[bool; 3]>>;
+
+/// A pair in a room `width` wide, with the default, preset and swap buttons that `buttons` asks for.
+fn preset_pair(width: f32, buttons: [bool; 3], clicked: &Presses) -> Fixture {
     let clicked = Rc::clone(clicked);
     Fixture::new(move |ui| {
         let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(0.2, 0.6, 0.4))];
         ui.allocate_ui(vec2(width, 200.0), |ui| {
-            let mut pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).swap_button("Swap");
+            let mut pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary));
+            let [with_default, with_preset, with_swap] = buttons;
+            if with_swap {
+                pair = pair.swap_button("Swap");
+            }
             if with_default {
                 pair = pair.default_button("Default").default_button_colors([None, Some(Srgba::rgb(0.9, 0.1, 0.3))]);
             }
@@ -203,8 +210,8 @@ fn preset_pair(width: f32, with_default: bool, with_preset: bool, clicked: &Rc<C
             }
             // `drags` makes a pair of another type, which keeps the button.
             let out = pair.drags([Some(1u8), None]).popover(false).fill_width(true).show(ui);
-            let [defaults, preset] = clicked.get();
-            clicked.set([defaults || out.defaults, preset || out.preset]);
+            let [defaults, preset, swap] = clicked.get();
+            clicked.set([defaults || out.defaults, preset || out.preset, swap || out.swap]);
         });
     })
 }
@@ -216,12 +223,12 @@ fn a_preset_button_stands_after_the_default_one_and_moves_no_well() {
     let full = pair_in(200.0, 1.0).0.width();
     for direction in [Direction::Ltr, Direction::Rtl] {
         for width in [full * 0.6, full, full * 2.0] {
-            let shown = |with_preset: bool, clicked: &Rc<Cell<[bool; 2]>>| {
-                let mut fixture = preset_pair(width, true, with_preset, clicked);
+            let shown = |with_preset: bool, clicked: &Presses| {
+                let mut fixture = preset_pair(width, [true, with_preset, true], clicked);
                 fixture.direction(direction).room(vec2(200.0, 200.0)).settle();
                 fixture
             };
-            let clicked = Rc::default();
+            let clicked = Presses::default();
             let without = shown(false, &clicked);
             assert!(without.by_label("Plain").is_none(), "no preset button unless the host asks for one");
             let mut fixture = shown(true, &clicked);
@@ -235,40 +242,75 @@ fn a_preset_button_stands_after_the_default_one_and_moves_no_well() {
                 assert!(button.is_positive() && pair.expand(0.01).contains_rect(button), "{direction:?} at {width}: {button:?} is in {pair:?}");
             }
 
-            let white = fixture.frame_clipped_shapes().iter().any(|(_, shape)| match shape {
-                egui::Shape::Rect(rect) => rect.fill == egui::Color32::WHITE && preset.contains_rect(rect.rect),
-                _ => false,
-            });
-            assert!(white, "{direction:?} at {width}: the preset's front color is drawn inside its button");
-            fixture.click_at(preset.center()).settle();
-            assert_eq!(clicked.get(), [false, true], "{direction:?} at {width}: a press on the preset is the preset's only");
+            for color in [egui::Color32::WHITE, egui::Color32::BLACK] {
+                let drawn = fixture.frame_clipped_shapes().iter().any(|(clip, shape)| match shape {
+                    egui::Shape::Rect(rect) => rect.fill == color && preset.contains_rect(rect.rect) && rect.rect.intersect(*clip).is_positive(),
+                    _ => false,
+                });
+                assert!(drawn, "{direction:?} at {width}: the preset's {color:?} is drawn inside its button");
+            }
+            assert_eq!(clicked.get(), [false; 3], "{direction:?} at {width}: nothing is reported before a press");
+            for (button, pressed) in [(default, [true, false, false]), (preset, [false, true, false]), (swap, [false, false, true])] {
+                clicked.set([false; 3]);
+                fixture.click_at(button.center()).settle();
+                assert_eq!(clicked.get(), pressed, "{direction:?} at {width}: a press is its own button's only");
+            }
         }
     }
 }
 
-/// Without a default button the preset button stands at the start of the row, in the default one's place.
+/// Without a default button the preset button stands at the start of the row over the wells, with or without a swap
+/// button.
 #[trial]
-fn a_preset_button_alone_stands_at_the_start() {
-    let clicked = Rc::default();
-    let mut fixture = preset_pair(60.0, false, true, &clicked);
+fn a_preset_button_without_a_default_one_stands_at_the_start() {
+    for with_swap in [false, true] {
+        let clicked = Presses::default();
+        let mut fixture = preset_pair(60.0, [false, true, with_swap], &clicked);
+        fixture.room(vec2(200.0, 200.0)).settle();
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+        let (pair, preset, fill) = (rect("Fill and Stroke"), rect("Plain"), rect("Fill"));
+        assert_eq!(preset.left(), pair.left(), "swap {with_swap}: the preset is at the pair's start");
+        assert!(preset.top() >= pair.top() && preset.bottom() <= fill.top(), "swap {with_swap}: {preset:?} is over the well {fill:?}");
+        fixture.click_at(preset.center()).settle();
+        assert_eq!(clicked.get(), [false, true, false], "swap {with_swap}: the press is reported");
+    }
+}
+
+/// Buttons wider than half the pair.
+static WIDE_BUTTONS: Adjust<SwatchPairStyle> = Adjust::new("test.pair-wide-buttons", |style, _| style.buttons = style.well * 2.0);
+
+/// A default and a swap button that an app enlarges past half the pair's width share it instead of overlapping.
+#[trial]
+fn enlarged_buttons_do_not_overlap() {
+    let mut fixture = Fixture::new(|ui| {
+        let wells = [PairWell::new("Fill", Srgba::WHITE), PairWell::new("Stroke", Srgba::BLACK)];
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&WIDE_BUTTONS),
+            |ui| {
+                let pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false);
+                pair.swap_button("Swap").default_button("Default").show(ui);
+            },
+        );
+    });
     fixture.room(vec2(200.0, 200.0)).settle();
-    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
-    assert_eq!(rect("Plain").left(), rect("Fill and Stroke").left(), "the preset is at the pair's start");
+    let (pair, [_, _, default, swap]) = pair_rects(&fixture);
+    assert!(default.is_positive() && default.right() <= swap.left() + 0.01, "{default:?} ends before {swap:?}");
+    assert!(pair.expand(0.01).contains_rect(default) && pair.expand(0.01).contains_rect(swap), "the buttons are in {pair:?}");
 }
 
 #[trial]
-fn the_default_buttons_no_color_diagonal_mirrors_with_the_wells() {
-    for direction in [Direction::Ltr, Direction::Rtl] {
-        let mut fixture = Fixture::new(|ui| {
+fn a_buttons_no_color_diagonal_mirrors_with_the_wells() {
+    for (direction, preset) in [(Direction::Ltr, false), (Direction::Rtl, false), (Direction::Ltr, true), (Direction::Rtl, true)] {
+        let mut fixture = Fixture::new(move |ui| {
             let wells = [PairWell::new("Fill", Srgba::WHITE), PairWell::new("Stroke", Srgba::BLACK)];
-            SwatchPair::new("Fill and Stroke", wells, Bind::given(Well::Primary))
-                .default_button("Default")
-                .default_button_colors([None, Some(Srgba::WHITE)])
-                .popover(false)
-                .show(ui);
+            let pair = SwatchPair::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false);
+            let colors = [None, Some(Srgba::WHITE)];
+            let pair = if preset { pair.preset_button("Button", colors) } else { pair.default_button("Button").default_button_colors(colors) };
+            pair.show(ui);
         });
         fixture.direction(direction).room(vec2(200.0, 200.0)).settle();
-        let button = fixture.by_label("Default").expect("the Default button").rect;
+        let button = fixture.by_label("Button").expect("the button").rect;
         let shapes = fixture.frame_clipped_shapes();
         let diagonal = shapes.iter().find_map(|(_, shape)| match shape {
             egui::Shape::LineSegment { points, .. } if points.iter().all(|p| button.contains(*p)) => Some(*points),

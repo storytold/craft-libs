@@ -482,7 +482,8 @@ fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x:
 /// - Wells: the foreground and background (`SwatchPair`); `ForegroundBackground` keeps the foreground in front and
 ///   frames the edited one, `FillStroke` draws the edited one in front; a click on the other well makes
 ///   it the edited one ([`ColorPanelState::background`]); a click on the edited one asks for the picker. The swap and default buttons
-///   are the pair's.
+///   of `FillStroke`, and the optional [`preset_button`](ColorPanel::preset_button), are the pair's, and their presses are
+///   in [`ColorPanelOutput::pair`].
 /// - Views: Hue Cube and Brightness Cube are `ColorArea` and `ColorStrip` (hue or brightness in the strip); Color
 ///   Wheel is `ColorWheel`; the slider modes are the channel rows of that model (Grayscale is [`GrayModel`], CMYK is
 ///   [`CmykModel`] through the converter, Web Color is RGB with sliders that snap to web colours). Slider values show

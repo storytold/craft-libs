@@ -414,8 +414,9 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     /// is no such button by default. Like the other buttons it takes the pointer only, so the host offers its action as
     /// a command too.
     ///
-    /// The wells stay where they are without it. Where the row is too narrow for every button at its full size, the
-    /// buttons share its width.
+    /// Without a Default Colours button it stands at the start of the row. The wells stay where they are in a pair that
+    /// has another button; as the only button it adds the row over them. Where the row is too narrow for every button at
+    /// its full size, the buttons share its width.
     #[must_use]
     pub fn preset_button(mut self, label: impl Into<Label>, colors: [Option<Srgba>; 2]) -> Self {
         self.preset_button = Some((label.into(), colors));
@@ -433,12 +434,12 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
 
     /// The rects of the default, preset and swap buttons in logical coordinates from the pair's start edge: default
     /// colours at the start with the preset after it, swap at the end. The preset stands at the start where there is no
-    /// default button. With a preset, buttons that do not fit side by side are narrower and keep their height.
+    /// default button. Buttons that do not fit side by side are narrower and keep their height.
     fn button_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 3] {
         let (width, height) = (self.width_at(style, size), self.button_side(style, size));
         let shown = [self.default_button.is_some(), self.preset_button.is_some(), self.swap_button.is_some()];
         let count = shown.into_iter().filter(|shown| *shown).count();
-        let side = if self.preset_button.is_some() { height.min(width / count as f32) } else { height };
+        let side = height.min(width / count.max(1) as f32);
         let preset = if self.default_button.is_some() { side } else { 0.0 };
         [0.0, preset, width - side].map(|x| Rect::from_min_size(pos2(x, 0.0), vec2(side, height)))
     }
