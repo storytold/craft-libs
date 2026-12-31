@@ -4,6 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets, craft-automation: narrow forms and list rows keep their columns
+
+- A form in which a label wraps in the shared label column comes to rest. Before, the form measured itself a second time
+  in every third frame, also with nothing changed.
+- Captioned `LinkedFields` in a `FieldGroup` now line up with the other fields in narrow forms. The shared label column
+  leaves room for the link toggle, and in the `Columns` layout it fits one of the two columns of fields. Before, the
+  fields started at another place in the widths where the column fit the form and not the cell. In those widths the
+  labels of the other fields now wrap in a narrower column. Linked fields whose own cell cannot hold a caption beside its
+  number box no longer narrow the column.
+- New `ColumnLead::cells(count, past)` says that a composite shows its labels in cells narrower than itself.
+  `MeasureCx::label_column_with_control_min` takes a `ColumnLead` or a number of points as its lead.
+- A `ListRow` with columns measures its wrapped lines and its label field beside the trailing items that fit its label
+  column. Before, a row could come out too high where an optional trailing item fit the whole row only.
+- New `ListRow::level_indent()` keeps the indent of a row with a required trailing item equal to the indent of the rows
+  without one in a narrow list. The Actions panel sets it, so the name of the action that records starts where the other
+  names do.
+
 ### craft-ui-contract, craft-ui-widgets: a narrow form with a shared label column comes to rest
 
 - A field whose label takes the shared column of its `FieldGroup` reports the least width of its control in every run.

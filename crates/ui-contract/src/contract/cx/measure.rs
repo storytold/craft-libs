@@ -1,6 +1,7 @@
 //! `MeasureCx`: step 5's read view of a component.
 
-use crate::contract::{Component, Resolved, Show, ValueOf};
+use crate::contract::label::CaptionWidth;
+use crate::contract::{ColumnLead, Component, Resolved, Show, ValueOf};
 use crate::primitives::{LeastLayout, TextEnv, TextLayout, TextRun};
 use crate::runtime::commands::{self, CommandRef, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
@@ -334,28 +335,31 @@ impl<C: Component> MeasureCx<'_, C> {
     /// label's own width where no column is shared. The gap after it is the composite's to add. Neither run reports
     /// the child's least width with this method. Use [`Self::label_column_with_control_min`] to report it.
     pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32 {
-        self.caption_column(key, label, side, (lead, 0.0, false))
+        self.caption_column(key, label, side, (ColumnLead::new(lead), 0.0)).width
     }
 
-    /// [`label_column`](Self::label_column) with the child's least width reported to the group. Measure `control_min`
-    /// with [`built_labelled`](Self::built_labelled) (or [`labelled`](Self::labelled) on the child with changes applied)
-    /// at [`Proposal::Min`], with the same child, key and side label used in paint. Paint with
-    /// [`ColumnLead::report_control_min`](crate::contract::ColumnLead::report_control_min) and the same lead. A width
-    /// of 0 or less, or one that is not a number, reports nothing.
+    /// The caption column, at least the lead plus the caption's own width, with the child's least width reported
+    /// to the group. Measure `control_min` with [`built_labelled`](Self::built_labelled) (or [`labelled`](Self::labelled)
+    /// on the child with changes applied) at [`Proposal::Min`], with the same child, key and side label used in paint. Paint with
+    /// [`ColumnLead::report_control_min`](crate::contract::ColumnLead::report_control_min) and the same lead and
+    /// [`cells`](crate::contract::ColumnLead::cells). A width of 0 or less, or one that is not a number, reports
+    /// nothing. The [`column`](crate::contract::ColumnLead::column) of `lead` is not used here.
     pub fn label_column_with_control_min(
         &self,
         key: impl Hash + Debug,
         label: &Label,
         side: &crate::contract::SideLabel,
-        lead: f32,
+        lead: impl Into<ColumnLead>,
         control_min: f32,
     ) -> f32 {
-        self.caption_column(key, label, side, (lead, control_min, true))
+        let lead = lead.into().report_control_min();
+        let CaptionWidth { width, own, .. } = self.caption_column(key, label, side, (lead, control_min));
+        width.max(lead.lead + own)
     }
 
-    fn caption_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, room: (f32, f32, bool)) -> f32 {
+    fn caption_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, room: (ColumnLead, f32)) -> CaptionWidth {
         let key = self.id.with(key).with("label");
-        crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), room).width
+        crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), room)
     }
 
     /// What the component hands the children, faces and labels it measures, which are as `paint` shows them. The `Ui`

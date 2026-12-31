@@ -261,10 +261,11 @@ impl PaintUi<'_> {
         // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.
         let (shared, row) = match column {
             Column::Shared | Column::After(_) if beside => {
-                let ColumnLead { lead, column: own_column, reports } = if let Column::After(lead) = column { lead } else { ColumnLead::new(0.0) };
+                let column_lead = if let Column::After(lead) = column { lead } else { ColumnLead::new(0.0) };
+                let ColumnLead { lead, column: own_column, .. } = column_lead;
                 let plain = crate::contract::cx::Under::new(under.enabled, under.size);
                 let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
-                let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (lead, least, reports));
+                let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (column_lead, least));
                 let label::CaptionWidth { width, own, .. } = caption;
                 // Where no group shares a column, the composite's own column over its stacked labels holds.
                 let width = if caption.shared { width } else { width.max(own_column) };
@@ -522,15 +523,37 @@ impl PaintUi<'_> {
 /// there, and the width of the column the composite's own labels share.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ColumnLead {
-    lead: f32,
+    pub(crate) lead: f32,
     column: f32,
-    reports: bool,
+    pub(crate) reports: bool,
+    /// The cells side by side in the composite; 0 counts as 1.
+    cells: usize,
+    /// The width the composite keeps out of its cells.
+    past: f32,
 }
 
 impl ColumnLead {
     /// The first `lead` points of the label column kept free, and no column of the composite's own.
     pub const fn new(lead: f32) -> Self {
-        ColumnLead { lead, column: 0.0, reports: false }
+        ColumnLead { lead, column: 0.0, reports: false, cells: 1, past: 0.0 }
+    }
+
+    /// The label and its child sit in one of `count` equal cells side by side, and the composite keeps `past` points of
+    /// its width out of the cells: the gaps between them and what it shows beside them. The child's least width is then
+    /// held against the cell, not against the composite's whole width. A cell too narrow for its own label beside the
+    /// child's least width reports no least width. Without this the cell is the whole width. The measure needs the same
+    /// values as the paint.
+    #[must_use]
+    pub const fn cells(mut self, count: usize, past: f32) -> Self {
+        self.cells = count;
+        self.past = past;
+        self
+    }
+
+    /// The part of a composite `room` wide that lies outside one of its cells.
+    pub(crate) fn outside_cell(&self, room: f32) -> f32 {
+        let cell = (room - self.past.max(0.0)) / self.cells.max(1) as f32;
+        room - cell.clamp(0.0, room.max(0.0))
     }
 
     /// The label column is at least `width` wide, its lead included, where no group around shares one: the widest of

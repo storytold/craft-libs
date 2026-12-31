@@ -2357,6 +2357,138 @@ fn wrapped_lines_respect_empty_toggle_columns_outside_the_label_span() {
     assert_eq!(in_name, both, "confining the label to its own column leaves both toggle columns outside its span");
 }
 
+/// A row measures its wrapped lines beside the trailing items it paints: where an optional item drops out, the row is as
+/// high as one without the item, also in a list whose room holds the item but whose label column does not.
+#[trial]
+fn wrapped_lines_measure_without_a_dropped_trailing_item() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    const FIRST: ColumnKey = ColumnKey::new("first");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const LABELS: [&str; 2] = ["Counted", "Plain"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::toggle(FIRST, "", ToggleColumn::default()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let check = ToggleCell::check(FIRST, ToggleState::On, "Include {row}");
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone()).toggle(check);
+            if *key == 0 { row.optional("12 items") } else { row }
+        });
+    });
+    let (mut kept, mut dropped) = (0, 0);
+    for width in (120..=260).step_by(4) {
+        fixture.room(Vec2::new(width as f32, 900.0)).settle();
+        if fixture.texts().iter().any(|text| text.text == "12 items") {
+            kept += 1;
+            continue;
+        }
+        dropped += 1;
+        let [counted, plain] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+        assert!((counted - plain).abs() < 0.5, "without its item the row is {counted} high in a list {width} wide, not {plain}");
+    }
+    assert!(kept > 0 && dropped > 0, "the lists hold both a kept and a dropped item: {kept} and {dropped}");
+}
+
+/// A row that leaves a second content column empty keeps its label in the first, so its lines measure there too: it is as
+/// high as a row with a text in that column.
+#[trial]
+fn wrapped_lines_measure_beside_an_empty_content_column() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::ColumnSpec;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const LABELS: [&str; 2] = ["Filled", "Empty"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)), ColumnSpec::new(KIND, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone());
+            if *key == 0 { row.cell(KIND, "Text") } else { row }
+        });
+    });
+    fixture.room(Vec2::new(260.0, 900.0)).settle();
+    let [filled, empty] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+    assert!((filled - empty).abs() < 0.5, "the row with the empty column is {empty} high, the other {filled}");
+}
+
+/// A sub-row spanning an empty toggle column wraps to the same height in either direction.
+#[trial]
+fn wrapped_sub_rows_measure_the_same_height_in_both_directions() {
+    use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
+    use craft_i18n::Direction;
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const CHECK: ColumnKey = ColumnKey::new("check");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    struct Rows;
+    impl DisplayOrder<usize> for Rows {
+        fn len(&self) -> usize {
+            2
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+    }
+    impl ItemSource<usize> for Rows {
+        fn sub_row(&self, at: usize) -> Option<usize> {
+            (at == 1).then_some(1)
+        }
+    }
+    let height = |direction| {
+        let mut fixture = Fixture::new(|ui| {
+            let columns = vec![
+                ColumnSpec::new(KIND, "", ColumnWidth::Fixed(120.0)),
+                ColumnSpec::toggle(CHECK, "", ToggleColumn::default()),
+                ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)),
+            ];
+            List::new("Layers").columns(columns).natural_height(true).show_items(ui, &Rows, &mut |key, icx| {
+                if *key == 0 {
+                    ListRow::new("Layer").cells(icx.cells())
+                } else {
+                    ListRow::new("Effect").cells(icx.cells()).cell(KIND, "Blur").lines("Soft edges ".repeat(12) + "soft edges")
+                }
+            });
+        });
+        fixture.room(Vec2::new(260.0, 600.0)).direction(direction).settle();
+        fixture.by_label("Effect").expect("the effect row shows").rect.height()
+    };
+    let (ltr, rtl) = (height(Direction::Ltr), height(Direction::Rtl));
+    assert!((ltr - rtl).abs() < 0.5, "the sub-row measures {ltr} left to right and {rtl} right to left");
+}
+
+/// With `level_indent` the names of one level start at the same place in every list width, whether or not a row has a
+/// required trailing item; without it the item takes room from its row's indent in a narrow list.
+#[trial]
+fn level_indent_starts_the_names_of_one_level_at_the_same_place() {
+    use craft_behavior::IconId;
+    use craft_ui::primitives::IconSpec;
+    let widest_step = |level: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = List::new("Tree").id(list_id()).tree(true).show_items(ui, &source, &mut |key, _| {
+                let row = ListRow::new(NAMES[*key]).depth(4);
+                let row = if level { row.level_indent() } else { row };
+                if *key == 0 { row.trailing_icon(IconSpec::svg(IconId::new("circle")), "Recording") } else { row }
+            });
+        });
+        (60..=300).step_by(8).fold(0.0_f32, |widest, width| {
+            fixture.room(Vec2::new(width as f32, 200.0)).settle();
+            let texts = fixture.texts();
+            let start = |name: &str| texts.iter().find(|text| text.text == name).expect("the row paints its name").rect.left();
+            widest.max((start(NAMES[0]) - start(NAMES[1])).abs())
+        })
+    };
+    assert!(widest_step(false) > 1.0, "some list is narrow enough for the item to take room from the indent");
+    let step = widest_step(true);
+    assert!(step < 0.5, "names of one level start {step} apart");
+}
+
 /// A row outside a collection that keeps a column empty starts its label where the row with a toggle in that column does.
 #[trial]
 fn a_row_on_its_own_keeps_a_column_empty() {

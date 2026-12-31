@@ -3,6 +3,7 @@
 use super::leaf::{LabelLeaf, colon};
 use super::place::{ColumnRow, column_floor, label_gap, shared_column};
 use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme, SideLabel, UncaptionedRows};
+use crate::contract::ColumnLead;
 use crate::contract::cx::Under;
 use crate::runtime::env::{Env, Label};
 use egui::{Id, Ui};
@@ -19,12 +20,12 @@ pub(crate) struct CaptionWidth {
     pub shared: bool,
 }
 
-/// The label column `text` with `side` takes beside its control with `lead` points kept free before it, measured in
+/// The label column `text` with `side` takes beside its control with the points of `column_lead` kept free before it, measured in
 /// `ui` under `under` as the label step measures the label, beside a control at least `control_min` wide (0 where the
 /// caller does not know it): the column of the group around, which the label and its lead report their width to, at
 /// least the scheme's floor and capped as every labelled row of the group reads it, or the lead and the label's own
-/// width where it shares none (no group, a field's control, an inline form without a shared column). When `reports`
-/// is set, the control's least width helps cap the whole group's column. A hidden label
+/// width where it shares none (no group, a field's control, an inline form without a shared column). When `column_lead`
+/// reports the control's least width, that width in the composite's cell helps cap the whole group's column. A hidden label
 /// reports only the lead and reads the column a hidden label's control skips (`place::hidden_control`). A label not
 /// beside its control takes the lead and its own width.
 pub(crate) fn caption_column(
@@ -34,8 +35,9 @@ pub(crate) fn caption_column(
     text: &Label,
     side: &SideLabel,
     under: &Under,
-    (lead, control_min, reports): (f32, f32, bool),
+    (column_lead, control_min): (ColumnLead, f32),
 ) -> CaptionWidth {
+    let lead = column_lead.lead;
     let hidden = side.kind == LabelKind::Hidden;
     let glyph = matches!(side.kind, LabelKind::Glyph(_));
     // A hidden label draws no caption, so its name widens no column.
@@ -60,7 +62,14 @@ pub(crate) fn caption_column(
     let column = if glyph {
         crate::layout::ambient_width(ui.ctx(), &crate::layout::GLYPHS, reported)
     } else {
-        let row = ColumnRow { control_min, reports, bounded: !env.content.0, leaf: true };
+        let row = ColumnRow {
+            control_min,
+            reports: column_lead.reports,
+            bounded: !env.content.0,
+            leaf: true,
+            cells: column_lead,
+            caption: Some(lead + own),
+        };
         shared_column(ui.ctx(), label_gap(env), reported, row)
     };
     match column.filter(|width| *width > 0.0) {

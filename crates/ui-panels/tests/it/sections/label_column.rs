@@ -143,6 +143,115 @@ fn linked_fields_and_a_following_field_align_in_a_settled_form() {
     }
 }
 
+/// Regression: a caption that wraps in the shared column answered the measure with one line until the label step had
+/// decided that it wraps, so the form dropped its kept measure in every third frame. Here the caption is wider than half
+/// the room, which the column never passes.
+#[trial]
+fn a_form_whose_caption_is_wider_than_half_the_room_settles() {
+    for width in [160.0, 200.0, 240.0] {
+        assert_settles(
+            |ui| {
+                FieldGroup::new("Settings").labels(LabelScheme::Form).show(ui, |ui, _| {
+                    Field::new("Corner radius of all the selected shapes").show(ui, |ui, _| {
+                        Select::new("Corner radius", Bind::given(0), &[Entry::new(0, "Small")]).box_width(LeastWidth::Points(60)).show(ui);
+                    });
+                });
+            },
+            width,
+        );
+    }
+}
+
+/// The linked fields' wide controls cap the column below the first field's caption, which wraps there.
+#[trial]
+fn a_form_whose_long_caption_wraps_above_wide_linked_fields_settles() {
+    static WIDE_NUMBERS: Change<NumberField<'static>> =
+        NumberField::change("test.wide-linked-numbers-after", |field, _| field.least_width(LeastWidth::Points(180)));
+
+    for width in [260.0, 300.0, 340.0] {
+        assert_settles(
+            |ui| {
+                with_env(
+                    ui,
+                    |scope| {
+                        scope.change(&WIDE_NUMBERS);
+                    },
+                    |ui| {
+                        FieldGroup::new("Settings").labels(LabelScheme::Form).show(ui, |ui, _| {
+                            Field::new("Corner radius of all").show(ui, |ui, _| {
+                                Select::new("Corner radius of all", Bind::given(0), &[Entry::new(0, "Small")])
+                                    .box_width(LeastWidth::Points(70))
+                                    .show(ui);
+                            });
+                            LinkedFields::new("Margins", Bind::given(Mixed::each([Some(12.0); 2])), Bind::given(true))
+                                .captions(["Top", "Left"])
+                                .layout(LinkedLayout::Column)
+                                .linkable(false)
+                                .sizing(Sizing::FillWidth)
+                                .show(ui);
+                        });
+                    },
+                );
+            },
+            width,
+        );
+    }
+}
+
+/// A field with a long caption above two linked fields with wide number boxes and a link toggle.
+fn form_with_linked_cells(ui: &mut Ui, layout: LinkedLayout) {
+    static WIDE_NUMBERS: Change<NumberField<'static>> =
+        NumberField::change("test.wide-linked-numbers-in-cells", |field, _| field.least_width(LeastWidth::Points(180)));
+
+    with_env(
+        ui,
+        |scope| {
+            scope.change(&WIDE_NUMBERS);
+        },
+        |ui| {
+            FieldGroup::new("Settings").labels(LabelScheme::Form).show(ui, |ui, _| {
+                Field::new("Corner radius of all").show(ui, |ui, _| {
+                    Select::new("Corner radius of all", Bind::given(0), &[Entry::new(0, "Small")]).box_width(LeastWidth::Points(70)).show(ui);
+                });
+                LinkedFields::new("Margins", Bind::given(Mixed::each([Some(12.0); 2])), Bind::given(true))
+                    .captions(["Top", "Left"])
+                    .layout(layout)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+            });
+        },
+    );
+}
+
+/// The captions of linked fields share the column of the fields around in every room whose cells hold a caption beside
+/// its number box: the column leaves the link toggle its room, and with two columns of cells it fits the narrower cell.
+#[trial]
+fn linked_controls_in_cells_line_up_with_the_other_fields() {
+    let column: fn(&mut Ui) = |ui| form_with_linked_cells(ui, LinkedLayout::Column);
+    let columns: fn(&mut Ui) = |ui| form_with_linked_cells(ui, LinkedLayout::Columns);
+    let rooms = [(column, [264.0, 290.0, 330.0, 420.0]), (columns, [510.0, 560.0, 640.0, 760.0])];
+    for (form, widths) in rooms {
+        for width in widths {
+            let fixture = assert_settles(form, width);
+            let start = |name| fixture.by_label(name).expect("the caption names a control").rect.min.x;
+            let (field, linked) = (start("Corner radius of all"), start("Top"));
+            assert!((field - linked).abs() <= 0.5, "the linked field starts at {linked}, the field above it at {field}, in a room {width} wide");
+        }
+    }
+}
+
+/// In a room too narrow for a linked caption beside its number box, the linked fields leave the column to the other
+/// fields: it is wider there than in a room where it makes way for them.
+#[trial]
+fn a_linked_cell_too_narrow_for_its_caption_does_not_narrow_the_column() {
+    let start = |width: f32| {
+        let fixture = assert_settles(|ui| form_with_linked_cells(ui, LinkedLayout::Column), width);
+        fixture.by_label("Corner radius of all").expect("the caption names a control").rect.min.x
+    };
+    let (narrow, wider) = (start(228.0), start(264.0));
+    assert!(narrow > wider, "the control starts at {narrow} in the narrow room, at {wider} in the wider one");
+}
+
 /// A field without a visible label that comes first is measured before any caption gave the column a width. The caption
 /// after it can leave its control no room beside the column.
 #[trial]

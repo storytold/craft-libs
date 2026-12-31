@@ -223,7 +223,32 @@ impl Component for ListRow<'_> {
         }
         let probe = self.place_in(&[], sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(room, height)), rtl);
         let probe_min = probe.min_width + toggles;
-        let band = offered.map_or(f32::INFINITY, |_| (probe.label.width() - toggles).max(0.0));
+        // Wrapped lines and a label field take the width the painted row gives its label, which its columns, trailing
+        // items and indent decide together.
+        let band = match offered {
+            Some(_) if self.lines.is_some() || self.label_field.is_some() => {
+                // A collection that proposes a width has placed the columns; any other measure has only their widths, so
+                // the label takes what the columns outside its span leave.
+                // Measure-ahead cells are in logical order even when the list paints right to left.
+                let cells_rtl = self.cells.first().zip(self.cells.last()).is_some_and(|((_, first), (_, last))| first.center().x > last.center().x);
+                let origin = self.cells.iter().map(|(_, cell)| if cells_rtl { -cell.right() } else { cell.left() }).reduce(f32::min);
+                match origin.filter(|_| matches!(cx.proposal, Proposal::Width(_))) {
+                    Some(origin) => {
+                        let left = if cells_rtl { -origin - room } else { origin };
+                        let rect = Rect::from_min_size(Pos2::new(left, 0.0), Vec2::new(room, height));
+                        self.place_in(&self.cells, sizes, &widths, rect, cells_rtl).label.width()
+                    }
+                    None => {
+                        let outside = |at: usize| span.is_none_or(|(_, first, last)| at < first || at > last);
+                        let taken: f32 = self.cells.iter().enumerate().filter(|(at, _)| outside(*at)).map(|(_, (_, cell))| cell.width()).sum();
+                        let left = Rect::from_min_size(Pos2::ZERO, Vec2::new((room - taken).max(0.0), height));
+                        let label_cell: Vec<_> = self.label_column(&self.cells).map(|key| (key.clone(), left)).into_iter().collect();
+                        self.place_in(&label_cell, sizes, &widths, left, rtl).label.width()
+                    }
+                }
+            }
+            _ => f32::INFINITY,
+        };
         if let Some(field) = &mut self.label_field
             && let Some(item) = field.item.as_mut()
             && let Some(size) = &mut field.size

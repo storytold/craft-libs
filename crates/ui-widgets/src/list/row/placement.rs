@@ -661,9 +661,13 @@ impl ListRow<'_> {
     /// ([`TreeLeaves::NoDisclosure`]) whose label band holds nothing but text that elides. A rename editor, a component,
     /// a progress bar or wrapped lines there keep the label's least width.
     fn keeps_indent(&self) -> bool {
-        let nested = self.leaves == TreeLeaves::NoDisclosure && self.depth.is_some_and(|depth| depth > 0);
+        self.leaves == TreeLeaves::NoDisclosure && self.depth.is_some_and(|depth| depth > 0) && self.name_elides()
+    }
+
+    /// Whether the label band holds nothing but text that elides.
+    fn name_elides(&self) -> bool {
         let component = self.renaming || self.label_field.is_some() || self.label_has_field();
-        nested && !component && self.progress.is_none() && self.below.is_empty() && self.lines.is_none()
+        !component && self.progress.is_none() && self.below.is_empty() && self.lines.is_none()
     }
 
     /// Whether the row holds the disclosure column: a group, and under [`TreeLeaves::Aligned`] a top-level leaf, whose
@@ -948,14 +952,22 @@ impl ListRow<'_> {
             items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| ShrinkUnit::new(item.width, item.least)).collect();
         let gaps = units.len() as f32 * sizes.gap;
         let before_label = base + column + leading_width;
-        let (indent_unit, least_label) = if self.keeps_indent() {
-            // The indent keeps the width it has beside the items at their least and the short label, so the items and
-            // then the label give way before it and every level keeps its step.
+        // The indent that gives way last, and the label it leaves room for: the whole one beside a short label, or with
+        // `level_indent` the one the row has without its items, for which the label gives way whole.
+        let short_label = sizes.min_label.min(sizes.short_label);
+        let held = if self.level_indent && self.name_elides() {
+            let alone = if self.keeps_indent() { short_label } else { sizes.min_label };
+            Some((indent_full.min((end - before_label - alone).max(0.0)), 0.0))
+        } else {
+            self.keeps_indent().then_some((indent_full, short_label))
+        };
+        let (indent_unit, least_label) = if let Some((held, label)) = held {
+            // The indent keeps the width it has beside the items at their least and that label, so the items and then
+            // the label give way before it and every level keeps its step.
             let items_least: f32 = items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| item.least).sum();
             let room = end - before_label - gaps - items_least;
-            let short = sizes.min_label.min(sizes.short_label);
-            let indent = indent_full.min((room - short).max(0.0));
-            (ShrinkUnit::new(indent, indent), label_floor.min((room - indent).max(short)))
+            let indent = held.min((room - label).max(0.0));
+            (ShrinkUnit::new(indent, indent), label_floor.min((room - indent).max(label)))
         } else {
             (ShrinkUnit::new(indent_full, 0.0), label_floor)
         };

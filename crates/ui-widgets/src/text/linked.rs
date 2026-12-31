@@ -532,22 +532,26 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             }
         }
         let link = if self.linkable { cx.built_child("link", link_toggle("", Bind::given(false)), Proposal::Ideal) } else { Vec2::ZERO };
-        let side = fields.iter().fold(link.y, |side, (size, _)| side.max(size.y));
+        // Every line is as high as the highest field, caption or link, and the link's square is as wide as a line is high.
+        let side = fields.iter().fold(link.y, |side, (size, caption)| {
+            let caption = if caption.is_some() { cx.style.caption_height } else { 0.0 };
+            side.max(size.y).max(caption)
+        });
         let gutter = self.layout == LinkedLayout::Gutter;
         // The link's square room and the gap before it, where the layout keeps it: before every caption in the gutter
         // layout (`lead`), at the end of the fields in the others (`room`).
         let link_room = if self.link_room() { side + gap } else { 0.0 };
         let (lead, room) = if gutter { (link_room, 0.0) } else { (0.0, link_room) };
+        let column = in_cells(self.layout, ColumnLead::new(lead), link_room, gap);
         // A caption beside its field adds its label column and the gap; a field without one in the gutter, the lead.
-        let cell = fields.iter().fold(Vec2::new(0.0, side), |cell, (size, caption)| {
-            let (beside, caption) = match caption {
-                Some((caption, label, key, least)) => {
-                    (cx.label_column_with_control_min(*key, caption, label, lead, *least) + gap, cx.style.caption_height)
-                }
-                None => (lead, 0.0),
+        let width = fields.iter().fold(0.0_f32, |width, (size, caption)| {
+            let beside = match caption {
+                Some((caption, label, key, least)) => cx.label_column_with_control_min(*key, caption, label, column, *least) + gap,
+                None => lead,
             };
-            cell.max(Vec2::new(size.x + beside, size.y.max(caption)))
+            width.max(size.x + beside)
         });
+        let cell = Vec2::new(width, side);
         let count = self.field_count(lines);
         let n = count as f32;
         let gaps = |fields: f32| (fields - 1.0).max(0.0) * gap;
@@ -601,7 +605,8 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         // In the gutter layout every caption keeps the link and the gap free before it; a field without one starts past them.
-        let lead = if self.layout == LinkedLayout::Gutter && self.link_room() { link_cell.width() + cx.style.metrics.gap } else { 0.0 };
+        let link_room = if self.link_room() { link_cell.width() + cx.style.metrics.gap } else { 0.0 };
+        let lead = if self.layout == LinkedLayout::Gutter { link_room } else { 0.0 };
         let bare = |cell: Rect| Rect::from_min_max(pos2((cell.min.x + lead).min(cell.max.x), cell.min.y), cell.max);
         // Captions stacked in one column of cells share the widest one's width, so their fields start at one edge.
         let widths: Vec<f32> = (0..cells.len())
@@ -618,7 +623,8 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             .iter()
             .map(|cell| {
                 let stacked = cells.iter().zip(&widths).filter(|(other, _)| other.min.x == cell.min.x);
-                ColumnLead::new(lead).column(lead + stacked.fold(0.0, |widest: f32, (_, width)| widest.max(*width))).report_control_min()
+                let column = ColumnLead::new(lead).column(lead + stacked.fold(0.0, |widest: f32, (_, width)| widest.max(*width)));
+                in_cells(self.layout, column, link_room, cx.style.metrics.gap).report_control_min()
             })
             .collect();
 
@@ -708,6 +714,17 @@ fn measure_captioned<'a>(
     let least = (side.layout == FieldLayout::Beside).then(|| cx.labelled(key, &side, &mut child, Proposal::Min).x);
     let size = cx.labelled(key, &side, &mut child, Proposal::Ideal);
     (size, least.map(|least| (caption, side, key, least)))
+}
+
+/// `column` for captions in the cells `arrange` makes: `link_room` is the link's side and the gap before it, 0 without
+/// room for the link.
+fn in_cells(layout: LinkedLayout, column: ColumnLead, link_room: f32, gap: f32) -> ColumnLead {
+    match layout {
+        LinkedLayout::Column | LinkedLayout::Sliders => column.cells(1, link_room),
+        LinkedLayout::Columns => column.cells(2, gap + link_room),
+        // A gutter's cells are as wide as the row, and a row's captions are inside their fields.
+        LinkedLayout::Gutter | LinkedLayout::Row => column,
+    }
 }
 
 /// The rects of the `n` fields and of the link in a room of `size`, in logical coordinates from its start edge and top.

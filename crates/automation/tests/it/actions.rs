@@ -372,6 +372,22 @@ fn the_names_of_one_level_start_at_the_same_place() {
     }
 }
 
+/// The recording mark of an action takes no room from its indent, so its name starts where the other actions' names do
+/// in a narrow panel too.
+#[trial]
+fn a_recording_actions_name_lines_up_with_the_others_in_a_narrow_panel() {
+    let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a"]), action("Second", Some("Alpha"), &["other"])]));
+    shown.host.recording = Some(0);
+    let (mut fixture, _) = rig_cells(shown, StepCells::Include);
+    for width in (100..=300).step_by(8) {
+        fixture.room(Vec2::new(width as f32, 520.0)).settle();
+        let texts = fixture.texts();
+        let start = |name: &str| texts.iter().find(|text| text.text == name).unwrap_or_else(|| panic!("{name} shows")).rect.left();
+        let (recording, other) = (start("First"), start("Second"));
+        assert!((recording - other).abs() < 0.5, "in a panel {width} wide the recording action starts at {recording}, the other at {other}");
+    }
+}
+
 /// Escape during a sweep puts back only the cells the app was told to change before it began to play: the cells crossed
 /// while it plays, and a press that began while it plays, report nothing.
 #[trial]
