@@ -4,20 +4,24 @@
 //! text as its tooltip. An info mark at a label's start shows its own tip beside the label's.
 
 use super::kit::PlainStyle;
-use craft_behavior::Sense;
+use craft_behavior::{MotionMode, Sense};
 use craft_ui::buttons::Button;
-use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::tooltip::{DELAY, GRACE};
 use craft_ui::contract::{
-    CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
+    Bind, CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _,
+    SideLabel, TooltipSpec, Validity,
 };
 use craft_ui::form::{Field, FieldGroup};
+use craft_ui::pickers::ComboBox;
 use craft_ui::runtime::commands::CommandState;
+use craft_ui::runtime::env::Message;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::{NumberField, TextField};
 use craft_ui::tile_grid::{CaptionPlace, Tile};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A mark that paints no text.
@@ -132,6 +136,30 @@ fn a_control_that_paints_no_label_shows_its_own_label_as_tooltip() {
 
     assert_eq!(glyph_label(None), ["Leading"], "a glyph label shows its name");
     assert_eq!(glyph_label(Some("Leading (1/1000 em)")), ["Leading (1/1000 em)"], "a glyph label's tooltip replaces its name");
+}
+
+/// The control inside a field, with no tooltip of its own, reports the field's tooltip as its hint; a control after the
+/// field does not. A rest shows the tooltip once, whether the field or the control is what the pointer hovers.
+#[trial]
+fn a_control_in_a_field_reports_the_fields_tooltip_as_its_hint() {
+    const TIP: &str = "How far the layer moves";
+    let mut fixture = Fixture::new(|ui| {
+        Field::new("Offset").tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.automation_key("inside").show(ui));
+        Mark { common: Common::new() }.automation_key("outside").show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let node = |key: &str| *tree.find_key(key).first().unwrap_or_else(|| panic!("{key} is reported"));
+    assert!(tree.hinted(node("inside")), "the control in the field is hinted");
+    assert!(tree.description_of(node("inside")).is_some_and(|text| text.contains(TIP)), "it describes itself by the field's tooltip");
+    assert!(!tree.hinted(node("outside")), "a control after the field is not");
+
+    // The field is hovered through a control that takes no press, and shows its tooltip there itself.
+    let shown = texts_added_by_hover(|ui| {
+        let shown = Field::new("Offset").tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.show(ui).rect);
+        shown.inner.unwrap_or(Rect::NOTHING)
+    });
+    assert_eq!(shown, [TIP], "a rest on a control that takes no press shows the field's tooltip once");
 }
 
 /// A label the layout cut shows its full text as the tooltip of a rest on it.
@@ -462,7 +490,7 @@ fn a_pressed_cut_face_stays_dismissed_after_its_select_closes() {
 struct Spots {
     #[common]
     common: Common,
-    spot: Rect,
+    spots: Vec<Rect>,
     at: craft_ui::contract::TooltipAt,
 }
 
@@ -480,9 +508,16 @@ impl Component for Spots {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
-        let tip = craft_ui::contract::TooltipSpec::new(craft_ui::runtime::env::Label::from("Alpha\nUnchecked comment")).at(self.at);
-        let _ =
-            cx.part(SPOT, self.spot).sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::DRAG).tooltip(tip).pointer_only("a panel reaches the spots");
+        for (index, spot) in (0..).zip(&self.spots) {
+            let text = match index {
+                0 => "Alpha\nUnchecked comment",
+                1 => "Beta\nA comment nobody has checked yet",
+                _ => "Gamma",
+            };
+            let tip = craft_ui::contract::TooltipSpec::new(craft_ui::runtime::env::Label::from(text)).at(self.at);
+            let part = cx.part(SPOT.at(index), *spot).sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::DRAG);
+            let _ = part.tooltip(tip).pointer_only("a panel reaches the spots");
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -498,10 +533,107 @@ fn a_part_tip_shows_on_a_rest_on_the_part() {
     for at in [TooltipAt::Pointer, TooltipAt::Control] {
         let spot = Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::splat(30.0));
         let added = texts_added_by_hover(move |ui| {
-            Spots { common: Common::new(), spot, at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)));
+            Spots { common: Common::new(), spots: vec![spot], at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)));
             spot
         });
         assert!(added.iter().any(|text| text.contains("Alpha")), "the spot's tip shows ({at:?}): {added:?}");
+    }
+}
+
+/// The tip of the part the pointer goes to is placed by its own size and side from the first frame: the first part's
+/// shorter tip opened above its part at the window's bottom, and the second one, at the window's end, opens below its
+/// part and whole inside the window.
+#[trial]
+fn a_part_tip_takes_no_place_from_another_parts_tip() {
+    use craft_ui::contract::TooltipAt;
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let first = Rect::from_min_size(Pos2::new(20.0, 265.0), Vec2::splat(30.0));
+    let second = Rect::from_min_size(Pos2::new(265.0, 60.0), Vec2::splat(30.0));
+    for at in [TooltipAt::Pointer, TooltipAt::Control] {
+        let mut fixture = Fixture::new(move |ui| {
+            Spots { common: Common::new(), spots: vec![first, second], at }.show_at(ui, window);
+        });
+        fixture.window(window.size()).settle();
+        let tip = |fixture: &Fixture| fixture.by_role(Role::TOOLTIP).first().map(|tip| tip.rect);
+        fixture.frame(vec![moved(first.center())]);
+        fixture.advance(DELAY).settle();
+        let above = tip(&fixture).expect("premise: a rest shows the first tip");
+        assert!(above.bottom() <= first.center().y, "premise: the first tip opens above ({at:?}): {above:?}");
+        fixture.frame(vec![moved(second.center())]);
+        let shown = tip(&fixture).expect("the second tip shows at once");
+        assert!(shown.top() >= second.center().y, "the second tip opens below ({at:?}): {shown:?}");
+        assert!(window.contains_rect(shown), "the second tip is whole inside the window ({at:?}): {shown:?}");
+        assert!(fixture.texts().iter().any(|run| run.text.contains("Beta")), "the second part's text shows ({at:?})");
+
+        let mut fresh = Fixture::new(move |ui| {
+            Spots { common: Common::new(), spots: vec![first, second], at }.show_at(ui, window);
+        });
+        fresh.window(window.size()).settle();
+        fresh.frame(vec![moved(second.center())]);
+        fresh.advance(DELAY).settle();
+        assert_eq!(Some(shown), tip(&fresh), "the second tip shows where it does with no tip before it ({at:?})");
+    }
+}
+
+/// A part that moves under a resting pointer, as a scrolled row does, shows its tip only after the delay, also when the
+/// pointer had just gone from one part's tip to another's.
+#[trial]
+fn a_part_that_moves_under_a_resting_pointer_waits_for_its_tip() {
+    let first = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(30.0));
+    let step = Vec2::new(0.0, 40.0);
+    for (went_on, next) in [(false, "Beta"), (true, "Gamma")] {
+        let scrolled = std::rc::Rc::new(std::cell::Cell::new(false));
+        let by = scrolled.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let top = if by.get() { first.translate(-step) } else { first };
+            let spots = vec![top, top.translate(step), top.translate(step * 2.0)];
+            let at = craft_ui::contract::TooltipAt::Control;
+            Spots { common: Common::new(), spots, at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)));
+        });
+        fixture.settle();
+        let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text.contains(text));
+        fixture.frame(vec![moved(first.center())]);
+        fixture.advance(DELAY).settle();
+        assert!(shows(&fixture, "Alpha"), "premise: a rest shows the first tip");
+        if went_on {
+            fixture.frame(vec![moved(first.center() + step)]);
+            assert!(shows(&fixture, "Beta"), "premise: the next tip shows at once");
+        }
+        scrolled.set(true);
+        for frame in 0..4 {
+            fixture.idle(1);
+            assert!(!shows(&fixture, next), "{next} waits, frame {frame}");
+        }
+        fixture.advance(DELAY - 0.1).idle(1);
+        assert!(!shows(&fixture, next), "{next} waits for the whole delay");
+        fixture.advance(0.1).settle();
+        assert!(shows(&fixture, next), "{next} shows after its delay");
+    }
+}
+
+/// The tooltip of a control shows at once when the pointer comes from a neighbor whose tooltip was up, also when the
+/// control ran before the neighbor in the pass, and with motion off, where no fade runs another frame. It stays while
+/// the pointer rests, also between the end of the grace and the end of its own delay.
+#[trial]
+fn a_neighbors_tooltip_shows_at_once_and_stays() {
+    for motion in [MotionMode::Full, MotionMode::Off] {
+        let first = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(30.0));
+        let second = first.translate(Vec2::new(60.0, 0.0));
+        let mut fixture = Fixture::new(move |ui| {
+            Button::new("One").tooltip("First hint").show_at(ui, first);
+            Button::new("Two").tooltip("Second hint").show_at(ui, second);
+        });
+        fixture.motion(motion).settle();
+        let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+        fixture.frame(vec![moved(second.center())]);
+        fixture.advance(DELAY).settle();
+        assert!(shows(&fixture, "Second hint"), "premise: a rest shows the tooltip ({motion:?})");
+        fixture.frame(vec![moved(first.center())]);
+        assert!(fixture.next_frame_asked(), "the frame that hides a tooltip asks for the next ({motion:?})");
+        fixture.idle(1);
+        assert!(shows(&fixture, "First hint"), "the neighbor's tooltip shows at once ({motion:?})");
+        fixture.advance((GRACE + DELAY) / 2.0).idle(1);
+        assert!(shows(&fixture, "First hint"), "it stays when the grace ends ({motion:?})");
     }
 }
 
@@ -771,6 +903,177 @@ fn a_press_on_a_control_hides_its_tooltip_until_the_pointer_leaves() {
     fixture.advance(DELAY);
     fixture.settle();
     assert!(shows(&fixture), "once the pointer left and came back, a rest shows the tooltip again");
+}
+
+/// Typing hides the tooltip a field lends its control, also when Tab brought the keyboard there or the pointer went away
+/// after the click, and leaves it hidden once Enter ended the typing. A rest of the pointer that comes back shows it.
+#[trial]
+fn typing_into_a_control_hides_its_tooltip() {
+    const TIP: &str = "Space before the paragraph";
+    let build = || {
+        let at = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&at);
+        let value = Cell::new(Some(1.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = value.get();
+            let shown = Field::new("Before")
+                .tooltip(TIP.to_owned())
+                .show(ui, |ui, _| NumberField::new("Before", Bind::bound(&mut held)).show(ui).edit.response.rect);
+            seen.set(shown.inner.unwrap_or(Rect::NOTHING));
+            value.set(held);
+        });
+        fixture.settle();
+        (fixture, at.get().center())
+    };
+    let rest = |fixture: &mut Fixture| {
+        fixture.advance(DELAY);
+        fixture.settle();
+        fixture.texts().iter().any(|run| run.text == TIP)
+    };
+
+    let (mut tabbed, center) = build();
+    tabbed.key(Key::Tab, Modifiers::NONE);
+    assert!(rest(&mut tabbed), "the keyboard on the control shows the tooltip");
+    tabbed.type_text("5");
+    assert!(!rest(&mut tabbed), "typing hides it");
+    tabbed.key(Key::Enter, Modifiers::NONE);
+    assert!(!rest(&mut tabbed), "it does not come up over the finished edit");
+    tabbed.frame(vec![moved(center)]);
+    assert!(rest(&mut tabbed), "the pointer that comes to the control shows it again");
+
+    let (mut left, center) = build();
+    left.click_at(center);
+    left.frame(vec![moved(center + Vec2::splat(300.0))]);
+    left.type_text("5");
+    assert!(!rest(&mut left), "typing with the pointer elsewhere shows no tooltip");
+}
+
+/// The fields that take typed text.
+#[derive(Clone, Copy, Debug)]
+enum Typed {
+    Number,
+    Text,
+    Search,
+    Combo,
+}
+
+/// Keys sent to a focused field that takes no text open no typing, so its tooltip stays under the resting pointer: the
+/// one that says why a dimmed field is dimmed, and the one of a read-only field. The same keys hide the tooltip of a
+/// field that takes them.
+#[trial]
+fn keys_hide_the_tooltip_only_of_a_field_that_takes_text() {
+    const TIP: &str = "The angle of each copy";
+    const REASON: &str = "Turn on Rotate to use this option";
+    for kind in [Typed::Number, Typed::Text, Typed::Search, Typed::Combo] {
+        for (enabled, read_only, shown) in [(false, false, REASON), (true, true, TIP), (true, false, TIP)] {
+            let at = Rc::new(Cell::new(Rect::NOTHING));
+            let seen = Rc::clone(&at);
+            let (number, text) = (Cell::new(Some(1.0)), RefCell::new(String::from("1")));
+            let mut fixture = Fixture::new(move |ui| {
+                let tip = TooltipSpec::new(TIP).disabled_text(REASON);
+                let (mut held, mut text) = (number.get(), text.borrow_mut());
+                let bind = Bind::bound(&mut *text);
+                let rect = match kind {
+                    Typed::Number => {
+                        let field = NumberField::new("Angle", Bind::bound(&mut held)).tooltip(tip);
+                        field.enabled(enabled).read_only(read_only).show(ui).edit.response.rect
+                    }
+                    Typed::Text => TextField::new("Angle", bind).tooltip(tip).enabled(enabled).read_only(read_only).show(ui).response.rect,
+                    Typed::Search => TextField::search("Angle", bind).tooltip(tip).enabled(enabled).read_only(read_only).show(ui).response.rect,
+                    Typed::Combo => {
+                        let field = ComboBox::new("Angle", bind, &[]).tooltip(tip);
+                        field.enabled(enabled).read_only(read_only).show(ui).edit.response.rect
+                    }
+                };
+                seen.set(rect);
+                number.set(held);
+            });
+            let rest = |fixture: &mut Fixture| {
+                fixture.advance(DELAY);
+                fixture.settle();
+                fixture.texts().iter().any(|run| run.text == shown)
+            };
+            let case = format!("{kind:?}, enabled {enabled}, read-only {read_only}");
+            fixture.settle();
+            // Tab passes over a read-only field, so a click brings the keyboard. The pointer then leaves and comes back,
+            // because the press hides the tooltip.
+            let center = at.get().center();
+            fixture.click_at(center);
+            fixture.frame(vec![moved(center + Vec2::splat(300.0))]);
+            fixture.settle();
+            assert!(fixture.focused_stop().is_some(), "{case}: the field has the keyboard");
+            fixture.frame(vec![moved(center)]);
+            assert!(rest(&mut fixture), "{case}: the resting pointer shows the tooltip");
+            fixture.type_text("5");
+            let takes_text = enabled && !read_only;
+            assert_eq!(rest(&mut fixture), !takes_text, "{case}: while typing");
+            fixture.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(rest(&mut fixture), !takes_text, "{case}: after Enter");
+        }
+    }
+}
+
+/// The reason typed text is refused shows while it is typed, though typing hid the control's tooltip before.
+#[trial]
+fn typing_leaves_the_validity_message_shown() {
+    const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
+    let text = RefCell::new(String::new());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut text = text.borrow_mut();
+        let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+        TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let shows = |fixture: &mut Fixture, text: &str| {
+        fixture.advance(DELAY);
+        fixture.settle();
+        fixture.texts().iter().any(|run| run.text == text)
+    };
+    assert!(shows(&mut fixture, CONTROL_TIP), "the keyboard on the control shows its tooltip");
+    fixture.type_text("5");
+    assert!(!shows(&mut fixture, CONTROL_TIP), "typing hides the control's tooltip");
+    assert!(!shows(&mut fixture, WRONG), "nothing is wrong yet");
+    fixture.type_text("x");
+    assert!(shows(&mut fixture, WRONG), "the message shows while the text is typed");
+}
+
+/// The tooltip that typing hid stays hidden once the reason the typed text was refused goes, while the keyboard is still
+/// on the field: after Escape puts the text back, and after a key takes the wrong letter away.
+#[trial]
+fn a_validity_message_that_goes_does_not_bring_the_controls_tooltip_back() {
+    const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
+    for undo in [Key::Escape, Key::Backspace] {
+        let (text, at) = (RefCell::new(String::from("1")), Rc::new(Cell::new(Rect::NOTHING)));
+        let seen = Rc::clone(&at);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = text.borrow_mut();
+            let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+            seen.set(TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui).response.rect);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        let shows = |fixture: &mut Fixture, text: &str| {
+            fixture.advance(DELAY);
+            fixture.settle();
+            fixture.texts().iter().any(|run| run.text == text)
+        };
+        fixture.type_text("5");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: typing hides the control's tooltip");
+        fixture.type_text("x");
+        assert!(shows(&mut fixture, WRONG), "{undo:?}: the message shows");
+        fixture.key(undo, Modifiers::NONE);
+        assert!(!fixture.texts().iter().any(|run| run.text == CONTROL_TIP), "{undo:?}: the message does not fade out as the tooltip");
+        assert!(!shows(&mut fixture, WRONG), "{undo:?}: the message goes with the wrong text");
+        assert!(fixture.focused_stop().is_some(), "{undo:?}: the field keeps the keyboard");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: the control's tooltip stays hidden");
+        // The typing has ended, so a rest of the pointer that comes to the field shows the tooltip again.
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.frame(vec![moved(at.get().center())]);
+        assert!(shows(&mut fixture, CONTROL_TIP), "{undo:?}: the pointer that comes to the field shows the tooltip");
+    }
 }
 
 /// A select's own tooltip, shown under the face part its list opens from.

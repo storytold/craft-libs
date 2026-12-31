@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::encode::{self, form};
 use crate::http::{Method, Request, Transport};
+use craft_atomic::{NewFilePermissions, WriteOptions};
 use craft_suite_account::{Secret, TokenStore};
 
 use crate::{Error, Result};
@@ -211,26 +212,14 @@ fn write_client_scoped(dir: &Path, client_id: &str, client_secret: Option<&str>,
     let io = |e: std::io::Error| Error::NotConfigured(format!("couldn't write {}: {e}", path.display()));
     std::fs::create_dir_all(dir).map_err(io)?;
     // Written whole to a new owner-only file, then renamed over the old one: a failed write
-    // leaves the old registration as it was, and the secret is never in a file others can read.
-    // Its own staging file per write (exclusively created), so two writes never share one.
-    let tmp = dir.join(format!(".{CONFIG_FILE}.{}.{}.tmp", std::process::id(), crate::pkce::random_token(9)?));
-    let written = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        std::io::Write::write_all(&mut file, &text)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    // leaves the old registration as it was, and the secret is never in a file others can read,
+    // also when the old file was.
+    let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).with_private_replacement(true);
+    match private.atomic_write(&path, &text) {
+        // The new registration is in place; only a power loss right now could bring the old one back.
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => log::warn!("Google Drive: the registration's folder wasn't flushed: {e}"),
+        written => written.map_err(io)?,
     }
-    written.map_err(io)?;
     Ok(cfg)
 }
 

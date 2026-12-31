@@ -24,7 +24,7 @@ use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
 use craft_behavior::{DisplayOrder, HitLevel, HitPriority, ItemSource, Metrics, PartKey, Selection, Sense, Value};
 use craft_i18n::Folder;
 use egui::{Rect, Vec2};
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -93,12 +93,13 @@ impl<K> TreeEntry<K> {
 pub struct TreePickerStyle {
     /// The field well; the face carries the padding.
     #[style(surface)]
-    surface: SurfaceLook,
-    /// No padding of its own: the face carries the field's.
+    pub surface: SurfaceLook,
+    /// No padding of its own: the face, which fills the box, carries the field's (`SelectFaceStyle::metrics`).
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What the picker keeps while its popup is open: the folders shown open.
@@ -137,10 +138,17 @@ impl<'a, K: Hash + Eq + Clone> Tree<'a, K> {
     }
 
     /// The names from the top folder down to entry `at`, as `name` gives them, joined with `separator`.
-    fn path(&self, at: usize, separator: &str, name: impl Fn(usize) -> Label) -> String {
-        let mut names: Vec<Label> = std::iter::once(at).chain(self.ancestors(at)).map(name).collect();
-        names.reverse();
-        names.iter().map(Label::as_str).collect::<Vec<_>>().join(separator)
+    fn path<N: Borrow<Label>>(&self, at: usize, separator: &str, name: impl Fn(usize) -> N) -> String {
+        let names: Vec<N> = std::iter::once(at).chain(self.ancestors(at)).map(name).collect();
+        let length = names.iter().map(|name| name.borrow().as_str().len()).sum::<usize>() + separator.len() * (names.len() - 1);
+        let mut path = String::with_capacity(length);
+        for (index, name) in names.iter().rev().enumerate() {
+            if index != 0 {
+                path.push_str(separator);
+            }
+            path.push_str(name.borrow().as_str());
+        }
+        path
     }
 
     /// The items (not folders) whose path, joined with `separator`, holds every word of `query`, folded by `folder`:
@@ -150,7 +158,7 @@ impl<'a, K: Hash + Eq + Clone> Tree<'a, K> {
         let words: Vec<&str> = whole.split_whitespace().collect();
         let (mut first, mut rest) = (Vec::new(), Vec::new());
         for at in (0..self.entries.len()).filter(|&at| !self.entries[at].folder) {
-            let path = folder.key(&self.path(at, separator, |at| labels[at].clone()));
+            let path = folder.key(&self.path(at, separator, |at| &labels[at]));
             if words.iter().all(|word| path.contains(word)) {
                 if folder.key(labels[at].as_str()).starts_with(&whole) { first.push(at) } else { rest.push(at) }
             }
@@ -321,6 +329,10 @@ impl<K: Value + Eq + Hash + 'static> Component for TreePicker<'_, K> {
         Some(self.value.reborrow())
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
+    }
+
     /// A press on the face and Alt+Down open the popup through the face's `toggles`; Enter and Space toggle it here.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("tree");
@@ -379,7 +391,7 @@ impl<K: Value + Eq + Hash + 'static> Component for TreePicker<'_, K> {
                     .rows_stamp(search::stamp(&query))
                     .show_items(ui, &results, &mut |key, _| {
                         let Some(at) = tree.position(key) else { return ListRow::spacer() };
-                        row(at, None).detail(tree.path(at, separator.as_str(), |at| labels[at].clone()))
+                        row(at, None).detail(tree.path(at, separator.as_str(), |at| &labels[at]))
                     })
                     .events;
             }

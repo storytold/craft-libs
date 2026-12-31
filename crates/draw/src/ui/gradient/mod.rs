@@ -24,5 +24,5 @@ pub use gradient_overlay::{
 };
 pub use map::{GradientMap, GradientMapEditor, GradientMapOutput};
 pub use palette::{GradientGroup, GradientItem, GradientPalette, GradientPaletteOutput, GradientRef, RampSampler};
-pub use swatch::{GradientSwatch, GradientSwatchOutput};
+pub use swatch::{GradientSwatch, GradientSwatchOutput, GradientSwatchStyle};
 pub use tile::{FocusOutline, GradientTile};

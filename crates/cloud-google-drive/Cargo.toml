@@ -14,6 +14,8 @@ workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 thiserror = { workspace = true }
 craft-cloud = { workspace = true }
+# Replaces the registration file, which holds the client secret, with an owner-only one.
+craft-atomic = { workspace = true }
 craft-ui = { workspace = true, features = ["cloud"] }
 # The refresh token goes in the suite's keychain namespace through its TokenStore, so the suite
 # keeps one keychain implementation.
@@ -21,6 +23,8 @@ craft-suite-account = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+# What the HTTP client writes to the log that can hold a token or a session address.
+craft-http-log = { workspace = true }
 # PKCE's S256 challenge (RFC 7636).
 sha2 = "0.10"
 base64 = "0.23"

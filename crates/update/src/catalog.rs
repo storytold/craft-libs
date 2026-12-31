@@ -34,6 +34,8 @@ pub const MAX_AGE: i64 = 24 * 3600;
 pub struct SignedCatalog {
     /// When the website build generated this catalog (Unix seconds).
     pub generated_at: Option<i64>,
+    /// Which Linux installs may move onto the ArtCraft package repositories ([`crate::repo::Switch`]).
+    pub linux_repositories: crate::repo::Switch,
     apps: BTreeMap<String, CatalogEntry>,
 }
 
@@ -53,6 +55,21 @@ struct Document {
     launcher: Option<RawApp>,
     #[serde(default)]
     apps: Vec<RawApp>,
+    #[serde(default, deserialize_with = "repository_switch")]
+    linux_repositories: crate::repo::Switch,
+}
+
+// A mistyped optional switch must not hide releases or enable an unintended migration.
+fn repository_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<crate::repo::Switch, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    let switch = match value {
+        toml::Value::Table(table) => table.try_into(),
+        _ => Err(serde::de::Error::custom("expected a table")),
+    };
+    Ok(switch.unwrap_or_else(|e| {
+        log::warn!("couldn't read linux_repositories ({e}). All repository moves are stopped.");
+        crate::repo::Switch { all: Some(false), ..Default::default() }
+    }))
 }
 
 #[derive(Deserialize, Default)]
@@ -107,24 +124,31 @@ struct RawAsset {
 
 impl SignedCatalog {
     /// Fetches and verifies the signed catalog from `getartcraft.com`.
+    /// Calls [`crate::repo::set_switch`] to set which installs may move.
     pub fn fetch(http: &Http) -> Result<Self, String> {
         Self::fetch_from(http, CATALOG_URL, SIGNATURE_URL)
     }
 
     /// Fetches and verifies the signed catalog from explicit URLs.
+    /// Calls [`crate::repo::set_switch`] to set which installs may move.
     pub fn fetch_from(http: &Http, catalog_url: &str, signature_url: &str) -> Result<Self, String> {
         let catalog = http.get_bytes(catalog_url, MAX_CATALOG_BYTES)?.ok_or("catalog not published")?;
         let signature = http.get_bytes(signature_url, MAX_SIGNATURE_BYTES)?.ok_or("catalog signature not published")?;
-        Self::verify(&catalog, &signature)
+        let catalog = Self::verify(&catalog, &signature)?;
+        // The signed catalog is where the repository moves can be turned off without a release.
+        crate::repo::set_switch(catalog.linux_repositories, catalog.generated_at);
+        Ok(catalog)
     }
 
     /// Verifies `signature` over `bytes` with the pinned Ed25519 key, then parses the TOML.
+    /// Leaves the repository move policy unchanged.
     pub fn verify(bytes: &[u8], signature: &[u8]) -> Result<Self, String> {
         let key = VerifyingKey::from_public_key_pem(PUBLIC_KEY_PEM).map_err(|_| "invalid compiled catalog key")?;
         Self::verify_with_key(bytes, signature, &key)
     }
 
     /// Verifies `signature` over `bytes` with an explicit key, then parses the TOML.
+    /// Leaves the repository move policy unchanged.
     pub fn verify_with_key(bytes: &[u8], signature: &[u8], key: &VerifyingKey) -> Result<Self, String> {
         if bytes.len() > MAX_CATALOG_BYTES || signature.len() > MAX_SIGNATURE_BYTES {
             return Err("signed catalog or signature exceeds byte limit".into());
@@ -156,7 +180,7 @@ impl SignedCatalog {
                 CatalogEntry { repo: app.repo, stable: channels.stable, prerelease: channels.prerelease, nightly: channels.nightly },
             );
         }
-        Ok(Self { generated_at, apps })
+        Ok(Self { generated_at, linux_repositories: doc.linux_repositories, apps })
     }
 
     /// The latest release for `app` at `now` (stable, or the higher of stable/prerelease when
@@ -346,6 +370,25 @@ prerelease = true
     }
 
     #[trial]
+    fn the_signed_catalog_carries_the_repository_switch() {
+        let toml = sample_toml();
+        let (key, sig) = sign(&toml);
+        let catalog = SignedCatalog::verify_with_key(toml.as_bytes(), sig.as_bytes(), &key.verifying_key()).unwrap();
+        assert!(catalog.linux_repositories.allows("deb"), "no table: every move is allowed");
+        let toml = format!("{toml}\n[linux_repositories]\nmove = false\n");
+        let (key, sig) = sign(&toml);
+        let catalog = SignedCatalog::verify_with_key(toml.as_bytes(), sig.as_bytes(), &key.verifying_key()).unwrap();
+        assert!(!catalog.linux_repositories.allows("flatpak"));
+        for malformed in [toml.replace("move = false", "move = 123"), format!("linux_repositories = []\n{}", sample_toml())] {
+            let catalog = signed(&malformed);
+            for format in ["deb", "rpm", "arch", "flatpak"] {
+                assert!(!catalog.linux_repositories.allows(format));
+            }
+            assert!(catalog.latest_for(App::by_id("photocraft").unwrap(), false, NOW).is_some(), "the releases still read");
+        }
+    }
+
+    #[trial]
     fn rejects_tampering_wrong_key_and_stale_catalog() {
         let toml = sample_toml();
         let (key, sig) = sign(&toml);
@@ -416,7 +459,7 @@ sha256 = "{HASH}"
 
     /// The sample catalog, generated "now" so it is fresh for code that reads the real clock.
     pub(crate) fn fresh_signed_catalog() -> SignedCatalog {
-        let generated = chrono::DateTime::from_timestamp(crate::now(), 0).expect("a valid time").to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let generated = jiff::Timestamp::from_second(crate::now()).expect("a valid time").to_string();
         signed(&sample_toml().replace("2026-11-26T21:00:00Z", &generated))
     }
 

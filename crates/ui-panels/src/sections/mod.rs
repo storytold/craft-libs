@@ -15,11 +15,11 @@ mod words;
 pub(crate) mod panel;
 
 pub use footer::{
-    DialogButtonLook, DialogFooterLook, DialogRole, DropAction, DropActionOutput, DropActionStyle, FooterAction, FooterBar, FooterButton, FooterDrop,
-    FooterEdge, FooterOutput,
+    DialogButtonLook, DialogFooterLook, DialogRole, DropAction, DropActionOutput, DropActionStyle, FooterAction, FooterBar, FooterBarStyle,
+    FooterButton, FooterDrop, FooterEdge, FooterOutput,
 };
 pub use group_box::{GroupBox, GroupBoxStyle};
-pub use jump_tabs::{JumpSection, JumpTabs, JumpTabsOutput};
+pub use jump_tabs::{JumpSection, JumpTabs, JumpTabsOutput, JumpTabsStyle};
 pub use section::{Section, SectionKeyOn, SectionOutput, SectionStyle};
 pub use stack::{SectionStack, SectionStackOutput, SectionStackStyle, StackRows, StackSlot};
 #[doc(hidden)]

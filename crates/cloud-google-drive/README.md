@@ -36,15 +36,13 @@ a person's own Google Drive directly, with no service in between and no OAuth cl
   a sign-in lasts until the app quits. **Sign out** removes the token first, even during a
   transfer.
 - **Limits.** 256 MB per document; a folder lists its first 5,000 entries.
-- **Logging.** `ureq_proto` dumps the wire at `TRACE` level without redacting it, tokens
-  included, and `ureq` logs full URLs and `Location` headers there (a resumable upload's
-  session address). When a call starts and the host's logger has either on at `TRACE`, the
-  backend sends nothing and says why. That check can't see a level raised during a call, or a
-  logger that writes records it reported as disabled. The host's logger has to filter those
-  itself: drop every `TRACE` record whose target is `ureq_proto`, `ureq` or one of their
-  modules (`ureq_proto::util`, `ureq::run`, …), in `log()` as well as in `enabled()`, whatever
-  level it is set to. `craft_platform::logs`' logger does; a host with a logger of its own must
-  add that filter, or tokens can reach its log.
+- **Logging.** At `TRACE` the HTTP client writes tokens and whole addresses (a resumable
+  upload's session address) to the log; see `craft-http-log`. When a call starts and the host's
+  logger records either, the backend sends nothing and says why. That check can't see a level
+  raised during a call, or a logger that writes records it reported as disabled. The host's
+  logger has to cover those itself: give each target no more than `craft_http_log::level_for`, in
+  `log()` as well as in `enabled()`. `craft_platform::logs`' logger does; a host with a logger of
+  its own must do the same, or tokens can reach its log.
 - **Desktop only.** On the web the crate compiles to nothing: a browser can't receive Google's
   loopback redirect.
 

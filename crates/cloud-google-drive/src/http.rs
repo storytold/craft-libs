@@ -139,14 +139,14 @@ pub trait Transport: Send + Sync {
 /// `ureq` with rustls and the platform's certificate verifier; HTTP error statuses are returned
 /// as responses so [`Response::api_error`] can read Google's message.
 ///
-/// `ureq_proto` dumps every byte on the wire at `TRACE` level, unredacted: bearer tokens, the
-/// token endpoint's form bodies and its answers; `ureq` itself logs full URLs and `Location`
-/// headers there, which include a resumable upload's session address. While a host's logger has
-/// either enabled at `TRACE`, [`Ureq`] sends nothing and says why.
+/// At `TRACE` the HTTP client writes bearer tokens, the token endpoint's form bodies and its
+/// answers to the log, and whole addresses, which include a resumable upload's session address
+/// ([`craft_http_log`]). While a host's logger records either, [`Ureq`] sends nothing and says why.
 ///
 /// That check is made when a call starts, and asks the logger only what it says it would record.
 /// A host that can raise its level while a call runs, or whose logger writes records it
-/// reported as disabled, must itself drop the records of `ureq` and `ureq_proto` below `DEBUG`.
+/// reported as disabled, must itself give each target no more than [`craft_http_log::level_for`],
+/// as `craft_platform::logs` does.
 pub struct Ureq {
     agent: ureq::Agent,
 }
@@ -170,14 +170,10 @@ impl Ureq {
     }
 }
 
-/// Whether the host's logger would record `ureq`'s or `ureq_proto`'s `TRACE` output.
+/// Whether the host's logger would record the bytes of requests and answers, or whole addresses.
 pub fn wire_traced() -> bool {
-    WIRE_TARGETS.iter().any(|t| log::log_enabled!(target: t, log::Level::Trace))
+    craft_http_log::records_bytes() || craft_http_log::records_addresses()
 }
-
-/// Where `ureq_proto` logs the bytes it sends and receives (its `util` module), the crate as a
-/// whole, which a filter can name instead, and `ureq`, which logs full URLs and redirects.
-const WIRE_TARGETS: [&str; 3] = ["ureq_proto::util", "ureq_proto", "ureq"];
 
 impl Transport for Ureq {
     fn send(&self, req: Request) -> Result<Response> {

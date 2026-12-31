@@ -2,12 +2,13 @@
 //! contributor, the Licenses tab, and an app tab.
 
 use super::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout,
-    ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutPages, AboutTab, Contributor, Credits,
+    HostedAbout, ModelCredit,
 };
 use crate::contract::Show as _;
 use crate::dialog::stories::hosted;
 use crate::display::Text;
+use crate::sections::{DialogRole, FooterButton};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::{Color32, ColorImage, Ui};
 use std::sync::{Arc, LazyLock};
@@ -89,6 +90,17 @@ fn about_dialog_column_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// The About page alone ([`AboutPages::Single`]) in the centred column: no tab strip and no OK, the title row's close x
+/// closes it, and the app's button is the footer's only one.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About on a single page")]
+fn about_dialog_single(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let action = *data.value("app_button", true);
+    hosted(ui, data, action, || {
+        let about = HostedAbout::new(info(false, false), CREDITS.clone()).layout(AboutLayout::Column).pages(AboutPages::Single);
+        if action { about.action(FooterButton::new("Copy diagnostics", DialogRole::Other)) } else { about }
+    })
+}
+
 /// The dialog with one app tab after Models, open on it.
 #[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
 fn about_dialog_app_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -101,6 +113,22 @@ fn about_dialog_app_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         });
         HostedAbout::new(info(community, false), CREDITS.clone()).app_tab(languages).tab(AboutTab::App(0))
     })
+}
+
+/// The dialog with the app's own footer button beside OK: a press reports it and leaves the dialog open.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About with an app button")]
+fn about_with_action(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    hosted(ui, data, community, || {
+        HostedAbout::new(info(community, false), CREDITS.clone()).action(FooterButton::new("Copy diagnostics", DialogRole::Other))
+    })
+}
+
+/// The dialog as a tool window ([`HostedAbout::modeless`]): no backdrop, and the app behind it stays usable.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About as a tool window")]
+fn about_dialog_modeless(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    hosted(ui, data, community, || HostedAbout::new(info(community, false), CREDITS.clone()).modeless())
 }
 
 /// The story's app mark: a rounded square with a page corner folded down.

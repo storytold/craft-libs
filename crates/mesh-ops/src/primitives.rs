@@ -79,11 +79,10 @@ impl Builder {
             normals: self.n,
             uvs: self.uv,
             indices: self.idx,
-            tangents: Vec::new(),
-            colors: Vec::new(),
             submeshes: vec![SubMesh { name: material.into(), material: 0, start: 0, count }],
             materials: vec![material.into()],
             diagonals: self.diag,
+            ..Mesh::default()
         }
     }
 }
@@ -301,27 +300,32 @@ pub fn preview_orb() -> Mesh {
     // of the cost of the general tangent pass on this many triangles). The body's radius changes
     // with longitude, so its tangent is the central difference of its positions along a grid row;
     // both seam columns use the columns on either side of the seam. The pole rows, where the row
-    // has no length, use the direction around the axis.
+    // has no length, use the direction around the axis. A vertex on the axis (a pole, a base
+    // centre) has none of its own and takes that of its column's vertex on the ring beside it.
     let cols = ROWS * 2;
     let body_vertices = (ROWS + 1) * (cols + 1);
-    let around = |p: Vec3| Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
+    let ring = |k: usize| m.positions.get(k).and_then(|p| Vec3::new(p.z, 0.0, -p.x).try_normalize());
+    let around = |k: usize| {
+        let (first, width) = if k < body_vertices { (0, cols + 1) } else { (body_vertices, BASE_SEGMENTS + 1) };
+        let beside = if k < first + width { k + width } else { k - width };
+        ring(k).or_else(|| ring(beside)).unwrap_or(Vec3::X)
+    };
     m.tangents = m
-        .positions
+        .normals
         .iter()
-        .zip(&m.normals)
         .enumerate()
-        .map(|(k, (p, n))| {
+        .map(|(k, n)| {
             let (i, j) = (k / (cols + 1), k % (cols + 1));
             let along_u = if k < body_vertices && i > 0 && i < ROWS {
                 let (prev, next) = if j == 0 || j == cols { (cols - 1, 1) } else { (j - 1, j + 1) };
                 let row = i * (cols + 1);
                 m.positions[row + next] - m.positions[row + prev]
             } else {
-                around(*p)
+                around(k)
             };
             (along_u - *n * n.dot(along_u))
                 .try_normalize()
-                .or_else(|| (around(*p) - *n * n.dot(around(*p))).try_normalize())
+                .or_else(|| (around(k) - *n * n.dot(around(k))).try_normalize())
                 .unwrap_or_else(|| n.any_orthonormal_vector())
                 .extend(1.0)
         })
@@ -536,27 +540,74 @@ impl Default for ShapeParams {
 /// its minimum or over [`MAX_SHAPE_SEGMENTS`], and a shape so small that a triangle rounds to no
 /// area, or turns against its vertex normals, in `f32`.
 pub fn try_shape(kind: ShapeKind, p: &ShapeParams) -> Result<Mesh> {
+    try_shape_with(kind, p, ShapeOptions::default())
+}
+
+/// What [`try_shape_with`] builds and accepts. The default is what [`try_shape`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShapeOptions {
+    no_tangents: bool,
+    degenerate: bool,
+}
+
+impl ShapeOptions {
+    /// Leaves [`Mesh::tangents`] empty. Computing them takes most of the time a shape takes.
+    /// [`Mesh::validate`] rejects a mesh without tangents.
+    #[must_use]
+    pub fn without_tangents(self) -> ShapeOptions {
+        ShapeOptions { no_tangents: true, ..self }
+    }
+
+    /// Accepts sizes, radii, tubes and heights of 0, a torus tube of any size, and shapes with
+    /// triangles that round to no area or turn over in `f32`. The surface of a torus whose tube is
+    /// larger than its radius passes through itself, and its triangles inside the overlap face
+    /// against their normals.
+    #[must_use]
+    pub fn allow_degenerate(self) -> ShapeOptions {
+        ShapeOptions { degenerate: true, ..self }
+    }
+
+    /// `value` when it is finite and greater than 0, or 0 where that is accepted.
+    fn size(self, what: &str, value: f32) -> Result<f32> {
+        if self.degenerate && value == 0.0 { Ok(0.0) } else { positive(what, value) }
+    }
+
+    /// Half of a size, which may be 0 where that is accepted.
+    fn half(self, what: &str, value: f32) -> Result<f32> {
+        if self.degenerate { Ok(self.size(what, value)? * 0.5) } else { half(what, value) }
+    }
+}
+
+/// [`try_shape`] with `options` that leave out tangents or accept degenerate shapes. Positions,
+/// normals, UVs and triangles do not depend on the options.
+///
+/// Errors: those of [`try_shape`], except for the shapes [`ShapeOptions::allow_degenerate`]
+/// accepts.
+pub fn try_shape_with(kind: ShapeKind, p: &ShapeParams, options: ShapeOptions) -> Result<Mesh> {
     let mut b = Builder::default();
     let segs = || shape_segments("shape segments", p.segments, 3);
     let rings = |min| shape_segments("shape rings", p.rings, min);
+    let (size, half) = (|what, value| options.size(what, value), |what, value| options.half(what, value));
     match kind {
         ShapeKind::Cuboid => {
             let half = Vec3::new(half("cuboid width", p.size[0])?, half("cuboid height", p.size[1])?, half("cuboid depth", p.size[2])?);
             cuboid_into(&mut b, half);
         }
         ShapeKind::Plane => plane_into(&mut b, half("plane width", p.size[0])?, half("plane height", p.size[1])?),
-        ShapeKind::Sphere => uv_sphere_into(&mut b, positive("sphere radius", p.radius)?, segs()?, rings(2)?),
+        ShapeKind::Sphere => uv_sphere_into(&mut b, size("sphere radius", p.radius)?, segs()?, rings(2)?),
         ShapeKind::Torus => {
-            let (radius, tube) = (positive("torus radius", p.radius)?, positive("torus tube", p.tube)?);
-            if tube >= radius {
+            let (radius, tube) = (size("torus radius", p.radius)?, size("torus tube", p.tube)?);
+            if tube >= radius && !options.degenerate {
                 return Err(GeomError::Invalid(format!("torus tube {tube} is not smaller than its radius {radius}")));
             }
             let (segs, rings) = (segs()?, rings(3)?);
             ring_torus_into(&mut b, radius, tube, segs, rings);
-            b.check_tube(0, segs, rings)?;
+            if !options.degenerate {
+                b.check_tube(0, segs, rings)?;
+            }
         }
         ShapeKind::Cone | ShapeKind::Cylinder => {
-            let (radius, half_height) = (positive("shape radius", p.radius)?, half("shape height", p.height)?);
+            let (radius, half_height) = (size("shape radius", p.radius)?, half("shape height", p.height)?);
             capped_into(&mut b, kind == ShapeKind::Cone, radius, half_height, segs()?);
         }
     }
@@ -567,16 +618,10 @@ pub fn try_shape(kind: ShapeKind, p: &ShapeParams) -> Result<Mesh> {
     // Every triangle the builders emit has area and faces the way its vertex normals point, so a
     // stored triangle without area (repeated or collinear corners) or facing against its normals
     // means the size rounded the shape together or turned it over in f32.
-    if b.idx.as_chunks::<3>().0.iter().any(|t| {
-        let corner = |k: usize| b.p.get(t[k] as usize).copied().zip(b.n.get(t[k] as usize).copied());
-        match [corner(0), corner(1), corner(2)] {
-            [Some((a, na)), Some((c, nc)), Some((d, nd))] => crate::mesh::face_cross(a, c, d).dot((na + nc + nd).as_dvec3()) <= 0.0,
-            _ => true,
-        }
-    }) {
+    if !options.degenerate && b.has_degenerate_triangle() {
         return Err(GeomError::Invalid(format!("{} too small: a triangle rounds to no area or turns over in f32", kind.name())));
     }
-    Ok(b.finish(kind.name()))
+    Ok(if options.no_tangents { b.into_mesh(kind.name()) } else { b.finish(kind.name()) })
 }
 
 /// `value` when it is finite and greater than zero.
@@ -628,6 +673,17 @@ impl Builder {
         } else {
             Err(GeomError::Invalid("torus tube too thin for its radius: its cross-section rounds flat in f32".into()))
         }
+    }
+
+    /// Whether a triangle has no area or faces against the sum of its corner normals.
+    fn has_degenerate_triangle(&self) -> bool {
+        self.idx.as_chunks::<3>().0.iter().any(|t| {
+            let corner = |k: usize| self.p.get(t[k] as usize).copied().zip(self.n.get(t[k] as usize).copied());
+            match [corner(0), corner(1), corner(2)] {
+                [Some((a, na)), Some((c, nc)), Some((d, nd))] => crate::mesh::face_cross(a, c, d).dot((na + nc + nd).as_dvec3()) <= 0.0,
+                _ => true,
+            }
+        })
     }
 
     fn tri(&mut self, a: u32, b: u32, c: u32) {
@@ -729,12 +785,19 @@ fn ring_torus_into(b: &mut Builder, rr: f32, tr: f32, seg: usize, rings: usize) 
 }
 
 /// A cylinder, or a cone (`cone`) with its apex at the top, of half height `h`. The side's
-/// normal follows the slope, worked out in `f64` so that a very flat cone keeps it.
+/// normal follows the slope, worked out in `f64` so that a very flat cone keeps it. The side of a
+/// cone without height faces up, and that of a cylinder or a point faces outward.
 fn capped_into(b: &mut Builder, cone: bool, r: f32, h: f32, seg: usize) {
     let top_r = if cone { 0.0 } else { r };
-    let s = f64::from(r - top_r) / (2.0 * f64::from(h));
-    let l = 1f64.hypot(s);
-    let (ny, nk) = ((s / l) as f32, (1.0 / l) as f32);
+    let (ny, nk) = if h > 0.0 {
+        let s = f64::from(r - top_r) / (2.0 * f64::from(h));
+        let l = 1f64.hypot(s);
+        ((s / l) as f32, (1.0 / l) as f32)
+    } else if r > top_r {
+        (1.0, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
     let base = b.p.len() as u32;
     for i in 0..=seg {
         let a = TAU * (i % seg) as f32 / seg as f32;
@@ -847,7 +910,7 @@ pub fn crate_scene() -> Result<Mesh> {
     if let Some(s) = handle.submeshes.first_mut() {
         s.name = "Handle".into();
     }
-    handle.compute_tangents();
+    handle.try_compute_tangents()?;
     m.append(&handle)?;
     Ok(m)
 }
@@ -1239,6 +1302,30 @@ mod tests {
     }
 
     #[test]
+    fn preview_orb_tangents_on_the_axis_follow_their_column() {
+        let m = preview_orb();
+        // The rows of the body's poles and of the base's centres, each with the row beside it.
+        let body = m.uvs.iter().filter(|uv| uv.y == 0.0).count();
+        let base_start = body * ((body - 1) / 2 + 1);
+        let last = m.positions.len();
+        let base = m.uvs[base_start..].iter().filter(|uv| uv.y == m.uvs[base_start].y).count();
+        let rows = [
+            (0, body, body),
+            (base_start - body, base_start - 2 * body, body),
+            (base_start, base_start + base, base),
+            (last - base, last - 2 * base, base),
+        ];
+        for (row, beside, width) in rows {
+            for column in 0..width {
+                let (at, ring) = (row + column, beside + column);
+                assert!(m.positions[at].x == 0.0 && m.positions[at].z == 0.0, "vertex {at} at {:?} is not on the axis", m.positions[at]);
+                let (t, r) = (m.tangents[at].truncate(), m.tangents[ring].truncate());
+                assert!(t.dot(r) > 0.9, "vertex {at}: tangent {t:?}, beside it {r:?}");
+            }
+        }
+    }
+
+    #[test]
     fn preview_orb_tangents_follow_u_on_the_flat_back_face() {
         let m = preview_orb();
         let mut reference = m.clone();
@@ -1386,6 +1473,60 @@ mod shape_tests {
         assert!((volume(&cube) - 24.0).abs() < 1e-4);
         let s = try_shape(ShapeKind::Sphere, &ShapeParams { radius: 1.0, segments: 128, rings: 64, ..Default::default() }).unwrap();
         assert!((volume(&s) - 4.0 / 3.0 * std::f64::consts::PI).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_shape_without_tangents_is_the_same_otherwise() {
+        let p = ShapeParams { segments: 16, rings: 8, ..Default::default() };
+        let bare = try_shape_with(ShapeKind::Torus, &p, ShapeOptions::default().without_tangents()).unwrap();
+        assert!(bare.tangents.is_empty());
+        let mut with = bare.clone();
+        with.compute_tangents();
+        assert_eq!(with.tangents.len(), with.positions.len());
+        let full = try_shape(ShapeKind::Torus, &p).unwrap();
+        assert_eq!((&with.positions, &with.normals, &with.uvs), (&full.positions, &full.normals, &full.uvs));
+        assert_eq!((&with.indices, &with.diagonals, &with.tangents), (&full.indices, &full.diagonals, &full.tangents));
+        // The strict checks still apply.
+        assert!(try_shape_with(ShapeKind::Torus, &ShapeParams { tube: 200.0, ..p }, ShapeOptions::default().without_tangents()).is_err());
+    }
+
+    #[test]
+    fn degenerate_shapes_are_built_when_allowed() {
+        let allow = ShapeOptions::default().allow_degenerate();
+        let p = ShapeParams { segments: 16, rings: 8, ..Default::default() };
+        // A torus whose tube is as wide as its radius, or wider, reaches past the axis.
+        for tube in [p.radius, p.radius * 2.0] {
+            let m = try_shape_with(ShapeKind::Torus, &ShapeParams { tube, ..p }, allow).unwrap();
+            m.validate().unwrap();
+            let far = m.positions.iter().map(|q| q.x.hypot(q.z)).fold(0.0f32, f32::max);
+            assert!((far - (p.radius + tube)).abs() < 1e-2, "{far}");
+        }
+        let empty = ShapeParams { size: [0.0; 3], radius: 0.0, tube: 0.0, height: 0.0, ..p };
+        for k in ShapeKind::ALL {
+            assert!(try_shape(k, &empty).is_err(), "{k:?}");
+            for p in [empty, ShapeParams { radius: 10.0, ..empty }] {
+                let m = try_shape_with(k, &p, allow).unwrap();
+                m.validate().unwrap();
+                assert!(m.normals.iter().all(|n| (n.length() - 1.0).abs() < 1e-3), "{k:?} {p:?}");
+            }
+            // Sizes that are not numbers from 0 up are still errors.
+            for bad in [-1.0, f32::NAN, f32::INFINITY] {
+                let p = ShapeParams { size: [bad; 3], radius: bad, ..p };
+                assert!(matches!(try_shape_with(k, &p, allow), Err(GeomError::Invalid(_))), "{k:?} {bad}");
+            }
+        }
+        for (k, bad) in [
+            (ShapeKind::Torus, ShapeParams { tube: -1.0, ..p }),
+            (ShapeKind::Cone, ShapeParams { height: -1.0, ..p }),
+            (ShapeKind::Cylinder, ShapeParams { height: f32::NAN, ..p }),
+            // The radius and the tube are finite and their sum is not.
+            (ShapeKind::Torus, ShapeParams { radius: f32::MAX, tube: f32::MAX, ..p }),
+        ] {
+            assert!(matches!(try_shape_with(k, &bad, allow), Err(GeomError::Invalid(_))), "{k:?} {bad:?}");
+        }
+        // The side of a cone without height faces up, like the limit of ever flatter cones.
+        let disk = try_shape_with(ShapeKind::Cone, &ShapeParams { height: 0.0, ..p }, allow).unwrap();
+        assert_eq!(disk.normals[0], Vec3::Y);
     }
 
     #[test]

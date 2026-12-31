@@ -30,7 +30,7 @@ use crate::canvas_data::{Guide, GuideColor};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, EditResponse, Entry, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing};
 
-use crate::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use crate::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, whole_number};
 
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
@@ -515,7 +515,7 @@ fn group_json(group: &GuideGroup) -> Value {
 /// The group `value` gives as [`group_json`] writes it; `number` 1 to [`MAX_COUNT`].
 fn read_group(value: &Value) -> Option<GuideGroup> {
     let enabled = value.get("enabled")?.as_bool()?;
-    let number = value.get("number")?.as_u64().and_then(|number| u32::try_from(number).ok()).filter(|number| (1..=MAX_COUNT).contains(number))?;
+    let number = whole_number::<u32>(value.get("number")?).filter(|number| (1..=MAX_COUNT).contains(number))?;
     let size = match value.get("size")? {
         Value::Null => None,
         size => Some(read_length(size)?),
@@ -706,6 +706,19 @@ impl StackDialog for HostedGuideLayoutDialog {
         }
         if field != "preset" {
             turn_custom(&mut self.values.options, &before);
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values and the
+    /// Preview box as they were before the first: setting a listed layout field back turns the preset to Custom.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.values, self.preview_on);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.values, self.preview_on) = before;
+                return Err(refusal);
+            }
         }
         Ok(())
     }

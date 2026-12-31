@@ -7,16 +7,93 @@ use craft_behavior::canvas::zoom::wrapped_canvas;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::placement::capped;
 use craft_behavior::{Monitor, MonitorKey};
-use craft_host::target::{Caps, ShellInfo};
+use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
-use craft_ui::shell::{DocumentWindow, Wrapped};
+use craft_ui::runtime::windows::WindowHost;
+use craft_ui::shell::{DocumentWindow, ViewportWindow, Wrapped};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::Windows;
 use egui::{Pos2, Rect, Vec2, ViewportCommand, ViewportId, ViewportInfo, pos2, vec2};
 use std::sync::Arc;
+
+/// A window that follows another one cascades at the scale of that window, also under a palette of another scale that
+/// stays on top of it.
+#[trial]
+fn a_cascaded_window_takes_the_scale_of_the_window_it_follows() {
+    let system = FakeSystem::new();
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0),
+        Monitor::new(MonitorKey::new("DP-2", [3840, 2160]), [1920, 0], [3840, 2160], 2.0),
+    ]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux)), Arc::new(system)));
+    let content = Rect::from_min_size(pos2(1300.0, 130.0), vec2(600.0, 400.0));
+    let document = normal(content);
+    let outer = document.outer_rect.expect("the document has a frame");
+    windows.root_info(document);
+    // Most of the palette is on the second display. In pixels, twice its points, it reaches over the middle of the
+    // document, and so do its points as numbers, by which `cascaded` looks up a place that comes without a scale.
+    let palette = Rect::from_min_max(pos2(780.0, 130.0), pos2(1640.0, 360.0));
+    windows.child_info(ViewportInfo { native_pixels_per_point: Some(2.0), ..normal(palette) });
+    // The place of the window as its outer rect, and as `DocumentWindowOutput::placed` reports it.
+    for previous in [outer, Rect::from_min_size(outer.min, vec2(600.0, 400.0))] {
+        let mut cascaded = None;
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = ViewportWindow::new("Tools").show(ui, |_, _| {});
+                let host = WindowHost::of(ui.ctx());
+                let scales = |under: Vec<ViewportId>| -> Vec<_> {
+                    under.into_iter().map(|viewport| host.facts(viewport).and_then(|facts| facts.scale)).collect()
+                };
+                let middle = previous.center();
+                let on_desktop = scales(host.viewports_under(ViewportId::ROOT, middle - content.min.to_vec2()));
+                let by_number = scales(host.viewports_at(middle));
+                cascaded = Some((on_desktop, by_number, DocumentWindow::cascaded(ui, previous, outer.size(), 24.0)));
+            });
+        }
+        let (on_desktop, by_number, rect) = cascaded.expect("the frame ran");
+        assert_eq!(on_desktop, [Some(2.0), Some(1.0)], "the palette lies over the document on the desktop");
+        assert_eq!(by_number, [Some(2.0), Some(1.0)], "the lookup without a scale finds the palette first");
+        assert_eq!(rect, Rect::from_min_size(pos2(0.0, outer.min.y + 24.0), outer.size()), "the window starts again at the monitor's edge");
+    }
+}
+
+/// A window that follows one whose scale the platform does not tell steps on without a monitor's bounds, whether that
+/// window is the topmost one under the place or the one at its corner. Regression: the next window's scale counted.
+#[trial]
+fn a_cascaded_window_takes_no_other_windows_scale_for_an_unknown_one() {
+    // A window without a scale of its own has its monitor's, so one that starts above the monitor has none.
+    let unknown = |inner: Rect| ViewportInfo { native_pixels_per_point: None, ..normal(inner) };
+    let on_monitor = Rect::from_min_size(pos2(1300.0, 130.0), vec2(600.0, 400.0));
+    let above = unknown(Rect::from_min_max(pos2(1300.0, -60.0), on_monitor.max));
+    let place = above.outer_rect.expect("the document has a frame");
+    let small = normal(Rect::from_center_size(place.center(), vec2(200.0, 200.0)));
+    let beside = on_monitor.translate(vec2(20.0, 20.0));
+    let tall = unknown(Rect::from_min_max(pos2(1500.0, -60.0), pos2(1800.0, 500.0)));
+    let cases = [("topmost", normal(on_monitor), tall, beside, [None, Some(1.0)]), ("followed", above, small, place, [Some(1.0), None])];
+    for (case, document, palette, previous, expected) in cases {
+        let system = FakeSystem::new();
+        system.set_monitors(vec![Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux)), Arc::new(system)));
+        windows.root_info(document);
+        windows.child_info(palette);
+        let mut cascaded = None;
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = ViewportWindow::new("Tools").show(ui, |_, _| {});
+                let host = WindowHost::of(ui.ctx());
+                let scale = |viewport| host.facts(viewport).and_then(|facts| facts.scale);
+                let scales: Vec<_> = host.viewports_at(previous.center()).into_iter().map(scale).collect();
+                cascaded = Some((scales, DocumentWindow::cascaded(ui, previous, previous.size(), 24.0)));
+            });
+        }
+        let (scales, rect) = cascaded.expect("the frame ran");
+        assert_eq!(scales, expected, "{case}: the palette lies in front of the document");
+        assert_eq!(rect, previous.translate(Vec2::splat(24.0)), "{case}: the window steps on past the monitor's edge");
+    }
+}
 
 /// The window's own minimum, as an app sets it through the fallback layer.
 const MIN: Vec2 = Vec2::new(240.0, 160.0);
@@ -184,29 +261,63 @@ fn a_document_window_body_fills_the_windows_room_and_does_not_scroll() {
     }
 }
 
+/// A document window tells its focus and becomes the list's active window as it gains it, also where the window system
+/// tells no window position, as on Wayland.
+#[trial]
+fn a_document_window_without_a_position_becomes_active_with_the_focus() {
+    let windows = Windows::new();
+    let mut list = craft_window::WindowList::new();
+    let (first, second) = (list.open(()), list.open(()));
+    let mut frame = |on: bool| {
+        windows.child_info(ViewportInfo { focused: Some(on), ..ViewportInfo::default() });
+        let mut seen = (false, false);
+        windows.frame(vec![], vec![], |ui| {
+            let shown = DocumentWindow::new("Landscape.psd").id_salt("landscape").in_list(&mut list, first).show(ui, |_, _| {});
+            seen = (shown.output.focused, shown.output.focus_gained);
+        });
+        (seen, list.active())
+    };
+    for _ in 0..2 {
+        assert_eq!(frame(false), ((false, false), Some(second)), "a window without the focus leaves the active one");
+    }
+    assert_eq!(frame(true), ((true, true), Some(first)), "the window gains the focus and is the active one");
+    assert_eq!(frame(true), ((true, false), Some(first)), "it gains the focus once");
+}
+
 /// A document window at the palette level stands above the app's main window while the app is active (photocraft
-/// floating documents, as the references keep them); without a level it is an ordinary window.
+/// floating documents, as the references keep them); without a level it is an ordinary window. On Windows it is an
+/// ordinary window that the main window owns, which Windows keeps above its owner. Elsewhere it is topmost.
 #[trial]
 fn a_document_window_at_the_palette_level_stands_above_the_main_window() {
-    let level = |palette: bool| {
-        let windows = Windows::new();
-        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
-        let mut seen = None;
-        for _ in 0..3 {
-            let out = windows.frame(vec![], vec![], |ui| {
-                windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
-                let window = DocumentWindow::new("Landscape.psd");
-                let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
-                window.show(ui, |_, _| {});
-            });
-            if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
-                seen = builder.window_level.or(seen);
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let stands = |palette: bool| {
+            let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+            let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+            windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+            let mut seen = None;
+            for _ in 0..3 {
+                let out = windows.frame(vec![], vec![], |ui| {
+                    windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+                    let window = DocumentWindow::new("Landscape.psd");
+                    let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
+                    window.show(ui, |_, _| {});
+                });
+                if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
+                    seen = Some((builder.window_level, builder.owner == Some(ViewportId::ROOT)));
+                }
             }
+            seen.expect("the document window asked to open")
+        };
+        let (level, owned) = stands(true);
+        if os == Os::Windows {
+            assert_eq!((level, owned), (Some(egui::WindowLevel::Normal), true), "the main window owns a palette-level document window");
+        } else {
+            assert_eq!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: a palette-level document window stands above the main window");
         }
-        seen
-    };
-    assert_eq!(level(true), Some(egui::WindowLevel::AlwaysOnTop), "a palette-level document window stands above the main window");
-    assert_ne!(level(false), Some(egui::WindowLevel::AlwaysOnTop), "an ordinary document window does not");
+        let (level, owned) = stands(false);
+        assert_ne!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: an ordinary document window does not");
+        assert!(!owned, "{os:?}: and the main window does not own it");
+    }
 }
 
 /// On the fallback layer, a document window dragged by its title row reports where it went, and a host that places it

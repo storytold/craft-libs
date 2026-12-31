@@ -1,5 +1,5 @@
-//! A host that logs `ureq_proto` or `ureq` at `TRACE` would record tokens or session addresses:
-//! nothing is sent then. What that check can't see, a level raised during a call and a logger
+//! A host whose log records the HTTP client's raw bytes or whole addresses (`craft_http_log`)
+//! would record tokens or session addresses: nothing is sent then. What that check can't see, a level raised during a call and a logger
 //! that writes records it reported as disabled, the host's logger drops itself
 //! (`craft_platform::logs`).
 //!
@@ -19,6 +19,7 @@ use std::thread;
 
 use craft_cloud_google_drive::Error;
 use craft_cloud_google_drive::http::{Method, Request, Transport, Ureq, wire_traced};
+use craft_http_log::{ADDRESS_TARGET, RAW_TARGET};
 use craft_platform::logs::{AppLogger, Filter, LogNames};
 
 /// What the process's logger does in the test whose turn it is.
@@ -34,7 +35,7 @@ enum Host {
 
 static HOST: Mutex<Host> = Mutex::new(Host::Says(""));
 static TURN: Mutex<()> = Mutex::new(());
-/// `TRACE` records of `ureq` and `ureq_proto` handed to the logger: the wire was traced.
+/// `TRACE` records of the raw bytes handed to the logger: the wire was traced.
 static WIRE_SEEN: AtomicUsize = AtomicUsize::new(0);
 
 fn host() -> MutexGuard<'static, Host> {
@@ -42,7 +43,7 @@ fn host() -> MutexGuard<'static, Host> {
 }
 
 fn is_wire(target: &str) -> bool {
-    ["ureq_proto", "ureq"].iter().any(|t| target.strip_prefix(t).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+    target.strip_prefix(RAW_TARGET).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
 }
 
 struct Dispatch;
@@ -96,7 +97,7 @@ fn nothing_is_sent_while_the_wire_is_traced() {
     log::set_max_level(log::LevelFilter::Trace);
     assert!(!wire_traced(), "the logger records nothing");
 
-    for target in ["ureq_proto", "ureq"] {
+    for target in [RAW_TARGET, ADDRESS_TARGET, "ureq_proto", "ureq"] {
         *host() = Host::Says(target);
         assert!(wire_traced(), "{target}");
         refused();
@@ -121,7 +122,7 @@ const ANSWER: &str = r#"{"access_token":"answered-token"}"#;
 /// has run, once the request has reached it.
 fn transfer(during: impl FnOnce()) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/token", listener.local_addr().unwrap());
+    let url = format!("http://{}/token?session=secret-session", listener.local_addr().unwrap());
     let (heard, heard_rx) = mpsc::channel();
     let (go, go_rx) = mpsc::channel::<()>();
     let server = thread::spawn(move || {
@@ -151,7 +152,7 @@ fn transfer(during: impl FnOnce()) {
     assert!(WIRE_SEEN.load(Ordering::SeqCst) > 0, "ureq traced the wire to the logger");
 }
 
-/// The log file holds no `TRACE` line of `ureq` or `ureq_proto` and neither token, yet still
+/// The log file holds no raw bytes, neither token and no session address, yet still
 /// the `TRACE` records of other targets.
 fn assert_no_wire_logged(dir: &Path) {
     log::trace!(target: "elsewhere", "still recorded");
@@ -163,7 +164,7 @@ fn assert_no_wire_logged(dir: &Path) {
         let target = words.nth(1).unwrap_or_default().trim_end_matches(':');
         assert!(!(level == "TRACE" && is_wire(target)), "wire logged: {line}");
     }
-    assert!(!log.contains("secret-token") && !log.contains("answered-token"), "{log}");
+    assert!(!log.contains("secret-token") && !log.contains("answered-token") && !log.contains("secret-session"), "{log}");
     assert!(log.contains("elsewhere: still recorded"), "{log}");
 }
 
