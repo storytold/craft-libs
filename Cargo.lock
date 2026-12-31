@@ -5119,6 +5119,7 @@ name = "craft-print"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-codepage",
  "craft-host",
  "craft-jpeg",
  "craft-pdf 0.1.0",
