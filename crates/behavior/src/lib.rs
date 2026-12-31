@@ -129,8 +129,8 @@ pub use press::{
 pub use quantity::Reader;
 pub use role_rule::{GridFacts, RoleRule, is_checkable, is_selectable, role_violations};
 pub use row_plan::{
-    BlockExtent, ContentHash, FixedPart, FlowItem, KeyMismatch, KeyedExtent, MeasureId, MeasureParts, NestedBlocks, PlanBlock, PlanExtent, PlanMemo,
-    RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap,
+    BlockExtent, ContentHash, FacesNow, FixedPart, FlowItem, KeyMismatch, KeyedExtent, MeasureId, MeasureParts, NestedBlocks, PlanBlock, PlanExtent,
+    PlanMemo, Reliance, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap,
 };
 pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};
 pub use selection::{

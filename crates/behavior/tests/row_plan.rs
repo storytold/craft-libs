@@ -3,8 +3,8 @@
 use craft_behavior::row_plan::MAX_PLAN_DEPTH;
 use craft_behavior::testing::MonospaceMeasure;
 use craft_behavior::{
-    BlockExtent, ContentHash, ExtentCache, ExtentCacheError, ExtentKey, FixedPart, FlowItem, Insets, KeyMismatch, KeyedExtent, MeasureId,
-    MeasureParts, MemoryExtentCache, NestedBlocks, PartKey, PlanBlock, PlanExtent, PlanMemo, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec,
+    BlockExtent, ContentHash, ExtentCache, ExtentCacheError, ExtentKey, FacesNow, FixedPart, FlowItem, Insets, KeyMismatch, KeyedExtent, MeasureId,
+    MeasureParts, MemoryExtentCache, NestedBlocks, PartKey, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec,
     TextWrap,
 };
 use craft_i18n::Direction;
@@ -710,6 +710,93 @@ fn a_measure_without_an_identity_gives_no_extent_to_keep() {
     assert!(matches!(refused, Err(KeyMismatch { measure: None, .. })));
 }
 
+/// A measure whose texts rest on the faces at hand as they say; each new face makes them a point higher.
+#[derive(Default)]
+struct Shelved {
+    faces: FacesNow,
+    calls: usize,
+}
+
+impl TextMeasure for Shelved {
+    fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent {
+        self.calls += 1;
+        let (line, reliance) = match text.spans[0].text.as_str() {
+            "loaded" => (20.0, Reliance::Loaded),
+            "open" => (30.0 + self.faces.loaded as f32, Reliance::Open),
+            _ => (10.0, Reliance::Fixed),
+        };
+        TextExtent::uniform(width, line, 1).relying(reliance)
+    }
+
+    fn identity(&self) -> Option<MeasureId> {
+        Some(MeasureId(1))
+    }
+
+    fn faces(&self) -> FacesNow {
+        self.faces
+    }
+}
+
+#[test]
+fn a_face_that_is_loaded_measures_only_the_rows_again_that_waited_for_one() {
+    let texts = ["fixed", "loaded", "open"];
+    let plan = |texts: &[&str]| RowPlan::new(texts.iter().map(|text| PlanBlock::Text(TextSpec::new(*text))).collect());
+    let rows = [plan(&texts[..1]), plan(&texts[..2]), plan(&texts), plan(&["open", "fixed"])];
+    let key = |faces| ExtentKey::new(100.0, 1.0, MeasureId(1)).faces(faces);
+    let first = FacesNow::new(7, 1, 1);
+    let mut cache = MemoryExtentCache::new(100, 1);
+    let mut kept = Vec::new();
+    for row in &rows {
+        let mut fake = Shelved { faces: first, calls: 0 };
+        kept.push(row.extent_for(&key(first), &mut fake, &mut PlanMemo::default()).expect("the measure of the key"));
+        cache.put(&kept[kept.len() - 1]);
+    }
+    let found = |cache: &MemoryExtentCache, faces| -> Vec<bool> {
+        let there: Vec<bool> = rows.iter().map(|row| cache.clone().get(row.content_hash(), &key(faces)).is_some()).collect();
+        let is_for: Vec<bool> = kept.iter().map(|extent| extent.is_for(&key(faces))).collect();
+        assert_eq!(there, is_for, "{faces:?}");
+        there
+    };
+    assert_eq!(found(&cache, first), [true; 4]);
+    // One more face; a context that has fewer; another place with as many; something else a character can get a face from.
+    let waiting = [true, true, false, false];
+    assert_eq!(found(&cache, FacesNow::new(7, 2, 1)), waiting);
+    assert_eq!(found(&cache, FacesNow::new(7, 0, 1)), [true, false, false, false]);
+    assert_eq!(found(&cache, FacesNow::new(8, 1, 1)), [true, false, false, false]);
+    assert_eq!(found(&cache, FacesNow::new(7, 1, 2)), waiting);
+
+    // The memo of a row that has all of them measures only the waiting text again, and an old key gets no new extent.
+    let (mut fake, mut memo) = (Shelved { faces: first, calls: 0 }, PlanMemo::default());
+    let before = rows[2].extent(100.0, &mut fake, &mut memo).extent;
+    fake.faces.loaded = 2;
+    let refused = rows[2].extent_for(&key(first), &mut fake, &mut memo).expect_err("another face is there");
+    assert_eq!((refused.measure, refused.faces), (Some(MeasureId(1)), fake.faces));
+    let after = rows[2].extent_for(&key(fake.faces), &mut fake, &mut memo).expect("the faces of the key");
+    assert_eq!((after.extent() - before, fake.calls), (1.0, 4));
+}
+
+#[test]
+fn rows_that_rest_on_faces_of_this_run_are_not_saved() {
+    let texts = ["fixed", "loaded", "open"].map(|text| RowPlan::new(vec![PlanBlock::Text(TextSpec::new(text))]));
+    let after_a_restart = |faces: FacesNow, now: FacesNow| {
+        let key = ExtentKey::new(100.0, 1.0, MeasureId(1));
+        let mut cache = MemoryExtentCache::new(100, 1);
+        for row in &texts {
+            let kept = row.extent_for(&key.faces(faces), &mut Shelved { faces, calls: 0 }, &mut PlanMemo::default());
+            cache.put(&kept.expect("the measure of the key"));
+        }
+        let mut saved = MemoryExtentCache::from_bytes(&cache.to_bytes(), 100, 1).expect("a saved cache");
+        texts.each_ref().map(|row| saved.get(row.content_hash(), &key.faces(now)))
+    };
+    let first = FacesNow::new(7, 1, 1);
+    assert_eq!(after_a_restart(first, first), [Some(10.0), None, None]);
+    // A character without a face stays so in every run where nothing can bring it one.
+    let lasting = FacesNow::lasting(5);
+    assert_eq!(after_a_restart(lasting, lasting)[2], Some(30.0));
+    assert_eq!(after_a_restart(lasting, FacesNow::lasting(6)), [Some(10.0), None, None]);
+    assert_eq!(after_a_restart(lasting, first)[2], None);
+}
+
 #[test]
 fn a_key_stands_for_one_width_to_lay_out_in() {
     let draws = &mut Draws(3);
@@ -869,8 +956,8 @@ fn bytes_that_are_no_saved_cache_are_refused() {
         assert_eq!(set(first_row + 16, &extent.to_le_bytes()), Err(ExtentCacheError::Damaged));
     }
     // The first row twice, and the first key twice.
-    assert_eq!(set(first_row + 20, &body[first_row..first_row + 16]), Err(ExtentCacheError::Damaged));
-    let second_key = first_row + 5 * 20;
+    assert_eq!(set(first_row + 28, &body[first_row..first_row + 16]), Err(ExtentCacheError::Damaged));
+    let second_key = first_row + 5 * 28;
     assert_eq!(set(second_key, &body[14..14 + 36]), Err(ExtentCacheError::Damaged));
 
     let draws = &mut Draws(77);
