@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::bento::{Container, MAX_VALUE_BYTES, Seg, Text, text};
+use super::bento::{Container, CopyBudget, MAX_VALUE_BYTES, Seg, Text, text};
 use crate::model::{
     CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, ticks_to_units, units_to_ticks,
 };
@@ -320,16 +320,23 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
 }
 
 fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<Document> {
-    let perr = |m: String| Error::Parse { format: "OMF", message: m };
-    let c = Container::open(bytes).map_err(perr)?;
+    let c = Container::open(bytes).map_err(parse_error)?;
+    read_container(&c, report, budget)
+}
+
+fn parse_error(message: impl Into<String>) -> Error {
+    Error::Parse { format: "OMF", message: message.into() }
+}
+
+fn read_container(c: &Container<'_>, report: &mut Report, budget: usize) -> Result<Document> {
     let class_of = |o: u32| c.field::<4>(o, "OMFI:OOBJ:ObjClass");
-    let head = c.objects.keys().copied().find(|&o| class_of(o) == Some(*b"HEAD")).ok_or_else(|| perr("no OMF header object".into()))?;
+    let head = c.objects.keys().copied().find(|&o| class_of(o) == Some(*b"HEAD")).ok_or_else(|| parse_error("no OMF header object"))?;
     let be = match c.get(head, "OMFI:HEAD:ByteOrder").as_deref() {
         Some(b"II") => false,
         Some(b"MM") => true,
         _ => c.is_big_endian(),
     };
-    let mut r = R::new(&c, report, be, budget);
+    let mut r = R::new(c, report, be, budget);
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
     let mob_list = if mob_list.is_empty() {
         c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"CMOB" | b"MMOB" | b"SMOB"))).collect()
@@ -376,6 +383,9 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         let comp = r.composition(m);
         r.doc.compositions.push(comp);
         r.budget = r.budget.saturating_sub(1);
+    }
+    if c.exhausted() {
+        return Err(parse_error("Bento metadata exceeds the total decoded-value budget"));
     }
     if r.unresolved.get() {
         r.report.warn("the OMF file has references to objects it does not list (what they stand for is left out)");
@@ -431,10 +441,11 @@ impl<'a, 'b> R<'a, 'b> {
     }
 
     fn read_audio(&mut self, value: &[Seg]) -> std::result::Result<EmbeddedAudio, &'static str> {
-        // counted before a value of several parts is put together
+        // Check the audio allowance before joining the parts.
         let len = Container::value_len(value).map_err(|_| UNREADABLE_AUDIO_WARNING)?;
-        self.audio_room = self.audio_room.checked_sub(len).ok_or(AUDIO_WARNING)?;
-        let bytes = self.c.bytes(value).map_err(|_| UNREADABLE_AUDIO_WARNING)?;
+        let left = self.audio_room.checked_sub(len).ok_or(AUDIO_WARNING)?;
+        let bytes = self.c.bytes(value, CopyBudget::Separate).map_err(|_| UNREADABLE_AUDIO_WARNING)?;
+        self.audio_room = left;
         let (pcm, channels, sample_rate, bits) = craft_audio::essence_pcm::parse_wav(&bytes)
             .or_else(|| craft_audio::essence_pcm::parse_aiff(&bytes))
             .ok_or("embedded OMF audio in an unsupported format was skipped")?;
@@ -446,7 +457,7 @@ impl<'a, 'b> R<'a, 'b> {
         if let Some(&known) = self.summaries.get(value) {
             return known;
         }
-        let format = self.c.bytes(value).ok().and_then(|summary| {
+        let format = self.c.bytes(value, CopyBudget::Metadata).ok().and_then(|summary| {
             craft_audio::essence_pcm::parse_wav(&summary)
                 .or_else(|| craft_audio::essence_pcm::parse_aiff(&summary))
                 .map(|(_, channels, sample_rate, bits)| (channels.into(), sample_rate, bits))
@@ -528,12 +539,14 @@ impl R<'_, '_> {
     fn ref_entries(&self, o: u32, p: &str) -> Vec<Option<u32>> {
         // the bytes after the last entry are not read: a short array can be the start of a very long value
         let n = self.u16(o, p).map(usize::from);
-        let value = n.and_then(|n| Some((n, self.c.prefix(o, p, 2 + 4 * n)?)));
-        let Some((n, keys)) = value.as_ref().and_then(|(n, v)| Some((*n, v.get(2..)?))) else {
+        let Some((n, mut keys)) = n.and_then(|n| Some((n, self.c.prefix_bytes(o, p, 2 + 4 * n)?.skip(2)))) else {
             return if self.c.has(o, p) { vec![self.found(None)] } else { Vec::new() };
         };
         let resolve = self.c.resolver(o, p);
-        let mut entries: Vec<_> = keys.as_chunks::<4>().0.iter().take(n).map(|&key| self.found(resolve(key))).collect();
+        let mut entries: Vec<_> = (0..n)
+            .map_while(|_| Some([keys.next()?, keys.next()?, keys.next()?, keys.next()?]))
+            .map(|key| self.found(resolve(key)))
+            .collect();
         if entries.len() < n {
             entries.push(self.found(None));
         }
@@ -1394,6 +1407,62 @@ mod tests {
         let slot = obj(w, b"MSLT");
         w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &sequence.to_be_bytes());
         list(w, mob, "OMFI:MOBJ:Slots", &[slot]);
+    }
+
+    #[test]
+    fn metadata_copy_failure_precedes_a_partial_timeline_or_an_empty_document() {
+        for with_timeline in [false, true] {
+            let mut w = Writer::new();
+            let head = obj(&mut w, b"HEAD");
+            w.set(head, "OMFI:HEAD:ByteOrder", "omfi:Int16", b"MM");
+            if with_timeline {
+                let mob = obj(&mut w, b"CMOB");
+                let sequence = obj(&mut w, b"SEQU");
+                sound_sequence(&mut w, mob, sequence);
+            }
+            let file = w.finish();
+            let c = Container::open_with_metadata_limit(&file, 2).unwrap();
+            let mut report = Report::default();
+            let result = read_container(&c, &mut report, 0);
+            if with_timeline {
+                assert_eq!(result.unwrap().compositions.len(), 1);
+                assert!(report.mentions(BUDGET_WARNING));
+            } else {
+                assert!(matches!(result, Err(Error::Empty)));
+            }
+
+            let c = Container::open_with_metadata_limit(&file, 1).unwrap();
+            assert!(matches!(
+                read_container(&c, &mut Report::default(), 0),
+                Err(Error::Parse { format: "OMF", message }) if message == "Bento metadata exceeds the total decoded-value budget"
+            ));
+        }
+    }
+
+    #[test]
+    fn audio_and_summary_caches_charge_only_their_own_copies() {
+        let wave = craft_audio::pcm_wav_file(&[1, 0], 1, 48_000, 16);
+        let mut w = Writer::new();
+        let id = w.new_object();
+        w.set(id, "test:Wave", "test:Bytes", &wave);
+        let file = w.finish();
+        let c = Container::open_with_metadata_limit(&file, wave.len()).unwrap();
+        let whole = c.readable(id, "test:Wave").unwrap();
+        let [Seg::At(at, len)] = whole else { panic!("expected one file range") };
+        let parts = [Seg::Imm(wave[..4].to_vec()), Seg::At(*at + 4, *len - 4)];
+        let mut report = Report::default();
+        let mut r = R::new(&c, &mut report, true, MAX_COMPONENT_VISITS);
+        r.audio_room = wave.len();
+        let first = r.embedded_audio(&parts).unwrap();
+        let next = r.embedded_audio(&parts).unwrap();
+        assert_eq!(&first.pcm[..], &[1, 0]);
+        assert!(Arc::ptr_eq(&first.pcm, &next.pcm));
+        assert_eq!(r.audio_room, 0);
+        for summary in [whole, &parts[..], &parts[..]] {
+            assert_eq!(r.summary_format(summary), Some((1, 48_000, 16)));
+        }
+        assert!(!c.exhausted());
+        assert_eq!(c.get(id, "test:Wave"), None);
     }
 
     #[test]

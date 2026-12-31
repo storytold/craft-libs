@@ -47,6 +47,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
 
 /// The eight-byte magic number that opens a Bento container.
 pub const MAGIC: [u8; 8] = [0xA4, b'C', b'M', 0xA5, b'H', b'd', b'r', 0xD7];
@@ -106,6 +107,16 @@ pub(crate) enum Seg {
 /// Bento values are metadata, not essence payloads. Limit reassembled segments so repeated
 /// references cannot amplify a small OMF into an enormous allocation.
 pub(crate) const MAX_VALUE_BYTES: usize = 16 << 20;
+
+/// Maximum number of bytes that one container can copy into owned metadata buffers.
+const MAX_TOTAL_VALUE_BYTES: usize = 256 << 20;
+
+/// The byte limit for an owned value buffer.
+pub(crate) enum CopyBudget {
+    Metadata,
+    /// Global names and embedded audio have separate byte limits.
+    Separate,
+}
 
 /// Bytes of reference lists one container may read beyond the length of its file. Lists that do not
 /// share bytes always fit in the length; without a cap, many objects naming one large shared range
@@ -491,6 +502,8 @@ pub struct Container<'a> {
     by_name: HashMap<String, u32>,
     /// Each reference list by the object and the property that hold it.
     references: HashMap<(u32, u32), ReferenceList>,
+    /// `None` after a valid copy request exceeds the remaining metadata allowance.
+    metadata_left: Mutex<Option<usize>>,
 }
 
 /// Reference key to object id.
@@ -597,6 +610,10 @@ impl<'a> Container<'a> {
     /// A list outside the file is skipped and does not count. Only lists that repeat file bytes,
     /// within one list or across lists, can exceed the list limit.
     pub fn open(data: &'a [u8]) -> Result<Container<'a>, String> {
+        Self::open_with_metadata_limit(data, MAX_TOTAL_VALUE_BYTES)
+    }
+
+    pub(super) fn open_with_metadata_limit(data: &'a [u8], metadata_limit: usize) -> Result<Container<'a>, String> {
         if !sniff(data) {
             return Err("no Bento label at the end of the file".into());
         }
@@ -611,7 +628,15 @@ impl<'a> Container<'a> {
         let toc_at = order.u32([l[16], l[17], l[18], l[19]]) as usize;
         let toc_len = order.u32([l[20], l[21], l[22], l[23]]) as usize;
         let toc = data.get(toc_at..toc_at.checked_add(toc_len).ok_or("bad TOC size")?).ok_or("the TOC lies outside the file")?;
-        let mut c = Container { data, order, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), references: HashMap::new() };
+        let mut c = Container {
+            data,
+            order,
+            objects: BTreeMap::new(),
+            names: HashMap::new(),
+            by_name: HashMap::new(),
+            references: HashMap::new(),
+            metadata_left: Mutex::new(Some(metadata_limit.min(MAX_TOTAL_VALUE_BYTES))),
+        };
         let (mut obj, mut prop) = (0u32, 0u32);
         let mut toc = Toc { bytes: toc, at: 0, order };
         while let Some(&op) = toc.bytes.get(toc.at) {
@@ -671,7 +696,10 @@ impl<'a> Container<'a> {
         let ids: Vec<u32> = c.objects.keys().copied().collect();
         let mut name_bytes = 0usize;
         for id in ids {
-            let name = c.objects[&id].iter().find(|p| p.prop == GLOBAL_PROP_NAME || p.prop == GLOBAL_TYPE_NAME).and_then(|p| c.value(p).ok());
+            let name = c.objects[&id]
+                .iter()
+                .find(|p| p.prop == GLOBAL_PROP_NAME || p.prop == GLOBAL_TYPE_NAME)
+                .and_then(|p| c.bytes(&p.segs, CopyBudget::Separate).ok());
             if let Some(n) = name {
                 name_bytes = name_bytes.saturating_add(n.len());
                 if name_bytes > MAX_NAME_BYTES {
@@ -788,36 +816,76 @@ impl<'a> Container<'a> {
         Ok(total)
     }
 
-    /// The bytes of a value.
+    /// The bytes of a value. Each successful copy uses its length from the metadata allowance.
     pub(crate) fn value(&self, p: &Prop) -> Result<Vec<u8>, String> {
-        self.joined(&p.segs)
+        Self::value_len(&p.segs)?;
+        self.copy_prefix(&p.segs, usize::MAX, CopyBudget::Metadata)
     }
 
-    fn joined(&self, segs: &[Seg]) -> Result<Vec<u8>, String> {
-        let total = Self::value_len(segs)?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
+    pub(super) fn exhausted(&self) -> bool {
+        self.metadata_left.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+    }
+
+    /// Visits only the parts needed for the prefix. `at` is the offset in the prefix.
+    fn visit_prefix(&self, segs: &[Seg], max: usize, mut visit: impl FnMut(usize, &[u8])) -> Result<usize, String> {
+        let mut at = 0;
         for s in segs {
-            out.extend_from_slice(self.segment(s)?);
+            if at == max {
+                break;
+            }
+            let bytes = self.segment(s)?;
+            let part = &bytes[..bytes.len().min(max - at)];
+            visit(at, part);
+            at += part.len();
         }
+        Ok(at)
+    }
+
+    fn copy_prefix(&self, segs: &[Seg], max: usize, budget: CopyBudget) -> Result<Vec<u8>, String> {
+        // Validate the requested bytes before reserving space or spending the allowance.
+        let len = self.visit_prefix(segs, max, |_, _| {})?;
+        let mut out = Vec::new();
+        let mut reserve = || out.try_reserve_exact(len).map_err(|_| "cannot allocate Bento value");
+        match budget {
+            CopyBudget::Metadata => {
+                let mut room = self.metadata_left.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(left) = (*room).and_then(|room| room.checked_sub(len)) else {
+                    *room = None;
+                    return Err("Bento values exceed the total decoded-value budget".into());
+                };
+                reserve()?;
+                *room = Some(left);
+            }
+            CopyBudget::Separate => reserve()?,
+        }
+        self.visit_prefix(segs, max, |_, bytes| out.extend_from_slice(bytes))?;
         #[cfg(test)]
-        crate::growth_tests::count(out.len());
+        crate::growth_tests::count(len);
         Ok(out)
     }
 
-    /// The parts of the value that [`Container::get`] gives, or `None` when it gives none. The bytes
-    /// are not copied. Values with equal parts have the same bytes.
+    /// The parts of a readable whole value, without a copy or a charge. Values with equal parts have the same bytes.
     pub(crate) fn readable(&self, obj: u32, name: &str) -> Option<&[Seg]> {
         let segs = &self.first(obj, name)?.segs;
         Self::value_len(segs).ok()?;
         segs.iter().all(|s| self.segment(s).is_ok()).then_some(segs)
     }
 
-    /// The bytes of the value with the parts `segs`, in place when it is in one part.
-    pub(crate) fn bytes<'s>(&'s self, segs: &'s [Seg]) -> Result<Cow<'s, [u8]>, String> {
-        let [one] = segs else { return self.joined(segs).map(Cow::Owned) };
+    /// The bytes of a whole value. A single part needs no copy.
+    pub(crate) fn bytes<'s>(&'s self, segs: &'s [Seg], budget: CopyBudget) -> Result<Cow<'s, [u8]>, String> {
         Self::value_len(segs)?;
-        let bytes = self.segment(one)?;
+        self.bytes_within(segs, usize::MAX, budget)
+    }
+
+    fn bytes_within<'s>(&'s self, segs: &'s [Seg], max: usize, budget: CopyBudget) -> Result<Cow<'s, [u8]>, String> {
+        let first = match segs.first() {
+            Some(s) if max != 0 => self.segment(s)?,
+            _ => return Ok(Cow::Borrowed(&[])),
+        };
+        if segs.len() > 1 && first.len() < max {
+            return self.copy_prefix(segs, max, budget).map(Cow::Owned);
+        }
+        let bytes = &first[..first.len().min(max)];
         #[cfg(test)]
         crate::growth_tests::count(bytes.len());
         Ok(Cow::Borrowed(bytes))
@@ -849,25 +917,25 @@ impl<'a> Container<'a> {
         self.first(obj, name).is_some()
     }
 
-    /// The first value of property `name` of `obj`.
+    /// Copies the first value of property `name` of `obj`. A copy that would exceed the total metadata limit
+    /// returns `None`. All later calls to `get` on this container then return `None`.
     pub fn get(&self, obj: u32, name: &str) -> Option<Vec<u8>> {
         self.value(self.first(obj, name)?).ok()
     }
 
     /// At most `max` bytes from the start of the value that [`Container::get`] gives. The rest of the
     /// value is not read, so it may also be damaged or longer than `get` allows.
-    pub(crate) fn prefix(&self, obj: u32, name: &str, max: usize) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        for s in &self.first(obj, name)?.segs {
-            if out.len() == max {
-                break;
-            }
-            let bytes = self.segment(s).ok()?;
-            out.extend_from_slice(&bytes[..bytes.len().min(max - out.len())]);
-        }
+    pub(crate) fn prefix(&self, obj: u32, name: &str, max: usize) -> Option<Cow<'_, [u8]>> {
+        self.bytes_within(&self.first(obj, name)?.segs, max, CopyBudget::Metadata).ok()
+    }
+
+    /// Reads a prefix in place. A damaged prefix must not yield any reference keys.
+    pub(super) fn prefix_bytes(&self, obj: u32, name: &str, max: usize) -> Option<impl Iterator<Item = u8> + '_> {
+        let segs = &self.first(obj, name)?.segs;
+        let len = self.visit_prefix(segs, max, |_, _| {}).ok()?;
         #[cfg(test)]
-        crate::growth_tests::count(out.len());
-        Some(out)
+        crate::growth_tests::count(len);
+        Some(segs.iter().map_while(move |s| self.segment(s).ok()).flatten().take(len).copied())
     }
 
     /// The text in the value that [`Container::get`] gives, up to its first NUL. As in
@@ -897,7 +965,11 @@ impl<'a> Container<'a> {
 
     /// The first `N` bytes of the value of property `name` of `obj`, or `None` if it has fewer.
     pub(crate) fn field<const N: usize>(&self, obj: u32, name: &str) -> Option<[u8; N]> {
-        self.prefix(obj, name, N)?.first_chunk().copied()
+        let mut field = [0; N];
+        let len = self.visit_prefix(&self.first(obj, name)?.segs, N, |at, bytes| field[at..at + bytes.len()].copy_from_slice(bytes)).ok()?;
+        #[cfg(test)]
+        crate::growth_tests::count(len);
+        (len == N).then_some(field)
     }
 
     /// Resolves the object references in the first value of property `name` of `obj`: the returned
@@ -968,8 +1040,50 @@ mod tests {
             names: HashMap::new(),
             by_name: HashMap::new(),
             references: HashMap::new(),
+            metadata_left: Mutex::new(Some(MAX_TOTAL_VALUE_BYTES)),
         };
         assert!(c.value(&p).unwrap_err().contains("budget"));
+    }
+
+    #[test]
+    fn owned_reads_share_one_metadata_allowance() {
+        let mut w = Writer::new();
+        let id = w.new_object();
+        w.set(id, "test:Value", "test:Bytes", b"note");
+        let target = w.new_object();
+        w.set(target, "test:Empty", "test:Bytes", b"");
+        w.set_with_references(id, "test:Link", "omfi:ObjRef", &target.to_be_bytes(), &[target]);
+        let file = w.finish();
+        let c = Container::open_with_metadata_limit(&file, 8).unwrap();
+        let p = c.first(id, "test:Value").unwrap();
+        let short_file = Prop { segs: vec![Seg::Imm(vec![1]), Seg::At(file.len() as u64, 1)], ..p.clone() };
+        assert_eq!(c.value(&short_file).unwrap_err(), "a value lies outside the file");
+        assert_eq!(c.get(id, "test:Value").as_deref(), Some(&b"note"[..]));
+        assert_eq!(c.value(p).unwrap().as_slice(), b"note");
+        assert_eq!(c.get(target, "test:Empty").as_deref(), Some(&[][..]));
+        assert_eq!(c.resolver(id, "test:Link")(c.field(id, "test:Link").unwrap()), Some(target));
+        assert_eq!(c.text_within(id, "test:Value", 4), Text::Found("note".into()));
+        assert_eq!(c.value(&short_file).unwrap_err(), "a value lies outside the file");
+        assert!(!c.exhausted());
+        assert_eq!(c.value(p).unwrap_err(), "Bento values exceed the total decoded-value budget");
+        assert!(c.exhausted());
+        assert_eq!(c.get(target, "test:Empty"), None);
+        assert_eq!(Container::open(&file).unwrap().get(id, "test:Value").as_deref(), Some(&b"note"[..]));
+    }
+
+    #[test]
+    fn a_split_prefix_spends_only_the_bytes_it_copies() {
+        let mut w = Writer::new();
+        let id = w.new_object();
+        w.set(id, "test:Value", "test:Bytes", b"abcd");
+        w.entries.last_mut().unwrap().segments.push(Seg::Imm(b"efgh".to_vec()));
+        let file = w.finish();
+        let c = Container::open_with_metadata_limit(&file, 5).unwrap();
+        assert_eq!(c.field(id, "test:Value"), Some(*b"abcdef"));
+        assert!(matches!(c.prefix(id, "test:Value", 3), Some(Cow::Borrowed(bytes)) if bytes == b"abc"));
+        assert!(c.prefix_bytes(id, "test:Value", 6).unwrap().eq(b"abcdef".iter().copied()));
+        assert!(matches!(c.prefix(id, "test:Value", 5), Some(Cow::Owned(bytes)) if bytes.as_slice() == b"abcde"));
+        assert_eq!(*c.metadata_left.lock().unwrap(), Some(0));
     }
 
     #[test]

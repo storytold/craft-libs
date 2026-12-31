@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: OMF imports limit metadata copies
+
+- Bento can copy up to 256 MiB of metadata values per container. Each owned copy counts, including a second copy of
+  the same value. A whole value still has a 16 MiB limit. An OMF import returns a parse error if a copy would exceed
+  the total. Names, reference lists, and embedded audio keep their separate limits. If overlapping audio exceeds its
+  allowance, the import still returns the timeline with a warning.
+
 ### craft-ui: a toolbar docked above or below the canvas is as tall as its buttons
 
 - A tool rail (`DockGrid::rail`) that the host shows alone in a group above or below its neighbor lies flat when its
