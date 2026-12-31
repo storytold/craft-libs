@@ -54,5 +54,12 @@ craft_ui::words! {
         manager_kind: "presetManager.kind" = "Preset Type";
         manager_empty: "presetManager.empty" = "No presets of this type.";
         done: "presetManager.done" = "Done";
+        /// The gear button at the top right of the manager's list, and its menu.
+        manager_options: "presetManager.options" = "Preset Manager options";
+        text_only: "presetManager.textOnly" = "Text Only";
+        small_thumbnail: "presetManager.smallThumbnail" = "Small Thumbnail";
+        large_thumbnail: "presetManager.largeThumbnail" = "Large Thumbnail";
+        small_list: "presetManager.smallList" = "Small List";
+        large_list: "presetManager.largeList" = "Large List";
     }
 }
