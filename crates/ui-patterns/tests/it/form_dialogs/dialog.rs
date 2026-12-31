@@ -1784,6 +1784,73 @@ fn alt_reset_restores_the_opening_values_with_the_reset_to_values_over_them() {
     assert!(fixture.by_label("Blur").is_some(), "Reset keeps the dialog open");
 }
 
+/// The Reset button follows an extra button, does what Alt's Reset does also when the values are the opening ones, and
+/// reports no action. A dialog that does not ask for it has none.
+#[trial]
+fn the_reset_button_sets_the_reset_to_values_and_reports_no_action() {
+    let (values, actions) = (Rc::new(RefCell::new(DialogFields::new())), Rc::new(RefCell::new(Vec::new())));
+    let button = Rc::new(Cell::new(false));
+    let (shown, reported, asked) = (Rc::clone(&values), Rc::clone(&actions), Rc::clone(&button));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::bound(&mut *shown.borrow_mut()))
+            .reset_to(DialogFields::from_pairs([("radius", 50.0)]))
+            .extra_buttons(vec![("copy".to_owned(), FooterButton::new("Copy", DialogRole::Other))])
+            .reset_button(asked.get())
+            .show(ui);
+        reported.borrow_mut().extend(out.action);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Reset").is_none(), "no Reset button unless the dialog asks for it");
+    button.set(true);
+    fixture.idle(2);
+    assert_ne!(values.borrow().number("radius"), Some(50.0));
+
+    let reset = fixture.by_label("Reset").expect("the Reset button");
+    fixture.click(&reset).settle();
+    assert_eq!(values.borrow().number("radius"), Some(50.0), "Reset sets the reset_to value");
+    assert!(actions.borrow().is_empty(), "Reset is no action of the host's: {:?}", actions.borrow());
+    let copy = fixture.by_label("Copy").expect("Reset keeps the dialog open");
+    fixture.click(&copy).settle();
+    assert_eq!(*actions.borrow(), ["copy"], "the extra button keeps its id");
+}
+
+/// Reset reports the restored values, so a dialog whose bind does not write through can apply them.
+#[trial]
+fn the_reset_button_reports_the_restored_values() {
+    let applied = Rc::new(RefCell::new(DialogFields::from_pairs([("radius", 9.0)])));
+    let shown = Rc::clone(&applied);
+    let mut fixture = Fixture::new(move |ui| {
+        let given = shown.borrow().clone();
+        let out = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::given(given))
+            .reset_to(DialogFields::from_pairs([("radius", 50.0)]))
+            .reset_button(true)
+            .show(ui);
+        if let Some(values) = out.values {
+            *shown.borrow_mut() = values;
+        }
+    });
+    fixture.settle();
+    assert_eq!(applied.borrow().number("radius"), Some(9.0));
+    let reset = fixture.by_label("Reset").expect("the Reset button");
+    fixture.click(&reset).settle();
+    assert_eq!(applied.borrow().number("radius"), Some(50.0));
+}
+
+/// In a row that stands its buttons by their start places, Reset stands after them and leaves their order.
+#[trial]
+fn the_reset_button_stands_after_the_placed_buttons() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(&mut fields)).button_places(0, 1).reset_button(true).show(ui);
+    });
+    fixture.root_value(craft_ui::sections::DialogFooterLook::End);
+    fixture.settle();
+    let left = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button")).rect.left();
+    assert!(left("OK") < left("Cancel") && left("Cancel") < left("Reset"));
+}
+
 /// A blur dialog that previews, over `canvas`, whose pane centres on clicks when `centres`.
 fn locating(canvas: egui::Id, centres: bool) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |fields| blur(fields).previews(true).canvas(canvas).click_centres(centres)

@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: form dialogs can show a Reset button
+
+- `FormDialog::reset_button`, `ParamDialog::reset_button` and `ResetFooter::reset_button`, off by default, put a Reset
+  button in the footer, after the extra buttons of its role (`Other`). It does what holding Alt and pressing Cancel does: it sets the values of
+  `reset_to` or `reset_with`, or the values from when the dialog opened, and keeps the dialog open.
+- `FormOutput::value` and `ParamDialogOutput::values` report the restored values in the pass that picks Reset, so a
+  dialog whose bind does not write through can apply them.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
