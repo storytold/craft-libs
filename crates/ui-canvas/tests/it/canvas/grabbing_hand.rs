@@ -2,7 +2,9 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, Cursor, CursorIcon, PaintedCursor};
-use craft_ui::canvas::{Canvas, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, ToolHost, tool_pass};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, HandTool, MiddleButton, MiddlePress, Momentary, MomentaryCommands, NavigationOptions, NoTool, ToolHost, tool_pass,
+};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::runtime::commands::FirePhase;
 use craft_ui::runtime::cursor;
@@ -24,12 +26,15 @@ fn options(grabbing_hand: bool) -> NavigationOptions {
 struct Rig {
     fixture: Fixture,
     view: Rc<Cell<CanvasView>>,
+    /// The last frame's `CanvasOutput::auto_scrolling`.
+    pans: Rc<Cell<bool>>,
 }
 
 impl Rig {
     fn new(navigation: NavigationOptions, mut tool: impl CanvasTool + 'static, held_hand: bool, over_content: bool) -> Self {
         let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
-        let shown_view = Rc::clone(&view);
+        let pans = Rc::new(Cell::new(false));
+        let (shown_view, shown_pans) = (Rc::clone(&view), Rc::clone(&pans));
         let mut momentary = Momentary::new(navigation);
         if held_hand {
             momentary.fired(MomentaryCommands::Hand, FirePhase::Press);
@@ -45,10 +50,11 @@ impl Rig {
                     reply = Some(ToolHost::new().momentary(&mut momentary).run(ui, &pass, &mut tool));
                 }
             });
+            shown_pans.set(shown.output.auto_scrolling);
             shown_view.set(reply.and_then(|reply| reply.view).or(shown.output.view).unwrap_or(current));
         });
         fixture.settle();
-        Self { fixture, view }
+        Self { fixture, view, pans }
     }
 
     /// The Hand, selected or lent for its held key.
@@ -129,12 +135,61 @@ fn a_middle_pan_closes_the_painted_hand_with_the_option_and_the_systems_without_
             assert_eq!(pressed == Some(closed.clone()), option && !over_content, "pressed: {case}");
             assert_eq!(rig.after(vec![pointer::moved(to)]), Some(closed.clone()), "panning: {case}");
             assert_eq!(rig.after(vec![]), Some(closed.clone()), "held still: {case}");
+            assert!(rig.pans.get(), "the canvas reports the held pan: {case}");
+            if over_content {
+                let center = rig.view.get().center;
+                rig.after(vec![Event::PointerGone]);
+                assert!(rig.pans.get(), "leaving the window keeps the pan held: {case}");
+                assert_eq!(rig.view.get().center, center, "leaving the window adds no motion: {case}");
+            }
             let released = rig.after(vec![pointer::middle(to, false)]);
-            assert!(released == rest || rig.fixture.repaint_requested(), "the release asks for the pass that restores the cursor: {case}");
             if option && !over_content {
                 assert_eq!(released, Some(CLOSED), "no other cursor shows between the closed and the open hand");
             }
             assert_eq!(rig.after(vec![]), rest, "after the release: {case}");
+            assert!(!rig.pans.get(), "the pan ended: {case}");
         }
+    }
+}
+
+#[trial]
+fn a_middle_press_for_the_tool_or_autoscroll_does_not_close_the_hand() {
+    let mut tool = options(true);
+    tool.middle_press = MiddlePress::Tool;
+    let mut autoscroll = options(true);
+    autoscroll.middle_button = MiddleButton::AutoScroll;
+    for (case, navigation) in [("tool", tool), ("autoscroll", autoscroll)] {
+        let mut rig = Rig::hand(navigation, false);
+        let at = rig.center();
+        rig.after(vec![pointer::moved(at)]);
+        assert_ne!(rig.after(vec![pointer::middle(at, true)]), Some(CLOSED), "{case}");
+    }
+}
+
+#[trial]
+fn a_middle_pan_canceled_by_blur_does_not_show_the_closed_hand() {
+    let mut rig = Rig::hand(options(true), false);
+    let at = rig.center();
+    rig.after(vec![pointer::moved(at)]);
+    rig.after(vec![pointer::middle(at, true)]);
+    assert_eq!(rig.after(vec![pointer::moved(at + Vec2::new(40.0, 0.0))]), Some(CLOSED));
+    assert_ne!(rig.after(vec![pointer::window_blurred()]), Some(CLOSED));
+}
+
+#[trial]
+fn a_middle_pan_released_off_the_canvas_leaves_the_cursor_to_what_is_there() {
+    for release_inside in [false, true] {
+        let mut rig = Rig::hand(options(true), false);
+        let at = rig.center();
+        let outside = rig.view.get().rect.min - Vec2::splat(20.0);
+        let to = if release_inside { at + Vec2::new(40.0, 0.0) } else { outside };
+        rig.after(vec![pointer::moved(at)]);
+        rig.after(vec![pointer::middle(at, true)]);
+        assert_eq!(rig.after(vec![pointer::moved(to)]), Some(CLOSED));
+        let mut events = vec![pointer::middle(to, false)];
+        if release_inside {
+            events.push(pointer::moved(outside));
+        }
+        assert_ne!(rig.after(events), Some(CLOSED), "released inside: {release_inside}");
     }
 }

@@ -11,7 +11,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `HandPointers` apply to both. It is off by default. Set it on the options of the canvas, the Hand tool and the
   momentary tools.
 - A middle-button pan that began over the canvas's content keeps the closed hand while the pointer rests. It showed the
-  pointer under it in such a pass.
+  pointer under it in such a pass. `CanvasOutput::auto_scrolling` is now true during such a pan too.
 - A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
   instead of the arrow.
 

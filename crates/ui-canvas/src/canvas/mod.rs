@@ -1152,7 +1152,7 @@ impl<'a> Canvas<'a> {
         self.snap.clone().map(|snap| snap.at(&view, os))
     }
 
-    /// Pans a captured middle press or one that began over content. The second value reports a held captured pan.
+    /// Pans a captured middle press or one that began over content. The second value reports a held pan of either.
     fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool, motion: &mut ViewMotion) -> (Option<Vec2>, bool) {
         let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         let captured = middle && self.middle_pans(on_region);
@@ -1181,19 +1181,16 @@ impl<'a> Canvas<'a> {
             (delta, false)
         };
         if self.navigation.grabbing_hand {
-            // As the Hand tool's: closed from the press on. The tool host gets no press of the middle button and shows no
-            // cursor in the pass that ends it, so the hand opens in the next one.
-            if held_content || (captured && press.phase.is_press()) {
+            // Bridge the release pass until the tool host can show its cursor again.
+            let released_here = matches!(press.phase, PressPhase::Release { .. }) && cx.parts_hover_pos().is_some();
+            if held_content || (captured && (press.phase.button_down() || released_here)) {
                 cx.cursor(PaintedCursor::Grabbing, CursorPriority::Drag);
             }
         } else if held_pan || held_content {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
-        if captured && !press.phase.button_down() {
-            frame::request_repaint(&cx.response.ctx);
-        }
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan)
+        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan || held_content)
     }
 
     /// A middle press over content may not reach the background arena. The innermost canvas at the press
@@ -1247,8 +1244,11 @@ impl<'a> Canvas<'a> {
                 hit_owners: hits.into_iter().map(|(id, _)| id).collect(),
             });
         }
-        let (Some(content), Some(at)) = (motion.middle_content.as_mut(), input.pos) else {
+        let Some(content) = motion.middle_content.as_mut() else {
             return (released / scale, false);
+        };
+        let Some(at) = input.pos else {
+            return (released / scale, content.last_drag_pos.is_some());
         };
         // A part holding this button owns it even when it doesn't belong to the canvas background.
         if content.last_drag_pos.is_none() && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {

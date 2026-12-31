@@ -33,8 +33,9 @@ pub struct NavigationOptions {
     /// Holding H below Fit shows a temporary fitted view with no overview frame. Off.
     pub birds_eye_below_fit: bool,
     /// The painted hand closes ([`PaintedCursor::Grabbing`](craft_behavior::PaintedCursor::Grabbing)) while it holds the
-    /// view: from the press of the Hand tool, selected or held, to its release or cancel, and during a middle-button pan.
-    /// Off, the Hand tool's hand stays open and a middle-button pan shows the system's closed hand. Off.
+    /// view: from the press of the Hand tool, selected or held, to its release or cancel. It closes for a middle-button
+    /// pan from the press on the background, or from the start of the pan over content.
+    /// Off, the hand stays open during a primary drag and a middle-button pan shows the system's closed hand. Off.
     pub grabbing_hand: bool,
     /// Enhanced Controls, Zoom with Trackpad Pinch. On.
     pub pinch_zooms: bool,
