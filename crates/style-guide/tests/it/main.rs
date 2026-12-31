@@ -196,9 +196,71 @@ fn malformed_themes_and_presentations_cannot_supply_a_guide_theme() {
     }
 }
 
+fn guide_with_theme(xml: &str) -> Result<craft_style_guide::Guide, Error> {
+    load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml.as_bytes()).unwrap())))
+}
+
 fn guide_with_accent(color: &str) -> Result<craft_style_guide::Guide, Error> {
     let xml = fixture::HOUSE_THEME_XML.replacen(r#"<a:srgbClr val="49734D"/>"#, color, 1);
-    load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml.as_bytes()).unwrap())))
+    guide_with_theme(&xml)
+}
+
+#[test]
+fn every_palette_slot_requires_exactly_one_definition() {
+    for slot in SchemeSlot::THEME {
+        let name = slot.xml_name();
+        let (before, rest) = fixture::HOUSE_THEME_XML.split_once(&format!("<a:{name}>")).unwrap();
+        let (value, after) = rest.split_once(&format!("</a:{name}>")).unwrap();
+        let original = format!("<a:{name}>{value}</a:{name}>");
+        for definitions in [String::new(), format!(r#"{original}<a:{name}><a:srgbClr val="FF0000"/></a:{name}>"#), format!("{original}<a:{name}/>")] {
+            let result = guide_with_theme(&format!("{before}{definitions}{after}"));
+            assert!(matches!(&result, Err(Error::Theme { reason, .. }) if reason.contains(name)), "{name} {definitions}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn an_extension_with_a_slot_name_cannot_shadow_the_real_color() {
+    let xml =
+        fixture::HOUSE_THEME_XML.replacen("<a:accent1>", r#"<x:accent1 xmlns:x="urn:other"><a:sysClr val="window"/></x:accent1><a:accent1>"#, 1);
+    let expected = guide_with_theme(fixture::HOUSE_THEME_XML).unwrap().theme;
+    let actual = guide_with_theme(&xml).unwrap().theme;
+    assert_eq!(actual.colors.colors, expected.colors.colors);
+    assert_eq!(actual.sys_colors, expected.sys_colors);
+}
+
+#[test]
+fn qualified_attributes_cannot_supply_font_settings() {
+    let xml = fixture::HOUSE_THEME_XML
+        .replace("<a:fontScheme ", r#"<a:fontScheme xmlns:x="urn:other" "#)
+        .replace("<a:latin ", r#"<a:latin x:typeface="Other" x:charset="240" x:panose="1234" "#)
+        .replace(r#"<a:ea typeface=""/>"#, r#"<a:ea x:typeface="Other" x:pitchFamily="12"/>"#)
+        .replace(r#"<a:cs typeface=""/>"#, r#"<a:cs x:typeface="Other"/><a:font x:script="Arab" typeface="Other"/>"#);
+    let expected = guide_with_theme(fixture::HOUSE_THEME_XML).unwrap().theme.fonts;
+    assert_eq!(guide_with_theme(&xml).unwrap().theme.fonts, expected);
+    let missing = fixture::HOUSE_THEME_XML.replace("<a:latin typeface=", r#"<a:latin xmlns:x="urn:other" x:typeface="#);
+    assert!(matches!(guide_with_theme(&missing), Err(Error::Theme { .. })));
+}
+
+#[test]
+fn extension_elements_cannot_override_or_add_font_mappings() {
+    let genuine = fixture::HOUSE_THEME_XML
+        .replace(r#"<a:ea typeface=""/>"#, r#"<a:ea typeface="East" charset="128"/>"#)
+        .replace(r#"<a:cs typeface=""/>"#, r#"<a:cs typeface="Complex"/><a:font script="Arab" typeface="Script"/>"#);
+    let mixed = genuine
+        .replace("<a:fontScheme ", r#"<a:fontScheme xmlns:x="urn:other" "#)
+        .replace("<a:ea ", r#"<x:ea typeface="Other"/><a:ea x:typeface="Other" "#)
+        .replace("<a:cs ", r#"<x:cs typeface="Other"/><a:cs x:typeface="Other" "#)
+        .replace("<a:font ", r#"<x:font script="Hans" typeface="Other"/><a:font x:script="Hans" x:typeface="Other" "#);
+    let expected = guide_with_theme(&genuine).unwrap().theme.fonts;
+    let actual = guide_with_theme(&mixed).unwrap().theme.fonts;
+    assert_eq!(actual, expected);
+    for set in [&actual.major, &actual.minor] {
+        assert_eq!(set.ea, "East");
+        assert_eq!(set.cs, "Complex");
+        assert_eq!(set.script("Arab"), Some("Script"));
+        assert_eq!(set.ea_attrs.charset.as_deref(), Some("128"));
+    }
 }
 
 #[test]
@@ -326,7 +388,7 @@ fn palette_accepts_fixed_endpoints_and_uncapped_modifiers_in_both_encodings() {
     }
     equivalent("lumMod", "2147483647", "2147483.647%");
     equivalent("lumOff", "-2147483648", "-2147483.648%");
-    assert!(palette_transform("hueOff", "-60000").is_ok());
+    palette_transform("hueOff", "-60000").unwrap();
     let red = palette_transform("redMod", "150%").unwrap();
     assert_ne!(red, palette_transform("redMod", "100%").unwrap());
 }

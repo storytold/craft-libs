@@ -41,7 +41,9 @@ The manifest is limited to 1 MiB and the theme file to 16 MiB. The OPC reader in
 linked parts, with limits of 8 MiB per part and 12 MiB in total after decompression.
 Theme and theme manager XML must declare any namespace prefixes they use, except for
 the built-in `xml` prefix. An undeclared prefix causes a theme error.
-It returns the theme's color and font schemes. Applying the guide to a document or presentation
+The color scheme must define each of the twelve DrawingML slots exactly once.
+Extension elements and qualified attributes cannot supply a font setting.
+The loader returns the theme's color and font schemes. Applying the guide to a document or presentation
 is the consuming application's responsibility.
 
 The Orchard Studio name, manifest, and theme palette are original fixtures created for

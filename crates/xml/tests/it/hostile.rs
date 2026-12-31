@@ -653,7 +653,8 @@ fn complete_documents_require_prefixes_in_scope_but_fragments_may_omit_them() {
         "<r><a xmlns:p='urn:w'/><b p:val='1'/></r>",
         "<r xmlns:p='urn:w'><a xmlns:p='' p:val='1'/></r>",
     ] {
-        assert!(options.parse(xml.as_bytes()).is_ok(), "{xml}");
+        let fragment = options.parse(xml.as_bytes());
+        assert!(fragment.is_ok(), "{xml}: {fragment:?}");
         assert!(matches!(options.parse_with_bound_prefixes(xml.as_bytes()), Err(Error::Syntax { .. })), "{xml}");
     }
 }

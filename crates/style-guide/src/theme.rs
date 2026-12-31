@@ -7,7 +7,7 @@ use craft_drawingml::read;
 use craft_drawingml::style::{ColorBase, ColorRef};
 use craft_drawingml::theme::read_theme;
 use craft_opc::{LazyPackage, Limits};
-use craft_xml::{Canonical, Doctype, El, Local, Options};
+use craft_xml::{Canonical, Doctype, El, Local, Node, Options};
 
 use crate::GuideTheme;
 
@@ -41,17 +41,28 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<GuideTheme, String> {
     }
     let elements = drawing_child(&mut root, "themeElements").ok_or("the theme has no themeElements")?;
     let colors = drawing_child(elements, "clrScheme").ok_or("the theme has no color scheme")?;
+    retain_drawing_children(colors);
     let mut definitions = BTreeMap::new();
     for slot in SchemeSlot::THEME {
-        let slot_name = slot.xml_name();
-        let color =
-            drawing_child(colors, slot_name).and_then(palette_color).ok_or_else(|| format!("the theme has no valid {} color", slot.xml_name()))?;
+        let name = slot.xml_name();
+        let mut entries = colors.elements_mut().filter(|child| child.local() == name);
+        let entry = entries.next();
+        if entries.next().is_some() {
+            return Err(format!("the theme defines the {name} color more than once"));
+        }
+        let color = entry.and_then(palette_color).ok_or_else(|| format!("the theme has no valid {name} color"))?;
         definitions.insert(slot, color);
     }
     let fonts = drawing_child(elements, "fontScheme").ok_or("the theme has no font scheme")?;
+    retain_unqualified_attributes(fonts);
     for role in ["majorFont", "minorFont"] {
-        let latin = drawing_child(fonts, role).and_then(|font| drawing_child(font, "latin")).and_then(|latin| latin.attr("typeface"));
-        if latin.is_none_or(|name| name.trim().is_empty()) {
+        let font = drawing_child(fonts, role).ok_or_else(|| format!("the theme has no {role}"))?;
+        retain_drawing_children(font);
+        retain_unqualified_attributes(font);
+        for face in font.elements_mut() {
+            retain_unqualified_attributes(face);
+        }
+        if font.child_attr("a:latin", "typeface").is_none_or(|name| name.trim().is_empty()) {
             return Err(format!("the theme has no Latin typeface for {role}"));
         }
     }
@@ -70,16 +81,23 @@ fn drawing_child<'a>(parent: &'a mut El, name: &str) -> Option<&'a mut El> {
     parent.child_mut(Local(name)).filter(|child| child.name.starts_with("a:"))
 }
 
+// The shared reader matches local names. Keep the same namespace rules for
+// validation and decoding so an extension cannot supply or shadow a setting.
+fn retain_drawing_children(parent: &mut El) {
+    parent.children.retain(|node| !matches!(node, Node::El(child) if child.prefix() != "a"));
+}
+
+fn retain_unqualified_attributes(element: &mut El) {
+    element.attrs.retain(|(name, _)| !name.contains(':'));
+}
+
 fn palette_color(slot: &mut El) -> Option<ColorRef> {
     let mut children = slot.elements_mut();
     let element = children.next()?;
     if children.next().is_some() {
         return None;
     }
-    // Palette attributes are unqualified. The tolerant document reader falls back to
-    // matching local names, so remove extension attributes before both validation
-    // and decoding (including read_theme's record of system colors).
-    element.attrs.retain(|(name, _)| !name.contains(':'));
+    retain_unqualified_attributes(element);
     let val = element.attr("val");
     let unit = |name| read::pct(element, name).is_some_and(|n| (0.0..=1.0).contains(&n));
     let valid = match element.name.as_str() {
@@ -106,8 +124,8 @@ fn palette_color(slot: &mut El) -> Option<ColorRef> {
         if index >= read::MAX_COLOR_TRANSFORMS {
             return None;
         }
+        retain_unqualified_attributes(modifier);
         let name = modifier.name.strip_prefix("a:")?;
-        modifier.attrs.retain(|(name, _)| !name.contains(':'));
         if ColorTransform::from_xml(name, None)?.value().is_some() {
             read::checked_color_transform_amount(modifier)?;
         }
