@@ -5,33 +5,24 @@
 //! membership dictionary may name the same array).
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::cos::{Document, ObjRef, Object};
+
+use super::work::{MAX_HOPS, Reader};
 
 /// Most objects read to count references; a larger document counts as having no proven owner.
 const MAX_OBJECTS: usize = 200_000;
 /// Most values looked at over all objects.
 const MAX_NODES: usize = 8_000_000;
-/// Most references followed from one entry to its value.
-const MAX_HOPS: usize = 32;
-/// Most entries one edit run reads and copies while editing usage applications, over all its
-/// layers. Several applications may name one shared array, and each edit makes a private copy of
-/// it, so the copies grow with the product of the two; this bounds that product. Readers read at
-/// most 65,536 groups of the applications, so a file within their limits stays far under it.
-pub(crate) const MAX_EDIT_WORK: usize = 2_097_152;
 
-#[derive(Clone)]
 pub(crate) struct RefCounts {
     /// Counted over the document once.
-    counts: Arc<HashMap<u32, u32>>,
+    counts: HashMap<u32, u32>,
     /// Holders added since by edits that copied a shared array's references into a parent.
     extra: HashMap<u32, u32>,
     /// Whether every object was read; when not, nothing is proven to have one owner.
     complete: bool,
     max_nodes: usize,
-    /// What is left of [`MAX_EDIT_WORK`] for the run these counts belong to.
-    work_left: usize,
 }
 
 impl RefCounts {
@@ -45,13 +36,7 @@ impl RefCounts {
         #[cfg(test)]
         SCANS.with(|n| n.set(n.get() + 1));
         let numbers = doc.object_numbers();
-        let mut me = Self {
-            counts: Arc::new(HashMap::new()),
-            extra: HashMap::new(),
-            complete: numbers.len() <= max_objects,
-            max_nodes,
-            work_left: MAX_EDIT_WORK,
-        };
+        let mut me = Self { counts: HashMap::new(), extra: HashMap::new(), complete: numbers.len() <= max_objects, max_nodes };
         if !me.complete {
             return me;
         }
@@ -67,7 +52,7 @@ impl RefCounts {
                 break;
             }
         }
-        me.counts = Arc::new(counts);
+        me.counts = counts;
         me
     }
 
@@ -93,17 +78,12 @@ impl RefCounts {
     }
 
     /// Notes one more holder for each of `refs`: an edit copied them into a parent entry while
-    /// the array they came from still holds them. `work_left` is what an edit left of its budget.
-    pub(crate) fn absorb(&mut self, refs: impl IntoIterator<Item = ObjRef>, work_left: usize) {
+    /// the array they came from still holds them.
+    pub(crate) fn absorb(&mut self, refs: impl IntoIterator<Item = ObjRef>) {
         for r in refs {
             let n = self.extra.entry(r.num).or_insert(0);
             *n = n.saturating_add(1);
         }
-        self.work_left = work_left;
-    }
-
-    pub(crate) fn work_left(&self) -> usize {
-        self.work_left
     }
 
     fn held(&self, at: &ObjRef) -> u32 {
@@ -118,7 +98,7 @@ impl RefCounts {
 
     /// Whether the entry holding `head` is the only holder of the objects on the chain from it to
     /// its value. False when that can't be shown.
-    pub(crate) fn lone(&self, doc: &Document, head: ObjRef) -> bool {
+    pub(crate) fn lone(&self, reader: &mut Reader, head: ObjRef) -> bool {
         if !self.complete {
             return false;
         }
@@ -127,7 +107,7 @@ impl RefCounts {
             if self.held(&at) > 1 {
                 return false;
             }
-            match &*doc.get(at) {
+            match &*reader.get(at) {
                 Object::Ref(next) => at = *next,
                 _ => return true,
             }
@@ -180,8 +160,8 @@ mod tests {
         let (doc, array, once) = doc_with_shared_array();
         let counts = RefCounts::of(&doc);
         assert!(counts.complete());
-        assert!(!counts.lone(&doc, array));
-        assert!(counts.lone(&doc, once));
+        assert!(!counts.lone(&mut Reader::of(&doc), array));
+        assert!(counts.lone(&mut Reader::of(&doc), once));
     }
 
     #[test]
@@ -189,7 +169,7 @@ mod tests {
         let (doc, _, once) = doc_with_shared_array();
         let counts = RefCounts::with_limits(&doc, 1, MAX_NODES);
         assert!(!counts.complete());
-        assert!(!counts.lone(&doc, once));
+        assert!(!counts.lone(&mut Reader::of(&doc), once));
     }
 
     #[test]
@@ -197,7 +177,7 @@ mod tests {
         let (doc, _, once) = doc_with_shared_array();
         let counts = RefCounts::with_limits(&doc, MAX_OBJECTS, 2);
         assert!(!counts.complete());
-        assert!(!counts.lone(&doc, once));
+        assert!(!counts.lone(&mut Reader::of(&doc), once));
     }
 
     #[test]
@@ -208,7 +188,7 @@ mod tests {
         d.set("A", Object::Ref(array));
         d.set("B", Object::Ref(ObjRef::new(array.num, array.generation.wrapping_add(1))));
         doc.add(Object::Dict(d));
-        assert!(!RefCounts::of(&doc).lone(&doc, array));
+        assert!(!RefCounts::of(&doc).lone(&mut Reader::of(&doc), array));
     }
 
     #[test]
@@ -237,7 +217,7 @@ mod tests {
         };
         SCANS.with(|n| n.set(0));
         crate::optional_content::set_properties_all(&mut doc, &layers, &edit).unwrap();
-        assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for five layers, trial and real writes included");
+        assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for five layers");
         assert!(layers.iter().all(|l| !crate::optional_content::properties(&doc, *l).unwrap().visible));
     }
 }

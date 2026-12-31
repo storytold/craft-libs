@@ -58,7 +58,6 @@ struct Row(&'static str, String, &'static str, Vec<&'static str>, bool);
 
 fn same_meaning() -> Vec<Row> {
     let auto = |app: &str| format!("/AS [{app}]");
-    let many = |n: usize, filler: &str, real: &str| format!("/AS [{}{real}]", format!("{filler} ").repeat(n));
     vec![
         Row("no /D at all", "<< /OCGs [5 0 R] >>".into(), "", vec![], true),
         Row("an empty default configuration", ocp(""), "", vec![], true),
@@ -107,6 +106,14 @@ fn same_meaning() -> Vec<Row> {
             vec![],
             false,
         ),
+    ]
+}
+
+/// The limits of the View applications, with the last entry read and the first that is not.
+fn same_limits() -> Vec<Row> {
+    let auto = |app: &str| format!("/AS [{app}]");
+    let many = |n: usize, filler: &str, real: &str| format!("/AS [{}{real}]", format!("{filler} ").repeat(n));
+    vec![
         Row("the 256th application is read", ocp(&many(255, "null", VIEW_APP)), VIEW_OFF, vec![], false),
         Row("the 257th application is not", ocp(&many(256, "null", VIEW_APP)), VIEW_OFF, vec![], true),
         Row(
@@ -143,7 +150,7 @@ fn same_meaning() -> Vec<Row> {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn the_properties_and_the_renderer_agree_on_whether_a_layer_shows() {
-    for Row(what, ocp, group, extra, shows) in same_meaning() {
+    for Row(what, ocp, group, extra, shows) in same_meaning().into_iter().chain(same_limits()) {
         let bytes = file(&ocp, group, &extra);
         assert_eq!(shows_in_properties(&bytes), shows, "{what}: properties");
         assert_eq!(drawn(&bytes), shows, "{what}: renderer");

@@ -46,18 +46,34 @@
 //! (`hayro_syntax`) and `craft-pdf` depends on it, so the interpreter cannot call this module; the
 //! comparison table is what keeps the two together.
 //!
-//! One edit also stops at a limit on the work it does (`LayerError::TooMuchWork`): the entries it
-//! reads and copies while it edits usage applications, over all the layers of one call, are held
-//! to 2,097,152. Several applications may name one shared array and each edit makes a private
-//! copy of it, so what is copied grows with the product of the two.
+//! # Limits on the work of an edit
+//!
+//! One call copies the objects it changes, at every depth of nesting, and stops before a copy that
+//! would take it past a limit (`LayerError::TooMuchWork`, the document unchanged):
+//! - 1,048,576 values copied from objects that the call opens again: several usage applications may
+//!   name one shared object and each edit makes a private copy, so the copies grow with the product
+//!   of the two. About 1,000 applications that all share one list of 1,000 groups reach it. An
+//!   object only one entry names never counts, so the number of layers in a file, in one list or in
+//!   one call has no bearing on it.
+//! - 8,388,608 values opened in all, which only a file whose layer lists hold millions of entries
+//!   reaches.
+//!
+//! A number, a reference or a dictionary key is one value; a name or string is one more for every
+//! 32 bytes.
 
 mod auto;
 mod outputs;
 mod owners;
 mod slot;
+mod work;
 mod write;
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use crate::cos::{Dict, Document, ObjRef, Object};
+
+use work::Reader;
 
 pub use write::{add_layer, set_properties, set_properties_all};
 
@@ -131,98 +147,126 @@ pub enum LayerError {
     OutputBeyondReaders(&'static str),
     #[error("the edit would move another layer's view state past the usage applications readers read, which may change whether it shows")]
     ViewBeyondReaders,
-    #[error("the edit would read and copy more of the document's usage applications than one edit may")]
+    #[error("the edit would copy more of the document's layer data than one edit may")]
     TooMuchWork,
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }
 
+/// The layers of `doc` that [`properties`] reads and [`set_properties`] edits, in the order of the
+/// catalog's `/OCProperties /OCGs` and each once. An entry whose object is not a dictionary, or is a
+/// membership dictionary (`/OCMD`), is no layer and is left out. Empty for a file without layers.
+pub fn layers(doc: &Document) -> Vec<ObjRef> {
+    let mut reader = Reader::of(doc);
+    let mut seen = HashSet::new();
+    let listed: Vec<ObjRef> = with_properties(&mut reader, |reader, ocp| {
+        let groups = ocp.map(|ocp| reader.entry(ocp, b"OCGs"));
+        let groups = groups.as_deref().and_then(Object::as_array).into_iter().flatten();
+        groups.filter_map(Object::as_ref).filter(|r| seen.insert(*r)).collect()
+    });
+    listed.into_iter().filter(|r| require_group(&mut reader, &seen, *r).is_ok()).collect()
+}
+
 /// The properties of `layer`, which must be listed in the catalog's `/OCProperties /OCGs`.
 pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, LayerError> {
-    let group = require_layer(doc, layer)?;
+    let mut reader = Reader::of(doc);
+    let listed = listed_layers(&mut reader)?;
+    let group = require_group(&mut reader, &listed, layer)?;
+    let empty = Dict::new();
+    let group = group.as_dict().unwrap_or(&empty);
     // A group with no usable name is listed as "Layer", as a viewer lists it.
-    let name = match &*doc.resolve(group.get(b"Name").unwrap_or(&Object::Null)) {
+    let name = match &*reader.entry(group, b"Name") {
         Object::String(s) => s.to_text(),
         _ => "Layer".to_string(),
     };
-    let config = default_config(doc);
-    let listed = |key: &[u8]| config.as_ref().is_some_and(|d| lists(doc, d.get(key), layer));
-    let base_off = config.as_ref().is_some_and(|d| doc.resolve(d.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF"));
-    let usage = doc.resolve(group.get(b"Usage").unwrap_or(&Object::Null));
-    let usage = usage.as_dict();
+    let usage = reader.entry(group, b"Usage");
+    Ok(with_default_config(&mut reader, |reader, config| read_properties(reader, name, usage.as_dict(), config.unwrap_or(&empty), layer)))
+}
+
+/// The properties of `layer`, called `name` and with the `/Usage` `usage`, under `config`.
+fn read_properties(reader: &mut Reader, name: String, usage: Option<&Dict>, config: &Dict, layer: ObjRef) -> LayerProperties {
+    let listed = |reader: &mut Reader, key: &[u8]| {
+        let list = reader.entry(config, key);
+        list.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer)))
+    };
+    let base_off = reader.entry(config, b"BaseState").as_name() == Some(b"OFF");
     // `/OFF` wins over `/ON`, as in the renderer (see the module docs); `/BaseState` speaks only for a
     // layer in neither.
-    let by_lists = if listed(b"OFF") { false } else { listed(b"ON") || !base_off };
-    let visible = config.as_ref().and_then(|d| view_auto_state(doc, d, usage, layer)).unwrap_or(by_lists);
-    let output = |event: &[u8], key: &[u8]| match &config {
-        Some(d) if auto::applies(doc, d, event, event, layer, &auto::OUTPUT) => output_state(doc, usage, event, key),
-        _ => OutputState::WhenVisible,
+    let by_lists = if listed(reader, b"OFF") { false } else { listed(reader, b"ON") || !base_off };
+    let visible = view_auto_state(reader, config, usage, layer).unwrap_or(by_lists);
+    let mut output = |event: &[u8], key: &[u8]| {
+        if auto::applies(reader, config, event, event, layer, &auto::OUTPUT) {
+            output_state(reader, usage, event, key)
+        } else {
+            OutputState::WhenVisible
+        }
     };
-    Ok(LayerProperties {
-        name,
-        visible,
-        locked: listed(b"Locked"),
-        print: output(b"Print", b"PrintState"),
-        export: output(b"Export", b"ExportState"),
-    })
+    let (print, export) = (output(b"Print", b"PrintState"), output(b"Export", b"ExportState"));
+    LayerProperties { name, visible, locked: listed(reader, b"Locked"), print, export }
 }
 
 /// The state the view auto state gives `layer` as the file opens, overriding `/BaseState`, `/ON`
 /// and `/OFF` (§8.11.4.4): its `/Usage /View /ViewState`, when a usage application in `/AS` with
 /// `/Event /View` and `/View` in its `/Category` lists it. Read as the renderer reads it, with the
 /// same caps.
-fn view_auto_state(doc: &Document, config: &Dict, usage: Option<&Dict>, layer: ObjRef) -> Option<bool> {
-    let state = match output_state(doc, usage, b"View", b"ViewState") {
+fn view_auto_state(reader: &mut Reader, config: &Dict, usage: Option<&Dict>, layer: ObjRef) -> Option<bool> {
+    let state = match output_state(reader, usage, b"View", b"ViewState") {
         OutputState::Always => true,
         OutputState::Never => false,
         OutputState::WhenVisible => return None,
     };
-    auto::applies(doc, config, b"View", b"View", layer, &auto::VIEW).then_some(state)
+    auto::applies(reader, config, b"View", b"View", layer, &auto::VIEW).then_some(state)
 }
 
-/// The catalog's `/OCProperties` dictionary, if the file has one.
-fn oc_properties(doc: &Document) -> Option<Dict> {
-    let catalog = doc.get(doc.root()?);
-    let ocp = doc.resolve(catalog.as_dict()?.get(b"OCProperties")?);
-    ocp.as_dict().cloned()
+/// Runs `read` on the catalog's `/OCProperties` dictionary, if the file has one.
+fn with_properties<T>(reader: &mut Reader, read: impl FnOnce(&mut Reader, Option<&Dict>) -> T) -> T {
+    let catalog = reader.doc().root().map(|root| reader.get(root));
+    let ocp = catalog.as_deref().and_then(Object::as_dict).map(|catalog| reader.entry(catalog, b"OCProperties"));
+    read(reader, ocp.as_deref().and_then(Object::as_dict))
 }
 
-fn default_config(doc: &Document) -> Option<Dict> {
-    let ocp = oc_properties(doc)?;
-    let d = doc.resolve(ocp.get(b"D")?);
-    d.as_dict().cloned()
+/// Runs `read` on the default configuration, `/D` of `/OCProperties`, if the file has one.
+fn with_default_config<T>(reader: &mut Reader, read: impl FnOnce(&mut Reader, Option<&Dict>) -> T) -> T {
+    with_properties(reader, |reader, ocp| {
+        let config = ocp.map(|ocp| reader.entry(ocp, b"D"));
+        read(reader, config.as_deref().and_then(Object::as_dict))
+    })
 }
 
-/// Whether the array in `slot` (direct or referenced) holds a reference to `layer`.
-fn lists(doc: &Document, slot: Option<&Object>, layer: ObjRef) -> bool {
-    slot.is_some_and(|s| doc.resolve(s).as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer))))
-}
-
-fn output_state(doc: &Document, usage: Option<&Dict>, category: &[u8], key: &[u8]) -> OutputState {
-    let Some(sub) = usage.and_then(|u| u.get(category)) else { return OutputState::WhenVisible };
-    match doc.resolve(sub).as_dict().and_then(|s| s.get(key)).map(|v| doc.resolve(v)).as_deref().and_then(Object::as_name) {
+fn output_state(reader: &mut Reader, usage: Option<&Dict>, category: &[u8], key: &[u8]) -> OutputState {
+    let Some(usage) = usage else { return OutputState::WhenVisible };
+    let sub = reader.entry(usage, category);
+    let Some(sub) = sub.as_dict() else { return OutputState::WhenVisible };
+    match reader.entry(sub, key).as_name() {
         Some(b"ON") => OutputState::Always,
         Some(b"OFF") => OutputState::Never,
         _ => OutputState::WhenVisible,
     }
 }
 
-/// The group dictionary of `layer`, refused unless the catalog's `/OCProperties /OCGs` lists it.
-fn require_layer(doc: &Document, layer: ObjRef) -> Result<Dict, LayerError> {
-    let root = doc.root().ok_or(LayerError::NoCatalog)?;
-    if doc.get(root).as_dict().is_none() {
+/// What the catalog's `/OCProperties /OCGs` lists.
+fn listed_layers(reader: &mut Reader) -> Result<HashSet<ObjRef>, LayerError> {
+    let root = reader.doc().root().ok_or(LayerError::NoCatalog)?;
+    if reader.get(root).as_dict().is_none() {
         return Err(LayerError::NoCatalog);
     }
-    let not_a_layer = || LayerError::NotALayer(layer.num, layer.generation);
-    let registered = oc_properties(doc).is_some_and(|ocp| lists(doc, ocp.get(b"OCGs"), layer));
-    if !registered {
-        return Err(not_a_layer());
+    Ok(with_properties(reader, |reader, ocp| {
+        let groups = ocp.map(|ocp| reader.entry(ocp, b"OCGs"));
+        groups.as_deref().and_then(Object::as_array).into_iter().flatten().filter_map(Object::as_ref).collect()
+    }))
+}
+
+/// The object of `layer`, a group dictionary; refused unless it is among those `listed`.
+fn require_group(reader: &mut Reader, listed: &HashSet<ObjRef>, layer: ObjRef) -> Result<Arc<Object>, LayerError> {
+    let group = reader.get(layer);
+    if listed.contains(&layer) && group.as_dict().is_some_and(|d| !is_membership(reader, d)) {
+        return Ok(group);
     }
-    let group = doc.get(layer).as_dict().cloned().ok_or_else(not_a_layer)?;
-    // A visibility membership dictionary is not a group, even where `/OCGs` lists it.
-    let kind = doc.resolve(group.get(b"Type").unwrap_or(&Object::Null));
-    if kind.as_name() == Some(b"OCMD") {
-        return Err(not_a_layer());
-    }
-    Ok(group)
+    Err(LayerError::NotALayer(layer.num, layer.generation))
+}
+
+/// Whether `dict` is a visibility membership dictionary, which is not a group even where `/OCGs`
+/// lists it.
+fn is_membership(reader: &mut Reader, dict: &Dict) -> bool {
+    reader.entry(dict, b"Type").as_name() == Some(b"OCMD")
 }

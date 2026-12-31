@@ -7,72 +7,69 @@
 //! output state alone, naming only that state's category, is the one place the state is applied;
 //! the layer is kept out of applications that also recommend something else (such as a view state).
 
+use std::collections::HashSet;
+
 use crate::cos::{Dict, Document, ObjRef, Object};
 
 use super::LayerError;
-use super::auto::{self, OUTPUT, RECOMMENDING};
+use super::auto::{self, OUTPUT};
 use super::slot::{Shared, Slot};
+use super::work::Reader;
 
-/// What editing one application for the event did.
-struct Edited {
-    /// It names only the event's category and lists the layer.
-    applies: bool,
-    /// It listed the layer and now lists nothing.
-    emptied: bool,
-}
-
-/// List `layer` in the usage application for `event` that applies its own state (creating one if
-/// there is none), or take it out of every application for `event`, dropping a direct one left with
-/// no groups and an `/AS` left empty. Applications for other events, and other groups, are kept.
+/// List `layers` in the usage application for `event` that applies their own state (creating one
+/// if there is none), or take them out of every application for `event`, dropping a direct one left
+/// with no groups and an `/AS` left empty. Applications for other events, and other groups, are
+/// kept. Each application is opened once, whatever the number of layers.
 pub(crate) fn set_applied(
     doc: &mut Document,
     config: &mut Dict,
     event: &str,
-    layer: ObjRef,
+    layers: &[ObjRef],
     listed: bool,
     shared: &Shared,
 ) -> Result<(), LayerError> {
     let Some(entry) = config.get(b"AS") else {
         if listed {
-            config.set("AS", Object::Array(vec![usage_application(event, layer)]));
+            config.set("AS", Object::Array(vec![usage_application(event, layers)]));
         }
         return Ok(());
     };
-    let mut list = Slot::open(doc, Some(entry), shared);
+    let mut list = Slot::open(doc, Some(entry), shared)?;
     let Object::Array(entries) = &mut list.value else {
         if listed {
-            list.value = Object::Array(vec![usage_application(event, layer)]);
+            list.value = Object::Array(vec![usage_application(event, layers)]);
             let list = list.close(doc)?;
             config.set("AS", list);
         }
         return Ok(());
     };
-    // One application of its own lists the layer, so the others are not given it as well.
-    let mut applied = listed && lists_in_own(doc, entries, event, layer);
+    let (for_event, own) = read_applications(doc, entries, event, listed);
+    let mut change = Change {
+        event,
+        layers: layers.iter().copied().collect(),
+        listed,
+        // A layer that an application of its own lists is not given to another as well.
+        pending: layers.iter().copied().filter(|l| listed && !own.contains(l)).collect(),
+    };
     let mut kept = Vec::with_capacity(entries.len().saturating_add(1));
-    for entry in std::mem::take(entries) {
-        let mut app = Slot::open(doc, Some(&entry), shared);
-        shared.spend(1usize.saturating_add(entries_of(&app.value)))?;
-        let mut keep = true;
-        if let Object::Dict(d) = &mut app.value
-            && auto::event_of(doc, d).as_deref() == Some(event.as_bytes())
-        {
-            let edited = edit_application(doc, d, event, layer, (listed, !applied), shared)?;
-            applied |= edited.applies;
-            keep = !edited.emptied;
-        }
-        if matches!(app.value, Object::Null) {
+    for (entry, for_event) in std::mem::take(entries).into_iter().zip(for_event) {
+        if !for_event {
             kept.push(entry);
             continue;
         }
+        let mut app = Slot::open(doc, Some(&entry), shared)?;
+        let emptied = match &mut app.value {
+            Object::Dict(d) => edit_application(doc, d, &mut change, shared)?,
+            _ => false,
+        };
         let indirect = app.is_indirect();
         let app = app.close(doc)?;
-        if keep || indirect {
+        if !emptied || indirect {
             kept.push(app);
         }
     }
-    if listed && !applied {
-        kept.push(usage_application(event, layer));
+    if !change.pending.is_empty() {
+        kept.push(usage_application(event, &change.pending));
     }
     *entries = kept;
     let drop_list = matches!(&list.value, Object::Array(a) if a.is_empty()) && !list.is_indirect();
@@ -85,92 +82,78 @@ pub(crate) fn set_applied(
     Ok(())
 }
 
-/// Apply the edit to one application whose event is `event`.
-/// `listed` is whether the layer is to be listed, and `may_add` whether this application may be
-/// the one that gains it.
-fn edit_application(
-    doc: &mut Document,
-    app: &mut Dict,
-    event: &str,
-    layer: ObjRef,
-    (listed, may_add): (bool, bool),
-    shared: &Shared,
-) -> Result<Edited, LayerError> {
-    let named = doc.resolve(app.get(b"Category").unwrap_or(&Object::Null));
-    shared.spend(entries_of(&named))?;
-    let mut left = usize::MAX;
-    let recommending: Vec<Vec<u8>> =
-        auto::categories(doc, app, &OUTPUT, &mut left).into_iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).collect();
-    let own = !recommending.is_empty() && recommending.iter().all(|c| c == event.as_bytes());
-    let mixed = !recommending.is_empty() && !own;
-    let mut groups = Slot::open(doc, app.get(b"OCGs"), shared);
-    shared.spend(entries_of(&groups.value))?;
-    let mut edited = Edited { applies: false, emptied: false };
-    match &mut groups.value {
-        Object::Array(a) => {
-            let before = a.len();
-            if !listed || mixed {
-                a.retain(|o| o.as_ref() != Some(layer));
-            } else if own && may_add && !a.iter().any(|o| o.as_ref() == Some(layer)) {
-                a.push(Object::Ref(layer));
+/// Which of `entries` are applications for `event`, and, when `listed`, the groups that readers
+/// find in one that is for the event's category alone (one past their budget does not count).
+fn read_applications(doc: &Document, entries: &[Object], event: &str, listed: bool) -> (Vec<bool>, HashSet<ObjRef>) {
+    let mut reader = Reader::of(doc);
+    let name = event.as_bytes();
+    let for_event = entries
+        .iter()
+        .map(|entry| {
+            let application = reader.look(entry);
+            auto::is_for(&mut reader, &application, name)
+        })
+        .collect();
+    let mut own = HashSet::new();
+    if listed {
+        auto::walk_applied(&mut reader, entries, name, name, &OUTPUT, &mut |recommends, group| {
+            if recommends.only(name) {
+                own.insert(group);
             }
-            edited.emptied = a.is_empty() && a.len() != before;
-            edited.applies = listed && own;
+            true
+        });
+    }
+    (for_event, own)
+}
+
+/// What an edit asks of the applications for one event.
+struct Change<'a> {
+    event: &'a str,
+    layers: HashSet<ObjRef>,
+    /// Whether the layers are to be listed.
+    listed: bool,
+    /// The layers still to be listed: the first application of the event's own gains them.
+    pending: Vec<ObjRef>,
+}
+
+/// Apply `change` to one application for its event. Whether it listed a layer and now lists
+/// nothing.
+fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, shared: &Shared) -> Result<bool, LayerError> {
+    let mut reader = Reader::of(doc);
+    let named = app.get(b"Category");
+    shared.charge(named.and_then(Object::as_ref), &reader.entry(app, b"Category"))?;
+    let mut left = usize::MAX;
+    let recommends = auto::categories(&mut reader, app, &OUTPUT, &mut left);
+    let own = recommends.only(change.event.as_bytes());
+    let mixed = recommends.any() && !own;
+    let mut groups = Slot::open(doc, app.get(b"OCGs"), shared)?;
+    let mut emptied = false;
+    match &mut groups.value {
+        Object::Array(a) if !change.listed || mixed => {
+            let before = a.len();
+            a.retain(|o| o.as_ref().is_none_or(|r| !change.layers.contains(&r)));
+            emptied = a.is_empty() && a.len() != before;
         }
-        other if listed && own && may_add => {
-            *other = Object::Array(vec![Object::Ref(layer)]);
-            edited.applies = true;
+        Object::Array(a) if own => {
+            let present: HashSet<ObjRef> = a.iter().filter_map(Object::as_ref).collect();
+            a.extend(change.pending.drain(..).filter(|l| !present.contains(l)).map(Object::Ref));
         }
-        _ => return Ok(edited),
+        Object::Array(_) => {}
+        other if own && !change.pending.is_empty() => {
+            *other = Object::Array(change.pending.drain(..).map(Object::Ref).collect());
+        }
+        _ => return Ok(false),
     }
     let groups = groups.close(doc)?;
     app.set("OCGs", groups);
-    Ok(edited)
+    Ok(emptied)
 }
 
-/// How many entries a copy of `value` makes: those of an array or a dictionary.
-fn entries_of(value: &Object) -> usize {
-    match value {
-        Object::Array(a) => a.len(),
-        Object::Dict(d) => d.len(),
-        _ => 0,
-    }
-}
-
-/// A usage application (§8.11.4.4) applying `event`'s usage entry to `layer`.
-fn usage_application(event: &str, layer: ObjRef) -> Object {
+/// A usage application (§8.11.4.4) applying `event`'s usage entry to `layers`.
+fn usage_application(event: &str, layers: &[ObjRef]) -> Object {
     let mut d = Dict::new();
     d.set("Event", Object::name(event));
-    d.set("OCGs", Object::Array(vec![Object::Ref(layer)]));
+    d.set("OCGs", Object::Array(layers.iter().copied().map(Object::Ref).collect()));
     d.set("Category", Object::Array(vec![Object::name(event)]));
     Object::Dict(d)
-}
-
-/// Whether an application for `event` that is for its category alone lists `layer` where readers
-/// read it; one past their budget does not count.
-fn lists_in_own(doc: &Document, entries: &[Object], event: &str, layer: ObjRef) -> bool {
-    let mut found = false;
-    // Each application is classified once, however many of its groups name the layer.
-    let mut classified: Option<(usize, bool)> = None;
-    auto::walk_applied(doc, entries, event.as_bytes(), event.as_bytes(), &auto::OUTPUT, &mut |app, index, group| {
-        if group != layer {
-            return true;
-        }
-        let own = match classified {
-            Some((at, own)) if at == index => own,
-            _ => is_own(doc, app, event),
-        };
-        classified = Some((index, own));
-        found = own;
-        !found
-    });
-    found
-}
-
-/// Whether every category `app` recommends from is `event`'s own, and it has one.
-fn is_own(doc: &Document, app: &Dict, event: &str) -> bool {
-    let mut left = usize::MAX;
-    let named = auto::categories(doc, app, &OUTPUT, &mut left);
-    let mut recommending = named.iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).peekable();
-    recommending.peek().is_some() && recommending.all(|c| c.as_slice() == event.as_bytes())
 }

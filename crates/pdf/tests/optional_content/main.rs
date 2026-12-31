@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 mod renderer;
+mod work;
 
 use std::sync::Arc;
 
@@ -1212,16 +1213,6 @@ fn an_edit_past_the_work_budget_is_refused_and_changes_nothing() {
         assert_eq!(result, Err(LayerError::TooMuchWork), "{state:?}");
         assert_eq!(config_entry(&doc, b"AS"), before, "{state:?}");
     }
-}
-
-#[test]
-fn a_run_of_layers_shares_one_work_budget() {
-    let (mut doc, layer) = shared_print_lists(600);
-    let before = config_entry(&doc, b"AS");
-    let layers = vec![layer; 8];
-    let result = set_properties_all(&mut doc, &layers, &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
-    assert_eq!(result, Err(LayerError::TooMuchWork));
-    assert_eq!(config_entry(&doc, b"AS"), before);
 }
 
 #[test]
