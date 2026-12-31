@@ -136,6 +136,7 @@ craft-metadata = { workspace = true, optional = true }
 craft-metafile = { workspace = true, optional = true }
 craft-midi = { workspace = true, optional = true }
 craft-mime = { workspace = true, optional = true }
+craft-model-list = { workspace = true, optional = true }
 craft-nightly = { workspace = true, optional = true }
 craft-odf = { workspace = true, optional = true }
 craft-ods = { workspace = true, optional = true }
@@ -869,6 +870,9 @@ midi-serde = ["midi", "craft-midi/serde"]
 
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
+
+model-list = ["dep:craft-model-list"]
+model-list-check = ["model-list", "craft-model-list/check"]
 
 naming = ["dep:craft-naming"]
 
