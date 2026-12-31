@@ -567,6 +567,16 @@ impl Type0Font {
             }
         }
 
+        // Craft patch (unmapped codes): a code of the codespace that has no CID takes all its
+        // bytes and draws .notdef (ISO 32000-2 §9.7.6.3). Read one byte on, its other bytes joined
+        // the next code, so the text after it became other characters.
+        if let Some(len) = self.encoding.codespace_len(&bytes[offset..]) {
+            let code = bytes[offset..offset + len]
+                .iter()
+                .fold(0, |code, byte| (code << 8) | u32::from(*byte));
+            return (code, len);
+        }
+
         (0, 1)
     }
 

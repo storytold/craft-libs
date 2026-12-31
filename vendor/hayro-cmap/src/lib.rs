@@ -473,6 +473,16 @@ impl CMap {
             .and_then(|b| b.lookup_cid_code(code, byte_len))
     }
 
+    /// Craft patch (unmapped codes): how many bytes the code at the start of `bytes` has by the
+    /// codespace ranges alone, or `None` when it lies in none of them.
+    pub fn codespace_len(&self, bytes: &[u8]) -> Option<usize> {
+        let mut code = 0_u32;
+        (1_u8..=4).zip(bytes).find_map(|(len, byte)| {
+            code = (code << 8) | u32::from(*byte);
+            (self.codespace_allows(code, len, 0) == Some(true)).then_some(usize::from(len))
+        })
+    }
+
     /// PdfCraft patch (4): whether this level's bf entry for `code` was written with `byte_len`
     /// bytes (`<00fe>` is a two-byte code, not the one-byte `<fe>`), or doesn't record its length.
     /// Used where no codespace range gives the code its length.

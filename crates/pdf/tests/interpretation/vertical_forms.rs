@@ -15,7 +15,7 @@ use craft_pdf::interpret::{
 use kurbo::{Affine, BezPath, Rect};
 use std::sync::Arc;
 
-const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
+pub(super) const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
 
 /// The glyph indexes drawn, in order.
 #[derive(Default)]
@@ -38,7 +38,7 @@ impl Device<'_> for Glyphs {
 }
 
 /// The fixture's glyph for `c`.
-fn glyph(c: char) -> u16 {
+pub(super) fn glyph(c: char) -> u16 {
     let face = ttf_parser::Face::parse(TINY_GLYF, 0).unwrap();
     face.glyph_index(c).unwrap_or_else(|| panic!("the fixture covers {c:?}")).0
 }
@@ -161,7 +161,7 @@ fn with_table(font: &[u8], tag: &[u8; 4], table: Option<&[u8]>) -> Vec<u8> {
 }
 
 /// A page showing `code` in a Ryumin-Light of Adobe-Japan1 that the PDF doesn't embed.
-fn pdf(encoding: &str, code: &str) -> Vec<u8> {
+pub(super) fn pdf(encoding: &str, code: &str) -> Vec<u8> {
     let content = format!("BT /F1 40 Tf 20 60 Td <{code}> Tj ET");
     format!(
         "%PDF-1.7
@@ -183,7 +183,7 @@ trailer << /Root 1 0 R >>
 }
 
 /// The glyphs drawn for `pdf`'s page with `face` as the substitute for every font.
-fn glyphs(pdf: &[u8], face: &[u8]) -> Vec<u32> {
+pub(super) fn glyphs(pdf: &[u8], face: &[u8]) -> Vec<u32> {
     glyphs_with(pdf, face, InterpreterSettings::default())
 }
 
