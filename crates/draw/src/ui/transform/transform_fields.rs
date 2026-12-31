@@ -732,7 +732,8 @@ impl<'a> TransformFields<'a> {
     /// ([`LengthUnits::bare_in`](craft_ui::runtime::env::LengthUnits::bare_in) for these fields): with a rule that
     /// returns [`UnitKind::Points`] for [`UnitKind::Picas`], `12` typed into a field in picas is 12 points, and
     /// `12 pica` stays 12 picas. Each field asks `rule` for its own unit; `None`, and a unit that is neither pixels nor a
-    /// length, keep the field's unit. Percentages, the angle and the skews do not ask.
+    /// length, keep the field's unit. Percentages, the angle and the skews do not ask. A field that draws the unit apart
+    /// from its text keeps its length when the number it shows is typed again.
     pub fn bare_lengths(mut self, rule: fn(UnitKind) -> Option<UnitKind>) -> Self {
         self.bare_lengths = Some(rule);
         self
