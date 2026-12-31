@@ -833,18 +833,22 @@ impl ItemLayout for SpanLayout {
     }
 
     fn cells(&self, at: usize, offset: ScrollPos, out: &mut Vec<(ColumnKey, Rect)>) {
-        let row = self.rect(at, offset);
-        let mut along = self.column_lead;
-        for (key, w) in &self.columns {
-            let x = row.left() + along;
-            out.push((key.clone(), Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(*w, row.height()))));
-            along += w;
-        }
+        column_cells(self.rect(at, offset), self.column_lead, &self.columns, out);
+    }
+}
+
+/// The cells of the row at `row` in columns with these widths, the first one `lead` from the start edge.
+pub(crate) fn column_cells(row: Rect, lead: f32, columns: &[(ColumnKey, f32)], out: &mut Vec<(ColumnKey, Rect)>) {
+    let mut along = lead;
+    for (key, w) in columns {
+        let x = row.left() + along;
+        out.push((key.clone(), Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(*w, row.height()))));
+        along += w;
     }
 }
 
 /// The position of the column holding content-x `x`, for columns of `widths` from the start edge.
-fn column_under(widths: impl Iterator<Item = f32>, x: f64) -> Option<usize> {
+pub(crate) fn column_under(widths: impl Iterator<Item = f32>, x: f64) -> Option<usize> {
     let mut left = 0.0;
     for (index, width) in widths.enumerate() {
         left += f64::from(width);

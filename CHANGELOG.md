@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior: row heights of a long list that change, come and go one at a time
+
+- `ExtentIndex` keeps the heights of a sequence of rows with their sums. Finding a row or a position, changing a height,
+  and inserting or removing rows anywhere take a short walk down a tree, also at a hundred thousand rows. A clone shares
+  the rows, and the sums never depend on the edits that led to them.
+- `ExtentLayout` places such rows in one column, as a list or a tree, as `SpanLayout::sized` does for the same heights,
+  without reading every row each time it is built.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of

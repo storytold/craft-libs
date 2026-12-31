@@ -83,6 +83,8 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Ended`: re-export of `craft_behavior::typing::Ended`.
 - `craft_behavior::EscapeRule`: re-export of `craft_behavior::typing::EscapeRule`.
 - `craft_behavior::Escaped`: re-export of `craft_behavior::typing::Escaped`.
+- `craft_behavior::ExtentIndex`: re-export of `craft_behavior::extent_index::ExtentIndex`.
+- `craft_behavior::ExtentLayout`: re-export of `craft_behavior::extent_layout::ExtentLayout`.
 - `craft_behavior::FRAME_STEP_MAX`: re-export of `craft_behavior::frame_step::FRAME_STEP_MAX`.
 - `craft_behavior::Flow`: re-export of `craft_behavior::flow::Flow`.
 - `craft_behavior::FreeLayout`: re-export of `craft_behavior::item_layout::FreeLayout`.
@@ -831,6 +833,35 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
 When a component's remembered state is due for eviction.
 
 - `craft_behavior::eviction::owner_due`: `pub fn owner_due(last_pass: u64, last_at: f64, pass_now: u64, now: f64, viewport_live: bool) -> bool`. Whether the owner last registered at pass `last_pass` and time `last_at` is due: both the pass count and the time limit have run out.
+
+## `craft_behavior::extent_index`
+
+`ExtentIndex`: the extents of a long sequence of rows with their sums, for rows that change size, come and go anywhere.
+
+- `craft_behavior::extent_index::ExtentIndex`: `pub struct ExtentIndex`. The extents of a sequence of rows, for a list of tens of thousands of rows whose heights arrive a few at a time and whose rows are inserted, removed and replaced anywhere.
+  - `pub fn new(extents: impl IntoIterator<Item = f32>) -> Self`. One row per extent, in order. `ExtentIndex::default()` has no rows.
+  - `pub fn len(&self) -> usize`. The number of rows.
+  - `pub fn is_empty(&self) -> bool`. Whether there are no rows.
+  - `pub fn total(&self) -> f64`. The sum of all extents: where a row after the last would start.
+  - `pub fn extent(&self, at: usize) -> f32`. The extent of row `at`; 0 past the last row.
+  - `pub fn start(&self, at: usize) -> f64`. The start of row `at`: the sum of the extents before it.
+  - `pub fn at(&self, pos: f64) -> Option<(usize, f64)>`. The row that holds `pos`, and how far into the row `pos` is.
+  - `pub fn span(&self, from: f64, to: f64) -> Range<usize>`. The rows that intersect `from..to`, in order.
+  - `pub fn set(&mut self, at: usize, extent: f32)`. Gives row `at` the extent `extent`; the rows after it move.
+  - `pub fn insert(&mut self, at: usize, extents: impl IntoIterator<Item = f32>)`. Inserts one row per extent before row `at`, or after the last row where `at` is past it.
+  - `pub fn remove(&mut self, range: Range<usize>)`. Removes the rows of `range`; the part past the last row is ignored, and a reversed range removes nothing.
+  - `pub fn splice(&mut self, range: Range<usize>, extents: impl IntoIterator<Item = f32>)`. Replaces the rows of `range` with one row per extent.
+
+## `craft_behavior::extent_layout`
+
+`ExtentLayout`: rows of any height in one column, over an `ExtentIndex` the caller keeps.
+
+- `craft_behavior::extent_layout::ExtentLayout`: `pub struct ExtentLayout`. Rows of any height, one below the other: a long list or tree whose owner keeps the heights in an [`ExtentIndex`] and changes them there as rows are measured, come and go.
+  - `pub fn new(extents: ExtentIndex, width: f32) -> Self`. One row per extent of `extents`, `width` wide, with no columns.
+  - `pub fn auto_rows(mut self) -> Self`. Rows as tall as they measure themselves: the item step measures the rows it shows and gives their heights to this layout, and a row it has not measured keeps its extent.
+  - `pub fn columns(mut self, columns: Vec<(ColumnKey, f32)>) -> Self`. The columns with their widths, from the start edge.
+  - `pub fn tree(mut self) -> Self`. Rows that expand and collapse.
+  - `pub fn extents(&self) -> &ExtentIndex`. The heights of the rows, with those the item step measured.
 
 ## `craft_behavior::fit`
 

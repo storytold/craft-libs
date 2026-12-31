@@ -7,6 +7,7 @@ mod codec_override;
 mod digit_keys;
 mod dock;
 mod dock_apply;
+mod extents;
 mod fit;
 #[path = "geometry/main.rs"]
 mod geometry;

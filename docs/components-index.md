@@ -291,6 +291,8 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::edit_history` | `EditHistory<T>`: the undo and redo of a dialog, a tool session or the keymap editor, fed by edit events |
 | `craft_behavior::editor` | `EditorInput`: the one ordered input stream the IME engine produces and an editor part reads (18.4) |
 | `craft_behavior::eviction` | When a component's remembered state is due for eviction |
+| `craft_behavior::extent_index` | `ExtentIndex`: the extents of a long sequence of rows with their sums, for rows that change size, come and go anywhere |
+| `craft_behavior::extent_layout` | `ExtentLayout`: rows of any height in one column, over an `ExtentIndex` the caller keeps |
 | `craft_behavior::fit` | The fit rules: which tabs, bar items or titles stay in a strip and which go to an overflow menu |
 | `craft_behavior::flow` | `Insets`, `Flow` and `Axis`: start and end geometry resolved once for the layout direction |
 | `craft_behavior::focus` | Pure focus rules (spec 9.3, 9.4, 8.3): key ownership, the Escape order and the focus-on-press kinds |
