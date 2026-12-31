@@ -8,14 +8,16 @@
 use std::sync::Arc;
 
 use backend::color::device_n::{self, Colorant, DeviceNSpace, Process};
-use backend::color::{cmyk, luma};
+use backend::color::separation::{SeparationColorant, SeparationSpace};
+use backend::color::{cmyk, luma, rgb};
+use backend::configure::{Archival, PdfVersion, ValidationError};
 use backend::geom::{PathBuilder, Rect, Size, Transform};
 use backend::num::NormalizedF32;
 use backend::page::PageSettings;
 use backend::paint::{Fill, LinearGradient, SpreadMethod, Stop};
 use backend::surface::Surface;
 use backend::{GroupColorSpace, SerializeSettings};
-use craft_pdf::write::{Metadata, Writer, backend};
+use craft_pdf::write::{self, Metadata, WriteError, Writer, backend};
 use hayro_syntax::object::{Array, Dict};
 
 fn cmyk_settings() -> SerializeSettings {
@@ -355,6 +357,93 @@ fn gradient_opacity_mask_uses_gray_group_colorspace() {
         surface.pop();
     });
     assert_eq!(luminosity_mask_group_cs(&explicit), vec!["DeviceRGB"]);
+}
+
+/// Three pixels in the tints of the spot Gold, whose fallback color is RGB.
+#[derive(Clone, Hash)]
+struct GoldPixels {
+    tints: Vec<u8>,
+    /// In a Separation space, else in a DeviceN space of the one ink.
+    separation: bool,
+}
+
+impl backend::image::CustomImage for GoldPixels {
+    fn color_channel(&self) -> &[u8] {
+        &self.tints
+    }
+    fn alpha_channel(&self) -> Option<&[u8]> {
+        None
+    }
+    fn bits_per_component(&self) -> backend::image::BitsPerComponent {
+        backend::image::BitsPerComponent::Eight
+    }
+    fn size(&self) -> (u32, u32) {
+        (3, 1)
+    }
+    fn icc_profile(&self) -> Option<&[u8]> {
+        None
+    }
+    fn color_space(&self) -> backend::image::ImageColorspace {
+        backend::image::ImageColorspace::DeviceN
+    }
+    fn device_n_space(&self) -> Option<DeviceNSpace> {
+        let [gold, _] = gold_and_leaf();
+        (!self.separation).then(|| DeviceNSpace::new([gold]).unwrap())
+    }
+    fn separation_space(&self) -> Option<SeparationSpace> {
+        let gold = SeparationColorant::Custom("Gold".into());
+        self.separation.then(|| SeparationSpace::new(gold, rgb::Color::new(212, 175, 55).into()))
+    }
+}
+
+/// `image` on a page of a PDF/A-2b file.
+fn archived(image: GoldPixels) -> Result<Vec<u8>, WriteError> {
+    let configuration = write::configuration(PdfVersion::Pdf17, Some(Archival::A2_B)).unwrap();
+    let settings = SerializeSettings { configuration, ..Default::default() };
+    let created = Some(backend::metadata::DateTime::new(2026).month(10).day(9));
+    let mut writer = Writer::new(settings, Metadata { created, ..Default::default() });
+    let mut page = writer.document_mut().start_page_with(PageSettings::new(Size::from_wh(30.0, 10.0).unwrap()));
+    let mut surface = page.surface();
+    surface.draw_image(backend::image::Image::from_custom(image, false).unwrap(), Size::from_wh(30.0, 10.0).unwrap());
+    surface.finish();
+    page.finish();
+    writer.finish()
+}
+
+/// A PDF/A file holds an image in a Separation space, with its ink name, and refuses the same image in
+/// a DeviceN space, whose tint transform is a calculator function.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_separation_image_is_written_in_pdf_a() {
+    use hayro_syntax::object::{Object, Stream};
+
+    let tints = vec![0, 128, 255];
+    let bytes = archived(GoldPixels { tints: tints.clone(), separation: true }).unwrap();
+    let pdf = hayro_syntax::Pdf::new(Arc::new(bytes)).unwrap();
+    let page = pdf.pages().iter().next().unwrap();
+    let images = &page.resources().x_objects;
+    let key = images.keys().next().unwrap();
+    let image = images.get::<Stream<'_>>(key.as_ref()).unwrap();
+    let space = image.dict().get::<Array<'_>>(b"ColorSpace".as_slice()).unwrap();
+    let names: Vec<String> = space.iter::<Object<'_>>().take(2).map(|o| o.into_name().unwrap().as_str().to_owned()).collect();
+    assert_eq!(names, ["Separation", "Gold"]);
+    let transform = space.iter::<Object<'_>>().nth(3).unwrap().into_dict().unwrap();
+    assert_eq!(transform.get::<i32>(b"FunctionType".as_slice()), Some(2));
+
+    let Err(WriteError::Serialization(refused)) = archived(GoldPixels { tints, separation: false }) else {
+        panic!("a PDF/A file has no calculator functions");
+    };
+    let backend::error::KrillaError::Validation(errors) = *refused else { panic!("{refused:?}") };
+    assert!(errors.iter().any(|(error, _)| matches!(error, ValidationError::ContainsPostScript(_))), "{errors:?}");
+}
+
+/// An image in a Separation space has one sample per pixel.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_separation_image_has_one_sample_per_pixel() {
+    let made = |tints: Vec<u8>| backend::image::Image::from_custom(GoldPixels { tints, separation: true }, false).map(|image| image.size());
+    assert_eq!(made(vec![0, 128, 255]), Ok((3, 1)));
+    assert_eq!(made(vec![0; 9]), Err("color channel length doesn't match the image dimensions".to_string()));
 }
 
 /// Rendering a black-to-transparent linear gradient over white with a `/DeviceGray` soft mask

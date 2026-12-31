@@ -60,6 +60,17 @@ impl EnvValue for MenuWraps {
     }
 }
 
+/// Whether a menu taller than its room shows a scroll bar instead of the strips ([`Menu::scroll_bar`]). A submenu takes
+/// it from the menu its row is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+pub(crate) struct MenuScrollBar(pub(crate) bool);
+
+impl EnvValue for MenuScrollBar {
+    fn root() -> Self {
+        MenuScrollBar(false)
+    }
+}
+
 /// What a menu returns: its response and how it closed in this pass.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -246,7 +257,8 @@ pub(crate) fn pick_values_from<T: Value + 'static>(ui: &mut Ui, label: impl Into
 ///   labels start at one edge.
 /// - A menu over value entries is a value menu ([`values`](Menu::values)) and shows with [`pick`](Menu::pick).
 /// - A menu taller than the room its layer has scrolls: strips above and below its rows scroll while the pointer
-///   rests on them, the wheel scrolls it, and it keeps the width of its rows.
+///   rests on them, the wheel scrolls it, and it keeps the width of its rows. With [`scroll_bar`](Menu::scroll_bar) a
+///   scroll bar beside the rows takes the place of the strips.
 ///
 /// Menu-body helpers (`EditMenu`, `PanelMenu`) show their rows in the body and return an output.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -349,6 +361,24 @@ impl<'a> Menu<'a> {
             *roving = roving.wrap(wraps);
         }
         self
+    }
+
+    /// Whether the menu shows a scroll bar beside its rows, instead of the strips above and below them, while it is
+    /// taller than its room. Off by default. The bar takes a lane of its own: the menu is wider by it where the window
+    /// has the room, and its rows are narrower where it does not. A menu that fits shows neither. A submenu opened with
+    /// [`submenu_row`](Menu::submenu_row) or [`show_submenu_for`](Menu::show_submenu_for) follows the menu its row is
+    /// in, and one beside its row opens past the bar; a [`submenu`](Menu::submenu) the caller shows itself takes
+    /// its own `scroll_bar` and [`anchor`](Menu::anchor).
+    #[must_use]
+    pub fn scroll_bar(mut self, bar: bool) -> Self {
+        let scroll = if bar { Scroll::vertical() } else { Scroll::vertical().strips() };
+        self.props = self.props.scroll(scroll);
+        self
+    }
+
+    /// Whether the menu shows its overflow as a scroll bar.
+    fn has_scroll_bar(&self) -> bool {
+        self.props.scroll.is_some_and(|scroll| !scroll.has_strips())
     }
 
     /// Marks the menu as a value menu: every row is a radio item, whether or not an entry is checked, and the checked
@@ -533,10 +563,12 @@ impl<'a> Menu<'a> {
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
         let wraps = Env::of(ui).get::<MenuWraps>().0;
+        let scroll_bar = Env::of(ui).get::<MenuScrollBar>().0;
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
             Menu::submenu(label, &head.response)
                 .wraps(wraps)
+                .scroll_bar(scroll_bar)
                 .id(head.response.id.with("submenu"))
                 .anchor(Anchor::Rect(head.frame))
                 .open(Bind::bound(&mut open))
@@ -696,6 +728,7 @@ impl Component for Menu<'_> {
         level_env(cx, values, self.submenu, self.values, self.is_context(), cx.style.pad, self.rows_key.clone());
         values.set(InMenu(true));
         values.set(MenuWraps(self.props.roving.as_deref().is_some_and(|roving| roving.wrap)));
+        values.set(MenuScrollBar(self.has_scroll_bar()));
     }
 
     /// A level whose rows changed their letters in this run (a submenu's first run registers its rows) asks for one
@@ -704,6 +737,10 @@ impl Component for Menu<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> MenuOutput {
         let level = MenuLevel::of(&cx.recall::<LevelMemory>());
         level.end(cx.core.ctx.cumulative_pass_nr());
+        // A measuring run lays the menu out elsewhere than it shows.
+        if !crate::runtime::measure::active(&cx.core.ctx) {
+            level.note_width(self.has_scroll_bar().then(|| cx.response.rect.x_range()));
+        }
         if level.lettered_rows() != self.lettered {
             frame::request_repaint(&cx.core.ctx);
         }
