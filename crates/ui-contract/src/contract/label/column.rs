@@ -1,7 +1,7 @@
 //! The label column a composite's caption joins (`PaintUi::labelled_in_column`), as the composite's measure reads it.
 
 use super::leaf::{LabelLeaf, colon};
-use super::place::{ColumnRow, column_floor, label_gap, shared_column};
+use super::place::{ColumnRow, column_floor, label_gap, label_room, shared_column, with_tolerance};
 use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme, SideLabel, UncaptionedRows};
 use crate::contract::ColumnLead;
 use crate::contract::cx::Under;
@@ -18,6 +18,26 @@ pub(crate) struct CaptionWidth {
     pub own: f32,
     /// `width` is the group's shared column.
     pub shared: bool,
+}
+
+impl CaptionWidth {
+    /// A visible caption uses the column only if both the caption and the control fit.
+    pub(crate) fn after_lead(self, lead: f32, fits: bool) -> f32 {
+        let natural = lead + self.own;
+        if fits && self.width + 0.5 >= natural { self.width } else { natural }
+    }
+
+    pub(crate) fn measured_after_lead(self, ui: &Ui, env: &Env, side: &SideLabel, lead: ColumnLead, control_min: f32) -> f32 {
+        if side.kind == LabelKind::Hidden || side.layout != FieldLayout::Beside {
+            return self.width.max(lead.lead + self.own);
+        }
+        let ctx = ui.ctx();
+        let fits = label_room(ctx).filter(|_| !env.content.0).is_none_or(|room| {
+            let cell = room - lead.outside_cell(room);
+            self.width + label_gap(env) + control_min <= with_tolerance(ctx, cell)
+        });
+        self.after_lead(lead.lead, fits)
+    }
 }
 
 /// The label column `text` with `side` takes beside its control with the points of `column_lead` kept free before it, measured in

@@ -338,8 +338,9 @@ impl<C: Component> MeasureCx<'_, C> {
         self.caption_column(key, label, side, (ColumnLead::new(lead), 0.0)).width
     }
 
-    /// The caption column, at least the lead plus the caption's own width, with the child's least width reported
-    /// to the group. Measure `control_min` with [`built_labelled`](Self::built_labelled) (or [`labelled`](Self::labelled)
+    /// The caption column, with the child's least width reported to the group. A visible caption takes its own width
+    /// plus the lead if the column cannot hold it or the column and child cannot fit beside each other in the cell.
+    /// Measure `control_min` with [`built_labelled`](Self::built_labelled) (or [`labelled`](Self::labelled)
     /// on the child with changes applied) at [`Proposal::Min`], with the same child, key and side label used in paint. Paint with
     /// [`ColumnLead::report_control_min`](crate::contract::ColumnLead::report_control_min) and the same lead and
     /// [`cells`](crate::contract::ColumnLead::cells). A width of 0 or less, or one that is not a number, reports
@@ -353,8 +354,7 @@ impl<C: Component> MeasureCx<'_, C> {
         control_min: f32,
     ) -> f32 {
         let lead = lead.into().report_control_min();
-        let CaptionWidth { width, own, .. } = self.caption_column(key, label, side, (lead, control_min));
-        width.max(lead.lead + own)
+        self.caption_column(key, label, side, (lead, control_min)).measured_after_lead(self.ui, self.scope, side, lead, control_min)
     }
 
     fn caption_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, room: (ColumnLead, f32)) -> CaptionWidth {

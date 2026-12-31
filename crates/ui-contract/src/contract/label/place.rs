@@ -36,6 +36,10 @@ pub(crate) fn with_tolerance(ctx: &egui::Context, room: f32) -> f32 {
     room + measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx))
 }
 
+pub(super) fn label_room(ctx: &egui::Context) -> Option<f32> {
+    crate::layout::ambient_label_room(ctx).filter(|room| room.is_finite() && *room > 0.0)
+}
+
 /// The `After` placement: the control's cell first, then the gap, then the label. A leaf control (a box, circle or
 /// track has no text baseline) and its label are centred on each other across the row. For a field's control, as in
 /// `LabelColumn::place`, the one with the lower baseline moves down so the two baselines line up, using the baseline
@@ -159,8 +163,7 @@ pub(super) struct ColumnRow {
 /// group as every labelled row of the group reads it.
 pub(super) fn shared_column(ctx: &egui::Context, gap: f32, own: f32, row: ColumnRow) -> Option<f32> {
     let width = crate::layout::ambient_width(ctx, &crate::layout::LABELS, own)?;
-    let room = crate::layout::ambient_label_room(ctx).filter(|room| room.is_finite() && *room > 0.0);
-    let Some(room) = room.filter(|_| row.bounded) else { return Some(width) };
+    let Some(room) = label_room(ctx).filter(|_| row.bounded) else { return Some(width) };
     let (own_room, half) = (room, room * 0.5);
     let room = with_tolerance(ctx, room);
     // A row reports its control's least width whatever the rows before it reported: a row that reported only once

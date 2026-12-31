@@ -223,9 +223,10 @@ impl PaintUi<'_> {
     /// draws there (a link beside a pair of fields): the label sits against the child, and the column the group shares
     /// is at least `lead` and the label wide, so the child still starts at the group's control edge. Where `rect` is too
     /// narrow for that, the label takes `lead` and its own width. The composite measures the room with
-    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`. Set
-    /// [`ColumnLead::report_control_min`] when the measure supplies the child's least width. A [`ColumnLead::column`]
-    /// gives the labels a composite stacks one width where no group around shares one.
+    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`, or with
+    /// [`MeasureCx::label_column_with_control_min`](super::MeasureCx::label_column_with_control_min) for a lead with
+    /// [`ColumnLead::report_control_min`]. A [`ColumnLead::column`] gives the labels a composite stacks one width
+    /// where no group around shares one.
     pub fn labelled_in_column_after<C: Show>(
         &mut self,
         key: impl Hash + Debug,
@@ -265,15 +266,14 @@ impl PaintUi<'_> {
                 let ColumnLead { lead, column: own_column, .. } = column_lead;
                 let plain = crate::contract::cx::Under::new(under.enabled, under.size);
                 let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
-                let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (column_lead, least));
-                let label::CaptionWidth { width, own, .. } = caption;
+                let mut caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (column_lead, least));
                 // Where no group shares a column, the composite's own column over its stacked labels holds.
-                let width = if caption.shared { width } else { width.max(own_column) };
+                if !caption.shared {
+                    caption.width = caption.width.max(own_column);
+                }
+                let label::CaptionWidth { width, own, .. } = caption;
                 let gap = label::label_gap(&env);
-                // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
-                // the group caps narrower would put the caption over the lead.
-                let holds = !matches!(column, Column::After(_)) || side.kind == label::LabelKind::Hidden || width + 0.5 >= lead + own;
-                let fits = holds && width + gap + least <= label::with_tolerance(self.ui.ctx(), rect.width());
+                let fits = width + gap + least <= label::with_tolerance(self.ui.ctx(), rect.width());
                 match column {
                     Column::After(_) => {
                         // The label at its natural width against the child, past the lead and the column's free room.
@@ -282,7 +282,7 @@ impl PaintUi<'_> {
                         let skip = if side.kind == label::LabelKind::Hidden {
                             if caption.shared && fits { width + gap } else { lead }
                         } else {
-                            (if fits { width } else { lead + own } - own).max(0.0)
+                            (caption.after_lead(lead, fits) - own).max(0.0)
                         };
                         let mut row = rect;
                         if env.direction.is_rtl() {
@@ -542,7 +542,8 @@ impl ColumnLead {
     /// its width out of the cells: the gaps between them and what it shows beside them. The child's least width is then
     /// held against the cell, not against the composite's whole width. A cell too narrow for its own label beside the
     /// child's least width reports no least width. Without this the cell is the whole width. The measure needs the same
-    /// values as the paint.
+    /// values as the paint. The composite is taken to be as wide as the group's room. A count of 0 counts as 1.
+    /// A negative or NaN `past` counts as 0.
     #[must_use]
     pub const fn cells(mut self, count: usize, past: f32) -> Self {
         self.cells = count;
@@ -579,6 +580,20 @@ impl ColumnLead {
 impl From<f32> for ColumnLead {
     fn from(lead: f32) -> Self {
         ColumnLead::new(lead)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ColumnLead;
+
+    #[test]
+    fn outside_cell_handles_zero_count_and_invalid_past() {
+        let lead = ColumnLead::new(0.0);
+        assert_eq!(lead.cells(0, 12.0).outside_cell(100.0), 12.0);
+        for past in [-12.0, f32::NAN] {
+            assert_eq!(lead.cells(0, past).outside_cell(100.0), 0.0);
+        }
     }
 }
 

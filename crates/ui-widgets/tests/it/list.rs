@@ -2455,7 +2455,14 @@ fn wrapped_sub_rows_measure_the_same_height_in_both_directions() {
             });
         });
         fixture.room(Vec2::new(260.0, 600.0)).direction(direction).settle();
-        fixture.by_label("Effect").expect("the effect row shows").rect.height()
+        let row = fixture.by_label("Effect").expect("the effect row shows").rect;
+        let painted = |prefix: &str| fixture.texts().iter().find(|run| run.text.starts_with(prefix)).expect("the text shows").rect;
+        let (label, wrapped) = (painted("Effect"), painted("Soft edges"));
+        let block = label.union(wrapped);
+        let gap = wrapped.top() - label.bottom();
+        assert!(row.expand(0.5).contains_rect(block), "{direction:?}: the painted lines {block:?} fit in {row:?}");
+        assert!((row.height() - block.height() - gap).abs() < 2.0, "{direction:?}: {row:?} fits the text {block:?} and its padding");
+        row.height()
     };
     let (ltr, rtl) = (height(Direction::Ltr), height(Direction::Rtl));
     assert!((ltr - rtl).abs() < 0.5, "the sub-row measures {ltr} left to right and {rtl} right to left");
@@ -5396,6 +5403,33 @@ fn a_wrapping_label_field_measures_its_wrapped_lines() {
     let (short, line) = height("Hello");
     let (two, _) = height("The quick brown fox jumps over the lazy dog");
     assert!(two > short + 0.75 * line, "the wrapped field is a line taller: {two} against {short}, a line {line}");
+}
+
+/// A wrapped field fits its row when the label column drops the optional item.
+#[trial]
+fn a_wrapping_label_field_fits_when_its_optional_item_drops() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{Bind, ColumnSpec};
+    use craft_ui::text::TextField;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const CAPTION: &str = "The quick brown fox jumps over the lazy dog";
+    const OPTIONAL: &str = "An optional count of filtered items";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::Fixed(120.0)), ColumnSpec::new(KIND, "", ColumnWidth::fill(1.0))];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |_, icx| {
+            let field = TextField::new("Caption text", Bind::given(CAPTION.to_owned())).lines(1).max_lines(8);
+            ListRow::new("File").cells(icx.cells()).cell(KIND, "Text").label_field(field, |_| {}).optional(OPTIONAL)
+        });
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+    let row = fixture.by_label("File").expect("the row shows").rect.expand(0.5);
+    let field = fixture.by_label("Caption text").expect("the field shows").rect;
+    let text = fixture.texts().iter().find(|run| run.text == CAPTION).expect("the caption is painted");
+    assert!(!fixture.texts().iter().any(|run| run.text == OPTIONAL), "the optional item drops");
+    assert!(text.rect.height() > 2.0 * (text.baseline - text.rect.top()), "the caption wraps");
+    assert!(row.contains_rect(field) && row.contains_rect(text.rect), "the field {field:?} and its text {:?} fit in {row:?}", text.rect);
 }
 
 /// Two job cards one under the other stand apart: each card's painted fill ends above the next card's, with the

@@ -327,6 +327,24 @@ fn group_rows_have_a_dialog_cell_over_the_steps_that_have_a_dialog() {
     }
 }
 
+#[trial]
+fn clicking_a_reserved_empty_dialog_cell_emits_no_toggle() {
+    let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a", "plain"])]));
+    shown.state.expanded.insert("First".into());
+    shown.host.without_dialog.insert((0, 1));
+    let (mut fixture, shared) = rig_cells(shown, StepCells::IncludeAndGroupDialog);
+    let dialog = node(&fixture, "Show dialog during playback: Run a").center();
+    let row = node(&fixture, "Run plain").rect;
+    let empty = Pos2::new(dialog.x, row.center().y);
+    assert!(row.contains(empty), "the empty cell is inside the step row");
+    assert!(fixture.by_label("Show dialog during playback: Run plain").is_none());
+
+    take(&shared);
+    click(&mut fixture, empty);
+    let events = take(&shared);
+    assert!(!events.iter().any(|event| matches!(event, ActionsEvent::Toggle(_))), "the empty cell emitted a toggle: {events:?}");
+}
+
 /// Names at each level align even when some rows lack cells, and actions start further in than their set.
 /// In both directions, sets start at the same place with Include and IncludeAndDialog.
 /// They start further in with IncludeAndGroupDialog.
