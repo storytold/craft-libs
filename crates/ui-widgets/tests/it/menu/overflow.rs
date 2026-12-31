@@ -1,11 +1,14 @@
 //! A menu taller than its room: it stays inside the room at the width of its rows, scrolls by the strips above and
-//! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A submenu closes when
+//! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A menu asked for a
+//! scroll bar shows one beside its rows instead, which its submenus follow, and they open past its edge. A submenu closes when
 //! its row scrolls out of the menu's view. A tall submenu of a low row opens upward. A context menu that fits on neither side of the pointer, or of the control a key asked it
 //! for, but fits the window covers its anchor instead of scrolling; a menu a control opened hangs below it, or above
 //! it where only that side fits, or slides over it where neither fits, and then a click without a drag runs no row; a
 //! tooltip at the pointer never covers the pointer.
 
+use craft_behavior::PartKey;
 use craft_host::target::Os;
+use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Entry, Props as _, Role, STRIP_BACK, STRIP_FORWARD, Show as _, ShowContainer as _, TooltipAt, TooltipSpec, Trigger};
@@ -163,6 +166,143 @@ fn menu_scroll_strips_only_show_whole_rows() {
         }
     }
     assert!(clipped_rows > 0, "the fixture puts at least one row across a strip boundary");
+}
+
+/// The scroll bar of a menu along its rows.
+const BAR: PartKey = PartKey::new("body_scroll_y");
+
+/// What [`bar_menu`] shows: the fixture, the menu's id, its submenu's id while one shows, and how many rows ran.
+struct BarMenu {
+    fixture: Fixture,
+    menu: Id,
+    submenu: Rc<Cell<Option<Id>>>,
+    ran: Rc<Cell<usize>>,
+}
+
+impl BarMenu {
+    fn bar(&self) -> Option<Rect> {
+        self.fixture.part_rect(self.menu, BAR)
+    }
+
+    fn row(&self, at: usize) -> Rect {
+        self.fixture.by_label(&row(at)).expect("the row").rect
+    }
+
+    /// Whether the row `at` is shown whole beside the bar.
+    fn shows(&self, at: usize) -> bool {
+        let (view, row) = (self.bar().expect("the menu shows its bar").expand(0.5), self.row(at));
+        view.top() <= row.top() && row.bottom() <= view.bottom()
+    }
+}
+
+/// An open menu with a scroll bar in a window `height` tall, reading in `direction`: `ROWS` rows, the second of which
+/// opens a submenu of `ROWS` rows.
+fn bar_menu(height: f32, direction: Direction) -> BarMenu {
+    let (menu, submenu, ran) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let (seen, inner, count) = (Rc::clone(&menu), Rc::clone(&submenu), Rc::clone(&ran));
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        let shown = Menu::new("Long").scroll_bar(true).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            for at in 0..ROWS {
+                if at == 1 {
+                    let more = Menu::submenu_row(ui, row(at), |ui, _| {
+                        for at in 0..ROWS {
+                            MenuItem::new(format!("Inside {at}")).show(ui);
+                        }
+                    });
+                    inner.set(Some(more.response.id.with("submenu")));
+                } else if MenuItem::new(row(at)).show(ui).ran {
+                    count.set(count.get() + 1);
+                }
+            }
+        });
+        seen.set(Some(shown.output.response.id));
+    });
+    fixture.direction(direction).room(Vec2::new(600.0, height)).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let menu = menu.get().expect("the menu's id");
+    BarMenu { fixture, menu, submenu, ran }
+}
+
+#[trial]
+fn a_menu_with_a_scroll_bar_scrolls_by_the_bar_the_wheel_and_the_keys_and_shows_no_strips() {
+    let mut shown = bar_menu(600.0, Direction::Ltr);
+    let bar = shown.bar().expect("an overflowing menu shows its bar");
+    assert!(strips(&shown.fixture, shown.menu).is_none(), "the bar takes the place of the strips");
+    let rect = menu_rect(&shown.fixture);
+    assert!(shown.fixture.ctx().content_rect().contains_rect(rect) && rect.contains_rect(bar), "{bar:?} in {rect:?}");
+    assert!(shown.row(0).right() <= bar.left() + 0.5, "the bar covers no row: {bar:?} beside {:?}", shown.row(0));
+    assert!(shown.shows(0) && !shown.shows(ROWS - 1));
+
+    // The drag starts on the thumb and ends over a row.
+    let from = bar.center_top() + egui::vec2(0.0, 6.0);
+    shown.fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    shown.fixture.frame(vec![pointer::moved(bar.center_bottom())]).settle();
+    assert!(shown.shows(ROWS - 1) && !shown.shows(0), "dragging the bar down reaches the last row");
+    let over = rect.center();
+    shown.fixture.frame(vec![pointer::moved(over)]).settle();
+    assert!((2..ROWS).any(|at| shown.row(at).contains(over)), "the held pointer is over a row that runs");
+    shown.fixture.frame(vec![pointer::release(over)]).settle();
+    assert_eq!(shown.ran.get(), 0, "the release of the bar over a row runs no row");
+    assert!(!shown.fixture.by_role(Role::MENU).is_empty(), "the menu stays open after the drag");
+
+    for _ in 0..200 {
+        if shown.shows(0) {
+            break;
+        }
+        shown.fixture.frame(vec![pointer::moved(rect.center()), pointer::wheel(240.0)]);
+    }
+    assert!(shown.shows(0), "the wheel reaches the first row");
+
+    shown.fixture.key(Key::End, Modifiers::NONE).settle();
+    assert!(shown.shows(ROWS - 1), "End shows the last row");
+}
+
+#[trial]
+fn a_menu_with_a_scroll_bar_that_fits_shows_no_bar_and_keeps_the_width_of_its_rows() {
+    let fits = bar_menu(2000.0, Direction::Ltr);
+    assert!(fits.bar().is_none() && strips(&fits.fixture, fits.menu).is_none());
+    let (rect, first) = (menu_rect(&fits.fixture), fits.row(0));
+    assert!(((first.left() - rect.left()) - (rect.right() - first.right())).abs() < 0.5, "no lane beside the rows: {first:?} in {rect:?}");
+}
+
+#[trial]
+fn a_menu_whose_scroll_bar_is_turned_off_again_shows_its_strips() {
+    let menu = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&menu);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        let shown = Menu::new("Long").scroll_bar(true).scroll_bar(false).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            for at in 0..ROWS {
+                MenuItem::new(row(at)).show(ui);
+            }
+        });
+        seen.set(Some(shown.output.response.id));
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let menu = menu.get().expect("the menu's id");
+    assert!(strips(&fixture, menu).is_some() && fixture.part_rect(menu, BAR).is_none());
+}
+
+#[trial]
+fn a_submenu_follows_the_scroll_bar_of_its_menu_and_opens_past_that_menus_edge() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut shown = bar_menu(600.0, direction);
+        let menu = menu_rect(&shown.fixture);
+        let bar = shown.bar().expect("the menu shows its bar");
+        assert!(menu.contains_rect(bar), "the bar {bar:?} is inside the menu {menu:?}");
+        let more = shown.row(1).center();
+        shown.fixture.frame(vec![pointer::moved(more)]).idle(1);
+        let inside = shown.fixture.by_label("Inside 0").expect("the submenu is open").rect;
+        let submenu = shown.submenu.get().expect("the submenu's id");
+        assert!(shown.fixture.part_rect(submenu, BAR).is_some() && strips(&shown.fixture, submenu).is_none(), "the submenu shows a bar too");
+        let menus = shown.fixture.by_role(Role::MENU);
+        let layer = menus.iter().find(|menu| menu.rect.contains_rect(inside)).expect("the submenu's node").rect;
+        assert!(!layer.shrink(0.5).intersects(menu), "the submenu {layer:?} covers no part of the menu {menu:?} ({direction:?})");
+    }
 }
 
 fn long_menu_with_submenu() -> (Fixture, Id) {
