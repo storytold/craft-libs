@@ -374,9 +374,9 @@ fn a_queue_button_that_is_off_says_why() {
         RenderQueueLook::Stacked,
     );
     for (key, reason) in [
-        ("k.item.1.up", "Not while it is encoding."),
-        ("k.item.1.down", "Not while it is encoding."),
-        ("k.item.1.remove", "Not while it is encoding."),
+        ("k.item.1.up", "Not while it is running."),
+        ("k.item.1.down", "Not while it is running."),
+        ("k.item.1.remove", "Not while it is running."),
         ("k.item.2.down", "Already last."),
         ("k.start", "Nothing is waiting."),
         ("k.stop", "The queue is not running."),
@@ -415,7 +415,8 @@ fn a_narrow_row_keeps_its_state_and_its_failure() {
     fixture.room(vec2(300.0, 800.0)).settle();
     let texts = fixture.texts();
     let run = |start: &str| texts.iter().find(|run| run.text.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {texts:?}"));
-    assert!(run("Encoding 40%").text.contains("15 s left"), "{texts:?}");
+    let state = run("Encoding 40%");
+    assert!(!state.elided && state.text.contains("15 s left"), "{texts:?}");
     let failed = run("Failed: ");
     assert!(!failed.elided && failed.text.contains(long), "{texts:?}");
 }
@@ -443,4 +444,35 @@ fn a_stopping_queue_has_stop_off_and_says_why() {
     fixture.root_value(RenderQueueLook::Stacked);
     fixture.room(vec2(400.0, 800.0)).settle();
     assert_eq!(why(&fixture, "k.stop"), (true, "The queue is already stopping.".to_owned()));
+}
+
+/// An item that wants a look has its status in another ink, in the standard rows and in a job list as in the narrow ones.
+#[trial]
+fn an_item_that_wants_a_look_is_toned_in_every_layout() {
+    for style in [RenderQueueStyle::Queue, RenderQueueStyle::Jobs] {
+        let ink = |attention: bool| {
+            let items = vec![item(1, RenderStatus::Done).with_result("Check the file").needing_attention(attention)];
+            let (mut selection, mut finished) = (Selection::default(), true);
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = RenderQueueList::new("Queue", &items, Bind::bound(&mut selection))
+                    .style(style)
+                    .show_finished(Bind::bound(&mut finished))
+                    .show(ui);
+            });
+            fixture.root_value(RenderQueueLook::Standard);
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            fixture
+                .frame_shapes()
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(run) if run.galley.text().contains("Check the file") => {
+                        let ink = run.override_text_color.or_else(|| run.galley.job.sections.first().map(|s| s.format.color));
+                        Some(ink.filter(|color| *color != egui::Color32::PLACEHOLDER).unwrap_or(run.fallback_color))
+                    }
+                    _ => None,
+                })
+                .expect("the result is painted")
+        };
+        assert_ne!(ink(true), ink(false), "{style:?}");
+    }
 }

@@ -54,7 +54,7 @@ craft_ui::words! {
         dismiss: "renderQueue.dismiss" = "Dismiss";
         at_top: "renderQueue.atTop" = "Already first.";
         at_bottom: "renderQueue.atBottom" = "Already last.";
-        while_encoding: "renderQueue.whileEncoding" = "Not while it is encoding.";
+        while_encoding: "renderQueue.whileEncoding" = "Not while it is running.";
         nothing_ready: "renderQueue.nothingReady" = "Nothing is waiting.";
         already_running: "renderQueue.alreadyRunning" = "The queue is already running.";
         not_running: "renderQueue.notRunning" = "The queue is not running.";
@@ -574,6 +574,9 @@ fn standard_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, row_key: Op
     if offers_reveal(env, item) {
         row = row.trailing_field(row_button(row_key, &words.reveal, "reveal"), report_click(events, RenderQueueEvent::Reveal(id)));
     }
+    if item.attention && matches!(item.status, RenderStatus::Done) {
+        row = row.detail_tone(Tone::Warn);
+    }
     let row = match item.status {
         RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
             row.trailing_field(row_button(row_key, &words.cancel, "cancel"), report_click(events, RenderQueueEvent::Cancel(id)))
@@ -597,9 +600,9 @@ fn standard_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, row_key: Op
 /// text.
 fn card_tone(style: RenderQueueStyle, item: &RenderQueueItem) -> Tone {
     match &item.status {
+        RenderStatus::Done if item.attention => Tone::Warn,
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } | RenderStatus::Done if style == RenderQueueStyle::Jobs => Tone::Neutral,
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => Tone::Accent,
-        RenderStatus::Done if item.attention => Tone::Warn,
         RenderStatus::Done => Tone::Good,
         RenderStatus::Failed { .. } => Tone::Bad,
         // A job list marks a job that stopped short as it marks a failed one.
