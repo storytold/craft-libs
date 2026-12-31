@@ -195,6 +195,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Where the row over the wells is too narrow for its buttons, they share its width. Before, a Default and a Swap button
   that an app had enlarged past half the pair's width overlapped.
 
+### craft-pages, craft-behavior, craft-ui-canvas: a page view that zooms to 64000 %
+
+- `PageView::deep_zoom(true)` lets a page view zoom past 6400 % up to 64000 % (`DEEP_ZOOM_END`). A view without it stops
+  at 6400 % as before. In a deep view a wheel notch or a zoom key that would cross 6400 % ends on it and the next goes on
+  (`craft_ui::canvas::drop_wheel_zoom` drops the zoom an eased wheel still owes), the zoom commands (`PageViewState::zoom_step_deep`) step from 6400 % through 12800 %, 25600 % and 51200 % to 64000 %, and
+  Fit, Go To a rectangle and a spread's fit stay within 6400 %. `place_pages_within` and
+  `PagedLayout::hide_white_space_within` lay pages out up to a zoom of the caller's choice; an `end` that is NaN, infinite
+  or below 8 % counts as 6400 %.
+- `ZoomScheme::widened` makes a scheme that reaches a greater zoom and keeps every step that starts below a zoom the
+  scheme kept as it was. Where a step up from below the kept zoom made no progress or went back down, it goes up to the
+  kept zoom (above 2 pixels per point the base maximum is 12800 % / scale, so a deep view differs there below 6400 %).
+  A `ZoomScheme` that has `widening` keys apart from one that has not, as a memoized view's props.
+
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 
 - In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app

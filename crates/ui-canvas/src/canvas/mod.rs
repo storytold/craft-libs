@@ -87,7 +87,7 @@ pub use navigate::{
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewOverlay, RotateViewStyle, ViewTurn};
 pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
-pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
+pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, drop_wheel_zoom, easing_view};
 
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
@@ -689,7 +689,8 @@ impl<'a> Canvas<'a> {
         }
         // The app's own move of the view ([`jumped`](Self::jumped)) ends the zoom still owed before this pass's wheel
         // reads it or pays any of it, as a pan of the canvas's own does.
-        motion.wheel_zoom.stop_if(self.app_jumped());
+        let drop_owed = std::mem::take(&mut motion.drop_owed);
+        motion.wheel_zoom.stop_if(drop_owed || self.app_jumped());
         follow_touch_turn(&ctx, &mut motion);
         if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
