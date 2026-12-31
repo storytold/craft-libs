@@ -5500,9 +5500,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     kept.collapsed = output.collapsed_width.or(kept.collapsed);
                     // A lock refuses moves, not the resize of an OS window: its size is recorded at the place the layout
                     // has, and the panels' own permissions judge it. The size of a maximized or full screen window is the
-                    // system's, and the layout keeps the one from before.
-                    let facts = WindowHost::of(&ctx).facts(viewport);
-                    let sized = facts.is_none_or(|facts| facts.state == WindowState::Normal) && (movable || scene.locked);
+                    // system's, and the layout keeps the one from before. The facts can miss a window that the user
+                    // zoomed on macOS.
+                    let host = WindowHost::of(&ctx);
+                    let facts = host.facts(viewport);
+                    let normal = facts.is_none_or(|facts| facts.state == WindowState::Normal) && !host.maximized_now(viewport);
+                    let sized = normal && (movable || scene.locked);
                     let recorded = |change: &PlacementChange| change.phase == GesturePhase::Commit && if change.resizes { sized } else { movable };
                     if let Some(change) = output.placed.filter(recorded)
                         && let Some(rect) = native::in_app(&ctx, change.rect)

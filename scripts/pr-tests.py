@@ -4,6 +4,8 @@
     pr-tests.py checkout --head SHA --branch NAME [--base SHA]   check out the head merged with the base branch
     pr-tests.py select --compare SHA                             the crates to test, or why none is tested
     pr-tests.py lint-packages --compare SHA                      the packages to pass to clippy
+    pr-tests.py lint-systems --compare SHA                       the cargo commands that check the changed crates for
+                                                                 WASM, FreeBSD and Windows, one per line
     pr-tests.py result --log FILE --status N --minutes N --crates N [--left N] [--note TEXT]
                                                                  the text for a test run that ended, or that
                                                                  `timeout` stopped after so many minutes
@@ -38,6 +40,49 @@ EVERY = ("Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/*", ".co
 OUTSIDE = ("Cargo.lock", "craft-i18n.rev", "vendor/*", "crates/*")
 # Clippy's settings reach every crate's lints and no test.
 EVERY_LINT = EVERY + ("clippy.toml",)
+WASM, FREEBSD, WINDOWS = "wasm32-unknown-unknown", "x86_64-unknown-freebsd", "x86_64-pc-windows-gnu"
+# {target: rows of (cargo command and its options, the crates it checks)} for the systems that the lint job checks from
+# Linux. A crate can be in more than one row of a target. The rows of WASM and FREEBSD are the commands of the other
+# workflows, which run on `main` after a merge; scripts/test-pr-tests.py fails when one of the two sides changes alone. The
+# workflows only run tests of craft-pdf, craft-platform and craft-ui-contract on WASM. The commands of the first two are
+# this file's own. The third has none: built alone for WASM, Cargo warns that it does not use craft-font-catalog.
+# Every command uses the lint job's stable toolchain, where the WASM workflow checks craft-pcraft-format and
+# craft-vectorcraft-format with the minimum Rust version.
+# The Workspace workflow lints every crate on Windows itself. The rows of WINDOWS are crates with code of their own for
+# Windows whose build for it needs no C compiler: craft-font-store, craft-scanner and craft-update build `ring`.
+OTHER_SYSTEMS = {
+    WASM: (
+        ("check", "craft-ai-core craft-atomic craft-crw craft-ecproj-format craft-font-store craft-geom craft-jpeg craft-pathops "
+                  "craft-pcraft-format craft-proof craft-trace craft-vectorcraft-format"),
+        ("check --all-features", "craft-audio craft-cdr craft-cfb craft-cms craft-doc craft-dxf craft-gcode craft-heif craft-media "
+                                 "craft-mesh craft-metafile craft-mime craft-pdf craft-pst craft-settings craft-silhouette-studio "
+                                 "craft-svg-paths craft-texture craft-theme craft-theme-editor craft-theme-store craft-tiff "
+                                 "craft-ui craft-video craft-xml"),
+        ("check --no-default-features --features lossless-encode", "craft-audio"),
+        ("check --features egui", "craft-keymap"),
+        ("check --features ui", "craft-font-manager"),
+        ("clippy --lib", "craft-menu"),
+        ("clippy --lib --all-features", "craft-platform"),
+        ("clippy --all-targets", "craft-raster3d craft-web-api craft-web-host"),
+    ),
+    FREEBSD: (
+        ("clippy --features clipboard-system", "craft-platform"),
+        ("clippy --all-targets --all-features", "craft-atomic craft-cloud-local craft-control craft-dwg craft-font-catalog "
+                                                "craft-font-store craft-gpu craft-ipc craft-machine craft-media craft-memory "
+                                                "craft-native-crash craft-owner-only craft-platform craft-scanner craft-tablet "
+                                                "craft-testkit craft-theme-store craft-update craft-wayland craft-window"),
+    ),
+    WINDOWS: (
+        ("clippy --all-targets --all-features", "craft-atomic craft-automation craft-browse craft-cloud-local craft-control "
+                                                "craft-control-protocol craft-dialogs craft-dwg craft-font-catalog "
+                                                "craft-font-marks craft-font-os-windows craft-gpu craft-haptics "
+                                                "craft-http-server craft-i18n craft-ipc craft-keymap craft-machine craft-media "
+                                                "craft-memory craft-menu craft-native-crash craft-owner-only "
+                                                "craft-pcraft-bundle craft-platform craft-print craft-psd craft-quit "
+                                                "craft-suite-account craft-tablet craft-testkit craft-vdi craft-vhd craft-vmdk "
+                                                "craft-win32 craft-window"),
+    ),
+}
 # The generated manifest of a package without code. It changes with the features and the dev-dependencies of every crate,
 # and a build of the package is a build of the whole workspace. scripts/test-ci-root.py checks it in the lint job.
 GENERATED = "crates/ci-root/Cargo.toml"
@@ -186,6 +231,17 @@ def lint_packages(changed, members, limit=LIMIT):
     return [word for name in sorted(owned) for word in ("-p", name)]
 
 
+def lint_systems(changed, members, limit=LIMIT):
+    """The arguments of the cargo commands that check the crates that own a changed file for OTHER_SYSTEMS. Every command
+    has one package, because packages that build together share their features. A change in more than `limit` crates
+    has none: clippy then runs for the whole workspace, and the workflows of the other systems run on `main`."""
+    owned, _ = owners(changed, members)
+    if len(owned) > limit:
+        return []
+    return [f"{command} -p {name} --locked --target {target}" + " -- -D warnings" * command.startswith("clippy")
+            for target, rows in OTHER_SYSTEMS.items() for command, names in rows for name in names.split() if name in owned]
+
+
 def unfinished(lines, minutes):
     """`result` for a build or a test run that `timeout` stopped after `minutes`. It passes when nothing failed before.
     A test that the signal of `timeout` ended has not failed; one that a signal ended before that has."""
@@ -251,7 +307,7 @@ def main():
     at.add_argument("--head", required=True)
     at.add_argument("--branch", required=True)
     at.add_argument("--base", default="")
-    for name in ("select", "lint-packages"):
+    for name in ("select", "lint-packages", "lint-systems"):
         commands.add_parser(name).add_argument("--compare", required=True)
     ended = commands.add_parser("result")
     ended.add_argument("--log", required=True, type=Path)
@@ -270,6 +326,9 @@ def main():
         output(tests=tests, packages=" ".join(packages), crates=len(packages), left=left, text=clean(text))
     elif arguments.command == "lint-packages":
         print(" ".join(lint_packages(changed_files(root, arguments.compare), workspace(root))))
+    elif arguments.command == "lint-systems":
+        for command in lint_systems(changed_files(root, arguments.compare), workspace(root)):
+            print(command)
     else:
         passed, text = result(arguments.log.read_text(encoding="utf-8", errors="replace"), arguments.status,
                               arguments.minutes, arguments.crates, arguments.left, arguments.note)

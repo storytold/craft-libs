@@ -169,6 +169,103 @@ class Selection(unittest.TestCase):
                     pr.workspace(root)
 
 
+def system_commands(texts):
+    """{(target, crate, the command and its options)} of the cargo commands with a `--target` in the workflows `texts`,
+    and those of them that name no crate. A crate from a matrix counts as each `crate:` of that file."""
+    found, unnamed = set(), []
+    for text in texts:
+        text = re.sub(r"\\\n\s*", "", re.sub(r"(?m)^\s*#.*$", "", text))
+        matrix = re.findall(r"\bcrate: (craft-[\w-]+)", text)
+        for line in re.findall(r"\bcargo ((?:\+\S+ )?(?:check|clippy|test|build|nextest run) .*--target[ =].*)", text):
+            line = re.sub(r"^\+\S+ ", "", line)
+            words = re.split(r" (?:--|2?>\S*|&&|\|\|?)(?= |$)|;", line)[0].replace('"', "").replace("'", "")
+            words = re.sub(r"(?<= )(?:-p|--package)[ =]", "-p ", words).replace(" --target=", " --target ").split()
+            crates, options, targets = [], [], []
+            while words:
+                word = words.pop(0)
+                if word in ("-p", "--target"):
+                    (crates if word == "-p" else targets).append(words.pop(0))
+                elif word != "--locked":
+                    options.append(word)
+            if not crates:
+                unnamed.append(line)
+            found |= {(target, name, " ".join(options)) for target in targets for crate in crates
+                      for name in (matrix if crate == "$CRATE" else [crate])}
+    return found, unnamed
+
+
+class OtherSystems(unittest.TestCase):
+    def test_a_changed_crate_is_checked_for_the_systems_it_is_listed_for(self):
+        members = {f"crates/{name}": (f"craft-{name}", [], []) for name in ("platform", "font-manager", "xml", "geometry")}
+        self.assertEqual(pr.lint_systems(["crates/platform/src/lib.rs", "Cargo.lock"], members), [
+            "clippy --lib --all-features -p craft-platform --locked --target wasm32-unknown-unknown -- -D warnings",
+            "clippy --features clipboard-system -p craft-platform --locked --target x86_64-unknown-freebsd -- -D warnings",
+            "clippy --all-targets --all-features -p craft-platform --locked --target x86_64-unknown-freebsd -- -D warnings",
+            "clippy --all-targets --all-features -p craft-platform --locked --target x86_64-pc-windows-gnu -- -D warnings",
+        ])
+        two = ["crates/xml/src/lib.rs", "crates/font-manager/src/lib.rs"]
+        self.assertEqual(pr.lint_systems(two, members, 2), [
+            "check --all-features -p craft-xml --locked --target wasm32-unknown-unknown",
+            "check --features ui -p craft-font-manager --locked --target wasm32-unknown-unknown",
+        ])
+        self.assertEqual(pr.lint_systems(two, members, 1), [])
+        self.assertEqual(pr.lint_systems(["crates/geometry/src/lib.rs", "docs/a.md", "Cargo.toml"], members), [])
+
+    def test_the_lists_are_those_of_the_other_workflows(self):
+        workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
+        self.assertGreater(len(workflows), 20)
+        found, unnamed = system_commands(path.read_text(encoding="utf-8") for path in workflows)
+        self.assertEqual([line.split(" --locked")[0] for line in unnamed], ["test --manifest-path crates/pdf/read-only-contract/Cargo.toml"])
+        # Two workflows also check a few crates for a Mac and for Arm FreeBSD. The lint job does not.
+        self.assertEqual({target for target, _, _ in found}, {pr.WASM, pr.FREEBSD, "aarch64-apple-darwin", "aarch64-unknown-freebsd"})
+        listed = {(target, name, command) for target, rows in pr.OTHER_SYSTEMS.items() for command, names in rows for name in names.split()}
+        for target in (pr.WASM, pr.FREEBSD):
+            with self.subTest(target):
+                linted = {(name, command) for at, name, command in found if at == target and command.startswith(("check", "clippy"))}
+                only_run = {name for at, name, _ in found if at == target} - {name for name, _ in linted}
+                if target == pr.WASM:
+                    # The comment of OTHER_SYSTEMS has the reason.
+                    only_run.remove("craft-ui-contract")
+                mine = {(name, command) for at, name, command in listed if at == target}
+                # A crate that the workflows only test has a command of this list's own.
+                self.assertEqual(sorted(linted), sorted((name, command) for name, command in mine if name not in only_run))
+                self.assertEqual(sorted(only_run), sorted(name for name, _ in mine if name in only_run))
+
+    def test_every_crate_of_the_lists_is_in_the_workspace_once_per_command(self):
+        packages = {name for name, _, _ in pr.workspace(ROOT).values()}
+        self.assertIn("craft-platform", packages)
+        for target, rows in pr.OTHER_SYSTEMS.items():
+            for command, names in rows:
+                with self.subTest(f"{command} {target}"):
+                    self.assertEqual(names.split(), sorted(set(names.split()) & packages))
+
+    def test_the_lint_job_installs_the_target_of_every_list(self):
+        self.assertEqual(value(WORKFLOW, "  lint:\n", "targets").split(", "), list(pr.OTHER_SYSTEMS))
+
+    def test_the_commands_of_a_workflow_are_found_in_every_form(self):
+        text = """\
+        include:
+          - { crate: craft-one, features: "" }
+          - { crate: craft-two, features: "" }
+      # cargo check -p craft-comment --target wasm
+      - run: cargo check -p "$CRATE" --all-features --locked --target wasm
+      - run: 'cargo test -p craft-a --locked --target wasm --test it headless::'
+      - run: |
+          python scripts/ci-deny-warnings.py cargo clippy --lib --target bsd \\
+            -p craft-a \\
+            -p craft-b -- -D warnings
+          if ! cargo check -p craft-c --locked --target wasm 2>build.log; then
+          cargo test --manifest-path crates/d/Cargo.toml --target wasm
+          cargo +stable check --package=craft-e --target=bsd --all-features
+          cargo clippy -p craft-host -- -D warnings
+"""
+        self.assertEqual(system_commands([text]), ({
+            ("wasm", "craft-one", "check --all-features"), ("wasm", "craft-two", "check --all-features"),
+            ("wasm", "craft-a", "test --test it headless::"), ("bsd", "craft-a", "clippy --lib"),
+            ("bsd", "craft-b", "clippy --lib"), ("wasm", "craft-c", "check"), ("bsd", "craft-e", "check --all-features"),
+        }, ["test --manifest-path crates/d/Cargo.toml --target wasm"]))
+
+
 class Results(unittest.TestCase):
     def test_a_passed_run_is_counted(self):
         log = "     Summary [  12.450s] {} run: {} passed (2 slow, 1 leaky), 7 skipped\n        LEAK [   0.1s] (1/2) craft-a::it b::c\n"
@@ -326,6 +423,8 @@ class Checkout(unittest.TestCase):
                          f"base={base}\ncompare={base}\nnote=\n")
         self.assertEqual(run("select", f"--compare={base}")[1], "tests=run\npackages=craft-a\ncrates=1\nleft=0\ntext=\n")
         self.assertEqual(run("lint-packages", f"--compare={base}"), (0, "", "-p craft-a\n"))
+        # craft-a is in no list of another system.
+        self.assertEqual(run("lint-systems", f"--compare={base}"), (0, "", ""))
         log = self.clone.parent / "log"
         log.write_text(FAILED, encoding="utf-8")
         self.assertEqual(run("result", f"--log={log}", "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note=")[:2],
@@ -458,9 +557,10 @@ wait"""
         for name in names:
             (self.folder / f"scripts/test-{name}.py").touch()
         self.program("git", "exit 0")
-        self.program("python3", 'case "$*" in *lint-packages*) echo "$SELECTED" ;; *"$BROKEN"*) exit 1 ;; esac')
+        self.program("python3", 'case "$*" in *lint-packages*) echo "$SELECTED" ;; *lint-systems*) echo "$SYSTEMS" ;; '
+                                '*"$BROKEN"*) exit 1 ;; esac')
         self.program("cargo", 'case "$*" in *"$BROKEN"*) exit 1 ;; esac')
-        given = {"GITHUB_SHA": HEAD, "TEST_LINT_BASE": "b" * 40}
+        given = {"GITHUB_SHA": HEAD, "TEST_LINT_BASE": "b" * 40, "SYSTEMS": ""}
         checks = [f"python3 scripts/test-{name}.py" for name in names]
         checks += ["cargo run --locked -q -p craft-design-lint -- time-bounds", "cargo fmt --check",
                    "cargo test --locked -q -p craft --tests -- integration::features integration::lints",
@@ -468,17 +568,25 @@ wait"""
                    "mapped_crates_have_no_findings ci_reads_cover_the_checked_paths"]
         clippy = [f"python3 scripts/ci-deny-warnings.py cargo clippy -p craft-a --all-targets {features}--locked -- -D warnings"
                   for features in ("", "--all-features ")]
+        systems = f"python3 -I {self.folder.as_posix()}/pr-tests.py lint-systems --compare {'b' * 40}"
         code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="no such command", **given)
-        self.assertEqual((code, calls[3:]), (0, checks + clippy))
+        self.assertEqual((code, calls[3:]), (0, [*checks, *clippy, systems]))
         code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="test-workspace-tests", **given)
-        self.assertEqual((code, calls[3:]), (1, checks + clippy))
+        self.assertEqual((code, calls[3:]), (1, [*checks, *clippy, systems]))
         code, calls, _ = self.run_step(source, SELECTED="", BROKEN="no such command", **given)
-        self.assertEqual((code, calls[3:]), (0, checks))
+        self.assertEqual((code, calls[3:]), (0, [*checks, systems]))
         # The tests that read every crate run whichever crate changed, and each fails the check.
         for broken in ("integration::features", "mapped_crates_have_no_findings"):
             with self.subTest(broken):
                 code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN=broken, **given)
-                self.assertEqual((code, calls[3:]), (1, checks + clippy))
+                self.assertEqual((code, calls[3:]), (1, [*checks, *clippy, systems]))
+        # The commands for the other systems all run too, also after the first of them fails.
+        given["SYSTEMS"] = "clippy -p craft-a --target one -- -D warnings\ncheck -p craft-a --target two"
+        others = [f"python3 scripts/ci-deny-warnings.py cargo {line}" for line in given["SYSTEMS"].splitlines()]
+        for broken, status in (("no such command", 0), ("--target one", 1), ("--target two", 1)):
+            with self.subTest(broken):
+                code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN=broken, **given)
+                self.assertEqual((code, calls[3:]), (status, [*checks, *clippy, systems, *others]))
 
     def test_the_tests_that_read_every_crate_exist(self):
         source = block(WORKFLOW, "  lint:\n", "lint-command")
