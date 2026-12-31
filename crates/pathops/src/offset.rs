@@ -92,11 +92,17 @@ fn nudge_handles(bp: &BezPath, step: f64) -> BezPath {
     out
 }
 
-/// `handle`, or when it is closer than `step` to `anchor`, the point `step` from `anchor` towards
-/// the first of `toward` that lies farther away, which keeps the tangent there.
+/// `handle`, or when it is closer than `step` to `anchor`, a point `step` from `anchor`: in the
+/// handle's own direction when kurbo takes the tangent from it, else towards the first of `toward`
+/// that lies farther away, which is where kurbo takes the tangent from then.
 fn off_anchor(anchor: kurbo::Point, handle: kurbo::Point, toward: [kurbo::Point; 2], step: f64) -> kurbo::Point {
-    if handle.distance(anchor) >= step {
+    let own = handle - anchor;
+    if own.hypot() >= step {
         return handle;
+    }
+    // The squared length above which kurbo takes a tangent from a handle.
+    if own.hypot2() > 1e-12 {
+        return anchor + own.normalize() * step;
     }
     toward.into_iter().find(|t| t.distance(anchor) > step).map_or(handle, |t| anchor + (t - anchor).normalize() * step)
 }
@@ -1034,5 +1040,14 @@ mod tests {
             let inset = try_offset_path(&shield, -d, Join::Miter, 4.0);
             assert!(inset.as_ref().is_ok_and(|p| !p.is_empty()), "inset {d}: {inset:?}");
         }
+    }
+
+    #[test]
+    fn a_nudged_handle_keeps_its_own_direction() {
+        let anchor = kurbo::Point::new(1000.0, 1000.0);
+        let handle = kurbo::Point::new(1000.0, 1000.000005);
+        let toward = [kurbo::Point::new(1100.0, 1000.0), kurbo::Point::new(1100.0, 1100.0)];
+        let moved = off_anchor(anchor, handle, toward, 1e-5);
+        assert!(moved.x == anchor.x && moved.y > handle.y, "{moved:?}");
     }
 }
