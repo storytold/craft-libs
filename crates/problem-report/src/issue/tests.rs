@@ -1,0 +1,115 @@
+use super::{Issue, LINK_LIMIT, LINK_SUMMARY_CHARS, SIGN_IN, SIGN_IN_LIMIT, TITLE_CHARS, chars, encoded, fence};
+use crate::{FILE_LIMIT, Masks, Report};
+
+const PAGE: &str = "https://github.com/storytold/vectorcraft/issues/new";
+
+fn report(description: &str) -> Report {
+    let report = Report::new("VectorCraft", "2026-12-30").kind("crash", "It crashed").description(description);
+    (0..40).fold(report, |report, n| report.summary(format!("Fact {n:02}"), "a value of some length"))
+}
+
+fn issue(description: &str) -> Issue {
+    report(description).finish(&Masks::new()).issue(PAGE, true).unwrap()
+}
+
+/// The length of the address of GitHub's sign-in page, which escapes the issue's address once more.
+fn signed_out(url: &str) -> usize {
+    SIGN_IN.len() + encoded(url).len()
+}
+
+#[test]
+fn a_short_issue_is_whole() {
+    let issue = issue("Export hangs\nafter undo");
+    assert_eq!(issue.title.as_str(), "Export hangs");
+    let body = issue.body.as_str();
+    assert!(
+        body.contains("Export hangs\nafter undo") && body.contains("Kind: It crashed\nFact 00:") && body.contains("See the attached report file.")
+    );
+    assert!(issue.url.starts_with(&format!("{PAGE}?title=Export%20hangs&body=")));
+    let facts: usize = body.lines().filter(|line| line.starts_with("Fact")).map(|line| chars(line) + 1).sum();
+    assert!(facts <= LINK_SUMMARY_CHARS && facts > LINK_SUMMARY_CHARS / 2, "{facts}");
+}
+
+#[test]
+fn a_long_issue_loses_the_summary_first_and_then_the_description() {
+    // Plain letters, which the escaping leaves as they are.
+    let words = "y".repeat(3_000);
+    let long = issue(&words);
+    assert!(long.body.as_str().contains(&words), "the description is whole");
+    assert!(long.body.as_str().contains("Kind: It crashed") && !long.body.as_str().contains("Fact 20"));
+    // One of these characters takes 9 characters in the address, and 15 when it is escaped twice.
+    for text in ["\u{684c}".repeat(5_000), "y".repeat(20_000), " \n`".repeat(4_000)] {
+        let long = issue(&text);
+        let (once, twice) = (long.url.len(), signed_out(&long.url));
+        assert!(once <= LINK_LIMIT && twice <= SIGN_IN_LIMIT, "{once} {twice}");
+        assert!(twice > SIGN_IN_LIMIT - 200 || once > LINK_LIMIT - 200, "the room is used: {once} {twice}");
+        assert!(long.body.as_str().contains("(cut to fit the address)"));
+    }
+}
+
+#[test]
+fn the_issue_can_point_to_a_report_file_with_a_cut_description() {
+    let report = report(&"y".repeat(FILE_LIMIT / 4 + 1)).finish(&Masks::new());
+    assert!(report.file_text().as_str().contains("the description is left out"));
+    let issue = report.issue(PAGE, true).unwrap();
+    assert!(issue.body.as_str().contains("(cut to fit the address)"));
+    assert!(issue.body.as_str().contains("See the attached report file."));
+}
+
+#[test]
+fn a_page_without_room_gives_no_issue() {
+    let page = format!("{PAGE}?labels={}", "x".repeat(LINK_LIMIT));
+    assert_eq!(report("Export hangs").finish(&Masks::new()).issue(&page, true), None);
+}
+
+#[test]
+fn no_line_of_the_summary_ends_its_block() {
+    assert_eq!(fence("a ```` b"), "`".repeat(5));
+    assert_eq!(fence("a `b`"), "`".repeat(3));
+    // An answer is what the person typed, so its backticks stay.
+    let report = Report::new("VectorCraft", "2026-12-30").answer("Which program?", "```` x");
+    let body = report.finish(&Masks::new()).issue(PAGE, false).unwrap().body;
+    assert!(body.as_str().contains("\n`````text\n"), "{body}");
+}
+
+#[test]
+fn an_empty_description_asks_for_one() {
+    let issue = report("  ").finish(&Masks::new().hide("crashed")).issue(PAGE, false).unwrap();
+    assert_eq!(issue.title.as_str(), "It <hidden>", "a picked word is hidden in the title too");
+    assert!(issue.body.as_str().contains("Write here what you did"));
+}
+
+#[test]
+fn a_pick_matches_the_cut_title_shown_in_the_preview() {
+    let description = "a".repeat(TITLE_CHARS - 8) + " preview continues here";
+    let report = report(&description);
+    let page = "https://github.com/storytold/vectorcraft/issues/new";
+    let preview = report.finish(&Masks::new()).issue(page, false).unwrap();
+    assert!(preview.title.as_str().ends_with(" previe\u{2026}"));
+    let hidden = report.finish(&Masks::new().hide(preview.title.as_str())).issue(page, false).unwrap();
+    assert_eq!(hidden.title.as_str(), "<hidden>");
+    assert!(hidden.url.contains("?title=%3Chidden%3E&body="));
+}
+
+#[test]
+fn a_pick_matches_the_joined_title_shown_in_the_preview() {
+    let report = Report::new("VectorCraft", "2026-12-30").kind("crash", "It crashed\nwhile drawing");
+    let page = "https://github.com/storytold/vectorcraft/issues/new";
+    let preview = report.finish(&Masks::new()).issue(page, false).unwrap();
+    assert_eq!(preview.title.as_str(), "It crashed while drawing");
+    let hidden = report.finish(&Masks::new().hide(preview.title.as_str())).issue(page, false).unwrap();
+    assert_eq!(hidden.title.as_str(), "<hidden>");
+}
+
+#[test]
+fn issue_fields_go_before_the_page_fragment() {
+    let root = "https://github.com/storytold/vectorcraft/issues/new";
+    let report = report("It failed").finish(&Masks::new());
+    for (suffix, query) in [("#form?tab=1", "?"), ("?labels=bug#form", "?labels=bug&")] {
+        let page = format!("{root}{suffix}");
+        let issue = report.issue(&page, false).unwrap();
+        let (before, fragment) = issue.url.split_once('#').unwrap();
+        assert!(before.starts_with(&format!("{root}{query}title=It%20failed&body=")));
+        assert_eq!(Some(fragment), suffix.split_once('#').map(|(_, fragment)| fragment));
+    }
+}

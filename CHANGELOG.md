@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-problem-report: the text of a problem report
+
+- The new crate `craft-problem-report` makes one text of a summary, sections, histories, crash entries and logs, for each
+  app's Help menu. `FinishedReport::copy_text` has at most 60,000 characters and `file_text` at most 4 MiB. The text says
+  what was left out.
+- `Masks` replaces the home folder, folder and file names, the names of the user and the computer, names that the app
+  gives, web, e-mail and network addresses, keys, text in quotes and the names of devices. The log of an earlier run keeps
+  no path and no text in quotes. `ReportText::masked` tells where a mask was written.
+- `FinishedReport::issue` fills in a new GitHub issue whose address also works for a person who is not signed in.
+- `write_new` writes the report file and never replaces a file.
+- In `craft` the features are `problem-report` and `problem-report-diagnostics`.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
