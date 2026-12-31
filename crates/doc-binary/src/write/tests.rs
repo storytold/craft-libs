@@ -182,6 +182,7 @@ fn tables_round_trip() {
     let t = Table {
         props: TableProps {
             borders: Some(Borders { top: Some(Border::single(0.5)), bottom: Some(Border::single(0.5)), ..Default::default() }),
+            width: Some(330.0),
             ..Default::default()
         },
         grid: vec![100.0, 150.0, 80.0],
@@ -202,6 +203,7 @@ fn tables_round_trip() {
     let t = r.body[1].as_table().expect("a table");
     assert_eq!(t.rows.len(), 2);
     assert_eq!(t.grid, vec![100.0, 150.0, 80.0]);
+    assert_eq!(t.props.width, Some(330.0));
     let cell_text = |r: usize, c: usize| t.rows[r].cells[c].blocks.iter().filter_map(|b| b.as_para().map(|p| p.plain_text())).collect::<Vec<_>>();
     assert_eq!(cell_text(0, 0), vec!["A1"]);
     assert_eq!(cell_text(0, 1), vec!["B1 first", "B1 second"]);

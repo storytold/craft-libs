@@ -31,6 +31,8 @@ const T_DEF_TABLE: u16 = 0xD608;
 const T_DEF_TABLE_SHD_80: u16 = 0xD609;
 /// `sprmTDefTableShd` / `Shd2nd` / `Shd3rd`: 10-byte `Shd`s for cells 0-21, 22-43, 44-62.
 const T_DEF_TABLE_SHD: u16 = 0xD612;
+/// `sprmTTableWidth`: the table's preferred width, an `FtsWWidth_Table`.
+const T_TABLE_WIDTH: u16 = 0xF614;
 const T_DEF_TABLE_SHD_2ND: u16 = 0xD616;
 const T_DEF_TABLE_SHD_3RD: u16 = 0xD60C;
 /// `sprmTDefTableShdRaw` / `Raw2nd` / `Raw3rd`: the same `Shd` arrays over the same cell
@@ -45,6 +47,22 @@ const T_VERT_ALIGN: u16 = 0xD62C;
 const T_SET_SHD: u16 = 0xD62D;
 const T_CANT_SPLIT: u16 = 0x3466;
 const T_CELL_WIDTH: u16 = 0xD635;
+/// `sprmTWidthIndent`: the table's preferred indent, an `FtsWWidth_Indent`.
+const T_WIDTH_INDENT: u16 = 0xF661;
+
+/// `Fts` units of a preferred width ([MS-DOC] Fts): fiftieths of a percent, and twips. Nil (0)
+/// and automatic (1) state no size.
+const FTS_PERCENT: u8 = 2;
+const FTS_DXA: u8 = 3;
+/// A TC80 is 20 bytes: `tcgrf`, `wWidth`, then four Brc80s ([MS-DOC] TC80).
+const TC80_LEN: usize = 20;
+
+/// A preferred width a table or cell asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Preferred {
+    Points(f32),
+    Percent(f32),
+}
 
 /// Most grid columns we build from a `sprmTDefTable` (the model's own cap is 63; one more
 /// edge is fine but merged rows can sum spans slightly over, so clamp when assembling).
@@ -69,6 +87,8 @@ pub(crate) struct RowInfo {
     cant_split: bool,
     align: Option<Align>,
     indent: Option<f32>,
+    /// The table's preferred width from `sprmTTableWidth`.
+    width: Option<Preferred>,
     borders: Option<Borders>,
     /// Horizontal merges: (itcFirst, itcLim) cell-index ranges.
     merges: Vec<(u8, u8)>,
@@ -122,6 +142,45 @@ impl RowInfo {
     }
 }
 
+impl RowInfo {
+    /// Take the row's cells from a `sprmTDefTable` operand: their edges, and the preferred
+    /// width each TC80 states, which a `sprmTCellWidth` after it overrides.
+    fn define(&mut self, operand: &[u8]) {
+        self.edges = def_table_edges(operand);
+        for (c, w) in def_table_widths(operand) {
+            match w {
+                Preferred::Points(w) => set(&mut self.widths, c, w),
+                Preferred::Percent(pct) => set(&mut self.width_pcts, c, pct),
+            }
+        }
+    }
+}
+
+/// The table's indent: the one `sprmTWidthIndent` states, else the Word 97 origin, which is
+/// `sprmTDxaLeft` less `sprmTDxaGapHalf`.
+fn indent_of(dxa_left: Option<i16>, gap_half: Option<i16>, width_indent: Option<f32>) -> Option<f32> {
+    let origin = dxa_left.map(|l| ((l as f32 / 20.0) - gap_half.unwrap_or(0) as f32 / 20.0).clamp(-1584.0, 1584.0));
+    width_indent.or(origin)
+}
+
+/// The preferred width a `sprmTTableWidth` operand states (`FtsWWidth_Table`: ftsWidth,
+/// wWidth). A table's percentage may pass 100 (to 600).
+fn table_width(operand: &[u8]) -> Option<Preferred> {
+    match operand {
+        [fts, w0, w1, ..] => preferred(*fts, [*w0, *w1], 600.0),
+        _ => None,
+    }
+}
+
+/// The indent a `sprmTWidthIndent` operand states (`FtsWWidth_Indent`: ftsWidth, wWidth), in
+/// points; only twips state one.
+fn stated_indent(operand: &[u8]) -> Option<f32> {
+    match operand {
+        [FTS_DXA, w0, w1, ..] => Some((i16::from_le_bytes([*w0, *w1]) as f32 / 20.0).clamp(-1584.0, 1584.0)),
+        _ => None,
+    }
+}
+
 /// Set cell `c`'s override to `v`, replacing an earlier one: one slot per cell, however often
 /// a PAPX repeats the sprm, so a shared PAPX can't pile up copies on every paragraph mark.
 fn set<T>(slots: &mut Vec<(u8, T)>, c: u8, v: T) {
@@ -140,6 +199,9 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
     let mut r = RowInfo::default();
     let mut gap_half: Option<i16> = None;
     let mut dxa_left: Option<i16> = None;
+    // `sprmTWidthIndent` states the indent Word 2000 and later lay the table out by, so it wins
+    // over the Word 97 origin (`sprmTDxaLeft` less `sprmTDxaGapHalf`) wherever it stands.
+    let mut width_indent: Option<f32> = None;
     let mut old_snap: Option<Box<RowInfo>> = None;
     let mut prop_rmark = PropRMark::default();
     for prl in sprm::iter(papx) {
@@ -149,9 +211,8 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             rmark::T_WALL => {
                 old_snap = if rmark::wall_on(prl.operand) {
                     let mut snap = r.clone();
-                    if let Some(l) = dxa_left {
-                        let gap = gap_half.unwrap_or(0) as f32 / 20.0;
-                        snap.indent = Some(((l as f32 / 20.0) - gap).clamp(-1584.0, 1584.0));
+                    if let Some(indent) = indent_of(dxa_left, gap_half, width_indent) {
+                        snap.indent = Some(indent);
                     }
                     Some(Box::new(snap))
                 } else {
@@ -162,7 +223,9 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
-            T_DEF_TABLE => r.edges = def_table_edges(prl.operand),
+            T_DEF_TABLE => r.define(prl.operand),
+            T_TABLE_WIDTH => r.width = table_width(prl.operand),
+            T_WIDTH_INDENT => width_indent = stated_indent(prl.operand).or(width_indent),
             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
             T_CANT_SPLIT | T_CANT_SPLIT_90 => r.cant_split = prl.operand.first().copied().unwrap_or(0) != 0,
             T_ROW_HEIGHT => {
@@ -278,10 +341,9 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             _ => {}
         }
     }
-    // The table indent is the row origin minus half the cell gap.
-    if let Some(l) = dxa_left {
-        let gap = gap_half.unwrap_or(0) as f32 / 20.0;
-        r.indent = Some(((l as f32 / 20.0) - gap).clamp(-1584.0, 1584.0));
+    // The table indent is its stated one, else the row origin minus half the cell gap.
+    if let Some(indent) = indent_of(dxa_left, gap_half, width_indent) {
+        r.indent = Some(indent);
     }
     if r.is_table()
         && let Some(snap) = old_snap
@@ -407,9 +469,16 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
             let a = a as usize;
             let b = (b as usize).min(cells.len());
             if a < b && b <= cells.len() && b - a > 1 {
+                // The merged cell is as wide as its parts together; a part without a width
+                // leaves that to the grid.
+                let parts = cells.get(a..b).unwrap_or(&[]);
+                let width = parts.iter().map(|c| c.props.width).sum::<Option<f32>>();
+                let width_pct = parts.iter().map(|c| c.props.width_pct).sum::<Option<f32>>();
                 let removed: Vec<Cell> = cells.drain(a + 1..b).collect();
                 if let Some(first) = cells.get_mut(a) {
                     first.props.span = ((b - a) as u32).min(63);
+                    first.props.width = width;
+                    first.props.width_pct = width_pct;
                     for c in removed {
                         first.blocks.extend(c.blocks.into_iter().filter(|x| x.as_para().is_none_or(|p| !p.is_empty())));
                     }
@@ -514,6 +583,14 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 old_indent.get_or_insert(old_info.indent);
             }
         }
+        // The preferred width is the table's too: the first row stating one gives it.
+        if props.width.is_none() && props.width_pct.is_none() {
+            match info.width {
+                Some(Preferred::Points(w)) => props.width = Some(w),
+                Some(Preferred::Percent(pct)) => props.width_pct = Some(pct),
+                None => {}
+            }
+        }
         if info.cell_mark {
             // A row-end (TTP) mark terminates the row. Word writes rows as N content
             // cells each ended by their own cell mark, followed by an empty row-end mark
@@ -566,6 +643,35 @@ fn def_table_edges(operand: &[u8]) -> Vec<f32> {
         }
     }
     edges
+}
+
+/// The preferred widths the TC80s of a `sprmTDefTable` operand state, by cell index: `wWidth`
+/// in the unit of `tcgrf.ftsWidth` (bits 9-11; [MS-DOC] TC80, TCGRF). The TC80s follow the
+/// `itcMac + 1` edges; cells without one, or with a nil or automatic width, state none (Word 97
+/// leaves the unit bits zero).
+fn def_table_widths(operand: &[u8]) -> Vec<(u8, Preferred)> {
+    let itc = operand.get(2).copied().unwrap_or(0) as usize;
+    let tcs = operand.get(3 + (itc + 1) * 2..).unwrap_or(&[]);
+    let mut out = Vec::new();
+    for (i, tc) in tcs.as_chunks::<TC80_LEN>().0.iter().take(itc.min(MAX_COLS)).enumerate() {
+        if let [g0, g1, w0, w1, ..] = tc
+            && let Some(w) = preferred((u16::from_le_bytes([*g0, *g1]) >> 9) as u8 & 7, [*w0, *w1], 100.0)
+        {
+            out.push((i as u8, w));
+        }
+    }
+    out
+}
+
+/// A preferred width from its `Fts` unit and `wWidth`: twips or fiftieths of a percent (at most
+/// `max_pct`). Zero asks for nothing, as do the other units.
+fn preferred(fts: u8, w: [u8; 2], max_pct: f32) -> Option<Preferred> {
+    match fts {
+        FTS_DXA => Some(Preferred::Points((i16::from_le_bytes(w) as f32 / 20.0).clamp(0.0, 1584.0))),
+        FTS_PERCENT => Some(Preferred::Percent((u16::from_le_bytes(w) as f32 / 50.0).clamp(0.0, max_pct))),
+        _ => None,
+    }
+    .filter(|p| !matches!(p, Preferred::Points(w) | Preferred::Percent(w) if *w <= 0.0))
 }
 
 /// Table borders from `sprmTTableBorders80`: cb (0x18) then six Brc80s in the order top,
