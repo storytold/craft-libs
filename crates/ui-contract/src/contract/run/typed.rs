@@ -1341,7 +1341,7 @@ pub(crate) fn member_show<C: Show>(
     core.member_of = Some(node.owner);
     core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
-    crate::contract::hooks::ask_input(&mut core, None);
+    crate::contract::hooks::ask_input(&mut core, None, false);
     crate::contract::hooks::ask_click(&mut core);
     steps::expand_clicks(&item, &mut core);
     let mut cx = Cx::<C> {

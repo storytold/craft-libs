@@ -1505,7 +1505,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         core.lent = keys::lend(&ctx, arena.0, id);
     }
     core.intents = keys::intents_of(&ctx, Some(id), rtl);
-    super::hooks::ask_input(core, parts.text.decl.as_ref().map(|decl| super::text::widget_of(id, decl)));
+    super::hooks::ask_input(core, parts.text.decl.as_ref().map(|decl| super::text::widget_of(id, decl)), rtl);
     if changed_target {
         super::text::discard_target_requests(core);
     }

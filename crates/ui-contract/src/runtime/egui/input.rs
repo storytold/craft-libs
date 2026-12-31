@@ -4,9 +4,13 @@ use super::control_click::ControlClick;
 use crate::runtime::commands::ClipContent;
 use crate::runtime::frame::PerViewport;
 use crate::runtime::ime::LeftComposition;
+use crate::runtime::keys::InputReply;
 use crate::runtime::pen::PenPass;
+use craft_behavior::keys::KeyRole;
 use craft_behavior::one_press::split_after_first_press;
-use craft_behavior::{Buttons, PointerButton, PointerEvent, PointerKind, PointerSample, WheelMods, WheelPhase, WheelSource, WheelUnit};
+use craft_behavior::{
+    Buttons, EditCommand, Intent, NavMove, PointerButton, PointerEvent, PointerKind, PointerSample, WheelMods, WheelPhase, WheelSource, WheelUnit,
+};
 use craft_host::target::Os;
 use craft_keymap::{KeyInput, Mods};
 use egui::{Context, Event, Id, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2, ViewportId};
@@ -1904,47 +1908,116 @@ pub(crate) fn take_line_key(ctx: &Context, key: Key) -> bool {
     })
 }
 
-/// Removes the presses that gave `intent` from the events a text widget reads, for a hook that keeps it from the widget.
-pub(crate) fn take_press_of(ctx: &Context, intent: &craft_behavior::Intent) {
-    use craft_behavior::{Intent, NavMove};
-    let keys: &[Key] = match intent {
-        Intent::Submit | Intent::SubmitForce => &[Key::Enter],
-        Intent::Move(NavMove::Up, _) => &[Key::ArrowUp],
-        Intent::Move(NavMove::Down, _) => &[Key::ArrowDown],
-        Intent::Move(NavMove::Back | NavMove::Forward, _) => &[Key::ArrowLeft, Key::ArrowRight],
-        Intent::Move(NavMove::PageUp, _) => &[Key::PageUp],
-        Intent::Move(NavMove::PageDown, _) => &[Key::PageDown],
-        Intent::Move(NavMove::Start, _) => &[Key::Home],
-        Intent::Move(NavMove::End, _) => &[Key::End],
-        Intent::Delete { .. } => &[Key::Backspace, Key::Delete],
-        Intent::Tab | Intent::BackTab => &[Key::Tab],
-        _ => return,
-    };
-    ctx.input_mut(|input| input.events.retain(|event| !matches!(event, Event::Key { key, pressed: true, .. } if keys.contains(key))));
+/// What a `before_input` hook left of one event a text widget reads.
+#[derive(Clone, Debug)]
+pub(crate) enum Fate {
+    /// The widget reads it.
+    Stays,
+    /// The widget never sees it.
+    Gone,
+    /// The widget reads this in its place.
+    Becomes(Event),
 }
 
-/// Puts `rewrite`'s answer in the place of each text typed this pass; `None` drops it. Paste and IME text are not typed.
-pub(crate) fn rewrite_text(ctx: &Context, mut rewrite: impl FnMut(&str) -> Option<String>) {
-    // The hook runs outside the input lock, since it may read the context.
-    let typed: Vec<String> =
-        ctx.input(|input| input.events.iter().filter_map(|event| if let Event::Text(text) = event { Some(text.clone()) } else { None }).collect());
-    if typed.is_empty() {
-        return;
+/// Whether `event` is the one `recorded` stands for: egui marks a repeat itself, and a recorded paste names no content.
+fn is_recorded(event: &Event, recorded: &Event) -> bool {
+    match (event, recorded) {
+        (Event::Key { key, pressed, modifiers, .. }, Event::Key { key: other, pressed: down, modifiers: held, .. }) => {
+            (key, pressed, modifiers) == (other, down, held)
+        }
+        (Event::Paste(_), Event::Paste(_)) => true,
+        _ => event == recorded,
     }
-    let mut answers: Vec<Option<String>> = typed.iter().map(|text| rewrite(text)).collect();
-    answers.reverse();
-    ctx.input_mut(|input| {
-        input.events.retain_mut(|event| {
-            let Event::Text(text) = event else { return true };
-            match answers.pop().flatten() {
-                Some(answer) if !answer.is_empty() => {
-                    *text = answer;
-                    true
-                }
-                _ => false,
-            }
-        });
-    });
+}
+
+/// Gives each event of `answers` its fate in the input a text widget reads, and each typed text that is not among them
+/// the one `typed` says. `answers` are in arrival order and hold every event the hook was asked about, so equal events
+/// are told apart by counting from the end. Paste and the text of an input method are not typed.
+pub(crate) fn answer_events(ctx: &Context, answers: Vec<(Event, Fate)>, mut typed: impl FnMut(&str) -> Fate) {
+    // The hook runs outside the input lock, since it may read the context.
+    let events = ctx.input(|input| input.events.clone());
+    let mut fates: Vec<Option<Fate>> = vec![None; events.len()];
+    for (recorded, fate) in answers.into_iter().rev() {
+        if let Some((_, open)) = events.iter().zip(&mut fates).rev().find(|(event, fate)| fate.is_none() && is_recorded(event, &recorded)) {
+            *open = Some(fate);
+        }
+    }
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(events.len());
+    for (event, fate) in events.into_iter().zip(fates) {
+        let fate = match (fate, &event) {
+            (Some(fate), _) => fate,
+            (None, Event::Text(text)) => typed(text),
+            (None, _) => Fate::Stays,
+        };
+        changed |= !matches!(fate, Fate::Stays);
+        match fate {
+            Fate::Stays => kept.push(event),
+            Fate::Gone => {}
+            Fate::Becomes(event) => kept.push(event),
+        }
+    }
+    if changed {
+        ctx.input_mut(|input| input.events = kept);
+    }
+}
+
+/// The event `intent` came from, as a text widget's input holds it: the text, the clipboard event, or the key press at
+/// `place` among the pass's events. `None` for what no event of the widget's gave, such as an AccessKit request.
+pub(crate) fn recorded_event(ctx: &Context, intent: &Intent, place: usize) -> Option<Event> {
+    let press = crate::runtime::keys::pass_events(ctx)
+        .into_iter()
+        .find_map(|(at, event)| (at == place && matches!(event, Event::Key { pressed: true, .. })).then_some(event));
+    match intent {
+        Intent::Text(text) => Some(Event::Text(text.to_string())),
+        Intent::Edit(command) if press.is_none() => match command {
+            EditCommand::Copy => Some(Event::Copy),
+            EditCommand::Cut => Some(Event::Cut),
+            EditCommand::Paste => Some(Event::Paste(String::new())),
+            _ => None,
+        },
+        _ => press,
+    }
+}
+
+/// What `reply` makes of the event a text widget reads. A replacement is the event that gives it: `rtl` says which of
+/// Left and Right moves back.
+pub(crate) fn fate_of(ctx: &Context, reply: &InputReply, rtl: bool) -> Fate {
+    match reply {
+        InputReply::Control | InputReply::ControlOnly => Fate::Stays,
+        InputReply::App | InputReply::Around => Fate::Gone,
+        InputReply::Instead(intent) => giving(ctx, intent, rtl).map_or(Fate::Gone, Fate::Becomes),
+    }
+}
+
+/// The typed text or the key press that gives `intent` in a text, if there is one.
+fn giving(ctx: &Context, intent: &Intent, rtl: bool) -> Option<Event> {
+    use craft_keymap::Key;
+    const KEYS: [Key; 10] = [Key::Up, Key::Down, Key::Left, Key::Right, Key::Home, Key::End, Key::PageUp, Key::PageDown, Key::Backspace, Key::Delete];
+    const ROLE: KeyRole = KeyRole::new().text(true).value(true).deletes(true);
+    let platform = craft_keymap::egui::platform(ctx);
+    let os = crate::runtime::windows::os_of(ctx);
+    let pressed = |mods: Mods, key: Key| {
+        let (key, modifiers) = craft_keymap::Chord::new(mods, key).to_egui_input(platform);
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    };
+    let flipped = match intent {
+        Intent::Text(text) => return (!text.is_empty()).then(|| Event::Text(text.to_string())),
+        Intent::Submit => return Some(pressed(Mods::NONE, Key::Enter)),
+        Intent::SubmitForce => return Some(pressed(Mods::CMD, Key::Enter)),
+        Intent::Tab => return Some(pressed(Mods::NONE, Key::Tab)),
+        Intent::BackTab => return Some(pressed(Mods::SHIFT, Key::Tab)),
+        Intent::Move(NavMove::Back, mods) if rtl => Intent::Move(NavMove::Forward, *mods),
+        Intent::Move(NavMove::Forward, mods) if rtl => Intent::Move(NavMove::Back, *mods),
+        Intent::Move(..) | Intent::Delete { .. } => intent.clone(),
+        _ => return None,
+    };
+    // Fewest modifiers first.
+    let held = (0..8).map(|bits| Mods { shift: bits & 1 != 0, cmd: bits & 2 != 0, alt: bits & 4 != 0, ..Mods::NONE });
+    let (mods, key) = held
+        .flat_map(|mods| KEYS.iter().map(move |key| (mods, *key)))
+        .find(|(mods, key)| craft_behavior::keys::intent(os, *key, *mods, ROLE).as_ref() == Some(&flipped))?;
+    Some(pressed(mods, key))
 }
 
 /// Removes this pass's Tab and Shift+Tab presses from the input events; returns the direction of one if there was

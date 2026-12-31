@@ -57,8 +57,7 @@ pub struct Intents {
     /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
     numeric_parts: Vec<PartRef>,
     took_arrows: Vec<NavMove>,
-    scalar_moves: Vec<((NavMove, MoveMods), bool)>,
-    scalar_at: usize,
+    scalar_moves: Vec<ScalarMove>,
     nudge: Option<Nudge>,
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
@@ -69,8 +68,25 @@ pub struct Intents {
     whole_reset: bool,
     /// What a `before_input` hook changed about each of `items`, read by index; empty without a hook.
     verdicts: Vec<Verdict>,
+    /// Whether an assistive tool gave each of `items` a hook replaced, with its index.
+    replaced: Vec<(usize, bool)>,
     /// What gave the last move, value or wheel share taken, for the edit it makes.
     pub(crate) cause: EditCause,
+}
+
+/// A move the router gave a scalar row.
+#[derive(Clone, Copy, Debug)]
+struct ScalarMove {
+    movement: (NavMove, MoveMods),
+    taken: bool,
+    /// An Increment or Decrement gave it, not the Up or Down key.
+    assistive: bool,
+}
+
+impl ScalarMove {
+    fn routed(movement: (NavMove, MoveMods)) -> ScalarMove {
+        ScalarMove { movement, taken: false, assistive: matches!(movement.0, NavMove::Back | NavMove::Forward) }
+    }
 }
 
 /// How `settle` counts an item a hook decided on.
@@ -86,19 +102,59 @@ enum Verdict {
 }
 
 impl Intents {
-    /// Asks `hook` about each untaken item, in arrival order, and marks what it decides.
-    pub(crate) fn ask(&mut self, mut hook: impl FnMut(&Intent, Mods) -> InputReply) {
+    /// Asks `hook` about each untaken item, in arrival order, and marks what it decides. The hook gets the item, its
+    /// modifiers and its place among the pass's events. The moves of a scalar row follow.
+    pub(crate) fn ask(&mut self, mut hook: impl FnMut(&Intent, Mods, Option<usize>) -> InputReply) {
         self.verdicts = vec![Verdict::Component; self.items.len()];
-        for (at, (item, taken)) in self.items.iter_mut().enumerate().filter(|(_, (_, taken))| !taken) {
-            let mods = self.sources.get(at).copied().flatten().map_or(Mods::NONE, |source| source.mods);
-            match hook(item, mods) {
+        self.replaced.clear();
+        for at in 0..self.items.len() {
+            if self.items[at].1 {
+                continue;
+            }
+            let source = self.sources.get(at).copied().flatten();
+            match hook(&self.items[at].0, source.map_or(Mods::NONE, |source| source.mods), source.map(|source| source.place)) {
                 InputReply::Control => {}
                 InputReply::ControlOnly => self.verdicts[at] = Verdict::Taken,
-                InputReply::App => (*taken, self.verdicts[at]) = (true, Verdict::Taken),
-                InputReply::Around => (*taken, self.verdicts[at]) = (true, Verdict::Left),
-                InputReply::Instead(intent) => (*item, self.verdicts[at]) = (intent, Verdict::Taken),
+                InputReply::App => (self.items[at].1, self.verdicts[at]) = (true, Verdict::Taken),
+                InputReply::Around => (self.items[at].1, self.verdicts[at]) = (true, Verdict::Left),
+                InputReply::Instead(intent) => {
+                    let assistive = self.is_assistive(at);
+                    self.replaced.push((at, assistive));
+                    // A key's Back or Forward is one of its own Left or Right press, as the text widget gets it.
+                    if let Some(keyed) = self.horizontal_keys.get_mut(at) {
+                        *keyed = !assistive && matches!(intent, Intent::Move(NavMove::Back | NavMove::Forward, _));
+                    }
+                    (self.items[at].0, self.verdicts[at]) = (intent, Verdict::Taken);
+                }
             }
         }
+        let mut pushed = Vec::new();
+        for scalar in self.scalar_moves.iter_mut().filter(|scalar| !scalar.taken) {
+            let (mv, mods) = scalar.movement;
+            // The row holds the key, so the scope around it gets none that the row leaves.
+            match hook(&Intent::Move(mv, mods), if mods.extend { Mods::SHIFT } else { Mods::NONE }, None) {
+                InputReply::Control | InputReply::ControlOnly => {}
+                InputReply::App | InputReply::Around => scalar.taken = true,
+                InputReply::Instead(Intent::Move(mv, mods)) => scalar.movement = (mv, mods),
+                InputReply::Instead(intent) => {
+                    scalar.taken = true;
+                    pushed.push(intent);
+                }
+            }
+        }
+        for intent in pushed {
+            self.push(intent);
+        }
+    }
+
+    /// Whether an assistive tool gave the item `at`, and no key: the Back or Forward of no Left or Right press is an
+    /// Increment or Decrement.
+    fn is_assistive(&self, at: usize) -> bool {
+        if let Some((_, assistive)) = self.replaced.iter().find(|(replaced, _)| *replaced == at) {
+            return *assistive;
+        }
+        let keyed = self.horizontal_keys.get(at).copied().unwrap_or(false);
+        matches!(self.items[at].0, Intent::Access(_)) || (!keyed && matches!(self.items[at].0, Intent::Move(NavMove::Back | NavMove::Forward, _)))
     }
 
     /// Makes the first activation consumed by the component pipeline available in arrival order again.
@@ -273,10 +329,10 @@ impl Intents {
     /// Takes one scalar-row move selected by the canonical router, independently of ordinary focused navigation.
     #[doc(hidden)]
     pub fn take_scalar_move(&mut self) -> Option<(NavMove, MoveMods)> {
-        let item = self.scalar_moves.get_mut(self.scalar_at)?;
-        self.scalar_at += 1;
-        item.1 = true;
-        Some(item.0)
+        let scalar = self.scalar_moves.iter_mut().find(|scalar| !scalar.taken)?;
+        scalar.taken = true;
+        self.cause = if scalar.assistive { EditCause::Assistive } else { EditCause::Key };
+        Some(scalar.movement)
     }
 
     /// Takes the next move, whichever it is: for a component that acts on every move. A move taken is the component's,
@@ -321,8 +377,7 @@ impl Intents {
         if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
             self.took_arrows.push(mv);
         }
-        let assistive = matches!(self.items[at].0, Intent::Access(_)) || (!keyed && matches!(mv, NavMove::Back | NavMove::Forward));
-        self.cause = if assistive { EditCause::Assistive } else { EditCause::Key };
+        self.cause = if self.is_assistive(at) { EditCause::Assistive } else { EditCause::Key };
         let pressed = self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods);
         Some((mv, mods, keyed, pressed))
     }
@@ -574,8 +629,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         activation: None,
         numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
-        scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),
-        scalar_at: 0,
+        scalar_moves: routed.scalar_moves.into_iter().map(ScalarMove::routed).collect(),
         nudge: routed.nudge,
         chords: routed.chords,
         set_value: routed.set_value,
@@ -583,6 +637,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         expand_clicks: routed.expand_clicks,
         whole_reset: routed.whole_reset,
         verdicts: Vec::new(),
+        replaced: Vec::new(),
         cause: Default::default(),
     }
 }
@@ -856,7 +911,7 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
             let taken = taken.next().unwrap_or(false);
             !taken && !item.discarded
         });
-        let mut scalar_taken = intents.scalar_moves.iter().map(|(_, taken)| *taken);
+        let mut scalar_taken = intents.scalar_moves.iter().map(|scalar| scalar.taken);
         routed.scalar_moves.retain(|_| !scalar_taken.next().unwrap_or(false));
         if intents.nudge.is_none() {
             routed.nudge = None;

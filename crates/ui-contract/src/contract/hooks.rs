@@ -7,7 +7,7 @@
 
 use super::cx::CxCore;
 use super::{Component, Internal, ValueOf};
-use crate::runtime::egui::memory as store;
+use crate::runtime::egui::{input, memory as store};
 pub use crate::runtime::keys::{EditCause, InputReply};
 use craft_behavior::{EditEvent, Intent, Value, ValueText};
 use craft_keymap::Mods;
@@ -122,6 +122,9 @@ impl Hooks {
 pub trait HookProps: Component {
     /// Asks `hook` about each key, action, click and typed text before the control reads it. Pasted text and the text of
     /// an input method are not asked about.
+    ///
+    /// The hook hears the input of this control, not that of a control it holds: one on a `SliderField` hears nothing of
+    /// what is typed in its number field. Set the hook on the control inside, with a `Change` for the area.
     ///
     /// A mouse click, a screen reader's click and the key that activates the control all arrive as
     /// [`Intent::Activate`], and the hook can't tell them apart.
@@ -250,36 +253,35 @@ fn report(ctx: &Context, id: Id, taken: Vec<Intent>) {
 }
 
 /// Directly after the component's intents are read: asks the input hooks about each, and about what is typed into a
-/// focused text part, whose widget reads the input events itself.
-pub(crate) fn ask_input(core: &mut CxCore<'_>, text: Option<Id>) {
+/// focused text part, whose widget reads the input events itself. `rtl`: the control reads right to left.
+pub(crate) fn ask_input(core: &mut CxCore<'_>, text: Option<Id>, rtl: bool) {
     let Some(hooks) = core.resolved.hooks.filter(|hooks| hooks.asks_input()) else { return };
     let ctx = core.ctx.clone();
     let draft = super::text::draft(core.memory, core.id);
     let draft = draft.as_deref();
     let mut for_app = Vec::new();
-    let typing = text.filter(|widget| crate::runtime::egui::focus::has_focus(&ctx, *widget) && !crate::runtime::ime::composing(&ctx, *widget));
-    core.intents.ask(|intent, mods| {
+    let typing = text.is_some_and(|widget| crate::runtime::egui::focus::has_focus(&ctx, widget) && !crate::runtime::ime::composing(&ctx, widget));
+    // Each input is asked about once: the answer counts for the intent and for the event it came from.
+    let mut answers = Vec::new();
+    core.intents.ask(|intent, mods, place| {
         let reply = hooks.input(&InputAsk { intent, mods, draft });
-        if typing.is_some() && !matches!(reply, InputReply::Control | InputReply::ControlOnly) {
-            crate::runtime::egui::input::take_press_of(&ctx, intent);
+        if typing && let Some(event) = place.and_then(|place| input::recorded_event(&ctx, intent, place)) {
+            answers.push((event, input::fate_of(&ctx, &reply, rtl)));
         }
         if reply == InputReply::App {
             for_app.push(intent.clone());
         }
         reply
     });
-    if typing.is_some() {
-        crate::runtime::egui::input::rewrite_text(&ctx, |typed| {
+    if typing {
+        // A text typed before the field had the keys gave no intent.
+        input::answer_events(&ctx, answers, |typed| {
             let intent = Intent::Text(typed.into());
-            match hooks.input(&InputAsk { intent: &intent, mods: Mods::NONE, draft }) {
-                InputReply::Control | InputReply::ControlOnly => Some(typed.to_owned()),
-                InputReply::Instead(Intent::Text(text)) => Some(text.to_string()),
-                InputReply::App => {
-                    for_app.push(intent);
-                    None
-                }
-                _ => None,
+            let reply = hooks.input(&InputAsk { intent: &intent, mods: Mods::NONE, draft });
+            if reply == InputReply::App {
+                for_app.push(intent);
             }
+            input::fate_of(&ctx, &reply, rtl)
         });
     }
     report(&ctx, core.id, for_app);

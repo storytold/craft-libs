@@ -13,9 +13,11 @@ pub enum InputReply {
     ControlOnly,
     /// The app: the control never sees it, and [`input_for_app`](crate::contract::input_for_app) reports it.
     App,
-    /// The dialog or panel around the control, as if the control had left it.
+    /// The dialog or panel around the control, as if the control had left it. An arrow a slider row takes by its
+    /// `ScalarKeyPolicy` has no way around: it reaches nothing.
     Around,
-    /// The control, which gets this in its place.
+    /// The control, which gets this in its place, in a text too: a key can type a text, and a typed letter can move the
+    /// caret or delete. A text acts on what a key press or typing gives; anything else reaches the control only.
     Instead(Intent),
 }
 
