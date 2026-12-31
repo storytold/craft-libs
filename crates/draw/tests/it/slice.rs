@@ -181,11 +181,11 @@ type DeleteCase = (&'static str, SliceMode, Option<usize>, bool, Vec<SliceEvent>
 
 /// With the canvas focused, Delete and Backspace on a stored slice report `Command(Delete)`, on an auto slice nothing,
 /// and with Lock Slices `Refused(Locked)`, in Slice mode as in Select mode, and in each case the app's Delete Layer and
-/// Clear never run. With no slice selected, Slice mode still takes the key and reports nothing; Select mode claims no
-/// delete, so the key is the app's.
+/// Clear never run. With no slice selected, Slice mode still takes the key and reports nothing, locked or not; Select
+/// mode claims no delete, so the key is the app's.
 #[trial]
 fn delete_takes_the_key_for_the_selected_slice() {
-    let cases: [DeleteCase; 9] = [
+    let cases: [DeleteCase; 10] = [
         ("a user slice", SliceMode::Select, Some(1), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
         ("a layer slice", SliceMode::Select, Some(3), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
         ("an auto slice", SliceMode::Select, Some(2), false, vec![]),
@@ -195,6 +195,7 @@ fn delete_takes_the_key_for_the_selected_slice() {
         ("Slice mode, an auto slice", SliceMode::Slice, Some(2), false, vec![]),
         ("Slice mode, a locked slice", SliceMode::Slice, Some(1), true, vec![SliceEvent::Refused(SliceRefusal::Locked)]),
         ("Slice mode, no slice", SliceMode::Slice, None, false, vec![]),
+        ("Slice mode, locked, no slice", SliceMode::Slice, None, true, vec![]),
     ];
     for (name, mode, selected, locked, expected) in cases {
         for (key, app) in [(Key::Delete, AppDelete::DeleteLayer), (Key::Backspace, AppDelete::Clear)] {

@@ -27,8 +27,8 @@ use craft_ui::style::DataColor;
 ///
 /// Delete and Backspace: with no drag running the tool claims them in Slice mode always, and in Select mode with a
 /// slice selected, and always takes a key it claimed, so it never reaches the app's Delete Layer or Clear: a selected
-/// stored slice reports `Command(Delete)`, an auto slice or no selected slice nothing, and Lock Slices
-/// `Refused(Locked)`.
+/// stored slice reports `Command(Delete)`, an auto slice or no selected slice nothing, and Lock Slices with a slice
+/// selected `Refused(Locked)` (with none selected, nothing).
 ///
 /// Colour ([`color`](Self::color)): the slice colour of the dashed preview line; the theme's line colour without one.
 ///
@@ -262,7 +262,9 @@ impl CanvasTool for SliceTool {
         match key {
             ToolKey::Delete { .. } if self.claims() != ToolClaims::NONE => {
                 if self.locked {
-                    self.events.push(SliceEvent::Refused(SliceRefusal::Locked));
+                    if self.selected.is_some() {
+                        self.events.push(SliceEvent::Refused(SliceRefusal::Locked));
+                    }
                 } else if self.items.iter().any(|item| Some(item.number) == self.selected && item.origin.stored()) {
                     self.events.push(SliceEvent::Command(SliceCommand::Delete));
                 }
