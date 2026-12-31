@@ -26,7 +26,7 @@ use craft_wordmodel::props::VAlign;
 use craft_wordmodel::styles::{Style, StyleKind, TablePart};
 use craft_wordmodel::{Blocks, Document, InlineObject, PartKind};
 
-use crate::package::{MAX_VBA_RELATED, VBA_PROJECT_PART, VBA_RELATED, rt, zip_entries};
+use crate::package::{MAX_VBA_RELATED, VBA_PROJECT_PART, VBA_RELATED, rel_is, rt, zip_entries};
 use crate::xml::{self, W};
 use crate::{DocxError, Flavor};
 
@@ -71,6 +71,10 @@ impl PartRels {
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+    /// Whether one of them leads to an alternative format chunk.
+    fn has_chunk(&self) -> bool {
+        self.list.iter().any(|(_, kind, ..)| rel_is(kind, rt::AF_CHUNK))
     }
     pub(crate) fn xml(&self) -> Vec<u8> {
         let mut w = W::new();

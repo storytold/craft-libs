@@ -478,6 +478,13 @@ pub(crate) fn within(bytes: &[u8], limits: craft_xml::Limits) -> bool {
     (elements <= limits.max_elements.min(limits.max_nodes / 2) && elements <= limits.max_attrs_total) || count_within(bytes, limits).is_some()
 }
 
+/// At least as many elements as any parse builds from `bytes`, XML or not, for the cost of one look
+/// at each byte: every element has a `<` that no `/` follows.
+pub(crate) fn elements_at_most(bytes: &[u8]) -> usize {
+    let next = bytes.iter().skip(1).map(Some).chain([None]);
+    bytes.iter().zip(next).filter(|(b, next)| **b == b'<' && *next != Some(&b'/')).count()
+}
+
 /// The number of elements of `bytes`, `None` when a parse within `limits` would refuse them for
 /// their size. Counts what the parser counts for its tree, without building one.
 pub(crate) fn count_within(bytes: &[u8], limits: craft_xml::Limits) -> Option<usize> {
@@ -685,6 +692,10 @@ mod tests {
             let bytes = text.as_bytes();
             let count = parse_counted(bytes, MAX_ELEMENTS).unwrap().1;
             assert_eq!(count_within(bytes, limits(MAX_ELEMENTS)), Some(count), "{text}");
+            assert!(elements_at_most(bytes) >= count, "{text}");
+            let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+            assert_eq!(parse_counted(&utf16, MAX_ELEMENTS).unwrap().1, count, "{text}");
+            assert!(elements_at_most(&utf16) >= count, "{text}");
             // From nothing to more than enough of each: the two agree at every step.
             for n in 0..14 {
                 for (what, tight) in [
@@ -699,6 +710,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// End tags are not elements; without that a text of short runs would look twice its size.
+    #[test]
+    fn end_tags_are_not_estimated_as_elements() {
+        assert_eq!(elements_at_most(b"<a><b>x</b><c/></a>"), 3);
+        assert_eq!(elements_at_most(b"<a><"), 2);
+        assert_eq!(elements_at_most(b""), 0);
     }
 
     #[test]
