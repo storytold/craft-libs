@@ -152,3 +152,26 @@ fn create_requires_the_requested_leaf_to_be_new() {
     assert!(!layout.write.join("missing.txt").exists());
     assert!(fs::symlink_metadata(alias).expect("link remains").is_symlink());
 }
+
+/// A folder that may be searched but not read still lets a file inside it be read, because
+/// looking up a name needs search permission only. Skipped when the process reads every folder
+/// (root), since the permission would not be checked and the case would prove nothing.
+#[test]
+fn a_search_only_folder_still_lets_its_file_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let layout = Layout::new();
+    let locked = layout.read.join("locked");
+    fs::create_dir(&locked).expect("folder");
+    fs::write(locked.join("inside.txt"), "visible").expect("file");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).expect("search-only mode");
+    if fs::read_dir(&locked).is_ok() {
+        eprintln!("skipped: this process can read a folder with mode 0111 (root)");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore mode");
+        return;
+    }
+
+    let opened = layout.confinement().open_read(locked.join("inside.txt"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore mode");
+    assert!(opened.is_ok(), "a search-only folder refused its file: {}", opened.err().map(|e| e.to_string()).unwrap_or_default());
+}

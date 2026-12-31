@@ -65,13 +65,41 @@ mod unix {
         Err(Reason::Link)
     }
 
+    /// Open flags for a directory that is only searched for a name. Searching needs execute
+    /// (search) permission on the directory, not read, so a folder with mode `0111` stays usable.
+    ///
+    /// Linux and FreeBSD use `O_PATH`, which grants no read at all. macOS has no `O_PATH`; its
+    /// `O_SEARCH` is defined as `O_EXEC | O_DIRECTORY` in the pinned libc (0.2.190,
+    /// `src/unix/bsd/apple/mod.rs`), and rustix does not expose `O_EXEC`, so its bit
+    /// (`0x4000_0000`, the same libc file) is written here. Other Unix systems keep a read-only
+    /// open, which needs read permission on the directory; that path is not verified.
+    #[cfg(target_os = "linux")]
+    fn search_only() -> OFlags {
+        OFlags::PATH
+    }
+
+    /// See the Linux definition: `O_PATH` is available on FreeBSD (libc 0.2.190, `freebsd/mod.rs`).
+    #[cfg(target_os = "freebsd")]
+    fn search_only() -> OFlags {
+        OFlags::PATH
+    }
+
+    /// See the parent comment: `O_SEARCH` is `O_EXEC | O_DIRECTORY`, and this directory flag is
+    /// already added by the caller.
+    #[cfg(target_os = "macos")]
+    fn search_only() -> OFlags {
+        OFlags::from_bits_retain(0x4000_0000)
+    }
+
+    /// Other Unix systems: read-only open, unverified for search-only handles.
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]
+    fn search_only() -> OFlags {
+        OFlags::RDONLY
+    }
+
     /// Uses only single-component, no-follow operations while examining an absolute path.
     fn walk(path: &Path, directory: bool) -> Result<Walk, Reason> {
-        #[cfg(target_os = "linux")]
-        let lookup = OFlags::PATH;
-        #[cfg(not(target_os = "linux"))]
-        let lookup = OFlags::RDONLY;
-        let flags = lookup | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let flags = search_only() | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut dir = openat(CWD, "/", flags, Mode::empty()).map_err(io_reason)?;
         let mut parent = PathBuf::from("/");
         let suffix = path.strip_prefix("/").map_err(|_| Reason::OutsideRoots)?;
