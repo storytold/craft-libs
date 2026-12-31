@@ -173,7 +173,7 @@ pub fn level_limits(level_idc: u8) -> Option<LevelLimits> {
 /// limits fit the coded picture, its rate and (in bitrate mode) `kbps`. `None` when none does.
 pub fn lowest_level(width: u32, height: u32, fps_num: u32, fps_den: u32, kbps: Option<u32>) -> Option<u8> {
     let min_cb = 1u32 << LOG2_MIN_CB;
-    params::choose_level(width.div_ceil(min_cb) * min_cb, height.div_ceil(min_cb) * min_cb, fps_num, fps_den, kbps)
+    params::choose_level(width.checked_next_multiple_of(min_cb)?, height.checked_next_multiple_of(min_cb)?, fps_num, fps_den, kbps)
 }
 
 /// Frame-level rate control for [`RateControl::Bitrate`]: a bits ≈ X / Qstep model per picture type
@@ -693,5 +693,7 @@ mod level_tests {
             assert!(limits.max_kbps >= u64::from(kbps.unwrap_or(0)));
         }
         assert_eq!(lowest_level(16_384, 16_384, 30, 1, None), None);
+        // a size that cannot be rounded up to whole coding blocks has no level
+        assert_eq!(lowest_level(u32::MAX, 16, 30, 1, None), None);
     }
 }

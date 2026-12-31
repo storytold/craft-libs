@@ -314,6 +314,9 @@ fn next_probe_q(bit_depth: u8, tried: &[(u8, f64)]) -> Option<u8> {
 /// Why [`Encoder`] cannot take frames of this size: it writes a single tile, which holds at most
 /// 4096 samples a side and 2304 superblocks of 64×64.
 fn over_size(width: u32, height: u32) -> Option<String> {
+    if width == 0 || height == 0 {
+        return Some("empty frame".into());
+    }
     if width > 4096 || height > 4096 {
         return Some(format!("{width}x{height} exceeds the single-tile limit (4096 samples per side)"));
     }
@@ -819,7 +822,7 @@ mod size_tests {
     /// What a caller is told fits is what the encoder takes.
     #[test]
     fn size_fits_says_what_the_encoder_takes() {
-        for (w, h) in [(16, 16), (4096, 2304), (4096, 2368), (4000, 3000), (4098, 64), (5120, 2880)] {
+        for (w, h) in [(0, 0), (0, 64), (16, 16), (4096, 2304), (4096, 2368), (4000, 3000), (4098, 64), (5120, 2880)] {
             assert_eq!(size_fits(w, h), Encoder::new(EncoderConfig::new(w, h, 30, 1)).is_ok(), "{w}x{h}");
         }
     }
