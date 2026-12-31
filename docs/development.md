@@ -106,7 +106,7 @@ What CI covers (.github/workflows). Pushes to `main` and `next` and every pull r
 - `workspace.yml` runs `cargo fmt --check`, clippy and tests for the whole workspace, with and without `--all-features`, on every push and pull request (Linux only on `next`; Linux, Windows and macOS elsewhere). This is the full gate.
 - `ui.yml` is the framework's fast gate: clippy and tests of the seven ui crates (`craft-ui` and the six it re-exports) with and without `--all-features`, their docs, and a wasm check of the facade. It runs on changes under those crates, `craft-ui-macros` and `craft-i18n`.
 - `theme.yml` covers craft-theme and craft-theme-store, and checks that craft-ui's library still builds.
-- `docs.yml` builds the documentation of the workspace.
+- `docs.yml` builds the documentation of the workspace in three jobs. Each documents about a third of the crates, which `scripts/ci-docs-part.sh` picks by name. `scripts/test-split-jobs.py` checks that these jobs and the ones of `pdf.yml` leave nothing out.
 - `formats.yml` covers the shared format crates; `video.yml` covers craft-video.
 - Leaf crates with their own path-filtered workflow: ai-core, atomic, audio, cms, crw, dialogs, doc, docpath, ecproj-format, font-store, i18n, jpeg, keymap, media, menu, pcraft-format, pdf, print, proof, update, vectorcraft-format, web-api, web-host, window.
 - `house-rules.yml` runs the organisation's shared house-rules check.

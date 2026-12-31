@@ -35,6 +35,7 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-property-seeds.py
   python3 scripts/test-git-downloads.py
   python3 scripts/test-workflow-limits.py
+  python3 scripts/test-split-jobs.py
   python3 scripts/test-fetch-test-data.py
   python3 scripts/test-pr-tests.py
   cargo run --locked -q -p craft-design-lint -- time-bounds

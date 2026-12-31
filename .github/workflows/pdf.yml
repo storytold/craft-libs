@@ -60,10 +60,14 @@ jobs:
       - run: cargo test -p craft-pdf --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml --lib -- integration::unicode_writing integration::upstream_compatibility
       - run: cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked
   backends:
-    name: PDF vendored contracts
+    name: PDF vendored contracts (${{ matrix.parts }})
     runs-on: ubuntu-latest
-    # 13 to 25 minutes.
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The parts of the script, each in one job.
+        parts: [hayro, krilla, linesweeper, linesweeper-slow-asserts, kurbo linesweeper-lint]
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
@@ -74,7 +78,11 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-      - run: bash scripts/test-pdf-backends.sh
+      - run: |
+          read -ra parts <<<"$PARTS"
+          bash scripts/test-pdf-backends.sh "${parts[@]}"
+        env:
+          PARTS: ${{ matrix.parts }}
   wasm:
     name: PDF WASM runtime
     runs-on: ubuntu-latest

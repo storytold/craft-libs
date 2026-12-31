@@ -74,7 +74,7 @@ jobs:
         read -ra packages <<<"$selected"
         failed=0
         for check in workspace-concurrency wasm-test-targets workspace-tests test-groups ci-deny-warnings workflow-profiles \
-          property-seeds git-downloads workflow-limits fetch-test-data pr-tests; do
+          property-seeds git-downloads workflow-limits split-jobs fetch-test-data pr-tests; do
           if [ -f "scripts/test-$check.py" ]; then
             python3 "scripts/test-$check.py" || failed=1
           else
