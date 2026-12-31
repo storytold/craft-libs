@@ -130,6 +130,7 @@ fn a_search_finds_a_name_in_the_other_unicode_spelling() {
             assert!(name_matches(&format!("My {name}_01.wav"), &format!("01 {typed}")), "{typed:?} finds {name:?}");
         }
     }
+    assert!(name_matches("\u{301}clip.wav", "\u{301}clip.wav"), "a name that starts with a combining mark");
     for name in [hangul.0, hangul.1] {
         assert!(!name_matches(name, "\u{d558}"), "a syllable without its last consonant is another one: {name:?}");
     }

@@ -355,7 +355,8 @@ impl Folded {
                 at += 1;
                 if k == n.len() {
                     let (start, end) = (at - k, at);
-                    if !starts_mark(start) && !starts_mark(end) {
+                    // A mark at the very start of the text follows no letter.
+                    if (start == 0 || !starts_mark(start)) && !starts_mark(end) {
                         k = 0;
                         return Some(self.source_range(start..end));
                     }
