@@ -5077,17 +5077,19 @@ fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
     assert!(travel[0] * travel[1] < 0.0, "Invert Wheel Zoom turns the tool's share the other way: {travel:?}");
 
     // With a view the wheel zooms the view and the middle button pans it; neither reaches the tool.
-    let (mut fixture, tool, view, _) = orbit_rig(true, false, MiddlePress::Canvas);
-    let before = view.get();
-    let at = before.rect.center();
-    fixture.frame(vec![pointer::moved(at)]);
-    fixture.frame(vec![pointer::wheel_lines(1.0)]);
-    let zoomed = view.get();
-    assert!(zoomed.zoom != before.zoom, "the wheel zooms the view: {before:?} -> {zoomed:?}");
-    middle_drag(&mut fixture, at, BY);
-    assert!(view.get().center != zoomed.center, "the middle drag pans the view");
-    let tool = tool.borrow();
-    assert!(tool.wheels.is_empty() && tool.presses.is_empty(), "the tool got neither: {:?} {:?}", tool.wheels, tool.presses);
+    for middle in [MiddlePress::Canvas, MiddlePress::CanvasOverControls] {
+        let (mut fixture, tool, view, _) = orbit_rig(true, false, middle);
+        let before = view.get();
+        let at = before.rect.center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::wheel_lines(1.0)]);
+        let zoomed = view.get();
+        assert!(zoomed.zoom != before.zoom, "{middle:?}: the wheel zooms the view: {before:?} -> {zoomed:?}");
+        middle_drag(&mut fixture, at, BY);
+        assert!(view.get().center != zoomed.center, "{middle:?}: the middle drag pans the view");
+        let tool = tool.borrow();
+        assert!(tool.wheels.is_empty() && tool.presses.is_empty(), "{middle:?}: the tool got neither: {:?} {:?}", tool.wheels, tool.presses);
+    }
 }
 
 /// A canvas with a view whose navigation leaves the middle button to its tool (`MiddlePress::Tool`: TextureCraft's 2D

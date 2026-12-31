@@ -4677,6 +4677,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Profiles::export` returned an error for the same case and now returns `Ok`.
 - So does `write_connection`: the error made an app stop its agent server after the connection file was published.
 
+### craft-ui-canvas: a middle drag can pan over controls
+
+- `MiddlePress::CanvasOverControls`: a middle drag also pans the view where it begins on a control over the artwork that
+  would hold the press, such as a guide. For an app whose controls there do nothing with the middle button. A drag of
+  another button under way still keeps the view still, scroll bars keep the press, and a middle-button autoscroll is
+  unchanged. The default, `MiddlePress::Canvas`, is as before.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
