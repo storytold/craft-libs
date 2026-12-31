@@ -23,6 +23,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Arrangement`: re-export of `craft_behavior::arrangement::Arrangement`.
 - `craft_behavior::Arrows`: `pub enum Arrows { All, Horizontal, Vertical, None }`. Which arrow keys a roving group moves its lead with.
 - `craft_behavior::Axis`: re-export of `craft_behavior::flow::Axis`.
+- `craft_behavior::BlockExtent`: re-export of `craft_behavior::row_plan::BlockExtent`.
 - `craft_behavior::BuiltRows`: re-export of `craft_behavior::list_window::BuiltRows`.
 - `craft_behavior::Buttons`: re-export of `craft_behavior::press::Buttons`.
 - `craft_behavior::CancelReason`: re-export of `craft_behavior::value::CancelReason`.
@@ -57,6 +58,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::ColumnKey`: re-export of `craft_behavior::columns::ColumnKey`.
 - `craft_behavior::ColumnWidth`: re-export of `craft_behavior::columns::ColumnWidth`.
 - `craft_behavior::CommandFlags`: re-export of `craft_behavior::command::CommandFlags`.
+- `craft_behavior::ContentHash`: re-export of `craft_behavior::row_plan::ContentHash`.
 - `craft_behavior::ControlMetrics`: re-export of `craft_behavior::sizing::ControlMetrics`.
 - `craft_behavior::CopyKeys`: re-export of `craft_behavior::keys::CopyKeys`.
 - `craft_behavior::CountMark`: re-export of `craft_behavior::cursor::CountMark`.
@@ -84,10 +86,15 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Ended`: re-export of `craft_behavior::typing::Ended`.
 - `craft_behavior::EscapeRule`: re-export of `craft_behavior::typing::EscapeRule`.
 - `craft_behavior::Escaped`: re-export of `craft_behavior::typing::Escaped`.
+- `craft_behavior::ExtentCache`: re-export of `craft_behavior::extent_cache::ExtentCache`.
+- `craft_behavior::ExtentCacheError`: re-export of `craft_behavior::extent_cache::ExtentCacheError`.
 - `craft_behavior::ExtentIndex`: re-export of `craft_behavior::extent_index::ExtentIndex`.
+- `craft_behavior::ExtentKey`: re-export of `craft_behavior::extent_cache::ExtentKey`.
 - `craft_behavior::ExtentLayout`: re-export of `craft_behavior::extent_layout::ExtentLayout`.
 - `craft_behavior::FRAME_STEP_MAX`: re-export of `craft_behavior::frame_step::FRAME_STEP_MAX`.
+- `craft_behavior::FixedPart`: re-export of `craft_behavior::row_plan::FixedPart`.
 - `craft_behavior::Flow`: re-export of `craft_behavior::flow::Flow`.
+- `craft_behavior::FlowItem`: re-export of `craft_behavior::row_plan::FlowItem`.
 - `craft_behavior::FreeLayout`: re-export of `craft_behavior::item_layout::FreeLayout`.
 - `craft_behavior::GESTURE_GAP`: re-export of `craft_behavior::wheel::GESTURE_GAP`.
 - `craft_behavior::Gesture`: re-export of `craft_behavior::value::Gesture`.
@@ -120,9 +127,11 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::ListWindow`: re-export of `craft_behavior::list_window::ListWindow`.
 - `craft_behavior::MarqueeMode`: re-export of `craft_behavior::item_marquee::MarqueeMode`.
 - `craft_behavior::MarqueeSelect`: re-export of `craft_behavior::item_marquee::MarqueeSelect`.
+- `craft_behavior::MeasureId`: re-export of `craft_behavior::row_plan::MeasureId`.
 - `craft_behavior::MeasureResult`: re-export of `craft_behavior::list_window::MeasureResult`.
 - `craft_behavior::MeasureWork`: re-export of `craft_behavior::list_window::MeasureWork`.
 - `craft_behavior::Measurement`: re-export of `craft_behavior::list_window::Measurement`.
+- `craft_behavior::MemoryExtentCache`: re-export of `craft_behavior::extent_cache::MemoryExtentCache`.
 - `craft_behavior::Metrics`: re-export of `craft_behavior::sizing::Metrics`.
 - `craft_behavior::MiddleButton`: re-export of `craft_behavior::middle_scroll::MiddleButton`.
 - `craft_behavior::MiddleScroll`: re-export of `craft_behavior::middle_scroll::MiddleScroll`.
@@ -181,6 +190,9 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `pub fn holds_cell(&self, at: usize, column: u32) -> bool`. Whether the cell at row position `at` and column position `column` is selected.
   - `pub fn rows(&self) -> Vec<usize>`. The positions of the rows that have a selected cell, ascending.
 - `craft_behavior::PlainText`: re-export of `craft_behavior::codec::PlainText`.
+- `craft_behavior::PlanBlock`: re-export of `craft_behavior::row_plan::PlanBlock`.
+- `craft_behavior::PlanExtent`: re-export of `craft_behavior::row_plan::PlanExtent`.
+- `craft_behavior::PlanMemo`: re-export of `craft_behavior::row_plan::PlanMemo`.
 - `craft_behavior::Playback`: re-export of `craft_behavior::motion::Playback`.
 - `craft_behavior::PointerButton`: re-export of `craft_behavior::press::PointerButton`.
 - `craft_behavior::PointerEvent`: re-export of `craft_behavior::press::PointerEvent`.
@@ -227,6 +239,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::RowAt`: re-export of `craft_behavior::selection::RowAt`.
 - `craft_behavior::RowEntry`: re-export of `craft_behavior::list_window::RowEntry`.
 - `craft_behavior::RowGap`: re-export of `craft_behavior::list_window::RowGap`.
+- `craft_behavior::RowPlan`: re-export of `craft_behavior::row_plan::RowPlan`.
 - `craft_behavior::RulerUnits`: `pub struct RulerUnits { pub per_doc: f64, pub ticks: Ticks, pub labels: TickLabels }`. The ruler unit of one document axis: its size, its ticks and how it labels them.
   - `pub const fn new(per_doc: f64, ticks: Ticks) -> Self`. Ruler units of `per_doc` per document unit, spaced by `ticks`, labelled as [`TickLabels::Distance`].
   - `pub const fn with_labels(mut self, labels: TickLabels) -> Self`. The units with their ticks written as `labels`.
@@ -253,7 +266,12 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::SpanLayout`: re-export of `craft_behavior::item_layout::SpanLayout`.
 - `craft_behavior::SpatialLayout`: re-export of `craft_behavior::spatial_layout::SpatialLayout`.
 - `craft_behavior::SurroundingUnit`: re-export of `craft_behavior::editor::SurroundingUnit`.
+- `craft_behavior::TextExtent`: re-export of `craft_behavior::row_plan::TextExtent`.
+- `craft_behavior::TextMeasure`: re-export of `craft_behavior::row_plan::TextMeasure`.
 - `craft_behavior::TextPos`: re-export of `craft_behavior::intent::TextPos`.
+- `craft_behavior::TextSpan`: re-export of `craft_behavior::row_plan::TextSpan`.
+- `craft_behavior::TextSpec`: re-export of `craft_behavior::row_plan::TextSpec`.
+- `craft_behavior::TextWrap`: re-export of `craft_behavior::row_plan::TextWrap`.
 - `craft_behavior::ThumbEnd`: re-export of `craft_behavior::scroll::ThumbEnd`.
 - `craft_behavior::TickLabels`: `pub enum TickLabels { Distance, Signed }`. How a ruler writes the number at a labelled tick.
 - `craft_behavior::Ticks`: `pub enum Ticks { Decimal { whole: bool }, Custom(fn(f64) -> (f64, u32)) }`. How a ruler divides its unit at a zoom.
@@ -308,6 +326,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::role_violations`: re-export of `craft_behavior::role_rule::role_violations`.
 - `craft_behavior::same_in_f32`: re-export of `craft_behavior::value::same_in_f32`.
 - `craft_behavior::same_in_f32_at`: re-export of `craft_behavior::value::same_in_f32_at`.
+- `craft_behavior::stable_id`: re-export of `craft_behavior::extent_cache::stable_id`.
 - `craft_behavior::sub_row_cells`: re-export of `craft_behavior::columns::sub_row_cells`.
 - `craft_behavior::wheel_step`: `pub fn wheel_step(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool) -> StepResult`. Maps a wheel share to the new value of a single-value control: one `notch` per whole wheel line the share carries ([`Wheel::lines`]), and one for a share of points or pages, up for positive scroll.
 - `craft_behavior::wrap_value`: re-export of `craft_behavior::value_drag::wrap_value`.
@@ -845,6 +864,25 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
 When a component's remembered state is due for eviction.
 
 - `craft_behavior::eviction::owner_due`: `pub fn owner_due(last_pass: u64, last_at: f64, pass_now: u64, now: f64, viewport_live: bool) -> bool`. Whether the owner last registered at pass `last_pass` and time `last_at` is due: both the pass count and the time limit have run out.
+
+## `craft_behavior::extent_cache`
+
+`ExtentCache`: extents of rows kept by what the row shows and how it was laid out, so a list that opens again needs to measure nothing.
+
+- `craft_behavior::extent_cache::ExtentCache`: `pub trait ExtentCache`. Where extents are kept between uses of a row.
+  - `fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32>`. The extent kept for `content` laid out by `key`.
+  - `fn put(&mut self, content: ContentHash, key: &ExtentKey, extent: f32)`. Keeps `extent`.
+- `craft_behavior::extent_cache::ExtentCacheError`: `pub enum ExtentCacheError { NotExtentCache, UnsupportedVersion(u16), Damaged }`. Why bytes are no saved cache.
+- `craft_behavior::extent_cache::ExtentKey`: `pub struct ExtentKey { pub width_px: u32, pub scale_bits: u32, pub measure: MeasureId, pub mode: u64, pub language: u64, pub version: u32 }`. How a row was laid out: all that changes its extent besides its content.
+  - `pub fn new(width: f32, pixels_per_point: f32, measure: MeasureId) -> Self`. The key of rows in a room of `width` points on a screen of `pixels_per_point`, with 0 for the numbers of the caller.
+  - `pub fn width(&self) -> f32`. The width in points to lay rows out in.
+- `craft_behavior::extent_cache::MemoryExtentCache`: `pub struct MemoryExtentCache`. An [`ExtentCache`] in memory, bounded: it holds the rows of a few keys, and forgets the key used longest ago when another comes, so a window that goes back to a width it had finds its extents.
+  - `pub fn new(rows: usize, keys: usize) -> Self`. An empty cache for `keys` keys (at least 1) of `rows` rows each (at least 2).
+  - `pub fn len(&self) -> usize`. The number of extents kept.
+  - `pub fn is_empty(&self) -> bool`. Whether nothing is kept.
+  - `pub fn to_bytes(&self) -> Vec<u8>`. The saved form, described [above](self).
+  - `pub fn from_bytes(bytes: &[u8], rows: usize, keys: usize) -> Result<Self, ExtentCacheError>`. The cache saved as `bytes`, with the bounds of [`new`]: of a larger one the keys and rows used last are taken.
+- `craft_behavior::extent_cache::stable_id`: `pub fn stable_id<P: AsRef<[u8]>>(parts: impl IntoIterator<Item = P>) -> u64`. A number that stands for `parts`, the same in every run and on every platform: for a [`MeasureId`] or a field of an [`ExtentKey`] made from names, versions and font data.
 
 ## `craft_behavior::extent_index`
 
@@ -1973,6 +2011,39 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 - `craft_behavior::role_rule::is_selectable`: `pub fn is_selectable(role: Role) -> bool`. Roles that are selected or not: a node of one always carries a selected state.
 - `craft_behavior::role_rule::role_violations`: `pub fn role_violations(rule: &RoleRule<'_>) -> Vec<&'static str>`. The rules `rule` breaks, each as a short phrase.
 
+## `craft_behavior::row_plan`
+
+`RowPlan`: what a row of a list shows as plain data, from which both its extent and its painting come.
+
+- `craft_behavior::row_plan::BlockExtent`: `pub struct BlockExtent { pub top: f32, pub start: f32, pub extent: f32, pub width: f32, pub room: f32, pub lines: u32, pub cut: Option<f32>, pub children: Vec<BlockExtent> }`. The place of one block, counted from the top and the start edge of what it lies in: the row, or the block around it.
+- `craft_behavior::row_plan::ContentHash`: `pub struct ContentHash(pub u128)`. The hash of what decides the extent of a [`RowPlan`].
+- `craft_behavior::row_plan::FixedPart`: `pub struct FixedPart { pub extent: f32, pub part: PartRef }`. Something of a height known without measuring.
+- `craft_behavior::row_plan::FlowItem`: `pub struct FlowItem { pub size: Vec2, pub part: PartRef }`. One item of a [`PlanBlock::Flow`].
+- `craft_behavior::row_plan::MAX_PLAN_DEPTH`: `pub const MAX_PLAN_DEPTH: usize`. How deep cards and clamps can lie in each other.
+- `craft_behavior::row_plan::MeasureId`: `pub struct MeasureId(pub u64)`. Stands for all that a [`TextMeasure`] measures with.
+- `craft_behavior::row_plan::PlanBlock`: `pub enum PlanBlock { Text(TextSpec), Gap(f32), Fixed(FixedPart), Flow { items: Vec<FlowItem>, gap: f32, line_gap: f32 }, Card { inset: Insets, max_width: Option<f32>, blocks: Vec<PlanBlock> }, Media { size: Vec2, max: Vec2, part: PartRef }, Clamp { max_extent: f32, more: FixedPart, blocks: Vec<PlanBlock> } }`. One block of a [`RowPlan`].
+- `craft_behavior::row_plan::PlanExtent`: `pub struct PlanExtent { pub extent: f32, pub width: f32, pub blocks: Vec<BlockExtent> }`. The extent of a [`RowPlan`] in one width, and the place of every block.
+  - `pub fn split(&self, max_extent: f32) -> Vec<Range<usize>>`. Cuts the row into runs of blocks, each at most `max_extent` high, but for a block that is higher itself, which is alone.
+- `craft_behavior::row_plan::PlanMemo`: `pub struct PlanMemo`. The texts of one row as measured last ([`RowPlan::extent`]).
+- `craft_behavior::row_plan::RowPlan`: `pub struct RowPlan { pub blocks: Vec<PlanBlock> }`. What a row shows, from top to bottom.
+  - `pub const fn new(blocks: Vec<PlanBlock>) -> Self`. A plan of `blocks`.
+  - `pub fn extent(&self, width: f32, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> PlanExtent`. The extent of the row in a room of `width`, and the place of every block.
+  - `pub fn content_hash(&self) -> ContentHash`. The hash of all that decides the extent, for an [`ExtentCache`](crate::ExtentCache).
+- `craft_behavior::row_plan::TextExtent`: `pub struct TextExtent { pub size: Vec2, pub lines: u32 }`. The size of a laid out text.
+- `craft_behavior::row_plan::TextMeasure`: `pub trait TextMeasure`. Measures the texts of a [`RowPlan`].
+  - `fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent`. The size of `text` in lines at most `width` wide, which is what is left after its indent and its greatest width.
+  - `fn line_height(&self, text: &TextSpec) -> Option<f32>`. The height of each line of `text` where all have the same one and no layout is needed to know it, else `None`.
+  - `fn identity(&self) -> MeasureId`. Stands for all that changes a measured size besides the text and the width: the fonts, the order they stand in for each other, the sizes of the theme's type roles, the scale of the screen, the text engine's version.
+- `craft_behavior::row_plan::TextSpan`: `pub struct TextSpan { pub text: String, pub strong: bool, pub italic: bool, pub mono: bool, pub role_size: bool, pub tabular: bool, pub paint: u32 }`. One styled stretch of a [`TextSpec`].
+  - `pub fn new(text: impl Into<String>) -> Self`. A plain span.
+- `craft_behavior::row_plan::TextSpec`: `pub struct TextSpec { pub spans: Vec<TextSpan>, pub role: TypeRole, pub scale: f32, pub wrap: TextWrap, pub line_height: Option<f32>, pub indent: f32, pub max_width: Option<f32>, pub ltr: bool }`. A text of a [`RowPlan`]: all that decides how it is laid out, and nothing of how it is coloured.
+  - `pub fn new(text: impl Into<String>) -> Self`. A wrapped text of one plain span in the body role.
+  - `pub const fn spans(spans: Vec<TextSpan>) -> Self`. A wrapped text of `spans` in the body role.
+  - `pub const fn role(mut self, role: TypeRole) -> Self`. Sets the type role.
+  - `pub const fn wrap(mut self, wrap: TextWrap) -> Self`. Sets how the text fits its room.
+  - `pub const fn line_height(mut self, height: f32) -> Self`. Sets the height of every line.
+- `craft_behavior::row_plan::TextWrap`: `pub enum TextWrap { Wrap, Line, Elide, Clamp(u8) }`. How a [`TextSpec`] fits its room.
+
 ## `craft_behavior::scroll`
 
 Scroll positions and the range a scroll part shows.
@@ -2094,6 +2165,8 @@ A reusable spatial row layout.
 
 Helpers for the tests of code that builds on this crate.
 
+- `craft_behavior::testing::MonospaceMeasure`: `pub struct MonospaceMeasure { pub char_width: f32, pub line_height: f32, pub calls: usize, pub id: MeasureId }`. A [`TextMeasure`] without fonts: every character is as wide as every other, and a line breaks after any of them.
+  - `pub const fn new(char_width: f32, line_height: f32) -> Self`. A measure of characters `char_width` wide in lines `line_height` high.
 - `craft_behavior::testing::moved_rows`: `pub fn moved_rows<K: Clone + Eq + Hash>(before: &BuiltRows<K>, after: &BuiltRows<K>, area: Range<f64>) -> Vec<K>`. The rows that moved although a [`ListWindow`](crate::ListWindow) promises they do not, by the windows painted `before` and `after` changes of the list that the person did not make: what a collection drawn from one checks. `area` is the part of the view between the insets `before`, from the view's top edge.
 
 ## `craft_behavior::typing`

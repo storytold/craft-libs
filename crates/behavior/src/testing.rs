@@ -1,9 +1,61 @@
 //! Helpers for the tests of code that builds on this crate.
 
 use crate::list_window::{BuiltRows, PlacedRow};
+use crate::row_plan::{MeasureId, TextExtent, TextMeasure, TextSpec, TextWrap};
+use emath::vec2;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
+
+/// A [`TextMeasure`] without fonts: every character is as wide as every other, and a line breaks after any of them. The role
+/// and the style of a span change nothing; the scale of a text makes its characters wider and its lines higher.
+#[derive(Clone, Debug)]
+pub struct MonospaceMeasure {
+    /// The width of a character.
+    pub char_width: f32,
+    /// The height of a line of a text that sets none.
+    pub line_height: f32,
+    /// How many texts were measured so far.
+    pub calls: usize,
+    /// What [`TextMeasure::identity`] gives.
+    pub id: MeasureId,
+}
+
+impl MonospaceMeasure {
+    /// A measure of characters `char_width` wide in lines `line_height` high.
+    pub const fn new(char_width: f32, line_height: f32) -> Self {
+        MonospaceMeasure { char_width, line_height, calls: 0, id: MeasureId(0) }
+    }
+}
+
+impl TextMeasure for MonospaceMeasure {
+    fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent {
+        self.calls += 1;
+        let whole: String = text.spans.iter().map(|span| span.text.as_str()).collect();
+        let char_width = self.char_width * text.scale;
+        let (room, most_lines) = match text.wrap {
+            TextWrap::Wrap => (width, usize::MAX),
+            TextWrap::Clamp(lines) => (width, usize::from(lines.max(1))),
+            TextWrap::Elide => (width, 1),
+            TextWrap::Line => (f32::INFINITY, usize::MAX),
+        };
+        // A cast holds the number within its range.
+        let to_a_line = ((room / char_width).floor() as usize).max(1);
+        let (mut lines, mut longest) = (0_usize, 0);
+        for paragraph in whole.split('\n') {
+            let characters = paragraph.chars().count();
+            lines += characters.div_ceil(to_a_line).max(1);
+            longest = longest.max(characters.min(to_a_line));
+        }
+        let lines = lines.min(most_lines);
+        let line = TextMeasure::line_height(self, text).unwrap_or(self.line_height * text.scale);
+        TextExtent { size: vec2(longest as f32 * char_width, lines as f32 * line), lines: u32::try_from(lines).unwrap_or(u32::MAX) }
+    }
+
+    fn identity(&self) -> MeasureId {
+        self.id
+    }
+}
 
 /// The rows that moved although a [`ListWindow`](crate::ListWindow) promises they do not, by the windows painted `before`
 /// and `after` changes of the list that the person did not make: what a collection drawn from one checks. `area` is the part

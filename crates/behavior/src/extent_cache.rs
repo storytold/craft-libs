@@ -1,0 +1,315 @@
+//! `ExtentCache`: extents of rows kept by what the row shows and how it was laid out, so a list that opens again needs to
+//! measure nothing.
+//!
+//! # Saved form, version 1
+//!
+//! [`MemoryExtentCache::to_bytes`] and [`from_bytes`](MemoryExtentCache::from_bytes) turn a cache into bytes and back;
+//! reading and writing a file is the caller's. All numbers are little-endian.
+//!
+//! | Size | Field |
+//! |---|---|
+//! | 8 | Magic `CRFTEXTC` |
+//! | 2 | Version, 1 |
+//! | 4 | Number of keys |
+//! | … | The keys, the one used last first |
+//! | 16 | Checksum of all bytes before it: 128-bit FNV-1a. It catches damage, not forgery |
+//!
+//! Each key is its `width_px` (4 bytes), `scale_bits` (4), `measure` (8), `mode` (8), `language` (8), `version` (4), the
+//! number of its rows (4), and for each row its content hash (16) and its extent (4, `f32`, from 0 to 2^40).
+//!
+//! A saved cache can be lost at any time: at any error start with an empty one.
+
+use crate::extent_index::MAX_EXTENT;
+use crate::row_plan::{ContentHash, MeasureId};
+use crate::stable_hash::StableHash;
+use std::collections::HashMap;
+use std::fmt;
+
+const MAGIC: [u8; 8] = *b"CRFTEXTC";
+const VERSION: u16 = 1;
+const CHECKSUM: usize = 16;
+/// The bytes of a key without its rows.
+const KEY_BYTES: usize = 40;
+const ROW_BYTES: usize = 20;
+
+/// How a row was laid out: all that changes its extent besides its content. If any of it changes, every extent does, so a
+/// cache drops extents by the key and not one by one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ExtentKey {
+    /// The width of the row in whole pixels of the screen. Lay rows out at [`width`](Self::width), which is this width in
+    /// points, or two widths that share a key could break a line at different words.
+    pub width_px: u32,
+    /// The pixels to a point, as the bits of an `f32`.
+    pub scale_bits: u32,
+    /// The fonts and all else the texts are measured with.
+    pub measure: MeasureId,
+    /// The caller's number for one of several ways to lay a row out: a compact view.
+    pub mode: u64,
+    /// The language of the texts that the app itself puts into rows, where they are not in the content.
+    pub language: u64,
+    /// The version of the caller's code that makes plans from its data. Raise it where a row of the same content hash is to
+    /// be painted at another height.
+    pub version: u32,
+}
+
+impl ExtentKey {
+    /// The key of rows in a room of `width` points on a screen of `pixels_per_point`, with 0 for the numbers of the caller.
+    ///
+    /// The width is cut to whole pixels, so a row never reaches past the room. A width less than 1/16 of a pixel below a
+    /// whole one counts as that, as the difference is of rounding. A width that is negative or not a number counts as 0, and
+    /// a scale that is not above 0 as 1.
+    pub fn new(width: f32, pixels_per_point: f32, measure: MeasureId) -> Self {
+        let scale = if pixels_per_point > 0.0 && pixels_per_point.is_finite() { pixels_per_point } else { 1.0 };
+        // A cast to a whole number holds it within its range and takes what is not a number for 0.
+        let width_px = (f64::from(width) * f64::from(scale) + 1.0 / 16.0).floor() as u32;
+        ExtentKey { width_px, scale_bits: scale.to_bits(), measure, mode: 0, language: 0, version: 0 }
+    }
+
+    /// The width in points to lay rows out in.
+    pub fn width(&self) -> f32 {
+        let scale = f64::from(f32::from_bits(self.scale_bits));
+        let width = f64::from(self.width_px) / scale;
+        if width.is_finite() && width > 0.0 { width as f32 } else { 0.0 }
+    }
+}
+
+/// A number that stands for `parts`, the same in every run and on every platform: for a [`MeasureId`] or a field of an
+/// [`ExtentKey`] made from names, versions and font data.
+pub fn stable_id<P: AsRef<[u8]>>(parts: impl IntoIterator<Item = P>) -> u64 {
+    let mut hash = StableHash::new();
+    for part in parts {
+        hash.part(part.as_ref());
+    }
+    let hash = hash.finish();
+    (hash >> 64) as u64 ^ hash as u64
+}
+
+/// Where extents are kept between uses of a row. An extent under `content` and `key` stays right for ever, so a cache may
+/// forget but never has to be told of a change.
+pub trait ExtentCache {
+    /// The extent kept for `content` laid out by `key`.
+    fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32>;
+
+    /// Keeps `extent`. Leave out rows that are still changing: each of their states is content of its own.
+    fn put(&mut self, content: ContentHash, key: &ExtentKey, extent: f32);
+}
+
+/// An [`ExtentCache`] in memory, bounded: it holds the rows of a few keys, and forgets the key used longest ago when another
+/// comes, so a window that goes back to a width it had finds its extents.
+#[derive(Clone, Debug)]
+pub struct MemoryExtentCache {
+    /// The key used last at the end.
+    tables: Vec<Table>,
+    rows: usize,
+    keys: usize,
+}
+
+/// The extents under one key in two halves: when `recent` is full it takes the place of `older`, which is dropped, and a row
+/// that is used moves to `recent`. So the rows used last stay, without a list of when each was used.
+#[derive(Clone, Debug)]
+struct Table {
+    key: ExtentKey,
+    recent: HashMap<ContentHash, f32>,
+    older: HashMap<ContentHash, f32>,
+}
+
+impl Table {
+    fn new(key: ExtentKey) -> Self {
+        Table { key, recent: HashMap::new(), older: HashMap::new() }
+    }
+
+    fn put(&mut self, content: ContentHash, extent: f32, half: usize) {
+        self.older.remove(&content);
+        if self.recent.len() >= half && !self.recent.contains_key(&content) {
+            self.older = std::mem::take(&mut self.recent);
+        }
+        self.recent.insert(content, extent);
+    }
+}
+
+impl MemoryExtentCache {
+    /// An empty cache for `keys` keys (at least 1) of `rows` rows each (at least 2). A row takes about 50 bytes. Of the rows
+    /// under one key at least the half used last stay.
+    pub fn new(rows: usize, keys: usize) -> Self {
+        MemoryExtentCache { tables: Vec::new(), rows: rows.max(2), keys: keys.max(1) }
+    }
+
+    /// The number of extents kept.
+    pub fn len(&self) -> usize {
+        self.tables.iter().map(|table| table.recent.len() + table.older.len()).sum()
+    }
+
+    /// Whether nothing is kept.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The table of `key`, which is now the one used last.
+    fn table(&mut self, key: &ExtentKey) -> Option<&mut Table> {
+        let at = self.tables.iter().rposition(|table| table.key == *key)?;
+        if let Some(later) = self.tables.get_mut(at..) {
+            later.rotate_left(1);
+        }
+        self.tables.last_mut()
+    }
+
+    /// The saved form, described [above](self). Two caches of the same content used in the same order give the same bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(14 + CHECKSUM + self.tables.len() * KEY_BYTES + self.len() * ROW_BYTES);
+        bytes.extend(MAGIC);
+        bytes.extend(VERSION.to_le_bytes());
+        bytes.extend((self.tables.len() as u32).to_le_bytes());
+        for Table { key, recent, older } in self.tables.iter().rev() {
+            bytes.extend(key.width_px.to_le_bytes());
+            bytes.extend(key.scale_bits.to_le_bytes());
+            bytes.extend(key.measure.0.to_le_bytes());
+            bytes.extend(key.mode.to_le_bytes());
+            bytes.extend(key.language.to_le_bytes());
+            bytes.extend(key.version.to_le_bytes());
+            bytes.extend(((recent.len() + older.len()) as u32).to_le_bytes());
+            for half in [recent, older] {
+                let mut rows: Vec<_> = half.iter().collect();
+                rows.sort_unstable_by_key(|(content, _)| **content);
+                for (content, extent) in rows {
+                    bytes.extend(content.0.to_le_bytes());
+                    bytes.extend(extent.to_le_bytes());
+                }
+            }
+        }
+        let sum = checksum(&bytes);
+        bytes.extend(sum);
+        bytes
+    }
+
+    /// The cache saved as `bytes`, with the bounds of [`new`](Self::new): of a larger one the keys and rows used last are
+    /// taken. Any bytes are safe to give. What is allocated is bounded by the length of `bytes` and by `rows` and `keys`,
+    /// whatever counts the bytes state.
+    pub fn from_bytes(bytes: &[u8], rows: usize, keys: usize) -> Result<Self, ExtentCacheError> {
+        let mut read = Bytes(bytes);
+        if read.take::<8>() != Ok(MAGIC) {
+            return Err(ExtentCacheError::NotExtentCache);
+        }
+        let version = u16::from_le_bytes(read.take()?);
+        if version != VERSION {
+            return Err(ExtentCacheError::UnsupportedVersion(version));
+        }
+        let (body, sum) = bytes.split_last_chunk::<CHECKSUM>().ok_or(ExtentCacheError::Damaged)?;
+        if checksum(body) != *sum {
+            return Err(ExtentCacheError::Damaged);
+        }
+        let mut read = Bytes(body.get(10..).ok_or(ExtentCacheError::Damaged)?);
+        let mut cache = Self::new(rows, keys);
+        for _ in 0..read.count()? {
+            let table = Self::read_table(&mut read, cache.rows)?;
+            if cache.tables.iter().any(|other| other.key == table.key) {
+                return Err(ExtentCacheError::Damaged);
+            }
+            if cache.tables.len() < cache.keys {
+                cache.tables.push(table);
+            }
+        }
+        cache.tables.reverse();
+        if read.0.is_empty() { Ok(cache) } else { Err(ExtentCacheError::Damaged) }
+    }
+
+    fn read_table(read: &mut Bytes<'_>, most: usize) -> Result<Table, ExtentCacheError> {
+        let mut table = Table::new(ExtentKey {
+            width_px: u32::from_le_bytes(read.take()?),
+            scale_bits: u32::from_le_bytes(read.take()?),
+            measure: MeasureId(u64::from_le_bytes(read.take()?)),
+            mode: u64::from_le_bytes(read.take()?),
+            language: u64::from_le_bytes(read.take()?),
+            version: u32::from_le_bytes(read.take()?),
+        });
+        for at in 0..read.count()? {
+            let content = ContentHash(u128::from_le_bytes(read.take()?));
+            let extent = f32::from_le_bytes(read.take()?);
+            if !(0.0..=MAX_EXTENT).contains(&extent) || table.recent.contains_key(&content) || table.older.contains_key(&content) {
+                return Err(ExtentCacheError::Damaged);
+            }
+            if at < most / 2 {
+                table.recent.insert(content, extent);
+            } else if at < most / 2 * 2 {
+                table.older.insert(content, extent);
+            }
+        }
+        Ok(table)
+    }
+}
+
+impl ExtentCache for MemoryExtentCache {
+    fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32> {
+        let half = self.rows / 2;
+        let table = self.table(key)?;
+        if let Some(extent) = table.recent.get(&content) {
+            return Some(*extent);
+        }
+        let extent = *table.older.get(&content)?;
+        table.put(content, extent, half);
+        Some(extent)
+    }
+
+    /// An extent that is not a height a row can have is not kept.
+    fn put(&mut self, content: ContentHash, key: &ExtentKey, extent: f32) {
+        if !(0.0..=MAX_EXTENT).contains(&extent) {
+            return;
+        }
+        let half = self.rows / 2;
+        if let Some(table) = self.table(key) {
+            table.put(content, extent, half);
+            return;
+        }
+        if self.tables.len() >= self.keys {
+            self.tables.remove(0);
+        }
+        let mut table = Table::new(*key);
+        table.put(content, extent, half);
+        self.tables.push(table);
+    }
+}
+
+/// Why bytes are no saved cache. Start with an empty one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExtentCacheError {
+    /// The bytes are something else.
+    NotExtentCache,
+    /// The bytes are of a version of the form that this one does not read.
+    UnsupportedVersion(u16),
+    /// The bytes are cut short or changed.
+    Damaged,
+}
+
+impl fmt::Display for ExtentCacheError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExtentCacheError::NotExtentCache => f.write_str("not a saved extent cache"),
+            ExtentCacheError::UnsupportedVersion(version) => write!(f, "extent cache version {version} is not supported"),
+            ExtentCacheError::Damaged => f.write_str("the saved extent cache is damaged"),
+        }
+    }
+}
+
+impl std::error::Error for ExtentCacheError {}
+
+fn checksum(bytes: &[u8]) -> [u8; CHECKSUM] {
+    let mut hash = StableHash::new();
+    hash.bytes(bytes);
+    hash.finish().to_le_bytes()
+}
+
+/// The bytes not read yet.
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], ExtentCacheError> {
+        let (taken, rest) = self.0.split_first_chunk::<N>().ok_or(ExtentCacheError::Damaged)?;
+        self.0 = rest;
+        Ok(*taken)
+    }
+
+    fn count(&mut self) -> Result<usize, ExtentCacheError> {
+        self.take().map(|count| u32::from_le_bytes(count) as usize)
+    }
+}

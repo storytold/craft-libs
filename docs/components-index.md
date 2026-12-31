@@ -291,6 +291,7 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::edit_history` | `EditHistory<T>`: the undo and redo of a dialog, a tool session or the keymap editor, fed by edit events |
 | `craft_behavior::editor` | `EditorInput`: the one ordered input stream the IME engine produces and an editor part reads (18.4) |
 | `craft_behavior::eviction` | When a component's remembered state is due for eviction |
+| `craft_behavior::extent_cache` | `ExtentCache`: extents of rows kept by what the row shows and how it was laid out, so a list that opens again needs to measure nothing |
 | `craft_behavior::extent_index` | `ExtentIndex`: the extents of a long sequence of rows with their sums, for rows that change size, come and go anywhere |
 | `craft_behavior::extent_layout` | `ExtentLayout`: rows of any height in one column, over an `ExtentIndex` the caller keeps |
 | `craft_behavior::fit` | The fit rules: which tabs, bar items or titles stay in a strip and which go to an overflow menu |
@@ -321,6 +322,7 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::press` | Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime converts egui's events once per pass and feeds them to a [`PressMachine`] |
 | `craft_behavior::quantity` | `quantity::Reader`: the one number and unit parser (18.3): locale digits, unit spellings, expressions and relative input |
 | `craft_behavior::role_rule` | `RoleRule`: the fields each AccessKit role requires (spec 12.3) |
+| `craft_behavior::row_plan` | `RowPlan`: what a row of a list shows as plain data, from which both its extent and its painting come |
 | `craft_behavior::scroll` | Scroll positions and the range a scroll part shows |
 | `craft_behavior::selection` | Selection models: what a collection's selection holds and how a change applies to it |
 | `craft_behavior::sense` | The library's sense set, for a root or a part |

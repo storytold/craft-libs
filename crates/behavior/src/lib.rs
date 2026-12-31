@@ -21,6 +21,7 @@ pub mod dock;
 pub mod edit_history;
 pub mod editor;
 pub mod eviction;
+pub mod extent_cache;
 pub mod extent_index;
 pub mod extent_layout;
 pub mod fit;
@@ -54,12 +55,14 @@ pub mod press;
 pub mod quantity;
 pub mod role_rule;
 mod row_order;
+pub mod row_plan;
 pub mod scroll;
 pub mod selection;
 pub mod sense;
 mod shared_store;
 pub mod sizing;
 pub mod spatial_layout;
+mod stable_hash;
 pub mod testing;
 pub mod typing;
 pub mod value;
@@ -90,6 +93,7 @@ pub use doc_key::DocKey;
 pub use dock::DockSide;
 pub use edit_history::EditHistory;
 pub use editor::{EditorInput, SurroundingUnit};
+pub use extent_cache::{ExtentCache, ExtentCacheError, ExtentKey, MemoryExtentCache, stable_id};
 pub use extent_index::ExtentIndex;
 pub use extent_layout::ExtentLayout;
 pub use flow::{Axis, Flow, Insets};
@@ -124,6 +128,10 @@ pub use press::{
 };
 pub use quantity::Reader;
 pub use role_rule::{GridFacts, RoleRule, is_checkable, is_selectable, role_violations};
+pub use row_plan::{
+    BlockExtent, ContentHash, FixedPart, FlowItem, MeasureId, PlanBlock, PlanExtent, PlanMemo, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec,
+    TextWrap,
+};
 pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};
 pub use selection::{
     CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, PlacedSelection, Positions, RowAt, Selection, SelectionChange,

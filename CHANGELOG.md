@@ -23,6 +23,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_behavior::testing` has `moved_rows`, a check for the tests of lists drawn from a `ListWindow`: the rows in view
   that moved without the person's doing.
 
+### craft-behavior: the height of a rich row without building it
+
+- `RowPlan` describes what a row shows as plain data: texts, gaps, parts of a known height, lines of chips, cards, pictures
+  and a "show more" cut. From it and a `TextMeasure` come the row's height and the place of every block, so a worker can
+  measure rows ahead of the view and the painter puts each block where it was measured. With a `PlanMemo`, a row that is
+  being written measures only the block that changed. `PlanExtent::split` cuts a very long row into several rows, at places
+  that stay when it grows.
+- `ExtentCache` keeps heights by a row's content and by all it was laid out with (`ExtentKey`). `MemoryExtentCache` is one
+  with a bound, and turns into bytes and back, so a list that opens again needs to measure nothing.
+- `craft_behavior::testing` has `MonospaceMeasure`, a `TextMeasure` without fonts.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
