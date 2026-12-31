@@ -87,6 +87,8 @@ pub fn installed() -> Vec<InstalledPack>;              // InstalledPack { locale
 pub fn licence_texts() -> Vec<(String, String)>;       // (title, text): embedded English notices, then each pack's LICENCES/*
 pub fn load_errors() -> Vec<(String, String)>;         // ＋ (locale or folder, reason): packs skipped, pattern files that failed
 pub fn embedded_locales() -> &'static [&'static str];  // ＋ locales with embedded upstream data, not our supplements ("en-us", "en-gb", "en-ca", "en-au", "pl", "pt", "it", "de" by default; the four English ones with CRAFT_PROOF_EMBED=en)
+pub fn spelling_order(lang: ProofLang) -> SpellingOrder; // ＋ the order spelling reads packs in, installed or not: .reads_before(a, b), .looks_for(locale)
+pub fn pack_region(locale: &str) -> &str;              // ＋ the locale a pack stands for: "es" is "es-es", "de" is "de-de"
 
 // craft_proof (crate root)
 pub enum ProofLang { …, Pack(PackLocale), Other }      // ＋ Pack: a language without a dedicated built-in variant (nl, fr, sr-Latn…)
@@ -113,7 +115,8 @@ and is `""` for it, as for `Other`: anything that keys, saves or reports a langu
 region's pack of the same language (`nl` → `nl-be`), never another script's (`sr-latn` never reads
 `sr`, which is Cyrillic). A tag naming its language's default script reads the script-less packs
 (`sr-Cyrl-RS` → `sr`, `bs-Latn-BA` → `bs`), from a small default-script table. The existing languages map their Hunspell names the same way (`pt_BR` → `pt-br`, `pt`, any
-`pt-*`).
+`pt-*`). `packs::spelling_order` answers which of two packs the spelling of a language reads first, so an app that
+offers a pack can tell whether it would replace the one in use.
 
 Spelling dictionaries and hyphenation patterns for other languages come as **Language packs**:
 the app's font store (`craft-font-store`, item kind `language-pack`) downloads, verifies and
