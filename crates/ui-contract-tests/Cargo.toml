@@ -1,0 +1,61 @@
+[package]
+name = "craft-ui-contract-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The integration tests of craft-ui-contract, whose sources are in crates/ui-contract/tests/it"
+
+# The tests are a package of their own because Cargo sets the optimization level per package: the Workspace gate builds
+# craft-ui-contract at opt-level 2 (.config/cargo-ci.toml), at which this test binary takes 905 s of processor time and
+# 8.7 GB of memory to compile, against 202 s and 6.2 GB at opt-level 0.
+[package.metadata.craft]
+reads = ["crates/font-subset/tests/data/orbitron/Orbitron[wght].ttf", "crates/ui-contract"]
+# The icon-id test reads the sources of every crate under `crates/`.
+reads-every-member = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "../ui-contract/tests/it/main.rs"
+harness = false
+
+# The library's features that change what the tests expect.
+[features]
+color_fonts = ["craft-ui-contract/color_fonts"]
+system_fonts = ["craft-ui-contract/system_fonts"]
+
+[dev-dependencies]
+craft-ui-contract = { workspace = true, features = ["suite"] }
+accesskit = "0.25"
+craft-behavior = { workspace = true }
+craft-fonts-build = { workspace = true, features = ["packed"] }
+craft-host = { workspace = true }
+craft-i18n = { workspace = true }
+craft-keymap = { workspace = true, features = ["egui"] }
+craft-platform = { workspace = true, features = ["clipboard"] }
+# A time limit on the trial that a hinter hang would stall (`fonts/document.rs`).
+craft-testkit = { workspace = true }
+craft-theme = { workspace = true }
+craft-ui-test-kit = { workspace = true, features = ["suite"] }
+craft-window = { workspace = true }
+egui = { workspace = true }
+# The oracle for the deflated default faces (`fonts/on_demand.rs`).
+epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+libtest-mimic = "0.8"
+proc-macro2 = "1"
+serde_json = { workspace = true }
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+syn = { version = "2", features = ["full"] }
+toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
+# A test face without hinting instructions (`fonts/document.rs`).
+kurbo = { workspace = true }
+write-fonts = "0.54"
+
+# `fonts/installed.rs` asks whether fontconfig has any font.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
+craft-font-os-fontconfig = { workspace = true }

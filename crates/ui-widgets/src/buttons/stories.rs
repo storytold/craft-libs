@@ -4,7 +4,7 @@ use super::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, IconButtonShape, Link, LinkLook, PopupMark, PressFocus,
     PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
-use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
+use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
 use crate::display::{Picture, PictureSize, Shade, Text};
 use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
@@ -118,7 +118,7 @@ fn button_variants(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             }
         }
     };
-    let full = Grid::new(ALL).measure_in(ui, Proposal::Ideal, |ui, _| rows(ui, &STATES));
+    let full = Grid::new(ALL).with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| rows(ui, &STATES));
     let (columns, states) = if full.x <= ui.available_width() { (ALL, &STATES[..]) } else { (&ALL[..3], &STATES[..2]) };
     Grid::new(columns).show(ui, |ui, _| rows(ui, states)).into()
 }
@@ -220,6 +220,18 @@ fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
 }
 
+/// The glyph alone, as wide as it is, for the end of a line of text.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Glyph")]
+fn icon_button_glyph(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("refresh")).label("Refresh").shape(IconButtonShape::Glyph).show(ui).into()
+}
+
+/// While what it started is under way: a spinner in the glyph's place.
+#[story(IconButton<'static>,covers = [], drive = Drive::Never, title = "Loading")]
+fn icon_button_loading(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("refresh")).label("Refresh").loading(true).show(ui).into()
+}
+
 /// A menu button that picks one of its menu's rows, as an Align To button does: it reads as a combo box named by its
 /// label, with the picked row as its value, and the picked row carries the check mark.
 #[story(IconButton<'static>, covers = [], title = "Choice")]
@@ -242,14 +254,17 @@ fn icon_button_choice(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     button.into()
 }
 
-/// A button whose press leaves the editor focused.
+/// A button whose press leaves the editor focused. Its click moves no focus, so the story reports it as its own.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Keep focus")]
 fn icon_button_keep_focus(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Row::new().show(ui, |ui, _| {
         crate::text::TextField::new("Text", Bind::bound(data.value("focus_text", String::new()))).show(ui);
-        IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui);
+        clicked(&IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui))
     });
-    shown.into()
+    let closed = shown.inner == Some(true);
+    let mut output = StoryOutput::from(shown);
+    output.clicked |= closed;
+    output
 }
 
 /// A tool strip: the first tool selected, as the gallery card shows it.
@@ -906,7 +921,7 @@ fn button_chord_long_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// A room too short for label and chord together: the chord is dropped and the label stays whole.
 #[story(Button<'static>, covers = [], drive = Drive::Never, group = "Variants", title = "Chord, narrow room")]
 fn button_chord_narrow_room(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let width = |chord| Button::command(EditCommands::Copy).chord(chord).measure_in(ui, Proposal::Ideal).x;
+    let width = |chord| Button::command(EditCommands::Copy).chord(chord).with_changes(ui).measure_in(ui, Proposal::Ideal).x;
     // Halfway between the button without its chord and with it: room for the whole label, not for the chord too.
     let room = (width(ButtonChord::Hidden) + width(ButtonChord::Trailing)) / 2.0;
     crate::testing::memory::scoped(ui, |ui| {

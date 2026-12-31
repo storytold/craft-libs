@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
+    paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', 'scripts/ci-docs-part.sh', '.github/workflows/docs.yml']
   pull_request:
-    paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
+    paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', 'scripts/ci-docs-part.sh', '.github/workflows/docs.yml']
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -20,11 +20,24 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+
 jobs:
   docs:
     timeout-minutes: 45
-    name: Workspace docs
+    name: Workspace docs (${{ matrix.part }}/3)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each job documents a third of the crates (scripts/ci-docs-part.sh); the first one also runs the two short checks.
+        part: [1, 2, 3]
     # craft-proof's build embeds the Language data from craft-i18n, at the commit in craft-i18n.rev.
     env:
       CRAFT_I18N_DIR: ${{ github.workspace }}/craft-i18n
@@ -48,21 +61,27 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-      # Pull requests restore the cache but never save one (a 1.1 GB entry per open PR otherwise).
+      # Pull requests restore the cache but never save one (a 1.1 GB entry per open PR otherwise). The
+      # three jobs share one entry. The first one saves it, since its builds include those of the others.
       - uses: step-security/rust-cache@v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 }}
       # A lib build selects no dev-dependency, so craft-ui's `testing` stays off as in an app's
       # build: warnings that show only without it fail here.
       - name: Facade as an app builds it
+        if: matrix.part == 1
         run: cargo clippy -p craft --lib --locked --features ui,layers,color,draw,imaging -- -D warnings
       - name: Docs (links and missing docs)
         run: cargo doc --workspace --no-deps --locked --keep-going
         env:
+          RUSTDOC: ${{ github.workspace }}/scripts/ci-docs-part.sh
+          DOCS_PART: ${{ matrix.part }}
+          DOCS_PARTS: 3
           RUSTDOCFLAGS: -D warnings
       # The crates whose features add public items document with every feature too; the
       # per-crate workflows document the media, audio and video crates.
       - name: Docs with all features
+        if: matrix.part == 1
         run: cargo doc -p craft-ui -p craft-ui-contract -p craft-ui-widgets -p craft-ui-panels -p craft-ui-canvas -p craft-ui-patterns -p craft-ui-shell -p craft-doc -p craft-pdf --all-features --no-deps --locked --keep-going
         env:
           RUSTDOCFLAGS: -D warnings

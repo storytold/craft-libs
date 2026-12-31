@@ -52,7 +52,7 @@ pub struct Fader<'a> {
     /// The marks kept first when the labelled ones do not all fit.
     #[prop]
     thin_marks: Vec<f64>,
-    /// The text shown at or below the range start.
+    /// The text shown at or below the range start. Infinity is no level on the scale: give a silent fader the range start.
     #[prop]
     floor_text: Option<Label>,
     /// The scale's unit, a caption over the scale.
@@ -99,7 +99,8 @@ impl<'a> Fader<'a> {
     }
 
     /// Names the fader for automation: the key names the slider, which takes focus, and `<key>.thumb` its cap, the part
-    /// a press grabs and drags, as a keyed slider names them.
+    /// a press grabs and drags, as a keyed slider names them. A fader whose level is mixed, NaN or infinite has no cap;
+    /// `<key>.track` names its track.
     pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
         self.key = Some(key.into());
         self
@@ -247,7 +248,9 @@ impl<'a> ParamCell<'a> {
                 caption(ui);
             }
             let height = match (&control, step_well) {
-                (ParamControl::Steps(..), Some(_)) => Some(LeastHeight::Points(AngleDial::new(Bind::given(0.0)).measure_in(ui, Proposal::Ideal).y)),
+                (ParamControl::Steps(..), Some(_)) => {
+                    Some(LeastHeight::Points(AngleDial::new(Bind::given(0.0)).with_changes(ui).measure_in(ui, Proposal::Ideal).y))
+                }
                 _ => None,
             };
             let edit = centred(ui, height, |ui| match &mut control {

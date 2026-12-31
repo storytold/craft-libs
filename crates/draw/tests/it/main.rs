@@ -2,6 +2,7 @@
 
 // draw-shape
 pub(crate) mod add_beside;
+pub(crate) mod adjust;
 pub(crate) mod corner;
 pub(crate) mod presses;
 pub(crate) mod shape_cells;
@@ -27,6 +28,7 @@ pub(crate) mod bezier;
 pub(crate) mod object_transform;
 pub(crate) mod offset;
 pub(crate) mod pen;
+pub(crate) mod pen_options;
 
 // draw-crop-b
 pub(crate) mod crop_bar;
@@ -61,6 +63,7 @@ pub(crate) mod tip_ellipse;
 // draw-transform-a
 pub(crate) mod transform_box;
 pub(crate) mod transform_context_distance;
+pub(crate) mod transform_distorted_readout;
 pub(crate) mod transform_mode_menu;
 pub(crate) mod transform_placement_menu;
 pub(crate) mod transform_quarter_turn_readout;

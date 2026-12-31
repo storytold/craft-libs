@@ -147,6 +147,7 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     }
     p.extend([T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::LineFocus, bg, 3.0, 4.5)));
     p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentIndicator, bg, 3.0, 4.5)));
+    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome].map(|bg| (T::LineControlEdge, bg, 0.0, 3.0)));
     p
 }
 
@@ -358,4 +359,174 @@ fn the_cursor_colour_follows_the_overlay_stroke_and_a_theme_can_pin_it() {
     pinned.pins.dark = Pins::from_iter([(T::OverlayCursor, hex("#404040"))]);
     let r = resolve(&pinned, app(Mode::Dark, Contrast::Standard), None);
     assert!(reported(&r), "a dark grey on the dark halo is reported: {:?}", r.warnings);
+}
+
+/// A window's four bars are `surface.chrome`, whatever sets that, until a theme sets one; that one alone then changes.
+#[test]
+fn each_bar_follows_the_chrome_until_a_theme_sets_it() {
+    use crate::values::BARS;
+    let own = hex("#5a1414");
+    let mut chrome = grey_blue();
+    chrome.pins.dark = Pins::from_iter([(T::SurfaceChrome, hex("#30343c"))]);
+    for a in [app(Mode::Dark, Contrast::Standard), app(Mode::Dark, Contrast::High)] {
+        for def in [grey_blue(), chrome.clone()] {
+            let before = resolve(&def, a, None).tokens.color;
+            for bar in BARS {
+                assert_eq!(before.get(bar), before.surface.chrome, "{} {a:?}: an unset bar", bar.path());
+                let mut set = def.clone();
+                set.pins.dark.colors.insert(bar, own);
+                let after = resolve(&set, a, None).tokens.color;
+                for &t in T::ALL.iter().filter(|t| t.path().starts_with("surface.")) {
+                    assert_eq!(after.get(t), if t == bar { own } else { before.get(t) }, "{a:?}: {} with {} set", t.path(), bar.path());
+                }
+            }
+        }
+    }
+}
+
+/// Fields and selects have a 3:1 edge in High contrast on control surfaces, chrome, and bars the theme sets.
+/// Standard keeps the edge the theme pins.
+#[test]
+fn high_contrast_strengthens_the_edges_of_controls() {
+    let surfaces = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome, T::SurfaceOptionsBar];
+    let mut faint = 0;
+    for def in crate::builtins() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let high = resolve(def, app(mode, Contrast::High), None);
+            let standard = resolve(def, app(mode, Contrast::Standard), None).tokens;
+            let worst =
+                |t: &crate::Tokens| surfaces.map(|bg| contrast_ratio(t.color(T::LineControlEdge), t.color(bg))).into_iter().fold(21.0, f64::min);
+            assert!(worst(&high.tokens) >= 3.0, "{} {mode:?}: {}", def.name, worst(&high.tokens));
+            faint += usize::from(worst(&standard) < 3.0);
+            if let Some(&pin) = def.pins.get(high.variant_used).colors.get(&T::LineControlEdge) {
+                assert_eq!(standard.color(T::LineControlEdge), pin, "{} {mode:?}: Standard keeps the pin", def.name);
+            }
+        }
+    }
+    assert!(faint > 0, "a built-in theme has a fainter edge in Standard contrast");
+
+    // The edge must pass on both the dark control surfaces and the lighter bar.
+    let mut def = grey_blue();
+    let black = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome, T::LineControlEdge].map(|t| (t, Rgba::BLACK));
+    for bar in crate::values::BARS {
+        def.pins.dark = black.into_iter().chain([(bar, hex("#777777"))]).collect();
+        let (resolved, steps) = resolve::resolve_with_steps(&def, app(Mode::Dark, Contrast::High), None, &AppSizes::default());
+        let tokens = resolved.tokens;
+        for bg in [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome, bar] {
+            let ratio = contrast_ratio(tokens.color(T::LineControlEdge), tokens.color(bg));
+            assert!(ratio >= 3.0, "{} beside {}: {ratio}", bg.path(), bar.path());
+        }
+        let bars: Vec<_> = steps
+            .color
+            .pairs
+            .iter()
+            .filter(|pair| pair.fg == T::LineControlEdge && crate::values::BARS.contains(&pair.bg))
+            .map(|pair| pair.bg)
+            .collect();
+        assert_eq!(bars, [bar]);
+    }
+}
+
+#[test]
+fn conflicting_bars_keep_the_high_contrast_control_edge_minimum() {
+    let mut def = grey_blue();
+    let controls = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome].map(|t| (t, Rgba::BLACK));
+    def.pins.dark = controls
+        .into_iter()
+        .chain([(T::SurfaceToolBar, hex("#777777")), (T::SurfaceOptionsBar, Rgba::WHITE), (T::LineControlEdge, hex("#383838"))])
+        .collect();
+    let resolved = resolve(&def, app(Mode::Dark, Contrast::High), None);
+    for bg in CONTROL_BGS {
+        let ratio = contrast_ratio(resolved.tokens.color(T::LineControlEdge), resolved.tokens.color(bg));
+        assert!(ratio >= 3.0, "{}: {ratio}", bg.path());
+    }
+    assert!(resolved.warnings.iter().any(|pair| pair.fg == T::LineControlEdge && matches!(pair.bg, T::SurfaceToolBar | T::SurfaceOptionsBar)));
+}
+
+/// An app section with distinct controls keeps its 4.5:1 edge on the control surfaces in High contrast.
+#[test]
+fn a_bar_never_weakens_the_edges_of_distinct_controls() {
+    use crate::values::ControlDerivation;
+    let id = AppId::parse("test-app").unwrap();
+    for (surfaces, bar, edge, bar_passes) in
+        [("#000000", "#d7d7d7", "#000000", true), ("#888888", "#5f5f5f", "#dddddd", true), ("#000000", "#b0b0b0", "#000000", false)]
+    {
+        let mut def = grey_blue();
+        let controls = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceChrome].map(|t| (t, hex(surfaces)));
+        def.pins.dark = controls.into_iter().chain([(T::SurfaceOptionsBar, hex(bar)), (T::LineControlEdge, hex(edge))]).collect();
+        def.apps.insert(id.clone(), AppOverrides { controls: ControlDerivation::Distinct, ..AppOverrides::default() });
+        let resolved = resolve(&def, app(Mode::Dark, Contrast::High), Some(&id));
+        let tokens = &resolved.tokens;
+        let on = |bg: T| contrast_ratio(tokens.color(T::LineControlEdge), tokens.color(bg));
+        for bg in CONTROL_BGS {
+            assert!(on(bg) >= 4.5, "{} beside {bar}: {}", bg.path(), on(bg));
+        }
+        let ratio = on(T::SurfaceOptionsBar);
+        assert_eq!(ratio >= 3.0, bar_passes, "the bar {bar}: {ratio}");
+        let missed = resolved.warnings.iter().any(|pair| pair.fg == T::LineControlEdge && pair.bg == T::SurfaceOptionsBar);
+        assert_eq!(missed, !bar_passes, "the bar {bar} warning");
+    }
+}
+
+#[test]
+fn contrast_reports_each_pair_once_at_its_strictest_minimum() {
+    let def = crate::builtins().iter().find(|def| def.id.as_str() == "craft.artcraft").unwrap();
+    let deckcraft = AppId::parse("deckcraft").unwrap();
+    assert_eq!(def.apps[&deckcraft].controls, crate::values::ControlDerivation::Distinct);
+    for (app_id, contrast, minimum) in [
+        (None, Contrast::Standard, 0.0),
+        (None, Contrast::High, 3.0),
+        (Some(&deckcraft), Contrast::Standard, 3.0),
+        (Some(&deckcraft), Contrast::High, 4.5),
+    ] {
+        let (_, steps) = resolve::resolve_with_steps(def, app(Mode::Dark, contrast), app_id, &AppSizes::default());
+        let (before, after) = (&steps.color.pairs_before, &steps.color.pairs);
+        assert_eq!(before.len(), after.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for (before, after) in before.iter().zip(after) {
+            assert_eq!((before.fg, before.bg, before.minimum), (after.fg, after.bg, after.minimum));
+            assert!(seen.insert((after.fg, after.bg)), "duplicate pair: {after:?}");
+        }
+        for bg in CONTROL_BGS {
+            let edge = after.iter().find(|pair| pair.fg == T::LineControlEdge && pair.bg == bg).expect("the control edge has a contrast rule");
+            assert_eq!(edge.minimum, minimum, "{app_id:?} {contrast:?} {bg:?}");
+        }
+    }
+}
+
+/// A user's accent leaves the pinned edges of panels and controls as they are in Standard contrast, also where a bar takes
+/// the accent.
+#[test]
+fn an_accent_on_a_bar_keeps_the_pinned_edges() {
+    let edges = [(T::LineBorder, hex("#4b4f58")), (T::LineDivider, hex("#44484f")), (T::LineControlEdge, hex("#50545e"))];
+    let mut def = grey_blue();
+    def.pins.dark = Pins::from_iter(edges);
+    def.pins.dark.refs.insert(T::SurfaceOptionsBar, T::AccentIndicator);
+    let tokens = resolve(&def.with_accent(hex("#128030")), app(Mode::Dark, Contrast::Standard), None).tokens;
+    for (edge, pin) in edges {
+        assert_eq!(tokens.color(edge), pin, "{}", edge.path());
+    }
+}
+
+/// Text is held to its minimum on a bar a theme sets. An unset bar has no pair of its own: a miss on the chrome is
+/// reported once, not again for each bar that shows the chrome.
+#[test]
+fn text_is_measured_on_the_bars_a_theme_sets() {
+    use crate::values::BARS;
+    let dark = app(Mode::Dark, Contrast::Standard);
+    let bar_color = hex("#4a4a52");
+    let faint = resolve(&grey_blue(), dark, None).tokens.color.text.faint;
+    assert!(contrast_ratio(faint, bar_color) < 4.5, "the derived text needs moving on this bar");
+    for bar in BARS {
+        let mut def = grey_blue();
+        def.pins.dark = Pins::from_iter([(bar, bar_color)]);
+        let text = resolve(&def, dark, None).tokens.color.text.faint;
+        assert!(contrast_ratio(text, bar_color) >= 4.5, "text.faint {text:?} on {}", bar.path());
+
+        // Pinned text stays, and its miss is reported.
+        def.pins.dark.colors.insert(T::TextFaint, hex("#404040"));
+        let missed: Vec<T> = resolve(&def, dark, None).warnings.iter().filter(|w| w.fg == T::TextFaint).map(|w| w.bg).collect();
+        assert!(missed.contains(&T::SurfaceChrome) && missed.contains(&bar), "{missed:?}");
+        assert!(!missed.iter().any(|&bg| bg != bar && BARS.contains(&bg)), "an unset bar is reported beside the chrome: {missed:?}");
+    }
 }

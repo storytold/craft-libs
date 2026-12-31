@@ -10,6 +10,7 @@
 //!
 //! The values come from a [`NameInput`]; which date, folder or metadata an app fills in is the
 //! app's choice.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use serde::Serialize;
 
@@ -83,7 +84,7 @@ pub fn replace_reserved(s: &str) -> String {
 /// Whether Windows takes `base` (a name up to its first dot) for a device: `CON`, `PRN`, `AUX`,
 /// `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9` (also with a superscript 1, 2 or 3), in any case and with
 /// trailing spaces.
-fn is_device_name(base: &str) -> bool {
+pub fn is_device_name(base: &str) -> bool {
     let b = base.trim_end().to_ascii_uppercase();
     if matches!(b.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
         return true;

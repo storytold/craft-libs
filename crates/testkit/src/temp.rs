@@ -121,6 +121,19 @@ impl AsRef<Path> for TempDir {
     }
 }
 
+/// Gives the folder `dir` an access control list entry that every file and folder made in it from then on also gets, and
+/// that lets every account read them. A test of a private file makes the file in such a folder.
+///
+/// # Errors
+///
+/// The error from the system when `/bin/chmod` cannot be started, and what `chmod` printed when it fails.
+#[cfg(target_os = "macos")]
+pub fn share_new_entries(dir: &Path) -> io::Result<()> {
+    let entry = "everyone allow read,execute,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(dir).output()?;
+    if chmod.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&chmod.stderr).into_owned())) }
+}
+
 /// Returns `InvalidInput` unless `name` is one path component on every platform.
 fn one_name(what: &str, name: &str) -> io::Result<()> {
     if name.is_empty()
@@ -221,6 +234,14 @@ mod tests {
         assert_eq!(r.err().and_then(|p| p.downcast_ref::<&str>().copied()), Some("the test fails"));
         let path = path.unwrap();
         assert!(!path.exists(), "{} is left", path.display());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_folder_cannot_share_its_new_entries() {
+        let dir = TempDir::new("share-missing").unwrap();
+        let e = share_new_entries(&dir.path().join("missing")).unwrap_err();
+        assert!(e.to_string().contains("missing"), "{e}");
     }
 
     #[test]

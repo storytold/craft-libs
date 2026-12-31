@@ -16,7 +16,7 @@ use crate::contract::overlay::{PlacementChange, PlacementKind, Popup, ResizeEdge
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderEdge, HeaderParts, HeaderRegion, Inner, MeasureCx,
     Mount, NoValue, OsFiles, Outcome, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
-    WindowKeys, WordSetCx as _,
+    WindowKeys, WordSetCx as _, style_of,
 };
 use crate::display::Icon;
 use crate::primitives::IconSpec;
@@ -27,7 +27,7 @@ use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleAlign, TitleRow};
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind, UiTokens};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind};
 use craft_behavior::dock::DockEdge;
 use craft_behavior::{GesturePhase, IconId, Metrics, Proposal, Sense};
 use craft_ui_widgets::popover::WholeWindow;
@@ -38,16 +38,18 @@ use std::hash::Hash;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The height of a floating group's title row: a `TitleRow` of the `Bar` strength, one text row high.
-pub(crate) fn title_row(tokens: &UiTokens) -> f32 {
-    tokens.size.row.text
+/// The height of a floating group's title row: a `TitleRow` of the `Bar` strength, or of the `TitledBar` strength in a
+/// `titled` window, one text row high.
+pub(crate) fn title_row(cx: &StyleCx<'_>, titled: bool) -> f32 {
+    crate::sections::title_row::bar_height(cx, titled)
 }
 
 /// The actions a floating group's title row shows unless `actions` says otherwise: Close alone, as a floating panel's
 /// title bar has beside its double arrow; the menu opens from the band.
 const ACTIONS: [HeaderAction; 1] = [HeaderAction::Close];
 
-/// The frame around a floating dock group. An app chooses the palette frame for its tool windows.
+/// The frame around a floating dock group. An app chooses the palette frame for its tool windows, or sets
+/// [`FloatingGroupStyle::surface`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -59,15 +61,20 @@ pub enum FloatingGroupLook {
     Palette,
 }
 
-/// The style of a floating group: the surface and padding come from the container, and the ring from the theme.
+/// The style of a floating group.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FloatingGroupStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the window is as tall as its title row and its content, which the dock works out before it shows it")]
     metrics: Metrics,
     /// The ring around the chevron while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The surface the group stands on: its fill, corners, edge and shadow. The app value [`FloatingGroupLook`] chooses
+    /// what it starts from.
+    pub surface: SurfaceKind,
 }
 
 /// The column a dock's floating window holds. The window's title row is the column's bar: it shows the column's
@@ -336,7 +343,8 @@ pub struct FloatingGroup<'a> {
     /// double arrow and the actions, for a window whose one panel shows no header of its own (`DockGroup::headless`).
     #[prop(flag)]
     titled: bool,
-    /// The window's title, shown by a [`titled`](Self::titled) title row.
+    /// A [`titled`](Self::titled) row paints the window's title. A row that paints no title uses it as its accessible name.
+    /// A grip-only window has no title row.
     title: Label,
     /// The script name of the title row's Menu action, which a dock area asks its host's `menu_key` for; `None` leaves
     /// it unkeyed.
@@ -516,18 +524,19 @@ impl<'a> FloatingGroup<'a> {
     pub fn compact_band_holds_grip(ui: &Ui, width: f32, actions: usize, arrow: bool) -> bool {
         let env = Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
-        let (row, control) = (title_row(cx.tokens), cx.control());
+        let (row, control) = (title_row(&cx, false), cx.control());
         let end = if arrow { row + cx.tokens.space.gap.tight } else { 0.0 };
         end + actions as f32 * control.height.min(row) + control.gap + control.icon <= width + 0.5
     }
 
     /// Shows the group; `body` fills the area under the title row unless the group is minimized.
     pub fn show_group<R>(mut self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<FloatingGroupOutput, R> {
+        self = self.with_changes(ui);
         let env = Env::of(ui);
         // A window in the app window keeps the band over its title row that a layer the user moves keeps for its top
         // grip; an OS window's grips lie over its title row. The rule under the title row takes a band of its own.
         let sizes = DockSizes::style(&StyleCx::of_env(ui.ctx(), &env));
-        let sizes = self.scale.map_or(sizes, |scale| sizes.at_scale(scale));
+        let sizes = self.scale.map_or(sizes, |scale| sizes.at_scale(scale)).titled(self.titled && !self.grip);
         // A grip title row and a compact one have no rule under them, so the chrome keeps no band for one.
         let ruled = !(self.grip || self.compact);
         (self.header, self.chrome, self.rtl) = (sizes.title_row, sizes.window_chrome_ruled(self.native.is_none(), ruled), env.direction.is_rtl());
@@ -542,10 +551,7 @@ impl<'a> FloatingGroup<'a> {
         self.props = self.props.mount(mount);
         let minimized = self.minimized;
         // The window's lower corners: its body ends at the window's foot and sides.
-        let kind = match env.get::<FloatingGroupLook>() {
-            FloatingGroupLook::Window => SurfaceKind::Floating,
-            FloatingGroupLook::Palette => SurfaceKind::ToolPalette,
-        };
+        let kind = style_of(&StyleCx::of_env(ui.ctx(), &env), &self).surface;
         self.props.surface = Some(kind);
         let window = StyleCx::of_env(ui.ctx(), &env).surface(kind).radius;
         let lower = egui::CornerRadius { nw: 0, ne: 0, sw: window.sw, se: window.se };
@@ -588,6 +594,7 @@ impl<'a> FloatingGroup<'a> {
         let resizable = self.resizable && !self.minimized;
         let mut overlay = Overlay::floating()
             .focus(FocusPolicy::PANE.initial(Initial::KeyboardControl).restore(true))
+            .pane_boundary(self.title.clone())
             .movable(true)
             .resizable(resizable)
             .opacity(self.opacity)
@@ -667,7 +674,11 @@ impl Component for FloatingGroup<'_> {
     type Output = FloatingGroupOutput;
 
     fn style(cx: &StyleCx<'_>, _: FloatingGroupStyleKey) -> FloatingGroupStyle {
-        FloatingGroupStyle { metrics: Metrics::new(), focus: cx.focus_look() }
+        let surface = match cx.env::<FloatingGroupLook>() {
+            FloatingGroupLook::Window => SurfaceKind::Floating,
+            FloatingGroupLook::Palette => SurfaceKind::ToolPalette,
+        };
+        FloatingGroupStyle { metrics: Metrics::new(), focus: cx.focus_look(), surface }
     }
 
     fn sense(&self) -> Sense {
@@ -681,6 +692,10 @@ impl Component for FloatingGroup<'_> {
         let name = column.arrow.name(&cx.words::<DockWords>(), column.collapsed.is_none());
         let _ = cx.header_part(edge, CHEVRON, slot).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
         self.chevron_declared = true;
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == CHEVRON)
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -791,10 +806,11 @@ impl Container for FloatingGroup<'_> {
         let row = if self.titled {
             TitleRow::new(self.title.clone()).strength(HeaderStrength::TitledBar).align(TitleAlign::Centre)
         } else {
-            TitleRow::new("").strength(HeaderStrength::Bar)
+            TitleRow::new("").strength(HeaderStrength::Bar).spoken(self.title.clone())
         };
         // A compact band with room for the grip mark keeps that room before its actions and shows the mark there.
-        let mut grip = self.band_grip.then(|| Icon::new(IconSpec::svg(IconId::new("grip"))).label(cx.words::<DockWords>().move_window.clone()));
+        let mut grip =
+            self.band_grip.then(|| Icon::new(IconSpec::svg(IconId::new("grip"))).label(cx.words::<DockWords>().move_window.clone()).with_changes(ui));
         let side = grip.as_mut().map_or(0.0, |grip| grip.measure_in(ui, Proposal::Ideal).x);
         let shown = row.actions(actions.iter().copied()).menu_key(self.menu_key.clone()).end_room(side).show(ui);
         if let (Some(grip), Some(room)) = (grip, shown.room) {
@@ -814,16 +830,13 @@ impl Container for FloatingGroup<'_> {
         if let Some(column) = self.column.filter(|column| column.held.is_some()) {
             // A resize of the collapsed window sets the column's width; the rect keeps its expanded size. A minimized
             // window's rect takes the width and keeps its height.
-            let resized = match change.kind {
-                PlacementKind::Size(_) => true,
-                PlacementKind::Keyboard => self.held_rect().is_some_and(|shown| change.rect.width() != shown.width()),
-                _ => false,
-            };
+            let resized = change.resizes
+                && (change.kind != PlacementKind::Keyboard || self.held_rect().is_some_and(|shown| change.rect.width() != shown.width()));
             if resized && column.collapsed.is_some() {
                 self.collapsed_width = Some(change.rect.width());
             }
             change.rect = column.kept(change.rect, self.rect, self.chrome, self.rtl);
-        } else if (fitted || self.sized == Sizing::Content) && change.kind == PlacementKind::Move {
+        } else if (fitted || self.sized == Sizing::Content) && !change.resizes {
             // A window its content sizes moves (a cancel too, which reports the rect from before the gesture); the
             // rect keeps the size the caller gave, not the one measured from the body.
             change.rect = Rect::from_min_size(change.rect.min, self.rect.size());

@@ -24,16 +24,13 @@ use crate::runtime::frame;
 /// Gives egui `definitions`; the next pass lays text out with them. The first definitions bring the served faces'
 /// provider with them, so the served faces are found from the first pass that lays text out.
 pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
-    let (served, providers) = memory::with::<Providers, _>(ctx, |providers| {
-        let first = providers.served_since.is_none();
-        (Arc::clone(&providers.served), first.then(|| providers.all(ctx)))
-    });
+    let (served, first) = memory::with::<Providers, _>(ctx, |providers| (Arc::clone(&providers.served), providers.served_since.is_none()));
     refresh_system_rows(ctx, &definitions);
     let queued = crate::fonts::on_demand::queued_name(ctx);
     served.interface.write().unwrap_or_else(PoisonError::into_inner).seed(&definitions, queued.as_deref());
     ctx.set_fonts(definitions);
-    if let Some(providers) = providers {
-        ctx.set_font_providers(providers);
+    if first {
+        reload_providers(ctx);
     }
 }
 
@@ -109,6 +106,8 @@ impl FontProvider for Served {
 #[derive(Default)]
 struct Providers {
     kept: Vec<Arc<dyn FontProvider>>,
+    /// How many times `kept` changed.
+    changes: u64,
     served: Arc<Served>,
     /// The root frame in which the served faces' provider was given to egui, and whether that was inside a pass.
     served_since: Option<(u64, bool)>,
@@ -136,29 +135,53 @@ fn served(ctx: &Context) -> Arc<Served> {
 #[derive(Default)]
 struct Steps(Vec<fn(&Context)>);
 
-/// Sets the context's font providers and remembers them for [`reload_providers`].
+/// Sets the context's font providers and remembers them for [`reload_providers`]. Callable from any thread.
 pub(crate) fn set_providers(ctx: &Context, providers: Vec<Arc<dyn FontProvider>>) {
-    let all = memory::with::<Providers, _>(ctx, |kept| {
-        kept.kept.clone_from(&providers);
-        kept.all(ctx)
+    memory::with::<Providers, _>(ctx, |known| {
+        known.kept = providers;
+        known.changes += 1;
     });
-    ctx.set_font_providers(all);
+    reload_providers(ctx);
 }
 
-/// Adds a font provider after the context's others.
+/// Adds a font provider after the context's others. Callable from any thread.
 pub(crate) fn add_provider(ctx: &Context, provider: Arc<dyn FontProvider>) {
-    let all = memory::with::<Providers, _>(ctx, |kept| {
-        kept.kept.push(Arc::clone(&provider));
-        kept.all(ctx)
+    memory::with::<Providers, _>(ctx, |known| {
+        known.kept.push(provider);
+        known.changes += 1;
     });
-    ctx.set_font_providers(all);
+    reload_providers(ctx);
 }
 
 /// Sets the context's providers again, so egui forgets the characters they had no font for, drops the faces it
 /// parsed (the served faces no longer served among them) and repaints. Callable from any thread.
 pub(crate) fn reload_providers(ctx: &Context) {
-    let providers = memory::with::<Providers, _>(ctx, |kept| kept.all(ctx));
-    ctx.set_font_providers(providers);
+    // egui takes the list outside the lock, so another thread can change it and give egui its own list in between. This
+    // older one then replaced that, and the list is given again.
+    loop {
+        let (providers, given) = memory::with::<Providers, _>(ctx, |known| (known.all(ctx), known.changes));
+        #[cfg(feature = "testing")]
+        if let Some(step) = BEFORE_GIVING.take() {
+            step();
+        }
+        ctx.set_font_providers(providers);
+        if memory::with::<Providers, _>(ctx, |known| known.changes) == given {
+            return;
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+thread_local! {
+    static BEFORE_GIVING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `step` on this thread the next time it gives a context its providers, after it read them and before egui has
+/// them: where another thread can change them.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn before_providers_given(step: impl FnOnce() + 'static) {
+    BEFORE_GIVING.set(Some(Box::new(step)));
 }
 
 /// Adds a face to every family using the name and data `place` gives for each family. In replacement definitions,
@@ -279,6 +302,20 @@ pub(crate) fn withdraw_faces(ctx: &Context, gone: &[String]) {
     for name in gone {
         families.remove(name);
     }
+}
+
+/// Whether text laid out in `font` in this pass finds a face: always in the interface and monospace families, in
+/// another when egui's definitions bind it to a face or it is a served family (`serve_face`). A family only an app's own
+/// `FontProvider` knows counts as unknown. egui is not asked for the family itself: it would keep one it has no face for
+/// as empty, also after the family is served.
+pub(crate) fn has_family(ctx: &Context, font: &FontRef) -> bool {
+    let family = font.family();
+    let FontFamily::Name(name) = &family else { return true };
+    let bound = ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        definitions.families.get(&family).is_some_and(|faces| faces.iter().any(|face| definitions.font_data.contains_key(face)))
+    });
+    bound || (is_served(ctx) && served(ctx).families.read().unwrap_or_else(PoisonError::into_inner).contains_key(&**name))
 }
 
 /// Whether egui's definitions hold the face called `name`.
