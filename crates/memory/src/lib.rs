@@ -1,6 +1,8 @@
-//! The memory a program can still take ([`available`]) and the memory it holds ([`held`], and
-//! [`held_beyond_available`] for a sum with the first), in bytes, on Linux, macOS and Windows. All
-//! are `None` on other systems, the web among them, and when the system gives no reading.
+//! The memory a program can still take ([`available`]), the memory it holds ([`held`], and
+//! [`held_beyond_available`] for a sum with the first), the memory another process holds
+//! ([`held_by`]) and the memory of the computer ([`installed`]), in bytes, on Linux, macOS and
+//! Windows. All are `None` on other systems, the web among them, and when the system gives no
+//! reading.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -20,7 +22,7 @@
 pub fn available() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        kibibytes(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:")
+        kibibytes(&proc_text("/proc/meminfo")?, "MemAvailable:")
     }
     #[cfg(target_os = "macos")]
     {
@@ -46,12 +48,34 @@ pub fn available() -> Option<u64> {
 pub fn held() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        kibibytes(&std::fs::read_to_string("/proc/self/status").ok()?, "VmRSS:")
+        kibibytes(&proc_text("/proc/self/status")?, "VmRSS:")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        held_by(std::process::id())
+    }
+    #[cfg(windows)]
+    {
+        let counters = winsafe::HPROCESS::GetCurrentProcess().GetProcessMemoryInfo().ok()?;
+        u64::try_from(counters.WorkingSetSize).ok()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+/// Physical memory, in bytes, that the process `id` holds, by the measure of [`held`]. `None` also
+/// when there is no such process, when it has ended, and when this user may not look at it.
+pub fn held_by(id: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        kibibytes(&proc_text(&format!("/proc/{id}/status"))?, "VmRSS:")
     }
     #[cfg(target_os = "macos")]
     {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-        let pid = sysinfo::get_current_pid().ok()?;
+        let pid = sysinfo::Pid::from_u32(id);
         with_system(|system| {
             system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
             // The figure is 0 until a call succeeds.
@@ -60,8 +84,33 @@ pub fn held() -> Option<u64> {
     }
     #[cfg(windows)]
     {
-        let counters = winsafe::HPROCESS::GetCurrentProcess().GetProcessMemoryInfo().ok()?;
-        u64::try_from(counters.WorkingSetSize).ok()
+        let process = winsafe::HPROCESS::OpenProcess(winsafe::co::PROCESS::QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        u64::try_from(process.GetProcessMemoryInfo().ok()?.WorkingSetSize).ok()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = id;
+        None
+    }
+}
+
+/// The physical memory of the computer, in bytes: `MemTotal` in `/proc/meminfo` on Linux, `hw.memsize`
+/// on macOS, and `ullTotalPhys` of `GlobalMemoryStatusEx` on Windows.
+pub fn installed() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        kibibytes(&proc_text("/proc/meminfo")?, "MemTotal:")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        with_system(|system| {
+            system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+            Some(system.total_memory()).filter(|&bytes| bytes > 0)
+        })
+    }
+    #[cfg(windows)]
+    {
+        winsafe::GlobalMemoryStatusEx().ok().map(|status| status.ullTotalPhys)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -83,12 +132,18 @@ pub fn held() -> Option<u64> {
 pub fn held_beyond_available() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        without_files(&std::fs::read_to_string("/proc/self/status").ok()?)
+        without_files(&proc_text("/proc/self/status")?)
     }
     #[cfg(not(target_os = "linux"))]
     {
         held()
     }
+}
+
+/// The text of a file in `/proc`. The name of a process in it can have any bytes.
+#[cfg(target_os = "linux")]
+fn proc_text(path: &str) -> Option<String> {
+    Some(String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned())
 }
 
 /// The resident memory without the pages of mapped files, from the text of `/proc/self/status`.
@@ -170,6 +225,15 @@ mod tests {
         assert_eq!(without_files("VmRSS:\t    2048 kB\n"), None, "without the lines, the overlap is not known");
     }
 
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_process_whose_name_is_no_text_has_figures() {
+        std::fs::write("/proc/self/comm", b"\xff").unwrap();
+        let status = std::fs::read("/proc/self/status").unwrap();
+        assert!(status.starts_with(b"Name:\t\xff\n"), "the test needs a name that is not UTF-8");
+        assert!(held().is_some() && held_by(std::process::id()).is_some() && held_beyond_available().is_some());
+    }
+
     /// Memory that the program fills itself is in the figure. The kernel can report it a little
     /// late, so half of it is enough.
     #[test]
@@ -184,15 +248,12 @@ mod tests {
     /// process holds more than 256 KiB and less than the installed memory.
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    fn this_system_gives_both_figures() {
-        let (available, held) = (available().unwrap(), held().unwrap());
-        #[cfg(target_os = "linux")]
-        let installed = kibibytes(&std::fs::read_to_string("/proc/meminfo").unwrap(), "MemTotal:").unwrap();
-        #[cfg(target_os = "macos")]
-        let installed = with_system(|system| system.total_memory());
-        #[cfg(windows)]
-        let installed = winsafe::GlobalMemoryStatusEx().unwrap().ullTotalPhys;
-        assert!(held > 256 << 10 && held < installed, "{held} held of {installed}");
+    fn this_system_gives_its_figures() {
+        let (available, installed) = (available().unwrap(), installed().unwrap());
+        for held in [held().unwrap(), held_by(std::process::id()).unwrap()] {
+            assert!(held > 256 << 10 && held < installed, "{held} held of {installed}");
+        }
         assert!(available < installed, "{available} available of {installed}");
+        assert_eq!(held_by(u32::MAX), None, "there is no such process");
     }
 }

@@ -1,191 +1,186 @@
-//! The model store: a folder for each installed model, and one for each download that is not complete.
+//! The folders of the store: one for each installed model, and one for each download that is not complete.
 //!
 //! `models/<id>` has the files of an installed model and [`MARKER`], which names the files that were
-//! checked. `parts/<id>` has the files of a download. It becomes `models/<id>` in one step, after the size
-//! and the SHA-256 of every file were right.
+//! checked. `parts/<id>` has the files of a download, and there the marker names the files that it is for. It
+//! becomes `models/<id>` in one step, after the size and the SHA-256 of every file were right.
 
-use std::collections::HashSet;
-use std::fs::File;
-use std::io::{self, Write as _};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use craft_atomic::{RenameRetry, retry_rename};
-use craft_runner::protocol::{JobType, ModelInfo};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use sidecraft_guard::read_text;
+use craft_atomic::{RenameRetry, atomic_write, retry_rename};
+use craft_guard::read_text;
+use craft_owner_only::{create_private_dir_all_where_kept, restrict_to_owner_where_kept};
 
-use crate::folder;
-use crate::settings::Settings;
+use crate::error::StoreError;
+use crate::model::{Model, ModelFile};
 
-/// The file that says which files were checked.
-const MARKER: &str = "model.json";
-const LONGEST_MARKER: u64 = 64 << 10;
-/// The disk keeps at least this much free space.
+/// The file that names the files of a model.
+pub(crate) const MARKER: &str = "model.json";
+pub(crate) const LONGEST_MARKER: u64 = 64 << 10;
+/// The disk keeps at least this many bytes free.
 pub const RESERVE: u64 = 1 << 30;
 
-/// A model that can be installed.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Model {
-    pub id: String,
-    pub name: String,
-    pub license: String,
-    pub files: Vec<ModelFile>,
+type Rename = fn(&Path, &Path) -> io::Result<()>;
+
+/// What a store asks the system.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct StoreOptions {
+    /// Reads the bytes that are free on the disk of a folder. Tests put a fixed answer here.
+    pub free_space: fn(&Path) -> Option<u64>,
+    rename: Rename,
 }
 
-/// One file of a model, in one exact revision.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelFile {
-    pub name: String,
-    pub url: String,
-    pub bytes: u64,
-    /// 64 hex digits.
-    pub sha256: String,
-}
-
-impl ModelFile {
-    /// Whether the name can only be a file in the folder that it is put in.
-    pub fn is_valid(&self) -> bool {
-        // Windows and macOS do not tell `A` from `a`
-        is_name(&self.name) && !self.name.eq_ignore_ascii_case(MARKER) && self.sha256.len() == 64
-    }
-
-    /// Whether `sum` over the content of a file is the one of this file.
-    pub fn has_sum(&self, sum: Sha256) -> bool {
-        let sum: String = sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-        sum.eq_ignore_ascii_case(&self.sha256)
+impl Default for StoreOptions {
+    fn default() -> Self {
+        Self { free_space: craft_guard::free_space, rename }
     }
 }
 
-impl Model {
-    fn is_valid(&self) -> bool {
-        let names: HashSet<String> = self.files.iter().map(|file| file.name.to_ascii_lowercase()).collect();
-        is_name(&self.id)
-            && self.files.iter().all(ModelFile::is_valid)
-            && names.len() == self.files.len()
-            && serde_json::to_vec(&self.files).is_ok_and(|marker| marker.len() as u64 <= LONGEST_MARKER)
-    }
+/// The downloads that are there with all files checked, by the id of the model. Each has a number of its own.
+#[derive(Debug, Default)]
+struct Checked {
+    last: u64,
+    downloads: HashMap<String, u64>,
 }
 
-/// Whether `name` is letters, digits, `-`, `_` and single dots inside, so it cannot lead to another folder.
-fn is_name(name: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    !name.is_empty()
-        && name.len() <= 64
-        && name.chars().all(plain)
-        && !name.starts_with('.')
-        && !name.ends_with('.')
-        && !name.contains("..")
-}
-
+/// The models of a program, in a folder of its own.
+///
+/// One program at a time has the store in a folder. It does one thing at a time with a model: it does not
+/// download a model twice at once, and does not remove one while it is downloaded or used.
+///
+/// Each function that gets a model takes only one of [`Store::models`].
+#[derive(Debug)]
 pub struct Store {
     models: PathBuf,
     parts: PathBuf,
     offered: Vec<Model>,
-    /// How many models of the list are not valid, or have the id of another one. They are not offered.
-    pub left_out: usize,
+    left_out: usize,
     /// The ids of the models whose files changed, until they are installed again.
     changed: Mutex<HashSet<String>>,
-    free_space: fn(&Path) -> Option<u64>,
+    checked: Mutex<Checked>,
+    options: StoreOptions,
 }
 
 impl Store {
-    /// The store in `folder`. Downloads of models that are not offered any more are removed.
-    pub fn open(folder: &Path, settings: &Settings) -> io::Result<Self> {
+    /// The store in `folder`, which offers `models`. The folder is created when it is missing, and only this
+    /// user can open the folders in it. Downloads of models that are not offered any more are removed.
+    pub fn open(folder: &Path, models: Vec<Model>, options: StoreOptions) -> io::Result<Self> {
+        let given = models.len();
         // two models never have one folder, also where `A` is `a`
         let mut ids = HashSet::new();
-        let valid =
-            settings.models.iter().filter(|model| model.is_valid() && ids.insert(model.id.to_ascii_lowercase()));
-        let offered: Vec<Model> = valid.cloned().collect();
+        let offered: Vec<Model> = models.into_iter().filter(|model| model.is_valid() && ids.insert(model.id.to_ascii_lowercase())).collect();
         let store = Self {
             models: folder.join("models"),
             parts: folder.join("parts"),
-            left_out: settings.models.len().saturating_sub(offered.len()),
+            left_out: given.saturating_sub(offered.len()),
             offered,
             changed: Mutex::default(),
-            free_space: settings.free_space,
+            checked: Mutex::default(),
+            options,
         };
         for folder in [&store.models, &store.parts] {
             // the store deletes what is in these folders, so they must not be links to other ones
             if std::fs::symlink_metadata(folder).is_ok_and(|data| !data.is_dir()) {
                 return Err(io::ErrorKind::NotADirectory.into());
             }
-            folder::make(folder)?;
-        }
-        // the program ended while it replaced a model
-        let mut kept = Vec::new();
-        for model in &store.offered {
-            let (folder, old) = (store.folder(model), store.old(model));
-            let is_there = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|data| data.is_dir());
-            if std::fs::symlink_metadata(&folder).is_err() && is_there(&old) && rename(&old, &folder).is_err() {
-                // the only copy waits for the next start
-                kept.extend(old.file_name().map(std::ffi::OsStr::to_owned));
-            }
+            make(folder)?;
         }
         for entry in std::fs::read_dir(&store.parts)?.flatten() {
-            let name = entry.file_name();
+            let (name, path) = (entry.file_name(), entry.path());
             let is_offered = name.to_str().is_some_and(|id| store.find(id).is_some());
-            // the disk can have the name in other letters: `A` for `a`
-            if !is_offered && !kept.iter().any(|old| old.eq_ignore_ascii_case(&name)) {
-                let _ = remove(&entry.path());
+            if !is_offered && !store.waits(&name, &path) {
+                let _ = remove(&path);
             }
         }
         Ok(store)
     }
 
+    /// Brings a model back whose older revision is in the folder `path` with the name `name`, because the program
+    /// ended while it replaced the model. Whether it is the only copy and has to wait for the next start.
+    fn waits(&self, name: &OsStr, path: &Path) -> bool {
+        // the disk can have the name in other letters: `.A` for `.a`
+        let Some(model) = self.offered.iter().find(|model| old_name(model).eq_ignore_ascii_case(name)) else { return false };
+        let folder = self.folder(model);
+        std::fs::symlink_metadata(path).is_ok_and(|data| data.is_dir())
+            && std::fs::symlink_metadata(&folder).is_err()
+            && (self.options.rename)(path, &folder).is_err()
+    }
+
+    /// The models that can be installed.
+    pub fn models(&self) -> &[Model] {
+        &self.offered
+    }
+
+    /// How many models of the list are not offered, because they are not valid or have the id of another one.
+    pub fn left_out(&self) -> usize {
+        self.left_out
+    }
+
+    /// The offered model with this id.
     pub fn find(&self, id: &str) -> Option<&Model> {
         self.offered.iter().find(|model| model.id == id)
     }
 
-    pub fn list(&self) -> Vec<ModelInfo> {
-        let info = |model: &Model| {
-            let mut info = ModelInfo::new(&model.id, &model.name, self.is_installed(model));
-            info.jobs = vec![JobType::Segment];
-            info.download_bytes = Some(total(model));
-            info.license = Some(model.license.clone());
-            info
-        };
-        self.offered.iter().map(info).collect()
+    /// Whether `model` is one of the store. Another one can have an id that leads out of its folders.
+    pub(crate) fn offers(&self, model: &Model) -> Result<(), StoreError> {
+        if self.find(&model.id) == Some(model) { Ok(()) } else { Err(StoreError::NotOffered) }
     }
 
-    /// The folder with the files of an installed model.
-    pub fn folder(&self, model: &Model) -> PathBuf {
+    /// The folder with the files of `model`. `None` when it is not installed.
+    pub fn installed_folder(&self, model: &Model) -> Option<PathBuf> {
+        self.is_installed(model).then(|| self.folder(model))
+    }
+
+    fn folder(&self, model: &Model) -> PathBuf {
         self.models.join(&model.id)
     }
 
-    /// Whether the files that are there are the ones that were checked, by their names and sizes. A worker
-    /// checks the content when it opens them, and [`Store::forget`] follows when it is another one.
+    /// The folder with the files of a download.
+    pub(crate) fn part(&self, model: &Model) -> PathBuf {
+        self.parts.join(&model.id)
+    }
+
+    /// Whether the files that are there are the ones that were checked, by their names and sizes. The program
+    /// checks the content when it opens them, and calls [`Store::forget`] when it is another one.
     pub fn is_installed(&self, model: &Model) -> bool {
+        if self.offers(model).is_err() {
+            return false;
+        }
         let folder = self.folder(model);
         // a link could lead to files outside the store
         if self.changed().contains(&model.id) || !std::fs::symlink_metadata(&folder).is_ok_and(|data| data.is_dir()) {
             return false;
         }
-        // reading a named pipe would wait
-        let marker = Some(folder.join(MARKER)).filter(|marker| length(marker).is_some());
-        let checked = marker
-            .and_then(|marker| read_text(&marker, LONGEST_MARKER).ok())
-            .and_then(|text| serde_json::from_str::<Vec<ModelFile>>(&text).ok());
-        checked.is_some_and(|files| files == model.files)
-            && model.files.iter().all(|file| length(&folder.join(&file.name)) == Some(file.bytes))
+        let checked = read_marker(&folder);
+        checked.len() == model.files.len()
+            && model.files.iter().all(|file| checked.iter().any(|old| old.is_same(file)) && length(&folder.join(&file.name)) == Some(file.bytes))
     }
 
-    /// Gets ready for a download, and gives its folder. An error is a text for a person.
-    pub fn prepare(&self, model: &Model) -> Result<PathBuf, String> {
-        let folder = self.parts.join(&model.id);
+    /// Gets ready for a download, and gives its folder. What an earlier download left of the same files stays.
+    pub(crate) fn prepare(&self, model: &Model) -> Result<PathBuf, StoreError> {
+        self.offers(model)?;
+        self.checked().downloads.remove(&model.id);
+        let folder = self.part(model);
         // a link could lead out of the store
         if std::fs::symlink_metadata(&folder).is_ok_and(|data| !data.is_dir()) {
             remove(&folder)?;
         }
-        folder::make(&folder).map_err(|e| failed(&e))?;
-        // an older revision can have had other files
-        for entry in std::fs::read_dir(&folder).map_err(|e| failed(&e))? {
-            let entry = entry.map_err(|e| failed(&e))?;
-            if !model.files.iter().any(|file| entry.file_name() == file.name.as_str()) {
+        make(&folder)?;
+        // an older revision can have had other files, and other content in a file with the same name
+        let before = read_marker(&folder);
+        let goes_on = |name: &OsStr| model.files.iter().any(|file| name == file.name.as_str() && before.iter().any(|old| old.is_same(file)));
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            // the marker stays until the new one takes its place, or a crash here would lose what there is
+            if !goes_on(&entry.file_name()) && entry.file_name() != MARKER {
                 remove(&entry.path())?;
             }
         }
+        write_marker(&folder, &model.files)?;
         let mut there = 0u64;
         for file in &model.files {
             let path = folder.join(&file.name);
@@ -195,44 +190,49 @@ impl Store {
                 Err(_) => {}
             }
         }
-        let missing = total(model).saturating_sub(there);
-        let free = (self.free_space)(&folder).ok_or("The system does not say how much space the disk has.")?;
+        let missing = model.bytes().saturating_sub(there);
+        let free = (self.options.free_space)(&folder).ok_or(StoreError::SpaceUnknown)?;
         if free < missing.saturating_add(RESERVE) {
-            return Err(format!(
-                "There is not enough free space on the disk. The download needs {} MB, and {} MB have to stay free.",
-                missing / 1_000_000,
-                RESERVE / 1_000_000
-            ));
+            return Err(StoreError::TooLittleSpace { missing, reserve: RESERVE });
         }
         Ok(folder)
     }
 
     /// Whether the disk has so little space left that a download has to stop.
-    pub fn is_full(&self) -> bool {
-        (self.free_space)(&self.parts).is_some_and(|free| free < RESERVE)
+    pub(crate) fn is_full(&self) -> bool {
+        (self.options.free_space)(&self.parts).is_some_and(|free| free < RESERVE)
     }
 
-    /// Makes an installed model of a download whose files were all checked.
-    pub fn finish(&self, model: &Model) -> Result<(), String> {
-        let (parts, folder) = (self.parts.join(&model.id), self.folder(model));
-        let marker = parts.join(MARKER);
-        let bytes = serde_json::to_vec(&model.files).map_err(|e| failed(&io::Error::other(e)))?;
-        remove(&marker)?;
-        File::options()
-            .write(true)
-            .create_new(true)
-            .open(marker)
-            .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
-            .map_err(|e| failed(&e))?;
-        replace(&folder, &parts, &self.old(model))?;
+    /// Remembers that all files of the download are checked, and gives the number of the download.
+    pub(crate) fn check(&self, model: &Model) -> u64 {
+        let mut checked = self.checked();
+        checked.last = checked.last.wrapping_add(1);
+        let number = checked.last;
+        checked.downloads.insert(model.id.clone(), number);
+        number
+    }
+
+    /// Makes an installed model of the download with this number from [`Store::check`].
+    pub(crate) fn finish(&self, model: &Model, number: u64) -> Result<(), StoreError> {
+        if self.checked().downloads.get(&model.id) != Some(&number) {
+            return Err(StoreError::DownloadGone);
+        }
+        let parts = self.part(model);
+        write_marker(&parts, &model.files)?;
+        replace(&self.folder(model), &parts, &self.old(model), self.options.rename)?;
+        self.checked().downloads.remove(&model.id);
         self.changed().remove(&model.id);
         Ok(())
+    }
+
+    fn checked(&self) -> MutexGuard<'_, Checked> {
+        self.checked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Where the older revision is while the new one takes its place. No id starts with a dot, so what is left
     /// of it is removed when the store opens.
     fn old(&self, model: &Model) -> PathBuf {
-        self.parts.join(format!(".{}", model.id))
+        self.parts.join(old_name(model))
     }
 
     fn changed(&self) -> MutexGuard<'_, HashSet<String>> {
@@ -240,29 +240,66 @@ impl Store {
     }
 
     /// Deletes what there is of a download.
-    pub fn discard(&self, model: &Model) -> Result<(), String> {
-        remove(&self.parts.join(&model.id))
+    pub fn discard(&self, model: &Model) -> Result<(), StoreError> {
+        self.offers(model)?;
+        self.checked().downloads.remove(&model.id);
+        Ok(remove(&self.part(model))?)
     }
 
     /// Makes a model whose files changed one that is not installed. Its files stay until it is installed again
     /// or removed.
     pub fn forget(&self, model: &Model) {
+        if self.offers(model).is_err() {
+            return;
+        }
         self.changed().insert(model.id.clone());
         // when this fails, the model is not installed until the program ends, and the next job checks it again
         let _ = remove(&self.folder(model).join(MARKER));
     }
 
     /// Deletes an installed model, its older revision and what there is of its download.
-    pub fn remove(&self, model: &Model) -> Result<(), String> {
+    pub fn remove(&self, model: &Model) -> Result<(), StoreError> {
+        self.offers(model)?;
         // first, because the next start would bring it back when the model is gone
-        remove(&self.old(model))?;
+        for entry in std::fs::read_dir(&self.parts)? {
+            let entry = entry?;
+            if old_name(model).eq_ignore_ascii_case(entry.file_name()) {
+                remove(&entry.path())?;
+            }
+        }
         remove(&self.folder(model))?;
         self.discard(model)
     }
 }
 
-fn total(model: &Model) -> u64 {
-    model.files.iter().fold(0, |sum, file| sum.saturating_add(file.bytes))
+/// The name of the folder with the older revision of a model.
+fn old_name(model: &Model) -> std::ffi::OsString {
+    format!(".{}", model.id).into()
+}
+
+/// Makes a folder that only this user can open. One that exists is made private too, and a link is an error.
+/// A disk that keeps no access rights, such as one with FAT32, has an ordinary folder.
+fn make(folder: &Path) -> io::Result<()> {
+    create_private_dir_all_where_kept(folder)?;
+    restrict_to_owner_where_kept(folder)
+}
+
+/// The files that the marker in `folder` names. None when there is no marker that can be read.
+fn read_marker(folder: &Path) -> Vec<ModelFile> {
+    // reading a named pipe would wait
+    let marker = Some(folder.join(MARKER)).filter(|marker| length(marker).is_some());
+    let text = marker.and_then(|marker| read_text(&marker, LONGEST_MARKER).ok());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// Writes the marker in one step. An older one is there until then.
+fn write_marker(folder: &Path, files: &[ModelFile]) -> io::Result<()> {
+    let marker = folder.join(MARKER);
+    // the write would follow a link
+    if length(&marker).is_none() {
+        remove(&marker)?;
+    }
+    atomic_write(&marker, &serde_json::to_vec(files)?)
 }
 
 /// The length of a file that is not a link.
@@ -276,71 +313,53 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Moves `new` to `folder`. What was in `folder` waits in `old`, and comes back when the move fails.
-fn replace(folder: &Path, new: &Path, old: &Path) -> Result<(), String> {
+fn replace(folder: &Path, new: &Path, old: &Path, rename: Rename) -> io::Result<()> {
     remove(old)?;
     let replaces = std::fs::symlink_metadata(folder).is_ok();
     if replaces {
-        rename(folder, old).map_err(|e| failed(&e))?;
+        rename(folder, old)?;
     }
     if let Err(e) = rename(new, folder) {
         if replaces {
             let _ = rename(old, folder);
         }
-        return Err(failed(&e));
+        return Err(e);
     }
     let _ = remove(old);
     Ok(())
 }
 
 /// Deletes a file, a link or a folder. A link's target stays.
-fn remove(path: &Path) -> Result<(), String> {
+fn remove(path: &Path) -> io::Result<()> {
     let data = match std::fs::symlink_metadata(path) {
         Ok(data) => data,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(failed(&e)),
+        Err(e) => return Err(e),
     };
     let removed = if data.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
     // Windows deletes a link to a folder as a folder
-    removed.or_else(|e| std::fs::remove_dir(path).map_err(|_| e)).map_err(|e| failed(&e))
-}
-
-/// The text for a person. The kind of an error has no path in it.
-fn failed(e: &io::Error) -> String {
-    format!("The model's files could not be changed: {}.", e.kind())
+    removed.or_else(|e| std::fs::remove_dir(path).map_err(|_| e))
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(crate) mod tests {
     use super::*;
+    use tempfile::TempDir;
 
-    /// A store in a folder of its own, which goes away at the end.
-    pub struct Place(pub PathBuf);
-
-    impl Place {
-        pub fn new(name: &str) -> Self {
-            let folder = std::env::temp_dir().join(format!("scstore-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&folder);
-            Self(folder)
-        }
-
-        pub fn store(&self, models: Vec<Model>, free_space: fn(&Path) -> Option<u64>) -> Store {
-            let settings = Settings { models, free_space, ..Settings::read() };
-            Store::open(&self.0, &settings).unwrap()
-        }
+    pub(crate) fn place() -> TempDir {
+        tempfile::tempdir().unwrap()
     }
 
-    impl Drop for Place {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    pub(crate) fn open(place: &TempDir, models: &[&Model], free_space: fn(&Path) -> Option<u64>) -> Store {
+        Store::open(place.path(), models.iter().map(|model| (*model).clone()).collect(), StoreOptions { free_space, rename }).unwrap()
     }
 
-    pub fn model(id: &str, file: &str) -> Model {
-        let file = ModelFile { name: file.into(), url: "https://localhost/".into(), bytes: 10, sha256: "0".repeat(64) };
-        Model { id: id.into(), name: "A model".into(), license: "None".into(), files: vec![file] }
+    /// A model with one file of 10 bytes.
+    pub(crate) fn model(id: &str, file: &str) -> Model {
+        Model::new(id, vec![ModelFile::new(file, "https://localhost/", 10, "0".repeat(64))])
     }
 
-    pub fn plenty(_: &Path) -> Option<u64> {
+    pub(crate) fn plenty(_: &Path) -> Option<u64> {
         Some(RESERVE + 10)
     }
 
@@ -348,9 +367,37 @@ pub mod tests {
         Some(RESERVE + 9)
     }
 
+    /// Installs a model whose file has the right size.
+    fn install(store: &Store, model: &Model) {
+        let parts = store.prepare(model).unwrap();
+        std::fs::write(parts.join(&model.files[0].name), [0; 10]).unwrap();
+        finish(store, model);
+    }
+
+    /// Installs a download as if a worker had checked its files.
+    fn finish(store: &Store, model: &Model) {
+        store.finish(model, store.check(model)).unwrap();
+    }
+
+    #[test]
+    fn a_model_of_another_store_is_not_touched() {
+        let place = place();
+        let store = open(&place, &[&model("a", "a.bin")], plenty);
+        let outside = place.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join(MARKER), "[]").unwrap();
+        let other = model("../outside", "a.bin");
+        assert!(matches!(store.prepare(&other), Err(StoreError::NotOffered)));
+        assert!(matches!(store.discard(&other), Err(StoreError::NotOffered)));
+        assert!(matches!(store.remove(&other), Err(StoreError::NotOffered)));
+        store.forget(&other);
+        assert_eq!(store.installed_folder(&other), None);
+        assert!(outside.join(MARKER).exists());
+    }
+
     #[test]
     fn a_name_cannot_lead_out_of_the_store() {
-        let place = Place::new("names");
+        let place = place();
         for (id, file) in [
             ("..", "a"),
             (".a", "a"),
@@ -358,45 +405,58 @@ pub mod tests {
             ("a\\b", "a"),
             ("/a", "a"),
             ("c:", "a"),
+            ("nul", "a"),
             ("", "a"),
             ("a", "../b"),
             ("a", "b."),
+            ("a", "Con.bin"),
             ("a", ""),
             ("a", "Model.json"),
         ] {
-            let store = place.store(vec![model(id, file)], plenty);
-            assert!(store.list().is_empty(), "{id:?} {file:?}");
-            assert_eq!(store.left_out, 1, "{id:?} {file:?}");
+            let store = open(&place, &[&model(id, file)], plenty);
+            assert!(store.models().is_empty(), "{id:?} {file:?}");
+            assert_eq!(store.left_out(), 1, "{id:?} {file:?}");
         }
         let mut twice = model("a", "a.bin");
         twice.files.extend(model("a", "A.bin").files);
-        assert!(place.store(vec![twice], plenty).list().is_empty());
-        assert_eq!(place.store(vec![model("a", "a"), model("A", "a")], plenty).list().len(), 1);
-        assert_eq!(place.store(vec![model("a-1.5_b", "a.bin")], plenty).list().len(), 1);
+        assert!(open(&place, &[&twice], plenty).models().is_empty());
+        assert_eq!(open(&place, &[&model("a", "a"), &model("A", "a")], plenty).models().len(), 1);
+        assert_eq!(open(&place, &[&model("a-1.5_b", "a.bin")], plenty).models().len(), 1);
     }
 
     #[test]
-    fn all_models_of_the_product_are_valid() {
-        let place = Place::new("product");
-        assert_eq!(Store::open(&place.0, &Settings::product()).unwrap().left_out, 0);
+    fn a_model_that_could_never_be_installed_is_left_out() {
+        let place = place();
+        let mut no_digits = model("a", "a.bin");
+        no_digits.files[0].sha256 = "x".repeat(64);
+        for wrong in [no_digits, Model::new("a", Vec::new())] {
+            assert_eq!(open(&place, &[&wrong], plenty).left_out(), 1, "{wrong:?}");
+        }
     }
 
     #[test]
     fn a_model_is_installed_when_its_files_are_the_ones_that_were_checked() {
-        let place = Place::new("installed");
+        let place = place();
         let a = model("a", "a.bin");
-        let store = place.store(vec![a.clone()], plenty);
+        let store = open(&place, &[&a], plenty);
         let parts = store.prepare(&a).unwrap();
         std::fs::write(parts.join("a.bin"), [0; 10]).unwrap();
         assert!(!store.is_installed(&a));
-        store.finish(&a).unwrap();
+        assert!(matches!(store.finish(&a, 0), Err(StoreError::DownloadGone)), "nobody checked the files");
+        finish(&store, &a);
         assert!(store.is_installed(&a));
+        assert_eq!(store.installed_folder(&a), Some(store.folder(&a)));
         assert!(!parts.exists());
 
         // another revision of the same model
         let mut other = a.clone();
         other.files[0].sha256 = "1".repeat(64);
-        assert!(!store.is_installed(&other));
+        assert!(!open(&place, &[&other], plenty).is_installed(&other));
+        // the same files from another address
+        let mut moved = a.clone();
+        moved.files[0].url = "https://127.0.0.1/".into();
+        assert!(open(&place, &[&moved], plenty).is_installed(&moved));
+
         std::fs::write(store.folder(&a).join("a.bin"), [0; 9]).unwrap();
         assert!(!store.is_installed(&a));
         std::fs::write(store.folder(&a).join("a.bin"), [0; 10]).unwrap();
@@ -408,9 +468,7 @@ pub mod tests {
         // as if the marker could not be deleted
         std::fs::write(&marker, text).unwrap();
         assert!(!store.is_installed(&a));
-        let parts = store.prepare(&a).unwrap();
-        std::fs::write(parts.join("a.bin"), [0; 10]).unwrap();
-        store.finish(&a).unwrap();
+        install(&store, &a);
         assert!(store.is_installed(&a));
         store.remove(&a).unwrap();
         assert!(!store.folder(&a).exists());
@@ -418,105 +476,127 @@ pub mod tests {
 
     #[test]
     fn an_older_revision_stays_until_the_new_one_is_there() {
-        let place = Place::new("revision");
-        let [folder, new, old] = ["folder", "new", "old"].map(|name| place.0.join(name));
+        let place = place();
+        let [folder, new, old] = ["folder", "new", "old"].map(|name| place.path().join(name));
         for (path, text) in [(&folder, "1"), (&old, "0")] {
-            folder::make(path).unwrap();
+            make(path).unwrap();
             std::fs::write(path.join("a"), text).unwrap();
         }
         // there is nothing that can be moved
-        assert!(replace(&folder, &new, &old).is_err());
+        assert!(replace(&folder, &new, &old, rename).is_err());
         assert_eq!(read_text(&folder.join("a"), 10).unwrap(), "1");
 
-        folder::make(&new).unwrap();
+        make(&new).unwrap();
         std::fs::write(new.join("a"), "2").unwrap();
-        replace(&folder, &new, &old).unwrap();
+        replace(&folder, &new, &old, rename).unwrap();
         assert_eq!(read_text(&folder.join("a"), 10).unwrap(), "2");
         assert!(!new.exists() && !old.exists());
     }
 
+    /// The program ended while it replaced the model, and the disk has the name of the waiting copy in the letters of
+    /// the id or in other ones.
     #[test]
-    fn a_model_comes_back_when_the_program_ended_while_it_was_replaced() {
-        let place = Place::new("replaced");
-        let a = model("a", "a.bin");
-        let store = place.store(vec![a.clone()], plenty);
-        let parts = store.prepare(&a).unwrap();
-        std::fs::write(parts.join("a.bin"), [0; 10]).unwrap();
-        store.finish(&a).unwrap();
-        std::fs::rename(store.folder(&a), store.old(&a)).unwrap();
-        assert!(!store.is_installed(&a));
-        let store = place.store(vec![a.clone()], plenty);
-        assert!(store.is_installed(&a));
-        assert!(!store.old(&a).exists());
+    fn the_only_copy_of_a_model_waits_until_it_can_come_back() {
+        for letters in [".a", ".A"] {
+            let place = place();
+            let a = model("a", "a.bin");
+            let store = open(&place, &[&a], plenty);
+            install(&store, &a);
+            let old = store.parts.join(letters);
+            std::fs::rename(store.folder(&a), &old).unwrap();
+            assert!(!store.is_installed(&a));
+
+            let refuses = StoreOptions { free_space: plenty, rename: |_, _| Err(io::ErrorKind::PermissionDenied.into()) };
+            let store = Store::open(place.path(), vec![a.clone()], refuses).unwrap();
+            assert!(!store.is_installed(&a), "{letters}");
+            assert_eq!(length(&old.join("a.bin")), Some(10), "{letters}");
+
+            let store = open(&place, &[&a], plenty);
+            assert!(store.is_installed(&a), "{letters}");
+            assert!(!old.exists(), "{letters}");
+        }
     }
 
     #[test]
     fn a_removed_model_does_not_come_back() {
-        let place = Place::new("removed");
-        let a = model("a", "a.bin");
-        let store = place.store(vec![a.clone()], plenty);
-        for folder in [store.folder(&a), store.old(&a)] {
-            folder::make(&folder).unwrap();
+        for letters in [".a", ".A"] {
+            let place = place();
+            let a = model("a", "a.bin");
+            let store = open(&place, &[&a], plenty);
+            for folder in [store.folder(&a), store.parts.join(letters)] {
+                make(&folder).unwrap();
+            }
+            store.remove(&a).unwrap();
+            let store = open(&place, &[&a], plenty);
+            assert!(!store.folder(&a).exists(), "{letters}");
         }
-        store.remove(&a).unwrap();
-        let store = place.store(vec![a.clone()], plenty);
-        assert!(!store.folder(&a).exists());
-    }
-
-    /// A folder that its owner cannot write to cannot move to another folder, but can be deleted when it is empty.
-    #[cfg(unix)]
-    #[test]
-    fn the_only_copy_of_a_model_stays_when_it_cannot_come_back() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let place = Place::new("only");
-        let a = model("a", "a.bin");
-        let old = place.store(vec![a.clone()], plenty).old(&a);
-        let allow = |mode| std::fs::set_permissions(&old, std::fs::Permissions::from_mode(mode)).unwrap();
-        std::fs::create_dir(&old).unwrap();
-        allow(0o500);
-        let store = place.store(vec![a.clone()], plenty);
-        assert!(!store.folder(&a).exists(), "the test needs a rename that fails");
-        assert!(old.exists());
-        allow(0o700);
-        let store = place.store(vec![a.clone()], plenty);
-        assert!(store.folder(&a).exists() && !old.exists());
     }
 
     #[test]
-    fn a_download_does_not_keep_the_files_of_another_revision() {
-        let place = Place::new("oldfiles");
+    fn a_download_goes_on_only_with_what_there_is_of_the_same_file() {
+        let place = place();
         let a = model("a", "new.bin");
-        let store = place.store(vec![a.clone()], plenty);
+        let store = open(&place, &[&a], plenty);
         let parts = store.prepare(&a).unwrap();
-        std::fs::write(parts.join("old.bin"), [0; 5]).unwrap();
-        std::fs::write(parts.join("new.bin"), [0; 5]).unwrap();
+        let there = |file: &str| length(&parts.join(file));
+        let start = || {
+            for file in ["old.bin", "new.bin"] {
+                std::fs::write(parts.join(file), [0; 5]).unwrap();
+            }
+        };
+        start();
+        let mut moved = a.clone();
+        moved.files[0].url = "https://127.0.0.1/".into();
+        open(&place, &[&moved], plenty).prepare(&moved).unwrap();
+        assert_eq!((there("old.bin"), there("new.bin")), (None, Some(5)), "the same file from another address");
+
+        let mut other = a.clone();
+        other.files[0].sha256 = "1".repeat(64);
+        open(&place, &[&other], plenty).prepare(&other).unwrap();
+        assert_eq!(there("new.bin"), None, "another content");
+
+        start();
+        std::fs::remove_file(parts.join(MARKER)).unwrap();
         store.prepare(&a).unwrap();
-        assert!(!parts.join("old.bin").exists());
-        assert!(parts.join("new.bin").exists());
+        assert_eq!(there("new.bin"), None, "nobody knows what it is of");
+    }
+
+    #[test]
+    fn a_download_starts_again_when_the_name_of_its_file_changed_in_upper_and_lower_case() {
+        let place = place();
+        let (before, now) = (model("a", "File.bin"), model("a", "file.bin"));
+        let store = open(&place, &[&before], plenty);
+        let parts = store.prepare(&before).unwrap();
+        std::fs::write(parts.join("File.bin"), [0; 5]).unwrap();
+        open(&place, &[&now], plenty).prepare(&now).unwrap();
+        for name in ["File.bin", "file.bin"] {
+            assert_eq!(length(&parts.join(name)), None, "{name}");
+        }
     }
 
     #[test]
     fn a_download_needs_free_space_for_what_is_missing() {
-        let place = Place::new("space");
+        let place = place();
         let a = model("a", "a.bin");
-        assert!(place.store(vec![a.clone()], plenty).prepare(&a).is_ok());
-        let store = place.store(vec![a.clone()], little);
-        assert!(store.prepare(&a).unwrap_err().contains("not enough free space"));
-        std::fs::write(store.parts.join("a").join("a.bin"), [0; 1]).unwrap();
+        assert!(open(&place, &[&a], plenty).prepare(&a).is_ok());
+        let store = open(&place, &[&a], little);
+        let error = store.prepare(&a).unwrap_err();
+        assert!(matches!(error, StoreError::TooLittleSpace { missing: 10, .. }), "{error}");
+        std::fs::write(store.part(&a).join("a.bin"), [0; 1]).unwrap();
         assert!(store.prepare(&a).is_ok(), "one byte is there");
         // a file that is too long is not a part of the download
-        std::fs::write(store.parts.join("a").join("a.bin"), [0; 11]).unwrap();
+        std::fs::write(store.part(&a).join("a.bin"), [0; 11]).unwrap();
         assert!(store.prepare(&a).is_err());
+        assert!(matches!(open(&place, &[&a], |_| None).prepare(&a), Err(StoreError::SpaceUnknown)));
     }
 
     #[test]
     fn a_download_of_a_model_that_is_gone_is_removed() {
-        let place = Place::new("gone");
+        let place = place();
         let (a, b) = (model("a", "a.bin"), model("b", "b.bin"));
-        let store = place.store(vec![a.clone(), b.clone()], plenty);
+        let store = open(&place, &[&a, &b], plenty);
         let (parts_a, parts_b) = (store.prepare(&a).unwrap(), store.prepare(&b).unwrap());
-        place.store(vec![b], plenty);
+        open(&place, &[&b], plenty);
         assert!(!parts_a.exists());
         assert!(parts_b.exists());
     }
@@ -526,14 +606,14 @@ pub mod tests {
     fn a_link_in_the_store_is_not_followed() {
         use std::os::unix::fs::symlink;
 
-        let place = Place::new("links");
+        let place = place();
         let a = model("a", "a.bin");
-        let store = place.store(vec![a.clone()], plenty);
-        let outside = place.0.join("outside");
+        let store = open(&place, &[&a], plenty);
+        let outside = place.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("a.bin"), [0; 5]).unwrap();
 
-        symlink(&outside, store.parts.join("a")).unwrap();
+        symlink(&outside, store.part(&a)).unwrap();
         let parts = store.prepare(&a).unwrap();
         assert!(std::fs::symlink_metadata(&parts).unwrap().is_dir());
         symlink(outside.join("a.bin"), parts.join("a.bin")).unwrap();
@@ -543,8 +623,9 @@ pub mod tests {
         let target = outside.join(MARKER);
         std::fs::write(&target, b"outside").unwrap();
         std::fs::write(parts.join("a.bin"), [0; 10]).unwrap();
+        std::fs::remove_file(parts.join(MARKER)).unwrap();
         symlink(&target, parts.join(MARKER)).unwrap();
-        store.finish(&a).unwrap();
+        finish(&store, &a);
         assert!(store.is_installed(&a));
         assert_eq!(read_text(&target, 1024).unwrap(), "outside");
         assert!(std::fs::symlink_metadata(store.folder(&a).join(MARKER)).unwrap().is_file());
@@ -575,10 +656,10 @@ pub mod tests {
         for folder in [&store.parts, &store.models] {
             std::fs::remove_dir_all(folder).unwrap();
             symlink(&outside, folder).unwrap();
-            assert!(Store::open(&place.0, &Settings::read()).is_err());
+            assert!(Store::open(place.path(), Vec::new(), StoreOptions::default()).is_err());
             assert!(kept.exists());
             std::fs::remove_file(folder).unwrap();
-            folder::make(folder).unwrap();
+            make(folder).unwrap();
         }
     }
 }

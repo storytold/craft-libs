@@ -1,4 +1,4 @@
-//! Checked sizes: every allocation whose size is not a constant goes through one of these functions.
+//! Checked sizes, for allocations whose size is not a constant.
 
 use std::fmt;
 use std::io::Read as _;
@@ -56,6 +56,7 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// A device that may hold `limit` bytes and holds none.
     pub fn new(limit: u64) -> Self {
         Self { limit, spent: AtomicU64::new(0) }
     }
@@ -75,12 +76,7 @@ impl Ledger {
         let add = |spent: u64| spent.checked_add(bytes).filter(|sum| *sum <= self.limit);
         match self.spent.try_update(Ordering::Relaxed, Ordering::Relaxed, add) {
             Ok(_) => Ok(n),
-            Err(spent) => Err(Refused(format!(
-                "a tensor of {} does not fit: {} of {} are in use",
-                gb(bytes),
-                gb(spent),
-                gb(self.limit)
-            ))),
+            Err(spent) => Err(Refused(format!("a tensor of {} does not fit: {} of {} are in use", gb(bytes), gb(spent), gb(self.limit)))),
         }
     }
 }
@@ -113,7 +109,7 @@ mod tests {
     #[test]
     fn a_long_file_is_refused() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        assert!(read_text(&path, 1 << 20).unwrap().contains("sidecraft-guard"));
+        assert!(read_text(&path, 1 << 20).unwrap().contains("craft-guard"));
         assert!(read_text(&path, 10).is_err());
     }
 }

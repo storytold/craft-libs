@@ -1,309 +1,195 @@
-//! The installation of a model. A worker process, which is this program with `--download`, gets the files
-//! and checks their size and SHA-256. A download that was cut off goes on from where it stopped.
+//! The program's side of a download: it starts a worker and watches it.
 
-use std::fs::File;
-use std::io::{self, Read, Seek as _, SeekFrom, Write};
-use std::path::Path;
-use std::process::ExitCode;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::cell::Cell;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use sidecraft_guard::{Record, Worker};
-use ureq::http::{Response, StatusCode};
+use craft_guard::{End, Limits, Record, write_head};
 
-use crate::desk::{Desk, Failure, Running};
-use crate::lane::{self, ended};
-use crate::settings::Settings;
-use crate::store::{Model, ModelFile, Store};
+use crate::error::{DownloadError, StoreError};
+use crate::model::Model;
+use crate::store::Store;
+use crate::worker::{Head, kind};
 
-/// The argument that makes this program a worker.
-pub const ARGUMENT: &str = "--download";
-
-/// The longest list of files, as text.
-const LONGEST_HEAD: usize = 256 << 10;
-const BLOCK: usize = 64 << 10;
-/// The server has to be reached, and has to answer, within this time.
-const ANSWER: Duration = Duration::from_secs(30);
-
-/// The kinds of records that a worker gives.
-mod kind {
-    /// The bytes that are there, 8 bytes.
-    pub const THERE: u8 = b't';
-    /// Why the files are not complete.
-    pub const ERROR: u8 = b'e';
-    pub const DONE: u8 = b'd';
+/// How to run a download.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Download {
+    /// Starts a program that calls [`download_worker`](crate::download_worker), such as this program with an
+    /// argument of its own. The store sets its current folder and closes its standard error, because what a
+    /// worker prints about a failure can have a path in it.
+    /// Use an absolute path for a program outside `PATH`, such as the path returned by `std::env::current_exe`.
+    pub worker: Command,
+    /// The name and version of the program, for the servers that it asks.
+    pub user_agent: String,
+    /// Whether the files may come only from encrypted addresses.
+    pub https_only: bool,
+    /// What the worker may use. It keeps nothing in memory but its buffers.
+    pub limits: Limits,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Head {
-    https_only: bool,
-    files: Vec<ModelFile>,
-}
-
-fn failed(text: String) -> Failure {
-    Failure { word: "failed", text }
-}
-
-/// Downloads a model and makes it an installed one.
-pub fn install(desk: &Desk, store: &Store, settings: &Settings, running: &Running, model: &str) -> Result<(), Failure> {
-    let model = store.find(model).ok_or_else(|| failed("SideCraft does not have this model.".to_owned()))?;
-    if store.is_installed(model) {
-        return Ok(());
+impl Download {
+    /// A download from encrypted addresses that may take a day and 300 MB of memory, and that ends when nothing
+    /// arrives for two minutes.
+    pub fn new(worker: Command, user_agent: impl Into<String>) -> Self {
+        let mut limits = Limits::new(Duration::from_secs(24 * 60 * 60), 300_000_000);
+        limits.quiet = Duration::from_secs(120);
+        Self { worker, user_agent: user_agent.into(), https_only: true, limits }
     }
-    let folder = store.prepare(model).map_err(failed)?;
-    let total = model.files.iter().fold(0u64, |sum, file| sum.saturating_add(file.bytes));
-    let head = Head { https_only: settings.https_only, files: model.files.clone() };
-    let limits = settings.download_limits();
+}
 
-    let mut done = false;
-    let mut error = None;
-    let take = |record: Record| match record.kind {
-        kind::THERE => {
-            let there = record.bytes.try_into().map_or(0, u64::from_le_bytes);
-            desk.share(running.number, (total > 0).then_some(there as f32 / total as f32));
-            // another program can fill the disk meanwhile
-            if store.is_full() {
-                running.stop.store(true, Ordering::Relaxed);
+/// A download whose files were all checked. It can be installed now or by a later download, which finds the
+/// files and checks them again.
+#[derive(Debug)]
+#[must_use = "the model is not installed yet"]
+pub struct Downloaded<'a> {
+    store: &'a Store,
+    model: &'a Model,
+    number: u64,
+}
+
+impl Downloaded<'_> {
+    /// Makes an installed model of the download, in place of an older revision. After an error the older
+    /// revision is still there. It is [`StoreError::DownloadGone`] when the download was removed meanwhile, or
+    /// when a later one of the model was started.
+    pub fn install(self) -> Result<(), DownloadError> {
+        self.store.finish(self.model, self.number).map_err(|e| match e {
+            // the files can be the ones of a later download
+            StoreError::DownloadGone => e.into(),
+            _ if self.store.is_full() => full(self.store, self.model),
+            _ => e.into(),
+        })
+    }
+}
+
+impl Store {
+    /// Gets the files of `model` and checks their size and SHA-256. It waits for the end, so call it on a
+    /// thread of its own. It downloads a model that is installed again.
+    ///
+    /// `progress` gets the part that is there, from 0 to 1, and `None` when the model has no bytes. `stop`
+    /// ends the download and removes what there is of it. After another error the rest stays, and the next
+    /// download goes on from there, except when the disk is full.
+    pub fn download<'a>(
+        &'a self,
+        model: &'a Model,
+        mut how: Download,
+        stop: &AtomicBool,
+        mut progress: impl FnMut(Option<f32>),
+    ) -> Result<Downloaded<'a>, DownloadError> {
+        let folder = self.prepare(model)?;
+        let total = model.bytes();
+        let head = Head { https_only: how.https_only, user_agent: how.user_agent, files: model.files.clone() };
+        how.worker.current_dir(folder).stderr(Stdio::null());
+
+        let is_full = Cell::new(false);
+        let mut done = false;
+        let mut error = None;
+        let take = |record: Record| match record.kind {
+            kind::THERE => {
+                let there = record.bytes.try_into().map_or(0, u64::from_le_bytes);
+                progress((total > 0).then_some(there as f32 / total as f32));
+                // another program can fill the disk meanwhile
+                is_full.set(is_full.get() || self.is_full());
             }
-        }
-        kind::ERROR => error = Some(String::from_utf8_lossy(&record.bytes).into_owned()),
-        kind::DONE => done = true,
-        _ => {}
-    };
-    let input = Box::new(move |to: &mut dyn Write| lane::write_head(to, &head));
-    let end = lane::work(ARGUMENT, &folder, running, &limits, input, take);
-    if !running.stop.load(Ordering::Relaxed) {
-        match ended(desk, running, end, &limits, error, done) {
-            Err(failure) if !store.is_full() => return Err(failure),
-            // The desk installs the model only if the job is still running.
-            Ok(()) if desk.finish(running.number, || finish(store, model).map(|()| None)) => return Ok(()),
+            kind::ERROR => error = Some(String::from_utf8_lossy(&record.bytes).into_owned()),
+            kind::DONE => done = true,
             _ => {}
+        };
+        let input = Box::new(move |to: &mut dyn Write| write_head(to, &head));
+        let ends = || is_full.get() || stop.load(Ordering::Relaxed);
+        let end = craft_guard::work(&mut how.worker, &how.limits, &ends, input, take);
+        if stop.load(Ordering::Relaxed) {
+            self.discard(model)?;
+            return Err(DownloadError::Stopped);
+        }
+        match ended(end, &how.limits, error, done) {
+            _ if is_full.get() => Err(full(self, model)),
+            Ok(()) => Ok(Downloaded { store: self, model, number: self.check(model) }),
+            Err(_) if self.is_full() => Err(full(self, model)),
+            Err(e) => Err(e),
         }
     }
-    // the disk is full, or the job was canceled and nobody waits for the rest of the download
-    Err(discard(store, model))
 }
 
-/// Makes an installed model of the download.
-fn finish(store: &Store, model: &Model) -> Result<(), Failure> {
-    store.finish(model).map_err(|text| if store.is_full() { discard(store, model) } else { failed(text) })
+/// Removes the download, and gives the error for a full disk.
+fn full(store: &Store, model: &Model) -> DownloadError {
+    store.discard(model).map_or_else(DownloadError::Store, |()| DownloadError::DiskFull)
 }
 
-/// Removes the download, and gives the failure for a full disk.
-fn discard(store: &Store, model: &Model) -> Failure {
-    if let Err(text) = store.discard(model) {
-        return failed(text);
+/// What the end of the worker means. `error` is what it said, and `done` whether it said that it was done.
+fn ended(end: io::Result<End>, limits: &Limits, error: Option<String>, done: bool) -> Result<(), DownloadError> {
+    let end = end.map_err(DownloadError::NotStarted)?;
+    if let Some(reason) = end.reason(limits) {
+        return Err(DownloadError::Limit { end, reason });
     }
-    let text = "The disk became full, so the download was stopped and removed.";
-    Failure { word: "the disk is full", text: text.to_owned() }
-}
-
-/// The worker's side. Its current folder is the one for the download.
-pub fn main() -> ExitCode {
-    let Some((worker, head)) = Worker::enter_with(|from| lane::read_head::<Head>(from, LONGEST_HEAD)) else {
-        return ExitCode::FAILURE;
-    };
-    let said = match get_all(&worker, &head) {
-        Ok(()) => worker.give(kind::DONE, &[]),
-        Err(text) => worker.give(kind::ERROR, text.as_bytes()),
-    };
-    if said.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
-}
-
-/// Tells the server how much is there: after each megabyte, and once a second when the network is slow.
-struct Meter<'a> {
-    worker: &'a Worker,
-    there: u64,
-    told: u64,
-    at: Instant,
-}
-
-impl Meter<'_> {
-    fn add(&mut self, bytes: usize) -> io::Result<()> {
-        self.there = self.there.saturating_add(bytes as u64);
-        if self.there.saturating_sub(self.told) >= 1 << 20 || self.at.elapsed() >= Duration::from_secs(1) {
-            self.tell()?;
-        }
-        Ok(())
-    }
-
-    fn tell(&mut self) -> io::Result<()> {
-        (self.told, self.at) = (self.there, Instant::now());
-        self.worker.give(kind::THERE, &self.there.to_le_bytes())
-    }
-}
-
-fn agent(https_only: bool) -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
-        .https_only(https_only)
-        .http_status_as_error(false)
-        .user_agent(concat!("SideCraft/", env!("CARGO_PKG_VERSION")))
-        .timeout_resolve(Some(ANSWER))
-        .timeout_connect(Some(ANSWER))
-        .timeout_send_request(Some(ANSWER))
-        .timeout_recv_response(Some(ANSWER))
-        .build();
-    ureq::Agent::new_with_config(config)
-}
-
-/// Gets the files. An error is a text for a person.
-fn get_all(worker: &Worker, head: &Head) -> Result<(), String> {
-    let agent = agent(head.https_only);
-    let mut meter = Meter { worker, there: 0, told: 0, at: Instant::now() };
-    for file in &head.files {
-        if !file.is_valid() {
-            return Err("The list of files is not valid.".to_owned());
-        }
-        get(&agent, file, &mut meter)?;
-        meter.tell().map_err(|e| unsaved(&e))?;
-    }
-    Ok(())
-}
-
-fn unsaved(e: &io::Error) -> String {
-    format!("The download could not be saved: {}.", e.kind())
-}
-
-const CUT_OFF: &str = "The download was cut off. Install the model again to go on from there.";
-
-/// Gets what is missing of one file, and checks it. A file that is wrong is removed.
-fn get(agent: &ureq::Agent, file: &ModelFile, meter: &mut Meter) -> Result<(), String> {
-    let path = Path::new(&file.name);
-    let mut out =
-        File::options().create(true).truncate(false).read(true).write(true).open(path).map_err(|e| unsaved(&e))?;
-    let mut sum = Sha256::new();
-    let mut there = add_up(&mut out, &mut sum, meter).map_err(|e| unsaved(&e))?;
-    let wrong = |text: &str| {
-        let _ = std::fs::remove_file(path);
-        Err(text.to_owned())
-    };
-    if there < file.bytes {
-        let mut request = agent.get(&file.url);
-        if there > 0 {
-            request = request.header("Range", format!("bytes={there}-"));
-        }
-        let answer = request.call().map_err(|e| format!("The server could not be reached: {e}."))?;
-        match length(&answer, there) {
-            Answer::Rest(whole) if whole.is_none_or(|whole| whole == file.bytes) => {}
-            Answer::Whole(whole) if whole.is_none_or(|whole| whole == file.bytes) => {
-                // the server sends all of it again
-                out.set_len(0).and_then(|()| out.seek(SeekFrom::Start(0))).map_err(|e| unsaved(&e))?;
-                meter.there = meter.there.saturating_sub(there);
-                (there, sum) = (0, Sha256::new());
-            }
-            Answer::Rest(_) | Answer::Whole(_) => return wrong(WRONG_SIZE),
-            Answer::Other(status) if status == StatusCode::RANGE_NOT_SATISFIABLE => return wrong(WRONG_SIZE),
-            Answer::Other(status) => return Err(format!("The server answered with the error {}.", status.as_u16())),
-        }
-        // one byte more than expected is enough to see that the file is wrong
-        let missing = file.bytes.saturating_sub(there);
-        let mut body = answer.into_body().into_reader().take(missing.saturating_add(1));
-        let mut block = vec![0u8; BLOCK];
-        while there <= file.bytes {
-            // the size of the file is known, so an early end and an error are the same thing
-            let Ok(n @ 1..) = body.read(&mut block) else { break };
-            let part = block.get(..n).unwrap_or_default();
-            there = there.saturating_add(n as u64);
-            if there > file.bytes {
-                return wrong(WRONG_SIZE);
-            }
-            sum.update(part);
-            out.write_all(part).and_then(|()| meter.add(n)).map_err(|e| unsaved(&e))?;
-        }
-        if there < file.bytes {
-            return Err(CUT_OFF.to_owned());
-        }
-        out.sync_all().map_err(|e| unsaved(&e))?;
-    }
-    if there > file.bytes {
-        return wrong(WRONG_SIZE);
-    }
-    if file.has_sum(sum) {
-        Ok(())
-    } else {
-        wrong("The downloaded file is not the expected one, because its SHA-256 is different. It was removed.")
-    }
-}
-
-const WRONG_SIZE: &str = "The downloaded file does not have the expected size. It was removed.";
-
-/// Adds what an earlier download left to `sum`, and gives its length. The file is at its end afterward.
-fn add_up(file: &mut File, sum: &mut Sha256, meter: &mut Meter) -> io::Result<u64> {
-    let mut block = vec![0u8; BLOCK];
-    let mut there = 0u64;
-    while let n @ 1.. = file.read(&mut block)? {
-        sum.update(block.get(..n).unwrap_or_default());
-        there = there.saturating_add(n as u64);
-        meter.add(n)?;
-    }
-    Ok(there)
-}
-
-/// What the server sends, with the length of the whole file if it says so.
-enum Answer {
-    Rest(Option<u64>),
-    Whole(Option<u64>),
-    Other(StatusCode),
-}
-
-/// `there` is where the rest has to start.
-fn length<T>(answer: &Response<T>, there: u64) -> Answer {
-    let header = |name: &str| answer.headers().get(name).and_then(|value| value.to_str().ok());
-    match answer.status() {
-        StatusCode::OK => Answer::Whole(header("content-length").and_then(|text| text.parse().ok())),
-        StatusCode::PARTIAL_CONTENT => {
-            // `bytes 5-9/10`, or `*` in place of the 10
-            let range = header("content-range").and_then(|text| text.strip_prefix("bytes ")?.split_once('/'));
-            match range {
-                Some((part, whole)) if part.split_once('-').is_some_and(|(from, _)| from.parse() == Ok(there)) => {
-                    Answer::Rest(whole.parse().ok())
-                }
-                _ => Answer::Other(StatusCode::PARTIAL_CONTENT),
-            }
-        }
-        other => Answer::Other(other),
+    match (end, error) {
+        (End::Exit(Some(0)), Some(text)) => Err(DownloadError::Failed(text)),
+        (End::Exit(Some(0)), None) if done => Ok(()),
+        _ => Err(DownloadError::Crashed(end)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::{Place, model, plenty};
+    use crate::store::tests::{model, open, place, plenty};
 
     #[test]
     fn a_download_that_fills_the_disk_at_its_end_is_removed() {
-        let place = Place::new("full");
+        let place = place();
         let a = model("a", "a.bin");
-        let (free, full) = (place.store(vec![a.clone()], plenty), place.store(vec![a.clone()], |_| Some(0)));
+        let (free, full) = (open(&place, &[&a], plenty), open(&place, &[&a], |_| Some(0)));
         let parts = free.prepare(&a).unwrap();
         // the last step fails
-        std::fs::remove_dir(place.0.join("models")).unwrap();
-        assert_eq!(finish(&free, &a).unwrap_err().word, "failed");
+        std::fs::remove_dir(place.path().join("models")).unwrap();
+        let install = |store: &Store| Downloaded { store, model: &a, number: store.check(&a) }.install().unwrap_err();
+        assert!(matches!(install(&free), DownloadError::Store(StoreError::Files(_))));
         assert!(parts.exists(), "a later try goes on from there");
-        assert_eq!(finish(&full, &a).unwrap_err().word, "the disk is full");
+        assert!(matches!(install(&full), DownloadError::DiskFull));
         assert!(!parts.exists());
     }
 
     #[test]
-    fn the_rest_has_to_start_where_the_file_ends() {
-        let answer = |status: u16, name: &str, value: &str| {
-            Response::builder().status(status).header(name, value).body(()).unwrap()
-        };
-        let rest = answer(206, "Content-Range", "bytes 5-9/10");
-        assert!(matches!(length(&rest, 5), Answer::Rest(Some(10))));
-        assert!(matches!(length(&rest, 4), Answer::Other(_)));
-        assert!(matches!(length(&answer(206, "Content-Range", "bytes 5-9/*"), 5), Answer::Rest(None)));
-        assert!(matches!(length(&answer(206, "X", ""), 5), Answer::Other(_)));
-        assert!(matches!(length(&answer(200, "Content-Length", "10"), 5), Answer::Whole(Some(10))));
-        assert!(matches!(length(&answer(404, "Content-Length", "10"), 5), Answer::Other(StatusCode::NOT_FOUND)));
+    fn a_download_is_installed_only_while_its_checked_files_are_there() {
+        let place = place();
+        let a = model("a", "a.bin");
+        // there is space for a download when it starts, and the disk is full later
+        let store = open(&place, &[&a], |folder| if folder.ends_with("a") { plenty(folder) } else { Some(0) });
+        let download = || Downloaded { store: &store, model: &a, number: store.check(&a) };
+        let is_gone = |old: Downloaded| matches!(old.install(), Err(DownloadError::Store(StoreError::DownloadGone)));
+
+        let parts = store.prepare(&a).unwrap();
+        let old = download();
+        // the next download was cut off
+        store.prepare(&a).unwrap();
+        assert!(is_gone(old));
+        assert!(parts.exists(), "the next one goes on from there");
+
+        let old = download();
+        store.prepare(&a).unwrap();
+        let new = download();
+        assert!(is_gone(old), "the files are the ones of the next download");
+        assert!(new.install().is_ok());
+
+        store.prepare(&a).unwrap();
+        let old = download();
+        store.discard(&a).unwrap();
+        assert!(is_gone(old));
     }
 
     #[test]
-    fn an_address_without_encryption_is_refused() {
-        // nothing is sent, because the scheme is looked at first
-        let error = agent(true).get("http://127.0.0.1:9/").call().unwrap_err();
-        assert!(matches!(error, ureq::Error::RequireHttpsOnly(_)), "{error}");
+    fn a_worker_is_done_only_when_it_says_so_and_ends_well() {
+        let limits = Limits::new(Duration::from_secs(60), 1);
+        let ended = |end, error: Option<&str>, done| ended(end, &limits, error.map(str::to_owned), done);
+        let well = End::Exit(Some(0));
+        assert!(ended(Ok(well), None, true).is_ok());
+        assert!(matches!(ended(Ok(well), None, false), Err(DownloadError::Crashed(_))));
+        assert!(matches!(ended(Ok(End::Exit(Some(1))), None, true), Err(DownloadError::Crashed(_))));
+        assert!(matches!(ended(Ok(End::Signal(9)), None, true), Err(DownloadError::Crashed(_))));
+        assert!(matches!(ended(Ok(well), Some("why"), false), Err(DownloadError::Failed(text)) if text == "why"));
+        assert!(matches!(ended(Ok(End::Quiet), None, false), Err(DownloadError::Limit { end: End::Quiet, .. })));
+        assert!(matches!(ended(Err(io::ErrorKind::NotFound.into()), None, false), Err(DownloadError::NotStarted(_))));
     }
 }

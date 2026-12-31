@@ -1,264 +1,192 @@
-//! The installation of models. The host of the test gives the files.
+//! Downloads with a real worker process. The host of the test gives the files.
+#![cfg(any(unix, windows))]
 
-use craft_runner::protocol::JobType;
-use craft_runner::{Availability, RunnerError};
-use serde_json::{Value, json};
+mod host;
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use craft_model_store::{Download, DownloadError, Model, ModelFile, RESERVE, Store, StoreError, StoreOptions};
 use sha2::{Digest as _, Sha256};
-use sidecraft_guard::read_text;
+use tempfile::TempDir;
 
-use crate::host::{HANG, Home, Wire, click, pixels};
+use host::{Host, Request};
 
 const FILE: &[u8] = b"0123456789";
 
-/// The settings with one model, which has one file of 10 bytes.
-fn settings(address: &str) -> Value {
-    let sum: String = Sha256::digest(FILE).iter().map(|byte| format!("{byte:02x}")).collect();
-    let file = json!({"name": "m.bin", "url": format!("{address}/m.bin"), "bytes": 10, "sha256": sum});
-    json!({"models": [{"id": "m", "name": "A model", "license": "None", "files": [file]}], "needs": "m"})
+fn plenty(_: &Path) -> Option<u64> {
+    Some(RESERVE + 10)
 }
 
-/// The file of the model that is installed.
-fn installed(home: &Home) -> Vec<u8> {
-    read_text(&home.data().join("models/m/m.bin"), 100).unwrap().into_bytes()
+/// A store with one model, which has one file of 10 bytes, and the host of that file.
+struct Home {
+    store: Store,
+    host: Host,
+    folder: TempDir,
 }
 
-fn is_installed(app: &mut Wire) -> bool {
-    app.call("model.list", json!({})).unwrap()["models"][0]["installed"].as_bool().unwrap()
-}
+impl Home {
+    fn new(free_space: fn(&Path) -> Option<u64>) -> Self {
+        let (host, folder) = (Host::start(), tempfile::tempdir().unwrap());
+        let sum: String = Sha256::digest(FILE).iter().map(|byte| format!("{byte:02x}")).collect();
+        let model = Model::new("m", vec![ModelFile::new("m.bin", format!("http://{}/m.bin", host.address), 10, sum)]);
+        let mut options = StoreOptions::default();
+        options.free_space = free_space;
+        let store = Store::open(folder.path(), vec![model], options).unwrap();
+        Self { store, host, folder }
+    }
 
-#[test]
-fn a_model_is_installed_used_and_removed() {
-    let home = Home::new(settings);
-    let app = home.app();
-    let Availability::Ready(able) = app.start().wait(HANG).unwrap().unwrap() else { panic!("not ready") };
-    let segment = able.job(&JobType::Segment).unwrap();
-    assert!(!segment.ready);
-    assert_eq!((segment.missing[0].what.as_str(), segment.missing[0].id.as_deref()), ("model", Some("m")));
-    let [model] = app.models().wait(HANG).unwrap().unwrap().try_into().unwrap();
-    assert_eq!((model.installed, model.download_bytes, model.license.as_deref()), (false, Some(10), Some("None")));
-    let picture = app.picture(2, 1, 8, pixels()).unwrap();
-    let refused = app.segment(&picture, click(0.0)).wait(HANG).unwrap();
-    assert!(matches!(refused, Err(RunnerError::NotReady { .. })), "{refused:?}");
+    fn model(&self) -> &Model {
+        self.store.find("m").unwrap()
+    }
 
-    let install = app.install_model("m");
-    home.host.next("/m.bin").answer(FILE);
-    assert_eq!(install.wait(HANG), Some(Ok(())));
-    assert!(app.models().wait(HANG).unwrap().unwrap()[0].installed);
-    assert_eq!(installed(&home), FILE);
+    fn is_installed(&self) -> bool {
+        self.store.is_installed(self.model())
+    }
 
-    let job = app.segment(&picture, click(0.0));
-    home.host.next("/work").answer("mask");
-    assert_eq!(job.wait(HANG).unwrap().unwrap().mask.pixels(), [255, 0]);
+    /// Whether there is something of a download.
+    fn has_part(&self, file: &str) -> bool {
+        self.folder.path().join("parts/m").join(file).exists()
+    }
 
-    assert_eq!(app.remove_model("m").wait(HANG), Some(Ok(())));
-    assert!(!app.models().wait(HANG).unwrap().unwrap()[0].installed);
-    assert!(!home.data().join("models/m").exists());
-}
+    fn run(&self, https_only: bool, stop: &AtomicBool, progress: impl FnMut(Option<f32>)) -> Result<(), DownloadError> {
+        let mut worker = Command::new(env!("CARGO_BIN_EXE_model-store-probe"));
+        worker.env("NO_PROXY", "127.0.0.1");
+        let mut how = Download::new(worker, "model-store-test/1");
+        how.https_only = https_only;
+        how.limits.machine = || Some(craft_guard::Machine { total: 32_000_000_000, free: 16_000_000_000 });
+        self.store.download(self.model(), how, stop, progress)?.install()
+    }
 
-#[test]
-fn a_model_whose_file_changed_is_not_used() {
-    let home = Home::new(settings);
-    let mut app = home.wire();
-    let job = app.install("m");
-    home.host.next("/m.bin").answer(FILE);
-    assert_eq!(app.ended(&job)["state"], "done");
+    /// Downloads and installs the model, whose file `answer` sends.
+    fn install(&self, answer: impl FnOnce(Request)) -> Result<(), DownloadError> {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let installs = std::thread::Builder::new().spawn_scoped(scope, || self.run(false, &stop, |_| {})).unwrap();
+            answer(self.host.next("/m.bin"));
+            installs.join().unwrap()
+        })
+    }
 
-    // the same size, and one byte is another one
-    std::fs::write(home.data().join("models/m/m.bin"), b"0123456780").unwrap();
-    let ticket = app.picture();
-    let job = app.start(&ticket).unwrap();
-    let text = app.failure(&job);
-    assert!(text.contains("have changed"), "{text}");
-    assert!(!home.host.has_request(), "the engine must not run");
-    assert!(!is_installed(&mut app));
-    assert_eq!(app.start(&ticket).unwrap_err().code, "not_ready");
-    assert!(home.log().contains("the files of a model changed"));
-
-    let job = app.install("m");
-    home.host.next("/m.bin").answer(FILE);
-    assert_eq!(app.ended(&job)["state"], "done");
-    assert_eq!(installed(&home), FILE);
-    let job = app.start(&ticket).unwrap();
-    home.host.next("/work").answer("mask");
-    assert_eq!(app.ended(&job)["state"], "done");
+    fn installed(&self) -> Vec<u8> {
+        std::fs::read(self.store.installed_folder(self.model()).unwrap().join("m.bin")).unwrap()
+    }
 }
 
 #[test]
-fn a_model_that_is_not_valid_is_left_out_and_noted() {
-    let home = Home::new(|address| {
-        let mut settings = settings(address);
-        let mut wrong = settings["models"][0].clone();
-        wrong["id"] = json!("../m");
-        settings["models"].as_array_mut().unwrap().push(wrong);
-        settings
+fn a_model_is_installed_and_removed() {
+    let home = Home::new(plenty);
+    let mut parts = Vec::new();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let installs = std::thread::Builder::new().spawn_scoped(scope, || home.run(false, &stop, |part| parts.push(part))).unwrap();
+        let request = home.host.next("/m.bin");
+        assert_eq!(request.header("range"), None);
+        assert_eq!(request.header("user-agent"), Some("model-store-test/1"));
+        assert_eq!(request.header("accept-encoding"), Some("identity"));
+        request.answer(FILE);
+        installs.join().unwrap().unwrap();
     });
-    let mut app = home.wire();
-    assert_eq!(app.call("model.list", json!({})).unwrap()["models"].as_array().unwrap().len(), 1);
-    assert!(home.log().contains("not valid and were left out: 1\n"));
+    assert_eq!(parts.last(), Some(&Some(1.0)));
+    assert!(home.is_installed());
+    assert_eq!(home.installed(), FILE);
+    assert!(!home.has_part(""));
+    home.store.remove(home.model()).unwrap();
+    assert!(!home.is_installed());
 }
 
 #[test]
 fn a_download_that_was_cut_off_goes_on_from_there() {
-    let home = Home::new(settings);
-    let mut app = home.wire();
-    let job = app.install("m");
-    let request = home.host.next("/m.bin");
-    assert_eq!(request.range, None);
-    request.send("200 OK\r\nContent-Length: 10", &FILE[..4]);
-    assert!(app.failure(&job).contains("cut off"));
-    assert!(!is_installed(&mut app));
-
-    let job = app.install("m");
-    let request = home.host.next("/m.bin");
-    assert_eq!(request.range.as_deref(), Some("bytes=4-"));
-    request.send("206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10", &FILE[4..]);
-    assert_eq!(app.ended(&job)["state"], "done");
-    assert!(is_installed(&mut app));
+    let home = Home::new(plenty);
+    let error = home.install(|request| request.send("200 OK\r\nContent-Length: 10", &FILE[..4])).unwrap_err();
+    assert!(error.to_string().contains("cut off"), "{error}");
+    assert!(!home.is_installed());
+    home.install(|request| {
+        assert_eq!(request.header("range"), Some("bytes=4-"));
+        request.send("206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10", &FILE[4..]);
+    })
+    .unwrap();
+    assert_eq!(home.installed(), FILE);
 }
 
 #[test]
 fn a_server_that_sends_the_whole_file_again_is_understood() {
-    let home = Home::new(settings);
-    let mut app = home.wire();
-    let job = app.install("m");
-    home.host.next("/m.bin").send("200 OK\r\nContent-Length: 10", &FILE[..4]);
-    app.failure(&job);
-    let job = app.install("m");
-    let request = home.host.next("/m.bin");
-    assert!(request.range.is_some());
-    request.answer(FILE);
-    assert_eq!(app.ended(&job)["state"], "done");
-    assert_eq!(installed(&home), FILE);
+    let home = Home::new(plenty);
+    home.install(|request| request.send("200 OK\r\nContent-Length: 10", &FILE[..4])).unwrap_err();
+    home.install(|request| {
+        assert!(request.header("range").is_some());
+        request.answer(FILE);
+    })
+    .unwrap();
+    assert_eq!(home.installed(), FILE);
 }
 
 #[test]
-fn a_file_that_is_wrong_is_removed() {
-    let home = Home::new(settings);
-    let mut app = home.wire();
+fn a_file_that_is_wrong_is_removed_and_the_installed_model_stays() {
+    let home = Home::new(plenty);
+    home.install(|request| request.answer(FILE)).unwrap();
     for (head, body, reason) in [
         ("200 OK\r\nContent-Length: 11", &b"01234567890"[..], "expected size"),
         ("200 OK", b"01234567890", "expected size"),
         ("200 OK\r\nContent-Length: 10", b"012345678X", "SHA-256"),
     ] {
-        let job = app.install("m");
-        let request = home.host.next("/m.bin");
-        assert_eq!(request.range, None, "nothing may be left of the last one");
-        request.send(head, body);
-        let text = app.failure(&job);
-        assert!(text.contains(reason), "{text}");
-        assert!(!is_installed(&mut app));
-        assert!(!home.data().join("models/m").exists());
-        assert!(!home.data().join("parts/m/m.bin").exists());
+        let error = home.install(|request| {
+            assert_eq!(request.header("range"), None, "nothing may be left of the last one");
+            request.send(head, body);
+        });
+        assert!(matches!(&error, Err(DownloadError::Failed(text)) if text.contains(reason)), "{error:?}");
+        assert!(!home.has_part("m.bin"));
+        assert!(home.is_installed());
     }
-    let job = app.install("m");
-    home.host.next("/m.bin").send("404 Not Found\r\nContent-Length: 0", b"");
-    assert!(app.failure(&job).contains("404"));
+    let error = home.install(|request| request.send("404 Not Found\r\nContent-Length: 0", b"")).unwrap_err();
+    assert!(error.to_string().contains("404"), "{error}");
+    assert_eq!(home.installed(), FILE);
 }
 
 #[test]
-fn a_download_does_not_start_when_the_disk_has_too_little_space() {
-    let home = Home::new(|address| {
-        let mut settings = settings(address);
-        // one byte less than the download and the space that has to stay free
-        settings["free_space"] = json!((1u64 << 30) + 9);
-        settings
-    });
-    let mut app = home.wire();
-    let job = app.install("m");
-    assert!(app.failure(&job).contains("not enough free space"));
+fn nothing_is_asked_of_a_host_when_a_download_cannot_start() {
+    let stop = AtomicBool::new(false);
+    // one byte less than the download and the space that has to stay free
+    let home = Home::new(|_| Some(RESERVE + 9));
+    let error = home.run(false, &stop, |_| {}).unwrap_err();
+    assert!(matches!(error, DownloadError::Store(StoreError::TooLittleSpace { .. })), "{error}");
+    assert!(!home.host.has_request());
+
+    let home = Home::new(plenty);
+    let error = home.run(true, &stop, |_| {}).unwrap_err();
+    assert!(matches!(error, DownloadError::Failed(_)), "an address without encryption: {error}");
     assert!(!home.host.has_request());
 }
 
+/// The folder of the download has enough space, and the disk is full when the store looks at it again.
+fn full_later(folder: &Path) -> Option<u64> {
+    Some(if folder.ends_with("m") { RESERVE + 10 } else { RESERVE - 1 })
+}
+
 #[test]
-fn a_download_stops_when_the_disk_becomes_full() {
-    let home = Home::new(|address| {
-        let mut settings = settings(address);
-        settings["free_space_later"] = json!((1u64 << 30) - 1);
-        settings
+fn a_download_is_removed_when_the_disk_becomes_full() {
+    // the second download fails before the worker reports any progress
+    for body in [FILE, b""] {
+        let home = Home::new(full_later);
+        let error = home.install(|request| request.send("200 OK\r\nContent-Length: 10", body)).unwrap_err();
+        assert!(matches!(error, DownloadError::DiskFull), "{error}");
+        assert!(!home.is_installed());
+        assert!(!home.has_part(""));
+    }
+}
+
+#[test]
+fn a_download_that_is_stopped_leaves_nothing() {
+    let home = Home::new(plenty);
+    let stop = AtomicBool::new(false);
+    let error = std::thread::scope(|scope| {
+        let installs = std::thread::Builder::new().spawn_scoped(scope, || home.run(false, &stop, |_| {})).unwrap();
+        let request = home.host.next("/m.bin");
+        stop.store(true, Ordering::Relaxed);
+        assert!(request.ends_unanswered(), "the worker must end");
+        installs.join().unwrap().unwrap_err()
     });
-    let mut app = home.wire();
-    let job = app.install("m");
-    home.host.next("/m.bin").answer(FILE);
-    let text = app.failure(&job);
-    assert!(text.contains("became full"), "{text}");
-    assert!(!is_installed(&mut app));
-    assert!(!home.data().join("parts/m").exists());
-}
-
-#[test]
-fn a_download_that_fails_before_reporting_progress_is_discarded_when_the_disk_is_full() {
-    let home = Home::new(|address| {
-        let mut settings = settings(address);
-        settings["free_space_later"] = json!((1u64 << 30) - 1);
-        settings
-    });
-    let mut app = home.wire();
-    let job = app.install("m");
-    home.host.next("/m.bin").send("200 OK\r\nContent-Length: 10", b"");
-    let text = app.failure(&job);
-    assert!(text.contains("became full"), "{text}");
-    assert!(!home.data().join("parts/m").exists());
-}
-
-#[test]
-fn a_download_that_is_canceled_leaves_nothing() {
-    let home = Home::new(settings);
-    let mut app = home.wire();
-    let job = app.install("m");
-    let request = home.host.next("/m.bin");
-    app.cancel(&job);
-    assert_eq!(app.state(&job), "canceled");
-    assert!(request.ends_unanswered(), "the worker must end");
-    // the model can be removed when the worker has ended
-    app.until("model.remove", json!({"model": "m"}), Result::is_ok).unwrap();
-    assert!(!home.data().join("parts/m").exists());
-    assert!(!home.data().join("models/m").exists());
-}
-
-#[test]
-fn an_installation_goes_on_when_its_app_ends() {
-    let home = Home::new(|address| {
-        let mut settings = settings(address);
-        // one picture
-        settings["pictures"] = json!(8);
-        settings
-    });
-    let mut app = home.wire();
-    let mut other = home.wire();
-    app.install("m");
-    let request = home.host.next("/m.bin");
-    app.open();
-    assert_eq!(other.refused_picture(), "busy");
-    drop(app);
-    // there is space again when the program has seen the end of the app
-    other.open_when_there_is_space();
-    drop(other);
-    request.answer(FILE);
-    // no app is there any more, so the program ends after the installation
-    home.wait_for_end();
-    assert!(home.data().join("models/m/model.json").exists());
-    assert!(is_installed(&mut home.wire()));
-}
-
-#[test]
-fn a_model_that_is_busy_stays_as_it_is() {
-    let home = Home::new(settings);
-    let mut app = home.wire();
-    let model = json!({"model": "m"});
-    assert_eq!(app.refused("model.install", json!({"model": "../m"})), "bad_params");
-    let job = app.install("m");
-    let request = home.host.next("/m.bin");
-    assert_eq!(app.refused("model.install", model.clone()), "busy");
-    assert_eq!(app.refused("model.remove", model.clone()), "busy");
-    request.answer(FILE);
-    assert_eq!(app.ended(&job)["state"], "done");
-
-    let ticket = app.picture();
-    let job = app.start(&ticket).unwrap();
-    let request = home.host.next("/work");
-    assert_eq!(app.refused("model.remove", model.clone()), "busy");
-    request.answer("mask");
-    assert_eq!(app.ended(&job)["state"], "done");
-    app.call("model.remove", model).unwrap();
-    assert_eq!(app.start(&ticket).unwrap_err().code, "not_ready");
+    assert!(matches!(error, DownloadError::Stopped), "{error}");
+    assert!(!home.has_part(""));
 }

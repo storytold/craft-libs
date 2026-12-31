@@ -11,7 +11,9 @@ pub const LONGEST_RECORD: usize = 64 << 10;
 /// One record. The two programs agree on what the kinds mean.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// What the bytes are.
     pub kind: u8,
+    /// At most [`LONGEST_RECORD`].
     pub bytes: Vec<u8>,
 }
 

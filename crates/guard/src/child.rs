@@ -2,7 +2,6 @@
 
 use std::io::{self, BufRead as _, BufReader, Read, Write};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -22,8 +21,11 @@ const WAITING: usize = 64;
 /// The longest line that is kept, in bytes.
 const LONGEST: u64 = 4096;
 
+/// What a child may use.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Limits {
+    /// The longest time that the child may run.
     pub time: Duration,
     /// The longest time in which the child may give nothing.
     pub quiet: Duration,
@@ -38,7 +40,17 @@ pub struct Limits {
     pub machine: fn() -> Option<Machine>,
 }
 
+impl Limits {
+    /// Limits for a child that puts nothing on a device: `time` for all of it and for each time in which it gives
+    /// nothing, and `process` bytes of memory. The drop of the computer's free memory has no limit of its own.
+    pub fn new(time: Duration, process: u64) -> Self {
+        Self { time, quiet: time, process, device: 0, computer: u64::MAX, machine: Machine::read }
+    }
+}
+
+/// How a child ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum End {
     /// The child ended by itself, with this code if it has one.
     Exit(Option<i32>),
@@ -75,31 +87,26 @@ impl End {
 /// Writes what the child gets.
 pub type Input = Box<dyn FnOnce(&mut dyn Write) -> io::Result<()> + Send>;
 
-/// Runs `command` and gives each line that it prints to `line`. The limits are those of [`work`].
+/// Runs `command` and gives each line that it prints to `line`. The limits are those of [`work`]. An error means that
+/// the child could not be started or watched, and it does not run any more then.
 pub fn run(command: &mut Command, limits: &Limits, mut line: impl FnMut(&str)) -> io::Result<End> {
     let nothing: Input = Box::new(|_| Ok(()));
-    supervise(command, limits, &AtomicBool::new(false), nothing, read_lines, |text: String| line(&text))
+    supervise(command, limits, &|| false, nothing, read_lines, |text: String| line(&text))
 }
 
 /// Runs `command`, a program that calls [`Worker::enter_with`](crate::Worker::enter_with). It gets
 /// `input`, and each record that it gives goes to `record`.
 ///
-/// The child is measured ten times a second, and ended when it goes over a limit or when `stop` is set.
-/// On Windows a job object holds the process to its memory limit too.
-pub fn work(
-    command: &mut Command,
-    limits: &Limits,
-    stop: &AtomicBool,
-    input: Input,
-    record: impl FnMut(Record),
-) -> io::Result<End> {
+/// The child is measured ten times a second, and ended when it goes over a limit or when `stop` gives `true`.
+/// On Windows a job object holds the process to its memory limit too. An error is one of [`run`].
+pub fn work(command: &mut Command, limits: &Limits, stop: &dyn Fn() -> bool, input: Input, record: impl FnMut(Record)) -> io::Result<End> {
     supervise(command, limits, stop, input, read_records, record)
 }
 
 fn supervise<T: Send + 'static>(
     command: &mut Command,
     limits: &Limits,
-    stop: &AtomicBool,
+    stop: &dyn Fn() -> bool,
     input: Input,
     read: impl FnOnce(ChildStdout, &SyncSender<T>) + Send + 'static,
     mut take: impl FnMut(T),
@@ -110,7 +117,7 @@ fn supervise<T: Send + 'static>(
     let mut running = Running(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?);
     let child = &mut running.0;
     #[cfg(windows)]
-    let _job = crate::process::Job::around(child, limits.process)?;
+    let _job = craft_win32::job::MemoryJob::around(child, limits.process)?;
     let (sender, given) = sync_channel(WAITING);
     // The child's input stays open until this function returns, and a worker ends when it closes. The
     // thread waits for `_open` to go away.
@@ -146,7 +153,7 @@ fn watch<T>(
     child: &mut Child,
     given: &Receiver<T>,
     limits: &Limits,
-    stop: &AtomicBool,
+    stop: &dyn Fn() -> bool,
     before: Option<Machine>,
     start: Instant,
     take: &mut impl FnMut(T),
@@ -155,7 +162,7 @@ fn watch<T>(
     let mut heard = start;
     let mut open = true;
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop() {
             return Ok(End::Stopped);
         }
         if start.elapsed() > limits.time {
@@ -257,14 +264,7 @@ fn read_records(output: impl Read, records: &SyncSender<Record>) {
 /// five seconds.
 pub fn capture(command: &mut Command) -> Option<String> {
     const MOST: usize = 64 << 10;
-    let limits = Limits {
-        time: Duration::from_secs(5),
-        quiet: Duration::from_secs(5),
-        process: 500_000_000,
-        device: 0,
-        computer: u64::MAX,
-        machine: Machine::read,
-    };
+    let limits = Limits::new(Duration::from_secs(5), 500_000_000);
     let mut text = String::new();
     let end = run(command.stderr(Stdio::null()), &limits, |line| {
         if text.len() < MOST {
@@ -281,8 +281,15 @@ mod tests {
     use super::*;
 
     fn limits() -> Limits {
-        let time = Duration::from_secs(30);
-        Limits { time, quiet: time, process: u64::MAX, device: 0, computer: u64::MAX, machine: || None }
+        Limits { machine: || None, ..Limits::new(Duration::from_secs(30), u64::MAX) }
+    }
+
+    #[test]
+    fn the_words_of_a_helper_are_captured_only_when_it_succeeds() {
+        let says = |script: &str| capture(Command::new("sh").args(["-c", script]));
+        assert_eq!(says("echo ' one'; echo two").as_deref(), Some("one\ntwo"));
+        assert_eq!(says("echo one; exit 1"), None);
+        assert_eq!(says("true"), None);
     }
 
     #[test]

@@ -277,6 +277,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-gridcraft-format`](crates/gridcraft-format/README.md): GridCraft's native JSON workbook
   (`.json`, `.scjson`): the extensions, the reader, the pretty writer, and newer entries kept
   unread and written back into a list. The workbook model and what follows a read stay in GridCraft.
+- [`craft-guard`](crates/guard/README.md): keeps a program's memory, time and child processes within limits:
+  a budget for the memory of a job, worker processes that are measured and ended when they go over a limit,
+  and the free space of a disk. Native only.
 - [`craft-hdr`](crates/hdr/src/lib.rs): Radiance HDR (RGBE) picture reader, from FilmCraft: flat,
   old and new run-length scan lines and all eight axis orders, to linear float RGB. Scan lines are
   validated before the picture is allocated.
@@ -374,7 +377,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   with a bounded reader and a writer that keep what they do not know, and the encodings of its
   values (keyframes, ease tangents, bezier paths, gradients, data URIs). From EffectCraft; mapping
   onto an app's document stays in the app.
-- [`craft-memory`](crates/memory/README.md): the physical memory a program can still take and the memory it holds, on Linux, macOS and Windows.
+- [`craft-memory`](crates/memory/README.md): the physical memory a program can still take, the memory it or another process holds, and the installed memory, on Linux, macOS and Windows.
 - [`craft-menu`](crates/menu/README.md): an app's menus as a macOS menu bar: the Mac layout
   (app menu, Window, Help, system-key clashes), a platform backend trait, and key equivalents
   fed back to egui as the input egui-winit would have made. Commands and their enabled state
@@ -394,6 +397,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-model-store`](crates/model-store/README.md): the AI models that a program has installed. A worker
+  process downloads the files, goes on after a cut-off, and checks the size and SHA-256 of each one before the
+  model takes its place. The list of models and the program stay in the app. Native only.
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.

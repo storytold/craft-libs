@@ -8,7 +8,7 @@ use crate::process::{end_now, size};
 use crate::record::write_record;
 
 /// The variable that tells a child its limits: the bytes for the process and for the device.
-pub const VARIABLE: &str = "SIDECRAFT_WORKER";
+pub const VARIABLE: &str = "CRAFT_GUARD_WORKER";
 /// The exit code of a child that found itself above its limit.
 pub const TOO_BIG: i32 = 86;
 /// The exit code of a child whose parent has gone.
@@ -77,9 +77,9 @@ fn end_with_parent() {
     end_now(ALONE)
 }
 
+/// Watches for as long as the process lives, and ends it when it is above its limit.
 fn end_above(limit: u64) {
     let id = std::process::id();
-    // lint: allow unbounded-wait the thread watches for as long as the process lives
     while size(id).is_none_or(|bytes| bytes <= limit) {
         std::thread::sleep(LOOK);
     }

@@ -13,18 +13,16 @@ const MOST_RESERVED: u64 = 12_000_000_000;
 /// The computer's memory, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Machine {
+    /// All of it.
     pub total: u64,
     /// What programs can still take.
     pub free: u64,
 }
 
 impl Machine {
-    /// `None` when the system does not say.
+    /// The figures of [`craft_memory`]. `None` when the system does not say.
     pub fn read() -> Option<Self> {
-        let mut system = sysinfo::System::new().ok()?;
-        system.refresh_memory();
-        let machine = Self { total: system.total_memory(), free: system.available_memory() };
-        (machine.total > 0).then_some(machine)
+        Some(Self { total: craft_memory::installed()?, free: craft_memory::available()? })
     }
 
     /// The memory that stays for the system and the other programs: a quarter of all of it, and at most
@@ -43,7 +41,12 @@ impl Machine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardMemory {
     /// The card has memory of its own.
-    Own { free: Option<u64>, total: Option<u64> },
+    Own {
+        /// The bytes that are free on it, when it says so.
+        free: Option<u64>,
+        /// All of its bytes, when it says so.
+        total: Option<u64>,
+    },
     /// The card shares the computer's memory, or the job runs on the processor.
     Shared,
 }
@@ -59,7 +62,9 @@ pub struct Need {
 
 /// What a job may take, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Budget {
+    /// Of the computer's memory.
     pub computer: u64,
     /// On a card with memory of its own. `None` for a card that shares the computer's memory.
     pub card: Option<u64>,
@@ -97,11 +102,7 @@ impl Budget {
             None => (need.card.saturating_add(need.host), "it uses the computer's memory: "),
         };
         if computer > self.computer {
-            return Err(Refused(format!(
-                "{why}it needs {}, and it may use {} of what is free now",
-                gb(computer),
-                gb(self.computer)
-            )));
+            return Err(Refused(format!("{why}it needs {}, and it may use {} of what is free now", gb(computer), gb(self.computer))));
         }
         Ok(Limits {
             time,

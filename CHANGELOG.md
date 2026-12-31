@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-guard, craft-model-store: work with a memory limit, and the AI models that a program has installed
+
+- `craft-guard` is a new crate. It works out how much memory a job may use before anything is loaded, and runs work in a
+  process of its own, which it ends when the process uses too much memory, gives nothing for too long or takes too much
+  time. It runs on Linux, macOS and Windows.
+- `craft-model-store` is a new crate. It keeps a private folder for each AI model of a program, and downloads models in a
+  worker process, with the size and SHA-256 of each file checked before the model takes its place. A download that was cut
+  off goes on from where it stopped.
+- `craft` has them as the features `guard` and `model-store`.
+- `craft-memory` gives the installed memory with `installed` and the memory of another process with `held_by`. On Linux it
+  also reads the memory of a program whose name is not UTF-8.
+- `craft-owner-only` has `create_private_dir_where_kept`, `create_private_dir_all_where_kept` and
+  `restrict_to_owner_where_kept` on Linux and other Unix systems too.
+- `craft-win32` has `job::MemoryJob`, which limits the memory of a child process, and `disk::free_space`. `craft-appkit` has
+  `process::memory_footprint`. `craft-naming` makes `is_device_name` public.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
