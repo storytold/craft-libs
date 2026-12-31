@@ -1686,18 +1686,25 @@ fn a_file_record_under_the_bare_id_is_restored_beside_a_damaged_one_under_the_fi
     assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![own], "it is under the file's key");
 }
 
-/// An item that is damaged before the restore reads it again says nothing about the records, so the draft is restored.
+/// An item that is damaged or blank before the restore reads it again says nothing about the records, so the draft is
+/// restored as this window read it, also when the item has an older backup.
 #[trial]
 fn a_restore_keeps_the_draft_when_the_item_is_damaged_before_it() {
-    let elsewhere = tempfile::tempdir().unwrap();
-    let path = elsewhere.path().join("copy.json");
-    let (memory, _, file) = raced_legacy_record(&path);
-    let id = library_session().id().as_str().to_owned();
-    let mut late = in_memory(&memory);
-    memory.put_bytes(Path::new(DIR).join(craft_settings::store::CONFIG_FILE), b"records = [[".to_vec());
-    let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
-    assert_eq!(restored, vec![file], "the draft is restored");
-    assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![file_key(&id, &path)], "the record is under the file's key");
+    let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+    for (text, backup) in [("records = [[", None), ("records = [[", Some("schema_version = 1\n")), ("", None), ("", Some("schema_version = 1\n"))] {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("copy.json");
+        let (memory, _, file) = raced_legacy_record(&path);
+        let id = library_session().id().as_str().to_owned();
+        let mut late = in_memory(&memory);
+        memory.put_bytes(&config, text);
+        if let Some(backup) = backup {
+            memory.put_bytes(craft_settings::recovery::backup_path(&config), backup);
+        }
+        let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(restored, vec![file], "the draft is restored: {text:?} {backup:?}");
+        assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![file_key(&id, &path)], "the record is under the file's key");
+    }
 }
 
 /// An item whose records do not decode says nothing about them either: the draft is restored, and its record is written
